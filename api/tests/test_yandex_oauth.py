@@ -8,6 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auth import yandex_oauth as y
 
 KEY = b'k' * 32
+import http.client
+from unittest import mock
+import urllib.error
 
 
 class T(unittest.TestCase):
@@ -88,6 +91,30 @@ class T(unittest.TestCase):
             return {'access_token': 'new', 'refresh_token': 'r2', 'expires_in': 10}
         self.assertEqual(y.refresh('old', post, 5).expires_at, 15)
         self.assertEqual(seen['grant_type'], 'refresh_token')
+
+    def test_key_helper_and_str_key(self):
+        with self.assertRaises(y.OAuthError):
+            y.start('str-key-' * 8, 'c', 1)
+        with self.assertRaises(y.OAuthError):
+            y.start(b'', 'c', 1)
+        os.environ['OAUTH_STATE_KEY'] = 'x' * 40
+        self.assertEqual(y.state_key(), b'x' * 40)
+        os.environ['OAUTH_STATE_KEY'] = 'short'
+        with self.assertRaises(y.OAuthError):
+            y.state_key()
+
+    def test_refresh_keeps_old_refresh_token(self):
+        post = lambda u, d, h: {'access_token': 'n', 'expires_in': 1}
+        self.assertEqual(y.refresh('OLD', post, 0).refresh_token, 'OLD')
+
+    def test_real_http_errors_are_masked(self):
+        body = urllib.error.HTTPError('u', 400, 'x', {}, None)
+        for exc, text in [(body, 'HTTP 400'), (http.client.IncompleteRead(b''), 'недоступен'), (urllib.error.URLError('SECRET-VALUE'), 'недоступен')]:
+            with mock.patch('urllib.request.urlopen', side_effect=exc):
+                with self.assertRaises(y.OAuthError) as e:
+                    y._http_post(y.TOKEN_URL, {'client_secret': 'SECRET-VALUE'}, {})
+            self.assertIn(text, str(e.exception))
+            self.assertNotIn('SECRET-VALUE', str(e.exception))
 
 
 if __name__ == '__main__':

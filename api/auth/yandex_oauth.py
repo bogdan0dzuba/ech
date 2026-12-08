@@ -7,6 +7,7 @@
 """
 import base64
 import hashlib
+import http.client
 import hmac
 import json
 import os
@@ -43,7 +44,17 @@ def _unb64(text):
     return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
 
 
+def state_key():
+    """Ключ подписи state из OAUTH_STATE_KEY (не короче 32 символов)."""
+    key = _env('OAUTH_STATE_KEY').encode()
+    if len(key) < 32:
+        raise OAuthError('OAUTH_STATE_KEY короче 32 символов')
+    return key
+
+
 def _sign(key, payload):
+    if not isinstance(key, bytes) or len(key) < 32:
+        raise OAuthError('Ключ state должен быть bytes не короче 32 (см. state_key())')
     return _b64(hmac.new(key, payload.encode(), hashlib.sha256).digest())
 
 
@@ -54,8 +65,8 @@ def _env(name):
     return value
 
 
-def start(state_key, client_ref, now=None, client_id=None, redirect_uri=REDIRECT_URI):
-    """Вернуть (url, nonce). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
+def start(state_key, client_ref, now=None, client_id=None):
+    """Вернуть (url, nonce). Ключ: state_key(). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
 
     client_ref: непрозрачный id клиента (не email и не имя), вернется в callback.
     """
@@ -65,7 +76,7 @@ def start(state_key, client_ref, now=None, client_id=None, redirect_uri=REDIRECT
     state = body + '.' + _sign(state_key, body)
     query = urllib.parse.urlencode({
         'response_type': 'code', 'client_id': client_id or _env('YANDEX_CLIENT_ID'),
-        'redirect_uri': redirect_uri, 'state': state, 'scope': ' '.join(SCOPES), 'force_confirm': 'yes'})
+        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(SCOPES), 'force_confirm': 'yes'})
     return AUTHORIZE_URL + '?' + query, nonce
 
 
@@ -92,19 +103,19 @@ def _http_post(url, data, headers):
     except urllib.error.HTTPError as e:
         code = e.code
         e.close()
-        raise OAuthError('Яндекс OAuth HTTP ' + str(code)) from None
-    except (OSError, ValueError):
+        raise OAuthError('Яндекс OAuth HTTP ' + str(code)) from None  # 400 при refresh: токен отозван, 5xx: повторить позже
+    except (OSError, ValueError, http.client.HTTPException):
         raise OAuthError('Яндекс OAuth недоступен') from None
 
 
-def _token_call(data, client_id, client_secret, post, now):
+def _token_call(data, client_id, client_secret, post, now, old_refresh=None):
     basic = base64.b64encode((client_id + ':' + client_secret).encode()).decode()
     reply = post(TOKEN_URL, data, {'Authorization': 'Basic ' + basic, 'Content-Type': 'application/x-www-form-urlencoded'})
     try:
         granted = reply.get('scope')
         if granted is not None and not set(SCOPES) <= set(granted.split()):
-            raise OAuthError('Выданы не все нужные права')  # scope приходит только если выдано меньше запрошенного
-        return Tokens(reply['access_token'], reply.get('refresh_token'), int(now) + int(reply['expires_in']), granted)
+            raise OAuthError('Выданы не все нужные права')  # токены остаются у Яндекса: клиент отзывает их в настройках Яндекс ID; формат scope проверить на живом токене (#31). scope приходит только если выдано меньше запрошенного
+        return Tokens(reply['access_token'], reply.get('refresh_token') or old_refresh, int(now) + int(reply['expires_in']), granted)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise OAuthError('Неожиданный ответ Яндекс OAuth') from None
 
@@ -117,11 +128,12 @@ def exchange_code(code, post=_http_post, now=None):
 def refresh(refresh_token, post=_http_post, now=None):
     """Формат обновления на странице Яндекса не описан: используем стандартный OAuth2, проверить на живом токене (Issue #31)."""
     now = now if now is not None else time.time()
-    return _token_call({'grant_type': 'refresh_token', 'refresh_token': refresh_token}, _env('YANDEX_CLIENT_ID'), _env('YANDEX_CLIENT_SECRET'), post, now)
+    return _token_call({'grant_type': 'refresh_token', 'refresh_token': refresh_token}, _env('YANDEX_CLIENT_ID'),
+                       _env('YANDEX_CLIENT_SECRET'), post, now, old_refresh=refresh_token)  # сохранять tokens.refresh_token целиком
 
 
 def handle_callback(query, cookie_nonce, state_key, post=_http_post, now=None):
-    """query: dict параметров адреса возврата. Вернуть (client_ref, Tokens). Отказ пользователя и ошибки Яндекса дают OAuthError."""
+    """После вызова сразу удалить cookie с nonce. query: dict параметров адреса возврата. Вернуть (client_ref, Tokens). Отказ пользователя и ошибки Яндекса дают OAuthError."""
     if query.get('error'):
         raise OAuthError('Вход отменен или отклонен')
     client_ref = check_state(state_key, query.get('state', ''), cookie_nonce, now)

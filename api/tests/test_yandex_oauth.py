@@ -1,0 +1,94 @@
+import os
+import sys
+import unittest
+import urllib.parse
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from auth import yandex_oauth as y
+
+KEY = b'k' * 32
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        os.environ['YANDEX_CLIENT_ID'] = 'cid'
+        os.environ['YANDEX_CLIENT_SECRET'] = 'SECRET-VALUE'
+
+    def started(self, now=1000):
+        url, nonce = y.start(KEY, 'client-7', now)
+        return urllib.parse.parse_qs(urllib.parse.urlparse(url).query), nonce
+
+    def test_url(self):
+        q, _ = self.started()
+        self.assertEqual(q['redirect_uri'], [y.REDIRECT_URI])
+        self.assertEqual(q['scope'], ['metrika:read webmaster:hostinfo'])
+        self.assertEqual(q['response_type'], ['code'])
+        self.assertNotIn('client_secret', q)
+
+    def test_state_ok_and_wrong_cookie(self):
+        q, nonce = self.started()
+        self.assertEqual(y.check_state(KEY, q['state'][0], nonce, 1100), 'client-7')
+        for bad in ('x', None, ''):
+            with self.assertRaises(y.OAuthError):
+                y.check_state(KEY, q['state'][0], bad, 1100)
+
+    def test_state_expired_and_tampered(self):
+        q, nonce = self.started()
+        with self.assertRaises(y.OAuthError):
+            y.check_state(KEY, q['state'][0], nonce, 1000 + y.STATE_TTL + 1)
+        with self.assertRaises(y.OAuthError):
+            y.check_state(b'z' * 32, q['state'][0], nonce, 1100)
+        body, sig = q['state'][0].split('.')
+        with self.assertRaises(y.OAuthError):
+            y.check_state(KEY, body + 'A.' + sig, nonce, 1100)
+
+    def test_callback_exchange_hides_secret(self):
+        q, nonce = self.started()
+        seen = {}
+
+        def post(url, data, headers):
+            seen.update(url=url, data=data, headers=headers)
+            return {'access_token': 'AT', 'refresh_token': 'RT', 'expires_in': 3600, 'token_type': 'bearer'}
+        ref, tok = y.handle_callback({'code': 'c1', 'state': q['state'][0]}, nonce, KEY, post, 1100)
+        self.assertEqual((ref, tok.access_token, tok.refresh_token, tok.expires_at), ('client-7', 'AT', 'RT', 4700))
+        self.assertEqual(seen['url'], y.TOKEN_URL)
+        self.assertNotIn('client_secret', seen['data'])
+        self.assertNotIn('AT', repr(tok))
+        self.assertNotIn('RT', repr(tok))
+
+    def test_user_denied_and_missing_code(self):
+        q, nonce = self.started()
+        with self.assertRaises(y.OAuthError):
+            y.handle_callback({'error': 'access_denied', 'state': q['state'][0]}, nonce, KEY, None, 1100)
+        with self.assertRaises(y.OAuthError):
+            y.handle_callback({'state': q['state'][0]}, nonce, KEY, None, 1100)
+
+    def test_fewer_scopes_rejected(self):
+        post = lambda u, d, h: {'access_token': 'a', 'expires_in': 1, 'scope': 'metrika:read'}
+        with self.assertRaises(y.OAuthError):
+            y.exchange_code('c', post, 0)
+
+    def test_errors_have_no_secrets(self):
+        def post(u, d, h):
+            raise y.OAuthError('Яндекс OAuth HTTP 400')
+        with self.assertRaises(y.OAuthError) as e:
+            y.exchange_code('c', post, 0)
+        self.assertNotIn('SECRET-VALUE', str(e.exception))
+        os.environ.pop('YANDEX_CLIENT_SECRET')
+        with self.assertRaises(y.OAuthError) as e:
+            y.exchange_code('c', post, 0)
+        self.assertNotIn('SECRET', str(e.exception).replace('YANDEX_CLIENT_SECRET', ''))
+
+    def test_refresh(self):
+        seen = {}
+
+        def post(u, d, h):
+            seen.update(d)
+            return {'access_token': 'new', 'refresh_token': 'r2', 'expires_in': 10}
+        self.assertEqual(y.refresh('old', post, 5).expires_at, 15)
+        self.assertEqual(seen['grant_type'], 'refresh_token')
+
+
+if __name__ == '__main__':
+    unittest.main()

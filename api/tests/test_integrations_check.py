@@ -31,6 +31,31 @@ class IntegrationsCheckTests(unittest.TestCase):
         self.assertIn('сетевых вызовов при отказе: 0', out)
         self.assertIn('0.000', out)
 
+    def test_seed_is_idempotent_and_counted_by_limit(self):
+        now = c.dt.datetime(2026, 12, 9, tzinfo=c.dt.timezone.utc)
+        with mock.patch.object(c.dt, 'datetime', wraps=c.dt.datetime) as clock:
+            clock.now.return_value = now
+            self.assertIn('перенесено записей: 5; расход этого месяца, руб.: 0.100', run('seed-ledger')[1])
+            self.assertIn('перенесено записей: 0; расход этого месяца, руб.: 0.100', run('seed-ledger')[1])
+            code, out = run('limit')
+        self.assertEqual(code, 0, out)
+        self.assertIn('0.100 (5 запросов); до 100 руб. еще 4995', out)
+
+    def test_same_request_is_not_paid_twice(self):
+        calls = []
+
+        class Client:
+            def call(self, client_id, method, params):
+                calls.append(method)
+                return {'totalCount': '1'}
+
+        with mock.patch.object(c.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                c.wordstat_call(Client(), 'GetTop', 'example')
+        self.assertEqual(calls, ['GetTop'])
+        exported = __import__('json').loads(run('wordstat-export')[1])
+        self.assertEqual((len(exported['responses']), exported['ledger']), (1, []))
+
     def test_plan_has_thirty_phrases(self):
         self.assertEqual(len(c.plan_phrases()), 30)
 

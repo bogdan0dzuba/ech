@@ -29,6 +29,7 @@ PAUSE = 13  # секунд между платными запросами: пр�
 STATE = Path.home() / '.local/state/echo-ai'
 COUNTER = '114964106'
 SITE = 'https://echo-ai.tech/'
+SEED = Path(__file__).with_name('ledger_seed.json')  # платные запросы 09.12.2026 с Mac mini до запуска на сервере
 
 
 class CheckError(RuntimeError):
@@ -67,30 +68,62 @@ def save(folder, name, payload):
 
 
 def check_limit():
-    """Проверка ограничителя на этом сервере без сети: на временном журнале, настоящий только читается."""
+    """Проверка ограничителя на этом сервере без сети: временная копия настоящего журнала добивается до 100 руб."""
     now = dt.datetime.now(dt.timezone.utc)
+    real = open_ledger(state_dir() / 'wordstat.sqlite')
+    month = real.since(spend_guard._month_start(now))
+    spent = sum(spend_guard.PRICE_RUB_PER_1000[row[0]] for row in month)
+    free = (spend_guard.RUB_CAP_MILLI - spent) // spend_guard.PRICE_RUB_PER_1000['GetTop']
+    print(f'расход этого месяца по настоящему журналу, руб.: {spent / 1000:.3f} ({len(month)} запросов); '
+          f'до 100 руб. еще {free} запросов GetTop')
     calls = []
     with tempfile.TemporaryDirectory() as tmp:
         ledger = open_ledger(Path(tmp) / 'test.sqlite')
-        old = now - dt.timedelta(minutes=5)
-        if old.month != now.month:
-            old = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        old = max(now - dt.timedelta(minutes=5), spend_guard._month_start(now))
         with ledger.transaction():
-            for _ in range(spend_guard.RUB_CAP_MILLI // spend_guard.PRICE_RUB_PER_1000['GetTop']):
+            for method, _, client_id in month:
+                ledger.add(method, old, client_id)
+            for _ in range(free):
                 ledger.add('GetTop', old, 'other-client')
         client = wordstat.WordstatClient(ledger, 'test', lambda: 'test', transport=lambda *a: calls.append(a))
         try:
             client.call(CLIENT, 'GetTop', {'phrase': 'test'})
         except spend_guard.BudgetExceeded as error:
-            print('отказ до вызова при 100 руб.:', error)
+            print('отказ до вызова при 100 руб. с учетом уже потраченного:', error)
         else:
             raise CheckError('Ограничитель пропустил запрос сверх бюджета')
         ledger.conn.close()
     if calls:
         raise CheckError('Был сетевой вызов сверх бюджета')
     print('сетевых вызовов при отказе: 0')
-    real = open_ledger(state_dir() / 'wordstat.sqlite')
-    print(f'расход этого месяца по настоящему журналу, руб.: {spend_guard.spent_rub(real, now):.3f}')
+
+
+def seed_ledger():
+    """Перенести в серверный журнал уже оплаченные запросы. Повторный запуск ничего не добавляет."""
+    ledger = open_ledger(state_dir() / 'wordstat.sqlite')
+    added = 0
+    with ledger.transaction():
+        have = {(m, at.isoformat(), c) for m, at, c in ledger.since(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))}
+        for row in json.loads(SEED.read_text(encoding='utf-8')):
+            at = dt.datetime.fromisoformat(row['at'])
+            if (row['method'], at.isoformat(), row['client_id']) not in have:
+                ledger.add(row['method'], at, row['client_id'])
+                added += 1
+    now = dt.datetime.now(dt.timezone.utc)
+    print(f'перенесено записей: {added}; расход этого месяца, руб.: {spend_guard.spent_rub(ledger, now):.3f}')
+
+
+def saved_responses():
+    for path in sorted(state_dir('wordstat').glob('*.json')):
+        yield json.loads(path.read_text(encoding='utf-8'))
+
+
+def export():
+    """Сохраненные ответы Вордстата и журнал расходов (копия вне сервера) одним JSON, без ключей и folderId."""
+    ledger = open_ledger(state_dir() / 'wordstat.sqlite')
+    rows = [{'method': m, 'at': at.isoformat(), 'client_id': c}
+            for m, at, c in ledger.since(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))]
+    print(json.dumps({'ledger': rows, 'responses': list(saved_responses())}, ensure_ascii=False, indent=1))
 
 
 def month_shift(day, months):
@@ -98,17 +131,30 @@ def month_shift(day, months):
     return dt.date(index // 12, index % 12 + 1, 1)
 
 
+def cached(method, params):
+    """Ответ на тот же запрос, полученный в этом календарном месяце: за него второй раз не платим."""
+    month = f'{dt.datetime.now(dt.timezone.utc):%Y-%m}'
+    for record in saved_responses():
+        if record['fetched_at'].startswith(month) and record['data']['request'] == params \
+                and ('period' in params) == (method == 'GetDynamics'):
+            return record['data']['response']
+    return None
+
+
 def wordstat_call(client, method, phrase):
     params = {'phrase': phrase, 'regions': [RUSSIA], 'devices': ['DEVICE_ALL']}
-    today = dt.date.today()
+    today = dt.datetime.now(dt.timezone.utc).date()
     if method == 'GetDynamics':
         end = month_shift(today, 0) - dt.timedelta(days=1)
         params.update(period='PERIOD_MONTHLY', fromDate=f'{month_shift(today, -12)}T00:00:00Z',
                       toDate=f'{end}T00:00:00Z')
     else:
-        params['numPhrases'] = '20'
-    payload = client.call(CLIENT, method, params)  # при ошибке исключение: без повторов
-    save('wordstat', method, {'request': params, 'response': payload})
+        params['numPhrases'] = '200'  # цена за запрос, а не за число фраз в ответе
+    payload = cached(method, params)
+    if payload is None:
+        time.sleep(PAUSE)
+        payload = client.call(CLIENT, method, params)  # при ошибке исключение: без повторов
+        save('wordstat', method, {'request': params, 'response': payload})
     if method == 'GetDynamics':
         points = payload.get('results') or []
         last = points[-1] if points else {}
@@ -134,12 +180,8 @@ def run_wordstat(phrases):
     key = secret('WORDSTAT_API_KEY')
     ledger = open_ledger(state_dir() / 'wordstat.sqlite')
     client = wordstat.WordstatClient(ledger, secret('WORDSTAT_FOLDER_ID'), lambda: key)
-    first = True
     for phrase in phrases:
         for method in ('GetDynamics', 'GetTop'):
-            if not first:
-                time.sleep(PAUSE)
-            first = False
             wordstat_call(client, method, phrase)
     now = dt.datetime.now(dt.timezone.utc)
     print(f'расход этого месяца, руб.: {spend_guard.spent_rub(ledger, now):.3f} из 100')
@@ -239,6 +281,8 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     commands = {
         'limit': check_limit,
+        'seed-ledger': seed_ledger,
+        'wordstat-export': export,
         'wordstat-smoke': lambda: run_wordstat(['SEO для малого бизнеса']),
         'wordstat-pilot': pilot,
         'psi': psi,

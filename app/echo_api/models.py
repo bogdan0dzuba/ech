@@ -76,7 +76,8 @@ class UserSession(Base):
 
 
 class OAuthNonce(Base):
-    """Одноразовость state входа через Яндекс: consume = DELETE ... RETURNING."""
+    """Использованные nonce входа через Яндекс. Строку пишет только callback после проверки state: INSERT, конфликт
+    ключа значит повтор. /start в эту таблицу не пишет (иначе поток запросов закрыл бы вход)."""
 
     __tablename__ = "oauth_nonce"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)

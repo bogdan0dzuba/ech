@@ -26,11 +26,11 @@ def current(
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
-    if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
-        put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     membership = svc.client_for_user(db, user)
     if membership is None:
         raise HTTPException(403, "no_client")
+    if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
+        put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Current(user, sess, membership[0], membership[1])
 
 

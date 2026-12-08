@@ -45,6 +45,9 @@ jobs:
           alembic upgrade head
           alembic current
           alembic check
+          alembic downgrade base
+          alembic upgrade head
+          alembic check
       - name: Запустить тесты
         run: pytest -q
   frontend:

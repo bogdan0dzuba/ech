@@ -1,0 +1,19 @@
+name: Запрет автозакрытия задач
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Проверить заголовок и описание
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if printf '%s\n%s\n' "$TITLE" "$BODY" | grep -Eiq '\b(close[sd]?|fix(e[sd])?|resolve[sd]?)[: ]+(#|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#)[0-9]+'; then
+            echo "::error::Используйте Refs #N вместо Closes/Fixes/Resolves: задачу закрывают после выката (AGENTS.md)."
+            exit 1
+          fi

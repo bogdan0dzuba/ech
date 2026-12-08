@@ -34,8 +34,12 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           scp -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -i ~/.ssh/id_deploy echo-ops.tar "$SSH_USER@$SSH_HOST:echo-ops.tar"
+          # Сверка контрольной суммы файла уже на сервере (до того, как root его откроет).
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -i ~/.ssh/id_deploy "$SSH_USER@$SSH_HOST" \
+            "echo '${{ steps.pack.outputs.hash }}  echo-ops.tar' | sha256sum -c -"
       - name: Команда для root
         run: |
+          echo "commit=${GITHUB_SHA} sha256=${{ steps.pack.outputs.hash }}"  # не секрет: по нему любой может пересобрать архив и сверить
           {
             echo "### Команда для запуска от root (одна строка)"
             echo '```'

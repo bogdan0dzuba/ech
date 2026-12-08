@@ -8,6 +8,18 @@
 			idle 2m
 		}
 	}
+	# Журнал ошибок Caddy содержит адрес запроса: прячем одноразовые code и state входа через Яндекс.
+	log {
+		format filter {
+			wrap console
+			fields {
+				request>uri query {
+					replace code REDACTED
+					replace state REDACTED
+				}
+			}
+		}
+	}
 }
 
 (security) {

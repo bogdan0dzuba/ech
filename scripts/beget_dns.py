@@ -67,7 +67,7 @@ def call(method, data=None):
         "input_format": "json", "output_format": "json",
         "input_data": json.dumps(data or {}),
     }).encode()
-    req = urllib.request.Request(API + method, data=body)
+    req = urllib.request.Request(API + method, data=body, headers={"User-Agent": "echo-ai-dns/1.0"})
     try:
         with OPENER.open(req, timeout=30) as r:
             resp = json.loads(r.read().decode())

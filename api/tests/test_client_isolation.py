@@ -49,6 +49,14 @@ class T(unittest.TestCase):
         self.c.execute('CREATE TABLE nullable(client_id TEXT, x TEXT)')
         self.assertEqual(tables_missing_client_id(self.c), ['leak', 'nullable'])
 
+    def test_empty_row_and_null_filter_and_odd_table_name(self):
+        with self.assertRaises(IsolationError):
+            self.db.insert('signal', 'A', {})
+        self.db.insert('metric_day', 'A', {'source': None, 'day': '2026-12-02', 'value': 1})
+        self.assertEqual(len(self.db.select('metric_day', 'A', {'source': None})), 1)
+        self.c.execute('CREATE TABLE "client-data"(x TEXT)')
+        self.assertIn('client-data', tables_missing_client_id(self.c))
+
 
 if __name__ == '__main__':
     unittest.main()

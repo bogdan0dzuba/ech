@@ -1,4 +1,5 @@
 import datetime as dt
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -6,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from seo import spend_guard as g
 
-T0 = dt.datetime(2026, 12, 8, 12, 0, 0)
+T0 = dt.datetime(2026, 12, 8, 12, 0, 0, tzinfo=dt.timezone.utc)
 
 
 class T(unittest.TestCase):
@@ -24,7 +25,7 @@ class T(unittest.TestCase):
             g.reserve(L, 'GetDynamics', T0 + dt.timedelta(minutes=i))
         with self.assertRaises(g.BudgetExceeded):
             g.reserve(L, 'GetDynamics', T0 + dt.timedelta(days=1))
-        g.reserve(L, 'GetDynamics', dt.datetime(2027, 1, 1, 0, 5))
+        g.reserve(L, 'GetDynamics', dt.datetime(2027, 1, 1, 0, 5, tzinfo=dt.timezone.utc))
 
     def test_cost_math_and_rub_cap(self):
         L = g.MemoryLedger()
@@ -51,6 +52,26 @@ class T(unittest.TestCase):
         self.assertEqual(g.freshness(None, today), 'нет данных')
         self.assertEqual(g.freshness(dt.date(2026, 10, 7), today), 'STALE')  # 62 дня
         self.assertEqual(g.freshness(dt.date(2026, 11, 30), today), 'fresh')
+        self.assertEqual(g.freshness(dt.date(2026, 12, 20), today), 'нет данных')
+
+    def test_persistent_ledger_survives_restart(self):
+        import tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), 'l.db')
+        for run in range(2):  # два процесса подряд: журнал общий
+            conn = sqlite3.connect(path, isolation_level=None)
+            L = g.SqliteLedger(conn)
+            for i in range(g.MONTH_CAP // 2):
+                g.reserve(L, 'GetTop', T0 + dt.timedelta(hours=run, minutes=i))
+            conn.close()
+        L = g.SqliteLedger(sqlite3.connect(path, isolation_level=None))
+        with self.assertRaises(g.BudgetExceeded):
+            g.reserve(L, 'GetTop', T0 + dt.timedelta(days=1))
+
+    def test_naive_and_aware_times_mix(self):
+        L = g.MemoryLedger()
+        g.reserve(L, 'GetTop', dt.datetime(2026, 12, 8, 12, 0))
+        g.reserve(L, 'GetTop', T0 + dt.timedelta(minutes=5))
+        self.assertEqual(g.spent_rub(L, T0 + dt.timedelta(days=1)), 0.04)
 
 
 if __name__ == '__main__':

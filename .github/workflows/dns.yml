@@ -1,0 +1,70 @@
+name: DNS Beget
+
+# Общий сценарий для всех агентов. Запуск: gh workflow run dns.yml -f action=plan -f names=app,api
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "plan (только чтение), apply (создать/выставить A), check (проверить dig)"
+        type: choice
+        options: [plan, apply, check]
+        default: plan
+      names:
+        description: "Поддомены через запятую, без зоны (например app,api)"
+        type: string
+        required: true
+      ip:
+        description: "IPv4 для A-записи"
+        type: string
+        default: "159.194.252.11"
+      zone:
+        description: "Зона (должна входить в ALLOWED_ZONES скрипта)"
+        type: string
+        default: "echo-ai.tech"
+      wait:
+        description: "check: сколько секунд ждать публичные резолверы"
+        type: string
+        default: "0"
+
+permissions: {}
+
+concurrency:
+  group: dns-beget
+  cancel-in-progress: false
+
+jobs:
+  dns:
+    name: ${{ inputs.action }} ${{ inputs.names }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: apply только из main
+        if: inputs.action == 'apply' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::apply разрешен только из ветки main (после проверки PR). DNS не изменен."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Тесты скрипта
+        working-directory: scripts
+        run: python3 -I -m unittest discover -s . -q
+      - name: ${{ inputs.action }}
+        env:
+          BEGET_LOGIN: ${{ secrets.BEGET_LOGIN }}
+          BEGET_API_PASSWORD: ${{ secrets.BEGET_API_PASSWORD }}
+          ACTION: ${{ inputs.action }}
+          NAMES: ${{ inputs.names }}
+          IP: ${{ inputs.ip }}
+          ZONE: ${{ inputs.zone }}
+          WAIT: ${{ inputs.wait }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTION" != "check" ]]; then
+            [[ -n "$BEGET_LOGIN" && -n "$BEGET_API_PASSWORD" ]] || { echo "::error::Не заданы секреты BEGET_LOGIN и BEGET_API_PASSWORD"; exit 1; }
+            echo "::add-mask::$BEGET_API_PASSWORD"
+          fi
+          [[ "$WAIT" =~ ^[0-9]{1,4}$ ]] || { echo "::error::wait должен быть числом"; exit 1; }
+          python3 -I scripts/beget_dns.py --action "$ACTION" --names "$NAMES" --ip "$IP" --zone "$ZONE" --wait "$WAIT"

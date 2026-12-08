@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Управление A-записями поддоменов через Beget API (только стандартная библиотека).
+
+Секреты берутся только из окружения: BEGET_LOGIN, BEGET_API_PASSWORD.
+Скрипт никогда не печатает логин, пароль и тела запросов.
+
+Защита:
+- работает только с зонами из ALLOWED_ZONES (по умолчанию echo-ai.tech);
+- меняет только записи типа A одного поддомена; корень зоны (MX, TXT, NS) не трогает.
+  Beget changeRecords заменяет набор записей, поэтому при любых других записях у поддомена скрипт останавливается;
+- при конфликте (другой A, CNAME и т.п.) останавливается, ничего не меняя;
+- plan и check ничего не меняют.
+"""
+import argparse
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+API = "https://api.beget.com/api/"
+LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+ZONE_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
+AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
+PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
+
+
+class DnsError(Exception):
+    pass
+
+
+def secrets():
+    login = os.environ.get("BEGET_LOGIN", "")
+    pw = os.environ.get("BEGET_API_PASSWORD", "")
+    if not login or not pw:
+        raise DnsError("Не заданы секреты BEGET_LOGIN и BEGET_API_PASSWORD")
+    return login, pw
+
+
+def scrub(text):
+    for v in (os.environ.get("BEGET_LOGIN", ""), os.environ.get("BEGET_API_PASSWORD", "")):
+        if v:
+            text = text.replace(v, "***")
+    return text
+
+
+def call(method, data=None):
+    """POST-запрос к Beget API, возвращает result."""
+    login, pw = secrets()
+    body = urllib.parse.urlencode({
+        "login": login, "passwd": pw,
+        "input_format": "json", "output_format": "json",
+        "input_data": json.dumps(data or {}),
+    }).encode()
+    req = urllib.request.Request(API + method, data=body)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            resp = json.loads(r.read().decode())
+    except Exception as e:  # сеть, HTTP, JSON
+        raise DnsError(scrub(f"{method}: запрос не удался ({type(e).__name__})"))
+    if resp.get("status") != "success":
+        raise DnsError(scrub(f"{method}: ошибка API: {resp.get('error_text') or resp.get('error_code')}"))
+    ans = resp.get("answer", {})
+    if ans.get("status") != "success":
+        errs = ans.get("errors") or [{"error_text": "неизвестно"}]
+        text = "; ".join(str(e.get("error_text", e)) for e in errs)
+        raise DnsError(scrub(f"{method}: {text}"))
+    return ans.get("result")
+
+
+def validate(zone, names, ip, allowed):
+    if not ZONE_RE.match(zone) or zone not in allowed:
+        raise DnsError(f"Зона {zone!r} не входит в разрешенные: {', '.join(sorted(allowed))}")
+    try:
+        if ipaddress.ip_address(ip).version != 4:
+            raise ValueError
+    except ValueError:
+        raise DnsError(f"Некорректный IPv4: {ip!r}")
+    if not names:
+        raise DnsError("Не указаны поддомены")
+    for n in names:
+        if not LABEL_RE.match(n):
+            raise DnsError(f"Недопустимое имя поддомена {n!r}: нужна одна метка a-z, 0-9, дефис; корень зоны менять нельзя")
+    return [f"{n}.{zone}" for n in names]
+
+
+def norm_records(result):
+    """-> {'A': ['ip', ...], 'other': ['CNAME', ...]} по ответу getData."""
+    recs = (result or {}).get("records") or {}
+    a, other = [], []
+    for typ, items in recs.items():
+        if not items:
+            continue
+        if typ == "A":
+            a += [str(i.get("value") or i.get("address")) for i in items]
+        else:
+            other.append(typ)
+    return {"A": sorted(a), "other": sorted(other)}
+
+
+def get_state(fqdn):
+    """None только если поддомена точно нет в списке аккаунта; любая другая ошибка пробрасывается."""
+    subs = call("domain/getSubdomainList") or []
+    if not any(d.get("fqdn") == fqdn for d in subs):
+        return None
+    return norm_records(call("dns/getData", {"fqdn": fqdn}))
+
+
+def create_subdomain(zone, name):
+    domains = call("domain/getList") or []
+    dom = next((d for d in domains if d.get("fqdn") == zone), None)
+    if not dom:
+        raise DnsError(f"Зона {zone} не найдена в аккаунте Beget")
+    call("domain/addSubdomainVirtual", {"subdomain": name, "domain_id": dom["id"]})
+
+
+def plan_one(zone, name, ip):
+    fqdn = f"{name}.{zone}"
+    st = get_state(fqdn)
+    if st is None:
+        return {"fqdn": fqdn, "action": "create", "state": None}
+    if st["A"] == [ip] and not st["other"]:
+        return {"fqdn": fqdn, "action": "ok", "state": st}
+    if st["A"] == [ip]:
+        return {"fqdn": fqdn, "action": "conflict", "state": st}
+    if not st["A"] and not st["other"]:
+        return {"fqdn": fqdn, "action": "set", "state": st}
+    return {"fqdn": fqdn, "action": "conflict", "state": st}
+
+
+def describe(p):
+    st = p["state"]
+    cur = "нет записей/поддомена" if st is None else f"A={st['A'] or '-'} другие={st['other'] or '-'}"
+    return f"{p['fqdn']}: {p['action']} (сейчас: {cur})"
+
+
+def apply_one(zone, name, ip, p):
+    fqdn = p["fqdn"]
+    if p["action"] == "ok":
+        return
+    if p["action"] == "conflict":
+        raise DnsError(f"Конфликт: {describe(p)}. Ничего не изменено, нужно решение человека")
+    if p["action"] == "create":
+        create_subdomain(zone, name)
+        st = get_state(fqdn) or {"A": [], "other": []}
+        # у только что созданного поддомена допустима запись по умолчанию Beget
+        if st["other"]:
+            raise DnsError(f"{fqdn}: после создания найдены записи {st['other']}, остановка")
+    call("dns/changeRecords", {"fqdn": fqdn, "records": {"A": [{"priority": 10, "value": ip}]}})
+    st = get_state(fqdn)
+    if not st or st["A"] != [ip]:
+        raise DnsError(f"{fqdn}: после изменения запись не совпала с ожидаемой")
+
+
+def dig(server, fqdn):
+    try:
+        out = subprocess.run(["dig", "+short", "+time=5", "+tries=1", f"@{server}", fqdn, "A"],
+                             capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return None
+    return sorted(l.strip() for l in out.splitlines() if re.match(r"^\d+\.\d+\.\d+\.\d+$", l.strip()))
+
+
+def check_dns(fqdns, ip, wait):
+    if not shutil.which("dig"):
+        raise DnsError("На раннере нет dig: проверка невозможна (это не ошибка DNS)")
+    ok_all = True
+    deadline = time.time() + wait  # один общий срок на все имена
+    for fqdn in fqdns:
+        while True:
+            res = {s: dig(s, fqdn) for s in AUTH_NS + PUBLIC_NS}
+            bad = [s for s, v in res.items() if v != [ip]]
+            if not bad or time.time() >= deadline:
+                break
+            time.sleep(20)
+        for s, v in res.items():
+            print(f"  dig @{s} {fqdn}: {v if v is not None else 'нет ответа'}")
+        if bad:
+            ok_all = False
+            print(f"НЕ ПРОШЛО: {fqdn} не совпал на {', '.join(bad)}")
+        else:
+            print(f"ПРОШЛО: {fqdn} -> {ip} на всех резолверах")
+    return ok_all
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--action", choices=["plan", "apply", "check"], required=True)
+    ap.add_argument("--names", required=True, help="поддомены через запятую, без зоны")
+    ap.add_argument("--ip", default="159.194.252.11")
+    ap.add_argument("--zone", default="echo-ai.tech")
+    ap.add_argument("--wait", type=int, default=0, help="сколько секунд ждать публичные резолверы (check)")
+    a = ap.parse_args(argv)
+    allowed = {z.strip() for z in os.environ.get("ALLOWED_ZONES", "echo-ai.tech").split(",") if z.strip()}
+    try:
+        names = list(dict.fromkeys(n.strip().lower() for n in a.names.split(",") if n.strip()))
+        fqdns = validate(a.zone, names, a.ip, allowed)
+        if a.action == "check":
+            return 0 if check_dns(fqdns, a.ip, a.wait) else 1
+        domains = call("domain/getList") or []  # предпроверка: секреты верны, зона есть
+        if not any(d.get("fqdn") == a.zone for d in domains):
+            raise DnsError(f"Зона {a.zone} не найдена в аккаунте Beget")
+        plans = [plan_one(a.zone, n, a.ip) for n in names]
+        for p in plans:
+            print(describe(p))
+        if a.action == "apply":
+            if any(p["action"] == "conflict" for p in plans):
+                raise DnsError("Есть конфликты, изменения не применялись")
+            for n, p in zip(names, plans):
+                apply_one(a.zone, n, a.ip, p)
+                print(f"{p['fqdn']}: готово")
+        return 0
+    except DnsError as e:
+        print(f"::error::{scrub(str(e))}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

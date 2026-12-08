@@ -1,0 +1,148 @@
+import { useEffect, useState, type ReactElement } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { IS_MOCK } from "../api";
+import { isAdmin, useMe, useSession } from "../auth/session";
+import { AdminBadge, DemoTag, Logo, toast } from "../ui/kit";
+
+const I = (d: string) => (
+  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+export const ICONS = {
+  overview: I("M3 12h4l3-8 4 16 3-8h4"),
+  plug: I("M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4"),
+  brief: I("M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6zM14 3v6h6M8 13h8M8 17h5"),
+  blog: I("M4 4h16v16H4zM8 9h8M8 13h8M8 17h5"),
+  set: I("M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 12h3M18 12h3M12 3v3M12 18v3"),
+  more: I("M4 6h16M4 12h16M4 18h16"),
+  money: I("M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"),
+  users: I("M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"),
+  log: I("M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"),
+};
+
+export interface NavItem {
+  to: string;
+  label: string;
+  icon: ReactElement;
+  end?: boolean;
+  short?: string;
+}
+
+/** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
+export const CLIENT_NAV: NavItem[] = [
+  { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
+  { to: "/settings", label: "Настройки", icon: ICONS.set, short: "Еще" },
+];
+
+/** Раздел админки: другой цвет и значок «Админ». Добавляется только для admin и super_admin. */
+export const ADMIN_NAV: NavItem[] = [];
+
+function Nav({ onNavigate }: { onNavigate?: () => void }) {
+  const me = useMe();
+  return (
+    <nav className="nav" aria-label="Разделы кабинета">
+      {CLIENT_NAV.map((it) => (
+        <NavLink key={it.to} to={it.to} end={it.end} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
+          {it.icon}
+          {it.label}
+        </NavLink>
+      ))}
+      {isAdmin(me.platform_role) && ADMIN_NAV.length > 0 && (
+        <div className="nav-admin" role="group" aria-label="Админка">
+          <div className="nav-title">
+            <span>Админка</span>
+            <AdminBadge />
+          </div>
+          {ADMIN_NAV.map((it) => (
+            <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => `admin ${isActive ? "active" : ""}`}>
+              {it.icon}
+              {it.label}
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </nav>
+  );
+}
+
+export default function Layout() {
+  const me = useMe();
+  const { logout } = useSession();
+  const loc = useLocation();
+  const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
+  const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    setMenu(false);
+  }, [loc.pathname]);
+
+  const project = me.client ? me.client.name : me.user.display_name;
+  const mobile = CLIENT_NAV.slice(0, 4);
+  return (
+    <div className="app">
+      <aside className="side">
+        <Logo to="/" />
+        <div className="project-pill">
+          <b>{project}</b>
+          <span className="mono xs muted">{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</span>
+        </div>
+        <Nav />
+        <div style={{ marginTop: "auto" }} className="stack" >
+          {IS_MOCK && <DemoTag label="Демо-режим" />}
+          <span className="xs muted">{me.user.display_name} · {me.user.yandex_login}</span>
+          <button className="btn sm" onClick={() => void signOut()}>
+            Выйти
+          </button>
+        </div>
+      </aside>
+      <div className="main">
+        <div className="topbar">
+          <div className="row">
+            <button className="btn sm burger" onClick={() => setMenu(true)} aria-label="Открыть меню">
+              {ICONS.more}
+            </button>
+            <span className="small">
+              <b>{project}</b>
+            </span>
+          </div>
+          {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
+        </div>
+        <div className="content">
+          <Outlet />
+        </div>
+      </div>
+      <nav className="mobile-nav" aria-label="Быстрые разделы">
+        {mobile.map((it) => (
+          <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive ? "active" : "")}>
+            {it.icon}
+            {it.short ?? it.label}
+          </NavLink>
+        ))}
+        <a
+          href="#menu"
+          onClick={(e) => {
+            e.preventDefault();
+            setMenu(true);
+          }}
+        >
+          {ICONS.more}Меню
+        </a>
+      </nav>
+      {menu && (
+        <div className="sheet" role="dialog" aria-modal="true" aria-label="Меню кабинета">
+          <div className="row-between">
+            <Logo to="/" />
+            <button className="btn sm" onClick={() => setMenu(false)}>
+              Закрыть
+            </button>
+          </div>
+          <Nav onNavigate={() => setMenu(false)} />
+          <button className="btn" onClick={() => void signOut()}>
+            Выйти
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

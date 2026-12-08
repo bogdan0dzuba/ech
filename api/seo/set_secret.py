@@ -127,7 +127,10 @@ def set_secret(home, name, value):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+    from_stdin = argv[:1] == ["--stdin"]  # доставка из сценария: значение только во входном потоке
+    if from_stdin:
+        del argv[0]
     if len(argv) != 1 or argv[0] not in NAMES:
         print("Укажите только разрешенное имя переменной, без значения.", file=sys.stderr)
         return 2
@@ -135,12 +138,17 @@ def main(argv=None):
         print("Запускайте от echo-deploy, не от root.", file=sys.stderr)
         return 2
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            value = getpass.getpass("Введите значение (скрытый ввод): ")
-            confirmation = getpass.getpass("Повторите значение: ")
-        if value != confirmation:
-            raise SecretError("Значения не совпадают")
+        if from_stdin:
+            if sys.stdin.isatty():
+                raise SecretError("Нужен поток, а не терминал")
+            value = sys.stdin.read(MAX_FILE).removesuffix("\n")
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                value = getpass.getpass("Введите значение (скрытый ввод): ")
+                confirmation = getpass.getpass("Повторите значение: ")
+            if value != confirmation:
+                raise SecretError("Значения не совпадают")
         set_secret(Path.home(), argv[0], value)
     except (SecretError, OSError, EOFError, KeyboardInterrupt, getpass.GetPassWarning):
         print("Ключ не подтвержден: проверьте формат, терминал и права файла.", file=sys.stderr)

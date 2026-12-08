@@ -12,8 +12,10 @@ import warnings
 NAMES = frozenset({
     "PSI_API_KEY", "YANDEX_CLIENT_ID", "YANDEX_CLIENT_SECRET",
     "OAUTH_STATE_KEY", "WORDSTAT_TOKEN", "WORDSTAT_API_KEY",
-    "WORDSTAT_FOLDER_ID", "CONNECTION_ENCRYPTION_KEY",
+    "WORDSTAT_FOLDER_ID",
 })
+# Ключ шифрования токенов клиентов (#48) сюда не входит: этот файл читает ключ CI (echo-deploy),
+# ключ шифрования должен лежать отдельно, например в /etc/echo (root:echo, 0640).
 TOKEN = re.compile(r"[A-Za-z0-9._~+/:=@-]{1,8192}")
 MAX_FILE = 131072
 

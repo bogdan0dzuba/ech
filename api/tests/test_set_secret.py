@@ -33,6 +33,11 @@ class SetSecretTests(unittest.TestCase):
                 s.set_secret(self.home.name, name, value)
         self.assertEqual(self.path.read_text(), "PSI_API_KEY=fixture\n")
 
+    def test_encryption_key_not_allowed_here(self):
+        with self.assertRaises(s.SecretError):
+            s.set_secret(self.home.name, "CONNECTION_ENCRYPTION_KEY", "fixture")
+        self.assertFalse(self.path.exists())
+
     def test_unsafe_permissions_refused(self):
         s.set_secret(self.home.name, "PSI_API_KEY", "fixture")
         self.path.chmod(0o644)

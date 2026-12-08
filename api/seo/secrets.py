@@ -1,4 +1,7 @@
-"""Источники секретов. Значения и исключения источников не попадают в сообщения."""
+"""Источники секретов. FileSource читает отдельный файл с одним значением без изменения байтов.
+
+Общий secrets.env загружается systemd как EnvironmentFile; FileSource не разбирает shell.
+"""
 import os
 import stat
 
@@ -10,7 +13,7 @@ class SecretError(RuntimeError):
 def _value(value):
     if not isinstance(value, str) or not value.strip():
         raise SecretError('Секрет недоступен')
-    return value.strip()
+    return value
 
 
 class EnvironmentSource:

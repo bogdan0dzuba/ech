@@ -16,9 +16,9 @@ class SecretTests(unittest.TestCase):
     def test_file_requires_private_regular_file_and_returns_value(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'token'
-            p.write_text('fixture\n')
+            p.write_text(' fixture \n')
             p.chmod(0o600)
-            self.assertEqual(FileSource(p).get(), 'fixture')
+            self.assertEqual(FileSource(p).get(), ' fixture \n')
             p.chmod(0o640)
             with self.assertRaises(SecretError):
                 FileSource(p).get()

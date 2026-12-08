@@ -32,13 +32,18 @@ export interface NavItem {
 /** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
+  { to: "/articles", label: "Блог", icon: ICONS.blog },
   { to: "/connect", label: "Подключение", icon: ICONS.plug },
   { to: "/brief", label: "Бриф", icon: ICONS.brief },
   { to: "/settings", label: "Настройки", icon: ICONS.set, short: "Еще" },
 ];
 
 /** Раздел админки: другой цвет и значок «Админ». Добавляется только для admin и super_admin. */
-export const ADMIN_NAV: NavItem[] = [];
+export const ADMIN_NAV: NavItem[] = [
+  { to: "/admin/finance", label: "Финансы", icon: ICONS.money },
+  { to: "/admin/users", label: "Пользователи", icon: ICONS.users },
+  { to: "/admin/audit", label: "Журнал", icon: ICONS.log },
+];
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();

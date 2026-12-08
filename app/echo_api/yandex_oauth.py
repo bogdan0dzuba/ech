@@ -73,7 +73,8 @@ def _env(name):
 
 
 class MemoryNonceStore:
-    """Только для тестов. В работе: таблица PostgreSQL (nonce, expires_at), consume = DELETE ... RETURNING."""
+    """Только для тестов. В работе: таблица PostgreSQL использованных nonce (auth_service.DbNonceStore): add ничего не пишет,
+    consume вставляет строку, повтор = конфликт ключа. Так /start не пишет в базу и вход нельзя закрыть потоком запросов."""
 
     def __init__(self):
         self.live = {}
@@ -82,7 +83,7 @@ class MemoryNonceStore:
         self.live = {n: e for n, e in self.live.items() if e > expires_at - 2 * STATE_TTL}  # чистка старых
         self.live[nonce] = expires_at
 
-    def consume(self, nonce, now):
+    def consume(self, nonce, now, expires_at=None):
         """Контракт: одноразово, True только при первом вызове и до expires_at; просроченные строки удалять."""
         expires_at = self.live.pop(nonce, None)
         return expires_at is not None and now <= expires_at
@@ -131,7 +132,7 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
             raise ValueError
         if not hmac.compare_digest(str(data['s']), _session_hash(state_key, session_id)):
             raise ValueError
-        if not store.consume(data['n'], now):
+        if not store.consume(data['n'], now, int(data['e'])):
             raise ValueError
         return data['c']
     except (ValueError, KeyError, TypeError, AttributeError):

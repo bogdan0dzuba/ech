@@ -12,7 +12,7 @@ Python 3.14 (пакет Ubuntu 26.04: https://packages.ubuntu.com/resolute/pytho
 
 ## Вход через Яндекс ID (docs/CABINET.md)
 
-Переменные окружения (на сервере в secrets.env, в репозиторий не попадают): `DATABASE_URL`, `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`, `OAUTH_STATE_KEY` (не короче 32 символов). Необязательные: `ECHO_APP_ORIGIN` (по умолчанию https://app.echo-ai.tech), `ECHO_SIGNUP` (open, allowlist, closed), `ECHO_SIGNUP_ALLOWLIST` (логины Яндекса через запятую), `ECHO_CONSENT_VERSION`, `ECHO_COOKIE_SECURE` (0 только для локальных тестов по http).
-Запуск службы: `uvicorn echo_api.main:app --host 127.0.0.1 --port 8000 --no-access-log` (адреса возврата содержат code и state).
+Переменные окружения (на сервере в secrets.env, в репозиторий не попадают): `DATABASE_URL`, `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET`, `OAUTH_STATE_KEY` (не короче 32 символов). Необязательные: `ECHO_APP_ORIGIN` (по умолчанию https://app.echo-ai.tech), `ECHO_SIGNUP` (closed по умолчанию; allowlist или open включать на сервере только после публикации текстов согласия и оферты), `ECHO_SIGNUP_ALLOWLIST` (логины Яндекса через запятую), `ECHO_CONSENT_VERSION`, `ECHO_COOKIE_SECURE` (0 только для локальных тестов по http).
+Запуск службы: `python -m echo_api` (127.0.0.1:8000, журнал доступа выключен в коде: адреса возврата содержат code и state; службу с журналом доступа не запускать).
 Тесты с базой очищают таблицы, поэтому требуют `ECHO_TESTS_ALLOW_TRUNCATE=1` и одноразовую базу в `DATABASE_URL`; без этого они пропускаются.
 

@@ -13,8 +13,12 @@ class IsolationError(RuntimeError):
     pass
 
 
-def tables_missing_client_id(conn, exempt=('client', 'schema_migrations')):
-    """Вернуть таблицы без колонки client_id NOT NULL (кроме перечисленных). Пусто = схема в порядке."""
+PLATFORM_TABLES = ('client', 'schema_migrations', 'alembic_version', 'app_user', 'user_session', 'oauth_nonce', 'consent')
+
+
+def tables_missing_client_id(conn, exempt=PLATFORM_TABLES):
+    """Вернуть таблицы без колонки client_id NOT NULL (кроме платформенных: люди, сессии, согласия; они не принадлежат клиенту).
+    Пусто = схема в порядке. Новая платформенная таблица добавляется в PLATFORM_TABLES явно, решением в PR."""
     bad = []
     for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
         if name in exempt:

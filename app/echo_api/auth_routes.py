@@ -49,17 +49,15 @@ class StartBody(BaseModel):
 
 
 @router.post("/auth/yandex/start")
-def start(body: StartBody, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+def start(body: StartBody, settings: Settings = Depends(get_settings)):
     """Кабинет вызывает после галочки согласия (fetch с credentials, Origin проверяется) и переходит по `url`."""
     if body.consent is not True:
         return JSONResponse({"error": "consent_required"}, status_code=400)
     flow_id = secrets.token_urlsafe(24)
     try:
         url, nonce = y.start(
-            y.state_key(), client_ref(settings), flow_id, svc.DbNonceStore(db), scopes=y.LOGIN_SCOPES
+            y.state_key(), client_ref(settings), flow_id, svc.NoNonceStore(), scopes=y.LOGIN_SCOPES
         )
-    except svc.AuthError as e:
-        return JSONResponse({"error": e.code}, status_code=503)
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)  # ключи приложения не заданы
     response = JSONResponse({"url": url})

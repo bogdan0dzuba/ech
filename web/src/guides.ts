@@ -1,15 +1,16 @@
 import type { Engine } from "./api/types";
 
-// Идентификаторы инструкций подключения (docs/CABINET.md, раздел 5). Тексты лежат в src/guides/*
-// (отдельная задача), экраны только ссылаются на /guides/<id>.
+// Идентификаторы инструкций = имена файлов в src/guides/*.md (docs/CABINET.md, раздел 5; пишет задача «инструкции»).
 export const GUIDE = {
-  metrikaCreate: "metrika-create",
+  yandexLogin: "yandex-login",
+  metrikaFind: "metrika-find-counter",
+  metrikaCreate: "metrika-create-counter",
   webmasterVerify: "webmaster-verify",
-  accessWordpress: "access-wordpress",
-  accessTilda: "access-tilda",
-  accessBitrix: "access-bitrix",
-  yandexOtherAccount: "yandex-other-account",
-  yandexRevoke: "yandex-revoke",
+  foreignAccount: "foreign-account",
+  wordpress: "wordpress",
+  tilda: "tilda",
+  bitrix: "bitrix",
+  neverShare: "never-share",
 } as const;
 
 export const guideUrl = (id: string) => `/guides/${id}`;
@@ -26,11 +27,11 @@ export const ENGINE_LABEL: Record<Engine, string> = {
 export function accessGuideFor(engine: Engine): string | null {
   switch (engine) {
     case "wordpress":
-      return GUIDE.accessWordpress;
+      return GUIDE.wordpress;
     case "tilda":
-      return GUIDE.accessTilda;
+      return GUIDE.tilda;
     case "bitrix":
-      return GUIDE.accessBitrix;
+      return GUIDE.bitrix;
     default:
       return null;
   }

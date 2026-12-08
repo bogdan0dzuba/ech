@@ -1,29 +1,67 @@
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { CONTACT_URL } from "../config";
-import { EmptyState, PageHead } from "../ui/kit";
+import { getGuide } from "../guides-data";
+import { GUIDE, guideUrl } from "../guides";
+import { Banner, EmptyState, fmtDate, PageHead } from "../ui/kit";
+import { Markdown } from "../ui/Markdown";
 
-// Заглушка страницы инструкции. Тексты и их показ делает задача «инструкции подключения» (web/src/guides/*):
-// она заменяет это содержимое, маршрут и идентификаторы остаются (см. src/guides.ts).
+const ACCESS = new Set<string>([GUIDE.wordpress, GUIDE.tilda, GUIDE.bitrix]);
+
 export default function Guide() {
   const { id } = useParams();
+  const nav = useNavigate();
+  const g = getGuide(id);
+  if (!g) {
+    return (
+      <>
+        <PageHead title="Инструкция" />
+        <EmptyState
+          title="Такой инструкции нет"
+          action={
+            <div className="row">
+              <a className="btn" href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
+                Написать нам
+              </a>
+              <button className="btn ghost" onClick={() => nav(-1)}>
+                Назад
+              </button>
+            </div>
+          }
+        >
+          Возможно, ссылка устарела. Напишите нам, подскажем нужные шаги.
+        </EmptyState>
+      </>
+    );
+  }
   return (
     <>
-      <PageHead title="Инструкция" />
-      <EmptyState
-        title="Эту инструкцию мы еще готовим"
-        action={
-          <div className="row">
-            <a className="btn" href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
-              Написать нам
-            </a>
-            <Link className="btn ghost" to="/connect">
-              Назад к подключению
-            </Link>
-          </div>
-        }
-      >
-        Пока вы можете написать нам, и мы подскажем шаги по вашему случаю. Код инструкции: <span className="mono">{id?.slice(0, 40)}</span>
-      </EmptyState>
+      <PageHead title={g.title} sub={<span className="small">Проверено по справке: {g.checked ? fmtDate(g.checked) : "нет данных"}</span>}>
+        <button className="btn sm" onClick={() => nav(-1)}>
+          Назад
+        </button>
+      </PageHead>
+      {!g.verifiedLive && <Banner kind="warn">Инструкция сверена с официальной справкой, но не на живом интерфейсе. Названия кнопок в вашем кабинете могут отличаться.</Banner>}
+      <section className="card">
+        <Markdown source={g.body.replace(/^#\s.*\n+/, "")} />
+      </section>
+      {ACCESS.has(g.id) && (
+        <Banner kind="info">
+          Что нельзя передавать, написано в <Link to={guideUrl(GUIDE.neverShare)}>отдельной инструкции</Link>.
+        </Banner>
+      )}
+      {g.sources.length > 0 && (
+        <p className="xs faint">
+          Источники:{" "}
+          {g.sources.map((s, i) => (
+            <span key={s}>
+              {i > 0 && ", "}
+              <a href={s} target="_blank" rel="noopener noreferrer">
+                {new URL(s).hostname}
+              </a>
+            </span>
+          ))}
+        </p>
+      )}
     </>
   );
 }

@@ -230,7 +230,7 @@ export default function Connect() {
                   none={
                     <>
                       Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
-                      <Link to={guideUrl(GUIDE.yandexOtherAccount)}>что делать</Link>.
+                      <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
                     </>
                   }
                   value={counter}

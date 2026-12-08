@@ -32,6 +32,8 @@ export interface NavItem {
 /** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
+  { to: "/connect", label: "Подключение", icon: ICONS.plug },
+  { to: "/brief", label: "Бриф", icon: ICONS.brief },
   { to: "/settings", label: "Настройки", icon: ICONS.set, short: "Еще" },
 ];
 
@@ -78,7 +80,7 @@ export default function Layout() {
   }, [loc.pathname]);
 
   const project = me.client ? me.client.name : me.user.display_name;
-  const mobile = CLIENT_NAV.slice(0, 4);
+  const mobile = CLIENT_NAV.slice(0, 3);
   return (
     <div className="app">
       <aside className="side">

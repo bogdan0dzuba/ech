@@ -1,0 +1,78 @@
+name: Проверка настройки сервера
+on:
+  pull_request:
+    paths:
+      - 'ops/bootstrap.sh'
+      - 'ops/README.md'
+      - '.github/workflows/bootstrap-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проверить синтаксис
+        run: bash -n ops/bootstrap.sh
+      - name: Проверить чистую Ubuntu 26.04 с systemd
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          name=echo-bootstrap-test
+          swapdir=$(mktemp -d)
+          cleanup() {
+            local rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              docker exec "$name" systemctl --no-pager status fail2ban.service || true
+              docker exec "$name" journalctl --no-pager -u fail2ban.service -n 40 || true
+            fi
+            docker exec "$name" swapoff /var/lib/echo-swap/swapfile >/dev/null 2>&1 || true
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            sudo rm -rf -- "$swapdir"
+          }
+          trap cleanup EXIT
+          docker build -t echo-bootstrap-test - <<'DOCKER'
+          FROM ubuntu:26.04
+          ENV DEBIAN_FRONTEND=noninteractive
+          ENV container=docker
+          RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus sudo openssh-server ca-certificates && rm -rf /var/lib/apt/lists/*
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/sbin/init"]
+          DOCKER
+          docker run -d --name "$name" --privileged --cgroupns=host \
+            --tmpfs /run --tmpfs /run/lock \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$swapdir:/var/lib/echo-swap" \
+            -v "$GITHUB_WORKSPACE/ops:/work/ops:ro" \
+            echo-bootstrap-test
+          timeout 45 bash -c 'until docker exec echo-bootstrap-test systemctl show -p SystemState >/dev/null 2>&1; do sleep 1; done'
+          docker exec "$name" bash -euc '
+            useradd -m -s /bin/bash echo-deploy
+            bash /work/ops/bootstrap.sh --dry-run
+            test ! -e /etc/echo/database.env
+            test ! -e /opt/echo/bin/deploy-switch
+            echo "Первый запуск"
+            bash /work/ops/bootstrap.sh
+            first=$(sha256sum /etc/echo/database.env)
+            echo "Повторный запуск"
+            bash /work/ops/bootstrap.sh
+            test "$first" = "$(sha256sum /etc/echo/database.env)"
+            test "$(stat -c "%U:%G:%a" /etc/echo/database.env)" = echo:echo:600
+            test "$(stat -c "%u:%g:%a" /opt/echo/bin/deploy-switch)" = 0:0:755
+            test "$(grep -c "^/var/lib/echo-swap/swapfile " /etc/fstab)" -eq 1
+            swapon --show=NAME --noheadings | grep -Fxq /var/lib/echo-swap/swapfile
+            test "$(runuser -u postgres -- psql -Atqc "SHOW listen_addresses;")" = localhost
+            runuser -u postgres -- psql -Atqc "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles WHERE rolname = '\''echo_app'\'';" | grep -qx t
+            ! runuser -u echo-deploy -- sudo -n /usr/bin/id >/dev/null 2>&1
+            ! runuser -u echo-deploy -- test -w /opt/echo/bin/deploy-switch
+            ! runuser -u echo-deploy -- test -r /etc/echo/database.env
+            visudo -c
+            ufw status | grep -q "Status: active"
+            ufw status
+            systemctl is-active postgresql fail2ban caddy
+            echo "Два запуска и проверки прошли; содержимое файла доступа не выводилось"
+          '

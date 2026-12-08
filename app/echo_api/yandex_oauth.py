@@ -4,14 +4,15 @@
 фиксирован и менять его нельзя, https://yandex.ru/dev/id/doc/ru/register-api), права metrika:read и webmaster:hostinfo
 (доступность этих прав для этого типа документацией не подтверждена, проверяется при регистрации).
 Адрес возврата: https://api.echo-ai.tech/auth/yandex/callback (совпадают схема, хост, порт и путь).
-Это ПОДКЛЮЧЕНИЕ АНАЛИТИКИ уже вошедшего в Echo AI клиента, а не вход в Echo AI: клиент определяется сессией кабинета.
+С решения 29 один и тот же поток служит и входом в кабинет (client_ref='login|<версия согласия>'), и подключением аналитики
+(client_ref = id клиента вошедшего пользователя). Человек определяется по yandex_uid из fetch_user_info(), клиент по членству в сессии.
 Секреты берутся из окружения, в журналы и ошибки не попадают. Хранение токенов делает вызывающий код
 (таблица connection, шифрование ключом вне базы); здесь токены только создаются и проверяются.
 """
 import base64
 import hashlib
-import http.client
 import hmac
+import http.client
 import json
 import os
 import secrets
@@ -22,8 +23,10 @@ import urllib.request
 
 AUTHORIZE_URL = 'https://oauth.yandex.ru/authorize'
 TOKEN_URL = 'https://oauth.yandex.ru/token'
+USERINFO_URL = 'https://login.yandex.ru/info?format=json'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/yandex/callback'
-SCOPES = ('metrika:read', 'webmaster:hostinfo')  # минимум для чтения; расширять только решением владельца
+LOGIN_SCOPES = ('login:info',)  # только вход: имя и логин (решение 29)
+SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')  # вход и подключение аналитики (PR 2); расширять только решением владельца
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут
 _SENSITIVE_PARAMS = ('code', 'state', 'access_token', 'refresh_token', 'client_secret')  # сравнение без учета регистра
 
@@ -96,7 +99,7 @@ def _session_hash(state_key, session_id):
     return _sign(state_key, 'session:' + str(session_id))[:22]
 
 
-def start(state_key, client_ref, session_id, store, now=None, client_id=None):
+def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES):
     """Вернуть (url, nonce). Ключ: state_key(). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
 
     client_ref: непрозрачный id клиента из сессии кабинета (не из запроса). session_id: id этой сессии.
@@ -112,7 +115,7 @@ def start(state_key, client_ref, session_id, store, now=None, client_id=None):
     state = body + '.' + _sign(state_key, body)
     query = urllib.parse.urlencode({
         'response_type': 'code', 'client_id': client_id or _env('YANDEX_CLIENT_ID'),
-        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(SCOPES), 'force_confirm': 'yes'})
+        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(scopes), 'force_confirm': 'yes'})
     return AUTHORIZE_URL + '?' + query, nonce
 
 
@@ -148,21 +151,55 @@ def _http_post(url, data, headers):
         raise OAuthError('Яндекс OAuth недоступен') from None
 
 
-def _token_call(data, client_id, client_secret, post, now, old_refresh=None):
+def _http_get(url, headers):
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        code = e.code
+        e.close()
+        raise OAuthError('Яндекс ID HTTP ' + str(code)) from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise OAuthError('Яндекс ID недоступен') from None
+
+
+class YandexUser:
+    def __init__(self, uid, login, display_name):
+        self.uid, self.login, self.display_name = uid, login, display_name
+
+    def __repr__(self):  # без персональных данных в журналах
+        return 'YandexUser(uid=%s)' % self.uid
+
+
+def fetch_user_info(access_token, get=_http_get):
+    """Кто вошел: id, логин, имя (право login:info). Формат ответа login.yandex.ru/info по документации, на живом токене не проверен."""
+    reply = get(USERINFO_URL, {'Authorization': 'OAuth ' + access_token})
+    try:
+        uid, login = str(reply['id']).strip(), str(reply['login']).strip()
+        if not uid or not login or len(uid) > 64 or len(login) > 128:
+            raise ValueError
+        name = str(reply.get('display_name') or reply.get('real_name') or login).strip()[:200]
+        return YandexUser(uid, login, name or login)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise OAuthError('Неожиданный ответ Яндекс ID') from None
+
+
+def _token_call(data, client_id, client_secret, post, now, old_refresh=None, required=SCOPES):
     basic = base64.b64encode((client_id + ':' + client_secret).encode()).decode()
     reply = post(TOKEN_URL, data, {'Authorization': 'Basic ' + basic, 'Content-Type': 'application/x-www-form-urlencoded'})
     try:
         granted = reply.get('scope')
-        if granted is not None and not set(SCOPES) <= set(granted.split()):
+        if granted is not None and not set(required) <= set(granted.split()):
             raise OAuthError('Выданы не все нужные права')  # токены остаются у Яндекса: клиент отзывает их в настройках Яндекс ID; формат scope проверить на живом токене (#31). scope приходит только если выдано меньше запрошенного
         return Tokens(reply['access_token'], reply.get('refresh_token') or old_refresh, int(now) + int(reply['expires_in']), granted)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise OAuthError('Неожиданный ответ Яндекс OAuth') from None
 
 
-def exchange_code(code, post=_http_post, now=None):
+def exchange_code(code, post=_http_post, now=None, required=SCOPES):
     now = now if now is not None else time.time()
-    return _token_call({'grant_type': 'authorization_code', 'code': code}, _env('YANDEX_CLIENT_ID'), _env('YANDEX_CLIENT_SECRET'), post, now)
+    return _token_call({'grant_type': 'authorization_code', 'code': code}, _env('YANDEX_CLIENT_ID'), _env('YANDEX_CLIENT_SECRET'), post, now, required=required)
 
 
 def refresh(refresh_token, post=_http_post, now=None):

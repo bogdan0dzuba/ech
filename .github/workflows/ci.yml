@@ -28,6 +28,7 @@ jobs:
         working-directory: app
     env:
       DATABASE_URL: postgresql+psycopg://echo:echo_ci_test_only@127.0.0.1:5432/echo
+      ECHO_TESTS_ALLOW_TRUNCATE: '1'  # тесты очищают таблицы: только в одноразовой базе CI
     steps:
       - uses: actions/checkout@v4
         with:

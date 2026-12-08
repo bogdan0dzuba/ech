@@ -1,0 +1,304 @@
+"""Ручные проверки внешних интеграций на сервере (Refs #32, #34, #37, #38). Только стандартная библиотека.
+
+Запуск: python3 -I api/seo/integrations_check.py <команда>. Запускает сценарий integrations.yml от echo-deploy.
+Ключи читаются из ~/.config/echo-ai/secrets.env и не печатаются; тела ошибочных ответов не печатаются.
+Платные запросы Вордстата идут только через общий журнал расходов (spend_guard).
+"""
+import base64
+import contextlib
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import sqlite3
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from seo import set_secret, spend_guard, wordstat  # noqa: E402
+
+CLIENT = 'echo-ai'
+RUSSIA = '225'
+PAUSE = 13  # секунд между платными запросами: предел ограничителя 5 в минуту
+STATE = Path.home() / '.local/state/echo-ai'
+COUNTER = '114964106'
+SITE = 'https://echo-ai.tech/'
+SEED = Path(__file__).with_name('ledger_seed.json')  # платные запросы 09.12.2026 с Mac mini до запуска на сервере
+
+
+class CheckError(RuntimeError):
+    pass
+
+
+def secret(name):
+    directory = os.open(Path.home() / '.config/echo-ai', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        value = set_secret.load(directory).get(name)
+    finally:
+        os.close(directory)
+    if not value:
+        raise CheckError('На сервере не задано: ' + name)
+    return value
+
+
+def state_dir(*parts):
+    path = STATE.joinpath(*parts)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def open_ledger(path):
+    connection = sqlite3.connect(path, isolation_level=None, timeout=30)
+    os.chmod(path, 0o600)
+    return spend_guard.SqliteLedger(connection)
+
+
+def save(folder, name, payload):
+    now = dt.datetime.now(dt.timezone.utc)
+    path = state_dir(folder) / f'{now:%Y%m%dT%H%M%S%fZ}-{name}.json'
+    with open(path, 'x', encoding='utf-8') as stream:
+        json.dump({'fetched_at': now.isoformat(), 'data': payload}, stream, ensure_ascii=False)
+    os.chmod(path, 0o600)
+
+
+def check_limit():
+    """Проверка ограничителя на этом сервере без сети: временная копия настоящего журнала добивается до 100 руб."""
+    now = dt.datetime.now(dt.timezone.utc)
+    real = open_ledger(state_dir() / 'wordstat.sqlite')
+    month = real.since(spend_guard._month_start(now))
+    spent = sum(spend_guard.PRICE_RUB_PER_1000[row[0]] for row in month)
+    free = (spend_guard.RUB_CAP_MILLI - spent) // spend_guard.PRICE_RUB_PER_1000['GetTop']
+    print(f'расход этого месяца по настоящему журналу, руб.: {spent / 1000:.3f} ({len(month)} запросов); '
+          f'до 100 руб. еще {free} запросов GetTop')
+    calls = []
+    with tempfile.TemporaryDirectory() as tmp:
+        ledger = open_ledger(Path(tmp) / 'test.sqlite')
+        old = max(now - dt.timedelta(minutes=5), spend_guard._month_start(now))
+        with ledger.transaction():
+            for method, _, client_id in month:
+                ledger.add(method, old, client_id)
+            for _ in range(free):
+                ledger.add('GetTop', old, 'other-client')
+        client = wordstat.WordstatClient(ledger, 'test', lambda: 'test', transport=lambda *a: calls.append(a))
+        try:
+            client.call(CLIENT, 'GetTop', {'phrase': 'test'})
+        except spend_guard.BudgetExceeded as error:
+            print('отказ до вызова при 100 руб. с учетом уже потраченного:', error)
+        else:
+            raise CheckError('Ограничитель пропустил запрос сверх бюджета')
+        ledger.conn.close()
+    if calls:
+        raise CheckError('Был сетевой вызов сверх бюджета')
+    print('сетевых вызовов при отказе: 0')
+
+
+def seed_ledger():
+    """Перенести в серверный журнал уже оплаченные запросы. Повторный запуск ничего не добавляет."""
+    ledger = open_ledger(state_dir() / 'wordstat.sqlite')
+    added = 0
+    with ledger.transaction():
+        have = {(m, at.isoformat(), c) for m, at, c in ledger.since(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))}
+        for row in json.loads(SEED.read_text(encoding='utf-8')):
+            at = dt.datetime.fromisoformat(row['at'])
+            if (row['method'], at.isoformat(), row['client_id']) not in have:
+                ledger.add(row['method'], at, row['client_id'])
+                added += 1
+    now = dt.datetime.now(dt.timezone.utc)
+    print(f'перенесено записей: {added}; расход этого месяца, руб.: {spend_guard.spent_rub(ledger, now):.3f}')
+
+
+def saved_responses():
+    for path in sorted(state_dir('wordstat').glob('*.json')):
+        yield json.loads(path.read_text(encoding='utf-8'))
+
+
+def export():
+    """Сохраненные ответы Вордстата и журнал расходов (копия вне сервера) одним JSON, без ключей и folderId."""
+    ledger = open_ledger(state_dir() / 'wordstat.sqlite')
+    rows = [{'method': m, 'at': at.isoformat(), 'client_id': c}
+            for m, at, c in ledger.since(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))]
+    print(json.dumps({'ledger': rows, 'responses': list(saved_responses())}, ensure_ascii=False, indent=1))
+
+
+def month_shift(day, months):
+    index = day.year * 12 + day.month - 1 + months
+    return dt.date(index // 12, index % 12 + 1, 1)
+
+
+def cached(method, params):
+    """Ответ на тот же запрос, полученный в этом календарном месяце: за него второй раз не платим."""
+    month = f'{dt.datetime.now(dt.timezone.utc):%Y-%m}'
+    for record in saved_responses():
+        if record['fetched_at'].startswith(month) and record['data']['request'] == params \
+                and ('period' in params) == (method == 'GetDynamics'):
+            return record['data']['response']
+    return None
+
+
+def wordstat_call(client, method, phrase):
+    params = {'phrase': phrase, 'regions': [RUSSIA], 'devices': ['DEVICE_ALL']}
+    today = dt.datetime.now(dt.timezone.utc).date()
+    if method == 'GetDynamics':
+        end = month_shift(today, 0) - dt.timedelta(days=1)
+        params.update(period='PERIOD_MONTHLY', fromDate=f'{month_shift(today, -12)}T00:00:00Z',
+                      toDate=f'{end}T00:00:00Z')
+    else:
+        params['numPhrases'] = '200'  # цена за запрос, а не за число фраз в ответе
+    payload = cached(method, params)
+    if payload is None:
+        time.sleep(PAUSE)
+        payload = client.call(CLIENT, method, params)  # при ошибке исключение: без повторов
+        save('wordstat', method, {'request': params, 'response': payload})
+    if method == 'GetDynamics':
+        points = payload.get('results') or []
+        last = points[-1] if points else {}
+        print(f'GetDynamics | {phrase} | точек {len(points)} | последняя {str(last.get("date", "нет данных"))[:10]} '
+              f'{last.get("count", "нет данных")} | {wordstat.data_freshness(payload, today)}')
+    else:
+        print(f'GetTop | {phrase} | за 30 дней: {payload.get("totalCount", "нет данных")}')
+
+
+def plan_phrases():
+    text = (Path(__file__).resolve().parents[2] / 'docs/CONTENT-PLAN-echo-ai.md').read_text(encoding='utf-8')
+    return [m.group(1).strip() for m in re.finditer(r'^\| \d+ \| \d \| ([^|]+?) \|', text, re.M)]
+
+
+def pilot():
+    phrases = plan_phrases()
+    if len(phrases) != 30:  # пустой или разросшийся план не должен молча менять число платных запросов
+        raise CheckError(f'В плане ожидалось 30 фраз, найдено {len(phrases)}')
+    run_wordstat(phrases)
+
+
+def run_wordstat(phrases):
+    key = secret('WORDSTAT_API_KEY')
+    ledger = open_ledger(state_dir() / 'wordstat.sqlite')
+    client = wordstat.WordstatClient(ledger, secret('WORDSTAT_FOLDER_ID'), lambda: key)
+    for phrase in phrases:
+        for method in ('GetDynamics', 'GetTop'):
+            wordstat_call(client, method, phrase)
+    now = dt.datetime.now(dt.timezone.utc)
+    print(f'расход этого месяца, руб.: {spend_guard.spent_rub(ledger, now):.3f} из 100')
+
+
+def fetch(url, headers, data=None):
+    """Код ответа и разобранный JSON. Переадресации выключены, чтобы заголовок с ключом не ушел дальше."""
+    request = urllib.request.Request(url, headers=headers, data=data)
+    try:
+        with urllib.request.build_opener(wordstat._NoRedirect).open(request, timeout=120) as reply:
+            return reply.status, json.loads(reply.read(20_000_000))
+    except urllib.error.HTTPError as error:
+        with contextlib.closing(error):
+            try:
+                body = json.loads(error.read(100_000))
+            except ValueError:
+                body = {}
+        return error.code, body if isinstance(body, dict) else {}
+    except (OSError, ValueError):
+        raise CheckError('Сервис недоступен или ответ не JSON') from None
+
+
+def machine_codes(body):
+    """Только машинные коды ошибки Google (вида API_KEY_IP_ADDRESS_BLOCKED), без текстов."""
+    error = body.get('error') if isinstance(body.get('error'), dict) else {}
+    found = [error.get('status')] + [d.get('reason') for d in error.get('details', []) if isinstance(d, dict)]
+    return [c for c in found if isinstance(c, str) and re.fullmatch(r'[A-Z_]{3,60}', c)]
+
+
+def psi():
+    original = socket.getaddrinfo  # ключ ограничен IPv4 сервера, поэтому ходим только по IPv4
+    socket.getaddrinfo = lambda host, port, family=0, *rest: original(host, port, socket.AF_INET, *rest)
+    query = urllib.parse.urlencode({'url': SITE, 'strategy': 'mobile', 'category': 'performance'})
+    code, body = fetch('https://pagespeedonline.googleapis.com/pagespeedonline/v5/runPagespeed?' + query,
+                       {'X-Goog-Api-Key': secret('PSI_API_KEY')})
+    if code != 200:
+        raise CheckError(f'PageSpeed HTTP {code} {machine_codes(body)}')
+    save('pagespeed', 'mobile', body)
+    result = body.get('lighthouseResult', {})
+    score = result.get('categories', {}).get('performance', {}).get('score')
+    print(f'PageSpeed HTTP 200 | {SITE} mobile | performance: '
+          f'{"нет данных" if score is None else round(score * 100)} | {result.get("fetchTime", "нет данных")}')
+
+
+def token_request(code):
+    basic = base64.b64encode(f'{secret("YANDEX_CLIENT_ID")}:{secret("YANDEX_CLIENT_SECRET")}'.encode()).decode()
+    return fetch('https://oauth.yandex.ru/token', {'Authorization': 'Basic ' + basic},
+                 urllib.parse.urlencode({'grant_type': 'authorization_code', 'code': code}).encode())
+
+
+def yandex_app():
+    """Пара ClientID и Secret: на заведомо неверный код Яндекс отвечает invalid_grant, если пара верна."""
+    code, body = token_request('0000000')
+    error = body.get('error')
+    print(f'oauth.yandex.ru/token HTTP {code}, error={error if error in KNOWN_ERRORS else "другое"}')
+    if error not in ('invalid_grant', 'bad_verification_code'):
+        raise CheckError('Пара ClientID и Secret не подтверждена')
+    print('ClientID и Secret приняты Яндексом (токен не выдавался)')
+
+
+KNOWN_ERRORS = ('invalid_grant', 'bad_verification_code', 'invalid_client', 'invalid_request', 'unauthorized_client')
+
+
+def yandex_live():
+    """Одноразовый код из stdin: токен только в памяти, чтение счетчика и Вебмастера, затем токен забывается."""
+    code = sys.stdin.read(100).strip()
+    if not re.fullmatch(r'[A-Za-z0-9]{6,32}', code):
+        raise CheckError('Нет кода подтверждения')
+    status, body = token_request(code)
+    token = body.get('access_token')
+    if status != 200 or not token:
+        raise CheckError(f'Токен не получен, HTTP {status}')
+    print('токен получен, права:', body.get('scope', 'нет данных'))
+    auth = {'Authorization': 'OAuth ' + token}
+    status, data = fetch(f'https://api-metrika.yandex.net/management/v1/counter/{COUNTER}', auth)
+    print(f'Метрика, счетчик {COUNTER}: HTTP {status}, сайт {data.get("counter", {}).get("site", "нет данных")}')
+    failed = status != 200
+    status, data = fetch(f'https://api-metrika.yandex.net/management/v1/counter/{COUNTER}/goals', auth)
+    print(f'Метрика, цели: HTTP {status}, число {len(data["goals"]) if "goals" in data else "нет данных"}')
+    failed = failed or status != 200
+    status, data = fetch('https://api.webmaster.yandex.net/v4/user', auth)
+    user = data.get('user_id')
+    print(f'Вебмастер, пользователь: HTTP {status}')
+    failed = failed or status != 200 or not user
+    if user:
+        status, data = fetch(f'https://api.webmaster.yandex.net/v4/user/{int(user)}/hosts', auth)
+        # Печатается только наш сайт: остальные сайты аккаунта в журнал не попадают.
+        ours = [h for h in data.get('hosts', []) if 'echo-ai.tech' in h.get('ascii_host_url', '')]
+        print(f'Вебмастер, сайты: HTTP {status}, echo-ai.tech: '
+              + (', '.join(f'подтвержден={h.get("verified")}' for h in ours) or 'не найден'))
+        failed = failed or status != 200
+    if failed:
+        raise CheckError('Не все запросы прошли')
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    commands = {
+        'limit': check_limit,
+        'seed-ledger': seed_ledger,
+        'wordstat-export': export,
+        'wordstat-smoke': lambda: run_wordstat(['SEO для малого бизнеса']),
+        'wordstat-pilot': pilot,
+        'psi': psi,
+        'yandex-app': yandex_app,
+        'yandex-live': yandex_live,
+    }
+    if len(argv) != 1 or argv[0] not in commands:
+        print('Команды: ' + ', '.join(commands), file=sys.stderr)
+        return 2
+    try:
+        commands[argv[0]]()
+    except (CheckError, wordstat.WordstatError, spend_guard.BudgetExceeded, set_secret.SecretError, OSError) as error:
+        print('ОШИБКА:', type(error).__name__ if isinstance(error, OSError) else error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

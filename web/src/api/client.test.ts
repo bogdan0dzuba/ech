@@ -44,8 +44,18 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(init.body as string)).toEqual({ data: { company: "A" } });
   });
 
-  it("ссылка входа несет согласие consent=1", () => {
-    expect(createHttpApi("https://api.test").loginUrl()).toBe("https://api.test/auth/yandex/start?consent=1");
+  it("вход: POST с согласием, переходим только на https-адрес Яндекса", async () => {
+    const f = vi.fn().mockResolvedValue(json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
+    expect(await createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).toBe("https://oauth.yandex.ru/authorize?x=1");
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/auth/yandex/start");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ consent: true });
+  });
+
+  it.each(["https://evil.example/yandex.ru", "http://oauth.yandex.ru/a", "javascript:alert(1)", "https://notyandex.ru/a"])("чужой адрес входа %s не открываем", async (u) => {
+    const f = vi.fn().mockResolvedValue(json({ url: u }));
+    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).rejects.toMatchObject({ code: "bad_login_url" });
   });
 
   it("401 на любом запросе кроме проверки входа сообщает «сессия закончилась»", async () => {

@@ -120,15 +120,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
 
   return {
-    loginUrl: () => `${location.origin}/?mock_login=1`,
+    startLogin: async () => `${location.origin}/?mock_login=1`,
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
       return {
-        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov" },
-        client: { id: "c1", name: "ВентПром", slug: "ventprom" },
-        platform_role: state.scenario === "admin" ? "super_admin" : "client",
-        membership_role: "owner",
+        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov", platform_role: state.scenario === "admin" ? "super_admin" : "client" },
+        client: { id: "c1", name: "ВентПром", slug: "ventprom", role: "owner" },
         connections: [state.connection],
         site: state.site,
       };

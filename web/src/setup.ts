@@ -21,7 +21,7 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null }): Set
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
   const site = me.site;
   const bySite = (ok: boolean, what: string): Pick<SetupStep, "state" | "note"> => {
-    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: ya?.status === "revoked" ? "Доступ к Яндексу отозван: подключите заново" : yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Сначала войдите через Яндекс ID" };
+    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: ya?.status === "revoked" ? "Доступ к Яндексу отозван: подключите заново" : yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Нужен доступ к Метрике и Вебмастеру: подключите Яндекс в настройках" };
     return ok ? { state: "done", note: what } : { state: "todo", note: "Выберите в мастере подключения" };
   };
   return [

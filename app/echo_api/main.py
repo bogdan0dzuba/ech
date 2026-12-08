@@ -1,8 +1,10 @@
 import os
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import api_routes, auth_routes
 from echo_api.config import get_settings
@@ -24,6 +26,17 @@ async def guard(request: Request, call_next):
     if path.startswith(("/api/", "/auth/")):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException):
+    """Ошибки одной формы {"error": код}: ее читает кабинет (web/src/api/client.ts)."""
+    return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError):
+    return JSONResponse({"error": "invalid_request"}, status_code=422)  # без разбора полей и значений
 
 
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.

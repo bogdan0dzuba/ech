@@ -96,7 +96,7 @@ def test_login_stores_encrypted_tokens(web, db, gw):
     assert TOKEN not in "".join(raw)
     assert crypto.decrypt(c.access_token_enc, c.client_id, "yandex", "access") == TOKEN
     me = web.get("/api/me")
-    assert me.json()["connections"][0]["status"] == "active"
+    assert me.json()["connections"][0]["status"] == "connected"
     assert TOKEN not in me.text and "REFRESH-TOKEN" not in me.text
 
 
@@ -192,8 +192,8 @@ def test_discover_finds_and_suggests(web, db, gw, api):
     r = web.post("/api/connections/yandex/discover", headers=H)
     body = r.json()
     assert r.status_code == 200 and api.tokens_seen == [TOKEN, TOKEN]
-    assert [c["id"] for c in body["metrika"]["items"] if c["suggested"]] == [11]
-    assert [h["host_id"] for h in body["webmaster"]["items"] if h["suggested"]] == ["https:example.ru:443"]
+    assert [c["id"] for c in body["metrika"]["items"] if c["suggested"]] == ["11"]  # id строкой, как в типах web/
+    assert [h["id"] for h in body["webmaster"]["items"] if h["suggested"]] == ["https:example.ru:443"]
     assert TOKEN not in r.text
 
 
@@ -202,7 +202,7 @@ def test_discover_partial_failure_does_not_hide_other_source(web, db, gw, api):
     api.webmaster_error = "unavailable"
     body = web.post("/api/connections/yandex/discover", headers=H).json()
     assert body["metrika"]["status"] == "ok" and len(body["metrika"]["items"]) == 2
-    assert body["webmaster"] == {"status": "error", "code": "unavailable", "items": []}
+    assert body["webmaster"] == {"status": "error", "error": "unavailable", "items": []}
     assert db.scalar(select(Connection)).status == "active"
 
 
@@ -210,9 +210,9 @@ def test_discover_token_rejected_marks_needs_action(web, db, gw, api):
     sign_in(web)
     api.metrika_error = "token_rejected"
     body = web.post("/api/connections/yandex/discover", headers=H).json()
-    assert body["metrika"]["code"] == "token_rejected"
+    assert body["metrika"]["error"] == "token_rejected"
     assert db.scalar(select(Connection)).status == "needs_action"
-    assert web.get("/api/me").json()["connections"][0]["status"] == "needs_action"
+    assert web.get("/api/me").json()["connections"][0]["status"] == "action_required"
 
 
 def test_discover_without_connection(web, db, gw, api):
@@ -286,7 +286,7 @@ def test_clients_are_isolated(web, db, gw, api):
     other = TestClient(app, follow_redirects=False)
     sign_in(other)
     me = other.get("/api/me").json()
-    assert me["site"] is None and me["connections"] == []
+    assert me["site"] is None and me["connections"] == [] and me["membership_role"] == "owner"
     # токен чужого клиента не используется
     assert other.post("/api/connections/yandex/discover", headers=H).status_code == 409
     assert other.delete("/api/connections/yandex", headers=H).status_code == 204
@@ -336,13 +336,25 @@ def test_bad_site_urls_rejected(web, db, gw, raw):
     assert count(db, Site) == 0
 
 
+def test_errors_have_one_shape(web, db, gw):
+    assert web.get("/api/me").json() == {"error": "unauthorized"}
+    sign_in(web)
+    assert web.put("/api/site", json={"url": "localhost"}, headers=H).json() == {"error": "bad_url"}
+    assert web.put("/api/site", json={"engine": "tilda"}, headers=H).json() == {"error": "invalid_request"}
+    bad = {"url": "a.ru", "metrika_counter_id": "x"}
+    assert web.put("/api/site", json=bad, headers=H).json() == {"error": "bad_counter"}
+
+
 def test_site_other_validation_and_update(web, db, gw):
     sign_in(web)
     assert web.put("/api/site", json={"url": "a.ru", "engine": "joomla"}, headers=H).status_code == 422
-    assert web.put("/api/site", json={"url": "a.ru", "metrika_counter_id": -5}, headers=H).status_code == 422
+    for bad in (-5, "abc", "1.5", 0, "1_000", "+5", " 11 ", "１１", True, "9" * 21, 2**60):
+        assert web.put("/api/site", json={"url": "a.ru", "metrika_counter_id": bad}, headers=H).status_code == 422
+    r = web.put("/api/site", json={"url": "a.ru", "metrika_counter_id": 11}, headers=H)
+    assert r.json()["metrika_counter_id"] == "11"
     assert web.put("/api/site", json={"url": "a.ru"}).status_code == 403
     web.put("/api/site", json={"url": "a.ru"}, headers=H)
-    full = {"engine": "tilda", "metrika_counter_id": 11, "webmaster_host_id": "https:b.ru:443"}
+    full = {"engine": "tilda", "metrika_counter_id": "11", "webmaster_host_id": "https:b.ru:443"}
     r = web.put("/api/site", json={"url": "b.ru", **full}, headers=H)
     assert r.json() == {"url": "https://b.ru", **full}
     assert count(db, Site) == 1

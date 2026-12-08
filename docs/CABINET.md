@@ -41,7 +41,7 @@ Google на сайте нет: с 07.07.2026 российским сайтам �
 | site (PR 2) | id, client_id NOT NULL, url, engine (wordpress, tilda, bitrix, other, unknown), metrika_counter_id, webmaster_host_id |
 | brief (PR 4) | client_id (один бриф на клиента), data (поля по ARCHITECTURE.md), updated_at, updated_by |
 
-Изоляция: все клиентские таблицы имеют `client_id NOT NULL`; клиент для запроса берется из membership сессии, не из параметров запроса; тест «пользователь A не видит данные клиента B» обязателен в каждом PR с клиентскими данными. Токены шифруются AES-GCM ключом `TOKEN_ENC_KEY` из secrets.env (вне базы), в ответах API и журналах их нет.
+Изоляция: все клиентские таблицы имеют `client_id NOT NULL`; клиент для запроса берется из membership сессии, не из параметров запроса; тест «пользователь A не видит данные клиента B» обязателен в каждом PR с клиентскими данными. Токены шифруются AES-256-GCM ключом `TOKEN_ENC_KEY` (32 байта в base64url) из окружения службы, а не из базы; ключ лежит в отдельном файле `/etc/echo/token.env` (root:echo, 0640), который служба читает вторым `EnvironmentFile`; в `secrets.env` (его читает ключ CI) и в репозиторий он не попадает; шифртекст привязан к клиенту, сервису и полю, в ответах API и журналах их нет.
 
 ## 4. API (контракт для экранов)
 Все ответы JSON, ошибки вида `{"error": "код"}` без секретов. Сессия из cookie.
@@ -51,8 +51,9 @@ Google на сайте нет: с 07.07.2026 российским сайтам �
 | POST /auth/yandex/start, тело `{"consent": true}` | проверяет Origin и согласие (ссылкой по GET согласие не дать), ставит cookie состояния, отвечает `{"url": "<адрес Яндекса>"}`; кабинет делает `fetch` с `credentials: include` и переходит по `url`. Ошибки JSON: 400 consent_required, 503 busy или oauth_failed | 1 |
 | GET /auth/yandex/callback | принимает ответ Яндекса, создает аккаунт или входит, ставит сессию, переводит на `ECHO_APP_ORIGIN` (при ошибке с `?auth_error=<код>`: denied, oauth_failed, signup_closed, disabled) | 1 |
 | POST /auth/logout | закрывает сессию | 1 |
-| GET /api/me | пользователь, клиент, роль, статусы подключений | 1 |
-| POST /api/connections/yandex/discover | ищет счетчики Метрики и сайты Вебмастера на токене клиента; ответ по источникам отдельно, сбой одного не прячет другой | 2 |
+| GET /api/me | форма как тип `Me` в web/src/api/types.ts: user, client, platform_role, membership_role, connections (статусы connected, action_required, revoked), site | 1, 2 |
+| POST /api/connections/yandex/start | подключить Метрику и Вебмастер вошедшему клиенту (в том числе другим Яндекс-аккаунтом, вход не меняется); ответ `{"url"}`, возврат на `ECHO_APP_ORIGIN/?connected=1` или `?connect_error=denied\|scopes_missing\|session_expired\|storage\|oauth_failed` | 2 |
+| POST /api/connections/yandex/discover | ищет счетчики Метрики и сайты Вебмастера на токене клиента; `{metrika, webmaster}`, у каждого `status` ok, none или error (`error`: token_rejected, unavailable), `items` с полем `suggested` (совпадает с сайтом клиента); сбой одного не прячет другой; 409 `not_connected` или `reconnect_needed` | 2 |
 | PUT /api/site | адрес сайта, движок, выбранные счетчик и сайт Вебмастера | 2 |
 | DELETE /api/connections/yandex | отзыв у нас (токены стираются); отзыв у Яндекса клиент делает в настройках Яндекс ID, инструкция на экране | 2 |
 | GET и PUT /api/brief | бриф, сохранение частями | 4 |

@@ -1,11 +1,12 @@
 """Клиентский API кабинета (/api/*). Клиент берется из членства пользователя в сессии, не из запроса."""
 import re
 from ipaddress import ip_address
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -52,7 +53,7 @@ def _site_view(site):
     return {
         "url": site.url,
         "engine": site.engine,
-        "metrika_counter_id": site.metrika_counter_id,
+        "metrika_counter_id": None if site.metrika_counter_id is None else str(site.metrika_counter_id),
         "webmaster_host_id": site.webmaster_host_id,
     }
 
@@ -63,14 +64,16 @@ def _site(db, client_id):
 
 @router.get("/me")
 def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Форма ответа совпадает с типом Me в web/src/api/types.ts."""
     return {
         "user": {
             "id": str(cur.user.id),
             "display_name": cur.user.display_name,
             "yandex_login": cur.user.yandex_login,
-            "platform_role": cur.user.platform_role,
         },
-        "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug, "role": cur.role},
+        "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
+        "platform_role": cur.user.platform_role,
+        "membership_role": cur.role,
         "connections": connections.summary(connections.get(db, cur.client.id)),
         "site": _site_view(_site(db, cur.client.id)),
     }
@@ -90,11 +93,21 @@ def connect_start(cur: Current = Depends(current)):
     return response
 
 
-def _discover_part(fn, token):
+def _discover_part(fn, token, convert):
+    """Форма источника как SourceResult в web/src/api/types.ts: ok, none (пусто), error."""
     try:
-        return {"status": "ok", "items": fn(token)}
+        items = [convert(x) for x in fn(token)]
     except ApiError as e:
-        return {"status": "error", "code": e.code, "items": []}
+        return {"status": "error", "error": e.code, "items": []}
+    return {"status": "ok" if items else "none", "items": items}
+
+
+def _counter(c):
+    return {"id": str(c["id"]), "name": c["name"], "site": c["site"]}
+
+
+def _host(h):
+    return {"id": h["host_id"], "url": h["url"], "verified": h["verified"]}
 
 
 @router.post("/connections/yandex/discover")
@@ -112,9 +125,9 @@ def discover(
         token = connections.access_token(db, conn, gateway)
     except (y.OAuthError, crypto.CryptoError):
         return JSONResponse({"error": "reconnect_needed"}, status_code=409)
-    metrika = _discover_part(api.metrika_counters, token)
-    webmaster = _discover_part(api.webmaster_hosts, token)
-    if "token_rejected" in (metrika.get("code"), webmaster.get("code")):
+    metrika = _discover_part(api.metrika_counters, token, _counter)
+    webmaster = _discover_part(api.webmaster_hosts, token, _host)
+    if "token_rejected" in (metrika.get("error"), webmaster.get("error")):
         connections.mark_needs_action(db, conn)
     site = _site(db, cur.client.id)
     wanted = host_of(site.url) if site else ""
@@ -158,10 +171,22 @@ def normalize_site_url(raw: str) -> str:
     return "https://" + host
 
 
+def _counter_id(value):
+    """Номер счетчика: только цифры (число или строка), не больше 2**53. Пусто или None: без счетчика."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not (isinstance(value, int) or re.fullmatch(r"[0-9]{1,16}", value)):
+        raise HTTPException(422, "bad_counter")
+    number = int(value)
+    if not 0 < number < 2**53:
+        raise HTTPException(422, "bad_counter")
+    return number
+
+
 class SiteBody(BaseModel):
     url: str = Field(max_length=300)
     engine: str = "unknown"
-    metrika_counter_id: int | None = Field(default=None, gt=0, lt=2**53)
+    metrika_counter_id: StrictInt | Annotated[StrictStr, Field(max_length=20)] | None = None
     webmaster_host_id: str | None = Field(default=None, max_length=300)
 
 
@@ -173,12 +198,13 @@ def put_site(body: SiteBody, cur: Current = Depends(current), db: Session = Depe
         url = normalize_site_url(body.url)
     except ValueError:
         raise HTTPException(422, "bad_url") from None
+    counter = _counter_id(body.metrika_counter_id)
     site = _site(db, cur.client.id)
     if site is None:
         site = Site(client_id=cur.client.id, url=url)
         db.add(site)
     site.url, site.engine = url, body.engine
-    site.metrika_counter_id, site.webmaster_host_id = body.metrika_counter_id, body.webmaster_host_id
+    site.metrika_counter_id, site.webmaster_host_id = counter, body.webmaster_host_id or None
     site.updated_at = now()
     db.commit()
     return _site_view(site)

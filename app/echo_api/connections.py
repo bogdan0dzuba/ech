@@ -90,13 +90,17 @@ def revoke(db: Session, client_id) -> bool:
     return True
 
 
+# имена статусов кабинета (web/src/api/types.ts)
+STATUS_VIEW = {"active": "connected", "needs_action": "action_required", "revoked": "revoked"}
+
+
 def summary(conn: Connection | None):
     if conn is None:
         return []
     return [
         {
             "provider": conn.provider,
-            "status": conn.status,
+            "status": STATUS_VIEW[conn.status],
             "scopes": conn.scopes.split(),
             "updated_at": _aware(conn.updated_at).isoformat(),
         }

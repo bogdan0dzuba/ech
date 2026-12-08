@@ -49,8 +49,9 @@ def test_first_login_creates_user_client_membership_consents(web, db, gw):
     me = web.get("/api/me")
     assert me.status_code == 200
     body = me.json()
-    assert body["user"]["yandex_login"] == "ivan" and body["client"]["role"] == "owner"
-    assert [c["status"] for c in body["connections"]] == ["active"]
+    assert body["user"]["yandex_login"] == "ivan" and body["membership_role"] == "owner"
+    assert body["platform_role"] == "client" and set(body["user"]) == {"id", "display_name", "yandex_login"}
+    assert [c["status"] for c in body["connections"]] == ["connected"]
 
 
 def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
@@ -227,11 +228,11 @@ def test_users_see_only_their_client(web, db, gw):
 
 def test_role_is_read_from_database_on_each_request(web, db):
     sign_in(web)
-    assert web.get("/api/me").json()["user"]["platform_role"] == "client"
+    assert web.get("/api/me").json()["platform_role"] == "client"
     user = db.scalar(select(AppUser))
     user.platform_role = "admin"
     db.commit()
-    assert web.get("/api/me").json()["user"]["platform_role"] == "admin"
+    assert web.get("/api/me").json()["platform_role"] == "admin"
 
 
 def test_flood_of_start_requests_does_not_block_login(web, db):

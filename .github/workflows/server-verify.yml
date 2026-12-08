@@ -1,0 +1,72 @@
+name: Независимая проверка сервера
+
+# Только чтение. Часть 1 по HTTPS из интернета (без секретов). Часть 2 по SSH под echo-deploy:
+# службы, порты, права каталогов, ограниченный sudo. Ничего не устанавливает, значения секретов не читает.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  https:
+    name: HTTPS четырех доменов
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Сертификаты и ответы
+        shell: bash
+        run: |
+          set +e
+          fail=0
+          for d in echo-ai.tech www.echo-ai.tech app.echo-ai.tech api.echo-ai.tech; do
+            echo "== $d"
+            out=$(curl -sS -m 20 -o /dev/null -w '%{http_code} verify=%{ssl_verify_result} redirect=%{redirect_url}' "https://$d/" 2>&1)
+            echo "https: $out"
+            curl -sS -m 15 -o /dev/null -w 'http->https: %{http_code} %{redirect_url}\n' "http://$d/" 2>&1
+            echo | openssl s_client -connect "$d:443" -servername "$d" 2>/dev/null | openssl x509 -noout -issuer -enddate 2>&1
+            case "$out" in *verify=0*) ;; *) fail=1 ;; esac
+          done
+          echo "== заголовки главной"
+          curl -sSI -m 20 https://echo-ai.tech/ | grep -iE '^(HTTP|strict-transport|x-content|referrer|x-frame|server|via)' || true
+          echo "== version.txt"
+          curl -sS -m 20 -w '\ncode=%{http_code}\n' https://echo-ai.tech/version.txt || true
+          exit $fail
+  ssh:
+    name: Состояние сервера по SSH (чтение)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Проверить службы, порты, права, sudo
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -uo pipefail
+          umask 077
+          dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$dir/known_hosts"
+          ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" 'bash -s' <<'REMOTE'
+          echo "== пользователь"; id
+          echo "== службы"
+          for u in caddy postgresql fail2ban ufw unattended-upgrades; do
+            printf '%s active=%s enabled=%s\n' "$u" "$(systemctl is-active $u.service 2>&1)" "$(systemctl is-enabled $u.service 2>&1)"
+          done
+          echo "== слушающие порты (адрес:порт)"; ss -ltnH | awk '{print $4}' | sort -u
+          echo "== PostgreSQL только локально?"; ss -ltnH | awk '$4 ~ /:5432$/ {print $4}'
+          echo "== права (владелец режим путь)"
+          stat -c '%U:%G %a %n' /opt/echo /opt/echo/bin /opt/echo/releases /opt/echo/shared /etc/echo /var/lib/echo /var/backups/echo /var/log/echo-deploy /opt/echo/bin/deploy-switch /etc/sudoers.d/echo-deploy /etc/caddy/Caddyfile /var/lib/echo-swap/swapfile 2>&1
+          echo "== доступ к файлу пароля базы (отказ ожидается)"; stat -c '%U:%G %a %n' /etc/echo/database.env 2>&1
+          echo "== sudo echo-deploy"; sudo -n -l 2>&1 | sed -n '/may run/,$p' | head -20
+          echo "== версия релиза"; sudo -n /opt/echo/bin/deploy-switch status 2>&1
+          echo "== SSH: вход root и пароли (только директивы)"
+          grep -hiE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+          echo "== подкачка и диск"; swapon --show; df -h / | tail -1; free -h | head -2
+          echo "== Python и PostgreSQL"; python3 --version; psql --version 2>&1 | head -1; caddy version 2>&1 | head -1
+          REMOTE

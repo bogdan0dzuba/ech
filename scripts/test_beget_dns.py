@@ -1,0 +1,117 @@
+import os
+import unittest
+from unittest import mock
+
+import beget_dns as b
+
+IP = "159.194.252.11"
+
+
+class Fake:
+    """Подмена call(): хранит записи в памяти и пишет журнал вызовов."""
+    def __init__(self, subs=None):
+        self.subs = subs or {}  # fqdn -> {"A": [...], "CNAME": [...]}
+        self.log = []
+
+    def __call__(self, method, data=None):
+        self.log.append((method, data))
+        if method == "domain/getList":
+            return [{"id": 1, "fqdn": "echo-ai.tech"}]
+        if method == "domain/getSubdomainList":
+            return [{"fqdn": k} for k in self.subs]
+        if method == "dns/getData":
+            if data["fqdn"] not in self.subs:
+                raise b.DnsError("dns/getData: нет такого")
+            return {"records": {t: [{"value": v} for v in vs] for t, vs in self.subs[data["fqdn"]].items()}}
+        if method == "domain/addSubdomainVirtual":
+            self.subs[f"{data['subdomain']}.echo-ai.tech"] = {"A": ["10.0.0.1"]}
+            return True
+        if method == "dns/changeRecords":
+            self.subs[data["fqdn"]] = {"A": [r["value"] for r in data["records"]["A"]]}
+            return True
+        raise AssertionError(method)
+
+    def changes(self):
+        return [d for m, d in self.log if m == "dns/changeRecords"]
+
+
+def run(fake, *args):
+    with mock.patch.object(b, "call", fake):
+        return b.main(list(args))
+
+
+class T(unittest.TestCase):
+    def test_validate_rejects(self):
+        for bad in ["", "@", "a.b", "-x", "A_b", "echo-ai.tech"]:
+            with self.assertRaises(b.DnsError):
+                b.validate("echo-ai.tech", [bad], IP, {"echo-ai.tech"})
+        with self.assertRaises(b.DnsError):
+            b.validate("other.ru", ["app"], IP, {"echo-ai.tech"})
+        with self.assertRaises(b.DnsError):
+            b.validate("echo-ai.tech", ["app"], "999.1.1.1", {"echo-ai.tech"})
+        with self.assertRaises(b.DnsError):
+            b.validate("echo-ai.tech", ["app"], "::1", {"echo-ai.tech"})
+
+    def test_create_and_set(self):
+        f = Fake()
+        self.assertEqual(run(f, "--action", "apply", "--names", "app,api"), 0)
+        self.assertEqual(f.subs["app.echo-ai.tech"]["A"], [IP])
+        self.assertEqual(f.subs["api.echo-ai.tech"]["A"], [IP])
+        self.assertEqual({d["fqdn"] for d in f.changes()}, {"app.echo-ai.tech", "api.echo-ai.tech"})
+
+    def test_idempotent(self):
+        f = Fake({"app.echo-ai.tech": {"A": [IP]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "app"), 0)
+        self.assertEqual(f.changes(), [])
+
+    def test_conflict_changes_nothing(self):
+        f = Fake({"app.echo-ai.tech": {"A": ["1.2.3.4"]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "app,api"), 1)
+        self.assertEqual(f.changes(), [])
+        self.assertNotIn("api.echo-ai.tech", f.subs)
+
+    def test_cname_conflict(self):
+        f = Fake({"app.echo-ai.tech": {"CNAME": ["x.example.com"]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "app"), 1)
+        self.assertEqual(f.changes(), [])
+
+    def test_plan_is_readonly(self):
+        f = Fake()
+        self.assertEqual(run(f, "--action", "plan", "--names", "app"), 0)
+        self.assertEqual(f.changes(), [])
+        self.assertFalse([m for m, _ in f.log if m == "domain/addSubdomainVirtual"])
+
+    def test_only_a_records_sent_and_only_subdomain(self):
+        f = Fake()
+        run(f, "--action", "apply", "--names", "app")
+        for d in f.changes():
+            self.assertEqual(list(d["records"]), ["A"])
+            self.assertNotEqual(d["fqdn"], "echo-ai.tech")
+
+    def test_duplicates_and_getdata_error(self):
+        f = Fake()
+        self.assertEqual(run(f, "--action", "apply", "--names", "app,app,api"), 0)
+        self.assertEqual(len([m for m, _ in f.log if m == "domain/addSubdomainVirtual"]), 2)
+        g = Fake({"app.echo-ai.tech": {"A": [IP]}})
+        orig = g.__call__
+        def boom(method, data=None):
+            if method == "dns/getData":
+                raise b.DnsError("dns/getData: таймаут")
+            return orig(method, data)
+        self.assertEqual(run(boom, "--action", "apply", "--names", "app"), 1)
+        self.assertFalse([m for m, _ in g.log if m == "domain/addSubdomainVirtual"])
+
+    def test_scrub(self):
+        with mock.patch.dict(os.environ, {"BEGET_LOGIN": "user1", "BEGET_API_PASSWORD": "s3cr3tpw"}):
+            out = b.scrub("ошибка s3cr3tpw для user1")
+            self.assertNotIn("s3cr3tpw", out)
+            self.assertNotIn("user1", out)
+
+    def test_missing_secrets(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(b.DnsError):
+                b.secrets()
+
+
+if __name__ == "__main__":
+    unittest.main()

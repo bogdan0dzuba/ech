@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleDecision, ArticleDetail } from "../api/types";
+import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { ARTICLE_STATUS } from "../ui/status";
@@ -20,7 +21,7 @@ function Body({ a }: { a: ArticleDetail }) {
   );
 }
 
-function Decision({ a, onDone }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void }) {
+function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
   const api = useApi();
   const [mode, setMode] = useState<"idle" | "revision" | "reject">("idle");
   const [comment, setComment] = useState("");
@@ -36,7 +37,10 @@ function Decision({ a, onDone }: { a: ArticleDetail; onDone: (a: ArticleDetail) 
       toast(done);
       onDone(next);
     } catch (e) {
-      setError(e instanceof Error && "code" in e && (e as { code: string }).code === "not_in_review" ? "Статья уже не ждет решения: обновите страницу." : errorText(e));
+      if (e instanceof ApiRequestError && e.code === "not_in_review") {
+        setError("Статья уже не ждет решения. Обновляем.");
+        onStale();
+      } else setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -94,10 +98,12 @@ export default function ArticleView() {
   const api = useApi();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
+  // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
+  const shown = override && override.id === id ? override : null;
 
   if (q.status === "loading") return (<><PageHead title="Статья" /><LoadingBlock rows={6} label="Загружаем статью" /></>);
   if (q.status === "error") {
-    const notFound = "status" in q.error && (q.error as { status: number }).status === 404;
+    const notFound = q.error instanceof ApiRequestError && q.error.status === 404;
     return (
       <>
         <PageHead title="Статья" />
@@ -106,7 +112,7 @@ export default function ArticleView() {
       </>
     );
   }
-  const a = override ?? q.data;
+  const a = shown ?? q.data;
   const st = ARTICLE_STATUS[a.status];
   return (
     <>
@@ -118,7 +124,7 @@ export default function ArticleView() {
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {a.status === "in_review" && <Decision a={a} onDone={setOverride} />}
+      {a.status === "in_review" && <Decision a={a} onDone={setOverride} onStale={() => { setOverride(null); q.retry(); }} />}
     </>
   );
 }

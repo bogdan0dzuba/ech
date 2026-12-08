@@ -4,6 +4,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = new URL("../dist/assets/", import.meta.url).pathname;
+// Код админки живет только в чанке AdminApp-*.js: в остальных файлах его быть не должно.
+const adminMarkers = ["Раздел администратора", "audit_log"];
 const banned = ["echo-mock-state", "ventprom.example", "mock_login", "Демо-режим"];
 import { existsSync } from "node:fs";
 if (!existsSync(dir)) {
@@ -13,7 +15,9 @@ if (!existsSync(dir)) {
 let bad = 0;
 for (const f of readdirSync(dir).filter((x) => x.endsWith(".js"))) {
   const text = readFileSync(join(dir, f), "utf8");
+  if (!f.startsWith("AdminApp-")) for (const m of adminMarkers) if (text.includes(m)) { console.error(`dist/assets/${f}: код админки вне чанка AdminApp («${m}»)`); bad++; }
   for (const b of banned) if (text.includes(b)) { console.error(`dist/assets/${f}: найдено «${b}»`); bad++; }
 }
 if (bad) process.exit(1);
-console.log("боевая сборка чистая: демо-кода и демо-данных нет");
+if (!readdirSync(dir).some((x) => x.startsWith("AdminApp-"))) { console.error("нет отдельного чанка AdminApp-*.js"); process.exit(1); }
+console.log("боевая сборка чистая: демо-кода нет, админка в отдельном чанке");

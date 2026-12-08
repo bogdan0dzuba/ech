@@ -29,6 +29,7 @@ export default function Home() {
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
   const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null });
   const stepLinks = STEP_LINKS;
+  const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;
@@ -73,13 +74,13 @@ export default function Home() {
         </div>
         <div className="row-between">
           <p className="small muted">
-            {articles.status === "ready"
-              ? articles.data.filter((a) => a.status === "in_review").length > 0
-                ? `Ждут вашего решения: ${articles.data.filter((a) => a.status === "in_review").length}.`
-                : "Статей, которые ждут вашего решения, нет."
-              : articles.status === "error"
+            {waiting === null
+              ? articles.status === "error"
                 ? "Нет данных: не удалось загрузить статьи."
-                : "Загружаем…"}
+                : "Загружаем…"
+              : waiting > 0
+                ? `Ждут вашего решения: ${waiting}.`
+                : "Статей, которые ждут вашего решения, нет."}
           </p>
           <Link className="btn sm" to="/articles">
             Открыть блог

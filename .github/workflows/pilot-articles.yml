@@ -1,0 +1,72 @@
+name: Пилот статей через шлюз Beget
+
+on:
+  workflow_dispatch:
+    inputs:
+      only_family:
+        description: "Семейство: gemini-flash (по умолчанию), запасной claude-sonnet, контроль deepseek-pro"
+        required: false
+        default: ""
+      judge_model:
+        description: "Модель-корректор (пусто = без нее, ошибки языка считает ревьюер)"
+        required: false
+        default: ""
+      max_requests:
+        description: "Потолок запросов к шлюзу за запуск"
+        required: false
+        default: "8"
+
+permissions: {}
+
+jobs:
+  generate:
+    name: Генерация (есть секрет, нет прав на запись)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Запуск пилота
+        env:
+          BEGET_AI_KEY: ${{ secrets.BEGET_AI_KEY }}
+          ONLY_FAMILY: ${{ inputs.only_family }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+        run: |
+          if [ -z "$BEGET_AI_KEY" ]; then echo "::error::Не задан секрет BEGET_AI_KEY"; exit 1; fi
+          echo "::add-mask::$BEGET_AI_KEY"
+          python3 -I pilot/run_pilot.py
+          cat pilot/out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pilot-out
+          path: pilot/out/
+
+  publish-drafts:
+    name: Черновики в ветку (есть запись, нет секрета)
+    needs: generate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pilot-out
+          path: pilot-out
+      - name: Сохранить черновики в ветку (не в main, на сайт не публикуются)
+        env:
+          ONLY_FAMILY: ${{ inputs.only_family }}
+        run: |
+          set -e
+          mkdir -p content/echo-ai/drafts
+          cp pilot-out/*.md pilot-out/results.json content/echo-ai/drafts/
+          git config user.name "echo-ai-pilot"; git config user.email "pilot@users.noreply.github.com"
+          git checkout -b "pilot/echo-ai-drafts-${GITHUB_RUN_ID}"
+          git add -f content/echo-ai/drafts
+          git commit -m "Черновики пилота ${ONLY_FAMILY:-gemini-flash} (запуск ${GITHUB_RUN_ID})"
+          git push origin HEAD

@@ -61,5 +61,40 @@ jobs:
           node-version: '24'
       - name: Установить зависимости
         run: npm ci
-      - name: Собрать кабинет
+      - name: Проверить типы и собрать кабинет
         run: npm run build
+      - name: Тесты кабинета
+        run: npm test
+      - name: В боевой сборке нет демо-кода
+        run: npm run check:bundle
+  e2e:
+    name: Кабинет в браузере (демо-API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Браузер для проверки
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Запустить демо-кабинет и пройти e2e
+        run: |
+          npm run dev:mock > /tmp/vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:5174/ >/dev/null && break; sleep 1; done
+          BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots
+      - name: Скриншоты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cabinet-screens
+          path: web/e2e/shots
+          if-no-files-found: ignore

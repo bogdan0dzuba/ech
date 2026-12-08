@@ -1,0 +1,39 @@
+import type { Connection, Me } from "./api/types";
+
+export type StepState = "done" | "todo" | "attention";
+export interface SetupStep {
+  id: "login" | "site" | "metrika" | "webmaster" | "access" | "brief";
+  title: string;
+  state: StepState;
+  /** Что видит клиент под названием шага. */
+  note: string;
+}
+
+export function yandex(me: Me): Connection | undefined {
+  return me.connections.find((c) => c.provider === "yandex");
+}
+
+/** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
+export function computeSteps(me: Me, opts: { briefFilled: boolean | null }): SetupStep[] {
+  const ya = yandex(me);
+  const yaOk = ya?.status === "connected";
+  const yaBad = ya && (ya.status === "error" || ya.status === "action_required");
+  const site = me.site;
+  const bySite = (ok: boolean, what: string): Pick<SetupStep, "state" | "note"> => {
+    if (!yaOk) return { state: yaBad ? "attention" : "todo", note: yaBad ? "Нужно действие: проверьте подключение Яндекса" : "Сначала войдите через Яндекс ID" };
+    return ok ? { state: "done", note: what } : { state: "todo", note: "Выберите в мастере подключения" };
+  };
+  return [
+    { id: "login", title: "Вход через Яндекс ID", state: "done", note: `Вы вошли как ${me.user.yandex_login}` },
+    { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
+    { id: "metrika", title: "Яндекс Метрика", ...bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`) },
+    { id: "webmaster", title: "Яндекс Вебмастер", ...bySite(Boolean(site?.webmaster_host_id), "Сайт выбран") },
+    { id: "access", title: "Доступ к сайту для публикации", state: "todo", note: "Инструкция под ваш движок сайта" },
+    {
+      id: "brief",
+      title: "Бриф о компании",
+      state: opts.briefFilled ? "done" : "todo",
+      note: opts.briefFilled === null ? "Нет данных" : opts.briefFilled ? "Заполнен" : "Расскажите о компании, услугах и тоне текстов",
+    },
+  ];
+}

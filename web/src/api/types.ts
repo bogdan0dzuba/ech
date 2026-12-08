@@ -1,0 +1,151 @@
+// Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
+// Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
+// ее нужно подтвердить в PR с серверной частью (см. web/docs/CONTRACT.md).
+
+export type PlatformRole = "client" | "admin" | "super_admin";
+export type MembershipRole = "owner" | "member";
+
+/** Статус подключения: не подключено, подключено, нужно действие, ошибка, отозвано. */
+export type ConnectionStatus = "not_connected" | "connected" | "action_required" | "error" | "revoked";
+
+export interface Connection {
+  provider: "yandex";
+  status: ConnectionStatus;
+  /** Выданные права, например metrika:read, webmaster:hostinfo, login:info. */
+  scopes: string[];
+  /** Когда статус последний раз менялся (ISO). Нет данных = null. */
+  updated_at: string | null;
+}
+
+export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown";
+
+export interface Site {
+  url: string;
+  engine: Engine;
+  metrika_counter_id: string | null;
+  webmaster_host_id: string | null;
+}
+
+/** GET /api/me (CABINET.md: пользователь, клиент, роль, статусы подключений). Форма полей: ПРЕДЛОЖЕНИЕ. */
+export interface Me {
+  user: { id: string; display_name: string; yandex_login: string };
+  client: { id: string; name: string; slug: string } | null;
+  platform_role: PlatformRole;
+  membership_role: MembershipRole | null;
+  connections: Connection[];
+  site: Site | null;
+}
+
+export interface MetrikaCounter {
+  id: string;
+  name: string;
+  /** Адрес сайта, на который поставлен счетчик. */
+  site: string;
+}
+export interface WebmasterHost {
+  id: string;
+  url: string;
+  verified: boolean;
+}
+/** Каждый источник отвечает отдельно: сбой одного не прячет другой. */
+export type SourceResult<T> =
+  | { status: "ok"; items: T[] }
+  | { status: "none"; items: [] }
+  | { status: "error"; error: string; items: [] };
+export interface DiscoverResponse {
+  metrika: SourceResult<MetrikaCounter>;
+  webmaster: SourceResult<WebmasterHost>;
+}
+
+export interface SiteInput {
+  url: string;
+  engine: Engine;
+  metrika_counter_id: string | null;
+  webmaster_host_id: string | null;
+}
+
+/** Поля брифа по docs/ARCHITECTURE.md, «Бриф клиента». Сохранение частями. */
+export const BRIEF_FIELDS = [
+  "company",
+  "services",
+  "price_note",
+  "audience",
+  "regions",
+  "competitors",
+  "tone",
+  "banned_words",
+  "facts",
+  "goal",
+  "contact_name",
+  "contact_phone",
+  "contact_email",
+] as const;
+export type BriefField = (typeof BRIEF_FIELDS)[number];
+export type BriefData = Partial<Record<BriefField, string>>;
+export interface Brief {
+  data: BriefData;
+  updated_at: string | null;
+}
+
+/** Статусы статьи: docs/ARCHITECTURE.md. */
+export type ArticleStatus =
+  | "draft"
+  | "in_review"
+  | "approved"
+  | "scheduled"
+  | "published"
+  | "revision_requested"
+  | "rejected"
+  | "failed";
+
+/** ПРЕДЛОЖЕНИЕ: в CABINET.md раздела про статьи нет. GET /api/articles. */
+export interface ArticleSummary {
+  id: string;
+  slug: string;
+  title: string;
+  status: ArticleStatus;
+  /** Планируемая или фактическая дата публикации (ISO), если есть. */
+  publish_at: string | null;
+  updated_at: string;
+}
+/** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
+export interface ArticleDetail extends ArticleSummary {
+  meta_description: string;
+  /** Блоки: h2, h3, p, ul. Текст без разметки, экранируется при показе. */
+  blocks: { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }[];
+  /** Комментарий клиента к последней просьбе о правках. */
+  client_comment: string | null;
+}
+export type ArticleDecision =
+  | { decision: "approve" }
+  | { decision: "request_revision"; comment: string }
+  | { decision: "reject"; comment: string };
+
+export interface ApiError {
+  error: string;
+}
+
+/** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
+export interface Api {
+  /** Адрес для перехода на вход через Яндекс ID. */
+  loginUrl(): string;
+  me(): Promise<Me | null>;
+  logout(): Promise<void>;
+  discover(): Promise<DiscoverResponse>;
+  saveSite(input: SiteInput): Promise<Site>;
+  revokeYandex(): Promise<void>;
+  getBrief(): Promise<Brief>;
+  saveBrief(patch: BriefData): Promise<Brief>;
+  listArticles(): Promise<ArticleSummary[]>;
+  getArticle(id: string): Promise<ArticleDetail>;
+  decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+}
+
+export class ApiRequestError extends Error {
+  constructor(
+    public code: string,
+    public status: number,
+  ) {
+    super(code);
+  }
+}

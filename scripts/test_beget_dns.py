@@ -106,7 +106,7 @@ class T(unittest.TestCase):
         import urllib.error
         err = urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(b"denied for user1 pw s3cr3tpw"))
         with mock.patch.dict(os.environ, {"BEGET_LOGIN": "user1", "BEGET_API_PASSWORD": "s3cr3tpw"}):
-            with mock.patch("urllib.request.urlopen", side_effect=err):
+            with mock.patch.object(b.OPENER, "open", side_effect=err):
                 with self.assertRaises(b.DnsError) as cm:
                     b.call("domain/getList")
         msg = str(cm.exception)

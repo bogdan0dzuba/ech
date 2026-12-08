@@ -35,6 +35,15 @@ class DnsError(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Редиректы не следуем: пароль не должен уйти на другой адрес; код и Location покажем в ошибке."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def secrets():
     login = os.environ.get("BEGET_LOGIN", "")
     pw = os.environ.get("BEGET_API_PASSWORD", "")
@@ -60,7 +69,7 @@ def call(method, data=None):
     }).encode()
     req = urllib.request.Request(API + method, data=body)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with OPENER.open(req, timeout=30) as r:
             resp = json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         snippet = ""
@@ -68,7 +77,9 @@ def call(method, data=None):
             snippet = scrub(e.read(300).decode("utf-8", "replace")).replace("\n", " ")
         except Exception:
             pass
-        raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}; ответ: {snippet or 'пусто'}")
+        loc = e.headers.get("Location") if getattr(e, "headers", None) else None
+        loc = f"; Location: {scrub(loc.split('?')[0])}" if loc else ""
+        raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}{loc}; ответ: {snippet or 'пусто'}")
     except urllib.error.URLError as e:
         raise DnsError(scrub(f"{method}: нет соединения ({type(e.reason).__name__}: {e.reason})"))
     except Exception as e:  # JSON и прочее

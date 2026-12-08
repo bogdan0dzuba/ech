@@ -51,6 +51,11 @@ jobs:
       - name: Тесты скрипта
         working-directory: scripts
         run: python3 -I -m unittest discover -s . -q
+      - name: Диагностика доступа к api.beget.com (без секретов)
+        run: |
+          curl -sS -m 20 -o /dev/null -D - "https://api.beget.com/api/domain/getList" | head -12 || true
+          echo "--- curl -L, максимум 3 перехода"
+          curl -sS -m 20 -L --max-redirs 3 -o /dev/null -w "code=%{http_code} url=%{url_effective} redirects=%{num_redirects}\n" "https://api.beget.com/api/domain/getList" || true
       - name: ${{ inputs.action }}
         env:
           BEGET_LOGIN: ${{ secrets.BEGET_LOGIN }}

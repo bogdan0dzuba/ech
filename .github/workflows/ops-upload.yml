@@ -1,0 +1,45 @@
+name: Передать ops на сервер
+
+# Кладет проверенный архив ops/ в домашний каталог echo-deploy и печатает ОДНУ команду для root.
+# Ничего на сервере не устанавливает и не меняет, кроме файла ~/echo-ops.tar.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Архив ops и контрольная сумма
+        id: pack
+        run: |
+          bash -n ops/bootstrap.sh ops/deploy-switch
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf echo-ops.tar ops/bootstrap.sh ops/deploy-switch ops/Caddyfile
+          echo "hash=$(sha256sum echo-ops.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Загрузить на сервер (проверка ключа сервера обязательна)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -i ~/.ssh/id_deploy echo-ops.tar "$SSH_USER@$SSH_HOST:echo-ops.tar"
+      - name: Команда для root
+        run: |
+          {
+            echo "### Команда для запуска от root (одна строка)"
+            echo '```'
+            echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/bootstrap.sh"
+            echo '```'
+            echo "Сначала можно добавить --dry-run в конец: покажет план без изменений."
+          } >> "$GITHUB_STEP_SUMMARY"

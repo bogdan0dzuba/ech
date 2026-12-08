@@ -1,0 +1,74 @@
+# Управляется ops/bootstrap.sh (метка echo-managed). Правки только через репозиторий.
+# HTTPS: Caddy сам получает и продлевает сертификаты Let's Encrypt (порты 80 и 443 открыты).
+{
+	# Без адреса почты: сертификаты работают без него.
+	servers {
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+(security) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+		-Server
+	}
+	encode zstd gzip
+}
+
+www.echo-ai.tech {
+	redir https://echo-ai.tech{uri} permanent
+}
+
+echo-ai.tech {
+	import security
+	root * /opt/echo/current/site
+	@norelease not file /index.html
+	handle @norelease {
+		header Cache-Control "no-store"
+		respond "Сайт готовится к запуску." 503
+	}
+	handle {
+		@assets path /assets/* /styles.css /favicon.svg /og.png
+		header @assets Cache-Control "public, max-age=86400"
+		header /version.txt Cache-Control "no-store"
+		file_server
+	}
+	handle_errors {
+		@404 expression {err.status_code} == 404
+		handle @404 {
+			rewrite * /404.html
+			file_server
+		}
+	}
+}
+
+app.echo-ai.tech {
+	import security
+	header X-Robots-Tag "noindex, nofollow"
+	root * /opt/echo/current/web
+	@nocabinet not file /index.html
+	handle @nocabinet {
+		header Cache-Control "no-store"
+		respond "Кабинет скоро откроется." 503
+	}
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+api.echo-ai.tech {
+	import security
+	header X-Robots-Tag "noindex, nofollow"
+	# echo-api (FastAPI) слушает только локальный адрес. Пока службы нет, ответ 502.
+	reverse_proxy 127.0.0.1:8000 {
+		health_uri /health
+		health_interval 10s
+	}
+}

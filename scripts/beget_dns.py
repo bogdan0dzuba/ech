@@ -78,7 +78,7 @@ def call(method, data=None):
         except Exception:
             pass
         loc = e.headers.get("Location") if getattr(e, "headers", None) else None
-        loc = f"; Location: {scrub(loc.split('?')[0])}" if loc else ""
+        loc = f"; Location: {scrub(loc)}" if loc else ""
         raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}{loc}; ответ: {snippet or 'пусто'}")
     except urllib.error.URLError as e:
         raise DnsError(scrub(f"{method}: нет соединения ({type(e.reason).__name__}: {e.reason})"))

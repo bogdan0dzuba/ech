@@ -28,6 +28,8 @@ check_release() {
   [[ -d "$dir" && ! -L "$dir" ]] || die "релиз $id не найден"
   [[ -f "$dir/site/index.html" ]] || die "в релизе нет site/index.html"
   [[ "$(realpath -e -- "$dir")" == "$ROOT/releases/$id" ]] || die "релиз вне каталога релизов"
+  # Caddy идет по симлинкам: ссылка внутри релиза могла бы открыть ключи Caddy и другие файлы.
+  [[ -z "$(find "$dir" -type l -print -quit)" ]] || die "в релизе есть симлинки"
 }
 point() {  # атомарное переключение симлинка current
   local id=$1 tmp=$ROOT/.current.$$

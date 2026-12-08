@@ -28,6 +28,10 @@ done
 # релиз-симлинк отвергается
 ln -s "$T/releases/$B" "$T/releases/$(printf 'd%.0s' {1..40})"
 "$T/ds" switch "$(printf 'd%.0s' {1..40})" 2>/dev/null && fail "принят симлинк-релиз" || true
+# симлинк внутри релиза отвергается
+F=$(printf 'f%.0s' {1..40}); mkdir -p "$T/releases/$F/site"; echo x > "$T/releases/$F/site/index.html"
+ln -s /etc "$T/releases/$F/site/leak"
+"$T/ds" switch "$F" 2>/dev/null && fail "принят релиз с симлинком" || true
 # релиз без site/index.html отвергается
 mkdir "$T/releases/$(printf 'e%.0s' {1..40})"
 "$T/ds" switch "$(printf 'e%.0s' {1..40})" 2>/dev/null && fail "принят пустой релиз" || true

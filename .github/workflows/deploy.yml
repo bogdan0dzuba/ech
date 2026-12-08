@@ -35,7 +35,8 @@ env:
 jobs:
   build:
     name: Сборка
-    if: ${{ !inputs.rollback }}
+    # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md).
+    if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -54,6 +55,14 @@ jobs:
           cache-dependency-path: site/package-lock.json
       - name: Тесты и сборка сайта
         working-directory: site
+        # Открытие индексации и контакты задает владелец переменными репозитория (Settings > Variables), без правки workflow.
+        env:
+          SITE_INDEX: ${{ vars.SITE_INDEX }}
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
+          CONTACT_TELEGRAM: ${{ vars.CONTACT_TELEGRAM }}
+          OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
+          OPERATOR_INN: ${{ vars.OPERATOR_INN }}
+          METRIKA_ID: ${{ vars.METRIKA_ID }}
         run: |
           npm ci
           npm test
@@ -121,6 +130,10 @@ jobs:
       - name: Откат при сбое
         if: ${{ failure() && steps.health.outcome == 'failure' }}
         run: |
+          if [ "$PREV" = "$SHA" ]; then
+            echo "::error::Проверка не прошла у уже текущего релиза $SHA: откат на старый релиз не делаю, нужен человек"
+            exit 1
+          fi
           ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch rollback"
           RETRIES=6 DELAY=5 ops/check-health.sh "$PREV" || echo "::error::После отката проверка не пройдена, нужен человек"
           echo "### Откат выполнен: релиз $SHA не прошел проверку, возврат на $PREV" >> "$GITHUB_STEP_SUMMARY"
@@ -149,7 +162,7 @@ jobs:
 
   rollback:
     name: Ручной откат
-    if: ${{ inputs.rollback }}
+    if: ${{ inputs.rollback && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 10
@@ -172,6 +185,8 @@ jobs:
           chmod 600 ~/.ssh/config
       - name: Откат и проверка
         run: |
+          prev=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^previous=//p')
+          [ -n "$prev" ] || { echo "::error::Предыдущего релиза нет, откатывать некуда"; exit 1; }
           ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch rollback"
           want=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p')
           ops/check-health.sh "${want:-none}"

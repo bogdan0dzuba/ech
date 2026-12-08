@@ -40,7 +40,7 @@ esac
 id echo-deploy >/dev/null 2>&1 || fail "сначала создайте и проверьте SSH-пользователя echo-deploy"
 [[ $(id -u echo-deploy) -ne 0 ]] || fail "echo-deploy не должен быть root"
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" && -f "$src/sudoers-echo-deploy" ]] || fail "рядом со скриптом нет Caddyfile и deploy-switch (нужен весь каталог ops)"
+[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" && -f "$src/sudoers-echo-deploy" ]] || fail "рядом со скриптом нет Caddyfile, deploy-switch или sudoers-echo-deploy (нужен весь каталог ops)"
 bash -n "$src/deploy-switch" || fail "deploy-switch с ошибкой синтаксиса"
 cd /
 exec 9>/run/lock/echo-bootstrap.lock

@@ -17,7 +17,8 @@ jobs:
           persist-credentials: false
       - name: Синтаксис и тесты скриптов
         run: |
-          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh
+          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh ops/fix-sudoers.sh
+          visudo -cf ops/sudoers-echo-deploy
           ops/test-deploy-switch.sh
           ops/test-check-health.sh
       - name: Проверить Caddyfile (caddy validate)

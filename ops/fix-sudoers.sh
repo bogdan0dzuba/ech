@@ -13,13 +13,18 @@ src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sudoers-echo-deploy
 [[ -f "$src" ]] || fail "рядом нет sudoers-echo-deploy"
 id echo-deploy >/dev/null 2>&1 || fail "нет пользователя echo-deploy"
 switch=/opt/echo/bin/deploy-switch
-[[ -f "$switch" && ! -L "$switch" && $(stat -c '%u:%g' "$switch") == 0:0 ]] || fail "нет root-скрипта $switch (сначала bootstrap)"
+[[ -f "$switch" && ! -L "$switch" && $(stat -c '%u:%g:%a' "$switch") == 0:0:755 ]] || fail "нет root-скрипта $switch с правами 0:0:755 (сначала bootstrap)"
+# Правило пускает echo-deploy в deploy-switch с любыми аргументами: каталог и скрипт обязаны быть закрыты для записи.
+for d in /opt/echo /opt/echo/bin; do
+  [[ -d "$d" && ! -L "$d" && $(stat -c '%u' "$d") == 0 && $(stat -c '%a' "$d") =~ ^[0-7][0-5][0-5]$ ]] || fail "$d должен принадлежать root и быть закрыт для записи другим"
+done
 target=/etc/sudoers.d/echo-deploy
 [[ ! -L "$target" ]] || fail "$target симлинк"
 
 # 1. Проверка нового файла до любой замены (обычный visudo и sudo-rs понимают этот синтаксис).
 tmp=$(mktemp "/etc/sudoers.d/.echo-deploy.XXXXXX")   # точка в имени: sudo пропускает такие файлы
 backup=""
+changed=0
 cleanup() { rm -f -- "$tmp"; }
 trap cleanup EXIT
 install -m 0440 -o root -g root "$src" "$tmp"
@@ -37,9 +42,12 @@ else
   fi
   # 3. Атомарная замена.
   mv -T -- "$tmp" "$target"
+  changed=1
 fi
 
 rollback() {
+  # Файл не менялся этим запуском: оставляем как есть (удалять рабочее правило нельзя).
+  [[ "$changed" == 1 ]] || { log "Файл не менялся, откатывать нечего."; return 0; }
   log "Откатываю sudoers."
   if [[ -n "$backup" ]]; then cp -p -- "$backup" "$target"; else rm -f -- "$target"; fi
   visudo -c >/dev/null || log "ВНИМАНИЕ: после отката visudo -c не прошел, проверить вручную"
@@ -51,5 +59,6 @@ visudo -c >/dev/null
 runuser -u echo-deploy -- sudo -n "$switch" status >/dev/null
 if runuser -u echo-deploy -- sudo -n /usr/bin/id >/dev/null 2>&1; then false; fi
 if runuser -u echo-deploy -- sudo -n "$switch" switch ../../etc >/dev/null 2>&1; then false; fi
+if runuser -u echo-deploy -- sudo -n /bin/sh -c true >/dev/null 2>&1; then false; fi
 trap - ERR
-log "Готово: echo-deploy может запускать только deploy-switch (команды проверяет скрипт), restart/status служб echo-api и echo-publisher."
+log "Готово: правило sudoers установлено и проверено: deploy-switch работает, id и sh через sudo запрещены."

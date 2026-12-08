@@ -67,8 +67,7 @@ def call(method, data=None):
         "input_format": "json", "output_format": "json",
         "input_data": json.dumps(data or {}),
     }).encode()
-    # POST на api.beget.com дает 301 на тот же адрес (проверено в Actions 08.12), поэтому GET, как в примерах Beget
-    req = urllib.request.Request(API + method + "?" + body.decode(), headers={"User-Agent": "echo-ai-dns/1.0"})
+    req = urllib.request.Request(API + method, data=body, headers={"User-Agent": "echo-ai-dns/1.0"})
     try:
         with OPENER.open(req, timeout=30) as r:
             resp = json.loads(r.read().decode())

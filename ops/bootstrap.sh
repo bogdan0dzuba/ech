@@ -40,7 +40,7 @@ esac
 id echo-deploy >/dev/null 2>&1 || fail "сначала создайте и проверьте SSH-пользователя echo-deploy"
 [[ $(id -u echo-deploy) -ne 0 ]] || fail "echo-deploy не должен быть root"
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" ]] || fail "рядом со скриптом нет Caddyfile и deploy-switch (нужен весь каталог ops)"
+[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" && -f "$src/sudoers-echo-deploy" ]] || fail "рядом со скриптом нет Caddyfile, deploy-switch или sudoers-echo-deploy (нужен весь каталог ops)"
 bash -n "$src/deploy-switch" || fail "deploy-switch с ошибкой синтаксиса"
 cd /
 exec 9>/run/lock/echo-bootstrap.lock
@@ -236,13 +236,8 @@ switch=/opt/echo/bin/deploy-switch
 # Всегда ставим версию из репозитория (безопасно повторять): root-скрипт принадлежит root, echo-deploy его не меняет.
 write_file "$switch" 0755 root root < "$src/deploy-switch"
 [[ -f "$switch" && $(stat -c '%u:%g:%a' "$switch") == 0:0:755 ]] || fail "небезопасный deploy-switch"
-# Только конкретные команды. Аргумент switch проверяется шаблоном 40 hex и еще раз самим скриптом.
-cat > "$workdir/sudoers" <<'SUDOERS'
-Cmnd_Alias ECHO_RESTART = /usr/bin/systemctl restart echo-api.service, /usr/bin/systemctl restart echo-publisher.service
-Cmnd_Alias ECHO_STATUS = /usr/bin/systemctl --no-pager status echo-api.service, /usr/bin/systemctl --no-pager status echo-publisher.service
-Cmnd_Alias ECHO_SWITCH = /opt/echo/bin/deploy-switch switch [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f], /opt/echo/bin/deploy-switch rollback, /opt/echo/bin/deploy-switch status
-echo-deploy ALL=(root) NOPASSWD: ECHO_SWITCH, ECHO_RESTART, ECHO_STATUS
-SUDOERS
+# Правило из репозитория (sudo-rs в Ubuntu 26.04 не понимает шаблоны в аргументах, см. ops/sudoers-echo-deploy).
+cp -- "$src/sudoers-echo-deploy" "$workdir/sudoers"
 visudo -cf "$workdir/sudoers" >/dev/null
 write_file /etc/sudoers.d/echo-deploy 0440 root root < "$workdir/sudoers"
 visudo -c >/dev/null

@@ -1,0 +1,7 @@
+# Управляется ops (ops/bootstrap.sh и ops/fix-sudoers.sh). Правки только через репозиторий.
+# Ubuntu 26.04 использует sudo-rs: он НЕ понимает шаблоны (*, [0-9a-f]) в аргументах правил,
+# поэтому правило на deploy-switch без аргументов, а допустимые команды (switch <40 hex>,
+# rollback, status) строго проверяет сам root-скрипт /opt/echo/bin/deploy-switch.
+Cmnd_Alias ECHO_RESTART = /usr/bin/systemctl restart echo-api.service, /usr/bin/systemctl restart echo-publisher.service
+Cmnd_Alias ECHO_STATUS = /usr/bin/systemctl --no-pager status echo-api.service, /usr/bin/systemctl --no-pager status echo-publisher.service
+echo-deploy ALL=(root) NOPASSWD: /opt/echo/bin/deploy-switch, ECHO_RESTART, ECHO_STATUS

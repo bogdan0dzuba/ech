@@ -17,7 +17,8 @@ jobs:
           persist-credentials: false
       - name: Синтаксис и тесты скриптов
         run: |
-          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh
+          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh ops/fix-sudoers.sh
+          visudo -cf ops/sudoers-echo-deploy
           ops/test-deploy-switch.sh
           ops/test-check-health.sh
       - name: Проверить Caddyfile (caddy validate)
@@ -58,6 +59,7 @@ jobs:
           timeout 45 bash -c 'until docker exec echo-bootstrap-test systemctl show -p SystemState >/dev/null 2>&1; do sleep 1; done'
           docker exec "$name" bash -euc '
             useradd -m -s /bin/bash echo-deploy
+            denied() { if "$@" >/dev/null 2>&1; then echo "РАЗРЕШЕНО, а не должно: $*"; exit 1; fi; }
             bash /work/ops/bootstrap.sh --dry-run
             test ! -e /etc/echo/database.env
             test ! -e /opt/echo/bin/deploy-switch
@@ -73,9 +75,9 @@ jobs:
             swapon --show=NAME --noheadings | grep -Fxq /var/lib/echo-swap/swapfile
             test "$(runuser -u postgres -- psql -Atqc "SHOW listen_addresses;")" = localhost
             runuser -u postgres -- psql -Atqc "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles WHERE rolname = '\''echo_app'\'';" | grep -qx t
-            ! runuser -u echo-deploy -- sudo -n /usr/bin/id >/dev/null 2>&1
-            ! runuser -u echo-deploy -- test -w /opt/echo/bin/deploy-switch
-            ! runuser -u echo-deploy -- test -r /etc/echo/database.env
+            denied runuser -u echo-deploy -- sudo -n /usr/bin/id
+            denied runuser -u echo-deploy -- test -w /opt/echo/bin/deploy-switch
+            denied runuser -u echo-deploy -- test -r /etc/echo/database.env
             visudo -c
             ufw status | grep -q "Status: active"
             ufw status
@@ -88,11 +90,36 @@ jobs:
             runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch $id
             test "$(readlink /opt/echo/current)" = /opt/echo/releases/$id
             runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch status
-            ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch ../../etc >/dev/null 2>&1
-            ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch $id extra >/dev/null 2>&1
-            ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch >/dev/null 2>&1
+            denied runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch ../../etc
+            denied runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch $id extra
+            denied runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch
             runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch rollback
             test ! -e /opt/echo/current
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+            # sudo-rs (Ubuntu 26.04) и классический sudo: оба должны пускать switch/rollback/status и больше ничего
+            apt-get install -y --no-install-recommends sudo-rs
+            rs=$(command -v sudo-rs || echo /usr/lib/cargo/bin/sudo)
+            "$rs" --version
+            for impl in "$(command -v sudo)" "$rs"; do
+              echo "== проверка через $impl"
+              runuser -u echo-deploy -- mkdir -p /opt/echo/releases/$id/site
+              runuser -u echo-deploy -- $impl -n /opt/echo/bin/deploy-switch switch $id
+              runuser -u echo-deploy -- $impl -n /opt/echo/bin/deploy-switch status
+              denied runuser -u echo-deploy -- $impl -n /opt/echo/bin/deploy-switch switch zz
+              runuser -u echo-deploy -- $impl -n /opt/echo/bin/deploy-switch rollback
+              denied runuser -u echo-deploy -- $impl -n /usr/bin/id
+              denied runuser -u echo-deploy -- $impl -n /bin/sh -c true
+            done
+            # fix-sudoers.sh: чинит прежнее правило с шаблонами [0-9a-f] (не работало в sudo-rs)
+            h40=$(printf "[0-9a-f]%.0s" {1..40})
+            printf "echo-deploy ALL=(root) NOPASSWD: /opt/echo/bin/deploy-switch switch %s, /opt/echo/bin/deploy-switch status\n" "$h40" > /etc/sudoers.d/echo-deploy
+            chmod 440 /etc/sudoers.d/echo-deploy
+            denied runuser -u echo-deploy -- $rs -n /opt/echo/bin/deploy-switch switch $id
+            bash /work/ops/fix-sudoers.sh
+            bash /work/ops/fix-sudoers.sh
+            runuser -u echo-deploy -- $rs -n /opt/echo/bin/deploy-switch switch $id
+            runuser -u echo-deploy -- $rs -n /opt/echo/bin/deploy-switch rollback
+            ls /var/backups/echo | grep -q sudoers-echo-deploy
+            cmp /work/ops/sudoers-echo-deploy /etc/sudoers.d/echo-deploy
             echo "Два запуска и проверки прошли; содержимое файла доступа не выводилось"
           '

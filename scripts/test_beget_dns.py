@@ -114,6 +114,23 @@ class T(unittest.TestCase):
         self.assertNotIn("s3cr3tpw", msg)
         self.assertNotIn("user1", msg)
 
+    def test_cookie_retry(self):
+        class R:
+            def __init__(self, b): self.b = b
+            def read(self): return self.b
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        calls = []
+        def fake_open(req, timeout=0):
+            calls.append(req.get_header("Cookie"))
+            if len(calls) == 1:
+                return R(b"<script>document.cookie = 'bgt=abc123; path=/'; location.reload();</script>")
+            return R(b'{"status":"success","answer":{"status":"success","result":[1]}}')
+        with mock.patch.dict(os.environ, {"BEGET_LOGIN": "u", "BEGET_API_PASSWORD": "p"}):
+            with mock.patch.object(b.OPENER, "open", side_effect=fake_open):
+                self.assertEqual(b.call("domain/getList"), [1])
+        self.assertEqual(calls, [None, "bgt=abc123"])
+
     def test_scrub(self):
         with mock.patch.dict(os.environ, {"BEGET_LOGIN": "user1", "BEGET_API_PASSWORD": "s3cr3tpw"}):
             out = b.scrub("ошибка s3cr3tpw для user1")

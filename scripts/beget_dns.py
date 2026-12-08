@@ -24,7 +24,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-API = "https://api.beget.com/api/"
+# api.beget.com с 28.11.2026 отвечает 301 на самого себя; рабочий адрес: cp.beget.com/api
+API = os.environ.get("BEGET_API_BASE", "https://cp.beget.com/api/").rstrip("/") + "/"
+if not re.match(r"^https://[a-z0-9.-]+\.beget\.com/", API):
+    raise SystemExit("BEGET_API_BASE должен быть https-адресом на beget.com")
+COOKIE_RE = re.compile(r"document\.cookie\s*=\s*['\"]([^'\";]+)")
 LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 ZONE_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
 AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
@@ -45,8 +49,8 @@ OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def secrets():
-    login = os.environ.get("BEGET_LOGIN", "")
-    pw = os.environ.get("BEGET_API_PASSWORD", "")
+    login = os.environ.get("BEGET_LOGIN", "").strip()
+    pw = os.environ.get("BEGET_API_PASSWORD", "").strip()
     if not login or not pw:
         raise DnsError("Не заданы секреты BEGET_LOGIN и BEGET_API_PASSWORD")
     return login, pw
@@ -59,6 +63,40 @@ def scrub(text):
     return text
 
 
+def _post_direct(method, body):
+    """POST; перед API стоит проверка Beget: страница ставит cookie через JS, повторяем с ней (до 3 раз). Одобрено владельцем 08.12.2026."""
+    cookie = ""
+    for _ in range(3):
+        headers = {"User-Agent": "echo-ai-dns/1.0"}
+        if cookie:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(API + method, data=body, headers=headers)
+        try:
+            with OPENER.open(req, timeout=30) as r:
+                raw = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            snippet = ""
+            try:
+                snippet = scrub(e.read(300).decode("utf-8", "replace")).replace("\n", " ")
+            except Exception:
+                pass
+            loc = e.headers.get("Location") if getattr(e, "headers", None) else None
+            loc = f"; Location: {scrub(loc)}" if loc else ""
+            raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}{loc}; ответ: {snippet or 'пусто'}")
+        except urllib.error.URLError as e:
+            raise DnsError(scrub(f"{method}: нет соединения ({type(e.reason).__name__}: {e.reason})"))
+        except Exception as e:
+            raise DnsError(scrub(f"{method}: запрос не удался ({type(e).__name__})"))
+        try:
+            return json.loads(raw)
+        except ValueError:
+            m = COOKIE_RE.search(raw)
+            if not m:
+                raise DnsError(scrub(f"{method}: ответ не JSON: {raw[:200]!r}"))
+            cookie = m.group(1)
+    raise DnsError(f"{method}: проверка Beget не пройдена за 3 попытки")
+
+
 def call(method, data=None):
     """POST-запрос к Beget API, возвращает result."""
     login, pw = secrets()
@@ -67,23 +105,7 @@ def call(method, data=None):
         "input_format": "json", "output_format": "json",
         "input_data": json.dumps(data or {}),
     }).encode()
-    req = urllib.request.Request(API + method, data=body, headers={"User-Agent": "echo-ai-dns/1.0"})
-    try:
-        with OPENER.open(req, timeout=30) as r:
-            resp = json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        snippet = ""
-        try:
-            snippet = scrub(e.read(300).decode("utf-8", "replace")).replace("\n", " ")
-        except Exception:
-            pass
-        loc = e.headers.get("Location") if getattr(e, "headers", None) else None
-        loc = f"; Location: {scrub(loc)}" if loc else ""
-        raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}{loc}; ответ: {snippet or 'пусто'}")
-    except urllib.error.URLError as e:
-        raise DnsError(scrub(f"{method}: нет соединения ({type(e.reason).__name__}: {e.reason})"))
-    except Exception as e:  # JSON и прочее
-        raise DnsError(scrub(f"{method}: запрос не удался ({type(e).__name__})"))
+    resp = _post_direct(method, body)
     if resp.get("status") != "success":
         raise DnsError(scrub(f"{method}: ошибка API: {resp.get('error_text') or resp.get('error_code')}"))
     ans = resp.get("answer", {})

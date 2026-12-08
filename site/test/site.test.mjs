@@ -23,7 +23,8 @@ function walk(dir, acc = []) {
 }
 
 const { out } = build();
-const publicHtml = walk(out).filter((f) => f.endsWith('.html') && !f.includes('/demo/'));
+// Файл подтверждения прав Вебмастера (yandex_<код>.html) это не страница сайта: его текст задан Яндексом.
+const publicHtml = walk(out).filter((f) => f.endsWith('.html') && !f.includes('/demo/') && !/\/yandex_[0-9a-f]{16}\.html$/.test(f));
 
 test('title страниц сайта 50-60 символов, description до 160, canonical на странице', () => {
   for (const f of publicHtml) {
@@ -126,4 +127,8 @@ test('robots.txt: Sitemap только при открытой индексац�
   assert.ok(!read(out, 'robots.txt').includes('Sitemap: https'));
   const ok = build({ SITE_INDEX: '1', CONTACT_EMAIL: 'a@example.com', OPERATOR_NAME: 'Тест', OPERATOR_INN: '123456789012' });
   assert.match(read(ok.out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);
+});
+
+test('файл подтверждения Вебмастера попадает в сборку без изменений', () => {
+  assert.match(read(out, 'yandex_c016710c36711a04.html'), /Verification: c016710c36711a04/);
 });

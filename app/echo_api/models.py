@@ -117,7 +117,7 @@ class Connection(Base):
     refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     expires_at: Mapped[datetime | None] = _ts(nullable=True)
     status: Mapped[str] = mapped_column(String(16))
-    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)

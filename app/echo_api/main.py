@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import api_routes, auth_routes
 from echo_api.config import get_settings
+from echo_api.crypto import KeyUnavailable
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
 app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -32,6 +33,12 @@ async def guard(request: Request, call_next):
 async def http_error(request: Request, exc: StarletteHTTPException):
     """Ошибки одной формы {"error": код}: ее читает кабинет (web/src/api/client.ts)."""
     return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code)
+
+
+@app.exception_handler(KeyUnavailable)
+async def storage_unavailable(request: Request, exc: KeyUnavailable):
+    """Ключа шифрования токенов нет или он неверный: это сбой сервера, а не вина клиента."""
+    return JSONResponse({"error": "storage_unavailable"}, status_code=503)
 
 
 @app.exception_handler(RequestValidationError)

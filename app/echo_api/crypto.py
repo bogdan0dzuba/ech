@@ -17,15 +17,32 @@ class CryptoError(RuntimeError):
     """Сообщение без значений ключа и токенов."""
 
 
-def _key() -> bytes:
-    raw = os.environ.get("TOKEN_ENC_KEY", "")
+class KeyUnavailable(CryptoError):
+    """Ключа нет или он неверной формы: проблема сервера, а не клиента."""
+
+
+def _decode(raw: str) -> bytes:
     try:
         key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)) if raw else b""
     except (binascii.Error, ValueError):
         key = b""
-    if len(key) != 32:
-        raise CryptoError("TOKEN_ENC_KEY не задан или не 32 байта в base64url")
     return key
+
+
+def _key() -> bytes:
+    key = _decode(os.environ.get("TOKEN_ENC_KEY", ""))
+    if len(key) != 32:
+        raise KeyUnavailable("TOKEN_ENC_KEY не задан или не 32 байта в base64url")
+    return key
+
+
+def _previous_key():
+    """Прежний ключ только для расшифровки при смене ключа (TOKEN_ENC_KEY_PREV), необязателен.
+
+    Битое значение считается «прежнего ключа нет»: оно не должно ломать чтение текущим ключом.
+    """
+    key = _decode(os.environ.get("TOKEN_ENC_KEY_PREV", ""))
+    return key if len(key) == 32 else None
 
 
 def _aad(client_id, provider, field) -> bytes:
@@ -37,13 +54,30 @@ def encrypt(plain: str, client_id, provider: str, field: str) -> bytes:
     return VERSION + nonce + AESGCM(_key()).encrypt(nonce, plain.encode(), _aad(client_id, provider, field))
 
 
+def _open(key: bytes, blob: bytes, client_id, provider: str, field: str):
+    try:
+        return AESGCM(key).decrypt(blob[1:13], blob[13:], _aad(client_id, provider, field)).decode()
+    except (InvalidTag, UnicodeDecodeError):
+        return None
+
+
 def decrypt(blob: bytes, client_id, provider: str, field: str) -> str:
+    """Расшифровать текущим ключом, при неудаче прежним (смена ключа). needs_rewrap() покажет, что пора заменить."""
     if not blob or blob[:1] != VERSION or len(blob) < 30:
         raise CryptoError("Неверный формат зашифрованного значения")
-    try:
-        return AESGCM(_key()).decrypt(blob[1:13], blob[13:], _aad(client_id, provider, field)).decode()
-    except (InvalidTag, UnicodeDecodeError):
-        raise CryptoError("Не удалось расшифровать значение") from None
+    plain = _open(_key(), blob, client_id, provider, field)
+    if plain is None:
+        previous = _previous_key()
+        plain = None if previous is None else _open(previous, blob, client_id, provider, field)
+    if plain is None:
+        raise CryptoError("Не удалось расшифровать значение")
+    return plain
+
+
+def needs_rewrap(blob: bytes, client_id, provider: str, field: str) -> bool:
+    """True, если значение читается только прежним ключом. Нечитаемое никаким ключом: CryptoError."""
+    decrypt(blob, client_id, provider, field)
+    return _open(_key(), blob, client_id, provider, field) is None
 
 
 def generate_key() -> str:

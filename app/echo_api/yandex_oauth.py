@@ -35,7 +35,11 @@ class OAuthError(RuntimeError):
     """Сообщение без секретов, кодов и тел ответов."""
 
 
-class ScopesMissing(OAuthError):
+class OAuthRejected(OAuthError):
+    """Яндекс отказал по существу (HTTP 400, 401: код или refresh-токен недействительны). Остальное временное."""
+
+
+class ScopesMissing(OAuthRejected):
     """Яндекс выдал не все запрошенные права."""
 
 
@@ -151,7 +155,7 @@ def _http_post(url, data, headers):
     except urllib.error.HTTPError as e:
         code = e.code
         e.close()
-        raise OAuthError('Яндекс OAuth HTTP ' + str(code)) from None  # 400 при refresh: токен отозван, 5xx: повторить позже
+        raise (OAuthRejected if code in (400, 401) else OAuthError)('Яндекс OAuth HTTP ' + str(code)) from None  # 400 при refresh: токен отозван, 5xx: повторить позже
     except (OSError, ValueError, http.client.HTTPException):
         raise OAuthError('Яндекс OAuth недоступен') from None
 

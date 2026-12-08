@@ -108,8 +108,12 @@ backend = systemd
 port = 22
 CONF
 fail2ban-client -t
-systemctl enable --now fail2ban.service
-systemctl reload-or-restart fail2ban.service
+systemctl enable fail2ban.service
+systemctl restart fail2ban.service
+# Type=simple может перейти в active раньше появления сокета управления.
+# Проверяем готовность клиента, а не ждем фиксированное время.
+timeout 30 bash -c 'until fail2ban-client ping >/dev/null 2>&1; do sleep 1; done'
+fail2ban-client status sshd >/dev/null
 # SSH-конфигурацию, пароль root и authorized_keys не изменяем.
 
 log "3/7. Подкачка"

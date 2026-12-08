@@ -25,6 +25,11 @@ jobs:
           name=echo-bootstrap-test
           swapdir=$(mktemp -d)
           cleanup() {
+            local rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              docker exec "$name" systemctl --no-pager status fail2ban.service || true
+              docker exec "$name" journalctl --no-pager -u fail2ban.service -n 40 || true
+            fi
             docker exec "$name" swapoff /var/lib/echo-swap/swapfile >/dev/null 2>&1 || true
             docker rm -f "$name" >/dev/null 2>&1 || true
             sudo rm -rf -- "$swapdir"

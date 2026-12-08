@@ -12,7 +12,7 @@ def env(monkeypatch):
     monkeypatch.setenv("YANDEX_CLIENT_ID", "test-client-id")
     monkeypatch.setenv("YANDEX_CLIENT_SECRET", "test-secret-value")
     monkeypatch.setenv("ECHO_COOKIE_SECURE", "0")  # TestClient ходит по http
-    monkeypatch.delenv("ECHO_SIGNUP", raising=False)
+    monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
     monkeypatch.delenv("ECHO_SIGNUP_ALLOWLIST", raising=False)
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 

@@ -3,10 +3,11 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.models import (
     AppUser,
@@ -19,7 +20,8 @@ from echo_api.models import (
 )
 
 TOUCH_EVERY = timedelta(hours=1)
-MAX_LIVE_NONCES = 20000  # потолок незавершенных входов (живут 10 минут); остаточный риск: заполнение запросами к /start
+ABSOLUTE_SESSION_DAYS = 90  # скользящее продление не дольше этого срока от создания сессии
+STATE_TTL = y.STATE_TTL
 
 
 class AuthError(RuntimeError):
@@ -30,32 +32,40 @@ class AuthError(RuntimeError):
         self.code = code
 
 
+class NoNonceStore:
+    """Для /start: nonce не запоминается (см. DbNonceStore), поэтому базы там нет."""
+
+    def add(self, nonce, expires_at):
+        pass
+
+
 class DbNonceStore:
-    """Хранилище одноразовых nonce для yandex_oauth (контракт add/consume)."""
+    """Хранилище использованных nonce для yandex_oauth (контракт add/consume).
+
+    /start в базу не пишет (state подписан и имеет срок), поэтому поток запросов к /start не заполняет таблицу и не
+    закрывает вход. Строка появляется только в callback, после проверки подписи, cookie и срока: вставка nonce,
+    конфликт ключа значит повтор. Просроченные строки удаляются при каждой вставке.
+    """
 
     def __init__(self, db: Session):
         self.db = db
 
     def add(self, nonce, expires_at):
-        self.db.execute(delete(OAuthNonce).where(OAuthNonce.expires_at < now()))
-        live = self.db.scalar(select(func.count()).select_from(OAuthNonce))
-        if live >= MAX_LIVE_NONCES:
-            self.db.rollback()
-            raise AuthError("busy")
-        self.db.add(OAuthNonce(nonce=nonce, expires_at=datetime.fromtimestamp(expires_at, now().tzinfo)))
-        self.db.commit()
+        """Ничего не храним: см. описание класса."""
 
-    def consume(self, nonce, now_ts):
-        row = self.db.execute(
-            delete(OAuthNonce).where(OAuthNonce.nonce == nonce).returning(OAuthNonce.expires_at)
-        ).first()
-        self.db.commit()
-        if row is None:
+    def consume(self, nonce, now_ts, expires_at=None):
+        expires = expires_at if expires_at is not None else now_ts + STATE_TTL
+        if now_ts > expires:
             return False
-        expires = row[0]
-        if expires.tzinfo is None:  # SQLite отдает время без пояса; в PostgreSQL пояс есть
-            expires = expires.replace(tzinfo=now().tzinfo)
-        return now_ts <= expires.timestamp()
+        # запас 10 секунд: часы проверки state (целые секунды) и очистки не должны разойтись, иначе повтор проскочит
+        self.db.execute(delete(OAuthNonce).where(OAuthNonce.expires_at < now() - timedelta(seconds=10)))
+        try:
+            self.db.add(OAuthNonce(nonce=nonce, expires_at=datetime.fromtimestamp(expires, now().tzinfo)))
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            return False
+        return True
 
 
 def hash_token(raw: str) -> bytes:
@@ -140,7 +150,8 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
     if sess is None:
         return None
     current = now()
-    if _aware(sess.expires_at) <= current:
+    hard_limit = _aware(sess.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)
+    if _aware(sess.expires_at) <= current or hard_limit <= current:
         db.delete(sess)
         db.commit()
         return None
@@ -150,9 +161,14 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
     touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
     if touched:
         sess.last_seen_at = current
-        sess.expires_at = current + timedelta(days=settings.session_days)
+        sess.expires_at = min(current + timedelta(days=settings.session_days), hard_limit)
         db.commit()
     return user, sess, touched
+
+
+def seconds_left(sess: UserSession) -> int:
+    """Сколько секунд осталось сессии: столько живет cookie после продления."""
+    return max(0, int((_aware(sess.expires_at) - now()).total_seconds()))
 
 
 def end_session(db: Session, raw: str | None):

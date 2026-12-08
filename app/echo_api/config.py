@@ -16,7 +16,7 @@ class Settings:
 
 
 def get_settings() -> Settings:
-    signup = os.getenv("ECHO_SIGNUP", "open").strip().lower()
+    signup = os.getenv("ECHO_SIGNUP", "closed").strip().lower()
     if signup not in ("open", "allowlist", "closed"):
         signup = "closed"  # неверное значение не должно открывать регистрацию
     allowlist = frozenset(

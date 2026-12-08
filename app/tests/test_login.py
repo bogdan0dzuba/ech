@@ -87,7 +87,7 @@ def test_start_returns_yandex_url_with_login_scope_only(web, db):
     assert q["scope"] == ["login:info"]  # права Метрики и Вебмастера добавит PR 2 вместе с хранением токенов
     cookies = r.headers.get_list("set-cookie")
     assert len(cookies) == 2 and all("HttpOnly" in c and "samesite=lax" in c.lower() for c in cookies)
-    assert count(db, OAuthNonce) == 1
+    assert count(db, OAuthNonce) == 0  # /start ничего не пишет в базу
 
 
 def test_first_login_creates_user_client_membership_consents(web, db, gw):
@@ -115,18 +115,6 @@ def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
     assert count(db, AppUser) == 1 and count(db, Client) == 1 and count(db, Consent) == 2
     assert count(db, UserSession) == 2
     assert db.scalar(select(AppUser)).yandex_login == "ivan2"
-
-
-def test_state_is_one_time(web, db, gw):
-    state = state_of(begin(web))
-    first = web.get("/auth/yandex/callback", params={"code": "c", "state": state})
-    assert first.headers["location"] == ORIGIN + "/"
-    # cookie потока и nonce удалены ответом; повторяем с теми же значениями вручную
-    again = TestClient(app, follow_redirects=False)
-    again.cookies.set("echo_oauth_flow", "x", path="/auth/yandex")
-    r = again.get("/auth/yandex/callback", params={"code": "c", "state": state})
-    assert errors(r) == ["oauth_failed"]
-    assert len(gw.exchanged) == 1
 
 
 def test_replay_with_original_cookies_rejected(web, db, gw):
@@ -301,14 +289,80 @@ def test_role_is_read_from_database_on_each_request(web, db):
     assert web.get("/api/me").json()["user"]["platform_role"] == "admin"
 
 
-def test_nonce_cap_blocks_flooding(web, db, monkeypatch):
-    from echo_api import auth_service
+def test_flood_of_start_requests_does_not_block_login(web, db):
+    for _ in range(60):
+        assert web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN}).status_code == 200
+    assert count(db, OAuthNonce) == 0
+    assert sign_in(web).headers["location"] == ORIGIN + "/"
+    assert count(db, OAuthNonce) == 1  # строка только после успешной проверки state
 
-    monkeypatch.setattr(auth_service, "MAX_LIVE_NONCES", 1)
-    begin(web)
-    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
-    assert r.status_code == 503 and r.json() == {"error": "busy"}
+
+def test_users_without_client_get_403_and_no_cookie_loss(web, db):
+    from datetime import timedelta
+
+    from echo_api.models import Membership, now
+
+    sign_in(web)
+    db.query(Membership).delete()
+    sess = db.scalar(select(UserSession))
+    sess.last_seen_at = now() - timedelta(hours=2)
+    db.commit()
+    r = web.get("/api/me")
+    assert r.status_code == 403 and "set-cookie" not in r.headers
+
+
+def test_nonce_store_is_one_time_and_cleans_up(db):
+    from datetime import timedelta
+
+    from echo_api.auth_service import DbNonceStore
+    from echo_api.models import now
+
+    store = DbNonceStore(db)
+    ts = int(now().timestamp())
+    store.add("n1", ts + 600)  # ничего не пишет
+    assert count(db, OAuthNonce) == 0
+    assert store.consume("n1", ts, ts + 600) is True
+    assert store.consume("n1", ts, ts + 600) is False  # повтор
+    assert store.consume("n2", ts + 700, ts + 600) is False  # просрочен: не записывается
     assert count(db, OAuthNonce) == 1
+    db.add(OAuthNonce(nonce="fresh-expired", expires_at=now() - timedelta(seconds=3)))  # запас очистки 10 секунд
+    db.add(OAuthNonce(nonce="old", expires_at=now() - timedelta(minutes=1)))
+    db.commit()
+    assert store.consume("n3", ts, ts + 600) is True
+    assert {n.nonce for n in db.scalars(select(OAuthNonce))} == {"n1", "n3", "fresh-expired"}
+
+
+def test_signup_is_closed_by_default(web, db, monkeypatch):
+    monkeypatch.delenv("ECHO_SIGNUP")
+    assert errors(sign_in(web)) == ["signup_closed"]
+
+
+def test_session_has_absolute_lifetime(web, db):
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    sign_in(web)
+    sess = db.scalar(select(UserSession))
+    sess.created_at = now() - timedelta(days=89, hours=23)
+    sess.last_seen_at = now() - timedelta(hours=2)
+    db.commit()
+    r = web.get("/api/me")  # продление упирается в 90 дней от создания
+    assert r.status_code == 200 and "Max-Age=" in r.headers["set-cookie"]
+    left = int(r.headers["set-cookie"].split("Max-Age=")[1].split(";")[0])
+    assert 0 < left <= 3600
+    db.refresh(sess)
+    sess.created_at = now() - timedelta(days=91)
+    db.commit()
+    assert web.get("/api/me").status_code == 401
+    assert count(db, UserSession) == 0
+
+
+def test_service_runs_without_access_log():
+    from echo_api.__main__ import server_options
+
+    opts = server_options()
+    assert opts["access_log"] is False and opts["host"] == "127.0.0.1"
 
 
 def test_session_cookie_is_renewed_with_database_expiry(web, db):
@@ -325,7 +379,8 @@ def test_session_cookie_is_renewed_with_database_expiry(web, db):
     db.commit()
     renewed = web.get("/api/me")
     cookie = renewed.headers["set-cookie"]
-    assert cookie.startswith("echo_session=") and "Max-Age=2592000" in cookie
+    assert cookie.startswith("echo_session=")
+    assert 2591000 < int(cookie.split("Max-Age=")[1].split(";")[0]) <= 2592000
     db.refresh(sess)
     assert sess.expires_at > now() + timedelta(days=29)
 

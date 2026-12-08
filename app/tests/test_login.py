@@ -1,0 +1,374 @@
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from echo_api import yandex_oauth as y
+from echo_api.gateway import get_gateway
+from echo_api.main import app
+from echo_api.models import AppUser, Client, Consent, Membership, OAuthNonce, UserSession
+
+ORIGIN = "https://app.echo-ai.tech"
+TOKEN = "SECRET-ACCESS-TOKEN-123"
+
+
+class FakeGateway:
+    def __init__(self):
+        self.info = y.YandexUser("1001", "ivan", "Иван")
+        self.exchanged = []
+        self.fail = None
+
+    def exchange_code(self, code):
+        self.exchanged.append(code)
+        if self.fail:
+            raise self.fail
+        return y.Tokens(TOKEN, "REFRESH-TOKEN-456", 9999999999, "login:info metrika:read webmaster:hostinfo")
+
+    def user_info(self, access_token):
+        assert access_token == TOKEN
+        return self.info
+
+
+@pytest.fixture
+def gw():
+    g = FakeGateway()
+    app.dependency_overrides[get_gateway] = lambda: g
+    yield g
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def web(db, gw):
+    return TestClient(app, follow_redirects=False)
+
+
+def begin(web):
+    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
+    assert r.status_code == 200, r.text
+    return r.json()["url"]
+
+
+def state_of(location):
+    return parse_qs(urlparse(location).query)["state"][0]
+
+
+def sign_in(web, code="code-1"):
+    state = state_of(begin(web))
+    return web.get("/auth/yandex/callback", params={"code": code, "state": state})
+
+
+def errors(r):
+    return parse_qs(urlparse(r.headers["location"]).query).get("auth_error")
+
+
+def count(db, model):
+    return db.scalar(select(func.count()).select_from(model))
+
+
+def test_start_needs_consent_and_origin(web, db):
+    for body in ({}, {"consent": False}, {"consent": "yes"}, {"consent": 1}, {"consent": None}):
+        r = web.post("/auth/yandex/start", json=body, headers={"Origin": ORIGIN})
+        assert r.status_code in (400, 422), body
+        assert "set-cookie" not in r.headers
+    assert web.get("/auth/yandex/start", params={"consent": "1"}).status_code == 405  # GET-ссылка согласия не дает
+    no_origin = web.post("/auth/yandex/start", json={"consent": True})
+    evil = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": "https://evil.example"})
+    assert no_origin.status_code == 403 and evil.status_code == 403
+    assert count(db, OAuthNonce) == 0
+
+
+def test_start_returns_yandex_url_with_login_scope_only(web, db):
+    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
+    u = urlparse(r.json()["url"])
+    q = parse_qs(u.query)
+    assert u.netloc == "oauth.yandex.ru" and u.path == "/authorize"
+    assert q["redirect_uri"] == ["https://api.echo-ai.tech/auth/yandex/callback"]
+    assert q["scope"] == ["login:info"]  # права Метрики и Вебмастера добавит PR 2 вместе с хранением токенов
+    cookies = r.headers.get_list("set-cookie")
+    assert len(cookies) == 2 and all("HttpOnly" in c and "samesite=lax" in c.lower() for c in cookies)
+    assert count(db, OAuthNonce) == 1
+
+
+def test_first_login_creates_user_client_membership_consents(web, db, gw):
+    r = sign_in(web)
+    assert r.status_code == 302 and r.headers["location"] == ORIGIN + "/"
+    assert gw.exchanged == ["code-1"]
+    user = db.scalar(select(AppUser))
+    assert (user.yandex_uid, user.yandex_login, user.platform_role) == ("1001", "ivan", "client")
+    member = db.scalar(select(Membership))
+    assert member.user_id == user.id and member.role == "owner"
+    assert db.get(Client, member.client_id).name == "Иван"
+    kinds = {c.kind for c in db.scalars(select(Consent))}
+    assert kinds == {"pd", "offer"}
+    me = web.get("/api/me")
+    assert me.status_code == 200
+    body = me.json()
+    assert body["user"]["yandex_login"] == "ivan" and body["client"]["role"] == "owner"
+    assert body["connections"] == []
+
+
+def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
+    sign_in(web)
+    gw.info = y.YandexUser("1001", "ivan2", "Иван П.")
+    sign_in(web, "code-2")
+    assert count(db, AppUser) == 1 and count(db, Client) == 1 and count(db, Consent) == 2
+    assert count(db, UserSession) == 2
+    assert db.scalar(select(AppUser)).yandex_login == "ivan2"
+
+
+def test_state_is_one_time(web, db, gw):
+    state = state_of(begin(web))
+    first = web.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert first.headers["location"] == ORIGIN + "/"
+    # cookie потока и nonce удалены ответом; повторяем с теми же значениями вручную
+    again = TestClient(app, follow_redirects=False)
+    again.cookies.set("echo_oauth_flow", "x", path="/auth/yandex")
+    r = again.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert errors(r) == ["oauth_failed"]
+    assert len(gw.exchanged) == 1
+
+
+def test_replay_with_original_cookies_rejected(web, db, gw):
+    state = state_of(begin(web))
+    saved = {c.name: c.value for c in web.cookies.jar}
+    web.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    replay = TestClient(app, follow_redirects=False)
+    for k, v in saved.items():
+        replay.cookies.set(k, v, path="/auth/yandex")
+    r = replay.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert errors(r) == ["oauth_failed"]
+    assert len(gw.exchanged) == 1 and count(db, UserSession) == 1
+
+
+@pytest.mark.parametrize("mutate", ["state", "no_cookies", "no_state", "no_code"])
+def test_bad_callbacks_do_not_call_yandex(web, db, gw, mutate):
+    state = state_of(begin(web))
+    params = {"code": "c", "state": state}
+    if mutate == "state":
+        params["state"] = state[:-3] + "AAA"
+    elif mutate == "no_state":
+        params.pop("state")
+    elif mutate == "no_code":
+        params.pop("code")
+    client = web if mutate != "no_cookies" else TestClient(app, follow_redirects=False)
+    r = client.get("/auth/yandex/callback", params=params)
+    assert errors(r) == ["oauth_failed"] and gw.exchanged == []
+    assert count(db, AppUser) == 0 and count(db, UserSession) == 0
+
+
+def test_user_denied(web, db, gw):
+    state = state_of(begin(web))
+    r = web.get("/auth/yandex/callback", params={"error": "access_denied", "state": state})
+    assert errors(r) == ["denied"] and gw.exchanged == []
+
+
+def test_yandex_failure_gives_generic_error(web, db, gw):
+    gw.fail = y.OAuthError("Яндекс OAuth HTTP 500")
+    r = sign_in(web)
+    assert errors(r) == ["oauth_failed"]
+    assert count(db, AppUser) == 0
+
+
+def test_consent_version_change_between_steps(web, db, gw, monkeypatch):
+    state = state_of(begin(web))
+    monkeypatch.setenv("ECHO_CONSENT_VERSION", "2027-01-01")
+    r = web.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert errors(r) == ["oauth_failed"] and gw.exchanged == []
+
+
+def test_signup_modes(web, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    assert errors(sign_in(web)) == ["signup_closed"]
+    monkeypatch.setenv("ECHO_SIGNUP", "allowlist")
+    monkeypatch.setenv("ECHO_SIGNUP_ALLOWLIST", "someone, IVAN")
+    assert sign_in(web).headers["location"] == ORIGIN + "/"
+    # уже зарегистрированный входит и при закрытой регистрации
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    assert sign_in(web, "c2").headers["location"] == ORIGIN + "/"
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    assert errors(sign_in(web, "c3")) == ["signup_closed"]
+    assert count(db, AppUser) == 1
+
+
+def test_unknown_signup_value_is_closed(web, db, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP", "OPEN ")  # лишний пробел и регистр допустимы
+    assert sign_in(web).headers["location"] == ORIGIN + "/"
+    monkeypatch.setenv("ECHO_SIGNUP", "everyone")
+    web.cookies.clear()
+    gw = app.dependency_overrides[get_gateway]()
+    gw.info = y.YandexUser("3003", "new", "Новый")
+    assert errors(sign_in(web)) == ["signup_closed"]
+
+
+def test_disabled_user_cannot_sign_in_or_use_session(web, db):
+    sign_in(web)
+    assert web.get("/api/me").status_code == 200
+    user = db.scalar(select(AppUser))
+    from echo_api.models import now
+
+    user.disabled_at = now()
+    db.commit()
+    assert web.get("/api/me").status_code == 401  # действует сразу
+    web.cookies.clear()
+    assert errors(sign_in(web, "c2")) == ["disabled"]
+
+
+def test_session_cookie_properties_and_storage(web, db):
+    r = sign_in(web)
+    cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith("echo_session="))
+    assert "HttpOnly" in cookie and "samesite=lax" in cookie.lower() and "Path=/;" in cookie + ";"
+    raw = cookie.split("=", 1)[1].split(";", 1)[0]
+    stored = db.scalar(select(UserSession))
+    assert stored.token_hash != raw.encode() and len(stored.token_hash) == 32
+    assert raw not in str(stored.token_hash)
+
+
+def test_no_tokens_leak_in_responses(web, db):
+    r = sign_in(web)
+    everything = str(r.headers) + r.text + str(web.get("/api/me").headers) + web.get("/api/me").text
+    assert TOKEN not in everything and "REFRESH-TOKEN" not in everything
+    assert db.scalar(select(func.count()).select_from(AppUser)) == 1
+
+
+def test_me_requires_session_and_expires(web, db):
+    assert web.get("/api/me").status_code == 401
+    sign_in(web)
+    sess = db.scalar(select(UserSession))
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    sess.expires_at = now() - timedelta(seconds=1)
+    db.commit()
+    assert web.get("/api/me").status_code == 401
+    assert count(db, UserSession) == 0
+
+
+def test_garbage_session_cookie(web, db):
+    web.cookies.set("echo_session", "nonsense")
+    assert web.get("/api/me").status_code == 401
+
+
+def test_logout_needs_origin_and_deletes_session(web, db):
+    sign_in(web)
+    assert web.post("/auth/logout").status_code == 403
+    assert web.post("/auth/logout", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert count(db, UserSession) == 1
+    assert web.post("/auth/logout", headers={"Origin": ORIGIN}).status_code == 204
+    assert count(db, UserSession) == 0
+    assert web.get("/api/me").status_code == 401
+
+
+def test_cors_allows_only_cabinet_origin(web):
+    ok = web.options(
+        "/api/me",
+        headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"},
+    )
+    assert ok.headers.get("access-control-allow-origin") == ORIGIN
+    assert ok.headers.get("access-control-allow-credentials") == "true"
+    bad = web.options(
+        "/api/me",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in bad.headers
+
+
+def test_auth_and_api_not_cached(web, db):
+    sign_in(web)
+    assert web.get("/api/me").headers["cache-control"] == "no-store"
+    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
+    assert r.headers["cache-control"] == "no-store"
+
+
+def test_users_see_only_their_client(web, db, gw):
+    sign_in(web)
+    a = web.get("/api/me").json()
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    b = other.get("/api/me").json()
+    assert a["client"]["id"] != b["client"]["id"] and a["user"]["id"] != b["user"]["id"]
+    assert web.get("/api/me").json()["client"]["id"] == a["client"]["id"]
+
+
+def test_role_is_read_from_database_on_each_request(web, db):
+    sign_in(web)
+    assert web.get("/api/me").json()["user"]["platform_role"] == "client"
+    user = db.scalar(select(AppUser))
+    user.platform_role = "admin"
+    db.commit()
+    assert web.get("/api/me").json()["user"]["platform_role"] == "admin"
+
+
+def test_nonce_cap_blocks_flooding(web, db, monkeypatch):
+    from echo_api import auth_service
+
+    monkeypatch.setattr(auth_service, "MAX_LIVE_NONCES", 1)
+    begin(web)
+    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
+    assert r.status_code == 503 and r.json() == {"error": "busy"}
+    assert count(db, OAuthNonce) == 1
+
+
+def test_session_cookie_is_renewed_with_database_expiry(web, db):
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    sign_in(web)
+    first = web.get("/api/me")
+    assert "set-cookie" not in first.headers  # свежая сессия не продлевается на каждый запрос
+    sess = db.scalar(select(UserSession))
+    sess.last_seen_at = now() - timedelta(hours=2)
+    sess.expires_at = now() + timedelta(days=1)
+    db.commit()
+    renewed = web.get("/api/me")
+    cookie = renewed.headers["set-cookie"]
+    assert cookie.startswith("echo_session=") and "Max-Age=2592000" in cookie
+    db.refresh(sess)
+    assert sess.expires_at > now() + timedelta(days=29)
+
+
+def test_expired_sessions_are_purged_at_login(web, db):
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    sign_in(web)
+    sess = db.scalar(select(UserSession))
+    sess.expires_at = now() - timedelta(days=1)
+    db.commit()
+    web.cookies.clear()
+    sign_in(web, "c2")
+    assert count(db, UserSession) == 1
+
+
+def test_consent_version_is_validated_at_startup(monkeypatch):
+    from echo_api.config import get_settings
+
+    for bad in ("", "x" * 33, "a|b"):
+        monkeypatch.setenv("ECHO_CONSENT_VERSION", bad)
+        with pytest.raises(ValueError):
+            get_settings()
+
+
+def test_concurrent_first_login_is_retried(web, db, gw, monkeypatch):
+    """Параллельный первый вход: первая фиксация падает на уникальности, повтор находит созданного."""
+    from sqlalchemy.exc import IntegrityError
+
+    from echo_api import auth_service
+
+    real_commit = db.commit
+    calls = {"n": 0}
+
+    def flaky_commit():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise IntegrityError("x", {}, Exception("dup"))
+        return real_commit()
+
+    settings = auth_service.Settings("https://a", False, "open", frozenset(), "v1", 30)
+    monkeypatch.setattr(db, "commit", flaky_commit)
+    user = auth_service.sign_in(db, gw.info, settings)
+    assert user.yandex_uid == "1001" and count(db, AppUser) == 1

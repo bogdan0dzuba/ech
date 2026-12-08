@@ -1,16 +1,13 @@
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auth import yandex_oauth as y
+from echo_api import yandex_oauth as y
 
 KEY = b'k' * 32
 import http.client
-from unittest import mock
 import urllib.error
+from unittest import mock
 
 
 class T(unittest.TestCase):
@@ -29,7 +26,7 @@ class T(unittest.TestCase):
     def test_url(self):
         q, _ = self.started()
         self.assertEqual(q['redirect_uri'], [y.REDIRECT_URI])
-        self.assertEqual(q['scope'], ['metrika:read webmaster:hostinfo'])
+        self.assertEqual(q['scope'], ['login:info metrika:read webmaster:hostinfo'])
         self.assertEqual(q['response_type'], ['code'])
         self.assertNotIn('client_secret', q)
 
@@ -167,6 +164,31 @@ class T(unittest.TestCase):
         for secret in ('AAA', 'BBB', 'CCC'):
             self.assertNotIn(secret, out)
 
+    def test_user_info(self):
+        seen = {}
 
-if __name__ == '__main__':
-    unittest.main()
+        def get(url, headers):
+            seen.update(url=url, auth=headers['Authorization'])
+            return {'id': 123, 'login': 'ivan', 'display_name': 'Иван', 'default_email': 'x@y.z'}
+
+        u = y.fetch_user_info('tok', get)
+        self.assertEqual((u.uid, u.login, u.display_name), ('123', 'ivan', 'Иван'))
+        self.assertEqual(seen['auth'], 'OAuth tok')
+        self.assertNotIn('ivan', repr(u))
+
+    def test_user_info_bad_reply(self):
+        for reply in ({}, {'id': '', 'login': 'a'}, {'id': 'x' * 65, 'login': 'a'}, []):
+            with self.assertRaises(y.OAuthError):
+                y.fetch_user_info('tok', lambda u, h, r=reply: r)
+
+    def test_login_only_requires_login_scope(self):
+        post = lambda u, d, h: {'access_token': 'a', 'expires_in': 1, 'scope': 'login:info'}
+        tokens = y.exchange_code('c', post, 1000, required=y.LOGIN_SCOPES)
+        self.assertEqual(tokens.scope, 'login:info')
+        with self.assertRaises(y.OAuthError):
+            y.exchange_code('c', post, 1000)  # для подключения аналитики нужны все права
+
+    def test_start_with_login_scopes(self):
+        url, _ = y.start(KEY, 'login|v1', 'flow', y.MemoryNonceStore(), 1000, scopes=y.LOGIN_SCOPES)
+        self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)['scope'], ['login:info'])
+

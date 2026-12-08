@@ -26,6 +26,8 @@ export function isYandexUrl(u: string): boolean {
 /** Приводит ответ /api/me к типу Me: принимает форму PR 82 (роли сверху) и PR 77 (роли внутри user и client). */
 export function normalizeMe(raw: unknown): Me {
   const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  // Нет клиента: пространство не создано, выдумывать пустого клиента нельзя.
+  if (!r || typeof r.client !== "object" || r.client === null) throw new ApiRequestError("no_client", 403);
   const { platform_role: userRole, ...user } = (r.user ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   return {

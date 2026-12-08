@@ -81,6 +81,9 @@ describe("форма /api/me", () => {
     expect(me.membership_role).toBe("member");
     expect(me.client).toEqual({ id: "c", name: "К", slug: "k" });
   });
+  it("нет клиента в ответе: ошибка no_client, а не пустой клиент", () => {
+    expect(() => normalizeMe({ user: {}, client: null, connections: [] })).toThrowError(expect.objectContaining({ code: "no_client" }));
+  });
   it("нет сведений о роли: клиент и не владелец, нет site: null", () => {
     const me = normalizeMe({ user: {}, client: {}, connections: [] });
     expect(me.platform_role).toBe("client");

@@ -76,7 +76,7 @@ export default function Settings() {
                 Отозвать доступ
               </button>
             )}
-            {!active && (
+            {(!active || ya?.status !== "connected") && (
               <button className="btn primary" onClick={() => void reconnect()}>
                 Подключить Метрику и Вебмастер
               </button>

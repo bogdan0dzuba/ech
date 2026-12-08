@@ -317,6 +317,7 @@ function ConnectWizard() {
                     <>
                       <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
                       {h.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>}
+                      {(h.suggested ?? (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                       {!h.verified && (
                         <div className="sub">
                           Выбрать нельзя, пока не подтверждены права. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>

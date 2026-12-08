@@ -34,7 +34,10 @@ export default function Home() {
     if (params.get("connected") === "1") setNotice({ ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт в мастере подключения." });
     else if (err) setNotice({ ok: false, text: connectErrorText(err) ?? "" });
     else return;
-    setParams({}, { replace: true });
+    const rest = new URLSearchParams(params);
+    rest.delete("connected");
+    rest.delete("connect_error");
+    setParams(rest, { replace: true });
   }, [params, setParams]);
   const brief = useAsync(() => api.getBrief(), [api]);
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».

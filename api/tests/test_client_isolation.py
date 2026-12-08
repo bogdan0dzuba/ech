@@ -1,0 +1,54 @@
+import sqlite3
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from seo.scoped_db import ScopedDb, IsolationError, tables_missing_client_id
+
+
+def make():
+    c = sqlite3.connect(':memory:')
+    c.executescript('''CREATE TABLE client(id TEXT PRIMARY KEY);
+        CREATE TABLE metric_day(client_id TEXT NOT NULL, source TEXT, day TEXT, value REAL);
+        CREATE TABLE signal(client_id TEXT NOT NULL, rule TEXT, page TEXT);''')
+    return c
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.c = make()
+        self.db = ScopedDb(self.c, ['metric_day', 'signal'])
+        self.db.insert('metric_day', 'A', {'source': 'metrika', 'day': '2026-12-01', 'value': 5})
+        self.db.insert('metric_day', 'B', {'source': 'metrika', 'day': '2026-12-01', 'value': 99})
+        self.db.insert('signal', 'B', {'rule': 'stale', 'page': '/x'})
+
+    def test_client_a_never_sees_b(self):
+        self.assertEqual([r['value'] for r in self.db.select('metric_day', 'A')], [5])
+        self.assertEqual(self.db.select('signal', 'A'), [])
+        self.assertEqual(len(self.db.select('metric_day', 'A', {'source': 'metrika'})), 1)
+
+    def test_client_id_required(self):
+        for bad in (None, '', 5):
+            with self.assertRaises(IsolationError):
+                self.db.select('metric_day', bad)
+            with self.assertRaises(IsolationError):
+                self.db.insert('metric_day', bad, {'value': 1})
+
+    def test_cannot_override_client_id_or_inject(self):
+        with self.assertRaises(IsolationError):
+            self.db.select('metric_day', 'A', {'client_id': 'B'})
+        with self.assertRaises(IsolationError):
+            self.db.select('metric_day', 'A', {'source = source OR 1': 1})
+        with self.assertRaises(IsolationError):
+            self.db.select('client', 'A')
+
+    def test_schema_check_finds_unscoped_table(self):
+        self.assertEqual(tables_missing_client_id(self.c), [])
+        self.c.execute('CREATE TABLE leak(x TEXT)')
+        self.c.execute('CREATE TABLE nullable(client_id TEXT, x TEXT)')
+        self.assertEqual(tables_missing_client_id(self.c), ['leak', 'nullable'])
+
+
+if __name__ == '__main__':
+    unittest.main()

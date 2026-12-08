@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Переключение релиза Echo AI. Запускается через sudo пользователем echo-deploy.
+# Команды: switch <40 hex sha> | rollback | status. Код релиза не выполняется.
+set -Eeuo pipefail
+umask 022
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+ROOT=/opt/echo
+LOGDIR=/var/log/echo
+LOG=$LOGDIR/switch.log
+install -d -m 0750 -o root -g root "$LOGDIR"
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
+die() { log "ОШИБКА: $*"; exit 1; }
+
+exec 9>/run/lock/echo-deploy-switch.lock
+flock -w 60 9 || die "другое переключение еще выполняется"
+
+current_id() {
+  local t
+  t=$(readlink "$ROOT/current" 2>/dev/null || true)
+  [[ "$t" == "$ROOT/releases/"* ]] || return 0
+  printf '%s' "${t#"$ROOT/releases/"}"
+}
+check_release() {
+  local id=$1 dir=$ROOT/releases/$1
+  [[ "$id" =~ ^[0-9a-f]{40}$ ]] || die "неверный идентификатор релиза"
+  [[ -d "$dir" && ! -L "$dir" ]] || die "релиз $id не найден"
+  [[ -f "$dir/site/index.html" ]] || die "в релизе нет site/index.html"
+  [[ "$(realpath -e -- "$dir")" == "$ROOT/releases/$id" ]] || die "релиз вне каталога релизов"
+}
+point() {  # атомарное переключение симлинка current
+  local id=$1 tmp=$ROOT/.current.$$
+  ln -s "$ROOT/releases/$id" "$tmp"
+  mv -T -- "$tmp" "$ROOT/current"
+}
+restart_api() {
+  # Службы приложения появятся позже; перезапуск только если юнит установлен.
+  if systemctl cat echo-api.service >/dev/null 2>&1; then
+    systemctl restart echo-api.service
+  fi
+}
+
+case "${1:-}" in
+  status)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    printf 'current=%s\nprevious=%s\n' "$(current_id)" "$(cat "$ROOT/previous" 2>/dev/null || true)" ;;
+  switch)
+    [[ $# -eq 2 ]] || die "нужен один идентификатор релиза"
+    id=$2
+    check_release "$id"
+    cur=$(current_id)
+    if [[ "$cur" == "$id" ]]; then
+      log "switch $id: уже текущий, ничего не меняю"
+    else
+      if [[ -n "$cur" ]]; then
+        printf '%s\n' "$cur" > "$ROOT/previous.tmp"; mv -T -- "$ROOT/previous.tmp" "$ROOT/previous"
+      fi
+      point "$id"
+      log "switch: $cur -> $id"
+      restart_api
+    fi ;;
+  rollback)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    cur=$(current_id)
+    prev=$(cat "$ROOT/previous" 2>/dev/null || true)
+    if [[ -z "$prev" || "$prev" == "$cur" ]]; then
+      # Откатываться некуда (первый выкат): убираем битый релиз из выдачи.
+      rm -f -- "$ROOT/current"
+      rm -f -- "$ROOT/previous"
+      log "rollback: предыдущего релиза нет, current снят (было $cur); сайт отвечает 503"
+    else
+      check_release "$prev"
+      point "$prev"
+      printf '%s\n' "$cur" > "$ROOT/previous.tmp"; mv -T -- "$ROOT/previous.tmp" "$ROOT/previous"
+      log "rollback: $cur -> $prev"
+      restart_api
+    fi ;;
+  *) die "команды: switch <sha> | rollback | status" ;;
+esac

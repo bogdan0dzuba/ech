@@ -5,6 +5,7 @@
 ## Сделано
 - DNS: app.echo-ai.tech и api.echo-ai.tech (A 159.194.252.11) добавлены владельцем вручную 08.12.2026; сценарий `dns.yml check` (запуск 48152101143) подтвердил ответ 159.194.252.11 на ns1/ns2.beget.com, 1.1.1.1 и 8.8.8.8. Домен echo-ai.tech на DNS Beget, echo-ai.tech и www тоже на 159.194.252.11.
 - Сервер Beget 159.194.252.11 доступен по SSH через GitHub Actions (запуски 48121280524 и 48127318595 успешны). Ubuntu 26.04.1, 4 ядра, 5,8 ГиБ ОЗУ, 26 ГиБ свободно, подкачки нет, Docker нет, sudo у echo-deploy нет.
+- Выкат сайта готов в коде (ветка claude/project-thread-1cwywm): ops/bootstrap.sh (Caddy и HTTPS для echo-ai.tech, www, app, api, deploy-switch, брандмауэр), deploy.yml (релиз, проверка по HTTPS, откат, журнал). На сервере еще НЕ запущено: ждет слияния и запуска bootstrap от root владельцем. Статус «доставлено» только после выката и проверки (Issues #3, #5).
 - Архитектура и порядок работ утверждены (docs/ARCHITECTURE.md, docs/ROADMAP.md).
 
 ## Блокеры

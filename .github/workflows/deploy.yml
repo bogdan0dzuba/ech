@@ -1,0 +1,178 @@
+name: Выкат
+
+# Сайт-заглушка (site/) выкатывается новым релизом в /opt/echo/releases/<sha>,
+# current переключается симлинком, затем проверка по HTTPS; при сбое откат.
+# Миграций пока нет. Когда появятся, до их запуска нужна запись о проверенном
+# восстановлении копии в docs/STATUS.md (решение 21 в docs/DECISIONS.md).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'content/echo-ai/**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Какую версию (ветка или полный sha) собрать и выкатить'
+        default: main
+        required: true
+      rollback:
+        description: 'Только откатить на предыдущий релиз (сборка не нужна)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/runner/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15
+
+jobs:
+  build:
+    name: Сборка
+    if: ${{ !inputs.rollback }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.rev.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Тесты и сборка сайта
+        working-directory: site
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Версия релиза (по ней проверка здоровья узнает, что отдается именно он)
+        run: |
+          echo "${{ steps.rev.outputs.sha }}" > site/dist/version.txt
+          test -s site/dist/index.html
+      - run: tar -czf release.tgz -C site/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.tgz
+          retention-days: 7
+
+  deploy:
+    name: Выкат на сервер
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      SHA: ${{ needs.build.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: SSH (ключ сервера проверяется, секреты не печатаются)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+          ssh $SSH_OPTS echo 'echo "подключение есть: $(id -un)"; test -x /opt/echo/bin/deploy-switch || { echo "Сервер не настроен: не выполнен ops/bootstrap.sh"; exit 3; }'
+      - name: Состояние до выката
+        run: |
+          out=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/deploy-switch status')
+          echo "$out"
+          prev=$(printf '%s\n' "$out" | sed -n 's/^current=//p')
+          echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
+      - name: Загрузить релиз (новый каталог, готовый релиз не меняется)
+        run: |
+          if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
+            echo "релиз $SHA уже на сервере, загрузка пропущена"
+          else
+            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp \$d.tmp/site; tar -xzf - -C \$d.tmp/site; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
+          fi
+      - name: Переключить релиз
+        run: |
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch switch $SHA"
+      - name: Проверка здоровья по HTTPS
+        id: health
+        run: ops/check-health.sh "$SHA"
+      - name: Откат при сбое
+        if: ${{ failure() && steps.health.outcome == 'failure' }}
+        run: |
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch rollback"
+          RETRIES=6 DELAY=5 ops/check-health.sh "$PREV" || echo "::error::После отката проверка не пройдена, нужен человек"
+          echo "### Откат выполнен: релиз $SHA не прошел проверку, возврат на $PREV" >> "$GITHUB_STEP_SUMMARY"
+      - name: Журнал выката на сервере
+        if: ${{ always() }}
+        run: |
+          line="$(date -u +%FT%TZ) run=${{ github.run_id }} sha=$SHA prev=$PREV result=${{ job.status }}"
+          ssh $SSH_OPTS echo "printf '%s\n' '$line' >> /var/log/echo-deploy/deploy.log" || echo "::warning::журнал на сервере не записан"
+      - name: Оставить 5 последних релизов (текущий и предыдущий не трогать)
+        if: ${{ success() }}
+        run: |
+          ssh $SSH_OPTS echo 'bash -s' <<'REMOTE'
+          set -e
+          cd /opt/echo/releases
+          keep=$(sudo -n /opt/echo/bin/deploy-switch status | sed -n 's/^[a-z]*=//p')
+          ls -1dt */ 2>/dev/null | tr -d / | tail -n +6 | while read -r r; do
+            case "$r" in [0-9a-f]*) ;; *) continue ;; esac
+            echo "$keep" | grep -qx "$r" && continue
+            rm -rf -- "$r"
+          done
+          ls -1 | wc -l
+          REMOTE
+      - name: Итог
+        if: ${{ success() }}
+        run: echo "### Выкачен релиз $SHA (было $PREV). Проверка по HTTPS пройдена." >> "$GITHUB_STEP_SUMMARY"
+
+  rollback:
+    name: Ручной откат
+    if: ${{ inputs.rollback }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+      - name: Откат и проверка
+        run: |
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch rollback"
+          want=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p')
+          ops/check-health.sh "${want:-none}"
+          ssh $SSH_OPTS echo "printf '%s\n' '$(date -u +%FT%TZ) run=${{ github.run_id }} manual-rollback to=${want:-none}' >> /var/log/echo-deploy/deploy.log" || true

@@ -2,8 +2,7 @@ name: Проверка настройки сервера
 on:
   pull_request:
     paths:
-      - 'ops/bootstrap.sh'
-      - 'ops/README.md'
+      - 'ops/**'
       - '.github/workflows/bootstrap-check.yml'
   workflow_dispatch:
 permissions:
@@ -16,8 +15,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Проверить синтаксис
-        run: bash -n ops/bootstrap.sh
+      - name: Синтаксис и тесты скриптов
+        run: |
+          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh
+          ops/test-deploy-switch.sh
+          ops/test-check-health.sh
+      - name: Проверить Caddyfile (caddy validate)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/ops/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: Проверить чистую Ubuntu 26.04 с systemd
         shell: bash
         run: |
@@ -74,5 +80,19 @@ jobs:
             ufw status | grep -q "Status: active"
             ufw status
             systemctl is-active postgresql fail2ban caddy
+            test "$(systemctl is-enabled caddy postgresql fail2ban | sort -u)" = enabled
+            # sudo: только switch с 40 hex, rollback, status; чужие аргументы запрещены
+            id=$(printf "a%.0s" {1..40})
+            runuser -u echo-deploy -- mkdir -p /opt/echo/releases/$id/site
+            runuser -u echo-deploy -- sh -c "echo ok > /opt/echo/releases/$id/site/index.html"
+            runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch $id
+            test "$(readlink /opt/echo/current)" = /opt/echo/releases/$id
+            runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch status
+            ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch ../../etc >/dev/null 2>&1
+            ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch switch $id extra >/dev/null 2>&1
+            ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch >/dev/null 2>&1
+            runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch rollback
+            test ! -e /opt/echo/current
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
             echo "Два запуска и проверки прошли; содержимое файла доступа не выводилось"
           '

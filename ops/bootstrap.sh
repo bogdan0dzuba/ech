@@ -23,7 +23,9 @@ case "${1:-}" in
 - Ограничить PostgreSQL локальными адресами; создать базу и роль приложения.
 - Сохранить пароль только в закрытом файле на сервере.
 - Установить ограниченные правила sudo для echo-deploy; не менять SSH root.
-- Не развертывать приложение и не выпускать сертификаты.
+- Поставить Caddyfile для echo-ai.tech, www, app, api (HTTPS Let's Encrypt, Caddy выпускает сертификаты сам после запуска).
+- Установить /opt/echo/bin/deploy-switch (переключение и откат релиза) и sudoers только на него.
+- Не развертывать сайт и приложение.
 PLAN
     exit 0 ;;
   --help|-h) echo "Использование: bash ops/bootstrap.sh [--dry-run]"; exit 0 ;;
@@ -37,6 +39,9 @@ esac
 [[ -d /run/systemd/system ]] || fail "требуется запущенный systemd"
 id echo-deploy >/dev/null 2>&1 || fail "сначала создайте и проверьте SSH-пользователя echo-deploy"
 [[ $(id -u echo-deploy) -ne 0 ]] || fail "echo-deploy не должен быть root"
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[[ -f "$src/Caddyfile" && -f "$src/deploy-switch" ]] || fail "рядом со скриптом нет Caddyfile и deploy-switch (нужен весь каталог ops)"
+bash -n "$src/deploy-switch" || fail "deploy-switch с ошибкой синтаксиса"
 cd /
 exec 9>/run/lock/echo-bootstrap.lock
 flock -n 9 || fail "уже выполняется другая настройка"
@@ -66,7 +71,7 @@ apt_run install -y --no-install-recommends \
   ca-certificates curl gnupg debian-keyring debian-archive-keyring apt-transport-https \
   sudo ufw fail2ban python3-systemd unattended-upgrades openssl iproute2 \
   python3 python3-venv postgresql postgresql-client util-linux
-python3 -c 'import sys; assert sys.version_info[:2] == (3, 14)'
+python3 -c 'import sys; assert sys.version_info[:2] >= (3, 14)' || log "Предупреждение: Python старше 3.14, проверить перед выкатом приложения"
 # Официальный канал стабильных выпусков Caddy:
 # https://caddyserver.com/docs/install
 curl --fail --silent --show-error --location --retry 3 \
@@ -84,6 +89,9 @@ apt_run update
 apt_run install -y --no-install-recommends caddy
 
 log "2/7. Межсетевой экран и защита SSH"
+# Не закрыть себе вход: порт sshd должен быть 22 (правило ufw ниже только для него).
+sshport=$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' | sort -u | tr '\n' ' ')
+[[ "$sshport" == "22 " ]] || fail "sshd слушает не только порт 22 ($sshport); брандмауэр не включаю"
 # Не сбрасываем чужие правила: при неожиданной конфигурации остановиться.
 rules=$(ufw show added)
 while IFS= read -r rule; do
@@ -159,6 +167,9 @@ install -d -m 2755 -o echo-deploy -g echo /opt/echo/releases
 install -d -m 0750 -o root -g echo /opt/echo/shared /etc/echo
 install -d -m 0750 -o echo -g echo /var/lib/echo /var/lib/echo/clients
 install -d -m 0700 -o root -g root /var/backups/echo
+# Журнал выкатов со стороны Actions (пишет echo-deploy); журнал переключений root ведет отдельно в /var/log/echo.
+install -d -m 0750 -o echo-deploy -g echo-deploy /var/log/echo-deploy
+install -d -m 0750 -o root -g root /var/log/echo
 
 log "5/7. PostgreSQL"
 mapfile -t clusters < <(pg_lsclusters --no-header | awk '{print $1 " " $2 " " $3}')
@@ -222,21 +233,15 @@ log "6/7. Ограниченные административные разреш
 visudo -c >/dev/null
 switch=/opt/echo/bin/deploy-switch
 [[ ! -L "$switch" ]] || fail "deploy-switch является симлинком"
-if [[ ! -e "$switch" ]]; then
-  # До отдельной проверенной задачи деплоя переключение релизов заблокировано.
-  write_file "$switch" 0755 root root <<'SH'
-#!/bin/bash
-echo "Переключение релизов еще не настроено. Требуется отдельный проверенный PR." >&2
-exit 69
-SH
-fi
+# Всегда ставим версию из репозитория (безопасно повторять): root-скрипт принадлежит root, echo-deploy его не меняет.
+write_file "$switch" 0755 root root < "$src/deploy-switch"
 [[ -f "$switch" && $(stat -c '%u:%g:%a' "$switch") == 0:0:755 ]] || fail "небезопасный deploy-switch"
-# Только конкретные службы, без шаблонов аргументов sudo и без пейджера status.
-# До задачи деплоя скрипт переключения принимает только пустой список аргументов.
+# Только конкретные команды. Аргумент switch проверяется шаблоном 40 hex и еще раз самим скриптом.
 cat > "$workdir/sudoers" <<'SUDOERS'
 Cmnd_Alias ECHO_RESTART = /usr/bin/systemctl restart echo-api.service, /usr/bin/systemctl restart echo-publisher.service
 Cmnd_Alias ECHO_STATUS = /usr/bin/systemctl --no-pager status echo-api.service, /usr/bin/systemctl --no-pager status echo-publisher.service
-echo-deploy ALL=(root) NOPASSWD: /opt/echo/bin/deploy-switch "", ECHO_RESTART, ECHO_STATUS
+Cmnd_Alias ECHO_SWITCH = /opt/echo/bin/deploy-switch switch [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f], /opt/echo/bin/deploy-switch rollback, /opt/echo/bin/deploy-switch status
+echo-deploy ALL=(root) NOPASSWD: ECHO_SWITCH, ECHO_RESTART, ECHO_STATUS
 SUDOERS
 visudo -cf "$workdir/sudoers" >/dev/null
 write_file /etc/sudoers.d/echo-deploy 0440 root root < "$workdir/sudoers"
@@ -245,7 +250,7 @@ if runuser -u echo-deploy -- sudo -n /usr/bin/id >/dev/null 2>&1; then
   fail "echo-deploy уже обладает слишком широкими правами sudo"
 fi
 
-log "7/7. Автоматические обновления безопасности и службы"
+log "7/7. Caddy (HTTPS), обновления безопасности и службы"
 write_file /etc/apt/apt.conf.d/52echo-security 0644 root root <<'APT'
 #clear Unattended-Upgrade::Allowed-Origins;
 #clear Unattended-Upgrade::Origins-Pattern;
@@ -259,8 +264,23 @@ APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT
 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+# Не затираем чужой Caddyfile: заменяем только штатный файл пакета или наш (метка echo-managed).
+caddyfile=/etc/caddy/Caddyfile
+[[ ! -L "$caddyfile" ]] || fail "Caddyfile является симлинком"
+if [[ -s "$caddyfile" ]] && ! grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" \
+   && ! grep -q 'Caddy.*default\|Welcome to Caddy\|^:80 {' "$caddyfile"; then
+  fail "в /etc/caddy/Caddyfile чужая конфигурация; требуется проверка владельцем"
+fi
+caddy validate --config "$src/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "Caddyfile не прошел проверку"
+write_file "$caddyfile" 0644 root root < "$src/Caddyfile"
 systemctl enable --now caddy.service
+systemctl reload caddy.service || systemctl restart caddy.service
 systemctl is-active --quiet postgresql.service
 systemctl is-active --quiet fail2ban.service
 systemctl is-active --quiet caddy.service
-log "Первичная настройка завершена. SSH root сохранен. Приложение и TLS не развернуты."
+# Автозапуск после перезагрузки.
+for unit in postgresql fail2ban caddy ufw; do
+  systemctl is-enabled --quiet "$unit.service" || fail "$unit не включен в автозапуск"
+done
+log "Первичная настройка завершена. SSH root сохранен. Сайт и приложение не развернуты: выкат делает deploy.yml."
+log "Сертификаты Caddy получит сам при первом обращении к доменам (DNS уже указывает на сервер)."

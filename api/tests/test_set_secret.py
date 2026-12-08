@@ -70,6 +70,25 @@ class SetSecretTests(unittest.TestCase):
             self.assertEqual(s.main(["PSI_API_KEY", "fake-private"]), 2)
         self.assertNotIn("fake-private", out.getvalue())
 
+    def test_stdin_mode_saves_without_output(self):
+        out = io.StringIO()
+        with mock.patch.object(os, "geteuid", return_value=os.getuid()), \
+                mock.patch.object(s.Path, "home", return_value=Path(self.home.name)), \
+                mock.patch.object(s.sys, "stdin", io.StringIO("fake-private\n")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(s.main(["--stdin", "PSI_API_KEY"]), 0)
+        self.assertEqual(self.path.read_text(), "PSI_API_KEY=fake-private\n")
+        self.assertNotIn("fake-private", out.getvalue())
+
+    def test_stdin_mode_rejects_empty_and_multiline(self):
+        for text in ["", "fake-private\nsecond\n"]:
+            out = io.StringIO()
+            with mock.patch.object(s.sys, "stdin", io.StringIO(text)), \
+                    contextlib.redirect_stderr(out):
+                self.assertEqual(s.main(["--stdin", "PSI_API_KEY"]), 1)
+            self.assertNotIn("fake-private", out.getvalue())
+        self.assertFalse(self.path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

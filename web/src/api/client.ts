@@ -13,6 +13,16 @@ import {
 } from "./types";
 import { emitUnauthorized } from "./events";
 
+/** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
+export function isYandexUrl(u: string): boolean {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && /(^|\.)(yandex\.(ru|com)|ya\.ru)$/.test(x.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
@@ -47,7 +57,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   return {
-    loginUrl: () => `${origin}/auth/yandex/start?consent=1`,
+    startLogin: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/auth/yandex/start", { consent: true });
+      if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
+    },
     me: () => call<Me>("GET", "/api/me", undefined, { allow401: true }),
     logout: async () => {
       await call("POST", "/auth/logout");

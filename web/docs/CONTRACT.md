@@ -5,10 +5,10 @@
 
 | Метод и путь | Экран | Что ждем | Статус в CABINET.md |
 |---|---|---|---|
-| GET /auth/yandex/start?consent=1 | вход | переход браузера (не fetch) | описан |
-| GET /auth/yandex/callback | вход | редирект на ECHO_APP_ORIGIN, при ошибке `?auth_error=<код>` | описан, список кодов не задан |
+| POST /auth/yandex/start, тело `{"consent": true}` | вход | `{"url": "<адрес Яндекса>"}`, кабинет переходит по нему (только https и домены Яндекса) | описан (PR 77) |
+| GET /auth/yandex/callback | вход | редирект на ECHO_APP_ORIGIN, при ошибке `?auth_error=<код>`: denied, oauth_failed, signup_closed, disabled | описан (PR 77) |
 | POST /auth/logout | выход | 204 или JSON | описан |
-| GET /api/me | все | `Me`: user, client, platform_role, membership_role, connections[], site | описан словами, **поля предложены** |
+| GET /api/me | все | `Me`: `user{id, display_name, yandex_login, platform_role}`, `client{id, name, slug, role}`, `connections[]`; **поле `site` сервер пока не отдает**: нужно добавить вместе с таблицей site (PR 2 сервера) | реализован (PR 77), без `site` |
 | POST /api/connections/yandex/discover | мастер | `DiscoverResponse`: metrika и webmaster каждый со status ok, none или error | описан словами, **поля предложены** |
 | PUT /api/site | мастер | тело `SiteInput`, ответ `Site` | описан, **поля предложены** |
 | DELETE /api/connections/yandex | настройки | 204 | описан |

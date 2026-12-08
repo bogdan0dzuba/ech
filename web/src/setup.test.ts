@@ -3,10 +3,8 @@ import type { Me } from "./api/types";
 import { computeSteps } from "./setup";
 
 const base: Me = {
-  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan" },
-  client: { id: "c", name: "К", slug: "k" },
-  platform_role: "client",
-  membership_role: "owner",
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", platform_role: "client" },
+  client: { id: "c", name: "К", slug: "k", role: "owner" },
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
   site: null,
 };

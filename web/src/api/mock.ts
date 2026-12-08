@@ -106,7 +106,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   if (!state || (asked && SCENARIOS.includes(asked) && asked !== state.scenario)) {
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
-  if (params.get("mock_login") === "1") state.signedIn = true;
+  if (params.get("mock_login") === "1") {
+    // Новый вход через Яндекс выдает права заново, но только если входили не мы в этой же сессии.
+    if (!state.signedIn) state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
+    state.signedIn = true;
+  }
   if (params.get("mock_login") === "0") state.signedIn = false;
   const save = () => storage.setItem(KEY, JSON.stringify(state));
   save();
@@ -116,15 +120,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
 
   return {
-    loginUrl: () => `${location.origin}/?mock_login=1`,
+    startLogin: async () => `${location.origin}/?mock_login=1`,
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
       return {
-        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov" },
-        client: { id: "c1", name: "ВентПром", slug: "ventprom" },
-        platform_role: state.scenario === "admin" ? "super_admin" : "client",
-        membership_role: "owner",
+        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov", platform_role: state.scenario === "admin" ? "super_admin" : "client" },
+        client: { id: "c1", name: "ВентПром", slug: "ventprom", role: "owner" },
         connections: [state.connection],
         site: state.site,
       };

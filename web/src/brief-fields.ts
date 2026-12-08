@@ -1,0 +1,85 @@
+import type { BriefField, BriefData } from "./api/types";
+
+/** Куда попадает поле (docs/ARCHITECTURE.md, «Бриф клиента»): в облачный бриф для ИИ-автора или остается на сервере в России. */
+export type Where = "cloud" | "server";
+
+export interface FieldDef {
+  id: BriefField;
+  label: string;
+  hint?: string;
+  multiline?: boolean;
+  where: Where;
+  required?: boolean;
+  placeholder?: string;
+}
+export interface SectionDef {
+  id: string;
+  title: string;
+  lead: string;
+  fields: FieldDef[];
+}
+
+export const BRIEF_SECTIONS: SectionDef[] = [
+  {
+    id: "company",
+    title: "О компании",
+    lead: "Это читает ИИ-автор статей. Пишите без личных имен, телефонов, почты и ИНН.",
+    fields: [
+      { id: "company", label: "Чем занимается компания", where: "cloud", required: true, multiline: true, placeholder: "Например: монтаж и обслуживание вентиляции для складов и цехов" },
+      { id: "services", label: "Услуги и товары", where: "cloud", required: true, multiline: true, hint: "Главные, по порядку важности" },
+      { id: "price_note", label: "Как говорить о ценах", where: "cloud", multiline: true, hint: "Точные цены мы берем только из вашего файла цен, здесь только правила: «от», «по запросу» и т.п." },
+      { id: "audience", label: "Кто ваши клиенты", where: "cloud", multiline: true },
+      { id: "regions", label: "Регионы работы", where: "cloud", required: true, placeholder: "Челябинск, Екатеринбург" },
+    ],
+  },
+  {
+    id: "market",
+    title: "Рынок и цель",
+    lead: "Помогает выбрать темы статей.",
+    fields: [
+      { id: "competitors", label: "Конкуренты (адреса сайтов)", where: "cloud", multiline: true },
+      { id: "goal", label: "Чего хотите от сайта", where: "cloud", multiline: true, hint: "Например: больше заявок на монтаж. Позиции и трафик мы не обещаем." },
+    ],
+  },
+  {
+    id: "rules",
+    title: "Тон и правила",
+    lead: "Как писать и о чем молчать. Факты в статьях берутся только отсюда.",
+    fields: [
+      { id: "tone", label: "Тон текстов", where: "cloud", multiline: true, placeholder: "Спокойно, по делу, без восклицаний" },
+      { id: "banned_words", label: "Слова и обещания, которых не должно быть", where: "cloud", multiline: true },
+      { id: "facts", label: "Факты и ограничения о компании", where: "cloud", multiline: true, hint: "Лицензии, сроки, гарантии, чего вы не делаете" },
+    ],
+  },
+  {
+    id: "contact",
+    title: "Контакт для связи",
+    lead: "Остается на сервере в России и в облако к ИИ-автору не уходит.",
+    fields: [
+      { id: "contact_name", label: "Имя контактного лица", where: "server" },
+      { id: "contact_phone", label: "Телефон", where: "server" },
+      { id: "contact_email", label: "Почта", where: "server" },
+    ],
+  },
+];
+
+export const ALL_FIELDS: FieldDef[] = BRIEF_SECTIONS.flatMap((s) => s.fields);
+export const REQUIRED_FIELDS = ALL_FIELDS.filter((f) => f.required);
+
+/** Бриф считается заполненным, когда есть все обязательные поля. Неизвестно (нет данных) решает вызывающий. */
+export function briefFilled(data: BriefData): boolean {
+  return REQUIRED_FIELDS.every((f) => (data[f.id] ?? "").trim().length > 0);
+}
+
+/**
+ * Личные данные в полях, которые уходят в облако. Это первая подсказка клиенту, а не защита:
+ * белый список полей и проверка на сервере остаются главными (docs/ARCHITECTURE.md).
+ */
+export function piiFindings(text: string): string[] {
+  const found: string[] = [];
+  if (/[\w.+-]+@[\w-]+\.[\w.-]+/.test(text)) found.push("похоже на адрес почты");
+  const digits = text.replace(/[\s()\-.]/g, "");
+  if (/(?:\+7|8)\d{10}(?!\d)/.test(digits) || /(?<![\d])\d{11}(?!\d)/.test(digits)) found.push("похоже на номер телефона");
+  if (/(?<![\d])(?:\d{10}|\d{12})(?![\d])/.test(text.replace(/[\s-]/g, "")) && /ИНН/i.test(text)) found.push("похоже на ИНН");
+  return found;
+}

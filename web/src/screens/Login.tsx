@@ -5,7 +5,8 @@ import { useApi } from "../api/context";
 import { useSession } from "../auth/session";
 import { BRAND } from "../brand";
 import { LEGAL } from "../config";
-import { authErrorText } from "../errors";
+import { beginLogin } from "../auth/login";
+import { authErrorText, errorText } from "../errors";
 import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
 
 export default function Login() {
@@ -14,6 +15,8 @@ export default function Login() {
   const [params] = useSearchParams();
   const [consent, setConsent] = useState(false);
   const [touched, setTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const error = authErrorText(params.get("auth_error"));
 
   if (state.status === "ready") return <Navigate to="/" replace />;
@@ -25,13 +28,20 @@ export default function Login() {
     );
   }
 
-  const go = () => {
+  const go = async () => {
     if (!consent) {
       setTouched(true);
       return;
     }
-    // Сервер сам ставит cookie состояния и ведет на Яндекс. consent=1 обязателен: без него маршрут откажет.
-    window.location.assign(api.loginUrl());
+    setBusy(true);
+    setStartError(null);
+    try {
+      // Сервер проверяет согласие, ставит cookie состояния и отдает адрес Яндекса.
+      await beginLogin(api);
+    } catch (e) {
+      setStartError(errorText(e));
+      setBusy(false);
+    }
   };
 
   return (
@@ -47,6 +57,7 @@ export default function Login() {
           <p className="muted">Один вход через Яндекс ID. Пароль не нужен. Тот же вход дает нам доступ на чтение к вашим Метрике и Вебмастеру.</p>
         </div>
         {error && <Banner kind="crit">{error}</Banner>}
+        {startError && <Banner kind="crit">{startError}</Banner>}
         <label className="check-row">
           <input
             type="checkbox"
@@ -76,8 +87,8 @@ export default function Login() {
             Без согласия войти нельзя.
           </p>
         )}
-        <button className="btn yandex lg" onClick={go}>
-          Войти через Яндекс ID
+        <button className="btn yandex lg" onClick={() => void go()} disabled={busy}>
+          {busy ? "Переходим в Яндекс…" : "Войти через Яндекс ID"}
         </button>
         <p className="xs faint">Мы просим только логин и имя, права на чтение Метрики и Вебмастера. Почту и телефон не запрашиваем.</p>
       </div>

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import type { Api } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Login from "./Login";
 
-const api = { me: vi.fn().mockResolvedValue(null), loginUrl: () => "https://api.test/auth/yandex/start?consent=1" } as unknown as Api;
+const api = { me: vi.fn().mockResolvedValue(null), startLogin: () => Promise.resolve("https://oauth.yandex.ru/authorize?x=1") } as unknown as Api;
 const assign = vi.fn();
 
 async function setup(path = "/login") {
@@ -36,15 +36,15 @@ describe("экран входа", () => {
     expect(screen.getByRole("alert").textContent).toContain("согласия");
   });
 
-  it("с согласием ведет на сервер с consent=1", async () => {
+  it("с согласием просит адрес у сервера и переходит в Яндекс", async () => {
     await setup();
     await userEvent.click(screen.getByRole("checkbox"));
     await userEvent.click(screen.getByRole("button", { name: "Войти через Яндекс ID" }));
-    expect(assign).toHaveBeenCalledWith("https://api.test/auth/yandex/start?consent=1");
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?x=1"));
   });
 
   it("показывает понятную ошибку по коду от сервера и не выдумывает ссылку на оферту", async () => {
-    await setup("/login?auth_error=access_denied");
+    await setup("/login?auth_error=denied");
     expect(screen.getByRole("alert").textContent).toContain("не дали доступ");
     expect(screen.queryByText("оферту")).toBeNull();
   });

@@ -1,7 +1,9 @@
 import { Link } from "react-router-dom";
+import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
+import { briefFilled } from "../brief-fields";
 import { computeSteps, yandex, type SetupStep } from "../setup";
-import { Badge, PageHead } from "../ui/kit";
+import { Badge, PageHead, useAsync } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
@@ -11,9 +13,21 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   unknown: { label: "Нет данных" },
 };
 
-export default function Home({ stepLinks = {} }: { stepLinks?: Partial<Record<SetupStep["id"], string>> }) {
+const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
+  site: "/connect?step=site",
+  metrika: "/connect?step=metrika",
+  webmaster: "/connect?step=webmaster",
+  access: "/connect?step=access",
+  brief: "/brief",
+};
+
+export default function Home() {
   const me = useMe();
-  const steps = computeSteps(me, { briefFilled: null });
+  const api = useApi();
+  const brief = useAsync(() => api.getBrief(), [api]);
+  // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null });
+  const stepLinks = STEP_LINKS;
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;

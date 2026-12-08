@@ -32,6 +32,8 @@ export interface NavItem {
 /** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
+  { to: "/connect", label: "Подключение", icon: ICONS.plug },
+  { to: "/brief", label: "Бриф", icon: ICONS.brief },
   { to: "/settings", label: "Настройки", icon: ICONS.set, short: "Еще" },
 ];
 
@@ -48,7 +50,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           {it.label}
         </NavLink>
       ))}
-      {isAdmin(me.platform_role) && ADMIN_NAV.length > 0 && (
+      {isAdmin(me.user.platform_role) && ADMIN_NAV.length > 0 && (
         <div className="nav-admin" role="group" aria-label="Админка">
           <div className="nav-title">
             <span>Админка</span>
@@ -77,8 +79,8 @@ export default function Layout() {
     setMenu(false);
   }, [loc.pathname]);
 
-  const project = me.client ? me.client.name : me.user.display_name;
-  const mobile = CLIENT_NAV.slice(0, 4);
+  const project = me.client.name;
+  const mobile = CLIENT_NAV.slice(0, 3);
   return (
     <div className="app">
       <aside className="side">

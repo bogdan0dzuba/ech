@@ -8,8 +8,10 @@ import type { Api, Me } from "../api/types";
 import { RequireAuth, SessionProvider, useSession } from "./session";
 
 const me: Me = {
-  user: { id: "u", display_name: "Иван", yandex_login: "ivan", platform_role: "client" },
-  client: { id: "c", name: "К", slug: "k", role: "owner" },
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan" },
+  client: { id: "c", name: "К", slug: "k" },
+  platform_role: "client",
+  membership_role: "owner",
   connections: [],
   site: null,
 };

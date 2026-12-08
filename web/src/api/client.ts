@@ -23,6 +23,22 @@ export function isYandexUrl(u: string): boolean {
   }
 }
 
+/** Приводит ответ /api/me к типу Me: принимает форму PR 82 (роли сверху) и PR 77 (роли внутри user и client). */
+export function normalizeMe(raw: unknown): Me {
+  const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const { platform_role: userRole, ...user } = (r.user ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  return {
+    user: user as Me["user"],
+    client: client as Me["client"],
+    platform_role: (r.platform_role ?? userRole ?? "client") as Me["platform_role"],
+    // Нет данных о роли = не владелец: лишних кнопок не показываем, решает все равно сервер.
+    membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
+    connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
+    site: (r.site ?? null) as Me["site"],
+  };
+}
+
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
@@ -62,9 +78,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
-    me: () => call<Me>("GET", "/api/me", undefined, { allow401: true }),
+    me: async () => {
+      const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
+      return raw ? normalizeMe(raw) : null;
+    },
     logout: async () => {
       await call("POST", "/auth/logout");
+    },
+    startConnect: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
+      if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),

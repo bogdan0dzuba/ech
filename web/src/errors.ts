@@ -21,6 +21,11 @@ export function authErrorText(code: string | null): string | null {
 /** Понятный текст ошибки запроса. Секреты и тела ответов не показываем. */
 export function errorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
+    if (e.code === "owner_only") return "Подключение и сайт меняет только владелец клиента. Попросите его выполнить это действие.";
+    if (e.code === "yandex_unavailable") return "Яндекс сейчас не отвечает. Ваше подключение не изменилось: повторите через минуту.";
+    if (e.code === "storage_unavailable") return "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже или напишите нам.";
+    if (e.code === "not_connected") return "Яндекс еще не подключен. Подключите его в настройках.";
+    if (e.code === "reconnect_needed") return "Доступ к Яндексу нужно выдать заново. Подключите его в настройках.";
     if (e.code === "consent_required") return "Нужно согласие на обработку персональных данных.";
     if (e.code === "busy") return "Сервер сейчас занят. Попробуйте через минуту.";
     if (e.code === "oauth_failed") return "Вход через Яндекс сейчас недоступен. Попробуйте позже.";
@@ -34,4 +39,24 @@ export function errorText(e: unknown): string {
     return `Не получилось (код: ${e.code}).`;
   }
   return "Не получилось. Повторите чуть позже.";
+}
+
+/** Возврат с подключения Яндекса: ?connect_error=<код>. Незнакомый код показываем как есть. */
+const CONNECT_ERRORS: Record<string, string> = {
+  denied: "Вы не дали доступ в Яндексе. Без него мы не увидим Метрику и Вебмастер.",
+  scopes_missing: "Яндекс выдал не все права: нужны чтение Метрики и Вебмастера. Подключите еще раз и отметьте оба права.",
+  session_expired: "Время подключения вышло. Начните еще раз.",
+  storage: "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже.",
+  oauth_failed: "Подключение к Яндексу не удалось. Повторите позже.",
+};
+export function connectErrorText(code: string | null): string | null {
+  if (!code) return null;
+  return CONNECT_ERRORS[code] ?? `Не удалось подключить Яндекс (код: ${code.slice(0, 40)}).`;
+}
+
+/** Код сбоя одного источника в ответе discover (token_rejected, unavailable) в понятный текст. */
+export function sourceErrorText(code: string): string {
+  if (code === "token_rejected") return "Яндекс отклонил доступ. Подключите Яндекс заново в настройках.";
+  if (code === "unavailable") return "Яндекс не ответил. Повторите поиск через минуту.";
+  return `Не удалось получить данные (код: ${code.slice(0, 40)}).`;
 }

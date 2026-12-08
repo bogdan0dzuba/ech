@@ -5,7 +5,9 @@ import type { DiscoverResponse, Engine, Me, SourceResult } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { CONTACT_URL } from "../config";
 import { checkSiteUrl } from "../domain/url";
-import { errorText } from "../errors";
+import { beginConnect } from "../auth/login";
+import { errorText, sourceErrorText } from "../errors";
+import { isOwner } from "../roles";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { yandex } from "../setup";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
@@ -82,7 +84,7 @@ function SourceBlock<T extends { id: string }>({
   onPick: (id: string) => void;
   disabledFor?: (x: T) => boolean;
 }) {
-  if (result.status === "error") return <Banner kind="crit">{result.error}</Banner>;
+  if (result.status === "error") return <Banner kind="crit">{sourceErrorText(result.error)}</Banner>;
   if (result.status === "none") return <Banner kind="info">{none}</Banner>;
   return (
     <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -99,7 +101,28 @@ function SourceBlock<T extends { id: string }>({
   );
 }
 
+/** Не владелец видит состояние, но не меняет: подключение и сайт настраивает владелец клиента. */
 export default function Connect() {
+  const me = useMe();
+  if (!isOwner(me)) {
+    return (
+      <>
+        <PageHead title="Подключение" />
+        <Banner kind="info">Подключение Яндекса и сайта настраивает владелец вашего клиента. Вам доступны остальные разделы.</Banner>
+        <section className="card stack">
+          <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+            <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
+            <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : "не подключена"}</li>
+            <li>Вебмастер: {me.site?.webmaster_host_id ? "сайт выбран" : "не подключен"}</li>
+          </ul>
+        </section>
+      </>
+    );
+  }
+  return <ConnectWizard />;
+}
+
+function ConnectWizard() {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
@@ -172,8 +195,10 @@ export default function Connect() {
 
         {!yaOk && step !== "site" && step !== "access" && step !== "done" && (
           <Banner kind="warn">
-            Доступ к Яндексу сейчас не действует ({ya ? ya.status === "revoked" ? "отозван" : "нужно действие или ошибка" : "нет данных"}). Подключите заново в{" "}
-            <Link to="/settings">настройках</Link>.
+            Доступ к Яндексу сейчас не действует ({ya ? (ya.status === "revoked" ? "отозван" : "нужно действие или ошибка") : "не подключен"}).{" "}
+            <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api).catch((e) => setSaveError(errorText(e)))}>
+              Подключить Яндекс
+            </button>
           </Banner>
         )}
 
@@ -239,7 +264,7 @@ export default function Connect() {
                     <>
                       <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
                       <div className="sub">{c.site}</div>
-                      {siteHost && hostOf(c.site) === siteHost && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+                      {(c.suggested ?? (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                     </>
                   )}
                 />

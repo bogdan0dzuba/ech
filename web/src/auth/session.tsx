@@ -90,6 +90,6 @@ export function RequireAuth() {
 /** Раздел админки: пункты скрыты для клиентов, а сервер все равно проверяет роль на каждом запросе. */
 export function RequireAdmin() {
   const me = useMe();
-  if (!isAdmin(me.user.platform_role)) return <Navigate to="/" replace />;
+  if (!isAdmin(me.platform_role)) return <Navigate to="/" replace />;
   return <Outlet />;
 }

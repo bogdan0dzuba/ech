@@ -50,7 +50,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           {it.label}
         </NavLink>
       ))}
-      {isAdmin(me.user.platform_role) && ADMIN_NAV.length > 0 && (
+      {isAdmin(me.platform_role) && ADMIN_NAV.length > 0 && (
         <div className="nav-admin" role="group" aria-label="Админка">
           <div className="nav-title">
             <span>Админка</span>

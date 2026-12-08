@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { beginLogin } from "../auth/login";
+import { beginConnect } from "../auth/login";
+import { isOwner } from "../roles";
 import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
@@ -18,12 +19,13 @@ export default function Settings() {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const owner = isOwner(me);
   const active = ya?.status === "connected" || ya?.status === "action_required" || ya?.status === "error";
 
   async function reconnect() {
     setError(null);
     try {
-      await beginLogin(api);
+      await beginConnect(api);
     } catch (e) {
       setError(errorText(e));
     }
@@ -66,7 +68,8 @@ export default function Settings() {
           Права: {ya && ya.scopes.length ? ya.scopes.join(", ") : "нет данных"}. Обновлено: {fmtDate(ya?.updated_at)}.
         </p>
         {error && <Banner kind="crit">{error}</Banner>}
-        {!confirm && (
+        {!owner && <Banner kind="info">Подключение Яндекса меняет только владелец клиента.</Banner>}
+        {owner && !confirm && (
           <div className="row">
             {active && (
               <button className="btn danger" onClick={() => setConfirm(true)}>
@@ -75,7 +78,7 @@ export default function Settings() {
             )}
             {!active && (
               <button className="btn primary" onClick={() => void reconnect()}>
-                Подключить заново через Яндекс ID
+                Подключить Метрику и Вебмастер
               </button>
             )}
           </div>

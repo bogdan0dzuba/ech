@@ -1,6 +1,6 @@
 // Демо-API: выдуманная компания «ВентПром» (ventprom.example). Не боевой код: в боевой сборке не попадает в бандл.
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
-//   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin
+//   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin | member (не владелец)
 import {
   ApiRequestError,
   type Api,
@@ -15,8 +15,8 @@ import {
   type SiteInput,
 } from "./types";
 
-export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin";
-const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin"];
+export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member";
+const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "member"];
 const KEY = "echo-mock-state-v1";
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,7 +60,7 @@ function articles(): ArticleDetail[] {
 }
 
 function initial(scenario: MockScenario): State {
-  const connected = scenario === "connected" || scenario === "admin";
+  const connected = scenario === "connected" || scenario === "admin" || scenario === "member";
   return {
     signedIn: false,
     scenario,
@@ -80,7 +80,7 @@ function discoverFor(s: MockScenario): DiscoverResponse {
     { id: "https:old-ventprom.example:443", url: "https://old-ventprom.example", verified: false },
   ];
   if (s === "failing") {
-    return { metrika: { status: "error", error: "Метрика не ответила. Попробуйте еще раз через минуту.", items: [] }, webmaster: { status: "ok", items: hosts } };
+    return { metrika: { status: "error", error: "unavailable", items: [] }, webmaster: { status: "ok", items: hosts } };
   }
   return {
     metrika: {
@@ -125,8 +125,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       if (!state.signedIn) return null;
       return {
-        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov", platform_role: state.scenario === "admin" ? "super_admin" : "client" },
-        client: { id: "c1", name: "ВентПром", slug: "ventprom", role: "owner" },
+        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov" },
+        client: { id: "c1", name: "ВентПром", slug: "ventprom" },
+        platform_role: state.scenario === "admin" ? "super_admin" : "client",
+        membership_role: state.scenario === "member" ? "member" : "owner",
         connections: [state.connection],
         site: state.site,
       };
@@ -136,13 +138,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signedIn = false;
       save();
     },
+    async startConnect() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(100);
+      // Демо: Яндекс «выдал» права сразу, возврат на кабинет с ?connected=1.
+      state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
+      save();
+      return `${location.origin}/?connected=1`;
+    },
     async discover() {
       need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(500);
       return discoverFor(state.scenario);
     },
     async saveSite(input: SiteInput): Promise<Site> {
       need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
       state.site = { ...input };
@@ -151,6 +164,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async revokeYandex() {
       need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       state.connection = { provider: "yandex", status: "revoked", scopes: [], updated_at: NOW };
       save();

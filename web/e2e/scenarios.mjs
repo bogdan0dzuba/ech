@@ -94,7 +94,7 @@ export const scenarios = {
     await page.locator("#site-url").fill("ventprom.example");
     await page.getByRole("radio", { name: "Не знаю" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
-    await page.getByText("Метрика не ответила").waitFor();
+    await page.getByText("Яндекс не ответил. Повторите поиск через минуту.").waitFor();
     check(await page.getByRole("button", { name: "Повторить поиск" }).isVisible(), "есть повтор поиска");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByText("Права не подтверждены").waitFor();
@@ -152,9 +152,35 @@ export const scenarios = {
     check(await page.getByText("Отозвать доступ у нас?").isVisible(), "просит подтверждение");
     await shot("11-revoke-confirm");
     await page.getByRole("button", { name: "Да, отозвать" }).click();
-    await page.getByRole("button", { name: /Подключить заново/ }).waitFor();
+    await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
     check(await page.locator(".badge", { hasText: "Отозвано" }).isVisible(), "статус «Отозвано»");
     await go("/");
     await page.getByText(/Доступ к Яндексу отозван/).first().waitFor();
+  },
+
+  async member({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/?mock=member&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/connect");
+    await page.getByText(/настраивает владелец вашего клиента/).waitFor();
+    check((await page.locator("#site-url").count()) === 0, "не владелец не видит форму сайта");
+    await noOverflow("подключение для участника");
+    await noYo("подключение для участника");
+    await shot("15-member-connect");
+    await go("/settings");
+    await page.getByText(/меняет только владелец клиента/).waitFor();
+    check((await page.getByRole("button", { name: "Отозвать доступ" }).count()) === 0, "не владелец не видит «Отозвать доступ»");
+    check((await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).count()) === 0, "не владелец не видит «Подключить»");
+  },
+
+  async connectReturn({ page, check, go }) {
+    await go("/?mock=fresh&mock_login=1");
+    await go("/?connect_error=scopes_missing");
+    await page.getByText(/Яндекс выдал не все права/).waitFor();
+    check(!page.url().includes("connect_error"), "код ошибки убран из адреса");
+    await go("/?connect_error=strannyj");
+    await page.getByText(/код: strannyj/).waitFor();
+    await go("/?connected=1");
+    await page.getByText(/Яндекс подключен/).waitFor();
   },
 };

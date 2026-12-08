@@ -1,4 +1,5 @@
 import base64
+import os
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -10,7 +11,7 @@ from echo_api import connections as conn_svc
 from echo_api import crypto
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Connection, Site, UserSession, now
+from echo_api.models import AppUser, Connection, Membership, Site, UserSession, now
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 H = {"Origin": ORIGIN}
@@ -239,11 +240,45 @@ def test_discover_refresh_failure_requires_reconnect(web, db, gw, api):
     c = db.scalar(select(Connection))
     c.expires_at = now()
     db.commit()
-    gw.refresh = lambda token: (_ for _ in ()).throw(y.OAuthError("Яндекс OAuth HTTP 400"))
+    gw.refresh = lambda token: (_ for _ in ()).throw(y.OAuthRejected("Яндекс OAuth HTTP 400"))
     r = web.post("/api/connections/yandex/discover", headers=H)
     assert r.status_code == 409 and r.json() == {"error": "reconnect_needed"}
     db.refresh(c)
     assert c.status == "needs_action"
+
+
+def test_temporary_refresh_failure_keeps_connection(web, db, gw, api):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    c.expires_at = now()
+    db.commit()
+    gw.refresh = lambda token: (_ for _ in ()).throw(y.OAuthError("сеть"))
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 503 and r.json() == {"error": "yandex_unavailable"}
+    db.refresh(c)
+    assert c.status == "active" and c.refresh_token_enc is not None  # переподключать не просим
+
+
+def test_missing_key_gives_503_not_reconnect(web, db, gw, api, monkeypatch):
+    sign_in(web)
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 503 and r.json() == {"error": "storage_unavailable"}
+    db.refresh(db.scalar(select(Connection)))
+    assert db.scalar(select(Connection)).status == "active"
+
+
+def test_key_rotation_reads_old_tokens_and_rewraps(web, db, gw, api, monkeypatch):
+    sign_in(web)
+    old = os.environ["TOKEN_ENC_KEY"]
+    new = base64.urlsafe_b64encode(b"\x07" * 32).decode().rstrip("=")
+    monkeypatch.setenv("TOKEN_ENC_KEY", new)
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", old)
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200  # старый ключ читается
+    assert conn_svc.rewrap_all(db) == (2, 0)
+    assert conn_svc.rewrap_all(db) == (0, 0)
+    monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200  # уже новый ключ
 
 
 def test_discover_requires_session_and_origin(web, db, gw, api):
@@ -274,6 +309,110 @@ def test_reconnect_after_revoke_restores_active(web, db, gw, api):
     c = db.scalar(select(Connection))
     db.refresh(c)
     assert c.status == "active" and c.revoked_at is None and count(db, Connection) == 1
+
+
+# ---- вход не перезаписывает подключение --------------------------------------------------------------
+
+def test_relogin_after_disconnect_does_not_restore_tokens(web, db, gw, api):
+    sign_in(web)
+    assert web.delete("/api/connections/yandex", headers=H).status_code == 204
+    web.post("/auth/logout", headers=H)
+    sign_in(web)  # вход с полными правами аналитики
+    c = db.scalar(select(Connection))
+    db.refresh(c)
+    assert c.status == "revoked" and c.access_token_enc is None and c.refresh_token_enc is None
+    assert web.get("/api/me").json()["connections"][0]["status"] == "revoked"
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 409
+
+
+def test_relogin_keeps_connection_of_other_yandex_account(web, db, gw, api):
+    gw.scope = "login:info"
+    sign_in(web)
+    gw.scope = "login:info metrika:read webmaster:hostinfo"
+    gw.info = y.YandexUser("9009", "analytics-account", "Аналитика")
+    url = connect_start(web)
+    web.get("/auth/yandex/callback", params={"code": "c2", "state": state_of(url)})
+    before = db.scalar(select(Connection))
+    db.refresh(before)
+    saved = (before.provider_uid, before.access_token_enc, before.refresh_token_enc)
+    web.post("/auth/logout", headers=H)
+    gw.info = y.YandexUser("1001", "ivan", "Иван")  # вход основным аккаунтом, у него тоже есть аналитика
+    sign_in(web)
+    after = db.scalar(select(Connection))
+    db.refresh(after)
+    assert (after.provider_uid, after.access_token_enc, after.refresh_token_enc) == saved
+    assert after.provider_uid == "9009" and count(db, Connection) == 1
+
+
+def make_member(db, client_id, uid="2002", login="petr"):
+    user = AppUser(yandex_uid=uid, yandex_login=login, display_name="Петр")
+    db.add(user)
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=client_id, role="member"))
+    db.commit()
+
+
+def test_member_login_does_not_replace_owner_connection(web, db, gw, api):
+    sign_in(web)
+    owner_conn = db.scalar(select(Connection))
+    db.refresh(owner_conn)
+    saved = (owner_conn.provider_uid, owner_conn.access_token_enc)
+    make_member(db, owner_conn.client_id)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    member = TestClient(app, follow_redirects=False)
+    sign_in(member)
+    db.refresh(owner_conn)
+    assert (owner_conn.provider_uid, owner_conn.access_token_enc) == saved and count(db, Connection) == 1
+
+
+def test_member_login_does_not_create_connection_for_owner_client(web, db, gw, api):
+    gw.scope = "login:info"
+    sign_in(web)
+    client_id = db.scalar(select(Membership.client_id))
+    make_member(db, client_id)
+    gw.scope = "login:info metrika:read webmaster:hostinfo"
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    member = TestClient(app, follow_redirects=False)
+    sign_in(member)
+    assert count(db, Connection) == 0
+
+
+def test_only_owner_changes_connection_and_site(web, db, gw, api):
+    sign_in(web)
+    make_member(db, db.scalar(select(Membership.client_id)))
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    member = TestClient(app, follow_redirects=False)
+    sign_in(member)
+    assert member.get("/api/me").json()["membership_role"] == "member"
+    denied = {"error": "owner_only"}
+    for call in (
+        member.post("/api/connections/yandex/start", headers=H),
+        member.post("/api/connections/yandex/discover", headers=H),
+        member.delete("/api/connections/yandex", headers=H),
+        member.put("/api/site", json={"url": "example.ru"}, headers=H),
+    ):
+        assert call.status_code == 403 and call.json() == denied
+    assert db.scalar(select(Connection)).status == "active"
+
+
+def test_connect_callback_refuses_member(web, db, gw, api):
+    sign_in(web)
+    make_member(db, db.scalar(select(Membership.client_id)))
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    member = TestClient(app, follow_redirects=False)
+    sign_in(member)
+    owner_state = state_of(connect_start(web))
+    nonce = web.cookies.get("echo_oauth_nonce", path="/auth/yandex")
+    member.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    r = member.get("/auth/yandex/callback", params={"code": "c", "state": owner_state})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["oauth_failed"]}
+
+
+@pytest.mark.parametrize("host_id", ["a b", "x<script>", "https://x/\n", "a" * 301])
+def test_bad_webmaster_host_id_rejected(web, db, gw, host_id):
+    sign_in(web)
+    r = web.put("/api/site", json={"url": "example.ru", "webmaster_host_id": host_id}, headers=H)
+    assert r.status_code == 422
 
 
 # ---- изоляция клиентов ------------------------------------------------------------------------------
@@ -395,3 +534,43 @@ def test_host_of():
 def test_session_table_unaffected(web, db, gw):
     sign_in(web)
     assert count(db, UserSession) == 1
+
+
+def test_rewrap_skips_unreadable_field_and_reports_it(web, db, gw, api, monkeypatch):
+    sign_in(web)
+    old = os.environ["TOKEN_ENC_KEY"]
+    monkeypatch.setenv("TOKEN_ENC_KEY", base64.urlsafe_b64encode(b"\x07" * 32).decode().rstrip("="))
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", old)
+    c = db.scalar(select(Connection))
+    c.refresh_token_enc = b"\x01" + b"x" * 40  # повреждено
+    db.commit()
+    assert conn_svc.rewrap_all(db) == (1, 1)
+
+
+def test_bad_previous_key_does_not_break_current(web, db, gw, api, monkeypatch):
+    sign_in(web)
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", "oops")
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+
+
+def test_refresh_with_fewer_scopes_needs_reconnect(web, db, gw, api):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    c.expires_at = now()
+    db.commit()
+    gw.refresh = lambda token: (_ for _ in ()).throw(y.ScopesMissing("права отозваны"))
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "reconnect_needed"}
+    db.refresh(c)
+    assert c.status == "needs_action"
+
+
+def test_login_heals_needs_action_connection_of_same_account(web, db, gw, api):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    c.status = "needs_action"
+    db.commit()
+    web.post("/auth/logout", headers=H)
+    sign_in(web)
+    db.refresh(c)
+    assert c.status == "active" and c.access_token_enc is not None

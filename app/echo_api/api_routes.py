@@ -48,6 +48,13 @@ def current(
     return Current(user, sess, membership[0], membership[1])
 
 
+def owner(cur: Current = Depends(current)) -> Current:
+    """Подключение, отключение и сайт меняет только владелец клиента."""
+    if cur.role != "owner":
+        raise HTTPException(403, "owner_only")
+    return cur
+
+
 def _site_view(site):
     if site is None:
         return None
@@ -81,7 +88,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
 
 
 @router.post("/connections/yandex/start")
-def connect_start(cur: Current = Depends(current)):
+def connect_start(cur: Current = Depends(owner)):
     """Подключить Метрику и Вебмастер (в том числе другим Яндекс-аккаунтом, не меняя вход). Ответ: {url}."""
     try:
         url, nonce = y.start(
@@ -113,7 +120,7 @@ def _host(h):
 
 @router.post("/connections/yandex/discover")
 def discover(
-    cur: Current = Depends(current),
+    cur: Current = Depends(owner),
     db: Session = Depends(get_db),
     gateway: YandexGateway = Depends(get_gateway),
     api: YandexApi = Depends(get_api),
@@ -124,6 +131,10 @@ def discover(
         return JSONResponse({"error": "not_connected"}, status_code=409)
     try:
         token = connections.access_token(db, conn, gateway)
+    except connections.TemporaryError:
+        return JSONResponse({"error": "yandex_unavailable"}, status_code=503)
+    except crypto.KeyUnavailable:
+        raise
     except (y.OAuthError, crypto.CryptoError):
         return JSONResponse({"error": "reconnect_needed"}, status_code=409)
     metrika = _discover_part(api.metrika_counters, token, _counter)
@@ -140,7 +151,7 @@ def discover(
 
 
 @router.delete("/connections/yandex", status_code=204)
-def disconnect(cur: Current = Depends(current), db: Session = Depends(get_db)):
+def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db)):
     connections.revoke(db, cur.client.id)
     return Response(status_code=204)
 
@@ -188,11 +199,11 @@ class SiteBody(BaseModel):
     url: str = Field(max_length=300)
     engine: str = "unknown"
     metrika_counter_id: StrictInt | Annotated[StrictStr, Field(max_length=20)] | None = None
-    webmaster_host_id: str | None = Field(default=None, max_length=300)
+    webmaster_host_id: str | None = Field(default=None, max_length=300, pattern=r"^[A-Za-z0-9:._-]*$")
 
 
 @router.put("/site")
-def put_site(body: SiteBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
+def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown"):
         raise HTTPException(422, "bad_engine")
     try:

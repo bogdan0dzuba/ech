@@ -26,6 +26,8 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> C
     if conn is None:
         conn = Connection(client_id=client_id, provider=PROVIDER, created_by=user_id)
         db.add(conn)
+    if conn.provider_uid is not None and conn.provider_uid != provider_uid:
+        conn.refresh_token_enc = None  # другой Яндекс-аккаунт: прежний refresh-токен чужой
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(y.SCOPES)
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, PROVIDER, "access")
@@ -49,21 +51,41 @@ def _aware(value):
     return value if value.tzinfo else value.replace(tzinfo=now().tzinfo)
 
 
+class TemporaryError(RuntimeError):
+    """Яндекс временно недоступен (сеть, 5xx): статус подключения не меняется, клиента переподключать не просим."""
+
+
 def access_token(db: Session, conn: Connection, gateway) -> str:
-    """Действующий access-токен; просроченный обновляется refresh-токеном. Отказ Яндекса переводит в needs_action."""
+    """Действующий access-токен; просроченный обновляется refresh-токеном под блокировкой строки.
+
+    Отказ по существу (HTTP 400, 401) переводит подключение в needs_action и бросает OAuthError.
+    Временный сбой Яндекса бросает TemporaryError без смены статуса.
+    """
     if conn.status == "revoked" or conn.access_token_enc is None:
         raise y.OAuthError("Подключение отозвано")
     cid = conn.client_id
-    if conn.expires_at is None or _aware(conn.expires_at).timestamp() - time.time() > REFRESH_MARGIN:
+    if not _expiring(conn):
         return crypto.decrypt(conn.access_token_enc, cid, PROVIDER, "access")
+    # блокировка: параллельный вызов не использует уже обновленный (ротированный) refresh-токен второй раз
+    db.refresh(conn, with_for_update=True)
+    if conn.status == "revoked" or conn.access_token_enc is None:
+        db.rollback()
+        raise y.OAuthError("Подключение отозвано")
+    if not _expiring(conn):
+        token = crypto.decrypt(conn.access_token_enc, cid, PROVIDER, "access")
+        db.rollback()
+        return token
     if conn.refresh_token_enc is None:
         mark_needs_action(db, conn)
         raise y.OAuthError("Нет refresh-токена")
     try:
         tokens = gateway.refresh(crypto.decrypt(conn.refresh_token_enc, cid, PROVIDER, "refresh"))
-    except y.OAuthError:
+    except y.OAuthRejected:
         mark_needs_action(db, conn)
         raise
+    except y.OAuthError:
+        db.rollback()
+        raise TemporaryError from None
     conn.access_token_enc = crypto.encrypt(tokens.access_token, cid, PROVIDER, "access")
     if tokens.refresh_token:
         conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, cid, PROVIDER, "refresh")
@@ -71,6 +93,36 @@ def access_token(db: Session, conn: Connection, gateway) -> str:
     conn.updated_at = now()
     db.commit()
     return tokens.access_token
+
+
+def _expiring(conn: Connection) -> bool:
+    return conn.expires_at is None or _aware(conn.expires_at).timestamp() - time.time() <= REFRESH_MARGIN
+
+
+def rewrap_all(db: Session) -> tuple[int, int]:
+    """После смены ключа (старый в TOKEN_ENC_KEY_PREV): перешифровать токены новым ключом.
+
+    Возвращает (перешифровано полей, нечитаемых полей). Нечитаемые пропускаются и не мешают остальным:
+    пока они есть, TOKEN_ENC_KEY_PREV убирать нельзя.
+    """
+    done = unreadable = 0
+    for conn in db.scalars(select(Connection).where(Connection.access_token_enc.is_not(None)).with_for_update()):
+        for field, attr in (("access", "access_token_enc"), ("refresh", "refresh_token_enc")):
+            blob = getattr(conn, attr)
+            if blob is None:
+                continue
+            try:
+                if crypto.needs_rewrap(blob, conn.client_id, PROVIDER, field):
+                    plain = crypto.decrypt(blob, conn.client_id, PROVIDER, field)
+                    setattr(conn, attr, crypto.encrypt(plain, conn.client_id, PROVIDER, field))
+                    done += 1
+            except crypto.KeyUnavailable:
+                db.rollback()
+                raise
+            except crypto.CryptoError:
+                unreadable += 1
+    db.commit()
+    return done, unreadable
 
 
 def mark_needs_action(db: Session, conn: Connection):

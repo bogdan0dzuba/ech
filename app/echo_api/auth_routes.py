@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, StrictBool
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
@@ -127,7 +128,12 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway) -> Response:
 
 
 def _store_login_tokens(db, user, info, tokens) -> bool:
-    """Токены аналитики, выданные при входе, сохраняются в подключение клиента. Вход от сбоя хранилища не зависит."""
+    """Токены аналитики, выданные при входе, сохраняются в подключение клиента только если подключения еще нет.
+
+    Вход не перезаписывает существующее подключение: иначе «Отключить» отменялось бы следующим входом,
+    а подключение другого Яндекс-аккаунта заменялось бы аккаунтом входа. Токены владельца пишет только
+    владелец клиента. Вход от сбоя хранилища не зависит.
+    """
     granted = set((tokens.scope or "").split())
     if tokens.scope is not None and not granted & {"metrika:read", "webmaster:hostinfo"}:
         return True  # аналитика не выдана: хранить нечего
@@ -135,8 +141,16 @@ def _store_login_tokens(db, user, info, tokens) -> bool:
         found = svc.client_for_user(db, user)
         if found is None:
             return False
-        connections.save_tokens(db, found[0].id, user.id, info.uid, tokens)
+        client, role = found
+        existing = connections.get(db, client.id)
+        healing = existing is not None and existing.status == "needs_action" and existing.provider_uid == info.uid
+        if role != "owner" or (existing is not None and not healing):
+            return True  # отозванное и чужого аккаунта подключение вход не трогает
+        connections.save_tokens(db, client.id, user.id, info.uid, tokens)
         return True
+    except IntegrityError:  # параллельный вход мог уже создать подключение
+        db.rollback()
+        return connections.get(db, client.id) is not None
     except crypto.CryptoError:
         db.rollback()
         return False
@@ -151,7 +165,7 @@ def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
         return _back_connect(settings, "session_expired")
     user, sess, _ = found
     membership = svc.client_for_user(db, user)
-    if membership is None:
+    if membership is None or membership[1] != "owner":
         return _back_connect(settings, "oauth_failed")
     client = membership[0]
     try:

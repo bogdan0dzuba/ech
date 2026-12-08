@@ -1,7 +1,8 @@
-"""Вход через Яндекс ID (OAuth, code flow) для Echo AI. Только стандартная библиотека.
+"""Подключение аналитики Яндекса (OAuth, code flow) для Echo AI. Только стандартная библиотека.
 
 Приложение Яндекс OAuth: тип «Для авторизации пользователей» (у типа «Для доступа к API» адрес возврата
-фиксирован и менять его нельзя, https://yandex.ru/dev/id/doc/ru/register-api), права metrika:read и webmaster:hostinfo.
+фиксирован и менять его нельзя, https://yandex.ru/dev/id/doc/ru/register-api), права metrika:read и webmaster:hostinfo
+(доступность этих прав для этого типа документацией не подтверждена, проверяется при регистрации).
 Адрес возврата: https://api.echo-ai.tech/auth/yandex/callback (совпадают схема, хост, порт и путь).
 Это ПОДКЛЮЧЕНИЕ АНАЛИТИКИ уже вошедшего в Echo AI клиента, а не вход в Echo AI: клиент определяется сессией кабинета.
 Секреты берутся из окружения, в журналы и ошибки не попадают. Хранение токенов делает вызывающий код
@@ -24,7 +25,7 @@ TOKEN_URL = 'https://oauth.yandex.ru/token'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/yandex/callback'
 SCOPES = ('metrika:read', 'webmaster:hostinfo')  # минимум для чтения; расширять только решением владельца
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут
-_SENSITIVE_PARAMS = ('code', 'state', 'access_token', 'refresh_token', 'client_secret')
+_SENSITIVE_PARAMS = ('code', 'state', 'access_token', 'refresh_token', 'client_secret')  # сравнение без учета регистра
 
 
 class OAuthError(RuntimeError):
@@ -72,24 +73,23 @@ class MemoryNonceStore:
     """Только для тестов. В работе: таблица PostgreSQL (nonce, expires_at), consume = DELETE ... RETURNING."""
 
     def __init__(self):
-        self.live = set()
+        self.live = {}
 
     def add(self, nonce, expires_at):
-        self.live.add(nonce)
+        self.live = {n: e for n, e in self.live.items() if e > expires_at - 2 * STATE_TTL}  # чистка старых
+        self.live[nonce] = expires_at
 
     def consume(self, nonce, now):
-        """Одноразово: True только при первом вызове."""
-        if nonce in self.live:
-            self.live.discard(nonce)
-            return True
-        return False
+        """Контракт: одноразово, True только при первом вызове и до expires_at; просроченные строки удалять."""
+        expires_at = self.live.pop(nonce, None)
+        return expires_at is not None and now <= expires_at
 
 
 def redact_url(url):
     """Убрать code, state и токены из адреса перед записью в журнал."""
     parts = urllib.parse.urlsplit(url)
-    pairs = [(k, '***' if k in _SENSITIVE_PARAMS else v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(pairs, safe='*')))
+    pairs = [(k, '***' if k.lower() in _SENSITIVE_PARAMS else v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(pairs, safe='*'), fragment=''))
 
 
 def _session_hash(state_key, session_id):
@@ -102,6 +102,8 @@ def start(state_key, client_ref, session_id, store, now=None, client_id=None):
     client_ref: непрозрачный id клиента из сессии кабинета (не из запроса). session_id: id этой сессии.
     store: хранилище одноразовых nonce на сервере (add/consume).
     """
+    if not client_ref or not session_id:
+        raise OAuthError('Нет клиента или сессии')
     now = int(now if now is not None else time.time())
     nonce = secrets.token_urlsafe(24)
     store.add(nonce, now + STATE_TTL)
@@ -171,11 +173,12 @@ def refresh(refresh_token, post=_http_post, now=None):
 
 
 def handle_callback(query, cookie_nonce, session_id, expected_client_ref, state_key, store, post=_http_post, now=None):
-    """После вызова сразу удалить cookie с nonce. query: dict параметров адреса возврата. Вернуть (client_ref, Tokens). Отказ пользователя и ошибки Яндекса дают OAuthError."""
+    """После вызова сразу удалить cookie с nonce. query: dict параметров адреса возврата. Вернуть (client_ref, Tokens). Отказ клиента и ошибки Яндекса дают OAuthError."""
     if query.get('error'):
-        raise OAuthError('Вход отменен или отклонен')
+        raise OAuthError('Подключение отменено или отклонено')
+    # state одноразовый: при любой ошибке после проверки (в т.ч. сбой Яндекса) подключение начинают заново через start()
     client_ref = check_state(state_key, query.get('state', ''), cookie_nonce, session_id, store, now)
-    if client_ref != expected_client_ref:
+    if not expected_client_ref or not hmac.compare_digest(str(client_ref), str(expected_client_ref)):
         raise OAuthError('Клиент сессии не совпадает с клиентом в state')
     if not query.get('code'):
         raise OAuthError('Нет кода авторизации')

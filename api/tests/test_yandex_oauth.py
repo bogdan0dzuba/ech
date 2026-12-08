@@ -138,7 +138,7 @@ class T(unittest.TestCase):
 
     def test_unknown_nonce_rejected_even_if_signed(self):
         q, nonce = self.started()
-        self.store.live.clear()
+        self.store.live = {}
         with self.assertRaises(y.OAuthError):
             self.cb(q, nonce, lambda u, d, h: {})
 
@@ -147,6 +147,25 @@ class T(unittest.TestCase):
         self.assertNotIn('SECRETCODE', out)
         self.assertNotIn('ST.SIG', out)
         self.assertIn('x=1', out)
+
+    def test_empty_client_or_session_rejected(self):
+        with self.assertRaises(y.OAuthError):
+            y.start(KEY, None, 's', y.MemoryNonceStore(), 1)
+        with self.assertRaises(y.OAuthError):
+            y.start(KEY, 'c', '', y.MemoryNonceStore(), 1)
+        q, nonce = self.started()
+        with self.assertRaises(y.OAuthError):
+            self.cb(q, nonce, lambda u, d, h: {}, client=None)
+
+    def test_store_enforces_expiry(self):
+        st = y.MemoryNonceStore()
+        st.add('n', 100)
+        self.assertFalse(st.consume('n', 101))
+
+    def test_redact_case_and_fragment(self):
+        out = y.redact_url('https://h/p?Code=AAA&STATE=BBB#access_token=CCC')
+        for secret in ('AAA', 'BBB', 'CCC'):
+            self.assertNotIn(secret, out)
 
 
 if __name__ == '__main__':

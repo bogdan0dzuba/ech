@@ -1,0 +1,175 @@
+"""Вход, регистрация и серверные сессии. Токен сессии в базе только в виде sha256."""
+import hashlib
+import secrets
+from datetime import datetime, timedelta
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api.config import CONSENT_KINDS, Settings
+from echo_api.models import (
+    AppUser,
+    Client,
+    Consent,
+    Membership,
+    OAuthNonce,
+    UserSession,
+    now,
+)
+
+TOUCH_EVERY = timedelta(hours=1)
+MAX_LIVE_NONCES = 20000  # потолок незавершенных входов (живут 10 минут); остаточный риск: заполнение запросами к /start
+
+
+class AuthError(RuntimeError):
+    """code идет в адрес ?auth_error=, без секретов и персональных данных."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+class DbNonceStore:
+    """Хранилище одноразовых nonce для yandex_oauth (контракт add/consume)."""
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def add(self, nonce, expires_at):
+        self.db.execute(delete(OAuthNonce).where(OAuthNonce.expires_at < now()))
+        live = self.db.scalar(select(func.count()).select_from(OAuthNonce))
+        if live >= MAX_LIVE_NONCES:
+            self.db.rollback()
+            raise AuthError("busy")
+        self.db.add(OAuthNonce(nonce=nonce, expires_at=datetime.fromtimestamp(expires_at, now().tzinfo)))
+        self.db.commit()
+
+    def consume(self, nonce, now_ts):
+        row = self.db.execute(
+            delete(OAuthNonce).where(OAuthNonce.nonce == nonce).returning(OAuthNonce.expires_at)
+        ).first()
+        self.db.commit()
+        if row is None:
+            return False
+        expires = row[0]
+        if expires.tzinfo is None:  # SQLite отдает время без пояса; в PostgreSQL пояс есть
+            expires = expires.replace(tzinfo=now().tzinfo)
+        return now_ts <= expires.timestamp()
+
+
+def hash_token(raw: str) -> bytes:
+    return hashlib.sha256(raw.encode()).digest()
+
+
+def _signup_allowed(settings: Settings, login: str) -> bool:
+    if settings.signup == "open":
+        return True
+    if settings.signup == "allowlist":
+        return login.lower() in settings.allowlist
+    return False
+
+
+def _new_slug(db: Session) -> str:
+    while True:
+        slug = "c-" + secrets.token_hex(4)
+        if db.scalar(select(Client.id).where(Client.slug == slug)) is None:
+            return slug
+
+
+def _record_consents(db: Session, user: AppUser, version: str):
+    for kind in CONSENT_KINDS:
+        exists = db.scalar(
+            select(Consent.id).where(
+                Consent.user_id == user.id, Consent.kind == kind, Consent.version == version
+            )
+        )
+        if exists is None:
+            db.add(Consent(user_id=user.id, kind=kind, version=version))
+
+
+def sign_in(db: Session, info, settings: Settings) -> AppUser:
+    """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
+    for attempt in (1, 2):
+        user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
+        if user is None:
+            if not _signup_allowed(settings, info.login):
+                raise AuthError("signup_closed")
+            user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
+            client = Client(name=info.display_name, slug=_new_slug(db))
+            db.add_all([user, client])
+            db.flush()
+            db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+        elif user.disabled_at is not None:
+            raise AuthError("disabled")
+        user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
+        _record_consents(db, user, settings.consent_version)
+        try:
+            db.commit()
+            return user
+        except IntegrityError:  # два первых входа одновременно или совпал slug: одна повторная попытка с нуля
+            db.rollback()
+            if attempt == 2:
+                raise AuthError("oauth_failed") from None
+    raise AuthError("oauth_failed")
+
+
+def create_session(db: Session, user: AppUser, settings: Settings) -> str:
+    db.execute(delete(UserSession).where(UserSession.expires_at < now()))  # чистка брошенных сессий
+    raw = secrets.token_urlsafe(32)
+    db.add(
+        UserSession(
+            user_id=user.id,
+            token_hash=hash_token(raw),
+            expires_at=now() + timedelta(days=settings.session_days),
+        )
+    )
+    db.commit()
+    return raw
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=now().tzinfo)
+
+
+def user_for_session(db: Session, raw: str | None, settings: Settings):
+    """Вернуть (пользователь, сессия, продлена ли) или None. Роль и отключение читаются из базы на каждый запрос."""
+    if not raw:
+        return None
+    sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw)))
+    if sess is None:
+        return None
+    current = now()
+    if _aware(sess.expires_at) <= current:
+        db.delete(sess)
+        db.commit()
+        return None
+    user = db.get(AppUser, sess.user_id)
+    if user is None or user.disabled_at is not None:
+        return None
+    touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
+    if touched:
+        sess.last_seen_at = current
+        sess.expires_at = current + timedelta(days=settings.session_days)
+        db.commit()
+    return user, sess, touched
+
+
+def end_session(db: Session, raw: str | None):
+    if raw:
+        db.execute(delete(UserSession).where(UserSession.token_hash == hash_token(raw)))
+        db.commit()
+
+
+def client_for_user(db: Session, user: AppUser, requested=None):
+    """Клиент берется из членства пользователя. requested (id) допустим только если пользователь в нем состоит."""
+    rows = db.execute(
+        select(Client, Membership.role)
+        .join(Membership, Membership.client_id == Client.id)
+        .where(Membership.user_id == user.id)
+        .order_by(Client.created_at)
+    ).all()
+    for client, role in rows:
+        if requested is None or str(client.id) == str(requested):
+            return client, role
+    return None

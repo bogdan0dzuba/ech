@@ -1,0 +1,98 @@
+"""Таблицы входа и клиентов (миграция 0002). Клиентские таблицы обязаны иметь client_id NOT NULL."""
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    Uuid,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from echo_api.database import Base
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _id():
+    return mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+
+
+def _ts(**kw):
+    return mapped_column(DateTime(timezone=True), **kw)
+
+
+class Client(Base):
+    __tablename__ = "client"
+    id: Mapped[uuid.UUID] = _id()
+    name: Mapped[str] = mapped_column(String(200))
+    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class AppUser(Base):
+    """Человек. Таблица называется app_user: user зарезервировано в PostgreSQL."""
+
+    __tablename__ = "app_user"
+    __table_args__ = (
+        CheckConstraint("platform_role IN ('client', 'admin', 'super_admin')", name="ck_app_user_role"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    yandex_uid: Mapped[str] = mapped_column(String(64), unique=True)
+    yandex_login: Mapped[str] = mapped_column(String(128))
+    display_name: Mapped[str] = mapped_column(String(200))
+    platform_role: Mapped[str] = mapped_column(String(16), default="client", server_default="client")
+    created_at: Mapped[datetime] = _ts(default=now)
+    last_login_at: Mapped[datetime | None] = _ts(nullable=True)
+    disabled_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class Membership(Base):
+    __tablename__ = "membership"
+    __table_args__ = (CheckConstraint("role IN ('owner', 'member')", name="ck_membership_role"),)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))
+
+
+class UserSession(Base):
+    """Серверная сессия. В базе только sha256 токена из cookie."""
+
+    __tablename__ = "user_session"
+    __table_args__ = (Index("ix_user_session_user", "user_id"),)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    last_seen_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+
+
+class OAuthNonce(Base):
+    """Одноразовость state входа через Яндекс: consume = DELETE ... RETURNING."""
+
+    __tablename__ = "oauth_nonce"
+    nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = _ts()
+
+
+class Consent(Base):
+    """Согласия на обработку ПДн и оферту: версия текста и время."""
+
+    __tablename__ = "consent"
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "version", name="uq_consent_user_kind_version"),
+        CheckConstraint("kind IN ('pd', 'offer')", name="ck_consent_kind"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    version: Mapped[str] = mapped_column(String(32))
+    accepted_at: Mapped[datetime] = _ts(default=now)

@@ -1,5 +1,6 @@
 from alembic import context
 
+from echo_api import models  # noqa: F401  (регистрирует таблицы для autogenerate и alembic check)
 from echo_api.database import Base, database_url, get_engine
 
 target_metadata = Base.metadata

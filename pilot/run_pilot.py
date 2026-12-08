@@ -21,11 +21,22 @@ FAMILIES = {  # регулярка по id модели в /v1/models
 FORBIDDEN = ["уникальный", "лучший на рынке", "революционный"]
 
 
+MAX_REQUESTS = int(os.environ.get("MAX_REQUESTS", "8"))  # потолок вызовов /chat/completions за запуск (3 статьи + 3 корректора + запас)
+REQUESTS = 0
+
+
 def call(path, payload=None):
+    global REQUESTS
+    if payload is not None:
+        REQUESTS += 1
+        if REQUESTS > MAX_REQUESTS: sys.exit(f"Потолок запросов {MAX_REQUESTS} превышен, стоп")
     req = urllib.request.Request(BASE + path, method="POST" if payload else "GET",
         data=json.dumps(payload).encode() if payload else None,
         headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
     for attempt in range(3):
+        if attempt and payload is not None:
+            REQUESTS += 1
+            if REQUESTS > MAX_REQUESTS: sys.exit(f"Потолок запросов {MAX_REQUESTS} превышен, стоп")
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
                 return json.load(r)

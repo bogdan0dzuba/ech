@@ -9,6 +9,7 @@
 - Архитектура и порядок работ утверждены (docs/ARCHITECTURE.md, docs/ROADMAP.md).
 
 - Админка: спецификация docs/ADMIN.md (решение 28), код не начат.
+- Кабинет клиента: вход и регистрация только через Яндекс ID, мастер подключения, бриф: спецификация docs/CABINET.md (решение 29), код по PR из раздела 6 того же файла. Приложение Яндекс OAuth еще не создано, права `login:info`, `metrika:read`, `webmaster:hostinfo` для типа «для авторизации» не проверены.
 
 ## Внешние интеграции (09.12.2026, Claude)
 - Созданы: ключ Вордстата сервисного аккаунта echo-wordstat (область yc.search-api.execute), ключ PageSpeed «echo-ai-pagespeed» (только PageSpeed Insights API, только IP 159.194.252.11), приложение Яндекс ID «Echo AI» (metrika:read, webmaster:hostinfo). Значения лежат в GitHub Actions Secrets, на сервер еще не записаны.

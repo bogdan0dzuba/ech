@@ -30,6 +30,7 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
       const patch: BriefData = {};
       for (const f of def.fields) patch[f.id] = (draft[f.id] ?? "").trim();
       const b = await api.saveBrief(patch);
+      setDraft((d) => ({ ...d, ...patch }));
       onSaved(b);
       setShowErrors(false);
       toast(`Сохранено: ${def.title}`);

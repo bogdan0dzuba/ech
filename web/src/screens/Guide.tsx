@@ -10,6 +10,8 @@ const ACCESS = new Set<string>([GUIDE.wordpress, GUIDE.tilda, GUIDE.bitrix]);
 export default function Guide() {
   const { id } = useParams();
   const nav = useNavigate();
+  // Страницу могли открыть по ссылке: тогда истории внутри кабинета нет, и «Назад» ведет к подключению.
+  const back = () => (window.history.state?.idx > 0 ? nav(-1) : nav("/connect"));
   const g = getGuide(id);
   if (!g) {
     return (
@@ -22,7 +24,7 @@ export default function Guide() {
               <a className="btn" href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
                 Написать нам
               </a>
-              <button className="btn ghost" onClick={() => nav(-1)}>
+              <button className="btn ghost" onClick={back}>
                 Назад
               </button>
             </div>
@@ -36,7 +38,7 @@ export default function Guide() {
   return (
     <>
       <PageHead title={g.title} sub={<span className="small">Проверено по справке: {g.checked ? fmtDate(g.checked) : "нет данных"}</span>}>
-        <button className="btn sm" onClick={() => nav(-1)}>
+        <button className="btn sm" onClick={back}>
           Назад
         </button>
       </PageHead>

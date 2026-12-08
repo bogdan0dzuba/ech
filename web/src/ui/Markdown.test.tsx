@@ -1,0 +1,29 @@
+import { render } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { Markdown } from "./Markdown";
+
+const html = (src: string) => {
+  const { container } = render(<MemoryRouter><Markdown source={src} /></MemoryRouter>);
+  return container.innerHTML;
+};
+
+describe("показ Markdown", () => {
+  it("не пропускает сырой HTML и скрипты", () => {
+    const h = html('Текст <script>alert(1)</script> <img src=x onerror=alert(1)>');
+    expect(h).not.toContain("<script");
+    expect(h).not.toContain("<img");
+  });
+  it("ссылки: https и внутренние инструкции работают, javascript: нет", () => {
+    const h = html("[a](https://a.ru) [b](/guides/never-share) [c](javascript:alert(1))");
+    expect(h).toContain('href="https://a.ru"');
+    expect(h).toContain('href="/guides/never-share"');
+    expect(h).not.toContain("javascript:");
+  });
+  it("списки и заголовки", () => {
+    const h = html("## Шаги\n\n1. один\n2. два\n\n- пункт");
+    expect(h).toContain("<h2>Шаги</h2>");
+    expect(h).toContain("<ol>");
+    expect(h).toContain("<ul>");
+  });
+});

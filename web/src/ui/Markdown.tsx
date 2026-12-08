@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { Lexer, type Token, type Tokens } from "marked";
 
 // Показ Markdown инструкций без HTML: берем токены marked и рисуем только знакомые элементы.
@@ -20,8 +21,13 @@ function inline(tokens: Token[] | undefined, key = ""): ReactNode {
         );
       case "br":
         return <br key={k} />;
+      case "escape":
+        return <Fragment key={k}>{(t as Tokens.Escape).text}</Fragment>;
+      case "del":
+        return <Fragment key={k}>{inline((t as Tokens.Del).tokens, k)}</Fragment>;
       case "link": {
         const l = t as Tokens.Link;
+        if (/^\/guides\/[a-z0-9-]+$/.test(l.href)) return <Link key={k} to={l.href}>{inline(l.tokens, k)}</Link>;
         return /^https:\/\//.test(l.href) ? (
           <a key={k} href={l.href} target="_blank" rel="noopener noreferrer">
             {inline(l.tokens, k)}
@@ -59,6 +65,14 @@ function blocks(tokens: Token[]): ReactNode {
       case "space":
       case "hr":
         return null;
+      case "blockquote":
+        return <blockquote key={i}>{blocks((t as Tokens.Blockquote).tokens)}</blockquote>;
+      case "code":
+        return (
+          <pre key={i} className="mono" style={{ overflowX: "auto", margin: 0 }}>
+            {(t as Tokens.Code).text}
+          </pre>
+        );
       default:
         return <p key={i}>{"raw" in t ? String(t.raw) : ""}</p>;
     }

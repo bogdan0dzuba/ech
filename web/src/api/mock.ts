@@ -107,9 +107,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
   if (params.get("mock_login") === "1") {
+    // Новый вход через Яндекс выдает права заново, но только если входили не мы в этой же сессии.
+    if (!state.signedIn) state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
     state.signedIn = true;
-    // Новый вход через Яндекс выдает права заново.
-    state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
   }
   if (params.get("mock_login") === "0") state.signedIn = false;
   const save = () => storage.setItem(KEY, JSON.stringify(state));

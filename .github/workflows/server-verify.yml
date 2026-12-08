@@ -14,23 +14,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Сертификаты и ответы
+      - name: Сертификаты, ответы, переадресация
         shell: bash
         run: |
           set +e
           fail=0
+          bad() { echo "ПРОВАЛ: $*"; fail=1; }
           for d in echo-ai.tech www.echo-ai.tech app.echo-ai.tech api.echo-ai.tech; do
             echo "== $d"
-            out=$(curl -sS -m 20 -o /dev/null -w '%{http_code} verify=%{ssl_verify_result} redirect=%{redirect_url}' "https://$d/" 2>&1)
+            out=$(curl -sS -m 20 -o /dev/null -w '%{http_code} %{ssl_verify_result} %{redirect_url}' "https://$d/" 2>&1)
             echo "https: $out"
-            curl -sS -m 15 -o /dev/null -w 'http->https: %{http_code} %{redirect_url}\n' "http://$d/" 2>&1
-            echo | openssl s_client -connect "$d:443" -servername "$d" 2>/dev/null | openssl x509 -noout -issuer -enddate 2>&1
-            case "$out" in *verify=0*) ;; *) fail=1 ;; esac
+            read -r code verify redirect <<< "$out"
+            [[ "$verify" == 0 ]] || bad "$d: сертификат не прошел проверку"
+            case "$d" in
+              www.echo-ai.tech) [[ "$code" == 301 || "$code" == 308 ]] || bad "$d: ожидалась переадресация, код $code" ;;
+              api.echo-ai.tech) [[ "$code" =~ ^(200|404|502)$ ]] || bad "$d: неожиданный код $code (502 допустим, пока службы api нет)" ;;
+              *) [[ "$code" =~ ^(200|503)$ ]] || bad "$d: неожиданный код $code (503 допустим до первого выката)" ;;
+            esac
+            plain=$(curl -sS -m 15 -o /dev/null -w '%{http_code} %{redirect_url}' "http://$d/" 2>&1)
+            echo "http: $plain"
+            [[ "$plain" =~ ^(301|308)\ https:// ]] || bad "$d: http не переадресует на https"
+            cert=$(echo | timeout 15 openssl s_client -connect "$d:443" -servername "$d" 2>/dev/null | openssl x509 -noout -issuer -enddate -checkend 1209600 2>&1)
+            echo "$cert"
+            grep -q 'will not expire' <<< "$cert" || bad "$d: сертификат истекает в ближайшие 14 дней или не прочитан"
           done
           echo "== заголовки главной"
-          curl -sSI -m 20 https://echo-ai.tech/ | grep -iE '^(HTTP|strict-transport|x-content|referrer|x-frame|server|via)' || true
+          curl -sSI -m 20 https://echo-ai.tech/ | grep -iE '^(HTTP|strict-transport|x-content|referrer|x-frame|server|via)'
           echo "== version.txt"
-          curl -sS -m 20 -w '\ncode=%{http_code}\n' https://echo-ai.tech/version.txt || true
+          curl -sS -m 20 -w '\ncode=%{http_code}\n' https://echo-ai.tech/version.txt
           exit $fail
   ssh:
     name: Состояние сервера по SSH (чтение)
@@ -47,26 +58,52 @@ jobs:
         run: |
           set +x
           set -uo pipefail
+          : "${SSH_HOST:?нет секрета SSH_HOST}" "${SSH_USER:?нет секрета SSH_USER}" "${SSH_PRIVATE_KEY:?нет секрета SSH_PRIVATE_KEY}" "${SSH_KNOWN_HOSTS:?нет секрета SSH_KNOWN_HOSTS}"
           umask 077
           dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$dir/known_hosts"
           ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" 'bash -s' <<'REMOTE'
+          fail=0
+          bad() { echo "ПРОВАЛ: $*"; fail=1; }
+          want_mode() {  # путь владелец:группа режим
+            got=$(stat -c '%U:%G %a' "$1" 2>&1) || { bad "$1: $got"; return; }
+            echo "$got $1"
+            [[ "$got" == "$2 $3" ]] || bad "$1: ожидалось $2 $3"
+          }
           echo "== пользователь"; id
           echo "== службы"
-          for u in caddy postgresql fail2ban ufw unattended-upgrades; do
-            printf '%s active=%s enabled=%s\n' "$u" "$(systemctl is-active $u.service 2>&1)" "$(systemctl is-enabled $u.service 2>&1)"
+          for u in caddy postgresql fail2ban ufw; do
+            a=$(systemctl is-active $u.service 2>&1); e=$(systemctl is-enabled $u.service 2>&1)
+            echo "$u active=$a enabled=$e"
+            [[ "$a" == active && "$e" == enabled ]] || bad "служба $u"
           done
-          echo "== слушающие порты (адрес:порт)"; ss -ltnH | awk '{print $4}' | sort -u
-          echo "== PostgreSQL только локально?"; ss -ltnH | awk '$4 ~ /:5432$/ {print $4}'
-          echo "== права (владелец режим путь)"
-          stat -c '%U:%G %a %n' /opt/echo /opt/echo/bin /opt/echo/releases /opt/echo/shared /etc/echo /var/lib/echo /var/backups/echo /var/log/echo-deploy /opt/echo/bin/deploy-switch /etc/sudoers.d/echo-deploy /etc/caddy/Caddyfile /var/lib/echo-swap/swapfile 2>&1
-          echo "== доступ к файлу пароля базы (отказ ожидается)"; stat -c '%U:%G %a %n' /etc/echo/database.env 2>&1
-          echo "== sudo echo-deploy"; sudo -n -l 2>&1 | sed -n '/may run/,$p' | head -20
-          echo "== версия релиза"; sudo -n /opt/echo/bin/deploy-switch status 2>&1
-          echo "== SSH: вход root и пароли (только директивы)"
-          grep -hiE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
-          echo "== подкачка и диск"; swapon --show; df -h / | tail -1; free -h | head -2
-          echo "== Python и PostgreSQL"; python3 --version; psql --version 2>&1 | head -1; caddy version 2>&1 | head -1
+          echo "== слушающие порты"; ss -ltnH | awk '{print $4}' | sort -u
+          pg=$(ss -ltnH | awk '$4 ~ /:5432$/ {print $4}')
+          echo "PostgreSQL: $pg"
+          [[ -n "$pg" ]] && ! grep -vE '^(127\.0\.0\.1|\[::1\]):5432$' <<< "$pg" | grep -q . || bad "PostgreSQL слушает не только локально"
+          echo "== права"
+          want_mode /opt/echo root:root 755
+          want_mode /opt/echo/bin root:root 755
+          want_mode /opt/echo/bin/deploy-switch root:root 755
+          want_mode /opt/echo/releases echo-deploy:echo 2755
+          want_mode /opt/echo/shared root:echo 750
+          want_mode /etc/echo root:echo 750
+          want_mode /var/lib/echo echo:echo 750
+          want_mode /var/backups/echo root:root 700
+          want_mode /var/log/echo-deploy echo-deploy:echo-deploy 750
+          want_mode /etc/caddy/Caddyfile root:root 644
+          echo "== пароль базы: echo-deploy читать его не должен"
+          if cat /etc/echo/database.env >/dev/null 2>&1; then bad "echo-deploy читает /etc/echo/database.env"; else echo "доступ закрыт (ожидаемо)"; fi
+          echo "== sudo echo-deploy (только разрешенные команды)"
+          lst=$(sudo -n -l 2>&1); echo "$lst" | sed -n '/may run/,$p' | head -20
+          grep -q 'deploy-switch' <<< "$lst" || bad "нет разрешения на deploy-switch"
+          ! grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL' <<< "$lst" || bad "у echo-deploy полный sudo"
+          echo "== версия релиза"; sudo -n /opt/echo/bin/deploy-switch status 2>&1 || bad "deploy-switch status"
+          echo "== SSH (директивы)"
+          ssh_cfg=$(grep -hiE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null); echo "$ssh_cfg"
+          echo "== подкачка и диск"; swapon --show | grep -q swapfile || bad "подкачка не включена"; swapon --show; df -h / | tail -1; free -h | head -2
+          echo "== версии"; python3 --version; psql --version 2>&1 | head -1; caddy version 2>&1 | head -1
+          exit $fail
           REMOTE

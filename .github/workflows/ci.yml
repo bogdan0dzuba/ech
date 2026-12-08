@@ -35,11 +35,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Подготовить файл фиксации зависимостей
-        run: |
-          python -m pip install uv==0.9.2
-          uv pip compile --python-version 3.14 --generate-hashes requirements.in -o requirements.lock
-          base64 -w 512 requirements.lock | sed 's/^/LOCK_PY:/'
       - name: Установить зависимости
         run: python -m pip install --require-hashes -r requirements.lock
       - name: Проверить код
@@ -64,10 +59,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Подготовить файл фиксации зависимостей
-        run: |
-          npm install --package-lock-only --ignore-scripts
-          base64 -w 512 package-lock.json | sed 's/^/LOCK_NPM:/'
       - name: Установить зависимости
         run: npm ci
       - name: Собрать кабинет

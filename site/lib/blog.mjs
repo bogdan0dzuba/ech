@@ -27,6 +27,16 @@ export function parseFrontMatter(text, file = '') {
   return { meta, body: m[2] };
 }
 
+function safeUrl(u) {
+  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/\//.test(u.trim());
+}
+
+export function validDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return false;
+  const d = new Date(iso + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
+
 function slugify(s) {
   const map = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
   return s.toLowerCase().split('').map((c) => map[c] ?? c).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -39,6 +49,15 @@ function renderMarkdown(src) {
     renderer: {
       // Сырой HTML из статей не пропускаем: один текст для людей и роботов, без скрытого.
       html({ text }) { return esc(text); },
+      link({ href, title, tokens }) {
+        const text = this.parser.parseInline(tokens);
+        if (!safeUrl(href)) return text;
+        return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ''}>${text}</a>`;
+      },
+      image({ href, title, text }) {
+        if (!safeUrl(href)) return esc(text);
+        return `<img src="${esc(href)}" alt="${esc(text)}"${title ? ` title="${esc(title)}"` : ''} loading="lazy">`;
+      },
       heading({ tokens, depth }) {
         const text = this.parser.parseInline(tokens);
         const plain = text.replace(/<[^>]+>/g, '');
@@ -59,7 +78,12 @@ function renderMarkdown(src) {
   return marked.parse(src);
 }
 
-export function loadPosts(dir, { today = new Date().toISOString().slice(0, 10) } = {}) {
+// Дата публикации считается по Москве (UTC+3).
+const moscowToday = () => new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
+
+export function loadPosts(dir, { today } = {}) {
+  today = today || moscowToday();
+  if (!validDate(today)) throw new Error(`BUILD_DATE «${today}» не дата ГГГГ-ММ-ДД`);
   if (!existsSync(dir)) return [];
   const files = readdirSync(dir).filter((f) => f.endsWith('.md') && statSync(join(dir, f)).isFile()).sort();
   const posts = [];
@@ -72,8 +96,9 @@ export function loadPosts(dir, { today = new Date().toISOString().slice(0, 10) }
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) errors.push(`slug «${slug}» должен быть латиницей, цифрами и дефисами`);
     if (!meta.title) errors.push('нет title');
     if (!meta.description) errors.push('нет description');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(meta.date || '')) errors.push('date в формате ГГГГ-ММ-ДД');
-    if (meta.updated && !/^\d{4}-\d{2}-\d{2}$/.test(meta.updated)) errors.push('updated в формате ГГГГ-ММ-ДД');
+    if (!validDate(meta.date)) errors.push('date: существующая дата в формате ГГГГ-ММ-ДД');
+    if (meta.updated && !validDate(meta.updated)) errors.push('updated: существующая дата в формате ГГГГ-ММ-ДД');
+    if (validDate(meta.date) && validDate(meta.updated) && meta.updated < meta.date) errors.push('updated раньше date');
     if (!['published', 'draft'].includes(meta.status || '')) errors.push('status: published или draft');
     if (/^#\s/m.test(body)) errors.push('в тексте не должно быть заголовка первого уровня: title берется из front matter');
     if (/ё/i.test(f + meta.title + meta.description + body)) errors.push('буква «ё» не используется');
@@ -86,7 +111,7 @@ export function loadPosts(dir, { today = new Date().toISOString().slice(0, 10) }
     posts.push({
       slug, title: meta.title, description: meta.description, date: meta.date, updated: meta.updated || meta.date,
       dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), file: f,
-      words: body.split(/\s+/).filter(Boolean).length,
+      words: body.replace(/[#>*_|`\-]|\n---+/g, ' ').split(/\s+/).filter(Boolean).length,
     });
   }
   posts.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.slug.localeCompare(b.slug)));

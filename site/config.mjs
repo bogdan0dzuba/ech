@@ -1,6 +1,13 @@
 // Единственное место настроек сайта. Секретов здесь нет.
 const env = process.env;
 
+function normTelegram(v) {
+  if (!v) return '';
+  if (/^@[A-Za-z0-9_]{4,32}$/.test(v)) return `https://t.me/${v.slice(1)}`;
+  if (/^https:\/\/t\.me\/[A-Za-z0-9_+]{4,64}$/.test(v)) return v;
+  throw new Error('CONTACT_TELEGRAM: нужен https://t.me/имя или @имя');
+}
+
 export const SITE = {
   name: 'Echo AI',
   url: 'https://echo-ai.tech',
@@ -15,7 +22,7 @@ export const SITE = {
   // При SITE_INDEX=1 сборка падает, пока поля не заполнены.
   contact: {
     email: env.CONTACT_EMAIL || '',
-    telegram: env.CONTACT_TELEGRAM || '', // например https://t.me/имя
+    telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
   operator: env.OPERATOR_NAME || '', // ФИО самозанятого/ИП или название организации
   operatorInn: env.OPERATOR_INN || '',

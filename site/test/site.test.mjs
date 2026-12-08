@@ -104,3 +104,26 @@ test('Метрика: нет счетчика по умолчанию, один 
   assert.equal((read(m.out, 'index.html').match(/mc\.yandex\.ru/g) || []).length, 1);
   assert.throws(() => build({ METRIKA_ID: '1;alert(1)' }), /METRIKA_ID/);
 });
+
+test('небезопасные ссылки, невозможные даты, Telegram', () => {
+  const bad = mkdtempSync(join(tmpdir(), 'echo-bad2-'));
+  const t = 'Заголовок статьи нужной длины для проверки правила title';
+  const fm = (d) => `---\ntitle: "${t}"\ndescription: "Описание достаточной длины для проверки."\ndate: ${d}\nstatus: published\n---\n[x](javascript:alert(1)) [ok](/kejs/lida/)\n`;
+  writeFileSync(join(bad, '01-a.md'), fm('2026-12-01'));
+  const r = build({}, bad);
+  const h = read(r.out, 'blog/a/index.html');
+  assert.ok(!h.includes('javascript:'));
+  assert.match(h, /href="\/kejs\/lida\/"/);
+  writeFileSync(join(bad, '01-a.md'), fm('2026-13-45'));
+  assert.throws(() => build({}, bad), /существующая дата/);
+  assert.throws(() => build({ BUILD_DATE: 'foo' }), /BUILD_DATE/);
+  assert.throws(() => build({ CONTACT_TELEGRAM: 'echo' }), /CONTACT_TELEGRAM/);
+  const ok = build({ CONTACT_TELEGRAM: '@echoai_tech' });
+  assert.match(read(ok.out, 'kontakty/index.html'), /https:\/\/t\.me\/echoai_tech/);
+});
+
+test('robots.txt: Sitemap только при открытой индексации', () => {
+  assert.ok(!read(out, 'robots.txt').includes('Sitemap: https'));
+  const ok = build({ SITE_INDEX: '1', CONTACT_EMAIL: 'a@example.com', OPERATOR_NAME: 'Тест', OPERATOR_INN: '123456789012' });
+  assert.match(read(ok.out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);
+});

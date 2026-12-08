@@ -202,7 +202,7 @@ export function privacyPage() {
 <article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / Политика конфиденциальности</nav>
 <h1>Политика конфиденциальности</h1>
-<p class="muted small">Редакция от ${SITE.updated}. Черновик до проверки юристом.</p>
+<p class="muted small">Редакция от 08.12.2026. Черновик до проверки юристом.</p>
 <h2>Кто обрабатывает данные</h2>
 <p>Данные посетителей сайта echo-ai.tech обрабатывает ${op}.</p>
 <h2>Какие данные и зачем</h2>

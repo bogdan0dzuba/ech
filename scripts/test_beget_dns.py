@@ -101,6 +101,19 @@ class T(unittest.TestCase):
         self.assertEqual(run(boom, "--action", "apply", "--names", "app"), 1)
         self.assertFalse([m for m, _ in g.log if m == "domain/addSubdomainVirtual"])
 
+    def test_http_error_shows_code_without_secrets(self):
+        import io
+        import urllib.error
+        err = urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(b"denied for user1 pw s3cr3tpw"))
+        with mock.patch.dict(os.environ, {"BEGET_LOGIN": "user1", "BEGET_API_PASSWORD": "s3cr3tpw"}):
+            with mock.patch("urllib.request.urlopen", side_effect=err):
+                with self.assertRaises(b.DnsError) as cm:
+                    b.call("domain/getList")
+        msg = str(cm.exception)
+        self.assertIn("HTTP 403", msg)
+        self.assertNotIn("s3cr3tpw", msg)
+        self.assertNotIn("user1", msg)
+
     def test_scrub(self):
         with mock.patch.dict(os.environ, {"BEGET_LOGIN": "user1", "BEGET_API_PASSWORD": "s3cr3tpw"}):
             out = b.scrub("ошибка s3cr3tpw для user1")

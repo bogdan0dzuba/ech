@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -61,7 +62,16 @@ def call(method, data=None):
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             resp = json.loads(r.read().decode())
-    except Exception as e:  # сеть, HTTP, JSON
+    except urllib.error.HTTPError as e:
+        snippet = ""
+        try:
+            snippet = scrub(e.read(300).decode("utf-8", "replace")).replace("\n", " ")
+        except Exception:
+            pass
+        raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}; ответ: {snippet or 'пусто'}")
+    except urllib.error.URLError as e:
+        raise DnsError(scrub(f"{method}: нет соединения ({type(e.reason).__name__}: {e.reason})"))
+    except Exception as e:  # JSON и прочее
         raise DnsError(scrub(f"{method}: запрос не удался ({type(e).__name__})"))
     if resp.get("status") != "success":
         raise DnsError(scrub(f"{method}: ошибка API: {resp.get('error_text') or resp.get('error_code')}"))

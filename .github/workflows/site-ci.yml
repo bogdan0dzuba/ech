@@ -1,0 +1,32 @@
+name: Проверка сайта
+
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'content/echo-ai/blog/**'
+      - '.github/workflows/site-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    name: Тесты и сборка сайта
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - name: Тесты
+        run: npm test
+      - name: Сборка с реальными статьями (проверка формата)
+        run: npm run build

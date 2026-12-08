@@ -1,0 +1,164 @@
+import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
+import { join, basename } from 'node:path';
+import { Marked } from 'marked';
+import { SITE } from '../config.mjs';
+import { esc, html, raw } from './html.mjs';
+import { abs } from './layout.mjs';
+
+const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+export function dateRu(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+// Простейший разбор front matter: строки «ключ: значение», значение может быть в кавычках.
+export function parseFrontMatter(text, file = '') {
+  const m = text.replace(/^﻿/, '').match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!m) throw new Error(`${file}: нет front matter (--- в начале файла)`);
+  const meta = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const kv = line.match(/^([a-z_]+):\s*(.*)$/);
+    if (!kv) throw new Error(`${file}: не разобрана строка front matter: ${line}`);
+    let v = kv[2].trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    meta[kv[1]] = v;
+  }
+  return { meta, body: m[2] };
+}
+
+function safeUrl(u) {
+  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/\//.test(u.trim());
+}
+
+export function validDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return false;
+  const d = new Date(iso + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
+
+function slugify(s) {
+  const map = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
+  return s.toLowerCase().split('').map((c) => map[c] ?? c).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+function renderMarkdown(src) {
+  const used = new Set();
+  const marked = new Marked({
+    gfm: true,
+    renderer: {
+      // Сырой HTML из статей не пропускаем: один текст для людей и роботов, без скрытого.
+      html({ text }) { return esc(text); },
+      link({ href, title, tokens }) {
+        const text = this.parser.parseInline(tokens);
+        if (!safeUrl(href)) return text;
+        return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ''}>${text}</a>`;
+      },
+      image({ href, title, text }) {
+        if (!safeUrl(href)) return esc(text);
+        return `<img src="${esc(href)}" alt="${esc(text)}"${title ? ` title="${esc(title)}"` : ''} loading="lazy">`;
+      },
+      heading({ tokens, depth }) {
+        const text = this.parser.parseInline(tokens);
+        const plain = text.replace(/<[^>]+>/g, '');
+        let id = slugify(plain) || 'razdel';
+        while (used.has(id)) id += '-2';
+        used.add(id);
+        // h1 в теле запрещен проверкой, поэтому заголовки тела начинаются с h2
+        return `<h${depth} id="${id}">${text}</h${depth}>\n`;
+      },
+      table({ header, rows }) {
+        const cell = (c, tag) => `<${tag}${c.align ? ` style="text-align:${c.align}"` : ''}>${this.parser.parseInline(c.tokens)}</${tag}>`;
+        const head = `<tr>${header.map((c) => cell(c, 'th')).join('')}</tr>`;
+        const body = rows.map((r) => `<tr>${r.map((c) => cell(c, 'td')).join('')}</tr>`).join('');
+        return `<div class="tablewrap"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>\n`;
+      },
+    },
+  });
+  return marked.parse(src);
+}
+
+// Дата публикации считается по Москве (UTC+3).
+const moscowToday = () => new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
+
+export function loadPosts(dir, { today } = {}) {
+  today = today || moscowToday();
+  if (!validDate(today)) throw new Error(`BUILD_DATE «${today}» не дата ГГГГ-ММ-ДД`);
+  if (!existsSync(dir)) return [];
+  const files = readdirSync(dir).filter((f) => f.endsWith('.md') && statSync(join(dir, f)).isFile()).sort();
+  const posts = [];
+  const slugs = new Map();
+  for (const f of files) {
+    const file = join(dir, f);
+    const { meta, body } = parseFrontMatter(readFileSync(file, 'utf8'), f);
+    const errors = [];
+    const slug = meta.slug || basename(f, '.md').replace(/^\d+-/, '');
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) errors.push(`slug «${slug}» должен быть латиницей, цифрами и дефисами`);
+    if (!meta.title) errors.push('нет title');
+    if (!meta.description) errors.push('нет description');
+    if (!validDate(meta.date)) errors.push('date: существующая дата в формате ГГГГ-ММ-ДД');
+    if (meta.updated && !validDate(meta.updated)) errors.push('updated: существующая дата в формате ГГГГ-ММ-ДД');
+    if (validDate(meta.date) && validDate(meta.updated) && meta.updated < meta.date) errors.push('updated раньше date');
+    if (!['published', 'draft'].includes(meta.status || '')) errors.push('status: published или draft');
+    if (/^#\s/m.test(body)) errors.push('в тексте не должно быть заголовка первого уровня: title берется из front matter');
+    if (/ё/i.test(f + meta.title + meta.description + body)) errors.push('буква «ё» не используется');
+    if (meta.title && (meta.title.length < 50 || meta.title.length > 60)) errors.push(`title ${meta.title.length} символов, нужно 50-60`);
+    if (meta.description && meta.description.length > 160) errors.push(`description ${meta.description.length} символов, не больше 160`);
+    if (errors.length) throw new Error(`${f}: ${errors.join('; ')}`);
+    if (slugs.has(slug)) throw new Error(`${f}: slug «${slug}» уже занят файлом ${slugs.get(slug)}`);
+    slugs.set(slug, f);
+    if (meta.status !== 'published' || meta.date > today) continue; // черновики и будущие даты не публикуем
+    posts.push({
+      slug, title: meta.title, description: meta.description, date: meta.date, updated: meta.updated || meta.date,
+      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), file: f,
+      words: body.replace(/[#>*_|`\-]|\n---+/g, ' ').split(/\s+/).filter(Boolean).length,
+    });
+  }
+  posts.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.slug.localeCompare(b.slug)));
+  return posts;
+}
+
+export function blogIndexPage(posts) {
+  const list = posts.length
+    ? html`<ul class="cards">${posts.map((p) => html`<li class="card"><a class="card-t" href="/blog/${p.slug}/">${p.title}</a><p class="muted">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`
+    : html`<p class="notice">Первые статьи готовим. Здесь появятся разборы с таблицами, расчетами и шаблонами. У каждого факта будут источник и дата.</p>`;
+  const body = html`<section class="wrap prose">
+<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / Блог</nav>
+<h1>Блог Echo AI о SEO и GEO</h1>
+<p class="lead">Разборы для владельцев малого бизнеса и маркетологов: как устроено продвижение в поиске и в ответах нейросетей. Без обещаний позиций и трафика.</p>
+${list}
+</section>`;
+  return {
+    path: '/blog/',
+    title: 'Блог Echo AI: SEO и GEO для малого бизнеса, разборы',
+    description: 'Статьи Echo AI о SEO и GEO для малого бизнеса: таблицы, расчеты и шаблоны. У каждого факта источник и дата, без обещаний позиций.',
+    body,
+    nav: '/blog/',
+    breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Блог', path: '/blog/' }],
+    ld: [{
+      '@type': 'Blog', '@id': abs('/blog/#blog'), url: abs('/blog/'), name: 'Блог Echo AI', inLanguage: 'ru', publisher: { '@id': abs('/#org') },
+      blogPost: posts.map((p) => ({ '@type': 'BlogPosting', headline: p.title, url: abs(`/blog/${p.slug}/`), datePublished: p.date })),
+    }],
+  };
+}
+
+export function postPage(p) {
+  const url = abs(`/blog/${p.slug}/`);
+  const body = html`<article class="wrap prose">
+<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / <a href="/blog/">Блог</a></nav>
+<h1>${p.title}</h1>
+<p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''} · Echo AI</p>
+${raw(p.content)}
+<hr>
+<p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
+</article>`;
+  return {
+    path: `/blog/${p.slug}/`, title: p.title, description: p.description, body, nav: '/blog/', ogType: 'article',
+    breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Блог', path: '/blog/' }, { name: p.title, path: `/blog/${p.slug}/` }],
+    ld: [{
+      '@type': 'BlogPosting', '@id': url + '#article', mainEntityOfPage: url, url, headline: p.title, description: p.description,
+      datePublished: p.date, dateModified: p.updated, inLanguage: 'ru', wordCount: p.words,
+      author: { '@id': abs('/#org') }, publisher: { '@id': abs('/#org') }, isPartOf: { '@id': abs('/blog/#blog') },
+    }],
+  };
+}

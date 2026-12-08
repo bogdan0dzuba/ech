@@ -83,6 +83,14 @@ class T(unittest.TestCase):
         g.reserve(L, 'GetTop', 'c1', T0 + dt.timedelta(minutes=5))
         self.assertEqual(g.spent_rub(L, T0 + dt.timedelta(days=1)), 0.04)
 
+    def test_old_ledger_without_client_id_is_migrated(self):
+        conn = sqlite3.connect(':memory:', isolation_level=None)
+        conn.execute('CREATE TABLE wordstat_ledger(method TEXT NOT NULL, at TEXT NOT NULL)')
+        conn.execute('INSERT INTO wordstat_ledger VALUES (?, ?)', ('GetTop', H(0).isoformat()))
+        L = g.SqliteLedger(conn)
+        self.assertEqual(g.spent_rub(L, H(1), 'echo-ai'), 0.02)
+        g.reserve(L, 'GetTop', 'c1', H(1))
+
 
 if __name__ == '__main__':
     unittest.main()

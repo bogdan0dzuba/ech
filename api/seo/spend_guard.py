@@ -1,7 +1,9 @@
 """Ограничение расходов и проверка свежести для Вордстата (Issue #37). Только стандартная библиотека.
 
 Платный Yandex Search API: GetTop и GetDynamics 20 руб. за 1000 запросов, регионы 50 руб. (с НДС,
-https://aistudio.yandex.ru/ru/docs/search-api/pricing, 08.12.2026). Потолок проверяется ДО запроса. Бюджет: общий потолок 100 руб. за месяц (решение владельца, Issue #37); баланс Yandex Cloud может быть ниже потолка, пополнять нельзя без согласия.
+https://aistudio.yandex.ru/ru/docs/search-api/pricing, 08.12.2026). Потолок проверяется ДО запроса.
+Предел 5 запросов в минуту общий для всех клиентов (защита от всплесков), не на клиента.
+Бюджет: общий потолок 100 руб. за месяц (решение владельца, Issue #37); баланс Yandex Cloud может быть ниже потолка, пополнять нельзя без согласия.
 """
 import contextlib
 import datetime as dt
@@ -46,6 +48,9 @@ class SqliteLedger:
     def __init__(self, conn):
         self.conn = conn
         conn.execute('CREATE TABLE IF NOT EXISTS wordstat_ledger(method TEXT NOT NULL, at TEXT NOT NULL, client_id TEXT NOT NULL)')
+        cols = [r[1] for r in conn.execute('PRAGMA table_info(wordstat_ledger)')]
+        if 'client_id' not in cols:  # журнал прежней версии без клиента: история сохраняется, расход относим к Echo AI
+            conn.execute("ALTER TABLE wordstat_ledger ADD COLUMN client_id TEXT NOT NULL DEFAULT 'echo-ai'")
 
     def add(self, method, at, client_id):
         self.conn.execute('INSERT INTO wordstat_ledger VALUES (?, ?, ?)', (method, _utc(at).isoformat(), client_id))

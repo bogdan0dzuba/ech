@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -32,6 +33,15 @@ PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
 
 class DnsError(Exception):
     pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Редиректы не следуем: пароль не должен уйти на другой адрес; код и Location покажем в ошибке."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def secrets():
@@ -57,11 +67,22 @@ def call(method, data=None):
         "input_format": "json", "output_format": "json",
         "input_data": json.dumps(data or {}),
     }).encode()
-    req = urllib.request.Request(API + method, data=body)
+    req = urllib.request.Request(API + method, data=body, headers={"User-Agent": "echo-ai-dns/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with OPENER.open(req, timeout=30) as r:
             resp = json.loads(r.read().decode())
-    except Exception as e:  # сеть, HTTP, JSON
+    except urllib.error.HTTPError as e:
+        snippet = ""
+        try:
+            snippet = scrub(e.read(300).decode("utf-8", "replace")).replace("\n", " ")
+        except Exception:
+            pass
+        loc = e.headers.get("Location") if getattr(e, "headers", None) else None
+        loc = f"; Location: {scrub(loc)}" if loc else ""
+        raise DnsError(f"{method}: HTTP {e.code} {scrub(str(e.reason))}{loc}; ответ: {snippet or 'пусто'}")
+    except urllib.error.URLError as e:
+        raise DnsError(scrub(f"{method}: нет соединения ({type(e.reason).__name__}: {e.reason})"))
+    except Exception as e:  # JSON и прочее
         raise DnsError(scrub(f"{method}: запрос не удался ({type(e).__name__})"))
     if resp.get("status") != "success":
         raise DnsError(scrub(f"{method}: ошибка API: {resp.get('error_text') or resp.get('error_code')}"))

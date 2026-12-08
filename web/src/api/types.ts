@@ -26,14 +26,15 @@ export interface Site {
   webmaster_host_id: string | null;
 }
 
-/** GET /api/me (CABINET.md: пользователь, клиент, роль, статусы подключений). Форма полей: ПРЕДЛОЖЕНИЕ. */
+/**
+ * GET /api/me. Форма уже есть на сервере (app/echo_api/api_routes.py, PR 77): user, client (с ролью в нем) и connections.
+ * Поле site сервер пока не отдает (появится вместе с таблицей site, PR 2 сервера): нет поля = нет данных о сайте.
+ */
 export interface Me {
-  user: { id: string; display_name: string; yandex_login: string };
-  client: { id: string; name: string; slug: string } | null;
-  platform_role: PlatformRole;
-  membership_role: MembershipRole | null;
+  user: { id: string; display_name: string; yandex_login: string; platform_role: PlatformRole };
+  client: { id: string; name: string; slug: string; role: MembershipRole };
   connections: Connection[];
-  site: Site | null;
+  site?: Site | null;
 }
 
 export interface MetrikaCounter {
@@ -127,8 +128,8 @@ export interface ApiError {
 
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 export interface Api {
-  /** Адрес для перехода на вход через Яндекс ID. */
-  loginUrl(): string;
+  /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
+  startLogin(): Promise<string>;
   me(): Promise<Me | null>;
   logout(): Promise<void>;
   discover(): Promise<DiscoverResponse>;

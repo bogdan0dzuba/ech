@@ -23,7 +23,7 @@ export const scenarios = {
     await noYo("настройки");
     await shot("3-settings");
     await go("/?mock_login=0");
-    await go("/login?auth_error=access_denied");
+    await go("/login?auth_error=denied");
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
+import { beginLogin } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
@@ -18,6 +19,15 @@ export default function Settings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const active = ya?.status === "connected" || ya?.status === "action_required" || ya?.status === "error";
+
+  async function reconnect() {
+    setError(null);
+    try {
+      await beginLogin(api);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
 
   async function revoke() {
     setBusy(true);
@@ -44,7 +54,7 @@ export default function Settings() {
         <dl className="stack small" style={{ margin: 0 }}>
           <div><dt className="muted">Имя</dt><dd style={{ margin: 0 }}>{me.user.display_name}</dd></div>
           <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login}</dd></div>
-          <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client?.name ?? "нет данных"}</dd></div>
+          <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client.name}</dd></div>
         </dl>
       </section>
       <section className="card stack" aria-labelledby="ya-h">
@@ -64,7 +74,7 @@ export default function Settings() {
               </button>
             )}
             {!active && (
-              <button className="btn primary" onClick={() => window.location.assign(api.loginUrl())}>
+              <button className="btn primary" onClick={() => void reconnect()}>
                 Подключить заново через Яндекс ID
               </button>
             )}

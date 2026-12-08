@@ -5,6 +5,11 @@ import { join } from "node:path";
 
 const dir = new URL("../dist/assets/", import.meta.url).pathname;
 const banned = ["echo-mock-state", "ventprom.example", "mock_login", "Демо-режим"];
+import { existsSync } from "node:fs";
+if (!existsSync(dir)) {
+  console.error("Нет dist/assets: сначала выполните npm run build");
+  process.exit(1);
+}
 let bad = 0;
 for (const f of readdirSync(dir).filter((x) => x.endsWith(".js"))) {
   const text = readFileSync(join(dir, f), "utf8");

@@ -31,4 +31,13 @@ describe("шаги запуска", () => {
   it("бриф: нет данных, пока неизвестно (не «пусто»)", () => {
     expect(get(base, "brief", null).note).toBe("Нет данных");
   });
+  it("отозванный доступ не просит «войти», а просит подключить заново", () => {
+    const me = { ...base, connections: [{ provider: "yandex" as const, status: "revoked" as const, scopes: [], updated_at: null }] };
+    expect(get(me, "metrika").state).toBe("attention");
+    expect(get(me, "metrika").note).toContain("отозван");
+  });
+  it("шаги, о которых сервер не сообщает, не считаются ни сделанными, ни оставшимися", () => {
+    expect(get(base, "access").state).toBe("unknown");
+    expect(get(base, "brief", null).state).toBe("unknown");
+  });
 });

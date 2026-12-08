@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
-import { AdminBadge, DemoTag, Logo } from "../ui/kit";
+import { AdminBadge, DemoTag, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -70,6 +70,7 @@ export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
   const loc = useLocation();
+  const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   const [menu, setMenu] = useState(false);
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -90,7 +91,7 @@ export default function Layout() {
         <div style={{ marginTop: "auto" }} className="stack" >
           {IS_MOCK && <DemoTag label="Демо-режим" />}
           <span className="xs muted">{me.user.display_name} · {me.user.yandex_login}</span>
-          <button className="btn sm" onClick={() => void logout()}>
+          <button className="btn sm" onClick={() => void signOut()}>
             Выйти
           </button>
         </div>
@@ -137,7 +138,7 @@ export default function Layout() {
             </button>
           </div>
           <Nav onNavigate={() => setMenu(false)} />
-          <button className="btn" onClick={() => void logout()}>
+          <button className="btn" onClick={() => void signOut()}>
             Выйти
           </button>
         </div>

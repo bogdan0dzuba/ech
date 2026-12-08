@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHttpApi } from "./client";
+import { onUnauthorized } from "./events";
 import { ApiRequestError } from "./types";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -45,5 +46,14 @@ describe("боевой клиент API", () => {
 
   it("ссылка входа несет согласие consent=1", () => {
     expect(createHttpApi("https://api.test").loginUrl()).toBe("https://api.test/auth/yandex/start?consent=1");
+  });
+
+  it("401 на любом запросе кроме проверки входа сообщает «сессия закончилась»", async () => {
+    const cb = vi.fn();
+    const off = onUnauthorized(cb);
+    const f = vi.fn().mockResolvedValue(json({ error: "unauthorized" }, 401));
+    await createHttpApi("https://api.test", f as unknown as typeof fetch).getBrief().catch(() => {});
+    off();
+    expect(cb).toHaveBeenCalledTimes(1);
   });
 });

@@ -8,6 +8,7 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   done: { label: "Готово", tone: "ok" },
   todo: { label: "Не сделано" },
   attention: { label: "Нужно действие", tone: "warn" },
+  unknown: { label: "Нет данных" },
 };
 
 export default function Home({ stepLinks = {} }: { stepLinks?: Partial<Record<SetupStep["id"], string>> }) {
@@ -15,12 +16,13 @@ export default function Home({ stepLinks = {} }: { stepLinks?: Partial<Record<Se
   const steps = computeSteps(me, { briefFilled: null });
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
-  const left = steps.filter((s) => s.state !== "done").length;
+  const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;
+  const unknown = steps.filter((s) => s.state === "unknown").length;
   return (
     <>
       <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : "Все шаги запуска пройдены."}
+        sub={left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены."}
       />
       <section className="card stack" aria-labelledby="steps-h">
         <div className="panel-title">

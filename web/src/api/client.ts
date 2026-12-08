@@ -11,6 +11,7 @@ import {
   type Site,
   type SiteInput,
 } from "./types";
+import { emitUnauthorized } from "./events";
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
@@ -29,6 +30,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401 && opts.allow401) return null;
+    if (res.status === 401) emitUnauthorized();
     if (!res.ok) {
       let code = `http_${res.status}`;
       try {

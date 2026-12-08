@@ -10,7 +10,7 @@ import Login from "./Login";
 const api = { me: vi.fn().mockResolvedValue(null), loginUrl: () => "https://api.test/auth/yandex/start?consent=1" } as unknown as Api;
 const assign = vi.fn();
 
-function setup(path = "/login") {
+async function setup(path = "/login") {
   render(
     <ApiProvider api={api}>
       <SessionProvider>
@@ -20,6 +20,7 @@ function setup(path = "/login") {
       </SessionProvider>
     </ApiProvider>,
   );
+  await screen.findByRole("heading", { name: "Вход в кабинет" });
 }
 
 describe("экран входа", () => {
@@ -29,27 +30,27 @@ describe("экран входа", () => {
   });
 
   it("без согласия на вход не переходит и говорит почему", async () => {
-    setup();
+    await setup();
     await userEvent.click(screen.getByRole("button", { name: "Войти через Яндекс ID" }));
     expect(assign).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("согласия");
   });
 
   it("с согласием ведет на сервер с consent=1", async () => {
-    setup();
+    await setup();
     await userEvent.click(screen.getByRole("checkbox"));
     await userEvent.click(screen.getByRole("button", { name: "Войти через Яндекс ID" }));
     expect(assign).toHaveBeenCalledWith("https://api.test/auth/yandex/start?consent=1");
   });
 
-  it("показывает понятную ошибку по коду от сервера и не выдумывает ссылку на оферту", () => {
-    setup("/login?auth_error=access_denied");
+  it("показывает понятную ошибку по коду от сервера и не выдумывает ссылку на оферту", async () => {
+    await setup("/login?auth_error=access_denied");
     expect(screen.getByRole("alert").textContent).toContain("не дали доступ");
     expect(screen.queryByText("оферту")).toBeNull();
   });
 
-  it("незнакомый код показывается как есть", () => {
-    setup("/login?auth_error=weird_code");
+  it("незнакомый код показывается как есть", async () => {
+    await setup("/login?auth_error=weird_code");
     expect(screen.getByRole("alert").textContent).toContain("weird_code");
   });
 });

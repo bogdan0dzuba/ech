@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet } from "react-router-dom";
 import { useApi } from "../api/context";
+import { onUnauthorized } from "../api/events";
 import type { Me, PlatformRole } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { errorText } from "../errors";
@@ -14,6 +15,7 @@ type SessionState =
 interface Ctx {
   state: SessionState;
   refresh: () => Promise<void>;
+  /** Бросает ошибку, если сервер не закрыл сессию. */
   logout: () => Promise<void>;
 }
 const SessionCtx = createContext<Ctx | null>(null);
@@ -35,13 +37,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  // Выход считается выполненным, только когда сервер закрыл сессию. Иначе cookie жива, а экран врет.
   const logout = useCallback(async () => {
-    try {
-      await api.logout();
-    } finally {
-      setState({ status: "anon" });
-    }
+    await api.logout();
+    setState({ status: "anon" });
   }, [api]);
+
+  useEffect(() => onUnauthorized(() => setState({ status: "anon" })), []);
 
   const value = useMemo(() => ({ state, refresh, logout }), [state, refresh, logout]);
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
@@ -67,7 +69,6 @@ export function isAdmin(role: PlatformRole): boolean {
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();
-  const loc = useLocation();
   if (state.status === "loading") {
     return (
       <div className="login">
@@ -82,7 +83,7 @@ export function RequireAuth() {
       </div>
     );
   }
-  if (state.status === "anon") return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
+  if (state.status === "anon") return <Navigate to="/login" replace />;
   return <Outlet />;
 }
 

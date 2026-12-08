@@ -22,8 +22,10 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
     await noYo("настройки");
     await shot("3-settings");
+    await go("/?mock_login=0");
     await go("/login?auth_error=access_denied");
-    check(await page.getByText(/не дали доступ/).isVisible() || page.url().endsWith("/"), "ошибка входа или переход, если сессия уже есть");
+    await page.getByText(/не дали доступ/).waitFor();
+    await shot("4-login-error");
   },
   async logout({ page, check, go }) {
     await go("/?mock=connected&mock_login=1");

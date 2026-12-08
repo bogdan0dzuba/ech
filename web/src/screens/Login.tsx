@@ -6,7 +6,7 @@ import { useSession } from "../auth/session";
 import { BRAND } from "../brand";
 import { LEGAL } from "../config";
 import { authErrorText } from "../errors";
-import { Banner, DemoTag, LogoMark } from "../ui/kit";
+import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
 
 export default function Login() {
   const api = useApi();
@@ -17,6 +17,13 @@ export default function Login() {
   const error = authErrorText(params.get("auth_error"));
 
   if (state.status === "ready") return <Navigate to="/" replace />;
+  if (state.status === "loading") {
+    return (
+      <main className="login">
+        <LoadingBlock rows={3} label="Проверяем вход" />
+      </main>
+    );
+  }
 
   const go = () => {
     if (!consent) {

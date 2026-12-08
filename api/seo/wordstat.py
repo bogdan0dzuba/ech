@@ -3,7 +3,7 @@ import datetime as dt
 import json
 import urllib.error
 import urllib.request
-from .spend_guard import reserve
+from .spend_guard import reserve, freshness
 
 BASE = 'https://searchapi.api.cloud.yandex.net/v2/wordstat/'
 METHODS = {'GetTop': 'topRequests', 'GetDynamics': 'dynamics', 'GetRegionsDistribution': 'regions'}
@@ -51,7 +51,7 @@ class WordstatClient:
                 raise ValueError
         except Exception:
             raise WordstatError('Ключ недоступен') from None
-        reserve(self.ledger, method, self.clock(), client_id)
+        reserve(self.ledger, method, client_id, self.clock())
         try:
             return self.transport(BASE + METHODS[method], dict(params, folderId=self.folder_id), key)
         except WordstatError:
@@ -66,5 +66,4 @@ def data_freshness(payload, today):
         return 'нет данных'
     if not dates or max(dates) > today:
         return 'нет данных'
-    last_month = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=1)
-    return 'fresh' if max(dates) >= last_month else 'STALE'
+    return freshness(max(dates), today)

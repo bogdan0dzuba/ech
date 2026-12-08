@@ -1,0 +1,91 @@
+name: Интеграции
+
+# Ручной запуск, только из main (Refs #32, #37, #38, #34). Расписания нет: запросы Вордстата платные.
+# Код проверки кладется в ~echo-deploy/echo-tools/<sha>, ключи в ~echo-deploy/.config/echo-ai/secrets.env (0600).
+# install-secrets: значения берутся из GitHub Actions Secrets и уходят на сервер только через stdin.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Что сделать'
+        type: choice
+        required: true
+        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-export, psi, yandex-app, yandex-live]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integrations
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      ACTION: ${{ inputs.action }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: SSH (ключ сервера проверяется)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+      - name: Доставить код проверки (каталог по sha)
+        run: |
+          set -o pipefail
+          tar -czf - api/seo docs/CONTENT-PLAN-echo-ai.md | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
+      - name: Записать ключи на сервер
+        if: ${{ inputs.action == 'install-secrets' }}
+        env:
+          PSI_API_KEY: ${{ secrets.PSI_API_KEY }}
+          WORDSTAT_API_KEY: ${{ secrets.WORDSTAT_API_KEY }}
+          WORDSTAT_FOLDER_ID: ${{ secrets.WORDSTAT_FOLDER_ID }}
+          YANDEX_CLIENT_ID: ${{ secrets.YANDEX_CLIENT_ID }}
+          YANDEX_CLIENT_SECRET: ${{ secrets.YANDEX_CLIENT_SECRET }}
+          OAUTH_STATE_KEY: ${{ secrets.OAUTH_STATE_KEY }}
+        run: |
+          set +x
+          done_count=0
+          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY; do
+            value=${!name}
+            if [ -z "$value" ]; then echo "$name: в GitHub Secrets нет, пропущено"; continue; fi
+            printf '%s' "$value" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/set_secret.py --stdin $name"
+            echo "$name: записано"
+            done_count=$((done_count+1))
+          done
+          [ "$done_count" -gt 0 ] || { echo "::error::Нечего записывать"; exit 1; }
+          ssh $SSH_OPTS echo 'stat -c "%U %a %n" ~/.config/echo-ai ~/.config/echo-ai/secrets.env; cut -d= -f1 ~/.config/echo-ai/secrets.env'
+      - name: Проверка
+        if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' }}
+        run: ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py $ACTION"
+      - name: Забрать сохраненные ответы Вордстата (в артефакт, не в журнал)
+        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot') }}
+        run: ssh $SSH_OPTS echo "python3 -I \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py wordstat-export" > wordstat.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot') }}
+        with:
+          name: wordstat
+          path: wordstat.json
+          retention-days: 7
+      - name: Живой вход Яндекса по одноразовому коду
+        if: ${{ inputs.action == 'yandex-live' }}
+        env:
+          CODE: ${{ secrets.YANDEX_TEST_CODE }}
+        run: |
+          set +x
+          printf '%s' "$CODE" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py yandex-live"

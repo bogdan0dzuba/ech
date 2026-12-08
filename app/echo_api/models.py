@@ -3,6 +3,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     CheckConstraint,
     DateTime,
@@ -13,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from echo_api.database import Base
@@ -139,3 +141,13 @@ class Site(Base):
     webmaster_host_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class Brief(Base):
+    """Бриф клиента: один на клиента, полные данные только на сервере в России (docs/ARCHITECTURE.md)."""
+
+    __tablename__ = "brief"
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

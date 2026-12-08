@@ -1,0 +1,22 @@
+name: Проверка DNS и портов
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/net-check.yml'
+      - 'ops/net_check.py'
+permissions:
+  contents: read
+jobs:
+  net-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проверить DNS и порты
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 ops/net_check.py | tee -a "$GITHUB_STEP_SUMMARY"

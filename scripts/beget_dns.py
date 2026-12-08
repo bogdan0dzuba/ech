@@ -49,8 +49,8 @@ OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def secrets():
-    login = os.environ.get("BEGET_LOGIN", "")
-    pw = os.environ.get("BEGET_API_PASSWORD", "")
+    login = os.environ.get("BEGET_LOGIN", "").strip()
+    pw = os.environ.get("BEGET_API_PASSWORD", "").strip()
     if not login or not pw:
         raise DnsError("Не заданы секреты BEGET_LOGIN и BEGET_API_PASSWORD")
     return login, pw

@@ -3,6 +3,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -97,3 +98,44 @@ class Consent(Base):
     kind: Mapped[str] = mapped_column(String(16))
     version: Mapped[str] = mapped_column(String(32))
     accepted_at: Mapped[datetime] = _ts(default=now)
+
+
+class Connection(Base):
+    """Подключение сервиса клиента: токены только зашифрованными (crypto.py), одно на сервис."""
+
+    __tablename__ = "connection"
+    __table_args__ = (
+        UniqueConstraint("client_id", "provider", name="uq_connection_client_provider"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_connection_status"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    provider: Mapped[str] = mapped_column(String(32))
+    provider_uid: Mapped[str] = mapped_column(String(64))
+    scopes: Mapped[str] = mapped_column(String(500), default="")
+    access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class Site(Base):
+    """Сайт клиента (в первой версии один на клиента)."""
+
+    __tablename__ = "site"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_site_client"),
+        CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')", name="ck_site_engine"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(String(255))
+    engine: Mapped[str] = mapped_column(String(16), default="unknown")
+    metrika_counter_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    webmaster_host_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)

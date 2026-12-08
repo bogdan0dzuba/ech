@@ -1,9 +1,14 @@
 import os
 
 import pytest
+from fastapi.testclient import TestClient
+from helpers import FakeGateway
 from sqlalchemy import text
 
-TABLES = "consent, membership, user_session, oauth_nonce, app_user, client"
+from echo_api.gateway import get_gateway
+from echo_api.main import app
+
+TABLES = "consent, membership, user_session, oauth_nonce, connection, site, app_user, client"
 
 
 @pytest.fixture
@@ -13,6 +18,7 @@ def env(monkeypatch):
     monkeypatch.setenv("YANDEX_CLIENT_SECRET", "test-secret-value")
     monkeypatch.setenv("ECHO_COOKIE_SECURE", "0")  # TestClient ходит по http
     monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
+    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.delenv("ECHO_SIGNUP_ALLOWLIST", raising=False)
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 
@@ -31,3 +37,16 @@ def db(env):
         s.rollback()
         s.execute(text("TRUNCATE %s CASCADE" % TABLES))
         s.commit()
+
+
+@pytest.fixture
+def gw():
+    g = FakeGateway()
+    app.dependency_overrides[get_gateway] = lambda: g
+    yield g
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def web(db, gw):
+    return TestClient(app, follow_redirects=False)

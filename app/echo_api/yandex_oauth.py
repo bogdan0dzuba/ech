@@ -35,6 +35,10 @@ class OAuthError(RuntimeError):
     """Сообщение без секретов, кодов и тел ответов."""
 
 
+class ScopesMissing(OAuthError):
+    """Яндекс выдал не все запрошенные права."""
+
+
 class Tokens:
     def __init__(self, access_token, refresh_token, expires_at, scope):
         self.access_token, self.refresh_token, self.expires_at, self.scope = access_token, refresh_token, expires_at, scope
@@ -192,7 +196,7 @@ def _token_call(data, client_id, client_secret, post, now, old_refresh=None, req
     try:
         granted = reply.get('scope')
         if granted is not None and not set(required) <= set(granted.split()):
-            raise OAuthError('Выданы не все нужные права')  # токены остаются у Яндекса: клиент отзывает их в настройках Яндекс ID; формат scope проверить на живом токене (#31). scope приходит только если выдано меньше запрошенного
+            raise ScopesMissing('Выданы не все нужные права')  # токены остаются у Яндекса: клиент отзывает их в настройках Яндекс ID; формат scope проверить на живом токене (#31). scope приходит только если выдано меньше запрошенного
         return Tokens(reply['access_token'], reply.get('refresh_token') or old_refresh, int(now) + int(reply['expires_in']), granted)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise OAuthError('Неожиданный ответ Яндекс OAuth') from None

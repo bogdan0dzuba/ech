@@ -2,68 +2,13 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from helpers import ORIGIN, TOKEN, begin, count, errors, sign_in, state_of
+from sqlalchemy import select
 
 from echo_api import yandex_oauth as y
 from echo_api.gateway import get_gateway
 from echo_api.main import app
 from echo_api.models import AppUser, Client, Consent, Membership, OAuthNonce, UserSession
-
-ORIGIN = "https://app.echo-ai.tech"
-TOKEN = "SECRET-ACCESS-TOKEN-123"
-
-
-class FakeGateway:
-    def __init__(self):
-        self.info = y.YandexUser("1001", "ivan", "Иван")
-        self.exchanged = []
-        self.fail = None
-
-    def exchange_code(self, code):
-        self.exchanged.append(code)
-        if self.fail:
-            raise self.fail
-        return y.Tokens(TOKEN, "REFRESH-TOKEN-456", 9999999999, "login:info metrika:read webmaster:hostinfo")
-
-    def user_info(self, access_token):
-        assert access_token == TOKEN
-        return self.info
-
-
-@pytest.fixture
-def gw():
-    g = FakeGateway()
-    app.dependency_overrides[get_gateway] = lambda: g
-    yield g
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def web(db, gw):
-    return TestClient(app, follow_redirects=False)
-
-
-def begin(web):
-    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
-    assert r.status_code == 200, r.text
-    return r.json()["url"]
-
-
-def state_of(location):
-    return parse_qs(urlparse(location).query)["state"][0]
-
-
-def sign_in(web, code="code-1"):
-    state = state_of(begin(web))
-    return web.get("/auth/yandex/callback", params={"code": code, "state": state})
-
-
-def errors(r):
-    return parse_qs(urlparse(r.headers["location"]).query).get("auth_error")
-
-
-def count(db, model):
-    return db.scalar(select(func.count()).select_from(model))
 
 
 def test_start_needs_consent_and_origin(web, db):
@@ -78,13 +23,13 @@ def test_start_needs_consent_and_origin(web, db):
     assert count(db, OAuthNonce) == 0
 
 
-def test_start_returns_yandex_url_with_login_scope_only(web, db):
+def test_start_returns_yandex_url_with_all_scopes(web, db):
     r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
     u = urlparse(r.json()["url"])
     q = parse_qs(u.query)
     assert u.netloc == "oauth.yandex.ru" and u.path == "/authorize"
     assert q["redirect_uri"] == ["https://api.echo-ai.tech/auth/yandex/callback"]
-    assert q["scope"] == ["login:info"]  # права Метрики и Вебмастера добавит PR 2 вместе с хранением токенов
+    assert q["scope"] == ["login:info metrika:read webmaster:hostinfo"]
     cookies = r.headers.get_list("set-cookie")
     assert len(cookies) == 2 and all("HttpOnly" in c and "samesite=lax" in c.lower() for c in cookies)
     assert count(db, OAuthNonce) == 0  # /start ничего не пишет в базу
@@ -105,7 +50,7 @@ def test_first_login_creates_user_client_membership_consents(web, db, gw):
     assert me.status_code == 200
     body = me.json()
     assert body["user"]["yandex_login"] == "ivan" and body["client"]["role"] == "owner"
-    assert body["connections"] == []
+    assert [c["status"] for c in body["connections"]] == ["active"]
 
 
 def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
@@ -216,7 +161,7 @@ def test_no_tokens_leak_in_responses(web, db):
     r = sign_in(web)
     everything = str(r.headers) + r.text + str(web.get("/api/me").headers) + web.get("/api/me").text
     assert TOKEN not in everything and "REFRESH-TOKEN" not in everything
-    assert db.scalar(select(func.count()).select_from(AppUser)) == 1
+    assert count(db, AppUser) == 1
 
 
 def test_me_requires_session_and_expires(web, db):

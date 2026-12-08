@@ -1,0 +1,385 @@
+import base64
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, TOKEN, count, sign_in, state_of
+from sqlalchemy import select, text
+
+from echo_api import connections as conn_svc
+from echo_api import crypto
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import AppUser, Connection, Site, UserSession, now
+from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
+
+H = {"Origin": ORIGIN}
+
+
+class FakeApi:
+    def __init__(self):
+        self.counters = [
+            {"id": 11, "name": "Основной", "site": "example.ru"},
+            {"id": 12, "name": "Чужой", "site": "other.ru"},
+        ]
+        self.hosts = [
+            {"host_id": "https:example.ru:443", "url": "https://example.ru", "verified": True},
+            {"host_id": "https:other.ru:443", "url": "https://other.ru", "verified": False},
+        ]
+        self.metrika_error = None
+        self.webmaster_error = None
+        self.tokens_seen = []
+
+    def metrika_counters(self, token):
+        self.tokens_seen.append(token)
+        if self.metrika_error:
+            raise ApiError(self.metrika_error)
+        return [dict(c) for c in self.counters]
+
+    def webmaster_hosts(self, token):
+        self.tokens_seen.append(token)
+        if self.webmaster_error:
+            raise ApiError(self.webmaster_error)
+        return [dict(h) for h in self.hosts]
+
+
+@pytest.fixture
+def api():
+    a = FakeApi()
+    app.dependency_overrides[get_api] = lambda: a
+    yield a
+
+
+# ---- шифрование -----------------------------------------------------------------------------
+
+def test_crypto_roundtrip_and_binding(env):
+    blob = crypto.encrypt("secret-token", "client-1", "yandex", "access")
+    assert b"secret-token" not in blob
+    assert crypto.decrypt(blob, "client-1", "yandex", "access") == "secret-token"
+    for args in (("client-2", "yandex", "access"), ("client-1", "yandex", "refresh"), ("client-1", "other", "access")):
+        with pytest.raises(crypto.CryptoError):
+            crypto.decrypt(blob, *args)  # шифртекст не переносится в чужую строку или поле
+    assert crypto.encrypt("secret-token", "client-1", "yandex", "access") != blob  # nonce случайный
+
+
+def test_crypto_refuses_missing_or_bad_key(env, monkeypatch):
+    for bad in ("", "short", "A" * 44, "!!!"):
+        monkeypatch.setenv("TOKEN_ENC_KEY", bad)
+        with pytest.raises(crypto.CryptoError):
+            crypto.encrypt("x", "c", "yandex", "access")
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    with pytest.raises(crypto.CryptoError):
+        crypto.encrypt("x", "c", "yandex", "access")
+
+
+def test_crypto_wrong_key_and_garbage(env, monkeypatch):
+    blob = crypto.encrypt("t", "c", "yandex", "access")
+    monkeypatch.setenv("TOKEN_ENC_KEY", base64.urlsafe_b64encode(b"\x01" * 32).decode().rstrip("="))
+    for bad in (blob, b"", b"\x02" + blob[1:], blob[:20]):
+        with pytest.raises(crypto.CryptoError):
+            crypto.decrypt(bad, "c", "yandex", "access")
+
+
+# ---- токены при входе -----------------------------------------------------------------------
+
+def stored_bytes(db):
+    c = db.scalar(select(Connection))
+    return (c.access_token_enc or b"") + (c.refresh_token_enc or b"")
+
+
+def test_login_stores_encrypted_tokens(web, db, gw):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    assert c.status == "active" and c.provider_uid == "1001"
+    assert TOKEN.encode() not in stored_bytes(db) and b"REFRESH-TOKEN" not in stored_bytes(db)
+    raw = db.execute(text("SELECT access_token_enc::text, refresh_token_enc::text, scopes FROM connection")).first()
+    assert TOKEN not in "".join(raw)
+    assert crypto.decrypt(c.access_token_enc, c.client_id, "yandex", "access") == TOKEN
+    me = web.get("/api/me")
+    assert me.json()["connections"][0]["status"] == "active"
+    assert TOKEN not in me.text and "REFRESH-TOKEN" not in me.text
+
+
+def test_login_with_only_login_scope_stores_nothing(web, db, gw):
+    gw.scope = "login:info"
+    sign_in(web)
+    assert count(db, Connection) == 0
+    assert web.get("/api/me").json()["connections"] == []
+
+
+def test_login_with_partial_analytics_marks_needs_action(web, db, gw):
+    gw.scope = "login:info metrika:read"
+    sign_in(web)
+    assert db.scalar(select(Connection)).status == "needs_action"
+
+
+def test_login_survives_missing_encryption_key(web, db, gw, monkeypatch):
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    r = sign_in(web)
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["storage"]}
+    assert web.get("/api/me").status_code == 200 and count(db, Connection) == 0
+
+
+# ---- подключение отдельным потоком ------------------------------------------------------------
+
+def connect_start(web):
+    r = web.post("/api/connections/yandex/start", headers=H)
+    assert r.status_code == 200, r.text
+    return r.json()["url"]
+
+
+def test_connect_flow_attaches_other_yandex_account_without_changing_login(web, db, gw):
+    gw.scope = "login:info"
+    sign_in(web)  # вошли аккаунтом без аналитики
+    before = web.get("/api/me").json()
+    gw.scope = "login:info metrika:read webmaster:hostinfo"
+    gw.info = y.YandexUser("9009", "analytics-account", "Аналитика")
+    url = connect_start(web)
+    assert parse_qs(urlparse(url).query)["scope"] == ["login:info metrika:read webmaster:hostinfo"]
+    r = web.get("/auth/yandex/callback", params={"code": "c2", "state": state_of(url)})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connected": ["1"]}
+    after = web.get("/api/me").json()
+    assert after["user"]["id"] == before["user"]["id"] and after["user"]["yandex_login"] == "ivan"
+    assert count(db, AppUser) == 1
+    c = db.scalar(select(Connection))
+    assert c.provider_uid == "9009" and c.status == "active"
+
+
+def test_connect_flow_errors(web, db, gw):
+    sign_in(web)
+    gw.scope = "login:info metrika:read"
+    url = connect_start(web)
+    r = web.get("/auth/yandex/callback", params={"code": "c", "state": state_of(url)})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["scopes_missing"]}
+    url = connect_start(web)
+    r = web.get("/auth/yandex/callback", params={"error": "access_denied", "state": state_of(url)})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["denied"]}
+
+
+def test_connect_state_cannot_be_used_without_or_with_other_session(web, db, gw):
+    sign_in(web)
+    state = state_of(connect_start(web))
+    nonce = web.cookies.get("echo_oauth_nonce", path="/auth/yandex")
+    # без сессии
+    anon = TestClient(app, follow_redirects=False)
+    anon.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    r = anon.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["session_expired"]}
+    # чужая сессия (другой клиент) с тем же state и nonce
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    other.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    gw.exchanged.clear()
+    r = other.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["oauth_failed"]}
+    assert gw.exchanged == []
+    assert count(db, Connection) == 2  # у Петра только его собственный при входе, чужой state ничего не добавил
+
+
+def test_connect_start_requires_session_and_origin(web, db, gw):
+    assert web.post("/api/connections/yandex/start", headers=H).status_code == 401
+    sign_in(web)
+    assert web.post("/api/connections/yandex/start").status_code == 403
+
+
+# ---- поиск счетчиков и сайтов -------------------------------------------------------------------
+
+def test_discover_finds_and_suggests(web, db, gw, api):
+    sign_in(web)
+    site = {"url": "https://www.Example.ru/page?x=1", "engine": "tilda"}
+    assert web.put("/api/site", json=site, headers=H).status_code == 200
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    body = r.json()
+    assert r.status_code == 200 and api.tokens_seen == [TOKEN, TOKEN]
+    assert [c["id"] for c in body["metrika"]["items"] if c["suggested"]] == [11]
+    assert [h["host_id"] for h in body["webmaster"]["items"] if h["suggested"]] == ["https:example.ru:443"]
+    assert TOKEN not in r.text
+
+
+def test_discover_partial_failure_does_not_hide_other_source(web, db, gw, api):
+    sign_in(web)
+    api.webmaster_error = "unavailable"
+    body = web.post("/api/connections/yandex/discover", headers=H).json()
+    assert body["metrika"]["status"] == "ok" and len(body["metrika"]["items"]) == 2
+    assert body["webmaster"] == {"status": "error", "code": "unavailable", "items": []}
+    assert db.scalar(select(Connection)).status == "active"
+
+
+def test_discover_token_rejected_marks_needs_action(web, db, gw, api):
+    sign_in(web)
+    api.metrika_error = "token_rejected"
+    body = web.post("/api/connections/yandex/discover", headers=H).json()
+    assert body["metrika"]["code"] == "token_rejected"
+    assert db.scalar(select(Connection)).status == "needs_action"
+    assert web.get("/api/me").json()["connections"][0]["status"] == "needs_action"
+
+
+def test_discover_without_connection(web, db, gw, api):
+    gw.scope = "login:info"
+    sign_in(web)
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "not_connected"}
+
+
+def test_discover_refreshes_expired_token(web, db, gw, api):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    c.expires_at = now()
+    db.commit()
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+    assert gw.refreshed == 1 and api.tokens_seen[0] == "NEW-ACCESS-TOKEN"
+    db.refresh(c)
+    assert crypto.decrypt(c.access_token_enc, c.client_id, "yandex", "access") == "NEW-ACCESS-TOKEN"
+    assert b"NEW-ACCESS-TOKEN" not in stored_bytes(db)
+
+
+def test_discover_refresh_failure_requires_reconnect(web, db, gw, api):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    c.expires_at = now()
+    db.commit()
+    gw.refresh = lambda token: (_ for _ in ()).throw(y.OAuthError("Яндекс OAuth HTTP 400"))
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "reconnect_needed"}
+    db.refresh(c)
+    assert c.status == "needs_action"
+
+
+def test_discover_requires_session_and_origin(web, db, gw, api):
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 401
+    sign_in(web)
+    assert web.post("/api/connections/yandex/discover").status_code == 403
+
+
+# ---- отзыв ----------------------------------------------------------------------------------------
+
+def test_disconnect_erases_tokens(web, db, gw, api):
+    sign_in(web)
+    assert web.delete("/api/connections/yandex", headers=H).status_code == 204
+    c = db.scalar(select(Connection))
+    db.refresh(c)
+    assert (c.access_token_enc, c.refresh_token_enc, c.expires_at) == (None, None, None)
+    assert c.status == "revoked" and c.revoked_at is not None
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 409
+    assert web.delete("/api/connections/yandex", headers=H).status_code == 204  # повтор безопасен
+    assert web.delete("/api/connections/yandex").status_code == 403  # без Origin
+
+
+def test_reconnect_after_revoke_restores_active(web, db, gw, api):
+    sign_in(web)
+    web.delete("/api/connections/yandex", headers=H)
+    url = connect_start(web)
+    web.get("/auth/yandex/callback", params={"code": "c", "state": state_of(url)})
+    c = db.scalar(select(Connection))
+    db.refresh(c)
+    assert c.status == "active" and c.revoked_at is None and count(db, Connection) == 1
+
+
+# ---- изоляция клиентов ------------------------------------------------------------------------------
+
+def test_clients_are_isolated(web, db, gw, api):
+    sign_in(web)
+    web.put("/api/site", json={"url": "a-site.ru", "engine": "wordpress"}, headers=H)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    gw.scope = "login:info"
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    me = other.get("/api/me").json()
+    assert me["site"] is None and me["connections"] == []
+    # токен чужого клиента не используется
+    assert other.post("/api/connections/yandex/discover", headers=H).status_code == 409
+    assert other.delete("/api/connections/yandex", headers=H).status_code == 204
+    assert db.scalar(select(Connection).where(Connection.provider_uid == "1001")).status == "active"
+    other.put("/api/site", json={"url": "b-site.ru"}, headers=H)
+    assert {s.url for s in db.scalars(select(Site))} == {"https://a-site.ru", "https://b-site.ru"}
+    assert web.get("/api/me").json()["site"]["url"] == "https://a-site.ru"
+    assert conn_svc.get(db, db.scalar(select(Site).where(Site.url == "https://b-site.ru")).client_id) is None
+
+
+def test_client_tables_have_client_id_not_null(db):
+    rows = db.execute(
+        text(
+            "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' "
+            "AND column_name = 'client_id' AND is_nullable = 'NO'"
+        )
+    ).scalars().all()
+    assert {"connection", "site", "membership"} <= set(rows)
+
+
+# ---- сайт ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("example.ru", "https://example.ru"),
+        ("  HTTP://Example.RU/path?q=1#x ", "https://example.ru"),
+        ("https://пример.рф/", "https://xn--e1afmkfd.xn--p1ai"),
+    ],
+)
+def test_site_url_normalized(web, db, gw, raw, expected):
+    sign_in(web)
+    r = web.put("/api/site", json={"url": raw, "engine": "bitrix"}, headers=H)
+    assert r.status_code == 200 and r.json()["url"] == expected and r.json()["engine"] == "bitrix"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "", "localhost", "127.0.0.1", "http://10.0.0.1", "[::1]", "a.local", "a.internal",
+        "ftp://x.ru", "https://u:p@x.ru", "nodot", "x" * 300 + ".ru",
+    ],
+)
+def test_bad_site_urls_rejected(web, db, gw, raw):
+    sign_in(web)
+    assert web.put("/api/site", json={"url": raw}, headers=H).status_code == 422
+    assert count(db, Site) == 0
+
+
+def test_site_other_validation_and_update(web, db, gw):
+    sign_in(web)
+    assert web.put("/api/site", json={"url": "a.ru", "engine": "joomla"}, headers=H).status_code == 422
+    assert web.put("/api/site", json={"url": "a.ru", "metrika_counter_id": -5}, headers=H).status_code == 422
+    assert web.put("/api/site", json={"url": "a.ru"}).status_code == 403
+    web.put("/api/site", json={"url": "a.ru"}, headers=H)
+    full = {"engine": "tilda", "metrika_counter_id": 11, "webmaster_host_id": "https:b.ru:443"}
+    r = web.put("/api/site", json={"url": "b.ru", **full}, headers=H)
+    assert r.json() == {"url": "https://b.ru", **full}
+    assert count(db, Site) == 1
+
+
+# ---- чтение Яндекса ------------------------------------------------------------------------------------
+
+def test_yandex_api_parsing_and_limits():
+    calls = []
+
+    def get(url, headers):
+        calls.append((url, headers))
+        if url.endswith("/counters?per_page=100"):
+            return {"counters": [{"id": 5, "name": "N", "site2": {"site": "ex.ru"}, "owner_login": "secret-owner"}]}
+        if url.endswith("/v4/user"):
+            return {"user_id": 77}
+        return {"hosts": [{"host_id": "https:ex.ru:443", "ascii_host_url": "https://ex.ru", "verified": True, "x": 1}]}
+
+    api = YandexApi(get)
+    counters = api.metrika_counters("T")
+    assert counters == [{"id": 5, "name": "N", "site": "ex.ru"}]  # логин владельца не отдаем
+    assert api.webmaster_hosts("T") == [{"host_id": "https:ex.ru:443", "url": "https://ex.ru", "verified": True}]
+    assert all(h == {"Authorization": "OAuth T"} for _, h in calls)
+    assert calls[-1][0].endswith("/v4/user/77/hosts")
+
+
+@pytest.mark.parametrize("reply", [{}, {"counters": [{"name": "no id"}]}, [], {"counters": "x"}])
+def test_yandex_api_bad_replies(reply):
+    with pytest.raises(ApiError):
+        YandexApi(lambda u, h: reply).metrika_counters("T")
+
+
+def test_host_of():
+    assert host_of("https://www.Example.ru/a") == "example.ru"
+    assert host_of("example.ru") == "example.ru" and host_of("") == ""
+
+
+def test_session_table_unaffected(web, db, gw):
+    sign_in(web)
+    assert count(db, UserSession) == 1

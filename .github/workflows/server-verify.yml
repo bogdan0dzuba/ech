@@ -40,6 +40,12 @@ jobs:
           done
           echo "== заголовки главной"
           curl -sSI -m 20 https://echo-ai.tech/ | grep -iE '^(HTTP|strict-transport|x-content|referrer|x-frame|server|via)'
+          echo "== индексация (пока владелец не открыл сайт, должен быть noindex)"
+          html=$(curl -sS -m 20 https://echo-ai.tech/)
+          hdr=$(curl -sSI -m 20 https://echo-ai.tech/ | grep -i '^x-robots-tag' || true)
+          echo "X-Robots-Tag: ${hdr:-нет}"
+          grep -o '<meta name="robots"[^>]*>' <<< "$html" | head -1
+          if grep -q 'content="noindex' <<< "$html" || grep -qi noindex <<< "$hdr"; then echo "noindex на месте"; else echo "ВНИМАНИЕ: noindex нет (допустимо только если владелец открыл индексацию)"; fi
           echo "== version.txt"
           curl -sS -m 20 -w '\ncode=%{http_code}\n' https://echo-ai.tech/version.txt
           exit $fail

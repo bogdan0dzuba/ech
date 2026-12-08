@@ -1,0 +1,99 @@
+import { SITE } from '../config.mjs';
+import { esc, html, raw } from './html.mjs';
+
+const NAV = [
+  { href: '/#kak-rabotaem', label: 'Как работаем' },
+  { href: '/kejs/lida/', label: 'Кейс' },
+  { href: '/blog/', label: 'Блог' },
+  { href: '/kontakty/', label: 'Контакты' },
+];
+
+export function abs(path) {
+  return SITE.url + path;
+}
+
+function metrika() {
+  const id = SITE.metrikaId;
+  if (!id) return '';
+  if (!/^\d{4,12}$/.test(id)) throw new Error('METRIKA_ID должен быть числом');
+  // Единственное место подключения счетчика Яндекс.Метрики.
+  return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${id},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true});</script>`;
+}
+
+export function organizationLd() {
+  return {
+    '@type': 'Organization',
+    '@id': abs('/#org'),
+    name: SITE.name,
+    url: abs('/'),
+    logo: abs('/favicon.svg'),
+    description: 'Сервис SEO и GEO для малого и среднего бизнеса: экспертные статьи, публикация и измерение результата в поиске и в ответах нейросетей.',
+    ...(SITE.contact.email ? { email: SITE.contact.email } : {}),
+  };
+}
+
+export function websiteLd() {
+  return { '@type': 'WebSite', '@id': abs('/#site'), url: abs('/'), name: SITE.name, inLanguage: 'ru', publisher: { '@id': abs('/#org') } };
+}
+
+export function breadcrumbLd(items) {
+  return {
+    '@type': 'BreadcrumbList',
+    itemListElement: items.map((it, i) => ({ '@type': 'ListItem', position: i + 1, name: it.name, item: abs(it.path) })),
+  };
+}
+
+// page: { path, title, description, body (Raw), ld: [] , ogType, noindex, breadcrumbs }
+export function layout(page) {
+  const canonical = abs(page.path);
+  const noindex = page.noindex || !SITE.indexable;
+  const graph = [organizationLd(), websiteLd(), ...(page.ld || [])];
+  if (page.breadcrumbs) graph.push(breadcrumbLd(page.breadcrumbs));
+  const ld = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
+  const navLinks = NAV.map((n) => html`<a href="${n.href}"${page.nav === n.href ? raw(' aria-current="page"') : ''}>${n.label}</a>`);
+  return `<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(page.title)}</title>
+<meta name="description" content="${esc(page.description)}">
+<link rel="canonical" href="${esc(canonical)}">
+<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
+<meta name="theme-color" content="#2146e0">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="/llms.txt" title="llms.txt">
+<meta property="og:type" content="${page.ogType || 'website'}">
+<meta property="og:site_name" content="${esc(SITE.name)}">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:title" content="${esc(page.title)}">
+<meta property="og:description" content="${esc(page.description)}">
+<meta property="og:url" content="${esc(canonical)}">
+<meta property="og:image" content="${abs('/og.png')}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">${ld}</script>
+${metrika()}
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top"><div class="wrap bar">
+<a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 11h14M9 16h10M9 21h14" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg><span>Echo AI</span></a>
+<nav class="nav" aria-label="Основное">${navLinks.join('')}</nav>
+<a class="btn btn-small" href="/kabinet/">Личный кабинет</a>
+</div></header>
+<main id="main">
+${page.body}
+</main>
+<footer class="foot"><div class="wrap foot-grid">
+<div><a class="logo" href="/"><span>Echo AI</span></a><p class="muted small">Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение.</p></div>
+<div><h2 class="foot-h">Разделы</h2><ul class="plain"><li><a href="/#kak-rabotaem">Как работаем</a></li><li><a href="/kejs/lida/">Кейс lida-ai.ru</a></li><li><a href="/blog/">Блог</a></li><li><a href="/kabinet/">Личный кабинет</a></li><li><a href="/demo/">Демо кабинета</a></li></ul></div>
+<div><h2 class="foot-h">Сайт</h2><ul class="plain"><li><a href="/kontakty/">Контакты</a></li><li><a href="/politika-konfidencialnosti/">Политика конфиденциальности</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/sitemap.xml">Карта сайта</a></li></ul></div>
+<p class="small muted foot-note">© 2026 Echo AI. Сервис на стадии запуска, данные кейса на ${esc(SITE.caseDate)}.</p>
+</div></footer>
+</body>
+</html>
+`;
+}

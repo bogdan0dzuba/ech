@@ -1,0 +1,15 @@
+{
+  "name": "echo-ai-site",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Статический сайт echo-ai.tech: главная, кейс, блог, кабинет (заглушка), политика, контакты",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/site.test.mjs"
+  },
+  "dependencies": {
+    "marked": "^15.0.0"
+  },
+  "engines": { "node": ">=20" }
+}

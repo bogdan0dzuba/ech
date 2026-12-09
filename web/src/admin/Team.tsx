@@ -57,7 +57,7 @@ function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit }: 
           placeholder="ivan.petrov или ivan.petrov@yandex.ru"
           autoComplete="off"
           spellCheck={false}
-          maxLength={200}
+          maxLength={320}
           aria-describedby={`${id}-h`}
           aria-invalid={shown ? true : undefined}
         />
@@ -401,7 +401,7 @@ export default function Team() {
               </label>
             ))}
           </fieldset>
-          {serverNote && <p className="small muted">{serverNote}</p>}
+          {serverNote && signup?.mode === "allowlist" && <p className="small muted">{serverNote}</p>}
 
           <h3 style={{ margin: "8px 0 0" }}>Разрешенные логины</h3>
           {signup.allowlist.length === 0 ? (

@@ -151,7 +151,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
         created = user is None
         if created:
-            if not access.signup_allowed(db, settings, {access.identity_of(info.login)} - {None}):
+            if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             own = _is_owner(settings, info.login)

@@ -44,6 +44,17 @@ def identity_of(text: str | None) -> str | None:
     return "ya:" + login if _LOGIN.fullmatch(login) and "--" not in login else None
 
 
+def identity_lenient(text: str | None) -> str | None:
+    """Ключ для того, что пришло от Яндекса или из окружения: строгий разбор, а если он не подошел (логин с «_»,
+    очень длинный, редкий домен), то сам логин без учета регистра. Иначе такой человек не прошел бы даже открытую
+    регистрацию. Ввод суперадмина разбирается строго (identity_of), чтобы опечатка не стала допуском."""
+    key = identity_of(text)
+    raw = (text or "").strip().lower()
+    if key is None and re.search(r"[a-z0-9]", raw) and not re.search(r"\s", raw):
+        key = ("email:" if "@" in raw else "ya:") + (raw if "@" in raw else normalize_login(raw))
+    return key
+
+
 def shown(identity: str) -> str:
     """Как показать ключ в кабинете: логин Яндекса или адрес."""
     return identity.split(":", 1)[1]
@@ -51,7 +62,7 @@ def shown(identity: str) -> str:
 
 def keys_for(user: AppUser) -> set[str]:
     """Все ключи человека. Почта появится вместе с регистрацией по e-mail (атрибут email у app_user)."""
-    keys = {identity_of(getattr(user, "yandex_login", None)), identity_of(getattr(user, "email", None))}
+    keys = {identity_lenient(getattr(user, "yandex_login", None)), identity_lenient(getattr(user, "email", None))}
     keys.discard(None)
     return keys
 
@@ -60,10 +71,11 @@ def users_by_identity(db: Session, identity: str, lock=False) -> list[AppUser]:
     kind, value = identity.split(":", 1)
     if kind == "ya":
         cond = func.replace(func.lower(AppUser.yandex_login), ".", "-") == value
-    elif hasattr(AppUser, "email"):
-        cond = func.lower(AppUser.email) == value
     else:
-        return []
+        # логин Яндекса бывает адресом (аккаунт на своем домене в Яндекс 360): keys_for дает ему ключ email:
+        cond = func.lower(AppUser.yandex_login) == value
+        if hasattr(AppUser, "email"):
+            cond = cond | (func.lower(AppUser.email) == value)
     query = select(AppUser).where(cond).order_by(AppUser.created_at)
     return list(db.scalars(query.with_for_update() if lock else query))
 
@@ -77,7 +89,7 @@ def signup_mode(db: Session, settings: Settings) -> tuple[str, str]:
 
 
 def server_allowlist(settings: Settings) -> set[str]:
-    return {k for k in (identity_of(x) for x in settings.allowlist) if k}
+    return {k for k in (identity_lenient(x) for x in settings.allowlist) if k}
 
 
 def _active(query):
@@ -99,12 +111,12 @@ def is_owner(settings: Settings, keys) -> bool:
 
 def signup_allowed(db: Session, settings: Settings, keys) -> bool:
     keys = set(keys)
+    mode, _ = signup_mode(db, settings)
+    if mode == "open":
+        return True
     if not keys:
         return False
     if is_owner(settings, keys) or active_invites(db, keys):
-        return True
-    mode, _ = signup_mode(db, settings)
-    if mode == "open":
         return True
     if mode != "allowlist":
         return False

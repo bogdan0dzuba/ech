@@ -34,6 +34,8 @@ export function teamErrorText(e: unknown): string {
     switch (e.code) {
       case "invalid_login":
         return "Похоже, это не логин Яндекса и не e-mail.";
+      case "ambiguous_login":
+        return "Этот логин у двух учетных записей. Такой случай разбираем на сервере.";
       case "already_admin":
         return "Этот пользователь уже админ.";
       case "already_invited":

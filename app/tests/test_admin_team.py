@@ -326,3 +326,34 @@ def test_audit_has_no_logins_or_emails(boss, db, gw, monkeypatch):
     assert {"admin.grant", "admin.invite", "signup.allow_add", "signup.mode", "admin.revoke"} <= set(actions(db))
     for secret in ("olga", "hidden", "mail.ru", "another"):
         assert secret not in dump
+
+
+# ---- необычные логины Яндекса (замечания /code-review) ----------------------------------------------
+
+def test_open_signup_lets_in_any_yandex_login(boss, db, gw):
+    """Открытая регистрация не зависит от разбора логина: логин с «_» или очень длинный все равно проходит."""
+    boss.put("/api/admin/signup", json={"mode": "open"}, headers=H)
+    for uid, login in (("6006", "ivan_petrov"), ("7007", "x" * 90)):
+        _, resp = login_as(gw, uid, login)
+        assert errors(resp) is None, login
+
+
+def test_server_allowlist_keeps_logins_strict_parser_rejects(boss, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP_ALLOWLIST", "Ivan_Petrov")
+    monkeypatch.setenv("ECHO_SIGNUP", "allowlist")
+    _, resp = login_as(gw, "6006", "ivan_petrov")
+    assert errors(resp) is None
+
+
+def test_domain_account_login_is_found_as_existing_user(boss, db, gw, monkeypatch):
+    """Аккаунт Яндекс 360 на своем домене: логин выглядит как адрес. Выдача прав находит его, а не приглашает."""
+    open_signup(db, monkeypatch)
+    login_as(gw, "8008", "Ivan@Company.ru")
+    r = boss.post("/api/admin/admins", json={"login": "ivan@company.ru"}, headers=H)
+    assert r.status_code == 200 and r.json()["result"] == "granted"
+    db.execute(text("UPDATE app_user SET disabled_at = now() WHERE yandex_uid = '8008'"))
+    db.execute(text("UPDATE app_user SET platform_role = 'client' WHERE yandex_uid = '8008'"))
+    db.commit()
+    r = boss.post("/api/admin/admins", json={"login": "ivan@company.ru"}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "user_disabled"})
+    assert db.scalar(select(AccessGrant.id).limit(1)) is None

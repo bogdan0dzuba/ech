@@ -213,6 +213,11 @@ describe("экран «Команда»: регистрация", () => {
     expect(screen.getByText("Еще 3 логина разрешены в настройках сервера.")).toBeTruthy();
   });
 
+  it("логины из настроек сервера не упоминаются, когда режим не «по списку»", async () => {
+    await show(makeApi({}, FUTURE(), { mode: "closed", mode_source: "server", server_allowlist_count: 3 }));
+    expect(screen.queryByText(/настройках сервера/)).toBeNull();
+  });
+
   it("список разрешенных логинов: «зарегистрировался» только у использованных", async () => {
     await show(makeApi());
     const items = within(screen.getByRole("list", { name: "Разрешенные логины" })).getAllByRole("listitem");
@@ -315,7 +320,7 @@ describe("тексты", () => {
   });
 
   it("коды ошибок: ни один не показывается голым", () => {
-    const codes = ["invalid_login", "already_admin", "already_invited", "already_listed", "user_disabled", "cannot_change_self", "cannot_change_super_admin", "not_admin", "super_admin_only", "reauth_required", "not_found", "invalid_mode", "conflict", "network"];
+    const codes = ["invalid_login", "already_admin", "already_invited", "already_listed", "user_disabled", "cannot_change_self", "cannot_change_super_admin", "ambiguous_login", "not_admin", "super_admin_only", "reauth_required", "not_found", "invalid_mode", "conflict", "network"];
     for (const c of codes) expect(teamErrorText(new ApiRequestError(c, 400))).not.toContain(c);
     expect(teamErrorText(new ApiRequestError("strange", 418))).toBe("Не получилось (код: strange).");
     expect(teamErrorText(new Error("x"))).toBe("Не получилось. Повторите чуть позже.");
@@ -349,10 +354,10 @@ describe("маршрут /admin/team", () => {
     );
     return api;
   }
-  for (const role of ["admin"] as const) {
-    it(`${role} получает «Раздел только для суперадмина» и список не грузится`, async () => {
+  for (const [role, text] of [["admin", "Раздел только для суперадмина"]] as const) {
+    it(`${role} получает «${text}» и список не грузится`, async () => {
       const api = await route(role);
-      await screen.findByText("Раздел только для суперадмина");
+      await screen.findByText(text);
       expect(api.listAdmins).not.toHaveBeenCalled();
       expect(api.getSignup).not.toHaveBeenCalled();
     });

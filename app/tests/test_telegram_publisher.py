@@ -209,14 +209,22 @@ def test_attempt_is_single_use_even_when_the_publisher_loop_passes_it_twice():
 
 def test_begin_send_failure_means_nothing_was_sent():
     class NoBegin(InMemoryStore):
+        broken = True
+
         def begin_send(self, key, attempt_id, now):
-            raise RuntimeError("база недоступна")
+            if self.broken:
+                self.broken = False
+                raise RuntimeError("база недоступна")
+            return super().begin_send(key, attempt_id, now)
 
     fake, store, clock, pub = make(store=NoBegin())
     attempt = store.claim(KEY, clock(), CHAT)
     result = pub.publish(attempt, TEXT, URL)
     assert result.skipped and not result.sent and fake.calls == []
-    assert store.get(KEY).status == PUBLISHING  # дойдет до unknown по таймауту, человек решит
+    assert store.get(KEY).status == PUBLISHING
+    clock.now += 601
+    assert pub.recover_stale() == [] and store.get(KEY).status == PENDING  # отметки не было: поста быть не может
+    assert send(pub).status == PUBLISHED and len(fake.posts) == 1
 
 
 def test_process_crash_between_telegram_call_and_record_never_resends():
@@ -353,7 +361,7 @@ def test_check_keys_are_refused_by_the_production_adapter():
     fake, store, _, pub = make(keys=(key,))
     assert send(pub, key=key).status == FAILED and fake.calls == []
     fake2, store2, _, pub2 = make(keys=(key,))
-    pub2._allow_check_keys = True
+    pub2._allow_check_keys = True  # как в подклассе ручной проверки
     assert send(pub2, key=key).status == PUBLISHED
 
 
@@ -474,7 +482,7 @@ def test_render_variant_needs_exactly_one_mark_and_valid_link():
     assert text_for().endswith("%s?utm_source=tg&utm_medium=social&utm_campaign=echo&utm_content=%s" % (URL, token))
 
 
-def test_idempotency_token_is_12_hex_stable_and_independent_of_bot_token():
+def test_idempotency_token_is_24_hex_stable_and_independent_of_bot_token():
     token = tp.idempotency_token(KEY, SECRET)
     assert token == tp.idempotency_token(KEY, SECRET) != tp.idempotency_token("echo-7-43-tg", SECRET)
     assert len(token) == 24 and all(c in "0123456789abcdef" for c in token)
@@ -728,6 +736,7 @@ def test_stale_result_of_old_attempt_is_not_recorded():
     store = InMemoryStore()
     store.add(KEY)
     old = store.claim(KEY, 1000.0, CHAT)
+    assert store.begin_send(KEY, old.attempt_id, 1000.0)
     store.expire_stale(1000.0 + 601)
     assert not store.finish(KEY, old.attempt_id, PUBLISHED, 2000.0, external_id="1")
     assert store.get(KEY).status == UNKNOWN
@@ -928,3 +937,49 @@ def test_real_transport_total_deadline_stops_a_dripping_server(monkeypatch):
     reply = api.send_message(CHAT, "x")
     server.shutdown()
     assert reply.kind == tp.UNKNOWN_REPLY and time.monotonic() - started < 3
+
+
+def test_link_nested_in_a_foreign_address_is_failed_without_call():
+    template = "Читайте: https://evil.example/go?to={{article_url}} " + "слова " * 40
+    fake, store, _, pub = make()
+    assert send(pub, text=text_for(template=template)).status == FAILED and fake.calls == []
+    for ok in ("(", "«", '"', "\n"):
+        fake, store, _, pub = make()
+        assert send(pub, text=text_for(template=ok + "{{article_url}} " + "слова " * 40)).status == PUBLISHED
+
+
+def test_store_outage_after_send_does_not_raise_from_a_retry():
+    class Dead(InMemoryStore):
+        down = False
+
+        def get(self, key):
+            if self.down:
+                raise RuntimeError("база недоступна")
+            return super().get(key)
+
+        def begin_send(self, key, attempt_id, now):
+            if self.down:
+                raise RuntimeError("база недоступна")
+            return super().begin_send(key, attempt_id, now)
+
+    store = Dead()
+    fake, _, clock, pub = make(store=store)
+    attempt = store.claim(KEY, clock(), CHAT)
+    assert pub.publish(attempt, TEXT, URL).status == PUBLISHED
+    store.down = True
+    again = pub.publish(attempt, TEXT, URL)  # база лежит: исключение не выходит, запрос не уходит
+    assert again.skipped and len(fake.posts) == 1
+
+
+def test_never_sent_attempt_goes_back_to_pending_but_sent_one_goes_to_unknown():
+    store = InMemoryStore()
+    store.add("echo-1-1-tg")
+    store.add("echo-1-2-tg")
+    a = store.claim("echo-1-1-tg", 1000.0, CHAT)
+    b = store.claim("echo-1-2-tg", 1000.0, CHAT)
+    assert store.begin_send("echo-1-2-tg", b.attempt_id, 1001.0) and not store.begin_send(
+        "echo-1-2-tg", b.attempt_id, 1002.0
+    )
+    assert store.expire_stale(2000.0) == ["echo-1-2-tg"]
+    assert store.get("echo-1-1-tg").status == PENDING and store.get("echo-1-2-tg").status == UNKNOWN
+    assert not store.begin_send("echo-1-1-tg", a.attempt_id, 2001.0)  # старая попытка закрыта

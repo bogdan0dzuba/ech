@@ -25,6 +25,10 @@ TEST_TEMPLATE = (
 TEST_URL = "https://echo-ai.tech/"
 
 
+class _CheckPublisher(tp.TelegramPublisher):
+    _allow_check_keys = True  # ключи echo-check-...: только здесь, боевой адаптер их отвергает
+
+
 def load_secrets(path: Path = SECRETS) -> None:
     """secrets.env не исполняется через shell (docs/set-secret.md): читаются только строки NAME=value из NAMES."""
     if not path.is_file():
@@ -53,7 +57,7 @@ def main(argv: list[str], api=None) -> int:
     secret = uuid.uuid4().hex + uuid.uuid4().hex  # разовый секрет: проверка не трогает секрет сервера
     store = tp.InMemoryStore()
     store.add(key)
-    publisher = tp.TelegramPublisher(api, store, chat, secret, allow_check_keys=True)
+    publisher = _CheckPublisher(api, store, chat, secret)
     result = publisher.claim_and_send(key, tp.render_variant(TEST_TEMPLATE, TEST_URL, key, secret), TEST_URL)
     print("Публикация: %s%s" % (result.status, " (message_id %s)" % result.message_id if result.message_id else ""))
     if result.reason:

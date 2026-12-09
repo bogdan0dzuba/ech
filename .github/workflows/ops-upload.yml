@@ -17,6 +17,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Только ветка main (команды идут от root на боевой сервер)
+        run: |
+          [ "${GITHUB_REF}" = "refs/heads/main" ] || { echo "Запуск разрешен только из ветки main (сейчас ${GITHUB_REF})" >&2; exit 1; }
       - name: Архив ops и контрольная сумма
         id: pack
         run: |
@@ -43,7 +46,7 @@ jobs:
         run: |
           echo "commit=${GITHUB_SHA} sha256=${{ steps.pack.outputs.hash }}"  # не секрет: по нему любой может пересобрать архив и сверить
           {
-            echo "Ветка: \`${GITHUB_REF_NAME}\`, коммит: \`${GITHUB_SHA}\`. Владельцу: должна быть ветка main."
+            echo "Ветка: \`${GITHUB_REF_NAME}\`, коммит: \`${GITHUB_SHA}\`."
             echo "### Команда для запуска от root (одна строка)"
             echo '```'
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/bootstrap.sh"

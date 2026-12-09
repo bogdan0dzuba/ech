@@ -79,10 +79,11 @@ backup() {
   dst=$bk/$(basename "$1")
   cp -p -- "$1" "$dst" && cmp -s -- "$1" "$dst" || fail "копия $1 не записана в $bk (проверьте место: df -h /var/backups); этот файл не изменен"
 }
-live_ok() {  # живая проверка сайтов на этом сервере (без DNS), после reload
-  local h
+live_ok() {  # живая проверка на этом сервере (без DNS): Caddy отвечает по HTTPS с действительным сертификатом (любой код HTTP, 503 до первого релиза допустим)
+  local h code
   for h in echo-ai.tech app.echo-ai.tech; do
-    curl -fsS -m 15 --resolve "$h:443:127.0.0.1" "https://$h/" -o /dev/null >/dev/null 2>&1 || return 1
+    code=$(curl -sS -m 15 --resolve "$h:443:127.0.0.1" "https://$h/" -o /dev/null -w '%{http_code}' 2>/dev/null) || return 1
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || return 1
   done
 }
 
@@ -101,11 +102,14 @@ put() {  # put ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
 
 log "1/4. echo-ctl"
 put "$src/echo-ctl" /opt/echo/bin/echo-ctl 0755
-restore_ctl() { if [[ -s "$bk/echo-ctl" ]]; then install -T -m 0755 -o root -g root "$bk/echo-ctl" /opt/echo/bin/echo-ctl; log "Прежний echo-ctl возвращен"; fi; }
+restore_ctl() {
+  if [[ -s "$bk/echo-ctl" ]]; then install -T -m 0755 -o root -g root "$bk/echo-ctl" /opt/echo/bin/echo-ctl; log "Прежний echo-ctl возвращен"
+  else log "echo-ctl в этом запуске не менялся (копии нет): проверьте правило sudo и сам файл"; fi
+}
 if ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1; then
-  restore_ctl; fail "новый echo-ctl не отвечает на status для echo-deploy (правило sudo или сам скрипт); прежний возвращен"
+  restore_ctl; fail "новый echo-ctl не отвечает на status для echo-deploy (правило sudo или сам скрипт); смотрите строку выше о возврате прежнего"
 fi
-if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl nonsense >/dev/null 2>&1; then restore_ctl; fail "echo-ctl принял неизвестную команду; прежний возвращен"; fi
+if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl nonsense >/dev/null 2>&1; then restore_ctl; fail "echo-ctl принял неизвестную команду; смотрите строку выше о возврате прежнего"; fi
 
 log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
@@ -127,7 +131,7 @@ else
   if ! systemctl reload caddy.service || ! systemctl is-active --quiet caddy.service || ! { sleep 2; live_ok; }; then
     install -T -m 0644 -o root -g root "$bk/Caddyfile" "$caddyfile"
     if systemctl reload caddy.service || systemctl restart caddy.service; then
-      fail "Caddy не принял новый Caddyfile или сайт не ответил после reload, возвращен прежний (копия в $bk)"
+      fail "Caddy не принял новый Caddyfile или сайт не ответил после reload, возвращен прежний (копия в $bk). echo-ctl и unit-файлы выше уже обновлены: после устранения причины запустите скрипт снова"
     fi
     fail "Caddy НЕ РАБОТАЕТ: новый Caddyfile отвергнут, прежний возвращен, но Caddy не поднялся. Нужен агент срочно (копия в $bk)"
   fi

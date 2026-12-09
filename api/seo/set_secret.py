@@ -12,7 +12,7 @@ import warnings
 NAMES = frozenset({
     "PSI_API_KEY", "YANDEX_CLIENT_ID", "YANDEX_CLIENT_SECRET",
     "OAUTH_STATE_KEY", "WORDSTAT_TOKEN", "WORDSTAT_API_KEY",
-    "WORDSTAT_FOLDER_ID",
+    "WORDSTAT_FOLDER_ID", "POSTBOX_KEY_ID", "POSTBOX_KEY_SECRET", "POSTBOX_FROM",
 })
 # Ключ шифрования токенов клиентов (#48) сюда не входит: этот файл читает ключ CI (echo-deploy),
 # ключ шифрования должен лежать отдельно, например в /etc/echo (root:echo, 0640).

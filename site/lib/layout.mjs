@@ -2,11 +2,27 @@ import { SITE } from '../config.mjs';
 import { esc, html, raw } from './html.mjs';
 
 const NAV = [
-  { href: '/#kak-rabotaem', label: 'Как работаем' },
+  { href: '/#platforma', label: 'Платформа' },
+  { href: '/#dlya-kogo', label: 'Для кого' },
+  { href: '/#ceny', label: 'Цены' },
   { href: '/kejs/lida/', label: 'Кейс' },
   { href: '/blog/', label: 'Блог' },
-  { href: '/kontakty/', label: 'Контакты' },
 ];
+
+// Меню «Отрасли» в шапке (как у AthenaHQ). Страниц отраслей пока нет: пункты без ссылок, это план разделов.
+const INDUSTRIES = [
+  ['Производство и B2B', ['Оборудование', 'Промышленные услуги', 'Оптовые поставки', 'Логистика']],
+  ['Дом и стройка', ['Ремонт и строительство', 'Мебель и кухни на заказ', 'Окна и двери', 'Инженерные системы']],
+  ['Услуги', ['Юристы и бухгалтерия', 'Медицина и клиники', 'Обучение', 'Услуги для бизнеса']],
+  ['Торговля и город', ['Интернет-магазины', 'Авто и сервис', 'Рестораны и салоны', 'Несколько филиалов']],
+];
+
+function industriesMenu() {
+  const cols = INDUSTRIES.map(([h, items]) => html`<div class="mega-col"><p class="mega-h">${h}</p><ul>${items.map((x) => html`<li>${x}</li>`)}</ul></div>`);
+  return html`<details class="nav-dd"><summary>Отрасли</summary><div class="mega"><div class="mega-grid">${cols}</div>
+<div class="mega-card"><p class="mega-k">Бесплатный аудит</p><p>Покажем, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p><a class="btn btn-accent btn-small" href="/#audit">Получить аудит</a></div>
+<p class="mega-foot">Страницы по отраслям готовим. Медицина, право и финансы только с проверкой специалистом с вашей стороны.</p></div></details>`;
+}
 
 export function abs(path) {
   return SITE.url + path;
@@ -60,7 +76,7 @@ export function layout(page) {
 <meta name="description" content="${esc(page.description)}">
 <link rel="canonical" href="${esc(canonical)}">
 <meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
-<meta name="theme-color" content="#2146e0">
+<meta name="theme-color" content="#fbfbfc">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="alternate" type="text/markdown" href="/llms.txt" title="llms.txt">
 <meta property="og:type" content="${page.ogType || 'website'}">
@@ -73,23 +89,26 @@ export function layout(page) {
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/manrope-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">${ld}</script>
+${page.scripts ? '<script>document.documentElement.classList.add(\'js\')</script>' : ''}
+${(page.scripts || []).map((src) => `<script src="${esc(src)}" defer></script>`).join('\n')}
 ${metrika()}
 </head>
 <body>
 <a class="skip" href="#main">К содержанию</a>
-<header class="top"><div class="wrap bar">
+<header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 11h14M9 16h10M9 21h14" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg><span>Echo AI</span></a>
-<nav class="nav" aria-label="Основное">${navLinks.join('')}</nav>
-<a class="btn btn-small" href="/kabinet/">Личный кабинет</a>
-</div></header>
+<nav class="nav" aria-label="Основное">${navLinks[0]}${industriesMenu()}${navLinks.slice(1).join('')}</nav>
+<div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
+</div></div></header>
 <main id="main">
 ${page.body}
 </main>
 <footer class="foot"><div class="wrap foot-grid">
 <div><a class="logo" href="/"><span>Echo AI</span></a><p class="muted small">Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение.</p></div>
-<div><h2 class="foot-h">Разделы</h2><ul class="plain"><li><a href="/#kak-rabotaem">Как работаем</a></li><li><a href="/kejs/lida/">Кейс lida-ai.ru</a></li><li><a href="/blog/">Блог</a></li><li><a href="/kabinet/">Личный кабинет</a></li><li><a href="/demo/">Демо кабинета</a></li></ul></div>
+<div><h2 class="foot-h">Разделы</h2><ul class="plain"><li><a href="/#kak-rabotaet">Как работает</a></li><li><a href="/#audit">Бесплатный аудит</a></li><li><a href="/kejs/lida/">Кейс lida-ai.ru</a></li><li><a href="/blog/">Блог</a></li><li><a href="/kabinet/">Личный кабинет</a></li><li><a href="/demo/">Демо кабинета</a></li></ul></div>
 <div><h2 class="foot-h">Сайт</h2><ul class="plain"><li><a href="/kontakty/">Контакты</a></li><li><a href="/politika-konfidencialnosti/">Политика конфиденциальности</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/sitemap.xml">Карта сайта</a></li></ul></div>
 <p class="small muted foot-note">© 2026 Echo AI. Сервис на стадии запуска, данные кейса на ${esc(SITE.caseDate)}.</p>
 </div></footer>

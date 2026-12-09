@@ -8,6 +8,12 @@ function normTelegram(v) {
   throw new Error('CONTACT_TELEGRAM: нужен https://t.me/имя или @имя');
 }
 
+function normEndpoint(v) {
+  if (!v) return '';
+  if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[A-Za-z0-9/_-]*)?$/.test(v)) throw new Error('AUDIT_ENDPOINT: нужен https-адрес без параметров');
+  return v;
+}
+
 export const SITE = {
   name: 'Echo AI',
   url: 'https://echo-ai.tech',
@@ -24,11 +30,24 @@ export const SITE = {
     email: env.CONTACT_EMAIL || '',
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
+  // Прием заявок на бесплатный аудит (форма на главной). Пусто = форма ничего не отправляет и честно
+  // предлагает написать на почту. Адрес задается при сборке, когда на сервере есть прием заявок.
+  auditEndpoint: normEndpoint(env.AUDIT_ENDPOINT || ''),
+  // Тексты юриста для формы аудита: подпись согласия (обычный текст) и абзац политики (HTML).
+  // Пока пусто: на странице заметная заглушка, а включить прием заявок (AUDIT_ENDPOINT) сборка не даст.
+  auditConsent: '',
+  auditPrivacy: '',
   operator: env.OPERATOR_NAME || '', // ФИО самозанятого/ИП или название организации
   operatorInn: env.OPERATOR_INN || '',
   updated: '2026-12-08',
   caseDate: '04.12.2026',
 };
+
+export function requireForAudit() {
+  if (SITE.auditEndpoint && (!SITE.auditConsent || !SITE.auditPrivacy)) {
+    throw new Error('AUDIT_ENDPOINT задан, но нет текстов юриста: SITE.auditConsent и SITE.auditPrivacy в config.mjs');
+  }
+}
 
 export function requireForIndexing() {
   if (!SITE.indexable) return;

@@ -42,12 +42,14 @@ const ICON = {
 };
 const icon = (name) => raw(`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`);
 
+const screens = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'экран' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'экрана' : 'экранов'}`;
+
 // Блок «список возможностей справа, картинка экрана слева», переключается кликом.
 function featureSwitch(group, label, items, { reverse = false } = {}) {
   const list = items.map((it, i) => html`<button class="fs-item" type="button" role="tab" id="tab-${group}-${it.id}" aria-controls="pane-${group}-${it.id}" aria-selected="${i === 0 ? 'true' : 'false'}" tabindex="${i === 0 ? '0' : '-1'}">
-<span class="fs-ico">${icon(it.icon)}</span><span class="fs-t">${it.title}${it.soon ? html` <em class="soon">в разработке</em>` : ''}</span><span class="fs-d">${it.text}</span></button>`);
+<span class="fs-ico">${icon(it.icon)}</span><span class="fs-t">${it.title}${it.soon ? html` <em class="soon">в разработке</em>` : ''}</span><span class="fs-d">${it.text}</span><span class="fs-prog" aria-hidden="true"></span></button>`);
   const panes = items.map((it, i) => html`<div class="fs-pane" role="tabpanel" id="pane-${group}-${it.id}" aria-labelledby="tab-${group}-${it.id}"${i ? raw(' data-later') : ''}>${it.screen}</div>`);
-  return html`<div class="fs${reverse ? ' fs-rev' : ''}"><div class="fs-stage"><div class="glow" aria-hidden="true"></div>${panes}</div><div class="fs-list" role="tablist" aria-orientation="vertical" aria-label="${label}">${list}</div></div>`;
+  return html`<p class="fs-hint">${screens(items.length)}: нажмите на пункт, чтобы переключить</p><div class="fs${reverse ? ' fs-rev' : ''}" data-auto="7000"><div class="fs-stage"><div class="glow" aria-hidden="true"></div>${panes}</div><div class="fs-list" role="tablist" aria-orientation="vertical" aria-label="${label}">${list}</div></div>`;
 }
 
 // Пересечение: какие сайты-источники попадают в ответы каких нейросетей. Иллюстрация, данные условные.
@@ -118,16 +120,16 @@ const CONTENT = [
   },
   {
     id: 'kanaly', icon: 'channel', title: 'Анонсы в каналы',
-    text: 'После выхода статьи короткий анонс со ссылкой уходит в Telegram. ВКонтакте и MAX готовим, Дзен пока вручную.',
+    text: 'После выхода статьи анонс со ссылкой уходит в ваши каналы. Telegram уже автоматически, ВКонтакте, MAX и Одноклассники подключаем, в Дзен, VC.ru и на другие площадки пока публикуем вручную.',
     screen: html`<div class="mock mock-doc"><span class="ready">Вышла на сайте</span>
 <div class="tg"><p class="tg-h">Telegram · канал компании</p><p>Сколько воздуха нужно складу на 1 200 м³? Собрали таблицу кратности и пример расчета, чтобы прикинуть мощность до звонка инженеру.</p><p class="tg-l">ваш-сайт.ru/blog/vozduhoobmen-sklad</p></div>
-<ul class="ml ml-sm"><li><span>Telegram</span><em class="st st-ok">автоматически</em></li><li><span>ВКонтакте, MAX</span><em class="st st-wait">готовим</em></li><li><span>Дзен</span><em class="st">вручную</em></li></ul>
+<ul class="chans"><li><b>Telegram</b><em class="st st-ok">автоматически</em></li><li><b>ВКонтакте</b><em class="st st-wait">подключаем</em></li><li><b>MAX</b><em class="st st-wait">подключаем</em></li><li><b>Одноклассники</b><em class="st st-wait">подключаем</em></li><li><b>Дзен</b><em class="st">вручную</em></li><li><b>VC.ru</b><em class="st">вручную</em></li><li><b>Другие площадки</b><em class="st">по договоренности</em></li></ul>
 <p class="mock-cap">Пример экрана, текст условный</p></div>`,
   },
   {
     id: 'plan', icon: 'check', title: 'План и согласование',
-    text: 'До 30 статей в месяц, обычно не больше одной в день. Если полезных тем меньше, статей будет меньше. Каждую вы принимаете, правите или отклоняете.',
-    screen: html`<div class="mock"><div class="mock-h"><b>Декабрь</b><span>12 из 30</span></div><div class="pbar"><i style="--w:40%"></i></div>
+    text: 'Число статей в месяц задает ваш тариф. Если полезных тем меньше, статей будет меньше. Каждую вы принимаете, правите или отклоняете.',
+    screen: html`<div class="mock"><div class="mock-h"><b>Декабрь</b><span>12 из 20 по тарифу</span></div><div class="pbar"><i style="--w:60%"></i></div>
 <ul class="ml">
 <li><span>Как выбрать вентиляцию для склада</span><em class="st st-ok">вышла · Telegram</em></li>
 <li><span>Расчет воздухообмена: таблица</span><em class="st st-wait">на согласовании</em></li>
@@ -166,7 +168,7 @@ function rolesBlock() {
   const panels = ROLES.map((r, i) => html`<div class="role" role="tabpanel" id="role-${r.id}" aria-labelledby="tab-${r.id}"${i ? raw(' data-later') : ''}>
 <div class="role-copy"><p class="role-k">${r.tab}</p><h3>${r.title}</h3><p class="muted">${r.text}</p><ul class="ticks">${r.points.map((x) => html`<li>${x}</li>`)}</ul>
 <div class="ba"><div><p class="ba-h">Было</p><p>${r.before}</p></div><span class="ba-arrow" aria-hidden="true"></span><div><p class="ba-h ba-h2">С Echo AI</p><p>${r.after}</p></div></div></div>
-<div class="role-shot"><div class="glow" aria-hidden="true"></div><div class="mock mock-dash"><div class="dash-top"><span><small>Статей в плане</small><b>30</b></span><span><small>Вышло</small><b>12</b></span><span><small>Анонсов</small><b>9</b></span></div>
+<div class="role-shot"><div class="glow" aria-hidden="true"></div><div class="mock mock-dash"><div class="dash-top"><span><small>Статей по тарифу</small><b>20</b></span><span><small>Вышло</small><b>12</b></span><span><small>Анонсов</small><b>9</b></span></div>
 <div class="dash-row"><div class="dash-card"><small>Страниц в поиске Яндекса</small><svg viewBox="0 0 200 60" aria-hidden="true"><polyline points="0,52 30,50 60,44 90,40 120,30 150,26 200,12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></div><div class="dash-card"><small>Цитирование в ответах ИИ</small><b class="nodata">нет данных</b></div></div>
 <p class="mock-cap">Пример экрана, данные условные</p></div></div>
 </div>`);
@@ -201,9 +203,9 @@ const FAQ = [
   ['Что входит в бесплатный аудит?', 'Проверка того, что видно снаружи: доступность и HTTPS, robots.txt и метатеги, карта сайта, Яндекс Метрика, движок сайта и способ публикации. Аудит придет на почту, которую вы укажете.'],
   ['Почему нужна корпоративная почта?', 'По домену почты мы понимаем, какой сайт проверить, и отправляем аудит человеку из компании. С личной почтой форма попросит адрес сайта.'],
   ['Сколько это стоит?', 'Стоимость зависит от сайта и каналов, поэтому называем ее после бесплатного аудита. До этого вы ничего не платите.'],
-  ['Сколько статей в месяц?', 'До 30, обычно не больше одной в день. В план входят только темы, которые прошли проверку: если полезных тем меньше, статей будет меньше.'],
+  ['Сколько статей в месяц?', 'Столько, сколько в вашем тарифе. В план входят только темы, которые прошли проверку: слабую статью ради числа не публикуем.'],
   ['Кто пишет статьи?', 'Черновик готовит нейросеть по вашему брифу, затем статья проходит проверки на пользу, факты, цены и повторы. Факты берем только из брифа, цены только из вашего файла цен. Публикуется только то, что вы согласовали.'],
-  ['Куда публикуются статьи?', 'На ваш сайт: WordPress напрямую, для Тильды и сайтов без такой возможности на блог на поддомене. Анонсы в Telegram автоматически, ВКонтакте и MAX готовим, Дзен пока вручную.'],
+  ['Куда публикуются статьи?', 'На ваш сайт: WordPress напрямую, для Тильды и сайтов без такой возможности на блог на поддомене. Анонсы идут в Telegram, ВКонтакте, MAX, Одноклассники, Дзен, VC.ru и на другие площадки. Telegram уже работает автоматически, ВКонтакте, MAX и Одноклассники подключаем, в Дзен и VC.ru пока публикуем вручную.'],
   ['Видно ли, как я выгляжу в нейросетях против конкурентов?', 'Это раздел «Источники» и «Пересечение», он в разработке. Мы покажем, какие сайты нейросети цитируют по вопросам вашей ниши. Трафик конкурентов мы не видим и не обещаем.'],
   ['Вы гарантируете рост позиций или трафика?', 'Нет. Позиции, трафик и упоминания в нейросетях зависят не только от нас. Мы обещаем понятный процесс и честный замер.'],
   ['Где хранятся мои данные и доступы?', 'На сервере в России. Доступы к площадкам хранятся зашифрованными, отозвать их можно в любой момент.'],
@@ -243,14 +245,15 @@ ${featureSwitch('platforma', 'Возможности видимости', PLATFO
 <section id="kontent" class="sec sec-alt"><div class="wrap">
 <div class="sec-intro"><p class="eyebrow eyebrow-2">Контент</p><h2>Знайте, что делать дальше</h2><p class="lead">Статьи по спросу, анонсы в каналы и ваше согласование. Каждая публикация привязана к плану и замеру.</p></div>
 ${featureSwitch('kontent', 'Возможности контента', CONTENT, { reverse: true })}
+<div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически сейчас: сайт и Telegram, остальные по готовности или вручную</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>ВКонтакте</li><li>MAX</li><li>Одноклассники</li><li>Дзен</li><li>VC.ru</li><li>Другие площадки</li></ul></div>
 </div></section>
 
 <section id="kak-rabotaet" class="sec"><div class="wrap">
 <header class="sec-head"><p class="eyebrow">Как это работает</p><h2>Проверить, подключить, опубликовать, измерить</h2><p class="muted">Сервис запускается: с первыми клиентами часть подключений делаем вместе, вручную.</p></header>
 <ol class="flow">
 <li><h3>Бесплатный аудит</h3><p>Вы оставляете рабочую почту. Мы проверяем сайт снаружи и присылаем аудит на эту почту.</p></li>
-<li><h3>Подключение</h3><p>Вход через Яндекс ID дает чтение Метрики и Вебмастера. WordPress напрямую, Тильда и другие через блог на поддомене.</p></li>
-<li><h3>Статьи и анонсы</h3><p>План месяца, согласование каждой статьи, публикация по календарю и анонсы в каналы.</p></li>
+<li><h3>Подключение</h3><p>Вход через Яндекс ID дает чтение Метрики и Вебмастера. Сайт: WordPress напрямую, Тильда и другие через блог на поддомене. Каналы: Telegram сейчас, остальные по готовности или вручную.</p></li>
+<li><h3>Статьи и анонсы</h3><p>План месяца по тарифу, согласование каждой статьи, публикация по календарю и анонсы в ваши каналы.</p></li>
 <li><h3>Отчет</h3><p>Что изменилось и откуда каждое число. Нет данных, значит так и пишем.</p></li>
 </ol>
 </div></section>
@@ -275,7 +278,7 @@ ${resultsBlock()}
 <header class="sec-head"><p class="eyebrow">Цены</p><h2>Цену называем после аудита</h2><p class="muted">Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение.</p></header>
 <div class="plans">
 <div class="plan"><p class="plan-k">Аудит</p><p class="plan-p">Бесплатно</p><ul class="ticks"><li>Проверка сайта снаружи, без доступов</li><li>Что мешает поиску и роботам</li><li>Как подключить публикацию</li></ul><a class="btn btn-ghost" href="#audit">Получить аудит</a></div>
-<div class="plan plan-main"><p class="plan-k">Статьи и каналы</p><p class="plan-p">После аудита</p><ul class="ticks"><li>До 30 статей в месяц, обычно не больше одной в день. Слабую статью ради числа не публикуем</li><li>Анонсы в Telegram, другие каналы по готовности</li><li>Согласование каждой статьи в кабинете</li><li>Отчет с источником у каждого числа</li></ul><a class="btn btn-accent" href="#audit">Начать с бесплатного аудита</a></div>
+<div class="plan plan-main"><p class="plan-k">Статьи и каналы</p><p class="plan-p">После аудита</p><ul class="ticks"><li>Статьи на сайте, число в месяц по тарифу</li><li>Анонсы в каналы: Telegram сейчас, ВКонтакте, MAX, Одноклассники по готовности, Дзен и VC.ru вручную</li><li>Согласование каждой статьи в кабинете</li><li>Отчет с источником у каждого числа</li></ul><a class="btn btn-accent" href="#audit">Начать с бесплатного аудита</a></div>
 </div>
 </div></section>
 

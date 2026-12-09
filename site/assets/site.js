@@ -19,6 +19,33 @@
     }
     if (!tabs.length) return;
     select(tabs[0], false);
+
+    // Переключатели «Видимость» и «Контент» сами листают экраны, пока человек не нажал или не навел мышь.
+    var box = list.closest('[data-auto]');
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var wide = window.matchMedia && window.matchMedia('(min-width: 981px)').matches; // в одну колонку не листаем: страница прыгала бы
+    if (box && !reduce && wide) {
+      var ms = parseInt(box.getAttribute('data-auto'), 10) || 7000;
+      var timer = null, stopped = false, visible = false, hovered = false;
+      box.style.setProperty('--auto', ms + 'ms');
+      var restart = function () {
+        clearTimeout(timer); box.classList.remove('running');
+        if (stopped || !visible || hovered) return;
+        void box.offsetWidth; box.classList.add('running');
+        timer = setTimeout(function () {
+          var cur = tabs.findIndex(function (t) { return t.getAttribute('aria-selected') === 'true'; });
+          select(tabs[(cur + 1) % tabs.length], false); restart();
+        }, ms);
+      };
+      var stop = function () { stopped = true; clearTimeout(timer); box.classList.remove('running'); };
+      box.addEventListener('mouseenter', function () { hovered = true; clearTimeout(timer); box.classList.remove('running'); });
+      box.addEventListener('mouseleave', function () { hovered = false; restart(); });
+      box.addEventListener('focusin', stop);
+      tabs.forEach(function (t) { t.addEventListener('click', stop); });
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver(function (es) { visible = es[0].isIntersecting; restart(); }, { threshold: 0.15 }).observe(box);
+      } else { visible = true; restart(); }
+    }
     tabs.forEach(function (t, i) {
       t.addEventListener('click', function () { select(t, false); });
       t.addEventListener('keydown', function (e) {

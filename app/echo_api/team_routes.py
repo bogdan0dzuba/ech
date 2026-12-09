@@ -1,0 +1,259 @@
+"""Админы и допуск регистрации (решение 52, docs/ADMIN.md раздел 2б). Только super_admin.
+
+Инварианты (тесты в test_admin_team.py):
+- super_admin один, этим API не создается, не снимается и не меняется (передача только на сервере);
+- себе роль не меняют; admin не может ничего здесь, даже читать;
+- раздел «Команда» не выдается: admin не управляет доступами; снятие роли удаляет все его разделы;
+- снятие прав удаляет все сессии человека: он выходит сразу везде;
+- изменения только в первые 10 минут после входа (reauth_required);
+- каждое изменение пишется в platform_audit_log без логинов и адресов.
+"""
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field, StrictStr
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api import access
+from echo_api.admin_routes import Admin, fresh_until, require_super, require_super_fresh
+from echo_api.config import Settings, get_settings
+from echo_api.database import get_db
+from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, now
+
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
+
+
+class LoginIn(BaseModel):
+    login: StrictStr = Field(max_length=320)  # логин Яндекса или e-mail
+
+
+class SectionsIn(BaseModel):
+    sections: list[StrictStr] = Field(max_length=32)
+
+
+class ModeIn(BaseModel):
+    mode: StrictStr = Field(max_length=16)
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+def _fresh(admin: Admin):
+    return _iso(fresh_until(admin.session))
+
+
+def _error(response: Response, code: str, status: int) -> dict:
+    response.status_code = status
+    return {"error": code}
+
+
+def _uuid(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(404, "not_found") from None
+
+
+def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None) -> dict:
+    login = getattr(user, "yandex_login", None) or getattr(user, "email", None) or ""
+    return {"id": str(user.id), "login": login,
+            "display_name": user.display_name, "platform_role": user.platform_role,
+            "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id,
+            "sections": access.sections_of(db, user) if sections is None else sections}
+
+
+def _grant_view(grant: AccessGrant) -> dict:
+    return {"id": str(grant.id), "login": grant.label or access.shown(grant.identity),
+            "created_at": _iso(grant.created_at), "expires_at": _iso(grant.expires_at), "used_at": _iso(grant.used_at)}
+
+
+# ---- админы -----------------------------------------------------------------------------------------
+
+@router.get("/admins")
+def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+    users = db.scalars(select(AppUser).where(AppUser.platform_role.in_(("admin", "super_admin")))
+                       .order_by(AppUser.platform_role.desc(), AppUser.created_at))
+    invites = db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))
+                         .order_by(AccessGrant.created_at))
+    users = list(users)
+    granted: dict = {}
+    for uid, key in db.execute(select(AdminAccess.user_id, AdminAccess.section)
+                               .where(AdminAccess.user_id.in_([u.id for u in users]))):
+        granted.setdefault(uid, set()).add(key)
+
+    def sections(u):  # одним запросом на всех, порядок и фильтр как в access.sections_of
+        if u.platform_role == "super_admin":
+            return list(access.SECTION_KEYS)
+        return [k for k in access.SECTION_KEYS if k in granted.get(u.id, ()) and k in access.GRANTABLE]
+
+    return {"items": [_admin_view(db, u, admin.user, sections(u)) for u in users],
+            "invites": [_grant_view(g) for g in invites], "catalog": list(access.SECTIONS),
+            "fresh_until": _fresh(admin)}
+
+
+@router.post("/admins")
+def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_super_fresh),
+              db: Session = Depends(get_db)):
+    """Есть такой человек: роль admin сразу. Нет: приглашение на 7 дней, роль при первом входе."""
+    identity = access.identity_of(body.login)
+    if identity is None:
+        return _error(response, "invalid_login", 400)
+    users = access.users_by_identity(db, identity, lock=True)
+    if len(users) > 1:
+        return _error(response, "ambiguous_login", 409)  # два аккаунта с одним логином: решать на сервере
+    if users:
+        user = users[0]
+        if user.platform_role == "super_admin":
+            return _error(response, "cannot_change_super_admin", 409)
+        if user.disabled_at is not None:
+            return _error(response, "user_disabled", 409)
+        if user.platform_role == "admin":
+            return _error(response, "already_admin", 409)
+        user.platform_role = "admin"
+        access.drop_invites(db, user, admin.user)
+        access.set_sections(db, user, access.ADMIN_DEFAULT, admin.user)
+        access.audit(db, admin.user, "admin.grant", user.id, sections=sorted(access.ADMIN_DEFAULT))
+        db.commit()
+        return {"result": "granted", "item": _admin_view(db, user, admin.user)}
+    old = db.scalar(select(AccessGrant).where(AccessGrant.kind == "admin_invite", AccessGrant.identity == identity)
+                    .with_for_update())
+    if old is not None:
+        if old.used_at is None and (old.expires_at is None or old.expires_at > now()):
+            return _error(response, "already_invited", 409)
+        db.delete(old)  # прошлое приглашение истекло или использовано (человек потом лишился прав)
+        db.flush()
+    invite = AccessGrant(kind="admin_invite", identity=identity, label=body.login.strip(), created_by=admin.user.id,
+                         expires_at=now() + access.INVITE_TTL)
+    db.add(invite)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        return _error(response, "already_invited", 409)
+    access.audit(db, admin.user, "admin.invite", invite.id)
+    db.commit()
+    response.status_code = 201
+    return {"result": "invited", "invite": _grant_view(invite)}
+
+
+@router.delete("/admins/{user_id}", status_code=204)
+def remove_admin(user_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
+                 db: Session = Depends(get_db)):
+    """Снять роль admin. Все сессии человека удаляются: права и вход пропадают сразу."""
+    uid = _uuid(user_id)
+    if uid == admin.user.id:
+        return _error(response, "cannot_change_self", 409)
+    user = db.scalar(select(AppUser).where(AppUser.id == uid).with_for_update())
+    if user is None:
+        raise HTTPException(404, "not_found")
+    if user.platform_role == "super_admin":
+        return _error(response, "cannot_change_super_admin", 409)
+    if user.platform_role != "admin":
+        return _error(response, "not_admin", 409)
+    user.platform_role = "client"
+    access.drop_invites(db, user, admin.user)  # иначе висящее приглашение вернет роль при следующем входе
+    db.execute(delete(AdminAccess).where(AdminAccess.user_id == uid))  # повторная выдача начнется с умолчаний
+    ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
+    access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended)
+    db.commit()
+    return None
+
+
+@router.put("/admins/{user_id}/sections")
+def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                 db: Session = Depends(get_db)):
+    """Набор открытых админу разделов целиком. «Команда» не выдается (grantable=False)."""
+    uid = _uuid(user_id)
+    if any(key not in access.GRANTABLE for key in body.sections):
+        return _error(response, "unknown_section", 400)
+    if uid == admin.user.id:
+        return _error(response, "cannot_change_self", 409)
+    user = db.scalar(select(AppUser).where(AppUser.id == uid).with_for_update())
+    if user is None:
+        raise HTTPException(404, "not_found")
+    if user.platform_role == "super_admin":
+        return _error(response, "cannot_change_super_admin", 409)
+    if user.platform_role != "admin":
+        return _error(response, "not_admin", 409)
+    added, removed = access.set_sections(db, user, body.sections, admin.user)
+    if added or removed:
+        access.audit(db, admin.user, "admin.sections", uid, added=added, removed=removed)
+    db.commit()
+    return _admin_view(db, user, admin.user)
+
+
+@router.delete("/admin-invites/{invite_id}", status_code=204)
+def cancel_invite(invite_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    grant = db.scalar(access._active(select(AccessGrant).where(
+        AccessGrant.id == _uuid(invite_id), AccessGrant.kind == "admin_invite")).with_for_update())
+    if grant is None:
+        raise HTTPException(404, "not_found")
+    db.delete(grant)
+    access.audit(db, admin.user, "admin.invite_cancel", grant.id)
+    db.commit()
+    return None
+
+
+# ---- регистрация ------------------------------------------------------------------------------------
+
+def _signup_view(db: Session, settings: Settings, admin: Admin) -> dict:
+    mode, source = access.signup_mode(db, settings)
+    rows = db.scalars(select(AccessGrant).where(AccessGrant.kind == "signup").order_by(AccessGrant.created_at))
+    return {"mode": mode, "mode_source": source, "server_allowlist_count": len(access.server_allowlist(settings)),
+            "allowlist": [_grant_view(g) for g in rows], "fresh_until": _fresh(admin)}
+
+
+@router.get("/signup")
+def get_signup(admin: Admin = Depends(require_super), db: Session = Depends(get_db),
+               settings: Settings = Depends(get_settings)):
+    return _signup_view(db, settings, admin)
+
+
+@router.put("/signup")
+def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_super_fresh),
+               db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    if body.mode not in access.MODES:
+        return _error(response, "invalid_mode", 400)
+    before, source = access.signup_mode(db, settings)
+    stmt = insert(PlatformSetting).values(key=access.SIGNUP_MODE, value=body.mode, updated_by=admin.user.id,
+                                          updated_at=now())
+    db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={
+        "value": stmt.excluded.value, "updated_by": stmt.excluded.updated_by, "updated_at": stmt.excluded.updated_at}))
+    access.audit(db, admin.user, "signup.mode", access.SIGNUP_MODE, before=before, after=body.mode, source=source)
+    db.commit()
+    return _signup_view(db, settings, admin)
+
+
+@router.post("/signup/allowlist", status_code=201)
+def allow_login(body: LoginIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                db: Session = Depends(get_db)):
+    identity = access.identity_of(body.login)
+    if identity is None:
+        return _error(response, "invalid_login", 400)
+    grant = AccessGrant(kind="signup", identity=identity, label=body.login.strip(), created_by=admin.user.id)
+    db.add(grant)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        return _error(response, "already_listed", 409)
+    access.audit(db, admin.user, "signup.allow_add", grant.id)
+    db.commit()
+    return _grant_view(grant)
+
+
+@router.delete("/signup/allowlist/{grant_id}", status_code=204)
+def disallow_login(grant_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    """Убрать из списка. Уже зарегистрированного человека это не отключает: только закрывает новую регистрацию."""
+    grant = db.scalar(select(AccessGrant).where(AccessGrant.id == _uuid(grant_id), AccessGrant.kind == "signup")
+                      .with_for_update())
+    if grant is None:
+        raise HTTPException(404, "not_found")
+    db.delete(grant)
+    access.audit(db, admin.user, "signup.allow_remove", grant.id)
+    db.commit()
+    return None

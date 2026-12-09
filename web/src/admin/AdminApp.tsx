@@ -1,6 +1,12 @@
+import type { ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { useMe } from "../auth/session";
+import { hasSection } from "../roles";
+import { ADMIN_NAV } from "../screens/Layout";
 import { AdminBadge, Banner, EmptyState, PageHead } from "../ui/kit";
+import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import Team from "./Team";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
@@ -8,6 +14,8 @@ import AiKeys from "./AiKeys";
 
 interface Plan {
   path: string;
+  /** Ключ раздела в каталоге сервера. */
+  section: string;
   title: string;
   sub: string;
   planned: string[];
@@ -17,20 +25,15 @@ interface Plan {
 export const ADMIN_SCREENS: Plan[] = [
   {
     path: "finance",
+    section: "finance",
     title: "Финансы",
     sub: "Остатки по счетам, ДДС текущего месяца, очередь «Разметить», дата последней выписки.",
     planned: ["ДДС за месяц, квартал, год", "Приходы по клиентам", "Операции и разметка", "Загрузка выписок: предпросмотр, дубли, сверка остатка", "Счета, категории, правила контрагентов"],
     needs: "серверная часть финансов (схема finance, задачи #67 и #68)",
   },
   {
-    path: "users",
-    title: "Пользователи",
-    sub: "Список пользователей, приглашения, роли и отключение.",
-    planned: ["Список: admin и super_admin читают", "Роли и приглашения админов: только super_admin", "Отключение пользователя"],
-    needs: "серверная часть ролей и администрирования (задачи #65 и #66)",
-  },
-  {
     path: "audit",
+    section: "audit",
     title: "Журнал действий",
     sub: "Кто, что, было и стало, когда. Без паролей и содержимого выписок.",
     planned: ["Входы админов", "Смена ролей", "Загрузки и правки финансов"],
@@ -54,15 +57,57 @@ function Stub({ plan }: { plan: Plan }) {
   );
 }
 
+/** Раздел открыт: суперадмину всегда, админу только если суперадмин его открыл. Закрытый раздел не грузит данные: экран даже не монтируется. */
+function Gate({ section, children }: { section: string; children: ReactNode }) {
+  const me = useMe();
+  return hasSection(me, section) ? <>{children}</> : <SectionClosedNotice />;
+}
+
+/** «Команда»: только super_admin. Сервер все равно отвечает admin 403 super_admin_only на каждом запросе. */
+function TeamRoute() {
+  const me = useMe();
+  return me.platform_role === "super_admin" ? <Team /> : <SuperAdminOnlyNotice />;
+}
+
+function AiKeysRoute() {
+  const me = useMe();
+  return <AiKeys canEdit={me.platform_role === "super_admin"} />;
+}
+
+/** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
+function AdminIndex() {
+  const me = useMe();
+  const first = ADMIN_NAV.find((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
+  if (first) return <Navigate to={first.to} replace />;
+  return me.admin_sections.length ? <SectionsPendingNotice /> : <SectionClosedNotice />;
+}
+
 export default function AdminApp() {
   return (
     <Routes>
-      <Route index element={<Navigate to="finance" replace />} />
-      <Route path="ai-keys" element={<AiKeys />} />
+      <Route index element={<AdminIndex />} />
+      <Route
+        path="ai-keys"
+        element={
+          <Gate section="ai_keys">
+            <AiKeysRoute />
+          </Gate>
+        }
+      />
+      <Route path="team" element={<TeamRoute />} />
+      <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       {ADMIN_SCREENS.map((p) => (
-        <Route key={p.path} path={`${p.path}/*`} element={<Stub plan={p} />} />
+        <Route
+          key={p.path}
+          path={`${p.path}/*`}
+          element={
+            <Gate section={p.section}>
+              <Stub plan={p} />
+            </Gate>
+          }
+        />
       ))}
-      <Route path="*" element={<Navigate to="/admin/finance" replace />} />
+      <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
   );
 }

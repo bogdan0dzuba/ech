@@ -1,0 +1,516 @@
+"""Админы и допуск регистрации (решение 52): инварианты ролей, приглашения, режим регистрации, журнал."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, errors, sign_in
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+
+from echo_api import access
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import AccessGrant, AppUser, PlatformAuditLog, UserSession
+
+H = {"Origin": ORIGIN}
+
+
+@pytest.fixture
+def boss(web, gw, monkeypatch):
+    """Владелец (ECHO_SUPERADMIN_YANDEX_LOGIN) после входа super_admin. Регистрация в окружении закрыта."""
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    sign_in(web)
+    return web
+
+
+def login_as(gw, uid, login, name="Человек"):
+    gw.info = y.YandexUser(uid, login, name)
+    c = TestClient(app, follow_redirects=False)
+    r = sign_in(c)
+    return c, r
+
+
+def user(db, login):
+    db.expire_all()
+    return db.scalar(select(AppUser).where(AppUser.yandex_login == login))
+
+
+def actions(db):
+    db.expire_all()
+    return [a for (a,) in db.execute(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id))]
+
+
+def age(db, minutes=11):
+    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => :m)"), {"m": minutes})
+    db.commit()
+
+
+def open_signup(db, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+
+
+# ---- ключ человека ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,key", [
+    ("Ivan.Petrov", "ya:ivan-petrov"),
+    ("  ivan-petrov ", "ya:ivan-petrov"),
+    ("ivan.petrov@yandex.ru", "ya:ivan-petrov"),
+    ("Ivan.Petrov+shop@YA.RU", "ya:ivan-petrov"),
+    ("anna@mail.ru", "email:anna@mail.ru"),
+    ("Anna.K@Gmail.com", "email:anna.k@gmail.com"),
+    ("", None), ("   ", None), ("ivan petrov", None), ("ivan@", None), ("@mail.ru", None),
+    ("-ivan", None), ("ivan..petrov", None), ("a@b", None), ("x" * 255, None), ("иван", None),
+])
+def test_identity_of(raw, key):
+    assert access.identity_of(raw) == key
+
+
+# ---- выдача прав --------------------------------------------------------------------------------------
+
+def test_grant_existing_user_admin_at_once(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    olga, _ = login_as(gw, "3003", "Olga.K")
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "admin_only"}
+    r = boss.post("/api/admin/admins", json={"login": "olga-k@yandex.ru"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["result"] == "granted" and r.json()["item"]["platform_role"] == "admin"
+    me = olga.get("/api/me").json()  # роль и разделы читаются на каждый запрос
+    assert (me["platform_role"], me["admin_sections"]) == ("admin", ["clients", "articles"])
+    # ключи ИИ по умолчанию закрыты: раздел открывает суперадмин
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    # admin не правит ключи и не управляет админами, даже собой
+    assert olga.post("/api/admin/ai-keys", json={"base_url": "https://routerai.ru/api/v1", "key": "k" * 30},
+                     headers=H).json() == {"error": "super_admin_only"}
+    for r in (olga.get("/api/admin/admins"), olga.post("/api/admin/admins", json={"login": "Olga.K"}, headers=H),
+              olga.put("/api/admin/signup", json={"mode": "open"}, headers=H)):
+        assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    assert actions(db)[-1] == "admin.grant"
+    listed = boss.get("/api/admin/admins").json()
+    assert [(i["login"], i["platform_role"], i["is_me"]) for i in listed["items"]] == [
+        ("ivan", "super_admin", True), ("Olga.K", "admin", False)]
+
+
+def test_invite_then_first_login_gets_admin_even_with_closed_signup(boss, db, gw):
+    r = boss.post("/api/admin/admins", json={"login": "Petr.Sidorov@yandex.ru"}, headers=H)
+    assert r.status_code == 201 and r.json()["result"] == "invited"
+    invite = r.json()["invite"]
+    assert invite["login"] == "Petr.Sidorov@yandex.ru" and invite["expires_at"]
+    assert [i["id"] for i in boss.get("/api/admin/admins").json()["invites"]] == [invite["id"]]
+    petr, resp = login_as(gw, "4004", "petr.sidorov")
+    assert errors(resp) is None
+    assert petr.get("/api/me").json()["platform_role"] == "admin"
+    assert boss.get("/api/admin/admins").json()["invites"] == []
+    grant = db.scalar(select(AccessGrant))
+    assert grant.used_at is not None and grant.used_by == user(db, "petr.sidorov").id
+    assert actions(db)[-2:] == ["admin.invite", "admin.invite_used"]
+
+
+def test_expired_invite_neither_grants_nor_opens_signup(boss, db, gw):
+    boss.post("/api/admin/admins", json={"login": "petr"}, headers=H)
+    db.execute(text("UPDATE access_grant SET expires_at = now() - interval '1 minute'"))
+    db.commit()
+    _, resp = login_as(gw, "4004", "petr")
+    assert errors(resp) == ["signup_closed"]
+    assert boss.get("/api/admin/admins").json()["invites"] == []
+    r = boss.post("/api/admin/admins", json={"login": "petr"}, headers=H)  # новое приглашение вместо истекшего
+    assert r.status_code == 201
+
+
+def test_cancelled_invite_does_not_grant(boss, db, gw, monkeypatch):
+    iid = boss.post("/api/admin/admins", json={"login": "petr"}, headers=H).json()["invite"]["id"]
+    assert boss.delete(f"/api/admin/admin-invites/{iid}", headers=H).status_code == 204
+    assert boss.delete(f"/api/admin/admin-invites/{iid}", headers=H).status_code == 404
+    open_signup(db, monkeypatch)
+    petr, _ = login_as(gw, "4004", "petr")
+    assert petr.get("/api/me").json()["platform_role"] == "client"
+    assert "admin.invite_cancel" in actions(db)
+
+
+def test_add_admin_errors(boss, db, gw, monkeypatch):
+    def add(login):
+        r = boss.post("/api/admin/admins", json={"login": login}, headers=H)
+        return r.status_code, r.json().get("error")
+
+    assert add("not a login") == (400, "invalid_login")
+    assert add("ivan") == (409, "cannot_change_super_admin")  # себя не повысить и не понизить
+    assert add("Ivan@yandex.ru") == (409, "cannot_change_super_admin")
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    assert add("olga") == (200, None)
+    assert add("OLGA") == (409, "already_admin")
+    assert add("petr")[0] == 201
+    assert add("petr") == (409, "already_invited")
+    login_as(gw, "5005", "max")
+    db.execute(text("UPDATE app_user SET disabled_at = now() WHERE yandex_login = 'max'"))
+    db.commit()
+    assert add("max") == (409, "user_disabled")
+    assert user(db, "max").platform_role == "client"
+
+
+def test_one_invite_per_identity_in_database(boss, db):
+    db.add(AccessGrant(kind="admin_invite", identity="ya:petr"))
+    db.commit()
+    db.add(AccessGrant(kind="admin_invite", identity="ya:petr"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+
+# ---- снятие прав ---------------------------------------------------------------------------------------
+
+def test_revoke_admin_ends_all_sessions(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    olga, _ = login_as(gw, "3003", "olga")
+    olga2, _ = login_as(gw, "3003", "olga")  # второй браузер
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    oid = user(db, "olga").id
+    assert db.scalar(select(UserSession.id).where(UserSession.user_id == oid).limit(1)) is not None
+    assert boss.delete(f"/api/admin/admins/{oid}", headers=H).status_code == 204
+    assert user(db, "olga").platform_role == "client"
+    assert db.scalar(select(UserSession.id).where(UserSession.user_id == oid).limit(1)) is None
+    for c in (olga, olga2):
+        assert c.get("/api/me").status_code == 401
+        assert c.get("/api/admin/ai-keys").status_code == 401
+    detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.revoke"))
+    assert detail == {"sessions_ended": 2}
+    r = boss.delete(f"/api/admin/admins/{oid}", headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_admin"})
+
+
+def test_super_admin_cannot_be_removed_or_changed_by_anyone(boss, db, gw, monkeypatch):
+    """Последний (и единственный) super_admin не снимается: ни собой, ни admin, ни через приглашение."""
+    me = user(db, "ivan")
+    r = boss.delete(f"/api/admin/admins/{me.id}", headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})
+    open_signup(db, monkeypatch)
+    olga, _ = login_as(gw, "3003", "olga")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    r = olga.delete(f"/api/admin/admins/{me.id}", headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    assert boss.delete("/api/admin/admins/00000000-0000-0000-0000-000000000000", headers=H).status_code == 404
+    assert boss.delete("/api/admin/admins/not-a-uuid", headers=H).status_code == 404
+    assert user(db, "ivan").platform_role == "super_admin"
+    roles = [r for (r,) in db.execute(select(AppUser.platform_role).where(AppUser.platform_role == "super_admin"))]
+    assert roles == ["super_admin"]
+
+
+def test_admin_cannot_promote_self_to_super(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    olga, _ = login_as(gw, "3003", "olga")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    # роль super_admin нельзя ни запросить через API, ни получить второй в базе
+    assert olga.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 403
+    with pytest.raises(IntegrityError):
+        db.execute(text("UPDATE app_user SET platform_role = 'super_admin' WHERE yandex_login = 'olga'"))
+    db.rollback()
+
+
+def test_owner_variable_change_does_not_hand_over_super_admin(boss, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "olga")
+    olga, _ = login_as(gw, "3003", "olga")  # владелец по переменной всегда может войти
+    assert olga.get("/api/me").json()["platform_role"] == "client"
+    assert user(db, "ivan").platform_role == "super_admin"
+
+
+def test_changes_need_fresh_login(boss, db):
+    age(db)
+    assert boss.get("/api/admin/admins").json()["fresh_until"] is None
+    assert boss.get("/api/admin/signup").json()["fresh_until"] is None
+    for r in (boss.post("/api/admin/admins", json={"login": "petr"}, headers=H),
+              boss.delete("/api/admin/admins/00000000-0000-0000-0000-000000000000", headers=H),
+              boss.delete("/api/admin/admin-invites/00000000-0000-0000-0000-000000000000", headers=H),
+              boss.put("/api/admin/signup", json={"mode": "open"}, headers=H),
+              boss.post("/api/admin/signup/allowlist", json={"login": "petr"}, headers=H),
+              boss.delete("/api/admin/signup/allowlist/00000000-0000-0000-0000-000000000000", headers=H)):
+        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert db.scalar(select(AccessGrant.id).limit(1)) is None
+
+
+# ---- регистрация ---------------------------------------------------------------------------------------
+
+def test_signup_mode_from_interface_overrides_server(boss, db, gw, monkeypatch):
+    s = boss.get("/api/admin/signup").json()
+    assert (s["mode"], s["mode_source"], s["server_allowlist_count"]) == ("closed", "server", 0)
+    _, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) == ["signup_closed"]
+    s = boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).json()
+    assert (s["mode"], s["mode_source"]) == ("open", "interface")
+    _, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+    boss.put("/api/admin/signup", json={"mode": "closed"}, headers=H)
+    _, resp = login_as(gw, "4004", "petr")
+    assert errors(resp) == ["signup_closed"]  # выбор в кабинете важнее окружения
+    _, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None  # уже зарегистрированный входит при любом режиме
+    r = boss.put("/api/admin/signup", json={"mode": "everyone"}, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "invalid_mode"})
+    detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "signup.mode")
+                       .order_by(PlatformAuditLog.id))
+    assert detail == {"before": "closed", "after": "open", "source": "server"}
+
+
+def test_allowlist_from_interface_and_server(boss, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP_ALLOWLIST", "Max.Old, anna@mail.ru, ???")
+    boss.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H)
+    r = boss.post("/api/admin/signup/allowlist", json={"login": "Olga.K@yandex.ru"}, headers=H)
+    assert r.status_code == 201 and r.json()["login"] == "Olga.K@yandex.ru" and r.json()["used_at"] is None
+    gid = r.json()["id"]
+    r = boss.post("/api/admin/signup/allowlist", json={"login": "olga.k"}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "already_listed"})
+    assert boss.post("/api/admin/signup/allowlist", json={"login": "a b"}, headers=H).json() == {
+        "error": "invalid_login"}
+    _, resp = login_as(gw, "4004", "petr")
+    assert errors(resp) == ["signup_closed"]
+    olga, resp = login_as(gw, "3003", "olga.k")
+    assert errors(resp) is None
+    _, resp = login_as(gw, "5005", "max-old")  # из ECHO_SIGNUP_ALLOWLIST, точка равна дефису
+    assert errors(resp) is None
+    s = boss.get("/api/admin/signup").json()
+    assert s["server_allowlist_count"] == 2 and s["allowlist"][0]["used_at"] is not None
+    # убрать из списка не значит отключить: человек входит дальше
+    assert boss.delete(f"/api/admin/signup/allowlist/{gid}", headers=H).status_code == 204
+    _, resp = login_as(gw, "3003", "olga.k")
+    assert errors(resp) is None
+    assert boss.delete(f"/api/admin/signup/allowlist/{gid}", headers=H).status_code == 404
+
+
+def test_allowlist_entries_do_nothing_when_closed(boss, db, gw):
+    boss.post("/api/admin/signup/allowlist", json={"login": "olga"}, headers=H)
+    _, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) == ["signup_closed"]
+
+
+def test_owner_can_always_register(db, gw, monkeypatch, web):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "Ivan")
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    assert errors(sign_in(web)) is None
+    assert web.get("/api/me").json()["platform_role"] == "super_admin"
+    assert actions(db) == ["role.grant_super_admin"]
+
+
+def test_disabled_user_with_invite_stays_out(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    db.execute(text("UPDATE app_user SET disabled_at = now() WHERE yandex_login = 'olga'"))
+    db.commit()
+    db.add(AccessGrant(kind="admin_invite", identity="ya:olga"))
+    db.commit()
+    _, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) == ["disabled"]
+    assert user(db, "olga").platform_role == "client"
+
+
+def test_invite_for_existing_user_applies_on_next_login(boss, db, gw, monkeypatch):
+    """Гонка: приглашение создано, пока человек впервые входил. Следующий вход выдает роль."""
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    db.add(AccessGrant(kind="admin_invite", identity="ya:olga"))
+    db.commit()
+    olga, _ = login_as(gw, "3003", "olga")
+    assert olga.get("/api/me").json()["platform_role"] == "admin"
+
+
+# ---- журнал --------------------------------------------------------------------------------------------
+
+def test_audit_has_no_logins_or_emails(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    olga, _ = login_as(gw, "3003", "olga.secret")
+    boss.post("/api/admin/admins", json={"login": "olga.secret"}, headers=H)
+    boss.post("/api/admin/admins", json={"login": "hidden.person@mail.ru"}, headers=H)
+    boss.post("/api/admin/signup/allowlist", json={"login": "another.secret"}, headers=H)
+    boss.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H)
+    oid = user(db, "olga.secret").id
+    boss.delete(f"/api/admin/admins/{oid}", headers=H)
+    rows = db.execute(select(PlatformAuditLog.object_id, PlatformAuditLog.detail)).all()
+    dump = json.dumps([[o, d] for o, d in rows])
+    assert {"admin.grant", "admin.invite", "signup.allow_add", "signup.mode", "admin.revoke"} <= set(actions(db))
+    for secret in ("olga", "hidden", "mail.ru", "another"):
+        assert secret not in dump
+
+
+# ---- необычные логины Яндекса (замечания /code-review) ----------------------------------------------
+
+def test_open_signup_lets_in_any_yandex_login(boss, db, gw):
+    """Открытая регистрация не зависит от разбора логина: логин с «_» или очень длинный все равно проходит."""
+    boss.put("/api/admin/signup", json={"mode": "open"}, headers=H)
+    for uid, login in (("6006", "ivan_petrov"), ("7007", "x" * 90)):
+        _, resp = login_as(gw, uid, login)
+        assert errors(resp) is None, login
+
+
+def test_server_allowlist_keeps_logins_strict_parser_rejects(boss, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP_ALLOWLIST", "Ivan_Petrov")
+    monkeypatch.setenv("ECHO_SIGNUP", "allowlist")
+    _, resp = login_as(gw, "6006", "ivan_petrov")
+    assert errors(resp) is None
+
+
+def test_domain_account_login_is_found_as_existing_user(boss, db, gw, monkeypatch):
+    """Аккаунт Яндекс 360 на своем домене: логин выглядит как адрес. Выдача прав находит его, а не приглашает."""
+    open_signup(db, monkeypatch)
+    login_as(gw, "8008", "Ivan@Company.ru")
+    r = boss.post("/api/admin/admins", json={"login": "ivan@company.ru"}, headers=H)
+    assert r.status_code == 200 and r.json()["result"] == "granted"
+    db.execute(text("UPDATE app_user SET disabled_at = now() WHERE yandex_uid = '8008'"))
+    db.execute(text("UPDATE app_user SET platform_role = 'client' WHERE yandex_uid = '8008'"))
+    db.commit()
+    r = boss.post("/api/admin/admins", json={"login": "ivan@company.ru"}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "user_disabled"})
+    assert db.scalar(select(AccessGrant.id).limit(1)) is None
+
+
+# ---- доступы админа по разделам (решение 52) --------------------------------------------------------
+
+def _staff(boss, db, gw, monkeypatch, uid="3003", login="olga"):
+    open_signup(db, monkeypatch)
+    c, _ = login_as(gw, uid, login)
+    boss.post("/api/admin/admins", json={"login": login}, headers=H)
+    return c, user(db, login).id
+
+
+def test_sections_catalog_and_defaults(boss, db, gw, monkeypatch):
+    _staff(boss, db, gw, monkeypatch)
+    listed = boss.get("/api/admin/admins").json()
+    keys = [c["key"] for c in listed["catalog"]]
+    assert keys == list(access.SECTION_KEYS) and "team" in keys
+    assert [c["key"] for c in listed["catalog"] if not c["grantable"]] == ["team"]
+    by_role = {i["platform_role"]: i["sections"] for i in listed["items"]}
+    assert by_role == {"super_admin": list(access.SECTION_KEYS), "admin": ["clients", "articles"]}
+    assert boss.get("/api/me").json()["admin_sections"] == list(access.SECTION_KEYS)
+
+
+def test_open_and_close_section_takes_effect_at_once(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["ai_keys", "finance"]}, headers=H)
+    assert r.status_code == 200 and r.json()["sections"] == ["ai_keys", "finance"]
+    assert olga.get("/api/admin/ai-keys").status_code == 200
+    assert olga.get("/api/me").json()["admin_sections"] == ["ai_keys", "finance"]
+    # открытый раздел ключей не дает права их менять
+    assert olga.post("/api/admin/ai-keys", json={"base_url": "https://routerai.ru/api/v1", "key": "k" * 30},
+                     headers=H).json() == {"error": "super_admin_only"}
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": []}, headers=H)
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    q = select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.sections").order_by(PlatformAuditLog.id)
+    details = [d for (d,) in db.execute(q)]
+    assert details == [{"added": ["ai_keys", "finance"], "removed": ["articles", "clients"]},
+                       {"added": [], "removed": ["ai_keys", "finance"]}]
+
+
+def test_team_section_is_never_granted(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    for bad in (["team"], ["clients", "team"], ["nope"]):
+        r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "unknown_section"}), bad
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) VALUES (:u, 'team', now())"), {"u": oid})
+    db.commit()
+    assert "team" not in olga.get("/api/me").json()["admin_sections"]  # даже строкой в базе
+    assert olga.get("/api/admin/admins").json() == {"error": "super_admin_only"}
+
+
+def test_sections_only_for_admins_by_super(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    me = user(db, "ivan").id
+    r = boss.put(f"/api/admin/admins/{me}/sections", json={"sections": []}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})
+    r = olga.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})  # себе админ разделы не открывает
+    petr, _ = login_as(gw, "4004", "petr")
+    pid = user(db, "petr").id
+    r = boss.put(f"/api/admin/admins/{pid}/sections", json={"sections": ["clients"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_admin"})
+    assert petr.get("/api/me").json()["admin_sections"] == []
+    age(db)
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+
+
+def test_revoke_clears_sections_and_regrant_starts_from_defaults(boss, db, gw, monkeypatch):
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance", "api"]}, headers=H)
+    boss.delete(f"/api/admin/admins/{oid}", headers=H)
+    assert db.execute(text("SELECT count(*) FROM admin_access WHERE user_id = :u"), {"u": oid}).scalar() == 0
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert [i["sections"] for i in boss.get("/api/admin/admins").json()["items"] if i["id"] == str(oid)] == [
+        ["clients", "articles"]]
+
+
+def test_invited_admin_gets_default_sections(boss, db, gw):
+    boss.post("/api/admin/admins", json={"login": "petr"}, headers=H)
+    petr, _ = login_as(gw, "4004", "petr")
+    assert petr.get("/api/me").json()["admin_sections"] == ["clients", "articles"]
+
+
+@pytest.mark.parametrize("email,login", [
+    ("Ivan.Petrov@Yandex.ru", "ivan-petrov"), ("ivan.petrov+shop@ya.ru", "ivan-petrov"),
+    ("anna@mail.ru", None), ("ivan@yandex.ru.evil.com", None),
+])
+def test_ya_login_of_email_sql_matches_identity_of(db, email, login):
+    """Пользователь только с почтой на yandex.ru находится по ключу ya:логин (для регистрации по e-mail, PR 148)."""
+    from sqlalchemy import literal
+
+    assert db.scalar(select(access.ya_login_of_email_sql(literal(email)))) == login
+    key = access.identity_of(email)
+    assert (key == "ya:" + login) if login else not key.startswith("ya:")
+
+
+# ---- находки проверки 1 PR 151 ---------------------------------------------------------------------------
+
+def _leftover_invite(db, login="olga"):
+    db.add(AccessGrant(kind="admin_invite", identity="ya:" + login, label=login,
+                       expires_at=access.now() + access.INVITE_TTL))
+    db.commit()
+
+
+def _active_invites(db):
+    db.expire_all()
+    return list(db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))))
+
+
+def test_revoked_role_does_not_come_back_from_leftover_invite(boss, db, gw, monkeypatch):
+    """Приглашение осталось от гонки с первым входом. Прямая выдача и снятие гасят его: роль не возвращается."""
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    _leftover_invite(db)
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).json()["result"] == "granted"
+    assert _active_invites(db) == []  # прямая выдача гасит приглашение
+    _leftover_invite(db)  # и если приглашение снова появилось (гонка), снятие гасит его тоже
+    oid = user(db, "olga").id
+    assert boss.delete(f"/api/admin/admins/{oid}", headers=H).status_code == 204
+    assert _active_invites(db) == []
+    olga, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None
+    assert olga.get("/api/me").json()["platform_role"] == "client"
+    assert actions(db).count("admin.invite_cancel") == 2
+
+
+@pytest.mark.parametrize("bad", ["a\x00b@gmail.com", "x\x00@corp.ru", "ivan\x01", "ivan\x7f"])
+def test_control_characters_in_login_are_400(boss, bad):
+    for path in ("/api/admin/admins", "/api/admin/signup/allowlist"):
+        r = boss.post(path, json={"login": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "invalid_login"}), path
+
+
+def test_too_long_login_from_yandex_is_refused_not_500(boss, db, gw):
+    boss.put("/api/admin/signup", json={"mode": "open"}, headers=H)
+    _, resp = login_as(gw, "9009", "x" * 300)
+    assert errors(resp) == ["oauth_failed"]
+
+
+def test_owner_by_code_hash_gets_super_admin_on_existing_account_with_closed_signup(db, gw, web, monkeypatch):
+    """Решение 53 поверх 52: владелец без переменной (по хэшу из кода) уже зарегистрирован; при закрытой регистрации
+    он входит и получает super_admin. Новую регистрацию хэш не открывает (это проверяет test_owner_from_code)."""
+    from echo_api import config
+
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+    monkeypatch.delenv("ECHO_SUPERADMIN_YANDEX_LOGIN", raising=False)
+    monkeypatch.setattr(config, "OWNER_YANDEX_LOGIN_SHA256", "")
+    gw.info = y.YandexUser("7001", "Owner.Test", "Владелец")
+    assert errors(sign_in(web)) is None  # аккаунт создан, пока владелец не был известен
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    monkeypatch.setattr(config, "OWNER_YANDEX_LOGIN_SHA256", config.login_sha256("owner-test"))
+    c = TestClient(app, follow_redirects=False)
+    assert errors(sign_in(c)) is None
+    assert c.get("/api/me").json()["platform_role"] == "super_admin"

@@ -7,6 +7,7 @@ const base: Me = {
   client: { id: "c", name: "К", slug: "k" },
   platform_role: "client",
   membership_role: "owner",
+  admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
   site: null,
 };

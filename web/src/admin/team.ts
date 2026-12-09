@@ -1,0 +1,98 @@
+// Логика экрана «Команда»: тексты ошибок и подписи. Без React, без обращений к сети.
+import { ApiRequestError, type SignupMode } from "../api/types";
+
+export const TEAM_REAUTH_TEXT = "Чтобы менять, войдите заново.";
+export const TEAM_REAUTH_HINT = "Для безопасности изменения доступны 10 минут после входа. После входа вернитесь в этот раздел.";
+
+export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или e-mail.";
+
+/** Режимы регистрации: код сервера, название, пояснение. */
+export const SIGNUP_MODES: { mode: SignupMode; label: string; hint: string }[] = [
+  { mode: "closed", label: "Закрыта", hint: "Новые пользователи не регистрируются." },
+  { mode: "allowlist", label: "По списку", hint: "Регистрируются только логины из списка ниже." },
+  { mode: "open", label: "Открыта всем", hint: "Зарегистрироваться может любой человек с Яндекс ID или e-mail." },
+];
+export const OPEN_WARNING = "Открывайте, когда готовы тексты согласия и оферты.";
+export const SERVER_SOURCE_TEXT = "Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.";
+
+export const GRANTED_TEXT = "Права выданы, действуют сразу.";
+export const INVITED_TEXT = "Пользователя еще нет. Приглашение на 7 дней: права появятся при первом входе.";
+
+export const ACCESS_TITLE = "Доступы";
+export const ALL_SECTIONS_TEXT = "Все разделы";
+
+/** Набор разделов после переключения одного: порядок по каталогу, чужие (не из каталога) ключи остаются в конце. */
+export function toggleSection(current: string[], key: string, on: boolean, catalog: { key: string }[]): string[] {
+  const next = new Set(current);
+  if (on) next.add(key);
+  else next.delete(key);
+  const known = catalog.map((c) => c.key).filter((k) => next.has(k));
+  const rest = [...next].filter((k) => !catalog.some((c) => c.key === k));
+  return [...known, ...rest];
+}
+
+/** Нормализует сервер, интерфейс только обрезает пробелы. */
+export const cleanLogin = (v: string) => v.trim();
+
+export function serverAllowlistText(n: number): string | null {
+  if (n <= 0) return null;
+  const w = n % 100 > 10 && n % 100 < 20 ? "логинов" : n % 10 === 1 ? "логин" : n % 10 > 1 && n % 10 < 5 ? "логина" : "логинов";
+  const verb = n % 10 === 1 && n % 100 !== 11 ? "разрешен" : "разрешены";
+  return `Еще ${n} ${w} ${verb} в настройках сервера.`;
+}
+
+/** Ошибка запроса по-русски. Тело ответа не показываем. */
+export function teamErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    switch (e.code) {
+      case "invalid_login":
+        return "Похоже, это не логин Яндекса и не e-mail.";
+      case "ambiguous_login":
+        return "Этот логин у двух учетных записей. Такой случай разбираем на сервере.";
+      case "already_admin":
+        return "Этот пользователь уже админ.";
+      case "already_invited":
+        return "Приглашение на этот логин уже есть.";
+      case "already_listed":
+        return "Логин уже в списке.";
+      case "user_disabled":
+        return "Учетная запись отключена.";
+      case "cannot_change_self":
+        return "Свои права менять нельзя.";
+      case "cannot_change_super_admin":
+        return "Права суперадмина так не меняются.";
+      case "not_admin":
+        return "Этот пользователь не админ. Обновите страницу.";
+      case "super_admin_only":
+        return "Только для суперадмина.";
+      case "section_closed":
+        return "Суперадмин не открыл вам этот раздел.";
+      case "unknown_section":
+        return "Такого раздела нет. Обновите страницу.";
+      case "reauth_required":
+        return TEAM_REAUTH_TEXT;
+      case "not_found":
+        return "Такой записи уже нет. Обновите страницу.";
+      case "invalid_mode":
+        return "Такого режима регистрации нет.";
+      case "conflict":
+        return "Кто-то изменил данные одновременно, обновите.";
+      case "network":
+        return "Нет связи с сервером. Проверьте интернет и повторите.";
+      case "bad_response":
+        return "Сервер ответил неожиданно. Повторите позже.";
+    }
+    if (e.status === 401) return "Сессия закончилась. Войдите заново.";
+    if (e.status === 403) return "Нет прав на это действие.";
+    if (e.status >= 500) return "Сервер не смог выполнить запрос. Повторите чуть позже.";
+    return `Не получилось (код: ${e.code.slice(0, 40)}).`;
+  }
+  return "Не получилось. Повторите чуть позже.";
+}
+
+export const isSuperOnly = (e: unknown) => e instanceof ApiRequestError && e.code === "super_admin_only";
+/** Данные на сервере изменились: список на экране устарел и его надо перечитать. */
+export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin");
+
+/** Свежий вход: fresh_until пуст или уже прошел. */
+export const needsReauth = (fresh: string | null) => fresh === null || !(Date.parse(fresh) > Date.now());

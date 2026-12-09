@@ -62,6 +62,8 @@ _CHANNEL_NUMERIC = re.compile(r"^-100\d{6,15}$")  # числовой идент�
 # ключ канала решения 39 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
 KEY_RE = re.compile(r"^echo-(\d{1,18}-\d{1,18}|check-\d{1,12})-tg$")
 
+_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
 log = logging.getLogger("echo.telegram")
 
 
@@ -115,11 +117,9 @@ def normalize_chat_id(value, private_ok: bool = False) -> str:
     В базе (#110) хранится числовой `-100...` из getChat: имя канала может перейти к другому владельцу.
     """
     text = str(value).strip()
-    if (
-        _CHANNEL_NUMERIC.fullmatch(text)
-        or _CHAT_USERNAME.fullmatch(text)
-        or (private_ok and _CHAT_NUMERIC.fullmatch(text))
-    ):
+    if _CHAT_USERNAME.fullmatch(text):
+        return text.lower()  # имена каналов не различают регистр
+    if _CHANNEL_NUMERIC.fullmatch(text) or (private_ok and _CHAT_NUMERIC.fullmatch(text)):
         return text
     raise TelegramError("Неверный идентификатор канала: нужно число вида -100... или @имя")
 
@@ -160,7 +160,7 @@ def article_link(url: str, token: str) -> str:
         host = parts.hostname
     except ValueError:
         raise PostError("Неверная ссылка на статью") from None
-    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url or parts.query:
+    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url or "?" in url:
         raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #")
     if not re.fullmatch(r"[0-9a-f]{%d}" % TOKEN_LEN, token):
         raise PostError("Неверный токен повтора")
@@ -189,9 +189,9 @@ def prepare_text(text: str) -> "tuple[str, list]":
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     for c in text:
         kind = unicodedata.category(c)
-        # управляющие, смена направления текста (Cf: U+202E и др.) и разделители строк/абзацев; ZWJ/ZWNJ нужны эмодзи
-        if (c != "\n" and kind == "Cc") or kind in ("Zl", "Zp") or (kind == "Cf" and c not in "\u200c\u200d"):
-            raise PostError("В тексте управляющие символы или символы смены направления")
+        # управляющие, одиночные суррогаты, разделители строк/абзацев и символы смены направления текста
+        if (c != "\n" and kind == "Cc") or kind in ("Cs", "Zl", "Zp") or c in _BIDI:
+            raise PostError("В тексте управляющие символы или символы смены направления (U+%04X)" % ord(c))
     parts = text.split("**")
     if len(parts) % 2 == 0:
         raise PostError("Непарная разметка ** в тексте")
@@ -503,22 +503,25 @@ class TelegramPublisher:
         if attempt.status != PUBLISHING or not attempt.attempt_id:
             raise TelegramError("Попытка не взята: нужна строка в состоянии publishing")
         key = attempt.key
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest() if isinstance(text, str) else None
+        digest = None
         try:
-            if not KEY_RE.fullmatch(key):
+            digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+            if not isinstance(key, str) or not KEY_RE.fullmatch(key):
                 raise PostError("неверный ключ канала")
             plain, entities = prepare_text(text)
+            # адрес карточки: ссылка статьи кончается токеном (render_variant ставит utm_content последним)
             found = re.search(
-                r"https://\S*utm_content=%s(?![0-9A-Za-z])\S*" % idempotency_token(key, self._key_secret), plain
+                r"https://[^\s,;()<>]*?utm_content=%s(?![0-9A-Za-z])" % idempotency_token(key, self._key_secret), plain
             )
             if found is None:
                 raise PostError("в тексте нет ссылки с токеном повтора этой статьи (подстановка не render_variant)")
             preview = found.group(0)
             if attempt.chat_id != self._chat_id:
                 raise PostError("канал попытки не совпал с каналом адаптера")
-        except PostError as e:
+        except Exception as e:  # noqa: BLE001 - любая ошибка проверки: попытка закрывается как failed, строка не виснет
+            detail = str(e) if isinstance(e, PostError) else "ошибка проверки текста (%s)" % type(e).__name__
             return self._record(
-                key, attempt, Reply(REJECTED, reason="пост не принят к отправке: %s" % e), False, digest
+                key, attempt, Reply(REJECTED, reason="пост не принят к отправке: %s" % detail), False, digest
             )
         try:
             reply = self._api.send_message(self._chat_id, plain, entities, preview)
@@ -531,9 +534,11 @@ class TelegramPublisher:
         attempt = self._store.claim(key, self._clock(), self._chat_id)
         if attempt is None:
             row = self._store.get(key)
-            return PublishResult(
-                row.status if row else "none", sent=False, skipped=True, reason=row.reason if row else None
-            )
+            reason = row.reason if row else None
+            if row is not None and row.chat_id is not None and row.chat_id != self._chat_id:
+                reason = "канал строки другой: после неясного исхода смену канала решает человек (docs/TELEGRAM.md)"
+                self._alert(row.status, key, reason)
+            return PublishResult(row.status if row else "none", sent=False, skipped=True, reason=reason)
         return self.publish(attempt, text)
 
     def _record(
@@ -640,7 +645,9 @@ def alert_sender(api: TelegramApi, chat_id: str) -> Callable[[str], None]:
     chat_id = normalize_chat_id(chat_id, private_ok=True)
 
     def send(text: str) -> None:
-        reply = api.send_message(chat_id, text[:TEXT_LIMIT])
+        while tg_len(text) > TEXT_LIMIT:  # предел в единицах UTF-16, не в символах Python
+            text = text[: max(1, len(text) - max(1, (tg_len(text) - TEXT_LIMIT) // 2 + 1))]
+        reply = api.send_message(chat_id, text)
         if reply.kind != OK:
             raise TelegramError("оповещение не отправлено: %s" % reply.reason)
 

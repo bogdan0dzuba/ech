@@ -346,6 +346,44 @@ def test_bad_markup_or_control_characters_are_failed_without_call(template):
     assert send(pub, text=text_for(template=template)).status == FAILED and fake.calls == []
 
 
+def test_lone_surrogate_does_not_leave_the_row_in_publishing():
+    fake, store, _, pub = make()
+    bad = text_for(template="слова " * 40 + "\ud800 {{article_url}}")
+    result = send(pub, text=bad)
+    assert result.status == FAILED and fake.calls == [] and store.get(KEY).status == FAILED
+
+
+def test_preview_is_pinned_to_the_exact_link_even_with_punctuation_after_it():
+    link = tp.article_link(URL, tp.idempotency_token(KEY, SECRET))
+    for tail in (").", ".", ",", "!"):
+        template = "Читать (" + "слова " * 40 + "{{article_url}}" + tail
+        fake, *_, pub = make()
+        send(pub, text=text_for(template=template))
+        assert fake.payloads[0]["link_preview_options"] == {"url": link}
+
+
+def test_url_with_empty_query_is_rejected():
+    with pytest.raises(tp.PostError):
+        tp.article_link("https://a.ru/x?", tp.idempotency_token(KEY, SECRET))
+
+
+def test_channel_name_case_does_not_matter_for_the_pinned_channel():
+    store = InMemoryStore()
+    fake, _, clock, pub_a = make(["429", "ok"], store=store, chat="@Echo_Channel")
+    assert send(pub_a).status == PENDING
+    clock.now += 8
+    _, _, _, pub_b = make(store=store, fake=fake, clock=clock, chat="@echo_channel")
+    assert send(pub_b).status == PUBLISHED
+
+
+def test_soft_hyphen_and_zero_width_space_are_allowed_but_bidi_is_named():
+    ok = text_for(template="сло\u00adва\u200b " * 30 + "{{article_url}}")
+    assert tp.prepare_text(ok)[0].startswith("сло\u00adва\u200b")
+    fake, store, _, pub = make()
+    result = send(pub, text=text_for(template="\u202e" + "слова " * 40 + "{{article_url}}"))
+    assert result.status == FAILED and "U+202E" in result.reason and fake.calls == []
+
+
 def test_zwj_emoji_sequences_are_allowed():
     template = "👨\u200d👩\u200d👧 " + "слова " * 40 + "{{article_url}}"
     assert tp.prepare_text(text_for(template=template))[0].startswith("👨\u200d👩\u200d👧")
@@ -458,8 +496,11 @@ def test_channel_change_after_unknown_does_not_duplicate_the_post():
     assert send(pub_a).status == UNKNOWN and len(fake.posts) == 1
     _, _, _, pub_b = make(store=store, fake=fake, chat="-1009999999999")
     assert store.resolve(KEY, PENDING, "owner", clock())  # человек в новом канале поста не увидел: «не вышло»
+    alerts = []
+    pub_b._notify = alerts.append
     result = send(pub_b)
     assert result.skipped and len(fake.calls) == 1  # строка привязана к первому каналу
+    assert "канал строки другой" in result.reason and len(alerts) == 1  # отказ не молчаливый
     assert store.retry_failed(KEY, "owner") is False  # не failed: канал меняется только после failed
 
 
@@ -670,6 +711,13 @@ def test_alert_sender_uses_same_api_and_raises_on_refusal():
     assert TOKEN not in str(e.value)
     sender("текст")
     assert fake.calls[-1] == ("555", "текст")
+
+
+def test_alert_is_cut_by_utf16_units():
+    fake = FakeTelegram()
+    sender = tp.alert_sender(TelegramApi(TelegramConfig(TOKEN), fake.transport), "555")
+    sender("😀" * 3000)  # 6000 единиц UTF-16
+    assert tp.tg_len(fake.calls[-1][1]) <= tp.TEXT_LIMIT
 
 
 def test_second_add_does_not_reset_state():

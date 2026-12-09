@@ -59,6 +59,11 @@ class IntegrationsCheckTests(unittest.TestCase):
     def test_plan_has_thirty_phrases(self):
         self.assertEqual(len(c.plan_phrases()), 30)
 
+    def test_batch2_file_has_62_distinct_phrases(self):
+        lines = (Path(c.__file__).resolve().parents[2] / c.BATCH2).read_text(encoding='utf-8').splitlines()
+        phrases = [x.strip() for x in lines if x.strip()]
+        self.assertEqual((len(phrases), len(set(phrases))), (62, 62))
+
     def test_psi_error_prints_only_machine_codes(self):
         body = {'error': {'status': 'PERMISSION_DENIED', 'message': 'fake-private',
                           'details': [{'reason': 'API_KEY_IP_ADDRESS_BLOCKED'}]}}

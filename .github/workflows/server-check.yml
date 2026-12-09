@@ -37,3 +37,14 @@ jobs:
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
             'uname -sr; cat /etc/os-release; nproc; free -h; df -h /; command -v docker || true; date -u; timedatectl 2>&1 || true'
+          echo "== процессы tar и sshd, нагрузка, каталог релизов (только чтение)"
+          ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
+            'uptime; ps -eo pid,etime,user,stat,cmd | grep -E "tar |sshd" | grep -v grep || true; ls -la /opt/echo/releases | tail -12; df -i / | tail -1'
+          echo "== скорость отдачи на сервер: 8 МБ случайных данных в /dev/null, не больше 60 с"
+          start=$(date +%s)
+          head -c 8388608 /dev/urandom | timeout 60 ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=10 -l "$SSH_USER" "$SSH_HOST" 'cat >/dev/null' \
+            && echo "передано за $(( $(date +%s) - start )) с" || echo "ПЕРЕДАЧА НЕ ЗАВЕРШИЛАСЬ за $(( $(date +%s) - start )) с (код $?)"

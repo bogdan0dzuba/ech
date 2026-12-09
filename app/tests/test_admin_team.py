@@ -454,3 +454,46 @@ def test_ya_login_of_email_sql_matches_identity_of(db, email, login):
     assert db.scalar(select(access.ya_login_of_email_sql(literal(email)))) == login
     key = access.identity_of(email)
     assert (key == "ya:" + login) if login else not key.startswith("ya:")
+
+
+# ---- находки проверки 1 PR 151 ---------------------------------------------------------------------------
+
+def _leftover_invite(db, login="olga"):
+    db.add(AccessGrant(kind="admin_invite", identity="ya:" + login, label=login,
+                       expires_at=access.now() + access.INVITE_TTL))
+    db.commit()
+
+
+def _active_invites(db):
+    db.expire_all()
+    return list(db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))))
+
+
+def test_revoked_role_does_not_come_back_from_leftover_invite(boss, db, gw, monkeypatch):
+    """Приглашение осталось от гонки с первым входом. Прямая выдача и снятие гасят его: роль не возвращается."""
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    _leftover_invite(db)
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).json()["result"] == "granted"
+    assert _active_invites(db) == []  # прямая выдача гасит приглашение
+    _leftover_invite(db)  # и если приглашение снова появилось (гонка), снятие гасит его тоже
+    oid = user(db, "olga").id
+    assert boss.delete(f"/api/admin/admins/{oid}", headers=H).status_code == 204
+    assert _active_invites(db) == []
+    olga, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None
+    assert olga.get("/api/me").json()["platform_role"] == "client"
+    assert actions(db).count("admin.invite_cancel") == 2
+
+
+@pytest.mark.parametrize("bad", ["a\x00b@gmail.com", "x\x00@corp.ru", "ivan\x01", "ivan\x7f"])
+def test_control_characters_in_login_are_400(boss, bad):
+    for path in ("/api/admin/admins", "/api/admin/signup/allowlist"):
+        r = boss.post(path, json={"login": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "invalid_login"}), path
+
+
+def test_too_long_login_from_yandex_is_refused_not_500(boss, db, gw):
+    boss.put("/api/admin/signup", json={"mode": "open"}, headers=H)
+    _, resp = login_as(gw, "9009", "x" * 300)
+    assert errors(resp) == ["oauth_failed"]

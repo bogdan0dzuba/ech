@@ -10,7 +10,7 @@ export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или
 export const SIGNUP_MODES: { mode: SignupMode; label: string; hint: string }[] = [
   { mode: "closed", label: "Закрыта", hint: "Новые пользователи не регистрируются." },
   { mode: "allowlist", label: "По списку", hint: "Регистрируются только логины из списка ниже." },
-  { mode: "open", label: "Открыта всем", hint: "Зарегистрироваться может любой человек с Яндекс ID." },
+  { mode: "open", label: "Открыта всем", hint: "Зарегистрироваться может любой человек с Яндекс ID или e-mail." },
 ];
 export const OPEN_WARNING = "Открывайте, когда готовы тексты согласия и оферты.";
 export const SERVER_SOURCE_TEXT = "Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.";

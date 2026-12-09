@@ -48,6 +48,7 @@ ADMIN_DEFAULT = frozenset(x["key"] for x in SECTIONS if x["default_for_admin"])
 SIGNUP_MODE = "signup_mode"
 INVITE_TTL = timedelta(days=7)
 YANDEX_DOMAINS = frozenset({"yandex.ru", "ya.ru", "yandex.com", "yandex.by", "yandex.kz", "yandex.ua", "narod.ru"})
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _LOGIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 _EMAIL = re.compile(r"[^@\s\"'<>(),;:\\\[\]]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
@@ -55,7 +56,7 @@ _EMAIL = re.compile(r"[^@\s\"'<>(),;:\\\[\]]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}
 def identity_of(text: str | None) -> str | None:
     """Ключ человека из того, что ввел суперадмин или вернул вход. None: это не логин Яндекса и не e-mail."""
     value = (text or "").strip().lower()
-    if not value or len(value) > 254:
+    if not value or len(value) > 254 or _CONTROL.search(value):
         return None
     if "@" in value:
         if not _EMAIL.fullmatch(value):
@@ -74,7 +75,7 @@ def identity_lenient(text: str | None) -> str | None:
     регистрацию. Ввод суперадмина разбирается строго (identity_of), чтобы опечатка не стала допуском."""
     key = identity_of(text)
     raw = (text or "").strip().lower()
-    if key is None and re.search(r"[a-z0-9]", raw) and not re.search(r"\s", raw):
+    if key is None and re.search(r"[a-z0-9]", raw) and not re.search(r"\s", raw) and not _CONTROL.search(raw):
         key = ("email:" if "@" in raw else "ya:") + (raw if "@" in raw else normalize_login(raw))
     return key
 
@@ -209,3 +210,13 @@ def set_sections(db: Session, user: AppUser, sections, actor: AppUser | None) ->
     for key in added:
         db.add(AdminAccess(user_id=user.id, section=key, granted_by=actor.id if actor else None))
     return added, removed
+
+
+def drop_invites(db: Session, user: AppUser, actor: AppUser | None) -> int:
+    """Погасить действующие приглашения в админы на любой ключ человека. Вызывается при прямой выдаче и при снятии
+    роли: иначе оставшееся приглашение вернуло бы снятую роль при следующем входе (apply_on_login)."""
+    invites = active_invites(db, keys_for(user), lock=True)
+    for invite in invites:
+        db.delete(invite)
+        audit(db, actor, "admin.invite_cancel", invite.id, reason="role_changed")
+    return len(invites)

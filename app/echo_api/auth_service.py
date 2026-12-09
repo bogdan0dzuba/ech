@@ -147,6 +147,8 @@ def _record_consents(db: Session, user: AppUser, version: str):
 
 def sign_in(db: Session, info, settings: Settings) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
+    if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
+        raise AuthError("oauth_failed")
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
         created = user is None

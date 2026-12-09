@@ -74,14 +74,14 @@ const aiKeysInitial = (): AiKey[] => [
 ];
 /** Каталог разделов админки, как отдает сервер (тексты label и hint приходят с сервера). Порядок важен. */
 const SECTION_CATALOG: AdminSection[] = [
-  { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов.", default_for_admin: true, grantable: true },
-  { key: "articles", label: "Статьи", hint: "Статьи клиентов: очередь, проверка, публикация.", default_for_admin: true, grantable: true },
-  { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка. Менять ключи может только суперадмин.", default_for_admin: false, grantable: true },
-  { key: "finance", label: "ДДС и финансы", hint: "Остатки, ДДС, выписки.", default_for_admin: false, grantable: true },
-  { key: "api", label: "API и интеграции", hint: "Подключения и ключи доступа к API.", default_for_admin: false, grantable: true },
-  { key: "audit", label: "Журнал действий", hint: "Кто, что и когда менял.", default_for_admin: false, grantable: true },
-  { key: "settings", label: "Настройки платформы", hint: "Общие настройки платформы.", default_for_admin: false, grantable: true },
-  { key: "team", label: "Команда", hint: "Админы, доступы и регистрация. Только суперадмин, не выдается.", default_for_admin: false, grantable: false },
+  { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
+  { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
+  { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
+  { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
+  { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
+  { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
+  { key: "settings", label: "Настройки платформы", hint: "Общие настройки кабинета", default_for_admin: false, grantable: true },
+  { key: "team", label: "Команда", hint: "Люди, роли, доступы и регистрация: только суперадмин", default_for_admin: false, grantable: false },
 ];
 const ALL_SECTIONS = SECTION_CATALOG.map((x) => x.key);
 /** Открытые разделы сценария staff (админ без прав суперадмина). */

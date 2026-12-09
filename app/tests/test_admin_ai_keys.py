@@ -4,7 +4,7 @@ import logging
 import uuid
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select, text
@@ -171,7 +171,12 @@ def test_admin_route_without_guard_is_detected():
     leaky.add_api_route("/leak", lambda: {"ok": True})
     bare.include_router(leaky)
     bare.include_router(admin_routes.router)
-    assert admin_routes.guarded(bare) == ["/api/admin/leak"]
+    # только require_admin мало: такой маршрут открыт любому admin без раздела (решение 52)
+    wide = APIRouter(prefix="/api/admin", dependencies=[Depends(admin_routes.require_admin)])
+    wide.add_api_route("/wide", lambda: {"ok": True})
+    wide.add_api_route("/narrow", lambda: {"ok": True}, dependencies=[Depends(admin_routes.require_section("finance"))])
+    bare.include_router(wide)
+    assert admin_routes.guarded(bare) == ["/api/admin/leak", "/api/admin/wide"]
     assert admin_routes.guarded(app) == []
 
 

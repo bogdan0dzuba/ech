@@ -71,6 +71,7 @@ def require_section(key: str):
         return admin
 
     dependency.__name__ = f"require_section_{key}"
+    dependency.role_guard = True
     return dependency
 
 
@@ -98,14 +99,23 @@ def api_routes(app):
 
 
 def guarded(app) -> list[str]:
-    """Маршруты /api/admin/*, которые не проходят require_admin. Пустой список = все защищены."""
+    """Маршруты /api/admin/*, которые не проходят require_admin и вторую проверку: раздел (require_section) или
+    super_admin (require_super). Иначе новый маршрут открылся бы любому admin (решение 52). Пустой список = все
+    защищены."""
     def deps(dependant):
         for d in dependant.dependencies:
             yield d.call
             yield from deps(d)
 
-    return [path for path, _, dependant in api_routes(app)
-            if path.startswith("/api/admin") and require_admin not in set(deps(dependant))]
+    bad = []
+    for path, _, dependant in api_routes(app):
+        if not path.startswith("/api/admin"):
+            continue
+        calls = set(deps(dependant))
+        narrowed = require_super in calls or any(getattr(c, "role_guard", False) for c in calls)
+        if require_admin not in calls or not narrowed:
+            bad.append(path)
+    return bad
 
 
 class KeyIn(BaseModel):

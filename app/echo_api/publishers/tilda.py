@@ -27,6 +27,10 @@ class SessionExpired(DriverError):
     """Сессия соавтора слетела: нужен ручной вход (почта, код, капча), робот их не проходит."""
 
 
+class Halted(DriverError):
+    """Стоит флаг остановки: сверку и публикацию делает только человек после проверки."""
+
+
 class InterfaceChanged(DriverError):
     """Не нашли элемент интерфейса Тильды, который ждали: интерфейс изменился или страница другая."""
 
@@ -91,15 +95,18 @@ class TildaPublisher:
         """pre_import: похожий slug (<slug>-2024) до импорта не мешает, коллизию суффикса создает только наш импорт."""
         exact = [p for p in posts if slug_matches(p.url, article.slug) == "exact"]
         similar = [] if pre_import else [p.url for p in posts if slug_matches(p.url, article.slug) == "similar"]
+        titled = [p.url for p in posts if p.title and p.title.strip().lower() == article.title.strip().lower()]
         if len(exact) == 1:
             return Reconciliation(Match.FOUND, external_id=_TPOST.search(exact[0].url).group(1), url=exact[0].url)
+        if not pre_import and not exact:
+            similar = similar + [u for u in titled if u not in similar]  # Тильда могла не взять наш slug: смотрим заголовок
         if not exact and not similar:
             return Reconciliation(Match.ABSENT)
         return Reconciliation(Match.AMBIGUOUS, candidates=tuple(p.url for p in exact) + tuple(similar))
 
     def reconcile(self, article: Article) -> Reconciliation:
         if self._halt.is_set():
-            raise SessionExpired("остановлено флагом")
+            raise Halted("остановлено флагом")
         driver = self._driver_factory()
         try:
             driver.open_feed()
@@ -169,5 +176,6 @@ class TildaPublisher:
             self._close(driver)
         if after.match is Match.FOUND:
             return PublishResult(Status.PUBLISHED, external_id=after.external_id, url=after.url)
+        # импорт прошел, а записи не видно: список читается неверно, проверка «запись уже есть» слепа, дальше стоп
         return self._fail(article, "not_found_after_import" if after.match is Match.ABSENT else "ambiguous_after_import",
-                          Status.UNKNOWN)
+                          Status.UNKNOWN, halt=True)

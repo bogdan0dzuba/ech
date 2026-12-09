@@ -167,7 +167,7 @@ def _driver_factory(fake, tmp_path):
     state = tmp_path / "state.json"
     state.write_text('{"cookies": [], "origins": []}')
     exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
-    return lambda: PlaywrightTildaDriver(fake.url, state, executable_path=str(exe) if exe else None)
+    return lambda: PlaywrightTildaDriver(fake.url, "123", state, executable_path=str(exe) if exe else None)
 
 
 @pytest.fixture
@@ -207,3 +207,63 @@ def test_browser_write_dropped_is_unknown(tmp_path, fake):
     pub = TildaPublisher(_driver_factory(fake, tmp_path), HaltFlag(tmp_path / "halt"), lambda m: None)
     r = pub.publish(ART)
     assert r.status is Status.UNKNOWN and fake.writes == 1
+
+
+@pytest.mark.parametrize("setup", ["other_login_path", "http_503", "wrong_project"])
+def test_browser_non_list_page_never_means_absent(tmp_path, fake, setup):
+    """B1: страница входа по другому пути, 503 и чужой проект не дают «записи нет» (путь к дублю), а ошибку и остановку."""
+    from echo_api.publishers.tilda import DriverError
+    from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
+
+    fake.add_post(ART.slug)  # запись на самом деле есть
+    if setup == "other_login_path":
+        fake.logged_in, fake.login_path = False, "/auth/"
+    elif setup == "http_503":
+        fake.status = 503
+    pid = "999" if setup == "wrong_project" else "123"
+    state = tmp_path / "state.json"
+    state.write_text('{"cookies": [], "origins": []}')
+    exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
+    factory = lambda: PlaywrightTildaDriver(fake.url, pid, state, executable_path=str(exe) if exe else None)  # noqa: E731
+    pub = TildaPublisher(factory, HaltFlag(tmp_path / "halt"), lambda m: None)
+    with pytest.raises(DriverError):
+        pub.reconcile(ART)
+    r = pub.publish(ART)
+    assert r.status is Status.FAILED and fake.writes == 0 and (tmp_path / "halt").exists()
+
+
+def test_reconcile_while_halted_raises_halted(tmp_path):
+    from echo_api.publishers.tilda import Halted
+
+    (tmp_path / "halt").write_text("x")
+    pub, _ = make(tmp_path, FakeDriver())
+    with pytest.raises(Halted):
+        pub.reconcile(ART)
+
+
+def test_not_found_after_import_halts(tmp_path):
+    pub, _ = make(tmp_path, FakeDriver(add=False))
+    assert pub.publish(ART).reason == "not_found_after_import" and (tmp_path / "halt").exists()
+
+
+def test_title_match_without_slug_is_ambiguous_on_reconcile(tmp_path):
+    d = FakeDriver(posts=[PostRef("https://b/tpost/zzz-drugoy-slug", title=ART.title)])
+    pub, _ = make(tmp_path, d)
+    assert pub.reconcile(ART).match is Match.AMBIGUOUS
+    assert pub.publish(ART).status is Status.PUBLISHED  # до импорта заголовок не блокирует, после он нашелся бы по slug
+
+
+def test_cli_requires_absolute_halt_flag_and_test_project(monkeypatch):
+    from echo_api.publishers import cli
+
+    base = {"TILDA_FEED_URL": "https://x/?projectid=1", "TILDA_STORAGE_STATE": "/tmp/s.json", "TILDA_PROJECT_ID": "1"}
+    for k, v in base.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("TILDA_HALT_FLAG", "halt.flag")
+    with pytest.raises(SystemExit):
+        cli._publisher()
+    monkeypatch.setenv("TILDA_HALT_FLAG", "/tmp/halt.flag")
+    monkeypatch.delenv("TILDA_TEST_PROJECT_ID", raising=False)
+    with pytest.raises(SystemExit):
+        cli._publisher(publishing=True)
+    cli._publisher()  # сверка и build не требуют тестового проекта

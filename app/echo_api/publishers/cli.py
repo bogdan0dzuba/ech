@@ -2,10 +2,10 @@
 
   python -m echo_api.publishers.cli build-csv статья.json out.csv
   python -m echo_api.publishers.cli login          (на машине с окном браузера, вход делает человек)
-  python -m echo_api.publishers.cli publish статья.json      (только тестовый проект Тильды)
+  python -m echo_api.publishers.cli publish статья.json      (ТОЛЬКО тестовый проект: обходит лимит 2 в сутки и согласование)
   python -m echo_api.publishers.cli reconcile статья.json
 
-Настройки из окружения (не из репозитория): TILDA_FEED_URL, TILDA_LOGIN_URL, TILDA_STORAGE_STATE, TILDA_HALT_FLAG, TILDA_CHROMIUM.
+Настройки из окружения (не из репозитория): TILDA_FEED_URL, TILDA_PROJECT_ID, TILDA_TEST_PROJECT_ID (для publish), TILDA_LOGIN_URL, TILDA_STORAGE_STATE, TILDA_HALT_FLAG, TILDA_CHROMIUM.
 статья.json: key, slug, title, html, published_on, description.
 """
 import argparse
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .base import Article, Status
-from .tilda import DriverError, HaltFlag, TildaPublisher
+from .tilda import HaltFlag, TildaPublisher
 from .tilda_csv import build_csv
 
 
@@ -30,13 +30,18 @@ def _env(name: str) -> str:
     return v
 
 
-def _publisher() -> TildaPublisher:
+def _publisher(publishing: bool = False) -> TildaPublisher:
     from .tilda_browser import PlaywrightTildaDriver
 
-    feed, state = _env("TILDA_FEED_URL"), Path(_env("TILDA_STORAGE_STATE"))
+    feed, state, project = _env("TILDA_FEED_URL"), Path(_env("TILDA_STORAGE_STATE")), _env("TILDA_PROJECT_ID")
+    if publishing and os.environ.get("TILDA_TEST_PROJECT_ID") != project:
+        sys.exit("publish только для тестового проекта: TILDA_TEST_PROJECT_ID должен совпадать с TILDA_PROJECT_ID")
     chromium = os.environ.get("TILDA_CHROMIUM")
-    halt = HaltFlag(Path(os.environ.get("TILDA_HALT_FLAG", "tilda-halt.flag")))
-    return TildaPublisher(lambda: PlaywrightTildaDriver(feed, state, executable_path=chromium), halt,
+    halt_path = Path(_env("TILDA_HALT_FLAG"))  # обязательный абсолютный путь: из другой папки флаг иначе не виден
+    if not halt_path.is_absolute():
+        sys.exit("TILDA_HALT_FLAG должен быть абсолютным путем")
+    halt = HaltFlag(halt_path)
+    return TildaPublisher(lambda: PlaywrightTildaDriver(feed, project, state, executable_path=chromium), halt,
                           notify=lambda msg: print("ОПОВЕЩЕНИЕ:", msg, file=sys.stderr))
 
 
@@ -58,13 +63,13 @@ def main(argv: list[str] | None = None) -> int:
 
         interactive_login(_env("TILDA_LOGIN_URL"), Path(_env("TILDA_STORAGE_STATE")), os.environ.get("TILDA_CHROMIUM"))
     elif a.cmd == "publish":
-        result = _publisher().publish(_article(a.article))
+        result = _publisher(publishing=True).publish(_article(a.article))
         print(result)
         return 0 if result.status is Status.PUBLISHED else 1  # cron и CI не должны видеть зеленый при unknown и failed
     else:
         try:
             print(_publisher().reconcile(_article(a.article)))
-        except DriverError as e:
+        except Exception as e:  # без трейса: в нем адрес проекта
             print("сверка не выполнена:", type(e).__name__, file=sys.stderr)
             return 1
     return 0

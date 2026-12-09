@@ -35,10 +35,12 @@ class FakeTilda:
         self.hide_start_button = False  # «интерфейс изменился»
         self.drop_write = False  # импорт «прошел», но записи нет
         self.logged_in = True
+        self.login_path = "/login"  # куда уводит при выходе из сессии
+        self.status = 200  # 503 и т.п. вместо страницы
         self.writes = 0
         self.fail_after_write = False  # ответ /write обрывается после записи
         self._server = HTTPServer(("127.0.0.1", 0), self._handler())
-        self.url = f"http://127.0.0.1:{self._server.server_port}/feed"
+        self.url = f"http://127.0.0.1:{self._server.server_port}/feed?projectid=123"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
     def stop(self):
@@ -55,12 +57,12 @@ class FakeTilda:
                 pass
 
             def do_GET(self):
-                if not outer.logged_in and not self.path.startswith("/login"):
+                if not outer.logged_in and not self.path.startswith(outer.login_path):
                     self.send_response(302)
-                    self.send_header("Location", "/login")
+                    self.send_header("Location", outer.login_path)
                     self.end_headers()
                     return
-                if self.path.startswith("/login"):
+                if self.path.startswith(outer.login_path):
                     body = b"login"
                 else:
                     posts = "".join(f'<a href="/tpost/{i}-{s}">{s}</a>' for i, s in outer.posts)
@@ -70,7 +72,7 @@ class FakeTilda:
                         + "</select>" for c in cols)
                     start = "" if outer.hide_start_button else '<button id="start">Start writing data</button>'
                     body = (PAGE % {"posts": posts, "selects": selects, "start": start}).encode()
-                self.send_response(200)
+                self.send_response(outer.status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(body)

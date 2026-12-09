@@ -25,7 +25,8 @@ ACTION_TIMEOUT_MS = 120_000  # не больше 2 минут на вызов (A
 
 
 class PlaywrightTildaDriver:
-    def __init__(self, feed_url: str, storage_state: Path, headless: bool = True, executable_path: str | None = None):
+    def __init__(self, feed_url: str, project_id: str, storage_state: Path, headless: bool = True,
+                 executable_path: str | None = None):
         from playwright.sync_api import sync_playwright  # лениво
 
         if not storage_state.exists():
@@ -40,6 +41,7 @@ class PlaywrightTildaDriver:
             self._pw.stop()
             raise DriverError(f"запуск браузера: {type(e).__name__}") from None
         self._feed_url = feed_url
+        self._project_id = project_id
         self._storage_state = storage_state
 
     # --- помощники --------------------------------------------------------------------------------------------
@@ -52,17 +54,27 @@ class PlaywrightTildaDriver:
             raise InterfaceChanged(step) from None
         return locator.first
 
+    def _open_list(self) -> None:
+        """Открывает список потока и ПОЛОЖИТЕЛЬНО подтверждает, что это он: код 200, тот же сайт, наш проект, кнопка «Ещё».
+        Любая другая страница (вход по другому адресу, 503, чужой проект) не дает пустой список, а останавливает работу."""
+        from urllib.parse import parse_qs, urlsplit
+
+        resp = self._page.goto(self._feed_url, wait_until="domcontentloaded")
+        now, want = urlsplit(self._page.url), urlsplit(self._feed_url)
+        if resp is None or not resp.ok:
+            raise InterfaceChanged(f"http_{resp.status if resp else 'none'}")
+        if LOGIN_URL_PART.search(now.path) or now.netloc != want.netloc:
+            raise SessionExpired("страница входа или другой сайт")
+        if parse_qs(now.query).get("projectid", [None])[0] != self._project_id:
+            raise InterfaceChanged("wrong_project")  # учетка соавтора одна на всех клиентов: чужой блог не трогаем
+        self._need(self._page.get_by_text(LABELS["more"]), "feed_marker")
+
     def open_feed(self) -> None:
-        self._page.goto(self._feed_url, wait_until="domcontentloaded")
-        if LOGIN_URL_PART.search(self._page.url):
-            raise SessionExpired("страница входа")
+        self._open_list()
 
     def list_posts(self) -> list[PostRef]:
-        # список записей потока открыт на странице потока; ссылки вида /tpost/<id>-<slug>
-        self._page.goto(self._feed_url, wait_until="domcontentloaded")
-        if LOGIN_URL_PART.search(self._page.url):
-            raise SessionExpired("страница входа")
-        self._need(self._page.locator("body"), "page_body")
+        # ссылки вида /tpost/<id>-<slug>; пустой список допустим только на подтвержденной странице потока
+        self._open_list()
         self._scroll_to_end()  # ленивая подгрузка: без этого старые записи не видны и дубль не заметим (проверить на тесте)
         seen: dict[str, PostRef] = {}
         for a in self._page.locator("a[href*='/tpost/']").all():

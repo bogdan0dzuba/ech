@@ -1,0 +1,457 @@
+"""Публикатор: согласованные статьи и варианты по каналам, без дублей, без пачек (Issue #95, решения 19, 33, 35, 42, 43).
+
+Один запуск (`Publisher.run_once`, таймер раз в 5 минут) делает по порядку:
+1. `publishing` без heartbeat дольше 10 минут -> `unknown` (процесс упал во время вызова), оповещение.
+2. Сверка `unknown` у площадок с автоматической сверкой (WordPress, блог), не раньше 10 минут после начала попытки.
+   found -> published; not_found -> pending, но не больше одного автоповтора на строку (второй раз решает человек);
+   ambiguous -> решает человек. ReconcileTooEarly и ReconcileError оставляют unknown без оповещения.
+   Площадки без автоматической сверки (Telegram, Тильда): unknown решает человек (`content.resolve_unknown`).
+3. Захват: под `pg_advisory_xact_lock` клиента в одной транзакции проверяются согласование (approved = content),
+   пауза клиента, дата календаря, суточный предел канала (скользящие 24 часа: publishing, unknown и published
+   с началом попытки за сутки), для варианта канала еще вышедшая статья на сайте; затем условный UPDATE
+   `pending -> publishing` с attempt_id, временем, heartbeat и хешем того, что уходит. Вызов площадки после commit.
+4. Итог пишется только своей попытке (attempt_id): Published -> published; NotSent -> pending с паузой (3 попытки
+   всего, затем failed); Rejected -> failed; Unknown и любое неожиданное исключение -> unknown.
+5. Оповещение человеку при каждом переходе в unknown и failed: флаг alert_pending в строке снимается только после
+   успешной отправки (сбой оповещения состояние публикации не меняет и не теряется).
+Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
+"""
+import sys
+import uuid
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session
+
+from echo_api.models import Article, ArticleVariant, Client, Publication, Site
+
+from .base import (
+    AMBIGUOUS,
+    FOUND,
+    NOT_FOUND,
+    RECONCILE_MIN_DELAY,
+    NotSent,
+    Outgoing,
+    ReconcileError,
+    ReconcileTooEarly,
+    Rejected,
+    Unknown,
+)
+from .content import audit, lock_client
+from .marker import VariantError, render_variant, sha256_text
+
+STALE_AFTER = timedelta(minutes=10)
+RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
+RECONCILE_BACKOFF = timedelta(minutes=30)
+PAGE_RETRY = timedelta(hours=1)
+MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час до failed с оповещением
+WINDOW = timedelta(hours=24)
+MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
+MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
+COUNTED = ("publishing", "unknown", "published")
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def stderr_notifier(message: str) -> None:
+    print("ALERT " + message, file=sys.stderr, flush=True)
+
+
+@dataclass(frozen=True)
+class Claimed:
+    publication_id: uuid.UUID
+    client_id: uuid.UUID
+    attempt_id: uuid.UUID
+    attempt_started_at: datetime
+    attempts: int
+    page_checks: int
+    channel: str
+    item: Outgoing
+    sha256: str
+
+
+@dataclass
+class RunReport:
+    counts: Counter = field(default_factory=Counter)
+
+    def add(self, name: str, n: int = 1) -> None:
+        self.counts[name] += n
+
+
+def _reason(exc: BaseException) -> str:
+    text = str(exc).replace("\n", " ").strip()
+    return ("%s: %s" % (type(exc).__name__, text) if text else type(exc).__name__)[:300]
+
+
+class Publisher:
+    def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
+                 max_claims_per_client: int = 10):
+        """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
+        page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
+        без проверки варианты каналов не публикуются."""
+        if not isinstance(secret, bytes) or len(secret) < 32:
+            raise ValueError("ECHO_MARKER_SECRET: не короче 32 байт")
+        self._sessions = sessions
+        self._source = source
+        self._notify = notifier
+        self._secret = secret
+        self._clock = clock
+        self._page_ok = page_ok
+        self._max_claims = max_claims_per_client
+
+    # ---------- запуск ----------
+    def run_once(self) -> RunReport:
+        report = RunReport()
+        self.recover_stale(report)
+        for client_id in self._clients_with_work():
+            adapters = {}
+            try:
+                adapters = self._adapters(client_id, report)
+                if adapters:
+                    self.reconcile_client(client_id, adapters, report)
+                    for _ in range(self._max_claims):
+                        adapters = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
+                        claimed = self.claim(client_id, adapters, report) if adapters else None
+                        if claimed is None:
+                            break
+                        self.publish_claimed(claimed, adapters[claimed.channel], report)
+            except Exception as e:  # сбой одного клиента не останавливает остальных и оповещения
+                # в журнал службы, не в Telegram: иначе сломанное подключение слало бы сообщение каждые 5 минут
+                report.add("client_error:" + type(e).__name__)
+                print("client %s: %s" % (client_id, type(e).__name__), file=sys.stderr, flush=True)
+            finally:
+                self._close_all(adapters)
+        self.send_alerts(report)
+        return report
+
+    @staticmethod
+    def _close_all(adapters) -> None:
+        for adapter in adapters.values():
+            try:
+                adapter.close()
+            except Exception:  # закрытие не должно терять итог
+                pass
+
+    def _clients_with_work(self) -> list:
+        with self._sessions() as db:
+            return list(db.scalars(select(Publication.client_id).where(Publication.status.in_(("pending", "unknown")))
+                                   .distinct().order_by(Publication.client_id)))
+
+    def _adapters(self, client_id, report) -> dict:
+        adapters = {}
+        try:
+            with self._sessions() as db:
+                channels = list(db.scalars(select(Publication.channel).where(
+                    Publication.client_id == client_id, Publication.status.in_(("pending", "unknown"))).distinct()))
+                for channel in channels:
+                    adapter = self._source.get(db, client_id, channel)
+                    if adapter is None:
+                        report.add("no_adapter")
+                        continue
+                    adapters[channel] = adapter
+                    not_ready = adapter.ready()
+                    if not_ready:
+                        report.add("not_ready:" + not_ready[:40])
+                        adapters.pop(channel).close()
+            return adapters
+        except Exception:
+            self._close_all(adapters)
+            raise
+
+    # ---------- 1. зависшие попытки ----------
+    def recover_stale(self, report: RunReport) -> int:
+        now = self._clock()
+        with self._sessions() as db, db.begin():
+            rows = db.execute(
+                update(Publication)
+                .where(Publication.status == "publishing", Publication.heartbeat_at < now - STALE_AFTER)
+                .values(status="unknown", alert_pending=True, last_reason="stale_publishing", updated_at=now,
+                        reconcile_after=Publication.attempt_started_at + RECONCILE_DELAY)
+                .returning(Publication.id, Publication.client_id)
+            ).all()
+            for pub_id, client_id in rows:
+                audit(db, client_id, "publication_unknown", role="system", object_id=pub_id, now=now,
+                      reason="stale_publishing")
+        report.add("stale_to_unknown", len(rows))
+        return len(rows)
+
+    # ---------- 2. сверка unknown ----------
+    def reconcile_client(self, client_id, adapters: dict, report: RunReport) -> None:
+        now = self._clock()
+        with self._sessions() as db:
+            rows = db.execute(
+                select(Publication, Article.slug, Article.title)
+                .join(Article, Article.id == Publication.article_id)
+                .where(Publication.client_id == client_id, Publication.status == "unknown",
+                       Publication.needs_human.is_(False), Publication.channel.in_(list(adapters)),
+                       or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now))
+            ).all()
+        for pub, slug, title in rows:
+            adapter = adapters[pub.channel]
+            if not adapter.auto_reconcile:
+                continue  # unknown решает человек; оповещение уже ушло при переходе в unknown
+            if pub.attempt_started_at is None or now < pub.attempt_started_at + RECONCILE_DELAY:
+                self._set(pub, now, reconcile_after=(pub.attempt_started_at or now) + RECONCILE_DELAY)
+                report.add("reconcile_wait")
+                continue
+            if pub.target and pub.target != adapter.target():
+                self._unknown_needs_human(pub, now, "target_changed_since_attempt", report)
+                continue
+            item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
+                            published_on=now.date().isoformat())
+            try:
+                result = adapter.reconcile(item, attempt_started_at=pub.attempt_started_at, now=now)
+            except ReconcileTooEarly:
+                self._set(pub, now, reconcile_after=pub.attempt_started_at + RECONCILE_DELAY + timedelta(minutes=1))
+                report.add("reconcile_too_early")
+                continue
+            except Exception as e:  # ReconcileError и все неожиданное: состояние не меняем, «не найдено» не делаем
+                self._set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, last_reason=_reason(e))
+                report.add("reconcile_error" if isinstance(e, ReconcileError) else "reconcile_crash")
+                continue
+            self._apply_reconcile(pub, result, now, report)
+
+    def _set(self, pub, now, **values) -> bool:
+        with self._sessions() as db, db.begin():
+            return bool(db.execute(
+                update(Publication).where(Publication.id == pub.id, Publication.attempt_id == pub.attempt_id,
+                                          Publication.status == "unknown")
+                .values(updated_at=now, **values)).rowcount)
+
+    def _unknown_needs_human(self, pub, now, reason, report) -> None:
+        if self._set(pub, now, needs_human=True, alert_pending=True, last_reason=reason[:300]):
+            report.add("needs_human")
+
+    def _apply_reconcile(self, pub, result, now, report) -> None:
+        if result.outcome == FOUND and result.post is not None:
+            ok = self._set(pub, now, status="published", external_id=result.post.external_id[:255],
+                           url=result.post.url[:1000], published_sha256=pub.attempt_sha256, published_at=now,
+                           needs_human=False, last_reason="reconciled_found")  # оповещение об unknown не снимаем
+            report.add("reconciled_found" if ok else "reconcile_stale_row")
+            if ok:
+                self._audit(pub.client_id, "publication_published", pub.id, now, via="reconcile")
+        elif result.outcome == NOT_FOUND:
+            if pub.auto_retries_from_unknown >= MAX_AUTO_FROM_UNKNOWN:
+                self._unknown_needs_human(pub, now, "not_found_again_after_auto_retry", report)
+                return
+            ok = self._set(pub, now, status="pending", attempt_id=None, attempts=0, not_before=None,
+                           auto_retries_from_unknown=Publication.auto_retries_from_unknown + 1,
+                           last_reason="reconciled_not_found")
+            report.add("reconciled_not_found" if ok else "reconcile_stale_row")
+        elif result.outcome == AMBIGUOUS:
+            self._unknown_needs_human(pub, now, ("ambiguous: " + result.detail)[:300], report)
+        else:
+            self._unknown_needs_human(pub, now, "reconcile_bad_outcome", report)
+
+    def _audit(self, client_id, action, pub_id, now, **detail) -> None:
+        with self._sessions() as db, db.begin():
+            audit(db, client_id, action, role="system", object_id=pub_id, now=now, **detail)
+
+    # ---------- 3. захват ----------
+    def claim(self, client_id, adapters: dict, report: RunReport) -> Claimed | None:
+        now = self._clock()
+        with self._sessions() as db, db.begin():
+            lock_client(db, client_id)
+            client = db.get(Client, client_id, populate_existing=True)
+            if client is None or client.publishing_paused_at is not None:
+                report.add("paused" if client is not None else "no_client")
+                return None
+            rows = db.execute(
+                select(Publication, Article, ArticleVariant)
+                .join(Article, Article.id == Publication.article_id)
+                .outerjoin(ArticleVariant, ArticleVariant.id == Publication.variant_id)
+                .where(Publication.client_id == client_id, Publication.status == "pending",
+                       Publication.channel.in_(list(adapters)),
+                       or_(Publication.not_before.is_(None), Publication.not_before <= now),
+                       Article.client_id == client_id, Article.status == "approved",
+                       Article.approved_sha256 == Article.content_sha256,
+                       or_(Article.publish_after.is_(None), Article.publish_after <= now))
+                .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
+                          Publication.channel)
+                .execution_options(populate_existing=True)
+            ).all()
+            used: dict[str, int] = {}
+            for pub, art, var in rows:
+                limit = client.site_daily_limit if pub.channel == "site" else client.channel_daily_limit
+                if pub.channel not in used:
+                    used[pub.channel] = self._used(db, client_id, pub.channel, now)
+                if used[pub.channel] >= limit:
+                    report.add("limit")
+                    continue
+                adapter = adapters[pub.channel]
+                target = adapter.target()
+                if pub.target and pub.target != target:
+                    self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)
+                    continue
+                built = self._build(db, client_id, pub, art, var, now)
+                if built is None:
+                    report.add("variant_waits_for_site")
+                    continue
+                if isinstance(built, str):
+                    self._fail_in_claim(db, pub, now, built, report)
+                    continue
+                item, sha = built
+                attempt_id = uuid.uuid4()
+                done = db.execute(
+                    update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
+                    .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
+                            attempt_sha256=sha, target=target[:255], reconcile_after=None, needs_human=False,
+                            updated_at=now)
+                ).rowcount
+                if done != 1:
+                    continue
+                report.add("claimed")
+                return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item, sha)
+            return None
+
+    @staticmethod
+    def _used(db: Session, client_id, channel: str, now: datetime) -> int:
+        return db.scalar(select(func.count()).select_from(Publication).where(
+            Publication.client_id == client_id, Publication.channel == channel, Publication.status.in_(COUNTED),
+            Publication.attempt_started_at > now - WINDOW))
+
+    def _build(self, db, client_id, pub, art, var, now):
+        """(Outgoing, sha256) или None (вариант ждет статью на сайте) или строка причины failed."""
+        published_on = now.date().isoformat()
+        if pub.channel == "site":
+            return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
+                            published_on=published_on), art.content_sha256
+        if var is None or var.article_id != art.id or var.approved_sha256 is None \
+                or var.approved_sha256 != var.content_sha256:
+            return None
+        site_pub = db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == "site"))
+        if site_pub is None or site_pub.status != "published" or not site_pub.url:
+            return None
+        site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
+        try:
+            text = render_variant(var.body, article_url=site_pub.url, site_url=site_url, key=pub.idempotency_key,
+                                  channel=pub.channel, secret=self._secret)
+            item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title, body=text,
+                            published_on=published_on, article_url=site_pub.url)
+        except (VariantError, ValueError) as e:
+            return "variant: " + str(e)[:200]
+        return item, sha256_text(text)
+
+    def _fail_in_claim(self, db, pub, now, reason, report) -> None:
+        db.execute(update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
+                   .values(status="failed", needs_human=True, alert_pending=True, last_reason=reason[:300],
+                           updated_at=now))
+        audit(db, pub.client_id, "publication_failed", role="system", object_id=pub.id, now=now, reason=reason[:300])
+        report.add("failed_before_call")
+
+    # ---------- 4. вызов и итог ----------
+    def publish_claimed(self, c: Claimed, adapter, report: RunReport) -> str:
+        if c.channel != "site":
+            try:
+                page_ok = bool(self._page_ok and self._page_ok(c.item.article_url))
+            except Exception:
+                page_ok = False
+            if not page_ok:  # запрос не уходил: обратно в очередь без траты попытки; сутки без ответа 200: failed
+                if c.page_checks + 1 >= MAX_PAGE_CHECKS:
+                    return self._outcome(c, "failed", report, last_reason="article_page_not_ok_24h",
+                                         page_checks=c.page_checks + 1)
+                self._finish(c, status="pending", where_status=("publishing",), attempt_id=None,
+                             page_checks=c.page_checks + 1, not_before=self._clock() + PAGE_RETRY,
+                             last_reason="article_page_not_ok")
+                report.add("page_not_ok")
+                return "pending"
+        try:
+            post = adapter.publish(c.item)
+        except NotSent as e:
+            now = self._clock()
+            if c.attempts + 1 >= MAX_ATTEMPTS:
+                return self._outcome(c, "failed", report, last_reason=_reason(e), attempts=c.attempts + 1)
+            pause = max(60 * 2 ** c.attempts, int(getattr(e, "retry_after", None) or 0))
+            return self._outcome(c, "pending", report, last_reason=_reason(e), attempts=c.attempts + 1,
+                                 attempt_id=None, not_before=now + timedelta(seconds=min(pause, 3600)))
+        except Rejected as e:
+            return self._outcome(c, "failed", report, last_reason=_reason(e))
+        except Unknown as e:
+            return self._outcome(c, "unknown", report, last_reason=_reason(e))
+        except Exception as e:  # ошибка в коде адаптера после возможной отправки: считаем, что пост мог выйти
+            return self._outcome(c, "unknown", report, last_reason=_reason(e))
+        if not getattr(post, "url", "") :
+            return self._outcome(c, "unknown", report, last_reason="published_without_url")
+        return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+                             published_sha256=c.sha256, published_at=self._clock(), last_reason="")
+
+    def _outcome(self, c: Claimed, status: str, report: RunReport, **values) -> str:
+        alert = status in ("failed", "unknown")
+        where = ("publishing", "unknown") if status == "published" else ("publishing",)
+        if status == "unknown":
+            values["reconcile_after"] = c.attempt_started_at + RECONCILE_DELAY
+        if alert:
+            values["alert_pending"] = True  # published не снимает неотправленное оповещение об unknown этой попытки
+        ok = self._finish(c, status=status, where_status=where, needs_human=False, **values)
+        if not ok:
+            report.add("late_result_" + status)
+            if status == "published":  # итог своей попытки не записался: человек должен знать про пост
+                self._safe_notify("Публикация %s: пост вышел (%s), но строку уже изменили; проверьте вручную"
+                                  % (c.item.key, values.get("url", "")))
+            return "late"
+        report.add(status)
+        if status in ("published", "failed", "unknown"):
+            self._audit(c.client_id, "publication_" + status, c.publication_id, self._clock(),
+                        reason=values.get("last_reason", ""))
+        return status
+
+    def _finish(self, c: Claimed, *, status: str, where_status, **values) -> bool:
+        now = self._clock()
+        with self._sessions() as db, db.begin():
+            return db.execute(
+                update(Publication).where(Publication.id == c.publication_id, Publication.attempt_id == c.attempt_id,
+                                          Publication.status.in_(where_status))
+                .values(status=status, updated_at=now, **values)).rowcount == 1
+
+    # ---------- 5. оповещения ----------
+    def _safe_notify(self, message: str) -> bool:
+        try:
+            self._notify(message)
+            return True
+        except Exception:
+            return False
+
+    def send_alerts(self, report: RunReport) -> None:
+        with self._sessions() as db:
+            rows = db.execute(
+                select(Publication.id, Publication.status, Publication.last_reason, Publication.channel, Client.slug,
+                       Article.slug)
+                .join(Client, Client.id == Publication.client_id).join(Article, Article.id == Publication.article_id)
+                .where(Publication.alert_pending.is_(True)).order_by(Publication.updated_at)
+            ).all()
+        for pub_id, status, reason, channel, client_slug, article_slug in rows:
+            if status == "unknown":
+                what = "результат неизвестен, пост мог выйти; автоповтора нет"
+            elif status == "failed":
+                what = "не опубликовано, повтор только вручную"
+            elif reason == "reconciled_found":
+                what = "был сбой (unknown), сверка нашла пост, повтора не было"
+            elif status == "published":
+                what = "был сбой (unknown), сверка поста не нашла, повтор прошел, пост опубликован"
+            else:
+                what = "был сбой (unknown), сверка поста не нашла, публикация будет повторена автоматически один раз"
+            message = "Публикация %s/%s [%s]: %s. Причина: %s" % (client_slug, article_slug, channel, what, reason)
+            if not self._safe_notify(message):
+                report.add("alert_failed")
+                continue
+            with self._sessions() as db, db.begin():
+                db.execute(update(Publication).where(Publication.id == pub_id, Publication.status == status,
+                                                     Publication.last_reason == reason)
+                           .values(alert_pending=False))
+            report.add("alert_sent")
+
+
+def blog_export_map(db: Session, client_id) -> dict[str, str]:
+    """Карта slug -> sha256 файла для генератора блога на поддомене (#105): только вышедшие через публикатор статьи.
+    Генератор публикует статью, только если sha256 файла совпал (правка после согласования не уходит)."""
+    rows = db.execute(
+        select(Article.slug, Publication.published_sha256)
+        .join(Publication, Publication.article_id == Article.id)
+        .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
+               Publication.status == "published", Publication.published_sha256.is_not(None))
+    ).all()
+    return {slug: sha for slug, sha in rows}

@@ -1,0 +1,981 @@
+"""Публикатор #95: инварианты решения 19 (без дублей), согласованная версия (33), пауза и предел (35), каналы (42).
+
+Тесты на настоящем PostgreSQL (блокировки и условные UPDATE), площадка поддельная. Время задает FakeClock.
+"""
+import hashlib
+import threading
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import func, select, text
+
+from echo_api.database import session_factory
+from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.publishing import content as c
+from echo_api.publishing.base import (
+    AMBIGUOUS,
+    FOUND,
+    NOT_FOUND,
+    RECONCILE_MIN_DELAY,
+    NotSent,
+    Published,
+    Reconciled,
+    ReconcileError,
+    ReconcileTooEarly,
+    Rejected,
+    Unknown,
+)
+from echo_api.publishing.marker import (
+    MarkerSecretMissing,
+    channel_key,
+    host_belongs,
+    marker_secret_from_env,
+    token,
+)
+from echo_api.publishing.publisher import Publisher, blog_export_map
+
+SECRET = b"s" * 32
+T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+MERGE = "a" * 40
+
+
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+class FakeClock:
+    def __init__(self, t=T0):
+        self.t = t
+        self._lock = threading.Lock()
+
+    def __call__(self):
+        with self._lock:
+            return self.t
+
+    def advance(self, **kw):
+        with self._lock:
+            self.t += timedelta(**kw)
+
+
+class Platform:
+    """Поддельная площадка: посты по ключу, сценарий поведения на каждый вызов."""
+
+    def __init__(self, script=None, delay=0.0):
+        self.posts = []  # (key, id)
+        self.calls = 0
+        self.script = list(script or [])
+        self.delay = delay
+        self.late = []  # ключи, пост по которым появится позже (сайт дописывает после обрыва)
+        self.lock = threading.Lock()
+
+    def add(self, key):
+        with self.lock:
+            pid = str(len(self.posts) + 1)
+            self.posts.append((key, pid))
+            return pid
+
+    def count(self, key=None):
+        return len([p for p in self.posts if key is None or p[0] == key])
+
+    def flush_late(self):
+        for key in self.late:
+            self.add(key)
+        self.late.clear()
+
+
+class FakeChannel:
+    platform = "fake"
+
+    def __init__(self, plat, channel="site", target="kuhni.ru", auto=True, ready=""):
+        self.p, self.channel, self._target, self.auto_reconcile, self._ready = plat, channel, target, auto, ready
+        self.reconciles = 0
+        self.items = []
+
+    def target(self):
+        return self._target
+
+    def ready(self):
+        return self._ready
+
+    def publish(self, item):
+        with self.p.lock:
+            self.p.calls += 1
+            how = self.p.script.pop(0) if self.p.script else "ok"
+        self.items.append(item)
+        if self.p.delay:
+            time.sleep(self.p.delay)
+        if how == "ok":
+            pid = self.p.add(item.key)
+            return Published(pid, "https://kuhni.ru/%s/" % item.slug, "publish")
+        if how == "timeout_after_accept":
+            self.p.add(item.key)
+            raise Unknown("ReadTimeout")
+        if how == "late":
+            self.p.late.append(item.key)
+            raise Unknown("ReadTimeout")
+        if how == "crash_after_accept":
+            self.p.add(item.key)
+            raise SystemExit("процесс убит")
+        if how == "notsent":
+            raise NotSent("ConnectError")
+        if how == "429":
+            raise NotSent("429", retry_after=5)
+        if how == "reject":
+            raise Rejected("401")
+        if how == "bug":
+            raise KeyError("ошибка в адаптере")
+        raise AssertionError(how)
+
+    def reconcile(self, item, *, attempt_started_at, now):
+        self.reconciles += 1
+        if now < attempt_started_at + timedelta(seconds=RECONCILE_MIN_DELAY):
+            raise ReconcileTooEarly("рано")
+        if getattr(self.p, "reconcile_error", False):
+            raise ReconcileError("сеть")
+        mine = [pid for key, pid in self.p.posts if key == item.key]
+        if len(mine) == 1:
+            return Reconciled(FOUND, Published(mine[0], "https://kuhni.ru/%s/" % item.slug, "publish"))
+        if not mine and getattr(self.p, "similar", False):
+            return Reconciled(AMBIGUOUS, detail="slug-2 без ключа")
+        if not mine:
+            return Reconciled(NOT_FOUND)
+        return Reconciled(AMBIGUOUS, detail="два поста с ключом")
+
+    def close(self):
+        pass
+
+
+class Source:
+    def __init__(self, **channels):
+        self.channels = channels
+
+    def get(self, db, client_id, channel):
+        ch = self.channels.get(channel)
+        if callable(ch) and not isinstance(ch, FakeChannel):
+            return ch(client_id)
+        return ch
+
+
+class Alerts(list):
+    fail = False
+
+    def __call__(self, message):
+        if self.fail:
+            raise RuntimeError("telegram недоступен")
+        self.append(message)
+
+
+# ---------- данные ----------
+
+def make_client(db, slug="kuhni", site="https://kuhni.ru", **kw):
+    cl = Client(id=uuid.uuid4(), name=slug, slug=slug, **kw)
+    db.add(cl)
+    db.flush()
+    db.add(Site(client_id=cl.id, url=site, engine="wordpress"))
+    db.commit()
+    return cl.id
+
+
+def make_user(db, uid="u1"):
+    u = AppUser(id=uuid.uuid4(), yandex_uid=uid, yandex_login=uid, display_name=uid)
+    db.add(u)
+    db.commit()
+    return u.id
+
+
+def imp(db, client_id, slug="kak-vybrat", body="v1", variants=(), now=T0):
+    item = c.ImportedArticle(slug=slug, title="Как выбрать кухню: таблица размеров", html="<p>%s</p>" % body,
+                             content_sha256=sha(slug + body), merge_sha=MERGE, variants=tuple(variants))
+    r = c.import_article(db, client_id, item, now=now)
+    db.commit()
+    return r
+
+
+def variant(channel="tg", body="Анонс статьи {{article_url}}"):
+    return c.ImportedVariant(channel=channel, body=body, content_sha256=sha(channel + body))
+
+
+def approve(db, client_id, article_id, user=None, now=T0):
+    art = db.get(Article, article_id, populate_existing=True)
+    assert c.approve_article(db, client_id, article_id, art.content_sha256, user_id=user, role="client", now=now)
+    db.commit()
+
+
+def new_article(db, client_id, slug="kak-vybrat", body="v1", variants=(), publish_after=None):
+    r = imp(db, client_id, slug, body, variants)
+    approve(db, client_id, r.article_id)
+    if publish_after is not None:
+        db.get(Article, r.article_id).publish_after = publish_after
+        db.commit()
+    return r.article_id
+
+
+def pub(db, article_id, channel="site"):
+    return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == channel)
+                     .execution_options(populate_existing=True))
+
+
+def publisher(source, clock, alerts=None, **kw):
+    return Publisher(session_factory(), source, alerts if alerts is not None else Alerts(), secret=SECRET,
+                     clock=clock, **kw)
+
+
+# ---------- согласованная версия (решение 33) ----------
+
+def test_text_changed_after_approval_is_not_published_and_returns_to_review(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, body="v1")
+    r = imp(db, cid, body="v2")
+    assert r.status == "updated"
+    art = db.get(Article, aid, populate_existing=True)
+    assert art.status == "in_review" and art.approved_sha256 is None
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 0 and pub(db, aid).status == "pending"
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "article_content_changed"))
+
+
+def test_approval_of_stale_version_is_refused(db):
+    cid = make_client(db)
+    r = imp(db, cid, body="v1")
+    old = db.get(Article, r.article_id).content_sha256
+    imp(db, cid, body="v2")
+    assert not c.approve_article(db, cid, r.article_id, old, user_id=None, role="client", now=T0)
+
+
+def test_same_hash_reimport_does_nothing_and_no_second_publication(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    assert imp(db, cid).status == "unchanged"
+    assert db.scalar(select(func.count()).select_from(Publication).where(Publication.article_id == aid)) == 1
+    assert db.get(Article, aid, populate_existing=True).status == "approved"
+
+
+@pytest.mark.parametrize("status", ["publishing", "unknown", "published"])
+def test_new_hash_refused_when_publication_started(db, status):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    p = pub(db, aid)
+    p.status, p.attempt_id, p.attempt_started_at, p.heartbeat_at = status, uuid.uuid4(), T0, T0
+    db.commit()
+    r = imp(db, cid, body="v2")
+    assert r.status == "refused" and r.reason == "article_" + status
+    art = db.get(Article, aid, populate_existing=True)
+    assert art.content_sha256 == sha("kak-vybrat" + "v1") and art.status == "approved"
+
+
+def test_published_version_hash_is_recorded(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    publisher(Source(site=FakeChannel(Platform())), FakeClock()).run_once()
+    p = pub(db, aid)
+    assert p.status == "published" and p.published_sha256 == db.get(Article, aid).content_sha256
+    assert p.idempotency_key == "echo-%s-%s" % (cid, aid)
+
+
+# ---------- пауза и предел (решение 35) ----------
+
+def test_pause_of_client_a_does_not_stop_client_b(db):
+    a, b = make_client(db, "a", "https://a.ru"), make_client(db, "b", "https://b.ru")
+    u = make_user(db)
+    aa, bb = new_article(db, a), new_article(db, b)
+    assert c.set_pause(db, a, user_id=u, role="client", reason="проверяем тексты", now=T0)
+    db.commit()
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert pub(db, aa).status == "pending" and pub(db, bb).status == "published" and plat.calls == 1
+
+
+def test_two_publishers_during_pause_publish_nothing(db):
+    cid = make_client(db)
+    u = make_user(db)
+    for i in range(4):
+        new_article(db, cid, slug="st-%d" % i)
+    c.set_pause(db, cid, user_id=u, role="admin", reason="сбой качества", now=T0)
+    db.commit()
+    plat, clock = Platform(), FakeClock()
+    run_parallel([publisher(Source(site=FakeChannel(plat)), clock) for _ in range(2)])
+    assert plat.calls == 0
+
+
+def run_parallel(publishers):
+    barrier = threading.Barrier(len(publishers))
+    errors = []
+
+    def go(p):
+        try:
+            barrier.wait()
+            p.run_once()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=go, args=(p,)) for p in publishers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert not errors, errors
+
+
+def posts_per_window(db, cid, channel="site"):
+    times = sorted(db.scalars(select(Publication.attempt_started_at).where(
+        Publication.client_id == cid, Publication.channel == channel, Publication.status == "published")))
+    return max((len([t for t in times if s <= t < s + timedelta(hours=24)]) for s in times), default=0), len(times)
+
+
+def test_ten_overdue_after_pause_go_out_at_most_two_per_day_even_with_parallel_runs(db):
+    cid = make_client(db)
+    u = make_user(db)
+    c.set_pause(db, cid, user_id=u, role="client", reason="отпуск", now=T0)
+    db.commit()
+    for i in range(10):
+        new_article(db, cid, slug="st-%d" % i, publish_after=T0 - timedelta(days=10 - i))
+    clock = FakeClock(T0 + timedelta(days=3))
+    assert c.clear_pause(db, cid, user_id=u, role="client", now=clock())
+    db.commit()
+    plat = Platform(delay=0.01)
+    for _ in range(6 * 24):  # шесть суток, запуск каждый час, по два публикатора сразу
+        run_parallel([publisher(Source(site=FakeChannel(plat)), clock) for _ in range(2)])
+        clock.advance(hours=1)
+    worst, total = posts_per_window(db, cid)
+    assert worst <= 2 and total == 10 and plat.count() == 10
+
+
+def test_resume_does_not_release_a_batch(db):
+    cid = make_client(db)
+    u = make_user(db)
+    for i in range(5):
+        new_article(db, cid, slug="st-%d" % i, publish_after=T0 - timedelta(days=5))
+    c.set_pause(db, cid, user_id=u, role="client", reason="пауза", now=T0)
+    db.commit()
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 0
+    c.clear_pause(db, cid, user_id=u, role="client", now=T0)
+    db.commit()
+    for _ in range(3):
+        publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 2
+
+
+def test_pause_cleared_only_by_author_or_admin(db):
+    cid = make_client(db)
+    u1, u2 = make_user(db, "u1"), make_user(db, "u2")
+    c.set_pause(db, cid, user_id=u1, role="client", reason="пауза", now=T0)
+    db.commit()
+    with pytest.raises(c.ContentError):
+        c.clear_pause(db, cid, user_id=u2, role="client", now=T0)
+    db.rollback()
+    c.set_pause(db, cid, user_id=None, role="admin", reason="админ", now=T0)  # уже стоит: ничего
+    assert c.clear_pause(db, cid, user_id=u2, role="admin", now=T0)
+    db.commit()
+    assert db.get(Client, cid, populate_existing=True).publishing_paused_at is None
+
+
+def test_pause_waits_for_claim_lock(db):
+    """Пауза, поставленная во время захвата, ждет конца транзакции захвата: проверка условий и переход не расходятся."""
+    cid = make_client(db)
+    u = make_user(db)
+    new_article(db, cid)
+    entered, release = threading.Event(), threading.Event()
+    order = []
+
+    class Slow(FakeChannel):
+        def target(self):  # вызывается внутри транзакции захвата под блокировкой клиента
+            entered.set()
+            release.wait(10)
+            order.append("claim")
+            return "kuhni.ru"
+
+    plat = Platform()
+    p = publisher(Source(site=Slow(plat)), FakeClock())
+    t = threading.Thread(target=p.run_once)
+    t.start()
+    assert entered.wait(10)
+
+    def pause():
+        with session_factory()() as s:
+            c.set_pause(s, cid, user_id=u, role="client", reason="стоп", now=T0)
+            s.commit()
+            order.append("pause")
+
+    t2 = threading.Thread(target=pause)
+    t2.start()
+    time.sleep(0.3)
+    assert order == []  # пауза ждет блокировку
+    release.set()
+    t.join(10)
+    t2.join(10)
+    assert order == ["claim", "pause"] and plat.calls == 1
+
+
+def test_parallel_claims_do_not_exceed_limit(db):
+    """Первый публикатор посчитал предел и держит транзакцию захвата; второй тем временем другую статью не берет."""
+    cid = make_client(db, site_daily_limit=1)
+    new_article(db, cid, slug="st-1")
+    new_article(db, cid, slug="st-2")
+    entered, release = threading.Event(), threading.Event()
+    plat = Platform()
+
+    class Slow(FakeChannel):
+        def target(self):
+            entered.set()
+            release.wait(10)
+            return "kuhni.ru"
+
+    a = threading.Thread(target=publisher(Source(site=Slow(plat)), FakeClock()).run_once)
+    a.start()
+    assert entered.wait(10)
+    b = threading.Thread(target=publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once)
+    b.start()
+    time.sleep(0.3)
+    release.set()
+    a.join(10)
+    b.join(10)
+    assert plat.calls == 1
+
+
+def test_daily_limit_setting_zero_stops_site(db):
+    cid = make_client(db, site_daily_limit=0)
+    new_article(db, cid)
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert plat.calls == 0
+
+
+def test_calendar_date_in_future_waits(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, publish_after=T0 + timedelta(days=1))
+    plat, clock = Platform(), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 0
+    clock.advance(days=1)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub(db, aid).status == "published"
+
+
+# ---------- инварианты решения 19 ----------
+
+def test_inv1_timeout_after_accept_is_one_post_published_after_reconcile(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["timeout_after_accept"]), FakeClock(), Alerts()
+    ch = FakeChannel(plat)
+    publisher(Source(site=ch), clock, alerts).run_once()
+    assert pub(db, aid).status == "unknown" and len(alerts) == 1
+    clock.advance(minutes=5)
+    publisher(Source(site=ch), clock, alerts).run_once()
+    assert ch.reconciles == 0 and pub(db, aid).status == "unknown"  # раньше 10 минут сверки нет
+    clock.advance(minutes=6)
+    publisher(Source(site=ch), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "published" and plat.count() == 1 and plat.calls == 1 and len(alerts) == 1
+
+
+def test_inv1b_post_appearing_after_early_reconcile_is_still_one_post(db):
+    """Требование проверки PR 122: сайт дописывает пост после обрыва; ранняя сверка не дает ложного «нет»."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["late"]), FakeClock()
+    ch = FakeChannel(plat)
+    pb = publisher(Source(site=ch), clock)
+    pb.run_once()
+    # ранняя сверка напрямую (как будто кто-то вызвал ее раньше): адаптер отказывает, строка остается unknown
+    p = pub(db, aid)
+    p.reconcile_after = None
+    db.commit()
+    clock.advance(minutes=2)
+    ch_early = FakeChannel(plat)
+    publisher(Source(site=ch_early), clock).run_once()
+    assert pub(db, aid).status == "unknown"
+    plat.flush_late()  # пост появился на сайте после ранней сверки
+    clock.advance(minutes=9)
+    publisher(Source(site=ch), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1 and plat.calls == 1
+
+
+def test_inv2_crash_between_call_and_write_is_not_repeated_without_reconcile(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["crash_after_accept"]), FakeClock(), Alerts()
+    with pytest.raises(SystemExit):
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert pub(db, aid).status == "publishing"
+    clock.advance(minutes=3)
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()  # heartbeat еще свежий: не трогаем
+    assert pub(db, aid).status == "publishing" and plat.calls == 1
+    clock.advance(minutes=8)
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()  # 11 минут: unknown, сразу сверка (10 минут)
+    p = pub(db, aid)
+    assert p.status == "published" and plat.count() == 1 and plat.calls == 1
+    assert len(alerts) == 1 and "сверка нашла пост" in alerts[0]
+
+
+def test_inv3_two_publishers_one_post_per_article(db):
+    cid = make_client(db)
+    ids = [new_article(db, cid, slug="st-%d" % i) for i in range(2)]
+    plat, clock = Platform(delay=0.05), FakeClock()
+    run_parallel([publisher(Source(site=FakeChannel(plat)), clock) for _ in range(4)])
+    assert plat.calls == 2 and all(plat.count(pub(db, a).idempotency_key) == 1 for a in ids)
+
+
+def test_inv4_failed_is_not_retried_and_manual_retry_makes_one_post(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["reject"]), FakeClock(), Alerts()
+    for _ in range(3):
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+        clock.advance(hours=1)
+    assert pub(db, aid).status == "failed" and plat.calls == 1 and len(alerts) == 1
+    assert c.retry_failed(db, cid, pub(db, aid).id, user_id=u, role="client", now=clock())
+    db.commit()
+    for _ in range(3):
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1 and plat.calls == 2
+
+
+def test_inv5_human_channel_unknown_is_never_retried_without_human(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["timeout_after_accept"]), FakeClock()
+    ch = FakeChannel(plat, auto=False)
+    for _ in range(5):
+        publisher(Source(site=ch), clock).run_once()
+        clock.advance(hours=6)
+    assert pub(db, aid).status == "unknown" and plat.calls == 1 and ch.reconciles == 0
+    with pytest.raises(c.ContentError):  # «не вышло» без подтверждения не принимается
+        c.resolve_unknown(db, cid, pub(db, aid).id, "not_published", user_id=u, role="client", now=clock())
+    assert c.resolve_unknown(db, cid, pub(db, aid).id, "published", user_id=u, role="client", now=clock(),
+                             url="https://t.me/kuhni/12")
+    db.commit()
+    p = pub(db, aid)
+    assert p.status == "published" and p.published_sha256 == db.get(Article, aid).content_sha256
+
+
+def test_inv6_ambiguous_slug_stays_unknown_for_human(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["late"]), FakeClock(), Alerts()
+    plat.similar = True
+    ch = FakeChannel(plat)
+    publisher(Source(site=ch), clock, alerts).run_once()
+    clock.advance(minutes=11)
+    for _ in range(3):
+        publisher(Source(site=ch), clock, alerts).run_once()
+        clock.advance(hours=1)
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and plat.calls == 1 and ch.reconciles == 1
+    assert len(alerts) == 2 and "ambiguous" in alerts[1]
+
+
+def test_inv8_429_at_most_three_attempts_then_failed(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["429"] * 10), FakeClock(), Alerts()
+    for _ in range(10):
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+        clock.advance(hours=1)
+    assert plat.calls == 3 and pub(db, aid).status == "failed" and len(alerts) == 1
+
+
+def test_notsent_then_success_is_one_post(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["notsent"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "pending" and p.attempts == 1 and p.not_before > clock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 1  # пауза после NotSent
+    clock.advance(minutes=5)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1
+
+
+def test_not_found_allows_one_auto_retry_then_human(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["notsent_but_unknown"] if False else ["late", "late"]), FakeClock(), Alerts()
+    ch = FakeChannel(plat)
+    publisher(Source(site=ch), clock, alerts).run_once()
+    clock.advance(minutes=11)
+    publisher(Source(site=ch), clock, alerts).run_once()  # not_found -> pending -> вторая попытка -> снова unknown
+    assert plat.calls == 2 and pub(db, aid).status == "unknown"
+    clock.advance(minutes=11)
+    for _ in range(3):
+        publisher(Source(site=ch), clock, alerts).run_once()
+        clock.advance(hours=1)
+    p = pub(db, aid)
+    assert plat.calls == 2 and p.status == "unknown" and p.needs_human
+    assert p.last_reason == "not_found_again_after_auto_retry"
+
+
+def test_reconcile_error_keeps_unknown_without_extra_alerts(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["late"]), FakeClock(), Alerts()
+    plat.reconcile_error = True
+    for _ in range(6):
+        clock.advance(minutes=31)
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert pub(db, aid).status == "unknown" and plat.calls == 1 and len(alerts) == 1
+
+
+def test_unexpected_adapter_exception_is_unknown_not_retry(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["bug"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat, auto=False)), clock).run_once()
+    assert pub(db, aid).status == "unknown"
+
+
+def test_changed_target_fails_instead_of_posting_elsewhere(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["notsent"]), FakeClock(), Alerts()
+    publisher(Source(site=FakeChannel(plat, target="old.kuhni.ru")), clock, alerts).run_once()
+    clock.advance(hours=1)
+    publisher(Source(site=FakeChannel(plat, target="new.kuhni.ru")), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "failed" and "target_changed" in p.last_reason and plat.calls == 1
+    c.retry_failed(db, cid, p.id, user_id=u, role="admin", now=clock())
+    db.commit()
+    publisher(Source(site=FakeChannel(plat, target="new.kuhni.ru")), clock, alerts).run_once()
+    assert pub(db, aid).status == "published"
+
+
+def test_not_ready_adapter_takes_nothing(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat, ready="tilda_halted")), FakeClock()).run_once()
+    assert plat.calls == 0 and pub(db, aid).status == "pending"
+
+
+# ---------- оповещения ----------
+
+def test_alert_failure_keeps_state_and_is_resent_once(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["reject"]), FakeClock(), Alerts()
+    alerts.fail = True
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "failed" and p.alert_pending
+    alerts.fail = False
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert len(alerts) == 1 and not pub(db, aid).alert_pending
+    assert "kuhni/kak-vybrat" in alerts[0] and "<p>" not in alerts[0]
+
+
+# ---------- каналы (решение 42) ----------
+
+def test_variant_waits_for_site_then_goes_with_token_link(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    art = db.get(Article, aid)
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    plat_site, plat_tg, clock = Platform(), Platform(), FakeClock()
+    tg = FakeChannel(plat_tg, channel="tg", target="-1001234567", auto=False)
+    source = Source(site=FakeChannel(plat_site), tg=tg)
+    publisher(source, clock, page_ok=lambda url: True).run_once()
+    assert plat_tg.calls == 0  # вариант не согласован
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    db.commit()
+    publisher(source, clock, page_ok=lambda url: True).run_once()
+    assert plat_tg.calls == 1 and pub(db, aid).status == "published" and pub(db, aid, "tg").status == "published"
+    item = tg.items[0]
+    key = channel_key(cid, aid, "tg")
+    assert item.key == key and item.article_url == "https://kuhni.ru/%s/" % art.slug
+    assert item.body == ("Анонс статьи https://kuhni.ru/kak-vybrat/?utm_source=tg&utm_medium=social"
+                         "&utm_campaign=echo&utm_content=%s" % token(SECRET, key))
+    assert pub(db, aid, "tg").published_sha256 == sha(item.body)
+
+
+def test_variant_needs_page_ok_and_is_not_published_before_site(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    db.commit()
+    plat_tg, clock = Platform(), FakeClock()
+    source = Source(site=FakeChannel(Platform(["reject"])), tg=FakeChannel(plat_tg, channel="tg", auto=False))
+    publisher(source, clock).run_once()
+    assert pub(db, aid).status == "failed" and plat_tg.calls == 0
+    p = pub(db, aid)
+    p.status, p.url = "published", "https://kuhni.ru/kak-vybrat/"
+    db.commit()
+    publisher(source, clock).run_once()  # проверки страницы нет: вариант ждет
+    pt = pub(db, aid, "tg")
+    assert plat_tg.calls == 0 and pt.status == "pending" and pt.not_before > clock() and pt.attempts == 0
+
+
+def test_variant_with_foreign_article_host_fails_without_call(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://konkurent.ru/kak-vybrat/", T0 - timedelta(days=2)
+    db.commit()
+    plat_tg, alerts = Platform(), Alerts()
+    publisher(Source(tg=FakeChannel(plat_tg, channel="tg")), FakeClock(), alerts, page_ok=lambda u: True).run_once()
+    pt = pub(db, aid, "tg")
+    assert pt.status == "failed" and "foreign_host" in pt.last_reason and plat_tg.calls == 0 and len(alerts) == 1
+
+
+def test_article_change_resets_variants_and_variant_change_resets_only_itself(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg"), variant("vk")])
+    for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == aid)):
+        c.approve_variant(db, cid, aid, v.channel, v.content_sha256, user_id=None, role="client", now=T0)
+    db.commit()
+    imp(db, cid, variants=[variant("tg", "Новый анонс {{article_url}}"), variant("vk")])
+    vs = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == aid)
+                                           .execution_options(populate_existing=True))}
+    assert vs["tg"].approved_sha256 is None and vs["vk"].approved_sha256 == vs["vk"].content_sha256
+    assert db.get(Article, aid, populate_existing=True).status == "approved"
+    imp(db, cid, body="v2", variants=[variant("tg", "Новый анонс {{article_url}}"), variant("vk")])
+    vs = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == aid)
+                                           .execution_options(populate_existing=True))}
+    assert vs["vk"].approved_sha256 is None
+
+
+def test_channel_limit_is_separate_from_site_limit(db):
+    cid = make_client(db)
+    ids = [new_article(db, cid, slug="st-%d" % i, variants=[variant("tg")]) for i in range(3)]
+    for aid in ids:
+        v = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+        c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=None, role="client", now=T0)
+    db.commit()
+    plat_site, plat_tg, clock = Platform(), Platform(), FakeClock()
+    source = Source(site=FakeChannel(plat_site), tg=FakeChannel(plat_tg, channel="tg", auto=False))
+    for _ in range(3):
+        publisher(source, clock, page_ok=lambda u: True).run_once()
+    assert plat_site.calls == 2 and plat_tg.calls == 1  # сайт 2 в сутки, канал 1 в сутки по умолчанию
+
+
+def test_decline_channel_removes_unstarted_row(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    assert c.decline_channel(db, cid, aid, "tg", user_id=None, role="client", now=T0)
+    db.commit()
+    assert pub(db, aid, "tg") is None and imp(db, cid, variants=[variant("tg")]).status == "unchanged"
+    assert pub(db, aid, "tg") is None  # повторный импорт того же варианта строку не возвращает
+
+
+def test_variant_started_refuses_new_variant_hash(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    p = pub(db, aid, "tg")
+    p.status = "published"
+    db.commit()
+    r = imp(db, cid, variants=[variant("tg", "Другой {{article_url}}")])
+    assert r.status == "refused" and r.refused_channels == ("tg",)
+
+
+# ---------- секрет, токены, блог ----------
+
+def test_marker_secret_required_and_token_matches_wordpress_marker():
+    with pytest.raises(MarkerSecretMissing):
+        marker_secret_from_env({})
+    with pytest.raises(MarkerSecretMissing):
+        marker_secret_from_env({"ECHO_MARKER_SECRET": "c2hvcnQ"})
+    import base64
+
+    raw = base64.urlsafe_b64encode(SECRET).decode().rstrip("=")
+    assert marker_secret_from_env({"ECHO_MARKER_SECRET": raw}) == SECRET
+    from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
+
+    wp = WordPressAdapter(WordPressCredentials("https://kuhni.ru", "u", "aaaa bbbb cccc dddd eeee ffff"),
+                          marker_secret=SECRET)
+    key = "echo-%s-%s" % (uuid.uuid4(), uuid.uuid4())
+    assert wp._token(key) == token(SECRET, key)
+    wp.close()
+    with pytest.raises(ValueError):
+        Publisher(session_factory, Source(), secret=b"short")
+
+
+def test_host_belongs():
+    assert host_belongs("https://blog.kuhni.ru/a/", "https://www.kuhni.ru")
+    assert host_belongs("https://kuhni.ru/a/", "https://kuhni.ru")
+    assert not host_belongs("https://evilkuhni.ru/a/", "https://kuhni.ru")
+    assert not host_belongs("https://kuhni.ru.evil.com/a/", "https://kuhni.ru")
+
+
+def test_blog_channel_and_export_map(db):
+    from echo_api.publishing.channels import BlogChannel
+
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    new_article(db, cid, slug="drugaya", body="x")  # пока не вышла: в выгрузку не попадает
+    db.get(Client, cid).site_daily_limit = 1
+    db.commit()
+    publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock()).run_once()
+    p = pub(db, aid)
+    assert p.url == "https://blog.kuhni.ru/kak-vybrat/"
+    assert blog_export_map(db, cid) == {"kak-vybrat": db.get(Article, aid).content_sha256}
+
+
+def test_client_isolation_in_human_actions(db):
+    a, b = make_client(db, "a", "https://a.ru"), make_client(db, "b", "https://b.ru")
+    aid = new_article(db, a)
+    p = pub(db, aid)
+    p.status = "failed"
+    db.commit()
+    assert not c.retry_failed(db, b, p.id, user_id=None, role="admin", now=T0)
+    assert not c.approve_article(db, b, aid, db.get(Article, aid).content_sha256, user_id=None, role="client", now=T0)
+
+
+def test_schema_has_lock_function(db):
+    assert db.execute(text("SELECT pg_try_advisory_xact_lock(95, hashtext('x'))")).scalar() is True
+
+
+# ---------- прослойки площадок и запуск ----------
+
+def _out(channel="site"):
+    from echo_api.publishing.base import Outgoing
+
+    return Outgoing(key="echo-%s-%s" % (uuid.uuid4(), uuid.uuid4()), channel=channel, slug="kak-vybrat",
+                    title="Заголовок", body="<p>x</p>", published_on="2026-12-10")
+
+
+def test_wordpress_channel_passes_payload_and_reconcile_time():
+    from echo_api.publishing.channels import WordPressChannel
+
+    calls = []
+
+    class Stub:
+        def publish(self, payload):
+            calls.append(("publish", payload.key, payload.slug, payload.html))
+            return Published("7", "https://kuhni.ru/kak-vybrat/", "publish")
+
+        def reconcile(self, key, slug, *, attempt_started_at, now):
+            calls.append(("reconcile", key, slug, attempt_started_at, now))
+            return Reconciled(NOT_FOUND)
+
+        def close(self):
+            calls.append(("close",))
+
+    ch = WordPressChannel(Stub(), "https://www.Kuhni.ru/")
+    item = _out()
+    assert ch.target() == "www.kuhni.ru" and ch.auto_reconcile and ch.ready() == ""
+    assert ch.publish(item).external_id == "7"
+    ch.reconcile(item, attempt_started_at=T0, now=T0 + timedelta(minutes=11))
+    ch.close()
+    assert calls[0] == ("publish", item.key, "kak-vybrat", "<p>x</p>")
+    assert calls[1] == ("reconcile", item.key, "kak-vybrat", T0, T0 + timedelta(minutes=11)) and calls[2] == ("close",)
+
+
+@pytest.mark.parametrize("status,exc", [("retry", NotSent), ("failed", Rejected), ("unknown", Unknown)])
+def test_tilda_channel_maps_statuses_to_outcomes(tmp_path, status, exc):
+    from echo_api.publishers.base import PublishResult, Status
+    from echo_api.publishers.tilda import HaltFlag
+    from echo_api.publishing.channels import TildaChannel
+
+    halt = HaltFlag(tmp_path / "halt")
+    ch = TildaChannel(lambda: None, halt, "123")
+    ch._publisher.publish = lambda article: PublishResult(Status(status), reason="r")
+    with pytest.raises(exc):
+        ch.publish(_out())
+    assert not ch.auto_reconcile and ch.target() == "tilda:123" and ch.ready() == ""
+    halt.set("interface_changed")
+    assert ch.ready() == "tilda_halted"
+
+
+def test_tilda_channel_published_without_url_is_unknown(tmp_path):
+    from echo_api.publishers.base import PublishResult, Status
+    from echo_api.publishers.tilda import HaltFlag
+    from echo_api.publishing.channels import TildaChannel
+
+    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1")
+    ch._publisher.publish = lambda article: PublishResult(Status.PUBLISHED, external_id="9", url=None)
+    with pytest.raises(Unknown):
+        ch.publish(_out())
+    ch._publisher.publish = lambda article: PublishResult(Status.PUBLISHED, external_id="9", url="https://k.ru/tpost/9-a")
+    assert ch.publish(_out()).url == "https://k.ru/tpost/9-a"
+
+
+def test_cli_refuses_without_secret_and_run_publishes_nothing_live(db, monkeypatch, capsys):
+    import base64
+
+    from echo_api.publishing.__main__ import main
+
+    monkeypatch.delenv("ECHO_MARKER_SECRET", raising=False)
+    assert main(["run"]) == 2
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    monkeypatch.setenv("ECHO_MARKER_SECRET", base64.urlsafe_b64encode(SECRET).decode().rstrip("="))
+    assert main(["run"]) == 0
+    assert pub(db, aid).status == "pending"
+    assert main(["status"]) == 0 and "pending 1" in capsys.readouterr().out
+
+
+def test_broken_client_does_not_stop_others_or_alerts(db):
+    a, b = make_client(db, "a", "https://a.ru"), make_client(db, "b", "https://b.ru")
+    first, second = sorted([a, b])
+    aa = new_article(db, first)
+    p = pub(db, aa)
+    p.status, p.alert_pending, p.last_reason = "failed", True, "401"
+    db.commit()
+    bb = new_article(db, second, slug="drugaya")
+    plat, alerts = Platform(), Alerts()
+
+    def broken(client_id):
+        if client_id == first:
+            raise ValueError("неверный адрес сайта")
+        return FakeChannel(plat)
+
+    publisher(Source(site=broken), FakeClock(), alerts).run_once()
+    assert pub(db, bb).status == "published" and len(alerts) == 1
+
+
+def test_halt_during_run_stops_next_claims(db):
+    cid = make_client(db)
+    a1, a2 = new_article(db, cid, slug="st-1"), new_article(db, cid, slug="st-2")
+    plat = Platform(["reject"])
+    ch = FakeChannel(plat)
+    orig = ch.publish
+
+    def publish_and_halt(item):
+        ch._ready = "tilda_halted"
+        return orig(item)
+
+    ch.publish = publish_and_halt
+    alerts = Alerts()
+    publisher(Source(site=ch), FakeClock(), alerts).run_once()
+    assert plat.calls == 1 and len(alerts) == 1
+    assert sorted([pub(db, a1).status, pub(db, a2).status]) == ["failed", "pending"]
+
+
+def test_page_never_ok_fails_after_a_day_with_one_alert(db):
+    cid = make_client(db, channel_daily_limit=2)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url = "published", "https://kuhni.ru/kak-vybrat/"
+    db.commit()
+    plat, clock, alerts = Platform(), FakeClock(), Alerts()
+    for _ in range(30):
+        publisher(Source(tg=FakeChannel(plat, channel="tg")), clock, alerts, page_ok=lambda u: False).run_once()
+        clock.advance(hours=1)
+    pt = pub(db, aid, "tg")
+    assert pt.status == "failed" and pt.last_reason == "article_page_not_ok_24h" and plat.calls == 0
+    assert len(alerts) == 1
+
+
+def test_resolve_rejects_url_with_newline(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    p = pub(db, aid)
+    p.status = "unknown"
+    db.commit()
+    with pytest.raises(c.ContentError):
+        c.resolve_unknown(db, cid, p.id, "published", user_id=None, role="admin", now=T0, url="https://k.ru/p\n")

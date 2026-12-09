@@ -5,12 +5,16 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
+    SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -34,10 +38,24 @@ def _ts(**kw):
 
 class Client(Base):
     __tablename__ = "client"
+    __table_args__ = (
+        CheckConstraint("site_daily_limit BETWEEN 0 AND 2", name="ck_client_site_daily_limit"),
+        CheckConstraint("channel_daily_limit BETWEEN 0 AND 2", name="ck_client_channel_daily_limit"),
+        CheckConstraint("publishing_paused_role IS NULL OR publishing_paused_role IN ('client', 'admin')",
+                        name="ck_client_paused_role"),
+    )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = _ts(default=now)
+    # пауза публикаций клиента и пределы в сутки (решения 35, 42; публикатор #95)
+    publishing_paused_at: Mapped[datetime | None] = _ts(nullable=True)
+    publishing_paused_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    publishing_paused_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_paused_by"), nullable=True)
+    publishing_paused_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    site_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=2, server_default="2")
+    channel_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
 
 
 class AppUser(Base):
@@ -152,3 +170,118 @@ class Brief(Base):
     data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     updated_at: Mapped[datetime] = _ts(default=now)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+# ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43) ----------
+
+PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"
+CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen')"
+
+
+class Article(Base):
+    """Статья клиента из main. Текст неизменен для хеша: content_sha256 = sha256 исходного файла."""
+
+    __tablename__ = "article"
+    __table_args__ = (
+        UniqueConstraint("client_id", "slug", name="uq_article_client_slug"),
+        CheckConstraint("status IN ('in_review', 'approved', 'revision_requested', 'rejected')",
+                        name="ck_article_status"),
+        CheckConstraint("source IN ('import', 'api')", name="ck_article_source"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    slug: Mapped[str] = mapped_column(String(150))
+    title: Mapped[str] = mapped_column(String(300))
+    html: Mapped[str] = mapped_column(Text)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="in_review")
+    brief_sha: Mapped[str] = mapped_column(String(64), default="")
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    merge_sha: Mapped[str] = mapped_column(String(40))
+    source: Mapped[str] = mapped_column(String(16), default="import")
+    publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class ArticleVariant(Base):
+    """Вариант статьи под канал (раздел 14 CONTENT-QUALITY.md): шаблон с одной меткой {{article_url}}."""
+
+    __tablename__ = "article_variant"
+    __table_args__ = (
+        UniqueConstraint("article_id", "channel", name="uq_article_variant_channel"),
+        CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("article.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String(8))
+    body: Mapped[str] = mapped_column(Text)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class Publication(Base):
+    """Одна строка на статью и канал. Машина состояний: docs/ARCHITECTURE.md, «Публикация без дублей»."""
+
+    __tablename__ = "publication"
+    __table_args__ = (
+        UniqueConstraint("article_id", "channel", name="uq_publication_article_channel"),
+        UniqueConstraint("idempotency_key", name="uq_publication_key"),
+        CheckConstraint("status IN %s" % PUB_STATUSES, name="ck_publication_status"),
+        CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
+        CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),
+        CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
+                        " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
+        Index("ix_publication_client_status", "client_id", "status"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("article.id", ondelete="CASCADE"))
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("article_variant.id", ondelete="CASCADE"),
+                                                          nullable=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    idempotency_key: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0)
+    auto_retries_from_unknown: Mapped[int] = mapped_column(SmallInteger, default=0)
+    page_checks: Mapped[int] = mapped_column(SmallInteger, default=0)  # неудачных проверок страницы статьи
+    not_before: Mapped[datetime | None] = _ts(nullable=True)  # пауза после 429 или ошибки проверки страницы
+    attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    attempt_started_at: Mapped[datetime | None] = _ts(nullable=True)
+    heartbeat_at: Mapped[datetime | None] = _ts(nullable=True)
+    attempt_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # хеш того, что ушло в попытке
+    target: Mapped[str | None] = mapped_column(String(255), nullable=True)  # площадка первой попытки (хост, канал)
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    published_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    published_at: Mapped[datetime | None] = _ts(nullable=True)
+    reconcile_after: Mapped[datetime | None] = _ts(nullable=True)
+    last_reason: Mapped[str] = mapped_column(String(300), default="")
+    needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
+    alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class AuditLog(Base):
+    """Журнал действий по клиенту: согласование, пауза, решения человека, смена хеша при импорте. Без ПДн и текстов."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_client_at", "client_id", "created_at"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                             nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(16))  # client, admin, system
+    action: Mapped[str] = mapped_column(String(64))
+    object_id: Mapped[str] = mapped_column(String(64), default="")
+    detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    created_at: Mapped[datetime] = _ts(default=now)

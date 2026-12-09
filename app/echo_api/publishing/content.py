@@ -1,0 +1,302 @@
+"""Импорт статей, согласование, пауза клиента и решения человека по публикации (Issue #95, решения 33, 35, 42, 43).
+
+Все записи, от которых зависит условие публикации (хеши, согласование, пауза, строки publication), идут в транзакции
+под той же блокировкой клиента, что и захват строки публикатором (`lock_client`): проверка условий и переход
+`pending -> publishing` не могут разойтись с параллельной правкой. Функции не делают commit: его делает вызывающий код
+(маршрут, CLI, публикатор), блокировка держится до конца транзакции.
+"""
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.orm import Session
+
+from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication
+
+from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
+from .marker import ARTICLE_URL_MARK, channel_key
+
+LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+STARTED = ("publishing", "unknown", "published")  # пост мог выйти или вышел: новый текст не принимается
+ROLES = ("client", "admin", "system")
+
+
+class ContentError(ValueError):
+    pass
+
+
+def lock_client(db: Session, client_id) -> None:
+    """Блокировка клиента до конца транзакции. Совпадение hashtext у двух клиентов только лишний раз их упорядочит."""
+    db.execute(text("SELECT pg_advisory_xact_lock(:cls, hashtext(:cid))"), {"cls": LOCK_CLASS, "cid": str(client_id)})
+
+
+def audit(db: Session, client_id, action: str, *, role: str, user_id=None, object_id="", now: datetime,
+          **detail) -> None:
+    if role not in ROLES:
+        raise ContentError("роль")
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action,
+                    object_id=str(object_id), detail=detail, created_at=now))
+
+
+# ---------- импорт ----------
+
+@dataclass(frozen=True)
+class ImportedVariant:
+    channel: str
+    body: str            # текст варианта с одной меткой {{article_url}}
+    content_sha256: str  # sha256 файла варианта
+
+
+@dataclass(frozen=True)
+class ImportedArticle:
+    slug: str
+    title: str
+    html: str            # HTML статьи, одинаковый для людей и роботов
+    content_sha256: str  # sha256 файла статьи в main
+    merge_sha: str       # коммит main, из которого импортировали
+    brief_sha: str = ""
+    pr_number: int | None = None
+    variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
+
+    def __post_init__(self):
+        if not SLUG_RE.match(self.slug) or len(self.slug) > MAX_SLUG:
+            raise ContentError("slug")
+        if not self.title.strip() or not self.html.strip() or len(self.title) > 300:
+            raise ContentError("заголовок и текст")
+        if not SHA_RE.match(self.content_sha256) or not GIT_SHA_RE.match(self.merge_sha):
+            raise ContentError("хеш статьи или коммита")
+        channels = [v.channel for v in self.variants]
+        if len(set(channels)) != len(channels):
+            raise ContentError("канал повторяется")
+        for v in self.variants:
+            if v.channel == "site" or not CHANNEL_RE.match(v.channel) or not SHA_RE.match(v.content_sha256):
+                raise ContentError("вариант: канал или хеш")
+            if v.body.count(ARTICLE_URL_MARK) != 1:
+                raise ContentError("вариант: нужна ровно одна метка {{article_url}}")
+
+
+@dataclass(frozen=True)
+class ImportResult:
+    status: str          # created, unchanged, updated, refused
+    article_id: uuid.UUID | None = None
+    reason: str = ""
+    refused_channels: tuple[str, ...] = ()
+
+
+def _pub(db, article_id, channel):
+    return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == channel))
+
+
+def import_article(db: Session, client_id, item: ImportedArticle, *, now: datetime) -> ImportResult:
+    """Правила раздела 6 CONTENT-QUALITY.md: тот же хеш ничего не делает; другой хеш до публикации возвращает статью
+    в in_review и сбрасывает согласование статьи и всех вариантов; статья в publishing, unknown или published новый
+    хеш не принимает. Вариант с новым хешем сбрасывает только себя и не принимается, если его канал уже начат."""
+    lock_client(db, client_id)
+    art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
+    if art is None:
+        art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
+                      content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
+                      pr_number=item.pr_number, merge_sha=item.merge_sha, source="import", created_at=now,
+                      updated_at=now)
+        db.add(art)
+        db.flush()
+        db.add(Publication(client_id=client_id, article_id=art.id, channel="site",
+                           idempotency_key=channel_key(client_id, art.id, "site"), status="pending",
+                           attempts=0, auto_retries_from_unknown=0, last_reason="", needs_human=False,
+                           alert_pending=False, created_at=now, updated_at=now))
+        audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
+              merge_sha=item.merge_sha)
+        refused = _sync_variants(db, client_id, art, item, now, article_changed=False)
+        return ImportResult("created", art.id, refused_channels=refused)
+
+    site = _pub(db, art.id, "site")
+    article_changed = art.content_sha256 != item.content_sha256
+    if article_changed:
+        if site is not None and site.status in STARTED:
+            return ImportResult("refused", art.id, "article_%s" % site.status)
+        audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
+              old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None)
+        art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
+        art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+        art.status, art.updated_at = "in_review", now
+    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed)
+    if article_changed:
+        return ImportResult("updated", art.id, refused_channels=refused)
+    return ImportResult("unchanged" if not refused else "refused", art.id,
+                        "variant_started" if refused else "", refused)
+
+
+def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[str, ...]:
+    refused = []
+    current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}
+    wanted = {v.channel: v for v in item.variants}
+    for channel, var in current.items():
+        pub = _pub(db, art.id, channel)
+        started = pub is not None and pub.status in STARTED
+        if channel not in wanted:
+            if started:
+                refused.append(channel)
+                continue
+            db.execute(delete(Publication).where(Publication.variant_id == var.id))
+            db.delete(var)
+            audit(db, client_id, "variant_removed", role="system", object_id=var.id, now=now, channel=channel)
+            continue
+        new = wanted[channel]
+        if new.content_sha256 != var.content_sha256:
+            if started:
+                refused.append(channel)
+                continue
+            var.body, var.content_sha256 = new.body, new.content_sha256
+            var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+            audit(db, client_id, "variant_content_changed", role="system", object_id=var.id, now=now, channel=channel)
+        elif article_changed and var.approved_sha256 is not None and not started:
+            # факты варианта взяты из статьи: новый текст статьи снимает согласование вариантов (14.6)
+            var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+    for channel, new in wanted.items():
+        if channel in current:
+            continue
+        var = ArticleVariant(id=uuid.uuid4(), client_id=client_id, article_id=art.id, channel=channel, body=new.body,
+                             content_sha256=new.content_sha256, created_at=now, updated_at=now)
+        db.add(var)
+        db.flush()
+        db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
+                           idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
+                           auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
+                           created_at=now, updated_at=now))
+        audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
+    return tuple(sorted(refused))
+
+
+# ---------- согласование ----------
+
+def approve_article(db: Session, client_id, article_id, expected_sha256: str, *, user_id, role: str,
+                    now: datetime) -> bool:
+    """Согласует ровно ту версию, которую видел человек: expected_sha256 должен совпасть с текущим хешем."""
+    lock_client(db, client_id)
+    done = db.execute(
+        update(Article)
+        .where(Article.id == article_id, Article.client_id == client_id,
+               Article.content_sha256 == expected_sha256, Article.status.in_(("in_review", "revision_requested")))
+        .values(approved_sha256=Article.content_sha256, approved_at=now, approved_by=user_id, status="approved",
+                updated_at=now)
+    ).rowcount
+    if done:
+        audit(db, client_id, "article_approved", role=role, user_id=user_id, object_id=article_id, now=now,
+              sha=expected_sha256)
+    return bool(done)
+
+
+def approve_variant(db: Session, client_id, article_id, channel: str, expected_sha256: str, *, user_id, role: str,
+                    now: datetime) -> bool:
+    lock_client(db, client_id)
+    done = db.execute(
+        update(ArticleVariant)
+        .where(ArticleVariant.article_id == article_id, ArticleVariant.client_id == client_id,
+               ArticleVariant.channel == channel, ArticleVariant.content_sha256 == expected_sha256)
+        .values(approved_sha256=ArticleVariant.content_sha256, approved_at=now, approved_by=user_id, updated_at=now)
+    ).rowcount
+    if done:
+        audit(db, client_id, "variant_approved", role=role, user_id=user_id, object_id=article_id, now=now,
+              channel=channel, sha=expected_sha256)
+    return bool(done)
+
+
+def decline_channel(db: Session, client_id, article_id, channel: str, *, user_id, role: str, now: datetime) -> bool:
+    """«Не публиковать в этом канале»: строка канала удаляется, пока публикация не начата."""
+    lock_client(db, client_id)
+    done = db.execute(
+        delete(Publication).where(Publication.client_id == client_id, Publication.article_id == article_id,
+                                  Publication.channel == channel, Publication.channel != "site",
+                                  Publication.status.in_(("pending", "failed")))
+    ).rowcount
+    if done:
+        audit(db, client_id, "channel_declined", role=role, user_id=user_id, object_id=article_id, now=now,
+              channel=channel)
+    return bool(done)
+
+
+# ---------- пауза клиента ----------
+
+def set_pause(db: Session, client_id, *, user_id, role: str, reason: str, now: datetime) -> bool:
+    if role not in ("client", "admin") or not reason.strip():
+        raise ContentError("паузу ставит клиент или админ с причиной")
+    lock_client(db, client_id)
+    done = db.execute(
+        update(Client).where(Client.id == client_id, Client.publishing_paused_at.is_(None))
+        .values(publishing_paused_at=now, publishing_paused_reason=reason.strip()[:500], publishing_paused_by=user_id,
+                publishing_paused_role=role)
+    ).rowcount
+    if done:
+        audit(db, client_id, "publishing_paused", role=role, user_id=user_id, now=now, reason=reason.strip()[:500])
+    return bool(done)
+
+
+def clear_pause(db: Session, client_id, *, user_id, role: str, now: datetime) -> bool:
+    """Снимает тот, кто ставил, или админ. Паузу админа клиент не снимает."""
+    lock_client(db, client_id)
+    client = db.get(Client, client_id, populate_existing=True)
+    if client is None or client.publishing_paused_at is None:
+        return False
+    if role != "admin" and not (client.publishing_paused_role == "client" and client.publishing_paused_by == user_id):
+        raise ContentError("паузу снимает тот, кто ставил, или админ")
+    client.publishing_paused_at = None
+    client.publishing_paused_reason = None
+    client.publishing_paused_by = None
+    client.publishing_paused_role = None
+    audit(db, client_id, "publishing_resumed", role=role, user_id=user_id, now=now)
+    return True
+
+
+# ---------- решения человека ----------
+
+def resolve_unknown(db: Session, client_id, publication_id, outcome: str, *, user_id, role: str, now: datetime,
+                    url: str = "", confirmed: bool = False) -> bool:
+    """Человек сверил площадку: published (нужен адрес поста), not_published (только с подтверждением: снова в очередь
+    с новым запасом попыток) или failed. Чужие и уже решенные строки не трогаются."""
+    if role not in ("client", "admin"):
+        raise ContentError("решает человек")
+    if outcome == "published" and not re.fullmatch(r"https://[^\s]{4,990}", url or ""):
+        raise ContentError("нужен https-адрес поста")
+    if outcome == "not_published" and not confirmed:
+        raise ContentError("«не вышло» требует подтверждения: повтор создаст пост")
+    values = {
+        "published": dict(status="published", url=url, published_sha256=Publication.attempt_sha256, published_at=now),
+        "not_published": dict(status="pending", attempt_id=None, attempts=0, not_before=None,
+                              auto_retries_from_unknown=0, page_checks=0),
+        "failed": dict(status="failed"),
+    }.get(outcome)
+    if values is None:
+        raise ContentError("итог: published, not_published или failed")
+    lock_client(db, client_id)
+    done = db.execute(
+        update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                  Publication.status == "unknown")
+        .values(needs_human=False, alert_pending=False, last_reason="human:" + outcome, updated_at=now, **values)
+    ).rowcount
+    if done:
+        audit(db, client_id, "publication_resolved", role=role, user_id=user_id, object_id=publication_id, now=now,
+              outcome=outcome)
+    return bool(done)
+
+
+def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime) -> bool:
+    """Ручной повтор из failed после исправления причины. Сбрасывает площадку строки: подключение могли сменить."""
+    if role not in ("client", "admin"):
+        raise ContentError("повтор делает человек")
+    lock_client(db, client_id)
+    done = db.execute(
+        update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                  Publication.status == "failed")
+        .values(status="pending", attempts=0, attempt_id=None, not_before=None, target=None,
+                auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False,
+                last_reason="human:retry",
+                updated_at=now)
+    ).rowcount
+    if done:
+        audit(db, client_id, "publication_retry", role=role, user_id=user_id, object_id=publication_id, now=now)
+    return bool(done)

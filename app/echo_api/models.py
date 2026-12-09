@@ -3,6 +3,8 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -12,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from echo_api.database import Base
@@ -97,3 +100,55 @@ class Consent(Base):
     kind: Mapped[str] = mapped_column(String(16))
     version: Mapped[str] = mapped_column(String(32))
     accepted_at: Mapped[datetime] = _ts(default=now)
+
+
+class Connection(Base):
+    """Подключение сервиса клиента: токены только зашифрованными (crypto.py), одно на сервис."""
+
+    __tablename__ = "connection"
+    __table_args__ = (
+        UniqueConstraint("client_id", "provider", name="uq_connection_client_provider"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_connection_status"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    provider: Mapped[str] = mapped_column(String(32))
+    provider_uid: Mapped[str] = mapped_column(String(64))
+    scopes: Mapped[str] = mapped_column(String(500), default="")
+    access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_discover_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты поиска счетчиков
+
+
+class Site(Base):
+    """Сайт клиента (в первой версии один на клиента)."""
+
+    __tablename__ = "site"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_site_client"),
+        CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')", name="ck_site_engine"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(String(255))
+    engine: Mapped[str] = mapped_column(String(16), default="unknown")
+    metrika_counter_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    webmaster_host_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class Brief(Base):
+    """Бриф клиента: один на клиента, полные данные только на сервере в России (docs/ARCHITECTURE.md)."""
+
+    __tablename__ = "brief"
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

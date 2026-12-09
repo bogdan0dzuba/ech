@@ -1,0 +1,58 @@
+from urllib.parse import parse_qs, urlparse
+
+from sqlalchemy import func, select
+
+from echo_api import yandex_oauth as y
+
+ORIGIN = "https://app.echo-ai.tech"
+TOKEN = "SECRET-ACCESS-TOKEN-123"
+
+
+class FakeGateway:
+    def __init__(self):
+        self.info = y.YandexUser("1001", "ivan", "Иван")
+        self.exchanged = []
+        self.fail = None
+
+    scope = "login:info metrika:read webmaster:hostinfo"
+
+    def exchange_code(self, code, required=y.LOGIN_SCOPES):
+        self.exchanged.append(code)
+        if self.fail:
+            raise self.fail
+        if not set(required) <= set((self.scope or "").split()):
+            raise y.ScopesMissing("Выданы не все нужные права")
+        return y.Tokens(TOKEN, "REFRESH-TOKEN-456", 9999999999, self.scope)
+
+    def refresh(self, refresh_token):
+        self.refreshed = getattr(self, "refreshed", 0) + 1
+        return y.Tokens("NEW-ACCESS-TOKEN", "NEW-REFRESH-TOKEN", 9999999999, self.scope)
+
+    def user_info(self, access_token):
+        assert access_token in (TOKEN, "NEW-ACCESS-TOKEN")
+        return self.info
+
+
+def begin(web):
+    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
+    assert r.status_code == 200, r.text
+    return r.json()["url"]
+
+
+def state_of(location):
+    return parse_qs(urlparse(location).query)["state"][0]
+
+
+def sign_in(web, code="code-1"):
+    state = state_of(begin(web))
+    return web.get("/auth/yandex/callback", params={"code": code, "state": state})
+
+
+def errors(r):
+    return parse_qs(urlparse(r.headers["location"]).query).get("auth_error")
+
+
+def count(db, model):
+    return db.scalar(select(func.count()).select_from(model))
+
+

@@ -6,7 +6,7 @@ function contactLinks() {
   const items = [];
   if (SITE.contact.email) items.push(html`<li>Почта: <a href="mailto:${SITE.contact.email}">${SITE.contact.email}</a></li>`);
   if (SITE.contact.telegram) items.push(html`<li>Telegram: <a href="${SITE.contact.telegram}" rel="noopener">${SITE.contact.telegram.replace(/^https?:\/\//, '')}</a></li>`);
-  if (!items.length) return html`<p class="notice">Адрес для связи публикуется перед открытием сайта. Пока форма обратной связи не работает, данные мы не собираем.</p>`;
+  if (!items.length) return html`<p class="notice">Адрес для связи публикуется перед открытием сайта. Пока прием заявок не подключен, сайт данные не собирает.</p>`;
   return html`<ul class="plain">${items}</ul>`;
 }
 
@@ -17,78 +17,187 @@ function blogTeaser(posts) {
   return html`<ul class="cards">${posts.slice(0, 3).map((p) => html`<li class="card"><a class="card-t" href="/blog/${p.slug}/">${p.title}</a><p class="muted small">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`;
 }
 
+// Форма бесплатного аудита. Работает и без скрипта: без него кнопка ведет на почту (если она задана).
+// Скрипт /site.js проверяет почту, просит сайт для личной почты и отправляет заявку только на SITE.auditEndpoint.
+function auditForm(id) {
+  // Без скрипта полей без name браузер не отправляет: кнопка просто ведет в «Контакты». Данные уходят только скриптом.
+  const consent = SITE.auditConsent
+    ? html`${SITE.auditConsent}`
+    : html`Согласен на обработку почты для отправки аудита. <mark class="todo">Текст согласия готовит юрист</mark>`;
+  return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-endpoint="${SITE.auditEndpoint}" data-mail="${SITE.contact.email}">
+<div class="audit-row">
+<label class="sr" for="${id}-email">Корпоративная почта</label>
+<input id="${id}-email" data-f="email" type="email" inputmode="email" autocomplete="email" required placeholder="Корпоративная почта">
+<button class="btn btn-lg" type="submit">Получить бесплатный аудит</button>
+</div>
+<div class="audit-site" hidden>
+<label for="${id}-site">Это личная почта. Какой сайт проверить?</label>
+<input id="${id}-site" data-f="site" type="text" inputmode="url" autocomplete="url" placeholder="vash-sait.ru">
+</div>
+<label class="audit-consent"><input type="checkbox" data-f="consent" required> <span>${consent} · <a href="/politika-konfidencialnosti/">Политика</a></span></label>
+<p class="audit-note small">Аудит придет на эту почту. Сайт берем из домена почты, поэтому нужна рабочая почта компании.</p>
+<p class="audit-msg" role="status" aria-live="polite"></p>
+</form>`;
+}
+
+const ROLES = [
+  {
+    id: 'vladelec', tab: 'Владелец бизнеса', title: 'Понятно, что происходит, без погружения в SEO',
+    text: 'Вы согласуете темы и видите итог месяца одним экраном. Остальное мы делаем сами.',
+    points: ['План статей на месяц и что из него уже вышло', 'Согласование статьи в одно нажатие: принять, правки, отклонить', 'Отчет простыми словами, у каждого числа источник и дата'],
+    before: 'Непонятно, советуют ли Алиса и ChatGPT вашу компанию и что с этим делать.',
+    after: 'Видно, что вышло, где опубликовано и какие числа изменились. Нет данных значит «нет данных», а не ноль.',
+  },
+  {
+    id: 'marketolog', tab: 'Маркетолог', title: 'Блог и каналы ведутся по плану, а не урывками',
+    text: 'Статья выходит на сайте, анонс уходит в каналы. Вы проверяете, а не пишете с нуля.',
+    points: ['Темы по спросу аудитории, а не по вдохновению', 'Короткий анонс со ссылкой на статью для каждого канала', 'Факты только из вашего брифа, цены только из вашего файла цен'],
+    before: 'Статьи пишутся неделями, Telegram молчит, Дзен заброшен.',
+    after: 'Календарь публикаций на месяц, статьи и анонсы готовы к согласованию.',
+  },
+  {
+    id: 'seo', tab: 'SEO-специалист', title: 'Поиск и нейросети в одной таблице, но без смешивания',
+    text: 'Четыре слоя метрик идут отдельно, чтобы визит робота не выдавали за цитирование.',
+    points: ['Метрика и Вебмастер подключаются входом через Яндекс ID', 'Видимость в поиске, визиты роботов, цитирование и переходы людей отдельно', 'Без контрольного сравнения эффект не заявляем'],
+    before: 'Метрика, Вебмастер и журналы роботов в разных местах, ответы нейросетей никто не замеряет.',
+    after: 'Один отчет, где у каждого слоя свой источник, дата и оговорки.',
+  },
+];
+
+function rolesBlock() {
+  const tabs = ROLES.map((r, i) => html`<button class="tab" type="button" role="tab" id="tab-${r.id}" aria-controls="role-${r.id}" aria-selected="${i === 0 ? 'true' : 'false'}" tabindex="${i === 0 ? '0' : '-1'}">${r.tab}</button>`);
+  const panels = ROLES.map((r) => html`<div class="role" role="tabpanel" id="role-${r.id}" aria-labelledby="tab-${r.id}">
+<div class="role-copy"><p class="eyebrow">${r.tab}</p><h3>${r.title}</h3><p class="muted">${r.text}</p><ul class="ticks">${r.points.map((x) => html`<li>${x}</li>`)}</ul></div>
+<div class="ba"><div class="ba-col ba-before"><p class="ba-h">До</p><p>${r.before}</p></div><div class="ba-col ba-after"><p class="ba-h">С Echo AI</p><p>${r.after}</p></div></div>
+</div>`);
+  return html`<div class="tabs" role="tablist" aria-label="Кому подходит">${tabs}</div><div class="roles">${panels}</div>`;
+}
+
+const FAQ = [
+  ['Что такое GEO и чем оно отличается от SEO?', 'SEO помогает странице попасть в поисковую выдачу. GEO помогает сайту попасть в ответ нейросети: Алисы, ГигаЧата, ChatGPT. Нейросети отвечают по страницам, которые могут прочитать и которым доверяют, поэтому основа одна: полезные статьи с фактами, источниками и понятной структурой.'],
+  ['Что входит в бесплатный аудит?', 'Проверка того, что видно снаружи: доступность и HTTPS, robots.txt и метатеги, карта сайта, Яндекс Метрика, движок сайта и способ публикации. Аудит придет на почту, которую вы укажете.'],
+  ['Почему нужна корпоративная почта?', 'По домену почты мы понимаем, какой сайт проверить, и отправляем аудит человеку из компании. С личной почтой форма попросит адрес сайта.'],
+  ['Кто пишет статьи?', 'Черновик готовит нейросеть по вашему брифу, затем статья проходит проверки на пользу, факты, цены и повторы. Факты берем только из брифа, цены только из вашего файла цен. Публикуется только то, что вы согласовали.'],
+  ['Куда публикуются статьи?', 'На ваш сайт: WordPress напрямую, для Тильды и сайтов без такой возможности на блог на поддомене. Анонсы в Telegram автоматически, ВКонтакте и MAX готовим, Дзен пока вручную.'],
+  ['Сколько статей в месяц?', 'До 30, обычно не больше одной в день. В план входят только темы, которые прошли проверку: если полезных тем меньше, статей будет меньше.'],
+  ['Вы гарантируете рост позиций или трафика?', 'Нет. Позиции, трафик и упоминания в нейросетях зависят не только от нас. Мы обещаем понятный процесс и честный замер.'],
+  ['Где хранятся мои данные и доступы?', 'На сервере в России. Доступы к площадкам хранятся зашифрованными, отозвать их можно в любой момент.'],
+];
+
+// Иллюстрация в первом экране: вопрос к нейросети и источники ответа. Своя, простая, без чужих данных.
+function heroVisual() {
+  return html`<figure class="answer" aria-label="Иллюстрация: нейросеть отвечает и ссылается на сайты">
+<div class="answer-q"><span class="answer-dot" aria-hidden="true"></span>Где заказать вентиляцию для склада в Подмосковье?</div>
+<div class="answer-a" aria-hidden="true"><i style="--w:92%"></i><i style="--w:78%"></i><i style="--w:85%"></i><i style="--w:54%"></i></div>
+<div class="answer-src"><span class="answer-src-h">Источники</span>
+<span class="src src-you">ваш-сайт.ru<b>Вы</b></span><span class="src">konkurent.ru</span><span class="src">spravochnik.ru</span></div>
+<figcaption>Иллюстрация. Цель работы: чтобы ваш сайт был среди источников ответа.</figcaption>
+</figure>`;
+}
+
 export function homePage(posts) {
   const body = html`
-<section class="hero"><div class="wrap">
-<p class="chip chip-warn">Сервис запускается · кабинет в разработке · платящих клиентов пока нет</p>
-<h1>SEO и GEO для малого бизнеса: статьи, публикация и честный замер</h1>
-<p class="lead">Echo AI готовит и публикует экспертные статьи на вашем сайте и в ваших каналах, а затем измеряет результат в поиске и в ответах нейросетей. Позиции и трафик не обещаем. Обещаем понятный процесс и измерение.</p>
-<p class="actions"><a class="btn" href="/kejs/lida/">Смотреть кейс на реальном сайте</a><a class="btn btn-ghost" href="/demo/">Открыть демо кабинета</a></p>
+<section class="hero hero-home"><div class="wrap hero-grid">
+<p class="pill">SEO и GEO для бизнеса · сервис запускается, набираем первых клиентов</p>
+<h1>Станьте брендом, которому доверяет ИИ</h1>
+<p class="lead">Покупатели все чаще спрашивают Алису, ГигаЧат и ChatGPT. Echo AI готовит экспертные статьи для вашего сайта и каналов, публикует их и показывает, видят ли вас поиск и нейросети.</p>
+${auditForm('audit')}
+${heroVisual()}
 </div></section>
 
-<section id="kak-rabotaem" class="sec"><div class="wrap">
-<h2>Как устроена работа</h2>
-<p class="muted">Первая версия предложения. Состав и цена уточняются, сейчас цены нет.</p>
-<ol class="steps">
-<li><h3>Бриф и доступы</h3><p>Вы заполняете бриф и подключаете площадки в личном кабинете: сайт на WordPress, блог на поддомене для Тильды и сайтов без интерфейса публикации, Telegram, ВКонтакте. Доступы хранятся зашифрованно на сервере в России, вы можете отозвать их в любой момент.</p></li>
-<li><h3>Статьи и согласование</h3><p>Мы готовим контент-план на месяц: до 30 статей, обычно не больше одной в день, и только те, что проходят проверку на пользу и факты. Вы согласуете каждую в кабинете: принять, попросить правки или отклонить. Факты берем только из вашего брифа, цены только из вашего файла цен.</p></li>
-<li><h3>Публикация и отчет</h3><p>Согласованные статьи выходят по календарю. В отчете четыре слоя метрик отдельно, у каждого числа есть источник и дата. Нет данных, значит так и пишем.</p></li>
+<section class="strip" aria-label="Где ищут ответы"><div class="wrap">
+<p class="strip-h">Готовим сайт к ответам поиска и нейросетей</p>
+<ul class="names"><li>Яндекс</li><li>Алиса</li><li>ГигаЧат</li><li>ChatGPT</li><li>DeepSeek</li><li>Perplexity</li><li>Google</li></ul>
+</div></section>
+
+<section id="kak-rabotaet" class="sec"><div class="wrap">
+<header class="sec-head"><p class="eyebrow">Как это работает</p><h2>От почты до первой статьи</h2><p class="muted">Четыре шага. Сервис запускается: с первыми клиентами часть подключений делаем вместе, вручную.</p></header>
+<ol class="flow">
+<li><h3>Бесплатный аудит</h3><p>Вы оставляете рабочую почту. Мы проверяем сайт и присылаем аудит на эту почту.</p></li>
+<li><h3>Подключение в пару нажатий</h3><p>Вход через Яндекс ID подключает Метрику и Вебмастер. Сайт на WordPress подключается напрямую, для Тильды и других делаем блог на поддомене.</p></li>
+<li><h3>План и согласование</h3><p>Контент-план на месяц: до 30 статей, обычно не больше одной в день. Каждую статью вы принимаете, правите или отклоняете в кабинете.</p></li>
+<li><h3>Публикация и отчет</h3><p>Статьи выходят по календарю, анонсы уходят в каналы. Отчет показывает, что изменилось, и откуда каждое число.</p></li>
 </ol>
 </div></section>
 
-<section class="sec sec-alt"><div class="wrap">
-<h2>Четыре слоя метрик, которые мы не смешиваем</h2>
-<div class="tablewrap"><table>
-<thead><tr><th>Слой</th><th>Что показывает</th><th>Чего не доказывает</th></tr></thead>
-<tbody>
-<tr><td>Видимость в поиске</td><td>Показы и страницы в индексе Google и Яндекса</td><td>Что страницу читают</td></tr>
-<tr><td>Визиты роботов</td><td>Заходы роботов нейросетей на сайт (по журналам сервера)</td><td>Что нейросеть назвала ваш сайт</td></tr>
-<tr><td>Цитирование в ИИ</td><td>Упоминания сайта в ответах нейросетей по контрольным запросам</td><td>Что пришли люди</td></tr>
-<tr><td>Переходы людей</td><td>Визиты по ссылкам из поиска и нейросетей (Яндекс Метрика)</td><td>Что это результат наших правок: нужна контрольная группа</td></tr>
-</tbody></table></div>
-<p class="muted small">Эффект без контрольного сравнения мы не заявляем.</p>
+<section class="sec sec-alt" id="audit-sostav"><div class="wrap split">
+<div><p class="eyebrow">Бесплатный аудит</p><h2>Что проверим в первом аудите</h2><p class="muted">Только то, что видно снаружи, без доступов к вашим аккаунтам. Чего не узнать без доступа, так и напишем.</p></div>
+<ul class="ticks ticks-lg">
+<li>Открывается ли сайт, есть ли HTTPS и лишние редиректы</li>
+<li>Не закрыт ли сайт от поиска в robots.txt и метатегах</li>
+<li>Есть ли карта сайта и находят ли ее роботы</li>
+<li>Стоит ли на сайте Яндекс Метрика</li>
+<li>На чем сделан сайт и как к нему подключить публикацию</li>
+</ul>
+</div></section>
+
+<section id="dlya-kogo" class="sec"><div class="wrap">
+<header class="sec-head"><p class="eyebrow">Для кого</p><h2>Кто пользуется Echo AI</h2></header>
+${rolesBlock()}
+</div></section>
+
+<section id="chto-vhodit" class="sec sec-alt"><div class="wrap">
+<header class="sec-head"><p class="eyebrow">Что входит</p><h2>Статьи, каналы и замер в одном кабинете</h2></header>
+<ul class="feats">
+<li><h3>Статьи на сайте</h3><p>До 30 в месяц. Выходят только те, что прошли проверку на пользу и факты. Слабую статью ради числа не публикуем.</p></li>
+<li><h3>Анонсы в каналы</h3><p>Короткий анонс со ссылкой на статью. Telegram автоматически, ВКонтакте и MAX готовим, Дзен пока вручную.</p></li>
+<li><h3>Подключение Яндекса</h3><p>Один вход через Яндекс ID дает доступ на чтение к Метрике и Вебмастеру. Паролей от сайта не просим.</p></li>
+<li><h3>Отчет с источниками</h3><p>Поиск, визиты роботов нейросетей, цитирование и переходы людей отдельно. У каждого числа источник и дата.</p></li>
+<li><h3>Контроль у вас</h3><p>Согласование каждой статьи. Пауза публикаций и отзыв доступа в любой момент.</p></li>
+<li><h3>Данные в России</h3><p>Сервер в России, доступы к площадкам хранятся зашифрованными.</p></li>
+</ul>
+<p class="small muted center feats-note">Кабинет и подключения запускаются по очереди. Что уже работает для вашего сайта, скажем после аудита.</p>
 </div></section>
 
 <section class="sec"><div class="wrap">
-<h2>Единственный кейс: наш собственный сайт</h2>
-<p class="muted">lida-ai.ru, проект основателя Echo AI. Данные на ${SITE.caseDate}.</p>
-<ul class="stats">
-<li><b class="num">394</b><span>статьи на сайте за два месяца с запуска в октябре 2026</span></li>
-<li><b class="num">4 109</b><span>показов в Google за 28 дней против 2 806 в прошлые 28 дней</span></li>
-<li><b class="num">1 → 32</b><span>страниц в поиске Яндекса: 07.10 и 02.12</span></li>
-<li><b class="num">22</b><span>перехода людей из ChatGPT с 10.10 по 29.11</span></li>
+<header class="sec-head"><p class="eyebrow">Кейс</p><h2>Проверили на собственном сайте</h2><p class="muted">lida-ai.ru, проект основателя Echo AI, а не клиент. Данные на ${SITE.caseDate}, контрольной группы нет.</p></header>
+<ul class="bignums">
+<li><b>394</b><span>статьи за два месяца с запуска в октябре 2026</span></li>
+<li><b>4 109</b><span>показов в Google за 28 дней против 2 806 в прошлые 28</span></li>
+<li><b>1 → 32</b><span>страницы в поиске Яндекса, 07.10 и 02.12</span></li>
+<li><b>22</b><span>перехода людей из ChatGPT с 10.10 по 29.11</span></li>
 </ul>
-<p class="actions"><a class="btn" href="/kejs/lida/">Весь кейс с источниками и оговорками</a></p>
+<p class="center"><a class="link-arrow" href="/kejs/lida/">Весь кейс с источниками и оговорками</a></p>
 </div></section>
 
-<section class="sec sec-alt"><div class="wrap">
-<h2>Чего мы не обещаем</h2>
-<ul class="check">
+<section class="sec sec-alt"><div class="wrap narrow">
+<header class="sec-head"><p class="eyebrow">Честно</p><h2>Чего мы не обещаем</h2></header>
+<ul class="nopes">
 <li>Позиции в поиске, трафик, заявки и упоминания в нейросетях.</li>
 <li>Вывод об эффекте без контрольного сравнения.</li>
-<li>Публикацию на площадках, где нет разрешенного способа автоматической публикации (Дзен и VC.ru только вручную по договоренности).</li>
+<li>Публикацию там, где нет разрешенного способа автоматической публикации.</li>
 </ul>
 </div></section>
 
-<section class="sec"><div class="wrap">
-<h2>Блог</h2>
-${blogTeaser(posts)}
-<p class="actions"><a class="btn btn-ghost" href="/blog/">Все статьи</a></p>
+<section id="voprosy" class="sec"><div class="wrap narrow">
+<header class="sec-head"><p class="eyebrow">Вопросы</p><h2>Частые вопросы</h2></header>
+<div class="faq">
+${FAQ.map(([q, a]) => html`<details><summary>${q}</summary><p>${a}</p></details>`)}
+</div>
 </div></section>
 
-<section class="sec sec-cta"><div class="wrap">
-<h2>Хотите обсудить запуск</h2>
-<p class="muted">Форм на сайте нет: пишите напрямую.</p>
-${contactLinks()}
-<p><a href="/kontakty/">Все контакты</a></p>
+${posts.length ? html`<section class="sec"><div class="wrap">
+<header class="sec-head"><p class="eyebrow">Блог</p><h2>Статьи о поиске и нейросетях</h2></header>
+${blogTeaser(posts)}
+<p class="center"><a class="link-arrow" href="/blog/">Все статьи</a></p>
+</div></section>` : ''}
+
+<section class="sec cta-final"><div class="wrap narrow center">
+<h2>Узнайте, видят ли ваш сайт поиск и нейросети</h2>
+<p class="lead">Бесплатный аудит придет на рабочую почту.</p>
+${auditForm('audit-2')}
 </div></section>`;
   return {
     path: '/',
-    title: 'SEO и GEO для малого бизнеса: статьи и замер | Echo AI',
-    description: 'Echo AI готовит и публикует экспертные статьи для сайта и каналов малого бизнеса и честно измеряет результат в поиске и ответах нейросетей. Позиций не обещаем.',
+    title: 'GEO и SEO: станьте брендом, которому доверяет ИИ | Echo AI',
+    description: 'Echo AI готовит и публикует экспертные статьи для сайта и каналов бизнеса и показывает, видят ли вас поиск и нейросети. Бесплатный аудит на рабочую почту.',
     body,
     nav: '',
-    ld: [{ '@type': 'WebPage', '@id': abs('/#page'), url: abs('/'), name: 'Echo AI', isPartOf: { '@id': abs('/#site') }, inLanguage: 'ru' }],
+    scripts: ['/site.js'],
+    ld: [
+      { '@type': 'WebPage', '@id': abs('/#page'), url: abs('/'), name: 'Echo AI', isPartOf: { '@id': abs('/#site') }, inLanguage: 'ru' },
+      { '@type': 'FAQPage', '@id': abs('/#voprosy'), mainEntity: FAQ.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) },
+    ],
   };
 }
 
@@ -177,7 +286,7 @@ export function contactsPage() {
 <article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / Контакты</nav>
 <h1>Контакты Echo AI</h1>
-<p class="lead">Форм на сайте нет. Напишите нам напрямую, ответим по существу.</p>
+<p class="lead">Напишите нам напрямую, ответим по существу. Бесплатный аудит можно заказать <a href="/#audit">формой на главной</a>.</p>
 ${contactLinks()}
 <h2>Оператор сайта</h2>
 <p>${SITE.operator ? html`${SITE.operator}${SITE.operatorInn ? `, ИНН ${SITE.operatorInn}` : ''}` : 'Реквизиты оператора публикуются перед открытием сайта для поисковых систем.'}</p>
@@ -188,9 +297,9 @@ ${contactLinks()}
   return {
     path: '/kontakty/',
     title: 'Контакты Echo AI: как связаться с сервисом SEO и GEO',
-    description: 'Контакты Echo AI: прямая связь без форм по почте или в Telegram. Запуск для сайта или канала, вопросы по кейсу и методу измерения.',
+    description: 'Контакты Echo AI: связь по почте или в Telegram. Бесплатный аудит сайта, запуск для сайта или канала, вопросы по кейсу и методу измерения.',
     body,
-    nav: '/kontakty/',
+    nav: '',
     breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Контакты', path: '/kontakty/' }],
     ld: [{ '@type': 'ContactPage', url: abs('/kontakty/'), name: 'Контакты Echo AI', isPartOf: { '@id': abs('/#site') }, inLanguage: 'ru' }],
   };
@@ -209,7 +318,8 @@ export function privacyPage() {
 <ul class="check">
 <li><b>Технические данные посещения:</b> адрес в сети, тип браузера, страницы и время. Журналы сервера нужны для безопасности и работы сайта.</li>
 <li><b>Яндекс Метрика</b> (после подключения): файлы cookie и данные о поведении на сайте. Нужна, чтобы понимать, какие страницы читают. Отключить cookie можно в настройках браузера.</li>
-<li><b>Письмо нам:</b> адрес и текст письма, чтобы ответить. Форм на сайте нет.</li>
+<li><b>Письмо нам:</b> адрес и текст письма, чтобы ответить.</li>
+<li><b>Форма бесплатного аудита:</b> ${SITE.auditEndpoint ? raw(SITE.auditPrivacy) : 'прием заявок еще не подключен, форма ничего не отправляет и не сохраняет.'}</li>
 </ul>
 <h2>Где хранятся данные</h2>
 <p>На сервере в России. В зарубежные сервисы персональные данные посетителей не передаются.</p>

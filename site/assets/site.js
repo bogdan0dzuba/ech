@@ -1,0 +1,107 @@
+// Главная echo-ai.tech: вкладки «Для кого» и форма бесплатного аудита. Без сторонних библиотек.
+(function () {
+  'use strict';
+  document.documentElement.classList.add('js');
+
+  // Вкладки ролей. Без скрипта видны все роли подряд.
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab[role=tab]'));
+  function select(tab, focus) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+      var panel = document.getElementById(t.getAttribute('aria-controls'));
+      if (panel) panel.hidden = !on;
+    });
+    if (focus) tab.focus();
+  }
+  if (tabs.length) {
+    select(tabs[0], false);
+    tabs.forEach(function (t, i) {
+      t.addEventListener('click', function () { select(t, false); });
+      t.addEventListener('keydown', function (e) {
+        var next = e.key === 'ArrowRight' ? tabs[(i + 1) % tabs.length]
+          : e.key === 'ArrowLeft' ? tabs[(i - 1 + tabs.length) % tabs.length]
+          : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : null;
+        if (next) { e.preventDefault(); select(next, true); }
+      });
+    });
+  }
+
+  // Бесплатные почтовые домены: по ним сайт компании не определить, спрашиваем адрес сайта.
+  var FREE = ['gmail.com', 'googlemail.com', 'yandex.ru', 'yandex.com', 'yandex.by', 'yandex.kz', 'ya.ru', 'mail.ru', 'bk.ru', 'inbox.ru', 'list.ru', 'internet.ru', 'rambler.ru', 'lenta.ru', 'autorambler.ru', 'myrambler.ru', 'ro.ru', 'icloud.com', 'me.com', 'mac.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'aol.com', 'zoho.com', 'tut.by', 'ukr.net', 'qip.ru', 'pm.me'];
+  // Домен: латиница, кириллица (.рф) или punycode (xn--).
+  var EMAIL = /^[^\s@<>"']{1,64}@([a-z0-9\u0430-\u044f\u0451-]+\.)+([a-z\u0430-\u044f\u0451]{2,24}|xn--[a-z0-9-]{2,59})$/i;
+  var SITE = /^(https?:\/\/)?([a-z0-9а-я\u0451-]+\.)+[a-zа-я\u04510-9-]{2,24}(\/\S*)?$/i;
+
+  function hostOf(site) {
+    return site.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('form.audit'), function (form) {
+    var email = form.querySelector('input[data-f=email]');
+    var siteBox = form.querySelector('.audit-site');
+    var site = form.querySelector('input[data-f=site]');
+    var consent = form.querySelector('input[data-f=consent]');
+    var msg = form.querySelector('.audit-msg');
+    var btn = form.querySelector('button[type=submit]');
+    var endpoint = form.getAttribute('data-endpoint') || '';
+    var mail = form.getAttribute('data-mail') || '';
+    form.noValidate = true; // проверяем сами, с понятными сообщениями
+
+    function say(text, kind) { msg.textContent = text; msg.className = 'audit-msg' + (kind ? ' ' + kind : ''); }
+    function domainOf(v) { var m = EMAIL.exec(v); return m ? v.split('@')[1].toLowerCase() : ''; }
+    function isFree(d) { return FREE.indexOf(d) !== -1; }
+
+    email.addEventListener('input', function () {
+      var d = domainOf(email.value.trim());
+      var free = !!d && isFree(d);
+      siteBox.hidden = !free;
+      site.required = free;
+      if (msg.className.indexOf('err') !== -1) say('', '');
+    });
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var value = email.value.trim();
+      var d = domainOf(value);
+      if (!d) { say('Проверьте почту: нужен адрес вида anna@vash-sait.ru.', 'err'); email.focus(); return; }
+      var target = d;
+      if (isFree(d)) {
+        var s = site.value.trim();
+        if (!SITE.test(s)) { siteBox.hidden = false; say('Это личная почта. Укажите адрес сайта, который проверить.', 'err'); site.focus(); return; }
+        target = hostOf(s);
+      }
+      if (!consent.checked) { say('Отметьте согласие на обработку почты.', 'err'); consent.focus(); return; }
+
+      if (!endpoint) {
+        // Прием заявок на сервере еще не подключен: ничего не отправляем и честно говорим об этом.
+        if (mail) {
+          say('Прием заявок через сайт откроется в ближайшее время. Пока напишите нам, письмо уже заполнено.', 'info');
+          var a = document.createElement('a');
+          a.href = 'mailto:' + mail + '?subject=' + encodeURIComponent('Бесплатный аудит: ' + target) + '&body=' + encodeURIComponent('Сайт: ' + target + '\nПочта для аудита: ' + value);
+          a.textContent = ' Написать на ' + mail;
+          msg.appendChild(a);
+        } else {
+          say('Прием заявок через сайт откроется в ближайшее время. Сейчас мы ничего не отправили и не сохранили.', 'info');
+        }
+        return;
+      }
+
+      btn.disabled = true;
+      say('Отправляем...', '');
+      fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: value, site: target, consent: true, page: location.pathname }),
+        credentials: 'omit',
+      }).then(function (r) {
+        if (r.ok) { form.reset(); siteBox.hidden = true; say('Заявка принята. Аудит придет на ' + value + '.', 'ok'); }
+        else if (r.status === 429) say('Слишком много заявок с этого адреса. Попробуйте через час.', 'err');
+        else say('Не получилось отправить заявку. Попробуйте позже' + (mail ? ' или напишите на ' + mail : '') + '.', 'err');
+      }).catch(function () {
+        say('Нет связи с сервером. Попробуйте позже' + (mail ? ' или напишите на ' + mail : '') + '.', 'err');
+      }).then(function () { btn.disabled = false; });
+    });
+  });
+})();

@@ -2,7 +2,7 @@
 import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SITE, requireForIndexing } from './config.mjs';
+import { SITE, requireForIndexing, requireForAudit } from './config.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, notFoundPage } from './lib/pages.mjs';
 import { loadPosts, blogIndexPage, postPage } from './lib/blog.mjs';
@@ -12,6 +12,7 @@ const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
 const blogDir = resolve(process.env.BLOG_DIR || join(root, '..', 'content', 'echo-ai', 'blog'));
 
 requireForIndexing();
+requireForAudit();
 const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
 
 const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), cabinetPage(), contactsPage(), privacyPage(), notFoundPage()];
@@ -45,7 +46,7 @@ writeFileSync(join(out, 'llms.txt'), `# Echo AI
 Правила, которыми мы пользуемся: у каждого числа есть источник и дата; нет данных значит «нет данных», не ноль; визит робота нейросети не считается цитированием; эффект без контрольного сравнения не заявляется.
 
 ## Страницы
-- [Главная](${abs('/')}): как устроена работа и четыре слоя метрик
+- [Главная](${abs('/')}): как устроена работа, что входит, бесплатный аудит сайта, частые вопросы
 - [Кейс lida-ai.ru](${abs('/kejs/lida/')}): собственный сайт основателя, данные на ${SITE.caseDate}, источники и оговорки
 - [Блог](${abs('/blog/')}): статьи о SEO и GEO
 - [Контакты](${abs('/kontakty/')})

@@ -19,6 +19,7 @@ from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, PlatformSecret, now
+from echo_api.notify import bot as notify_bot
 
 ADMIN_ROLES = ("admin", "super_admin")
 FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
@@ -264,3 +265,41 @@ def run_check(key_id: str, response: Response, admin: Admin = Depends(require_ai
         return _error(response, "not_found", 404)
     return {"item": ai_keys.view(fresh, _names(db, [fresh])),
             "models": result.models[: ai_keys.MODELS_SHOWN] if stored else []}
+
+
+# ---------------------------------------------------------------- бот уведомлений Telegram (решение 51)
+
+class BotIn(BaseModel):
+    token: SecretStr = Field(max_length=200)  # SecretStr: значение не попадает в repr и сообщения проверки
+
+
+def get_notify_transport():
+    """Подменяется в тестах: настоящие вызовы Telegram ходят в сеть. None: транспорт telegram_publisher."""
+    return None
+
+
+@router.get("/telegram-bot")
+def bot_info(response: Response, admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db),
+             settings: Settings = Depends(get_settings), transport=Depends(get_notify_transport)):
+    """Настроен ли бот, его имя, последние 4 знака токена и состояние webhook (getWebhookInfo). Токена нет.
+    Видит раздел «Ключи ИИ» (ключи компании, решение 52); менять токен может только super_admin со свежим входом."""
+    return notify_bot.info(db, settings.api_origin, transport)
+
+
+@router.put("/telegram-bot")
+def bot_set(body: BotIn, response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+            settings: Settings = Depends(get_settings), transport=Depends(get_notify_transport)):
+    """Токен бота: формат, getMe, запись зашифрованно, setWebhook. Сбой setWebhook: токен сохранен, статус failed."""
+    try:
+        return notify_bot.set_token(db, admin.user, body.token.get_secret_value(), settings.api_origin, transport)
+    except notify_bot.BotError as e:
+        db.rollback()
+        return _error(response, e.code, {"telegram_unavailable": 502, "changed_concurrently": 409}.get(e.code, 400))
+
+
+@router.delete("/telegram-bot")
+def bot_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+               transport=Depends(get_notify_transport)):
+    """deleteWebhook и удаление токена: все сводки стоят (бот не настроен)."""
+    notify_bot.remove(db, admin.user, transport)
+    return {"configured": False}

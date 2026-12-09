@@ -21,6 +21,15 @@ import {
   type AuthMethods,
   type EmailCodeSent,
   type Me,
+  type NotifyBot,
+  type NotifyBotWebhook,
+  type NotifyChat,
+  type NotifyChatPatch,
+  type NotifyCode,
+  type NotifyFrequency,
+  type NotifyKind,
+  type NotifyOverview,
+  type NotifyPurpose,
   type Site,
   type SiteInput,
   type SiteProbe,
@@ -180,6 +189,87 @@ export function normalizeSignup(raw: unknown): SignupSettings {
   };
 }
 
+const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
+const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
+const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
+const CHAT_STATUSES = ["active", "stopped", "blocked", "unlinked"] as const;
+const boolOrNull = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+const countOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+
+/** Ответ админки бота. Копирует только известные поля: даже если сервер по ошибке пришлет токен, до экрана он не дойдет. */
+export function normalizeNotifyBot(raw: unknown): NotifyBot {
+  const r = asObj(raw);
+  if (r.configured !== true) return { configured: false, bot: null, key_hint: "", status: "unchecked", check_error: null, updated_at: null, webhook: null };
+  let webhook: NotifyBotWebhook | null = null;
+  if (r.webhook && typeof r.webhook === "object") {
+    const w = r.webhook as Record<string, unknown>;
+    const state = w.state === "ok" || w.state === "unavailable" || w.state === "key_unreadable" || w.state === "set" || w.state === "failed" ? w.state : "unavailable";
+    webhook = {
+      state,
+      url_ours: boolOrNull(w.url_ours),
+      pending_update_count: countOrNull(w.pending_update_count),
+      last_error_at: strOrNull(w.last_error_at),
+      last_error_message: strOrNull(w.last_error_message),
+    };
+  }
+  const bot = str(r.bot);
+  return {
+    configured: true,
+    bot: bot === "" ? null : bot,
+    key_hint: str(r.key_hint),
+    status: r.status === "ok" || r.status === "failed" ? r.status : "unchecked",
+    check_error: strOrNull(r.check_error),
+    updated_at: strOrNull(r.updated_at),
+    webhook,
+  };
+}
+
+export function normalizeNotifyChat(raw: unknown): NotifyChat {
+  const r = asObj(raw);
+  const status = (CHAT_STATUSES as readonly string[]).includes(r.status as string) ? (r.status as NotifyChat["status"]) : "blocked";
+  return {
+    id: reqId(r.id),
+    chat_type: (CHAT_TYPES as readonly string[]).includes(r.chat_type as string) ? (r.chat_type as NotifyChat["chat_type"]) : "private",
+    title: strOrNull(r.title),
+    status,
+    status_reason: strOrNull(r.status_reason),
+    needs_relink: r.needs_relink === true || status === "blocked" || status === "stopped",
+    frequency: FREQS.includes(r.frequency as NotifyFrequency) ? (r.frequency as NotifyFrequency) : "daily1",
+    kinds: stringList(r.kinds).filter((k): k is NotifyKind => KINDS.includes(k as NotifyKind)),
+    consent_at: strOrNull(r.consent_at),
+    paused: r.paused === true,
+    linked_at: str(r.linked_at),
+    last_sent_at: strOrNull(r.last_sent_at),
+  };
+}
+
+export function normalizeNotifyOverview(raw: unknown): NotifyOverview {
+  const r = asObj(raw);
+  const kinds = Array.isArray(r.kinds)
+    ? r.kinds
+        .map((k) => (k && typeof k === "object" ? (k as Record<string, unknown>) : null))
+        .filter((k): k is Record<string, unknown> => k !== null && KINDS.includes(k.kind as NotifyKind))
+        .map((k) => ({ kind: k.kind as NotifyKind, available: k.available === true }))
+    : [];
+  const bot = str(r.bot);
+  return {
+    configured: r.configured === true,
+    bot: bot === "" ? null : bot,
+    frequencies: stringList(r.frequencies).filter((f): f is NotifyFrequency => FREQS.includes(f as NotifyFrequency)),
+    kinds,
+    max_chats: posInt(r.max_chats, 5),
+    chats: Array.isArray(r.chats) ? r.chats.map(normalizeNotifyChat) : [],
+  };
+}
+
+export function normalizeNotifyCode(raw: unknown): NotifyCode {
+  const r = asObj(raw);
+  const purpose = r.purpose === "group" || r.purpose === "channel" ? r.purpose : "private";
+  const link = typeof r.link === "string" && /^https:\/\/t\.me\//.test(r.link) ? r.link : null; // только ссылка на t.me: ответ не уводит на чужой сайт
+  if (typeof r.code !== "string" || r.code === "") throw new ApiRequestError("bad_response", 502);
+  return { code: r.code, link, purpose: purpose as NotifyPurpose, expires_at: str(r.expires_at), instruction: str(r.instruction) };
+}
+
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
@@ -276,6 +366,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    getNotifyBot: async () => normalizeNotifyBot(await must<unknown>("GET", "/api/admin/telegram-bot")),
+    setNotifyBotToken: async (token: string) => normalizeNotifyBot(await must<unknown>("PUT", "/api/admin/telegram-bot", { token })),
+    removeNotifyBot: async () => {
+      await call("DELETE", "/api/admin/telegram-bot");
+    },
+    notifyOverview: async () => normalizeNotifyOverview(await must<unknown>("GET", "/api/notify/telegram")),
+    notifyNewCode: async (purpose: NotifyPurpose) => normalizeNotifyCode(await must<unknown>("POST", "/api/notify/telegram/codes", { purpose })),
+    notifyPatchChat: async (id: string, patch: NotifyChatPatch) =>
+      normalizeNotifyChat(await must<unknown>("PATCH", `/api/notify/telegram/chats/${encodeURIComponent(id)}`, patch)),
+    notifyUnlinkChat: async (id: string) => {
+      await call("DELETE", `/api/notify/telegram/chats/${encodeURIComponent(id)}`);
+    },
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

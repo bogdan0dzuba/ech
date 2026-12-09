@@ -25,6 +25,7 @@ export const ICONS = {
   money: I("M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"),
   users: I("M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"),
   log: I("M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"),
+  bell: I("M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"),
   key: I("M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"),
   lock: I("M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"),
   chart: I("M4 20V10M10 20V4M16 20v-7M22 20H2"),
@@ -67,6 +68,7 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
   { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key, section: "ai_keys" },
+  { to: "/admin/telegram-bot", label: "Telegram-бот", icon: ICONS.bell, section: "ai_keys" },
 ];
 
 const ADMIN_TITLE = "Управление · для админов";
@@ -135,7 +137,8 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const popId = useId();
-  const onSettings = useLocation().pathname.startsWith("/settings");
+  const path = useLocation().pathname;
+  const onSettings = path.startsWith("/settings") || path.startsWith("/notifications");
   const name = me.user.display_name;
   const ident = me.user.email ?? me.user.yandex_login;
   const role = ROLE_LABEL[me.platform_role];
@@ -194,6 +197,10 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
           <Link to="/settings" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
             {ICONS.user}
             Настройки аккаунта
+          </Link>
+          <Link to="/notifications" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+            {ICONS.bell}
+            Уведомления
           </Link>
           <hr />
           <button type="button" role="menuitem" className="it" onClick={() => { setOpen(false); onSignOut(); }}>

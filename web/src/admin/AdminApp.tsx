@@ -6,6 +6,7 @@ import { ADMIN_NAV } from "../screens/Layout";
 import { Banner, EmptyState, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import NotifyBot from "./NotifyBot";
 import Team from "./Team";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
@@ -72,6 +73,12 @@ function AiKeysRoute() {
   return <AiKeys canEdit={me.platform_role === "super_admin"} />;
 }
 
+/** Telegram-бот входит в раздел «Ключи ИИ» (решение 52): видит открывший раздел, токен меняет только суперадмин. */
+function NotifyBotRoute() {
+  const me = useMe();
+  return <NotifyBot canEdit={me.platform_role === "super_admin"} />;
+}
+
 /** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
 function AdminIndex() {
   const me = useMe();
@@ -89,6 +96,14 @@ export default function AdminApp() {
         element={
           <Gate section="ai_keys">
             <AiKeysRoute />
+          </Gate>
+        }
+      />
+      <Route
+        path="telegram-bot"
+        element={
+          <Gate section="ai_keys">
+            <NotifyBotRoute />
           </Gate>
         }
       />

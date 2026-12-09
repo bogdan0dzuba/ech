@@ -201,9 +201,18 @@ describe("кнопка аккаунта и меню аккаунта", () => {
     await show("client");
     await user.click(account());
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Уведомления" }));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Выйти" }));
-    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Настройки аккаунта" }));
+  });
+
+  it("«Уведомления» в меню аккаунта, а не в списке разделов", async () => {
+    await show("client");
+    expect(within(screen.getByRole("navigation", { name: "Разделы кабинета" })).queryByRole("link", { name: "Уведомления" })).toBeNull();
+    await userEvent.setup().click(account());
+    expect(screen.getByRole("menuitem", { name: "Уведомления" }).getAttribute("href")).toBe("/notifications");
   });
 });
 

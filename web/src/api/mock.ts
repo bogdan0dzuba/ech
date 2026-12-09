@@ -29,6 +29,14 @@ import {
   type Connection,
   type DiscoverResponse,
   type Me,
+  type NotifyBot,
+  type NotifyChat,
+  type NotifyChatPatch,
+  type NotifyCode,
+  type NotifyFrequency,
+  type NotifyKind,
+  type NotifyOverview,
+  type NotifyPurpose,
   type Site,
   type SiteInput,
   type SiteProbe,
@@ -59,6 +67,11 @@ interface State {
   admins: AdminUser[];
   invites: AdminInvite[];
   signup: Omit<SignupSettings, "fresh_until">;
+  /** Бот Telegram: настроен ли, имя и маска токена (сам токен в демо нигде не хранится). */
+  notifyBot: { bot: string; key_hint: string; status: NotifyBot["status"]; updated_at: string } | null;
+  notifyChats: NotifyChat[];
+  /** Выданный код: через два обновления списка демо «привязывает» чат. */
+  notifyPending: { purpose: NotifyPurpose; polls: number } | null;
 }
 const DEMO_CODE = "123456";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -178,6 +191,29 @@ function articles(): ArticleDetail[] {
   ];
 }
 
+function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
+  if (scenario === "fresh" || scenario === "empty") return [];
+  return [
+    {
+      id: "n1",
+      chat_type: "supergroup",
+      title: "ВентПром: маркетинг",
+      status: "active",
+      status_reason: null,
+      needs_relink: false,
+      frequency: "daily1",
+      kinds: ["published", "awaiting"],
+      consent_at: NOW,
+      paused: false,
+      linked_at: NOW,
+      last_sent_at: "2026-12-08T07:00:00Z",
+    },
+  ];
+}
+const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
+const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
+const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
+
 function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
   return {
@@ -200,6 +236,9 @@ function initial(scenario: MockScenario): State {
     admins: adminsInitial(),
     invites: invitesInitial(),
     signup: signupInitial(),
+    notifyBot: { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW },
+    notifyChats: notifyChatsInitial(scenario),
+    notifyPending: null,
   };
 }
 
@@ -255,6 +294,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   for (const u of state.admins) u.sections ??= u.platform_role === "super_admin" ? [...ALL_SECTIONS] : SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key);
   state.invites ??= invitesInitial();
   state.signup ??= signupInitial();
+  state.notifyBot ??= { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW };
+  state.notifyChats ??= notifyChatsInitial(state.scenario);
+  state.notifyPending ??= null;
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
   if (params.get("mock_reauth") === "1") state.reauth = true;
@@ -620,6 +662,118 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       if (!state.signup.allowlist.some((x) => x.id === id)) throw new ApiRequestError("not_found", 404);
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
+      save();
+    },
+    async getNotifyBot(): Promise<NotifyBot> {
+      needAdmin();
+      await delay(200);
+      const b = state.notifyBot;
+      if (!b) return { configured: false, bot: null, key_hint: "", status: "unchecked", check_error: null, updated_at: null, webhook: null };
+      return {
+        configured: true,
+        bot: b.bot,
+        key_hint: b.key_hint,
+        status: b.status,
+        check_error: b.status === "failed" ? "webhook_failed" : null,
+        updated_at: b.updated_at,
+        webhook:
+          b.status === "failed"
+            ? { state: "ok", url_ours: false, pending_update_count: 0, last_error_at: null, last_error_message: null }
+            : { state: "ok", url_ours: true, pending_update_count: 0, last_error_at: null, last_error_message: null },
+      };
+    },
+    async setNotifyBotToken(token: string): Promise<NotifyBot> {
+      needFresh();
+      await delay(400);
+      if (!TG_TOKEN_RE.test(token.trim())) throw new ApiRequestError("bad_token", 400);
+      // Демо: по тексту токена виден каждый исход. Сам токен нигде не сохраняется, только маска.
+      if (/rejected/.test(token)) throw new ApiRequestError("token_rejected", 400);
+      if (/unavailable/.test(token)) throw new ApiRequestError("telegram_unavailable", 502);
+      state.notifyBot = { bot: "@echo_demo_bot", key_hint: `…${token.trim().slice(-4)}`, status: /nowebhook/.test(token) ? "failed" : "ok", updated_at: new Date().toISOString() };
+      save();
+      return this.getNotifyBot();
+    },
+    async removeNotifyBot() {
+      needFresh();
+      await delay(250);
+      state.notifyBot = null;
+      save();
+    },
+    async notifyOverview(): Promise<NotifyOverview> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(150);
+      const pend = state.notifyPending;
+      if (pend && ++pend.polls >= 2) {
+        state.notifyChats.push({
+          id: `n${Date.now()}`,
+          chat_type: pend.purpose === "private" ? "private" : pend.purpose === "group" ? "supergroup" : "channel",
+          title: pend.purpose === "private" ? null : pend.purpose === "group" ? "Команда сайта" : "Новости ВентПром",
+          status: "active",
+          status_reason: null,
+          needs_relink: false,
+          frequency: "daily1",
+          kinds: [],
+          consent_at: null,
+          paused: false,
+          linked_at: new Date().toISOString(),
+          last_sent_at: null,
+        });
+        state.notifyPending = null;
+      }
+      save();
+      return {
+        configured: state.notifyBot !== null,
+        bot: state.notifyBot?.bot ?? null,
+        frequencies: [...NOTIFY_FREQS],
+        kinds: [...NOTIFY_KINDS.map((kind) => ({ kind, available: true })), { kind: "positions", available: false }],
+        max_chats: 5,
+        chats: state.notifyChats.map((c) => ({ ...c, kinds: [...c.kinds] })),
+      };
+    },
+    async notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(250);
+      if (!state.notifyBot) throw new ApiRequestError("bot_not_configured", 409);
+      if (state.notifyChats.filter((c) => !c.needs_relink).length >= 5) throw new ApiRequestError("chat_limit", 409);
+      state.notifyPending = { purpose, polls: 0 };
+      save();
+      const code = "DEMO-CODE-ONLY-NOT-REAL";
+      const bare = state.notifyBot.bot.replace(/^@/, "");
+      return {
+        code,
+        link: purpose === "private" ? `https://t.me/${bare}?start=${code}` : purpose === "group" ? `https://t.me/${bare}?startgroup=${code}` : null,
+        purpose,
+        expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+        instruction:
+          purpose === "channel"
+            ? `Сначала добавьте бота ${state.notifyBot.bot} администратором канала с правом публикации, потом опубликуйте в канале сообщение: /start ${code}. После привязки этот пост можно удалить. Код действует 30 минут и работает один раз.`
+            : "Откройте ссылку в Telegram и нажмите «Start». Код действует 30 минут и работает один раз.",
+      };
+    },
+    async notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      const c = state.notifyChats.find((x) => x.id === id);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      if (patch.kinds !== undefined) {
+        if (patch.kinds.includes("positions")) throw new ApiRequestError("kind_unavailable", 400);
+        c.kinds = [...new Set(patch.kinds)];
+        if (c.kinds.length && !c.consent_at) c.consent_at = new Date().toISOString();
+      }
+      if (patch.frequency !== undefined) c.frequency = patch.frequency;
+      if (patch.paused !== undefined) c.paused = patch.paused;
+      save();
+      return { ...c, kinds: [...c.kinds] };
+    },
+    async notifyUnlinkChat(id: string) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      if (!state.notifyChats.some((x) => x.id === id)) throw new ApiRequestError("not_found", 404);
+      state.notifyChats = state.notifyChats.filter((x) => x.id !== id);
       save();
     },
     async checkAiKey(id: string) {

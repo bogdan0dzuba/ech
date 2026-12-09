@@ -22,6 +22,8 @@
 					replace code REDACTED
 					replace state REDACTED
 				}
+				# Секрет webhook бота уведомлений (docs/TELEGRAM-NOTIFY.md, инвариант 8): заголовок не пишем в журнал
+				request>headers>X-Telegram-Bot-Api-Secret-Token delete
 			}
 		}
 	}

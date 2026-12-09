@@ -213,6 +213,78 @@ export interface AiKeyCheck {
   models: string[];
 }
 
+/** Админка: бот уведомлений Telegram (docs/TELEGRAM-NOTIFY.md, раздел «Админка»). Токена в ответах нет никогда: имя бота и последние 4 знака. */
+export type NotifyBotStatus = "unchecked" | "ok" | "failed";
+/** state: ok (ответ getWebhookInfo получен), unavailable (Telegram не ответил), key_unreadable (токен не расшифровался), set/failed (после сохранения токена). */
+export interface NotifyBotWebhook {
+  state: "ok" | "unavailable" | "key_unreadable" | "set" | "failed";
+  /** Адрес webhook в Telegram наш. null: нет данных. */
+  url_ours: boolean | null;
+  pending_update_count: number | null;
+  last_error_at: string | null;
+  last_error_message: string | null;
+}
+export interface NotifyBot {
+  configured: boolean;
+  /** Имя бота с @ (например @echo_ai_notify_bot). null: бот не настроен. */
+  bot: string | null;
+  /** Маска вида «…a1b2». */
+  key_hint: string;
+  status: NotifyBotStatus;
+  check_error: string | null;
+  updated_at: string | null;
+  /** null: состояние webhook не запрашивали или нет данных. */
+  webhook: NotifyBotWebhook | null;
+}
+
+/** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
+export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
+export type NotifyKind = "published" | "awaiting" | "connections" | "positions";
+export type NotifyPurpose = "private" | "group" | "channel";
+export type NotifyChatStatus = "active" | "stopped" | "blocked" | "unlinked";
+export interface NotifyChat {
+  id: string;
+  chat_type: "private" | "group" | "supergroup" | "channel";
+  /** Название группы или канала. У личного чата пусто: имя человека не храним. */
+  title: string | null;
+  status: NotifyChatStatus;
+  status_reason: string | null;
+  /** Остановлен или заблокирован: вернуть можно только новым кодом. */
+  needs_relink: boolean;
+  frequency: NotifyFrequency;
+  kinds: NotifyKind[];
+  consent_at: string | null;
+  paused: boolean;
+  linked_at: string;
+  last_sent_at: string | null;
+}
+export interface NotifyKindInfo {
+  kind: NotifyKind;
+  available: boolean;
+}
+export interface NotifyOverview {
+  configured: boolean;
+  bot: string | null;
+  frequencies: NotifyFrequency[];
+  kinds: NotifyKindInfo[];
+  max_chats: number;
+  chats: NotifyChat[];
+}
+/** POST /api/notify/telegram/codes. Код виден один раз: потом его не восстановить. link: для канала пусто (код публикуют в канале). */
+export interface NotifyCode {
+  code: string;
+  link: string | null;
+  purpose: NotifyPurpose;
+  expires_at: string;
+  /** Текст инструкции с сервера (для канала содержит код). */
+  instruction: string;
+}
+export interface NotifyChatPatch {
+  frequency?: NotifyFrequency;
+  kinds?: NotifyKind[];
+  paused?: boolean;
+}
+
 /** GET /auth/methods: какие способы входа включены на сервере. */
 export interface AuthMethods {
   yandex: boolean;
@@ -325,6 +397,20 @@ export interface Api {
   deleteAiKey(id: string): Promise<void>;
   /** POST /api/admin/ai-keys/{id}/check: проверка шлюза не чаще раза в 10 секунд (429 rate_limited). */
   checkAiKey(id: string): Promise<AiKeyCheck>;
+  /** GET /api/admin/telegram-bot (раздел «Ключи ИИ»): имя бота, маска токена, состояние webhook. Токена нет. */
+  getNotifyBot(): Promise<NotifyBot>;
+  /** PUT /api/admin/telegram-bot: только super_admin со свежим входом. Токен уходит один раз и обратно не возвращается. */
+  setNotifyBotToken(token: string): Promise<NotifyBot>;
+  /** DELETE /api/admin/telegram-bot: только super_admin со свежим входом. */
+  removeNotifyBot(): Promise<void>;
+  /** GET /api/notify/telegram (владелец клиента). */
+  notifyOverview(): Promise<NotifyOverview>;
+  /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
+  notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;
+  /** PATCH /api/notify/telegram/chats/{id}: частота, виды сводок, пауза. Первое сохранение с видами = согласие. */
+  notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat>;
+  /** DELETE /api/notify/telegram/chats/{id}: отвязать. В чат ничего не пишется. */
+  notifyUnlinkChat(id: string): Promise<void>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

@@ -807,3 +807,23 @@ def test_old_address_is_told_about_change(web, box, db):
     notices = [m for m in box.sent if m[0] == "anna@mail.ru"]
     assert len(notices) == 1 and "изменена" in notices[0][1] and "new@mail.ru" not in notices[0][2]
     assert db.scalar(select(AppUser.email)) == "new@mail.ru"
+
+
+def test_account_with_linked_telegram_chat_is_not_dropped_on_merge(web, box, db):
+    """Привязанный чат Telegram (решение 51) тоже данные клиента: такой аккаунт при слиянии не удаляется."""
+    from echo_api.models import NotifyChat
+
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    other_client = db.scalar(select(Membership.client_id))
+    db.add(NotifyChat(client_id=other_client, tg_chat_id=555, chat_type="private", status="active", kinds=[]))
+    db.commit()
+    sign_in(web)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id).where(Membership.client_id != other_client)),
+                url="https://ivan.ru", engine="other"))
+    db.commit()
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
+    assert count(db, Client) == 2

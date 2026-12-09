@@ -8,7 +8,7 @@ import Layout from "./Layout";
 
 
 const me = (role: Me["platform_role"]): Me => ({
-  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true, has_password: false },
   client: { id: "c", name: "ВентПром", slug: "v" },
   platform_role: role,
   membership_role: "owner",
@@ -16,7 +16,7 @@ const me = (role: Me["platform_role"]): Me => ({
   site: null,
 });
 
-const emailMe: Me = { ...me("client"), user: { id: "u", display_name: "Иван Петров", yandex_login: null, email: "ivan@example.ru", yandex_linked: false } };
+const emailMe: Me = { ...me("client"), user: { id: "u", display_name: "Иван Петров", yandex_login: null, email: "ivan@example.ru", yandex_linked: false, has_password: false } };
 
 async function show(role: Me["platform_role"], who: Me = me(role)) {
   const api = { me: vi.fn().mockResolvedValue(who) } as unknown as Api;

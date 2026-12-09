@@ -45,6 +45,8 @@ export function normalizeMe(raw: unknown): Me {
     yandex_login: yandexLogin,
     email: typeof rawUser.email === "string" && rawUser.email !== "" ? rawUser.email : null,
     yandex_linked: typeof rawUser.yandex_linked === "boolean" ? rawUser.yandex_linked : yandexLogin !== null,
+    // Старый ответ без поля: пароля нет.
+    has_password: rawUser.has_password === true,
   };
   const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   return {
@@ -123,7 +125,6 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401 && opts.allow401) return null;
-    if (res.status === 401) emitUnauthorized();
     if (!res.ok) {
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
@@ -135,6 +136,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      // 401 bad_credentials это неверный пароль на экране входа, а не конец сессии.
+      if (res.status === 401 && code !== "bad_credentials") emitUnauthorized();
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
@@ -151,15 +154,23 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     authMethods: async (): Promise<AuthMethods> => {
       // Любой сбой (сеть, не тот ответ): показываем только Яндекс, форму почты не выдумываем.
       try {
-        const r = await call<{ yandex?: unknown; email?: unknown }>("GET", "/auth/methods");
-        return { yandex: true, email: r?.email === true };
+        const r = await call<{ yandex?: unknown; email?: unknown; password?: unknown }>("GET", "/auth/methods");
+        return { yandex: true, email: r?.email === true, password: r?.password === true };
       } catch {
-        return { yandex: true, email: false };
+        return { yandex: true, email: false, password: false };
       }
     },
-    startEmailLogin: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/auth/email/start", { email, consent: true })),
+    startEmailLogin: async (email: string, password?: string) =>
+      normalizeCodeSent(await must<unknown>("POST", "/auth/email/start", password === undefined ? { email, consent: true } : { email, consent: true, password })),
     verifyEmailLogin: async (code: string) => {
-      await must("POST", "/auth/email/verify", { code });
+      const r = await must<{ password_set?: unknown }>("POST", "/auth/email/verify", { code });
+      return { password_set: r?.password_set === true };
+    },
+    passwordLogin: async (email: string, password: string) => {
+      await must("POST", "/auth/password/login", { email, password, consent: true });
+    },
+    setPassword: async (newPassword: string, currentPassword?: string) => {
+      await must("POST", "/api/account/password", currentPassword === undefined ? { new_password: newPassword } : { new_password: newPassword, current_password: currentPassword });
     },
     startAccountEmail: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/api/account/email/start", { email })),
     verifyAccountEmail: async (code: string) => {

@@ -112,7 +112,8 @@ def _retry_after(db: Session, where, limits, current) -> int | None:
     return None
 
 
-def start(db: Session, purpose: str, email: str, ip: str | None, consent_version=None, user_id=None) -> Started:
+def start(db: Session, purpose: str, email: str, ip: str | None, consent_version=None, user_id=None,
+          password_hash: str | None = None) -> Started:
     """Создать код. Лимиты в описании модуля."""
     current = now()
     iph = ip_hash(ip)
@@ -142,6 +143,7 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
         flow_hash=_sha(flow),
         code_hash=b"\0" * 32,
         consent_version=consent_version,
+        password_hash=password_hash,
         ip_hash=iph,
         created_at=current,
         expires_at=current + CODE_TTL,

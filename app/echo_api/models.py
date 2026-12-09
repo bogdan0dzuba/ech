@@ -78,6 +78,10 @@ class AppUser(Base):
     # подтвержденный кодом из письма адрес; без подтверждения в эту колонку ничего не пишется
     email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
     email_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    # пароль для входа по почте (решение 50): только Argon2id в формате PHC; задается после кода из письма или в
+    # настройках, смена закрывает другие сеансы
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    password_changed_at: Mapped[datetime | None] = _ts(nullable=True)
     display_name: Mapped[str] = mapped_column(String(200))
     platform_role: Mapped[str] = mapped_column(String(16), default="client", server_default="client")
     created_at: Mapped[datetime] = _ts(default=now)
@@ -138,11 +142,28 @@ class EmailChallenge(Base):
     flow_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
     code_hash: Mapped[bytes] = mapped_column(LargeBinary(32))
     consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # новый пароль (Argon2id) при регистрации с паролем или восстановлении: задается только после верного кода
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ip_hash: Mapped[bytes] = mapped_column(LargeBinary(16))
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
     used_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class PasswordFailure(Base):
+    """Неудачные попытки пароля (вход и проверка текущего пароля в настройках) для лимитов, решение 50.
+    Адрес в нижнем регистре, IP только HMAC; строки старше суток удаляются при проверках."""
+
+    __tablename__ = "password_failure"
+    __table_args__ = (
+        Index("ix_password_failure_email_at", "email", "created_at"),
+        Index("ix_password_failure_ip_at", "ip_hash", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(254))
+    ip_hash: Mapped[bytes] = mapped_column(LargeBinary(16))
+    created_at: Mapped[datetime] = _ts(default=now)
 
 
 class Consent(Base):

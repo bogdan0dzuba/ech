@@ -52,7 +52,7 @@ def test_first_login_creates_user_client_membership_consents(web, db, gw):
     assert body["user"]["yandex_login"] == "ivan" and body["membership_role"] == "owner"
     assert body["user"]["email"] is None and body["user"]["yandex_linked"] is True
     assert body["platform_role"] == "client"
-    assert set(body["user"]) == {"id", "display_name", "yandex_login", "email", "yandex_linked"}
+    assert set(body["user"]) == {"id", "display_name", "yandex_login", "email", "yandex_linked", "has_password"}
     assert [c["status"] for c in body["connections"]] == ["connected"]
 
 

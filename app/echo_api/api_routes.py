@@ -82,6 +82,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_login": cur.user.yandex_login,  # null у вошедших только по почте (решение 50)
             "email": cur.user.email,
             "yandex_linked": cur.user.yandex_uid is not None,
+            "has_password": cur.user.password_hash is not None,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
         "platform_role": cur.user.platform_role,

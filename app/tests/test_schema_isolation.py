@@ -6,7 +6,7 @@ from echo_api.database import Base
 PLATFORM_TABLES = {
     "client", "app_user", "user_session", "oauth_nonce", "consent",
     "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
-    "email_challenge",  # коды входа по почте до появления аккаунта (решение 50)
+    "email_challenge", "password_failure",  # коды и попытки входа по почте до аккаунта (решение 50)
 }
 
 

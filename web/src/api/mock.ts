@@ -3,6 +3,8 @@
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
 // Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
+// Пароль: демо-пароль «demo-password» подходит к любой почте, которой не задавали свой пароль; свой пароль задается при регистрации и в настройках.
+// ?mock_password=0 выключает пароль (как на сервере). Адрес с «disabled@» при входе по паролю дает 403 disabled.
 // Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
 // Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
@@ -42,11 +44,15 @@ interface State {
   aiKeys: AiKey[];
   reauth: boolean;
   /** Кто вошел: почта (если привязана) и привязан ли Яндекс ID. */
-  account: { email: string | null; yandexLinked: boolean };
-  /** Адрес, на который «отправлен» код, и сколько попыток осталось. */
-  pendingEmail: { email: string; attempts: number; account: boolean } | null;
+  account: { email: string | null; yandexLinked: boolean; hasPassword?: boolean };
+  /** Пароли, заданные в демо (почта: пароль). Только для демо, в боевой сборке этого кода нет. */
+  passwords: Record<string, string>;
+  /** Адрес, на который «отправлен» код, сколько попыток осталось и пароль, который задастся после кода. */
+  pendingEmail: { email: string; attempts: number; account: boolean; password?: string } | null;
 }
 const DEMO_CODE = "123456";
+const DEMO_PASSWORD = "demo-password";
+const weakPassword = (pw: string, email: string | null) => pw.length < 8 || pw.length > 128 || (!!email && pw.toLowerCase() === email.toLowerCase());
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MOCK_MODELS = ["gpt-4o-mini", "gpt-4o", "deepseek-chat", "llama-3.3-70b-instruct", "qwen2.5-72b-instruct"];
@@ -143,6 +149,7 @@ function initial(scenario: MockScenario): State {
     aiKeys: scenario === "admin" ? aiKeysInitial() : [],
     reauth: false,
     account: { email: null, yandexLinked: true },
+    passwords: {},
     pendingEmail: null,
   };
 }
@@ -195,6 +202,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   state.aiKeys ??= state.scenario === "admin" ? aiKeysInitial() : [];
   state.account ??= { email: null, yandexLinked: true };
+  state.passwords ??= {};
   state.pendingEmail ??= null;
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
@@ -232,13 +240,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
 
   const emailMethods = params.get("mock_email") !== "0";
-  const startCode = async (email: string, forAccount: boolean) => {
+  const passwordMethods = emailMethods && params.get("mock_password") !== "0";
+  const startCode = async (email: string, forAccount: boolean, password?: string) => {
     await delay(150);
     if (!emailMethods) throw new ApiRequestError("email_login_disabled", 404);
     if (!EMAIL_RE.test(email)) throw new ApiRequestError("bad_email", 422);
     if (/ratelimited/.test(email)) throw new ApiRequestError("rate_limited", 429, { retry_after: 30 });
     if (forAccount && email.toLowerCase() === state.account.email) throw new ApiRequestError("same_email", 409);
-    state.pendingEmail = { email: email.toLowerCase(), attempts: 5, account: forAccount };
+    if (password !== undefined && weakPassword(password, email)) throw new ApiRequestError("weak_password", 422);
+    state.pendingEmail = { email: email.toLowerCase(), attempts: 5, account: forAccount, password };
     save();
     return { resend_after: 60, expires_in: 900 };
   };
@@ -257,22 +267,52 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       throw new ApiRequestError("bad_code", 400, { attempts_left: p.attempts });
     }
     state.pendingEmail = null;
-    return p.email;
+    return p;
   };
 
   return {
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
       await delay(80);
-      return { yandex: true, email: emailMethods };
+      return { yandex: true, email: emailMethods, password: passwordMethods };
     },
-    startEmailLogin: (email: string) => startCode(email, false),
+    startEmailLogin: (email: string, password?: string) => startCode(email, false, password),
     async verifyEmailLogin(code: string) {
-      const email = await checkCode(code, false);
+      const { email, password } = await checkCode(code, false);
+      // С паролем после верного кода пароль задается (у существующей почты заменяется).
+      if (password !== undefined) state.passwords[email] = password;
       state.signedIn = true;
-      state.account = { email, yandexLinked: false };
+      state.account = { email, yandexLinked: false, hasPassword: email in state.passwords };
       // Вошли по почте: Метрика и Вебмастер еще не подключены.
       state.connection = { provider: "yandex", status: "not_connected", scopes: [], updated_at: null };
+      save();
+      return { password_set: password !== undefined };
+    },
+    async passwordLogin(email: string, password: string) {
+      await delay(150);
+      if (!passwordMethods) throw new ApiRequestError("email_login_disabled", 404);
+      const addr = email.trim().toLowerCase();
+      if (/ratelimited/.test(addr)) throw new ApiRequestError("rate_limited", 429, { retry_after: 30 });
+      if (/^disabled@/.test(addr)) throw new ApiRequestError("disabled", 403);
+      // Свой пароль, если задавали; иначе демо-пароль.
+      if (password !== (state.passwords[addr] ?? DEMO_PASSWORD)) throw new ApiRequestError("bad_credentials", 401);
+      state.signedIn = true;
+      state.account = { email: addr, yandexLinked: false, hasPassword: true };
+      state.connection = { provider: "yandex", status: "not_connected", scopes: [], updated_at: null };
+      save();
+    },
+    async setPassword(newPassword: string, currentPassword?: string) {
+      need();
+      await delay(150);
+      const email = state.account.email;
+      if (!email) throw new ApiRequestError("email_required", 409);
+      const has = email in state.passwords || state.account.hasPassword === true;
+      if (!has && state.reauth) throw new ApiRequestError("reauth_required", 403);
+      if (currentPassword === "ratelimited") throw new ApiRequestError("rate_limited", 429, { retry_after: 30 });
+      if (has && currentPassword !== (state.passwords[email] ?? DEMO_PASSWORD)) throw new ApiRequestError("bad_current_password", 400);
+      if (weakPassword(newPassword, email)) throw new ApiRequestError("weak_password", 422);
+      state.passwords[email] = newPassword;
+      state.account.hasPassword = true;
       save();
     },
     startAccountEmail(email: string) {
@@ -281,7 +321,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async verifyAccountEmail(code: string) {
       need();
-      const email = await checkCode(code, true);
+      const { email } = await checkCode(code, true);
       if (/^taken@/.test(email)) throw new ApiRequestError("merge_needs_support", 409);
       state.account.email = email;
       save();
@@ -299,7 +339,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       if (!state.signedIn) return null;
       return {
-        user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
+        user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked, has_password: state.account.hasPassword === true },
         client: { id: "c1", name: "ВентПром", slug: "ventprom" },
         platform_role: state.scenario === "admin" ? "super_admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",

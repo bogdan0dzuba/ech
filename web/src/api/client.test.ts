@@ -112,6 +112,12 @@ describe("форма /api/me", () => {
     const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: null, email: "a@b.ru", yandex_linked: false }, client: { id: "c", name: "К", slug: "k" } });
     expect(me.user).toMatchObject({ yandex_login: null, email: "a@b.ru", yandex_linked: false });
   });
+  it("has_password: true только при явном true, старый ответ без поля дает false", () => {
+    const u = { id: "1", display_name: "И", yandex_login: null, email: "a@b.ru", yandex_linked: false };
+    const c = { id: "c", name: "К", slug: "k" };
+    expect(normalizeMe({ ...base, user: { ...u, has_password: true }, client: c }).user.has_password).toBe(true);
+    expect(normalizeMe({ ...base, user: u, client: c }).user.has_password).toBe(false);
+  });
   it("старый ответ без email и yandex_linked: вход был через Яндекс", () => {
     const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" } });
     expect(me.user).toMatchObject({ yandex_login: "i", email: null, yandex_linked: true });
@@ -121,10 +127,46 @@ describe("форма /api/me", () => {
 describe("вход по почте: запросы", () => {
   const mk = (res: Response | Error) => vi.fn().mockImplementation(() => (res instanceof Error ? Promise.reject(res) : Promise.resolve(res)));
   it("способы входа: email=true только при явном true, сбой сети дает только Яндекс", async () => {
-    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true });
-    expect(await createHttpApi("https://api.test", mk(json({ yandex: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
-    expect(await createHttpApi("https://api.test", mk(new TypeError("offline")) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
-    expect(await createHttpApi("https://api.test", mk(json({ error: "x" }, 500)) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true, password: false });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false, password: false });
+    expect(await createHttpApi("https://api.test", mk(new TypeError("offline")) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false, password: false });
+    expect(await createHttpApi("https://api.test", mk(json({ error: "x" }, 500)) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false, password: false });
+  });
+  it("способы входа: password=true только при явном true", async () => {
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true, password: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true, password: true });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true, password: "yes" })) as unknown as typeof fetch).authMethods()).toMatchObject({ password: false });
+  });
+  it("регистрация с паролем: пароль уходит в теле, без пароля поля нет; verify отдает password_set", async () => {
+    const f = mk(json({ sent: true, resend_after: 60, expires_in: 900 }));
+    await createHttpApi("https://api.test", f as unknown as typeof fetch).startEmailLogin("a@b.ru", "long-password");
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ email: "a@b.ru", consent: true, password: "long-password" });
+    expect(await createHttpApi("https://api.test", mk(json({ ok: true, password_set: true })) as unknown as typeof fetch).verifyEmailLogin("123456")).toEqual({ password_set: true });
+    expect(await createHttpApi("https://api.test", mk(json({ ok: true })) as unknown as typeof fetch).verifyEmailLogin("123456")).toEqual({ password_set: false });
+  });
+  it("вход по паролю: путь, тело с согласием; 401 bad_credentials не считается концом сессии", async () => {
+    const f = mk(json({ ok: true }));
+    await createHttpApi("https://api.test", f as unknown as typeof fetch).passwordLogin("a@b.ru", "long-password");
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("https://api.test/auth/password/login");
+    expect(init.credentials).toBe("include");
+    expect(JSON.parse(init.body)).toEqual({ email: "a@b.ru", password: "long-password", consent: true });
+    const un = vi.fn();
+    const off = onUnauthorized(un);
+    await expect(createHttpApi("https://api.test", mk(json({ error: "bad_credentials" }, 401)) as unknown as typeof fetch).passwordLogin("a@b.ru", "x")).rejects.toMatchObject({ code: "bad_credentials", status: 401 });
+    expect(un).not.toHaveBeenCalled();
+    off();
+  });
+  it("смена пароля: путь и тело; текущий пароль только если передан; коды ошибок", async () => {
+    const f = vi.fn().mockImplementation(() => Promise.resolve(json({ ok: true })));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.setPassword("new-password-1");
+    await api.setPassword("new-password-2", "old-password");
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/account/password");
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ new_password: "new-password-1" });
+    expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ new_password: "new-password-2", current_password: "old-password" });
+    for (const [code, status] of [["bad_current_password", 400], ["weak_password", 422], ["email_required", 409], ["reauth_required", 403]] as const) {
+      await expect(createHttpApi("https://api.test", mk(json({ error: code }, status)) as unknown as typeof fetch).setPassword("x")).rejects.toMatchObject({ code, status });
+    }
   });
   it("запрос кода: тело с согласием, cookie включены", async () => {
     const f = mk(json({ sent: true, resend_after: 60, expires_in: 900 }));

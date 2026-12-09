@@ -1,0 +1,98 @@
+"""Отправка писем через Яндекс Postbox (SMTP, 587 STARTTLS). Решение владельца 09.12.2026: Postbox, не Resend (152-ФЗ).
+
+Модуль сам ничего не рассылает: его вызывает только код, который знает, что клиент дал согласие на уведомления.
+Без ключей (`POSTBOX_KEY_ID`, `POSTBOX_KEY_SECRET`, `POSTBOX_FROM`) отправка отказывает с MailDisabled.
+Адреса и тексты писем в журналы не пишутся.
+"""
+import os
+import re
+import smtplib
+import ssl
+from dataclasses import dataclass
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
+
+HOST = "postbox.cloud.yandex.net"
+PORT = 587
+TIMEOUT = 15
+SENDER_NAME = "Эхо"
+# один адрес без пробелов, скобок и кавычек; кириллические домены клиенты вводят в punycode
+_LABEL = r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_LOCAL = r"[A-Za-z0-9_%+-]+(\.[A-Za-z0-9_%+-]+)*"  # без точки в начале, в конце и двух точек подряд
+ADDRESS = re.compile(r"^(?=.{1,64}@)%s@(%s\.)+[A-Za-z]{2,63}$" % (_LOCAL, _LABEL))
+
+
+class MailError(RuntimeError):
+    """Письмо не отправлено. Текст без адреса и без содержимого."""
+
+
+class MailDisabled(MailError):
+    """Ключей Postbox нет: отправка выключена."""
+
+
+@dataclass(frozen=True)
+class MailConfig:
+    key_id: str
+    key_secret: str
+    sender: str  # адрес отправителя, созданный в Postbox, например noreply@echo-ai.tech
+
+    @classmethod
+    def from_env(cls) -> "MailConfig":
+        key_id = os.getenv("POSTBOX_KEY_ID", "").strip()
+        secret = os.getenv("POSTBOX_KEY_SECRET", "").strip()
+        sender = os.getenv("POSTBOX_FROM", "").strip()
+        if not (key_id and secret and sender):
+            raise MailDisabled("Postbox не настроен")
+        if not ADDRESS.fullmatch(sender):
+            raise MailDisabled("POSTBOX_FROM: нужен один адрес вида noreply@echo-ai.tech")
+        return cls(key_id, secret, sender)
+
+
+def valid_address(value) -> bool:
+    return isinstance(value, str) and len(value) <= 254 and ADDRESS.fullmatch(value) is not None
+
+
+def build(config: MailConfig, to: str, subject: str, text: str) -> EmailMessage:
+    if not valid_address(to):
+        raise MailError("Неверный адрес получателя")
+    if not subject or len(subject) > 200 or "\n" in subject or "\r" in subject:
+        raise MailError("Неверная тема письма")
+    if not text or len(text) > 20000:
+        raise MailError("Неверный текст письма")
+    msg = EmailMessage()
+    msg["From"] = formataddr((SENDER_NAME, config.sender))
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=False)
+    msg["Message-ID"] = make_msgid(domain=config.sender.rsplit("@", 1)[1])
+    msg.set_content(text)
+    return msg
+
+
+def send(to: str, subject: str, text: str, config: MailConfig | None = None, smtp_class=smtplib.SMTP) -> None:
+    """Отправить одно письмо. Ошибки сети и отказ сервера: MailError без адреса и без ответа сервера целиком.
+
+    Если MailError брошен, письмо могло не уйти; повторять вслепую можно только при отказе до отправки
+    (ключ, адрес отправителя или получателя). Сбой при закрытии соединения после приема письма не считается ошибкой.
+    """
+    config = config or MailConfig.from_env()
+    msg = build(config, to, subject, text)
+    try:
+        smtp = smtp_class(HOST, PORT, timeout=TIMEOUT)
+        try:
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.login(config.key_id, config.key_secret)
+            smtp.send_message(msg)
+        finally:
+            try:
+                smtp.quit()
+            except (smtplib.SMTPException, OSError):
+                pass  # письмо уже принято или соединение и так оборвано
+    except smtplib.SMTPAuthenticationError:
+        raise MailError("Postbox отклонил ключ") from None
+    except smtplib.SMTPSenderRefused:
+        raise MailError("Postbox отклонил адрес отправителя: проверьте адрес и DKIM в Postbox") from None
+    except smtplib.SMTPRecipientsRefused:
+        raise MailError("Postbox отклонил адрес получателя") from None
+    except (smtplib.SMTPException, OSError) as e:
+        raise MailError("Postbox недоступен или отклонил письмо: %s" % type(e).__name__) from None

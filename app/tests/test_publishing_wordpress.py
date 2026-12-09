@@ -1,0 +1,522 @@
+"""Адаптер WordPress против поддельной площадки (Issue #108). Инварианты 1, 2, 3, 6 раздела «Публикация без дублей»
+(тесты 4, 5, 7, 8 относятся к публикатору #95). Поддельный WordPress повторяет поведение, проверенное на живом WordPress 6.5."""
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import ssl
+import threading
+
+import httpx
+import pytest
+
+from echo_api.publishing import base
+from echo_api.publishing.base import ArticlePayload, NotSent, ReconcileError, Rejected, Unknown
+from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
+
+SITE = "https://client.example"
+PASSWORD = "abcd EFGH 1234 ijkl MNOP 5678"
+PUBLIC_IP = "93.184.216.34"
+SECRET = b"S" * 32
+EDITOR_CAPS = {"edit_posts": True, "publish_posts": True, "edit_others_posts": True}
+
+
+def tok(key):
+    return hmac.new(SECRET, key.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def mark(key):
+    return "<!-- echo_key:%s -->" % tok(key)
+
+
+def resolve_public(host, port):
+    return [PUBLIC_IP]
+
+
+class FakeWordPress:
+    """Хранит записи, повторяет правила slug (-2) и корзины (`__trashed`), поиск по сырому содержимому."""
+
+    def __init__(self):
+        self.posts = []
+        self.requests = []
+        self.caps = dict(EDITOR_CAPS)
+        self.lock = threading.Lock()
+        self.fail_post = None         # None | 'timeout_after_accept' | 'timeout_before' | 'connect' | 'tls' | http-код
+        self.fail_get = None          # None | 'connect' | http-код | 'html'
+        self.expect_auth = ("echo-ai", PASSWORD)
+        self.post_body = None         # заменить тело ответа POST
+
+    def add(self, slug, content="x", status="publish"):
+        post = {"id": len(self.posts) + 10, "slug": slug, "status": status, "content": {"raw": content},
+                "link": "%s/%s/" % (SITE, slug), "meta": {}}
+        self.posts.append(post)
+        return post
+
+    def count(self, key):
+        return sum(1 for p in self.posts if mark(key) in p["content"]["raw"])
+
+    # --- обработчик httpx.MockTransport ---
+    def __call__(self, request):
+        self.requests.append(request)
+        user, _, pw = base64.b64decode(request.headers.get("authorization", "Basic ")[6:]).decode().partition(":")
+        if (user, pw) != self.expect_auth:
+            return httpx.Response(401, json={"code": "rest_not_logged_in"})
+        path, q = request.url.path, dict(request.url.params)
+        if request.method == "POST" and path.endswith("/posts"):
+            return self._post(request)
+        if self.fail_get == "connect":
+            raise httpx.ConnectError("boom")
+        if isinstance(self.fail_get, int):
+            return httpx.Response(self.fail_get, json={"code": "x"})
+        if self.fail_get == "html":
+            return httpx.Response(200, text="<html>WAF</html>")
+        if path.endswith("/users/me"):
+            return httpx.Response(200, json={"id": 2, "capabilities": self.caps})
+        if path.endswith("/posts"):
+            return self._list(q)
+        return httpx.Response(404, json={"code": "rest_no_route"})
+
+    def _post(self, request):
+        data = json.loads(request.content)
+        if self.fail_post == "connect":
+            raise httpx.ConnectError("refused")
+        if self.fail_post == "tls_reset":
+            err = httpx.ConnectError("reset")
+            err.__cause__ = ssl.SSLEOFError("eof")
+            raise err
+        if self.fail_post == "tls":
+            err = httpx.ConnectError("tls")
+            err.__cause__ = ssl.SSLCertVerificationError("bad cert")
+            raise err
+        if self.fail_post == "timeout_before":
+            raise httpx.ReadTimeout("slow")
+        if isinstance(self.fail_post, int):
+            return httpx.Response(self.fail_post, json={"code": "rest_cannot_create", "message": "secret " + PASSWORD},
+                                  headers={"Retry-After": "7"})
+        with self.lock:
+            slug, n = data["slug"], 1
+            while any(p["slug"] == slug and p["status"] != "trash" for p in self.posts):
+                n += 1
+                slug = "%s-%d" % (data["slug"], n)
+            post = self.add(slug, data["content"], data["status"])
+        if self.fail_post == "timeout_after_accept":
+            raise httpx.ReadTimeout("пост принят, ответ не пришел")
+        if self.post_body is not None:
+            return httpx.Response(201, content=self.post_body)
+        return httpx.Response(201, json=post)
+
+    def _list(self, q):
+        status, hits = q.get("status", "publish"), []
+        for p in self.posts:
+            if status == "any" and p["status"] == "trash":
+                continue
+            if status not in ("any", p["status"]):
+                continue
+            if "slug" in q and p["slug"] not in q["slug"].split(","):
+                continue
+            if "search" in q and q["search"] not in p["content"]["raw"]:
+                continue
+            hits.append(p)
+        return httpx.Response(200, json=hits, headers={"X-WP-TotalPages": "1"})
+
+
+def make(wp, **kw):
+    creds = WordPressCredentials(SITE, "echo-ai", PASSWORD)
+    return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(wp),
+                            resolver=kw.pop("resolver", resolve_public), **kw)
+
+
+def art(key="echo-1-1", slug="kak-vybrat-kuhnyu"):
+    return ArticlePayload(key=key, slug=slug, title="Как выбрать кухню", html="<p>Текст</p>")
+
+
+@pytest.fixture
+def wp():
+    return FakeWordPress()
+
+
+# --- публикация -------------------------------------------------------------------------------------------------------
+
+def test_publish_creates_one_post_with_key_in_body(wp):
+    res = make(wp).publish(art())
+    assert (res.external_id, res.remote_status) == ("10", "publish")
+    assert res.url == SITE + "/kak-vybrat-kuhnyu/"
+    sent = json.loads(wp.requests[0].content)
+    assert sent["content"].startswith(mark("echo-1-1") + "\n<p>")
+    assert "echo-1-1" not in sent["content"]  # номера клиента и статьи в публичный HTML не попадают
+    assert sent["status"] == "publish" and "meta" not in sent  # мета-поле без register_meta WordPress молча теряет
+
+
+def test_request_is_pinned_to_checked_ip_with_original_host_and_sni(wp):
+    make(wp).publish(art())
+    r = wp.requests[0]
+    assert r.url.host == PUBLIC_IP and r.url.scheme == "https" and r.url.path == "/wp-json/wp/v2/posts"
+    assert r.headers["host"] == "client.example"
+    assert r.extensions["sni_hostname"] == "client.example"
+
+
+def test_basic_auth_uses_application_password_and_sends_user_agent(wp):
+    make(wp).publish(art())
+    assert wp.requests[0].headers["user-agent"].startswith("EchoAI-Publisher")
+
+
+# --- инвариант 1: таймаут после приема поста = один пост -----------------------------------------------------------------
+
+def test_timeout_after_accept_is_unknown_then_reconcile_finds_exactly_one_post(wp):
+    wp.fail_post = "timeout_after_accept"
+    ad = make(wp)
+    with pytest.raises(Unknown):
+        ad.publish(art())
+    wp.fail_post = None
+    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    assert res.outcome == base.FOUND and res.post.external_id == "10"
+    assert wp.count("echo-1-1") == 1  # публикатор из unknown не вызывает publish() повторно, пост один
+
+
+# --- инвариант 2: падение между вызовом и записью id -----------------------------------------------------------------------
+
+class MiniPublisher:
+    """Минимальная копия правил 1-3 спецификации (условный UPDATE, unknown после падения, только сверка). Настоящий публикатор: #95."""
+
+    def __init__(self, adapter):
+        self.adapter, self.status, self.external_id = adapter, "pending", None
+        self.lock, self.calls = threading.Lock(), 0
+
+    def claim(self):
+        with self.lock:  # UPDATE ... WHERE status='pending'
+            if self.status != "pending":
+                return False
+            self.status = "publishing"
+            return True
+
+    def run(self, article, crash_after_call=False):
+        if not self.claim():
+            return
+        try:
+            self.calls += 1
+            res = self.adapter.publish(article)
+            if crash_after_call:
+                raise SystemExit("процесс убит до записи external_id")
+            self.status, self.external_id = "published", res.external_id
+        except Unknown:
+            self.status = "unknown"
+        except NotSent:
+            self.status = "pending"
+        except Rejected:
+            self.status = "failed"
+
+    def recover(self, article):
+        if self.status == "publishing":  # нет heartbeat: unknown
+            self.status = "unknown"
+        if self.status == "unknown":
+            r = self.adapter.reconcile(article.key, article.slug)
+            if r.outcome == base.FOUND:
+                self.status, self.external_id = "published", r.post.external_id
+            elif r.outcome == base.NOT_FOUND:
+                self.status = "pending"
+
+
+def test_crash_between_call_and_id_write_never_repeats_call_without_reconcile(wp):
+    pub, a = MiniPublisher(make(wp)), art()
+    with pytest.raises(SystemExit):
+        pub.run(a, crash_after_call=True)
+    assert pub.status == "publishing" and wp.count("echo-1-1") == 1
+    pub.recover(a)
+    assert (pub.status, pub.external_id) == ("published", "10")
+    pub.run(a)  # публикатор снова пробует задачу: переход pending->publishing невозможен
+    assert pub.calls == 1 and wp.count("echo-1-1") == 1
+
+
+# --- инвариант 3: два публикатора = один пост -------------------------------------------------------------------------------
+
+def test_two_publishers_create_one_post(wp):
+    pub, a = MiniPublisher(make(wp)), art()
+    threads = [threading.Thread(target=pub.run, args=(a,)) for _ in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert wp.count("echo-1-1") == 1 and pub.status == "published"
+
+
+# --- инвариант 6: slug с суффиксом ------------------------------------------------------------------------------------------
+
+def test_slug_suffix_post_with_our_key_is_found_not_duplicated(wp):
+    wp.add("kak-vybrat-kuhnyu", "чужая страница клиента")
+    wp.fail_post = "timeout_after_accept"
+    ad = make(wp)
+    with pytest.raises(Unknown):
+        ad.publish(art())
+    assert [p["slug"] for p in wp.posts] == ["kak-vybrat-kuhnyu", "kak-vybrat-kuhnyu-2"]
+    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    assert res.outcome == base.FOUND and res.post.url.endswith("kak-vybrat-kuhnyu-2/")
+
+
+def test_foreign_posts_with_slug_without_our_key_stay_ambiguous(wp):
+    wp.add("kak-vybrat-kuhnyu", "чужая")
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.AMBIGUOUS
+    wp.posts.clear()
+    wp.add("kak-vybrat-kuhnyu-2", "чужая")
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.AMBIGUOUS
+
+
+def test_nothing_found_allows_retry(wp):
+    wp.add("drugaya-statya", "x")
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.NOT_FOUND
+
+
+def test_post_in_trash_is_found_and_reported_as_trash(wp):
+    wp.add("kak-vybrat-kuhnyu__trashed", mark("echo-1-1") + "\nx", status="trash")
+    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    assert res.outcome == base.FOUND and res.post.remote_status == "trash"
+
+
+def test_key_match_is_exact_not_substring(wp):
+    wp.add("a", mark("echo-1-11") + "\nx")
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.NOT_FOUND
+
+
+def test_changed_slug_is_still_found_by_key(wp):
+    wp.add("klient-pomenyal-slug", mark("echo-1-1") + "\nx")
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.FOUND
+
+
+def test_two_posts_with_our_key_are_ambiguous(wp):
+    wp.add("a", mark("echo-1-1") + "\nx")
+    wp.add("b", mark("echo-1-1") + "\ny")
+    assert make(wp).reconcile("echo-1-1", "a").outcome == base.AMBIGUOUS
+
+
+# --- классификация исходов публикации -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fail, exc", [("connect", NotSent), (429, NotSent), ("tls", Rejected), (400, Rejected),
+                                       (401, Rejected), (403, Rejected), (404, Rejected), (302, Rejected),
+                                       (500, Unknown), (502, Unknown), (504, Unknown), (408, Unknown),
+                                       ("timeout_before", Unknown)])
+def test_outcome_classes(wp, fail, exc):
+    wp.fail_post = fail
+    with pytest.raises(exc):
+        make(wp).publish(art())
+    assert wp.count("echo-1-1") == 0
+
+
+def test_429_carries_retry_after(wp):
+    wp.fail_post = 429
+    with pytest.raises(NotSent) as e:
+        make(wp).publish(art())
+    assert e.value.retry_after == 7
+
+
+@pytest.mark.parametrize("body", [b"not json", b"{}", b'{"id": "x", "link": 1}', b'[1]'])
+def test_success_with_unreadable_body_is_unknown_not_failed(wp, body):
+    wp.post_body = body
+    with pytest.raises(Unknown):
+        make(wp).publish(art())
+
+
+def test_oversized_response_is_unknown(wp):
+    wp.post_body = b"x" * (5 * 1024 * 1024)
+    with pytest.raises(Unknown):
+        make(wp).publish(art())
+
+
+def test_total_deadline_is_unknown(wp):
+    ticks = iter([0, 1] + list(range(200, 2000, 200)))  # старт, перед соединением, затем время вышло
+    wp.post_body = b'{"id":1,"link":"x"}'
+    with pytest.raises(Unknown):
+        make(wp, clock=lambda: next(ticks)).publish(art())
+
+
+def test_dns_failure_is_not_sent(wp):
+    def broken(host, port):
+        raise OSError("no such host")
+    with pytest.raises(NotSent):
+        make(wp, resolver=broken).publish(art())
+    assert wp.requests == []
+
+
+# --- сверка не принимает «нет данных» за «нет поста» ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("fail", ["connect", 500, 403, 401, "html"])
+def test_reconcile_failures_never_mean_not_found(wp, fail):
+    wp.fail_get = fail
+    with pytest.raises(ReconcileError):
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+
+
+def test_reconcile_with_wrong_password_raises(wp):
+    wp.expect_auth = ("echo-ai", "another")
+    with pytest.raises(ReconcileError):
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+
+
+def test_reconcile_requires_edit_others_posts(wp):
+    wp.caps = {"edit_posts": True, "publish_posts": True}  # роль «Автор»: чужих записей не видит
+    with pytest.raises(ReconcileError):
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+
+
+def test_reconcile_rejects_bad_key_and_slug(wp):
+    with pytest.raises(ValueError):
+        make(wp).reconcile("echo-1 --> <script>", "a")
+
+
+# --- проверка доступа для кабинета -----------------------------------------------------------------------------------------
+
+def test_check_access_editor_is_minimal(wp):
+    r = make(wp).check_access()
+    assert (r.ok, r.can_publish, r.can_reconcile, r.excessive_caps) == (True, True, True, ())
+
+
+def test_check_access_flags_admin_rights(wp):
+    wp.caps = dict(EDITOR_CAPS, manage_options=True, install_plugins=True, edit_users=True)
+    r = make(wp).check_access()
+    assert r.ok and set(r.excessive_caps) == {"manage_options", "install_plugins", "edit_users"}
+
+
+@pytest.mark.parametrize("setup, problem", [
+    (lambda w: setattr(w, "expect_auth", ("x", "y")), "credentials"),
+    (lambda w: setattr(w, "fail_get", 403), "forbidden"),
+    (lambda w: setattr(w, "fail_get", 404), "rest_disabled"),
+    (lambda w: setattr(w, "fail_get", 301), "redirect"),
+    (lambda w: setattr(w, "fail_get", "connect"), "network"),
+    (lambda w: setattr(w, "fail_get", "html"), "unexpected"),
+])
+def test_check_access_problem_codes(wp, setup, problem):
+    setup(wp)
+    r = make(wp).check_access()
+    assert (r.ok, r.problem) == (False, problem)
+
+
+# --- адрес сайта: клиент вводит его сам -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("addr", ["127.0.0.1", "10.0.0.5", "169.254.169.254", "192.168.1.1", "::1", "fd00::1",
+                                  "::ffff:127.0.0.1", "100.64.0.1", "0.0.0.0"])
+def test_internal_addresses_are_blocked_before_any_request(wp, addr):
+    ad = make(wp, resolver=lambda h, p: [addr])
+    with pytest.raises(Rejected):
+        ad.publish(art())
+    assert ad.check_access().problem == "url"
+    with pytest.raises(ReconcileError):
+        ad.reconcile("echo-1-1", "a")
+    assert wp.requests == []
+
+
+def test_one_internal_address_among_public_blocks_all(wp):
+    with pytest.raises(Rejected):
+        make(wp, resolver=lambda h, p: [PUBLIC_IP, "10.0.0.1"]).publish(art())
+    assert wp.requests == []
+
+
+@pytest.mark.parametrize("url", ["http://client.example", "https://127.0.0.1", "https://[::1]", "https://client.example:8443",
+                                 "https://user:pw@client.example", "https://client.example/?x=1", "ftp://client.example", ""])
+def test_bad_site_urls_are_refused(url):
+    with pytest.raises(ValueError):
+        WordPressAdapter(WordPressCredentials(url, "u", "p"), marker_secret=SECRET)
+
+
+def test_site_in_subdirectory_keeps_path(wp):
+    creds = WordPressCredentials("https://client.example/blog/", "echo-ai", PASSWORD)
+    WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(wp), resolver=resolve_public).publish(art())
+    assert wp.requests[0].url.path == "/blog/wp-json/wp/v2/posts"
+
+
+def test_redirect_is_not_followed_and_password_not_sent_elsewhere():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+    ad = WordPressAdapter(WordPressCredentials(SITE, "echo-ai", PASSWORD), marker_secret=SECRET,
+                          transport=httpx.MockTransport(handler), resolver=resolve_public)
+    with pytest.raises(Rejected):
+        ad.publish(art())
+    assert len(seen) == 1 and seen[0].url.host == PUBLIC_IP
+
+
+def test_idn_domain_is_punycoded(wp):
+    seen = []
+
+    def resolver(host, port):
+        seen.append(host)
+        return [PUBLIC_IP]
+    creds = WordPressCredentials("https://кухни-москвы.рф", "echo-ai", PASSWORD)
+    WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(wp), resolver=resolver).publish(art())
+    assert seen == ["xn----ctbwbbbxbl5o.xn--p1ai"] or seen[0].startswith("xn--")
+    assert wp.requests[0].headers["host"] == seen[0]
+
+
+# --- секреты ----------------------------------------------------------------------------------------------------------------
+
+def test_password_never_in_repr_errors_or_logs(wp, caplog):
+    caplog.set_level(logging.DEBUG)
+    creds = WordPressCredentials(SITE, "echo-ai", PASSWORD)
+    assert PASSWORD not in repr(creds) and PASSWORD not in str(creds) and "MNOP" not in repr(creds)
+    wp.fail_post = 403  # тело ответа площадки содержит пароль: в ошибку попадает только код
+    with pytest.raises(Rejected) as e:
+        make(wp).publish(art())
+    assert PASSWORD not in str(e.value) and "secret" not in str(e.value) and "rest_cannot_create" in str(e.value)
+    assert PASSWORD not in caplog.text and "MNOP" not in caplog.text
+
+
+# --- данные статьи ----------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kw", [{"key": "echo-1 --> <script>"}, {"key": "x-1-1"}, {"slug": "Kuhnya"}, {"slug": "a b"},
+                                {"slug": "a--b"}, {"title": " "}, {"html": ""}, {"slug": "x" * 151}])
+def test_article_payload_validation(kw):
+    args = dict(key="echo-1-1", slug="a", title="t", html="<p>x</p>")
+    with pytest.raises(ValueError):
+        ArticlePayload(**dict(args, **kw))
+
+
+# --- правки по ревью ------------------------------------------------------------------------------------------------------
+
+def test_key_found_by_slug_when_site_search_misses_it(wp):
+    """Плагин поиска может вернуть пусто на search=...: запись с нашим ключом все равно находится по slug."""
+    wp.add("kak-vybrat-kuhnyu-2", mark("echo-1-1") + "\nx")
+    orig = wp._list
+    wp._list = lambda q: httpx.Response(200, json=[], headers={"X-WP-TotalPages": "1"}) if "search" in q else orig(q)
+    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    assert res.outcome == base.FOUND and res.post.external_id == "10"
+
+
+def test_missing_total_pages_header_is_reconcile_error_not_not_found(wp):
+    orig = wp._list
+    wp._list = lambda q: httpx.Response(200, json=orig(q).json())  # CDN убрал X-WP-TotalPages
+    with pytest.raises(ReconcileError):
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+
+
+def test_token_depends_on_secret_and_marker_secret_is_required(wp):
+    creds = WordPressCredentials(SITE, "echo-ai", PASSWORD)
+    for bad in (None, b"short", "x" * 40):
+        with pytest.raises(ValueError):
+            WordPressAdapter(creds, marker_secret=bad)
+    make(wp).publish(art())
+    other = WordPressAdapter(creds, marker_secret=b"T" * 32, transport=httpx.MockTransport(wp), resolver=resolve_public)
+    assert other.reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.AMBIGUOUS  # чужой секрет: свой пост не опознан
+
+
+def test_only_certificate_errors_are_permanent(wp):
+    wp.fail_post = "tls_reset"
+    with pytest.raises(NotSent):
+        make(wp).publish(art())
+
+
+def test_second_address_is_tried_when_first_refuses(wp):
+    orig, calls = wp.__call__, []
+
+    def handler(request):
+        calls.append(request.url.host)
+        if request.url.host == "93.184.216.35":
+            raise httpx.ConnectError("refused")
+        return orig(request)
+    creds = WordPressCredentials(SITE, "echo-ai", PASSWORD)
+    ad = WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(handler),
+                          resolver=lambda h, p: ["93.184.216.35", PUBLIC_IP])
+    assert ad.publish(art()).external_id == "10"
+    assert calls == ["93.184.216.35", PUBLIC_IP]
+
+
+def test_environment_proxy_is_ignored(wp, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    assert make(wp).publish(art()).external_id == "10"

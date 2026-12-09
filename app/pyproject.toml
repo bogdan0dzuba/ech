@@ -6,6 +6,8 @@ line-length = 120
 select = ["E", "F", "I"]
 
 [tool.ruff.lint.per-file-ignores]
+"echo_api/publishing/*.py" = ["E501"]  # длинные русские строки документации и сообщений
+"tests/test_publishing_*.py" = ["E501"]
 # перенесено из api/auth без переписывания (стиль stdlib-модуля), логика проверена 20 тестами
 "echo_api/yandex_oauth.py" = ["E501"]
 "tests/test_yandex_oauth.py" = ["E501", "E731", "E402"]

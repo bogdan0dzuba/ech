@@ -1,4 +1,4 @@
-name: Пилот статей через шлюз Beget
+name: Пилот статей через роутер routerai.ru
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         required: false
         default: ""
       max_requests:
-        description: "Потолок запросов к шлюзу за запуск"
+        description: "Потолок запросов к роутеру за запуск"
         required: false
         default: "8"
 
@@ -31,16 +31,17 @@ jobs:
           persist-credentials: false
       - name: Запуск пилота
         env:
-          BEGET_AI_KEY: ${{ secrets.BEGET_AI_KEY }}
+          AI_KEY: ${{ secrets.router_ai_ru }}
           ONLY_FAMILY: ${{ inputs.only_family }}
           JUDGE_MODEL: ${{ inputs.judge_model }}
           MAX_REQUESTS: ${{ inputs.max_requests }}
         run: |
-          if [ -z "$BEGET_AI_KEY" ]; then echo "::error::Не задан секрет BEGET_AI_KEY"; exit 1; fi
-          echo "::add-mask::$BEGET_AI_KEY"
+          if [ -z "$AI_KEY" ]; then echo "::error::Не задан секрет router_ai_ru"; exit 1; fi
+          echo "::add-mask::$AI_KEY"
           python3 -I pilot/run_pilot.py
           cat pilot/out/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: pilot-out
           path: pilot/out/

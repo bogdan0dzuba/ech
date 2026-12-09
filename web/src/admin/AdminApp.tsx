@@ -1,7 +1,10 @@
+import type { ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useMe } from "../auth/session";
+import { hasSection } from "../roles";
+import { ADMIN_NAV } from "../screens/Layout";
 import { AdminBadge, Banner, EmptyState, PageHead } from "../ui/kit";
-import { SuperAdminOnlyNotice } from "./AdminOnly";
+import { SectionClosedNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
 import Team from "./Team";
 
@@ -11,6 +14,8 @@ import Team from "./Team";
 
 interface Plan {
   path: string;
+  /** Ключ раздела в каталоге сервера. */
+  section: string;
   title: string;
   sub: string;
   planned: string[];
@@ -20,6 +25,7 @@ interface Plan {
 export const ADMIN_SCREENS: Plan[] = [
   {
     path: "finance",
+    section: "finance",
     title: "Финансы",
     sub: "Остатки по счетам, ДДС текущего месяца, очередь «Разметить», дата последней выписки.",
     planned: ["ДДС за месяц, квартал, год", "Приходы по клиентам", "Операции и разметка", "Загрузка выписок: предпросмотр, дубли, сверка остатка", "Счета, категории, правила контрагентов"],
@@ -27,6 +33,7 @@ export const ADMIN_SCREENS: Plan[] = [
   },
   {
     path: "audit",
+    section: "audit",
     title: "Журнал действий",
     sub: "Кто, что, было и стало, когда. Без паролей и содержимого выписок.",
     planned: ["Входы админов", "Смена ролей", "Загрузки и правки финансов"],
@@ -50,6 +57,12 @@ function Stub({ plan }: { plan: Plan }) {
   );
 }
 
+/** Раздел открыт: суперадмину всегда, админу только если суперадмин его открыл. Закрытый раздел не грузит данные: экран даже не монтируется. */
+function Gate({ section, children }: { section: string; children: ReactNode }) {
+  const me = useMe();
+  return hasSection(me, section) ? <>{children}</> : <SectionClosedNotice />;
+}
+
 /** «Команда»: только super_admin. Сервер все равно отвечает admin 403 super_admin_only на каждом запросе. */
 function TeamRoute() {
   const me = useMe();
@@ -61,17 +74,39 @@ function AiKeysRoute() {
   return <AiKeys canEdit={me.platform_role === "super_admin"} />;
 }
 
+/** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
+function AdminIndex() {
+  const me = useMe();
+  const first = ADMIN_NAV.find((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
+  return first ? <Navigate to={first.to} replace /> : <SectionClosedNotice />;
+}
+
 export default function AdminApp() {
   return (
     <Routes>
-      <Route index element={<Navigate to="finance" replace />} />
-      <Route path="ai-keys" element={<AiKeysRoute />} />
+      <Route index element={<AdminIndex />} />
+      <Route
+        path="ai-keys"
+        element={
+          <Gate section="ai_keys">
+            <AiKeysRoute />
+          </Gate>
+        }
+      />
       <Route path="team" element={<TeamRoute />} />
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       {ADMIN_SCREENS.map((p) => (
-        <Route key={p.path} path={`${p.path}/*`} element={<Stub plan={p} />} />
+        <Route
+          key={p.path}
+          path={`${p.path}/*`}
+          element={
+            <Gate section={p.section}>
+              <Stub plan={p} />
+            </Gate>
+          }
+        />
       ))}
-      <Route path="*" element={<Navigate to="/admin/finance" replace />} />
+      <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
   );
 }

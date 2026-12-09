@@ -124,15 +124,19 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
 SUPER_ONLY = {
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
+    ("/api/admin/admins/{user_id}/sections", "PUT"),
     ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
 }
 
 
-def staff_user(gw, db, uid="3003", login="olga"):
+def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys",)):
     """Обычный admin (не super_admin): вошел клиентом, роль выдана в базе."""
     c = client_user(gw, uid, login)
     db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = :u"), {"u": uid})
+    if sections:
+        db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) SELECT id, s, now() FROM app_user, "
+                        "unnest(CAST(:s AS text[])) AS s WHERE yandex_uid = :u"), {"u": uid, "s": list(sections)})
     db.commit()
     return c
 
@@ -145,7 +149,11 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)
     staff = staff_user(gw, db)
+    closed = staff_user(gw, db, "4004", "anna", sections=())
     for route in routes:
+        r = _call(closed, route)
+        expected = "super_admin_only" if route in SUPER_ONLY else "section_closed"
+        assert (r.status_code, r.json()) == (403, {"error": expected}), route
         assert _call(anon, route).status_code == 401, route
         r = _call(other, route)
         assert (r.status_code, r.json()) == (403, {"error": "admin_only"}), route
@@ -593,6 +601,8 @@ def test_route_matrix_plain_admin_role(admin, db, gw):
     """Роль admin (не super_admin): ключи только читает и проверяет, остальное super_admin_only (решение 52,
     уточняет 48)."""
     db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) "
+                    "SELECT id, 'ai_keys', now() FROM app_user"))
     db.commit()
     for route in _admin_routes():
         r = _call(admin, route)

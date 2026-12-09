@@ -71,7 +71,7 @@ img, svg { max-width: 100%; }
 .stack-lg { display: grid; gap: 24px; }
 .grow { flex: 1 1 auto; min-width: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+.eyebrow { font-size: 12px; letter-spacing: .08em; color: var(--muted); font-weight: 500; }
 
 /* Buttons */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 16px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); cursor: pointer; font-weight: 500; white-space: nowrap; text-decoration: none !important; }
@@ -108,7 +108,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .badge.crit { background: var(--crit-soft); color: var(--crit); }
 .badge.accent { background: var(--accent-soft); color: var(--accent); }
-.demo-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--demo); background: repeating-linear-gradient(-45deg, var(--demo-bg) 0 6px, transparent 6px 9px), var(--demo-bg); border: 1px dashed var(--demo-line); white-space: nowrap; }
+.demo-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--demo); background: repeating-linear-gradient(-45deg, var(--demo-bg) 0 6px, transparent 6px 9px), var(--demo-bg); border: 1px dashed var(--demo-line); white-space: nowrap; }
 .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); font-size: 13px; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 .chip .x { border: 0; background: none; cursor: pointer; color: inherit; padding: 0 0 0 2px; font-size: 15px; line-height: 1; }
@@ -267,7 +267,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .hint { font-size: 13px; color: var(--muted); }
 .field-group { display: grid; gap: 14px; }
 .brief-part { display: grid; gap: 14px; }
-.where { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
+.where { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; font-size: 11px; font-weight: 600; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
 .where.cloud { border-color: var(--accent); color: var(--accent); }
 
 /* ============ Статьи ============ */
@@ -280,13 +280,22 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .row-link { color: inherit; text-decoration: none !important; }
 
 /* ============ Админка: янтарный цвет и значок ============ */
-.admin-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; background: var(--admin); color: var(--admin-ink); white-space: nowrap; }
+.admin-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 700; letter-spacing: .06em; background: var(--admin); color: var(--admin-ink); white-space: nowrap; }
 .nav-admin { margin-top: 8px; padding: 10px 6px 6px; border-top: 2px solid var(--admin); display: grid; gap: 2px; }
 .nav-admin .nav-title { display: flex; justify-content: space-between; align-items: center; padding: 0 4px 6px; font-size: 12px; font-weight: 600; color: var(--admin); }
 .nav a.admin.active { background: var(--admin-soft); color: var(--admin); }
 .nav a.admin:hover { color: var(--admin); }
 .admin-page { border-top: 3px solid var(--admin); padding-top: 16px; }
 .admin-page .page-head h1 { color: var(--fg); }
+.team-person { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 12px 20px; align-items: start; }
+.access { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0 0 0 12px; border: 0; border-left: 3px solid var(--admin); }
+.access-title { padding: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.access .check-row { color: var(--fg); }
+.access-label { display: block; font-weight: 500; }
+.access-hint { display: block; }
+.access-all { gap: 2px; }
+.access:disabled { opacity: .6; }
+@media (max-width: 860px) { .team-person { grid-template-columns: minmax(0, 1fr); } }
 .banner.admin { background: var(--admin-soft); border: 1px solid var(--admin-line); }
 .btn.admin { background: var(--admin); border-color: var(--admin); color: var(--admin-ink); }
 .content a:not(.btn) { text-underline-offset: 2px; }

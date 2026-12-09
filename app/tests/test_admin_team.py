@@ -75,8 +75,10 @@ def test_grant_existing_user_admin_at_once(boss, db, gw, monkeypatch):
     r = boss.post("/api/admin/admins", json={"login": "olga-k@yandex.ru"}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["result"] == "granted" and r.json()["item"]["platform_role"] == "admin"
-    assert olga.get("/api/admin/ai-keys").status_code == 200  # роль читается на каждый запрос
-    assert olga.get("/api/me").json()["platform_role"] == "admin"
+    me = olga.get("/api/me").json()  # роль и разделы читаются на каждый запрос
+    assert (me["platform_role"], me["admin_sections"]) == ("admin", ["clients", "articles"])
+    # ключи ИИ по умолчанию закрыты: раздел открывает суперадмин
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
     # admin не правит ключи и не управляет админами, даже собой
     assert olga.post("/api/admin/ai-keys", json={"base_url": "https://routerai.ru/api/v1", "key": "k" * 30},
                      headers=H).json() == {"error": "super_admin_only"}
@@ -357,3 +359,85 @@ def test_domain_account_login_is_found_as_existing_user(boss, db, gw, monkeypatc
     r = boss.post("/api/admin/admins", json={"login": "ivan@company.ru"}, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "user_disabled"})
     assert db.scalar(select(AccessGrant.id).limit(1)) is None
+
+
+# ---- доступы админа по разделам (решение 52) --------------------------------------------------------
+
+def _staff(boss, db, gw, monkeypatch, uid="3003", login="olga"):
+    open_signup(db, monkeypatch)
+    c, _ = login_as(gw, uid, login)
+    boss.post("/api/admin/admins", json={"login": login}, headers=H)
+    return c, user(db, login).id
+
+
+def test_sections_catalog_and_defaults(boss, db, gw, monkeypatch):
+    _staff(boss, db, gw, monkeypatch)
+    listed = boss.get("/api/admin/admins").json()
+    keys = [c["key"] for c in listed["catalog"]]
+    assert keys == list(access.SECTION_KEYS) and "team" in keys
+    assert [c["key"] for c in listed["catalog"] if not c["grantable"]] == ["team"]
+    by_role = {i["platform_role"]: i["sections"] for i in listed["items"]}
+    assert by_role == {"super_admin": list(access.SECTION_KEYS), "admin": ["clients", "articles"]}
+    assert boss.get("/api/me").json()["admin_sections"] == list(access.SECTION_KEYS)
+
+
+def test_open_and_close_section_takes_effect_at_once(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["ai_keys", "finance"]}, headers=H)
+    assert r.status_code == 200 and r.json()["sections"] == ["ai_keys", "finance"]
+    assert olga.get("/api/admin/ai-keys").status_code == 200
+    assert olga.get("/api/me").json()["admin_sections"] == ["ai_keys", "finance"]
+    # открытый раздел ключей не дает права их менять
+    assert olga.post("/api/admin/ai-keys", json={"base_url": "https://routerai.ru/api/v1", "key": "k" * 30},
+                     headers=H).json() == {"error": "super_admin_only"}
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": []}, headers=H)
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    q = select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.sections").order_by(PlatformAuditLog.id)
+    details = [d for (d,) in db.execute(q)]
+    assert details == [{"added": ["ai_keys", "finance"], "removed": ["articles", "clients"]},
+                       {"added": [], "removed": ["ai_keys", "finance"]}]
+
+
+def test_team_section_is_never_granted(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    for bad in (["team"], ["clients", "team"], ["nope"]):
+        r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "unknown_section"}), bad
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) VALUES (:u, 'team', now())"), {"u": oid})
+    db.commit()
+    assert "team" not in olga.get("/api/me").json()["admin_sections"]  # даже строкой в базе
+    assert olga.get("/api/admin/admins").json() == {"error": "super_admin_only"}
+
+
+def test_sections_only_for_admins_by_super(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    me = user(db, "ivan").id
+    r = boss.put(f"/api/admin/admins/{me}/sections", json={"sections": []}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})
+    r = olga.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})  # себе админ разделы не открывает
+    petr, _ = login_as(gw, "4004", "petr")
+    pid = user(db, "petr").id
+    r = boss.put(f"/api/admin/admins/{pid}/sections", json={"sections": ["clients"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_admin"})
+    assert petr.get("/api/me").json()["admin_sections"] == []
+    age(db)
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+
+
+def test_revoke_clears_sections_and_regrant_starts_from_defaults(boss, db, gw, monkeypatch):
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance", "api"]}, headers=H)
+    boss.delete(f"/api/admin/admins/{oid}", headers=H)
+    assert db.execute(text("SELECT count(*) FROM admin_access WHERE user_id = :u"), {"u": oid}).scalar() == 0
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert [i["sections"] for i in boss.get("/api/admin/admins").json()["items"] if i["id"] == str(oid)] == [
+        ["clients", "articles"]]
+
+
+def test_invited_admin_gets_default_sections(boss, db, gw):
+    boss.post("/api/admin/admins", json={"login": "petr"}, headers=H)
+    petr, _ = login_as(gw, "4004", "petr")
+    assert petr.get("/api/me").json()["admin_sections"] == ["clients", "articles"]

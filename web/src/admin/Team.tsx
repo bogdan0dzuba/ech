@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import { beginLogin } from "../auth/login";
-import type { AdminInvite, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
+import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
 import { AdminBadge, Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime, isReauth } from "./aiKeys";
 import {
+  ACCESS_TITLE,
+  ALL_SECTIONS_TEXT,
   cleanLogin,
   EMPTY_LOGIN_TEXT,
   GRANTED_TEXT,
@@ -20,6 +22,7 @@ import {
   TEAM_REAUTH_HINT,
   TEAM_REAUTH_TEXT,
   teamErrorText,
+  toggleSection,
 } from "./team";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
@@ -80,6 +83,9 @@ export default function Team() {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [invites, setInvites] = useState<AdminInvite[]>([]);
+  const [catalog, setCatalog] = useState<AdminSection[]>([]);
+  const [busySections, setBusySections] = useState<string | null>(null);
+  const [sectionError, setSectionError] = useState<{ id: string; text: string } | null>(null);
   const [signup, setSignup] = useState<SignupSettings | null>(null);
   const [reauth, setReauth] = useState(false);
   const [reauthError, setReauthError] = useState<string | null>(null);
@@ -107,6 +113,7 @@ export default function Team() {
     if (!alive.current) return;
     setAdmins(team.items);
     setInvites(team.invites);
+    setCatalog(team.catalog);
     setSignup(s);
     // fresh_until пуст или уже прошел: изменения потребуют повторного входа.
     setReauth(needsReauth(team.fresh_until));
@@ -181,6 +188,25 @@ export default function Team() {
       if (text) setAdminNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setRevoking(false);
+    }
+  }
+
+  /** Переключатель раздела: сохраняем весь набор сразу. Без оптимизма: на время запроса полоса заблокирована, при ошибке набор остается прежним. */
+  async function changeSection(u: AdminUser, key: string, on: boolean) {
+    setBusySections(u.id);
+    setSectionError(null);
+    setAdminNotice(null);
+    try {
+      const saved = await api.setAdminSections(u.id, toggleSection(u.sections, key, on, catalog));
+      if (!alive.current) return;
+      setReauth(false);
+      setAdmins((xs) => xs.map((x) => (x.id === saved.id ? { ...x, sections: saved.sections } : x)));
+    } catch (e) {
+      if (!alive.current) return;
+      const text = failure(e);
+      if (text) setSectionError({ id: u.id, text });
+    } finally {
+      if (alive.current) setBusySections(null);
     }
   }
 
@@ -279,6 +305,8 @@ export default function Team() {
     );
   }
 
+  const grantable = catalog.filter((c) => c.grantable);
+  const superOnly = catalog.filter((c) => !c.grantable);
   const serverNote = signup ? serverAllowlistText(signup.server_allowlist_count) : null;
   return (
     <div className="admin-page stack-lg">
@@ -305,7 +333,8 @@ export default function Team() {
             const canRevoke = u.platform_role === "admin" && !u.is_me;
             return (
               <li key={u.id} className="stack">
-                <div className="row-between">
+                <div className="team-person">
+                <div className="row-between team-card">
                   <div className="stack" style={{ gap: 2 }}>
                     <span>
                       <b className="mono">{u.login}</b>
@@ -322,6 +351,35 @@ export default function Team() {
                       </button>
                     )}
                   </span>
+                </div>
+                {u.platform_role === "super_admin" ? (
+                  <div className="access access-all" aria-label={`${ACCESS_TITLE}: ${u.login}`}>
+                    <span className="access-title">{ACCESS_TITLE}</span>
+                    <span className="small muted">{ALL_SECTIONS_TEXT}</span>
+                  </div>
+                ) : (
+                  grantable.length > 0 && (
+                    <fieldset className="access" disabled={busySections === u.id} aria-busy={busySections === u.id} aria-label={`${ACCESS_TITLE}: ${u.login}`}>
+                      <legend className="access-title">{ACCESS_TITLE}</legend>
+                      {grantable.map((sec) => (
+                        <label key={sec.key} className="check-row">
+                          <input type="checkbox" checked={u.sections.includes(sec.key)} onChange={(e) => void changeSection(u, sec.key, e.target.checked)} aria-labelledby={`sec-${u.id}-${sec.key}-l`} aria-describedby={`sec-${u.id}-${sec.key}-h`} />
+                          <span>
+                            <b id={`sec-${u.id}-${sec.key}-l`} className="access-label">
+                              {sec.label}
+                            </b>
+                            {sec.hint && (
+                              <span id={`sec-${u.id}-${sec.key}-h`} className="xs muted access-hint">
+                                {sec.hint}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      ))}
+                      {sectionError?.id === u.id && <span className="error-text">{sectionError.text}</span>}
+                    </fieldset>
+                  )
+                )}
                 </div>
                 {confirmId === u.id && (
                   <Banner kind="warn">
@@ -340,6 +398,11 @@ export default function Team() {
             );
           })}
         </ul>
+        {superOnly.length > 0 && (
+          <p className="small muted">
+            Только у суперадмина, не выдается: {superOnly.map((c) => `«${c.label}»`).join(", ")}.
+          </p>
+        )}
         <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} />
       </section>
 

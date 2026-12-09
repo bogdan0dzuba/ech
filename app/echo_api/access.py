@@ -14,13 +14,37 @@
 import re
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from echo_api.config import Settings, normalize_login
-from echo_api.models import AccessGrant, AppUser, PlatformAuditLog, PlatformSetting, now
+from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformAuditLog, PlatformSetting, now
 
 MODES = ("closed", "allowlist", "open")
+
+# Разделы админки (решение 52). super_admin видит все; admin только открытые ему строкой admin_access.
+# grantable=False: раздел только у суперадмина и не выдается (иначе admin управлял бы доступами).
+SECTIONS = (
+    {"key": "clients", "label": "Клиенты", "hint": "Сопровождение клиентов: список, статусы, оплаты",
+     "default_for_admin": True, "grantable": True},
+    {"key": "articles", "label": "Статьи", "hint": "Статьи клиентов на проверке и в публикации",
+     "default_for_admin": True, "grantable": True},
+    {"key": "ai_keys", "label": "Ключи ИИ", "hint": "Только просмотр и проверка; менять может только суперадмин",
+     "default_for_admin": False, "grantable": True},
+    {"key": "finance", "label": "ДДС и финансы", "hint": "Счета, выписки, движение денег",
+     "default_for_admin": False, "grantable": True},
+    {"key": "api", "label": "API и интеграции", "hint": "Ключи и подключения внешних сервисов компании",
+     "default_for_admin": False, "grantable": True},
+    {"key": "audit", "label": "Журнал действий", "hint": "Кто что менял в админке",
+     "default_for_admin": False, "grantable": True},
+    {"key": "settings", "label": "Настройки платформы", "hint": "Общие настройки кабинета",
+     "default_for_admin": False, "grantable": True},
+    {"key": "team", "label": "Команда", "hint": "Люди, роли, доступы и регистрация: только суперадмин",
+     "default_for_admin": False, "grantable": False},
+)
+SECTION_KEYS = tuple(x["key"] for x in SECTIONS)
+GRANTABLE = frozenset(x["key"] for x in SECTIONS if x["grantable"])
+ADMIN_DEFAULT = frozenset(x["key"] for x in SECTIONS if x["default_for_admin"])
 SIGNUP_MODE = "signup_mode"
 INVITE_TTL = timedelta(days=7)
 YANDEX_DOMAINS = frozenset({"yandex.ru", "ya.ru", "yandex.com", "yandex.by", "yandex.kz", "yandex.ua", "narod.ru"})
@@ -151,4 +175,27 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> None:
         invite.used_at, invite.used_by = current, user.id
         if user.platform_role == "client":
             user.platform_role = "admin"
-            audit(db, None, "admin.invite_used", user.id, invite_id=str(invite.id))
+            set_sections(db, user, ADMIN_DEFAULT, None)
+            audit(db, None, "admin.invite_used", user.id, invite_id=str(invite.id), sections=sorted(ADMIN_DEFAULT))
+
+
+def sections_of(db: Session, user: AppUser) -> list[str]:
+    """Открытые человеку разделы админки в порядке каталога. Читается из базы на каждый запрос."""
+    if user.platform_role == "super_admin":
+        return list(SECTION_KEYS)
+    if user.platform_role != "admin":
+        return []
+    have = set(db.scalars(select(AdminAccess.section).where(AdminAccess.user_id == user.id)))
+    return [k for k in SECTION_KEYS if k in have and k in GRANTABLE]
+
+
+def set_sections(db: Session, user: AppUser, sections, actor: AppUser | None) -> tuple[list[str], list[str]]:
+    """Заменить набор разделов админа. Вернуть (добавлено, убрано). Ключи уже проверены вызывающим."""
+    want = set(sections) & GRANTABLE
+    have = set(db.scalars(select(AdminAccess.section).where(AdminAccess.user_id == user.id)))
+    added, removed = sorted(want - have), sorted(have - want)
+    if removed:
+        db.execute(delete(AdminAccess).where(AdminAccess.user_id == user.id, AdminAccess.section.in_(removed)))
+    for key in added:
+        db.add(AdminAccess(user_id=user.id, section=key, granted_by=actor.id if actor else None))
+    return added, removed

@@ -13,12 +13,14 @@ const base: Me = {
   client: { id: "c", name: "К", slug: "k" },
   platform_role: "client",
   membership_role: "owner",
+  admin_sections: [],
   connections: [],
   site: null,
 };
 const withYa = (c: Partial<Connection>, role: Me["membership_role"] = "owner"): Me => ({
   ...base,
   membership_role: role,
+  admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null, ...c }],
 });
 const assign = vi.fn();

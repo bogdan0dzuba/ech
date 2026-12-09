@@ -1,6 +1,6 @@
-"""Допуск регистрации и приглашения админов из кабинета (решение 52).
+"""Допуск регистрации, приглашения админов и доступы админов по разделам из кабинета (решение 52).
 
-Только расширяющая: две новые таблицы. Пока строки platform_setting нет, режим регистрации берется из ECHO_SIGNUP,
+Только расширяющая: три новые таблицы. Пока строки platform_setting нет, режим регистрации берется из ECHO_SIGNUP,
 поэтому после миграции поведение прода не меняется. На проде не применять до копии вне сервера (#18).
 
 Revision ID: 0010
@@ -43,8 +43,18 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['updated_by'], ['app_user.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('key')
     )
+    op.create_table('admin_access',
+    sa.Column('user_id', sa.Uuid(), nullable=False),
+    sa.Column('section', sa.String(length=32), nullable=False),
+    sa.Column('granted_by', sa.Uuid(), nullable=True),
+    sa.Column('granted_at', sa.DateTime(timezone=True), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['app_user.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['granted_by'], ['app_user.id'], ondelete='SET NULL'),
+    sa.PrimaryKeyConstraint('user_id', 'section')
+    )
 
 
 def downgrade() -> None:
+    op.drop_table('admin_access')
     op.drop_table('platform_setting')
     op.drop_table('access_grant')

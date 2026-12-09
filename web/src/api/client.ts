@@ -3,6 +3,7 @@ import {
   type AdminGrantResult,
   type AdminInvite,
   type AdminTeam,
+  type AdminSection,
   type AdminUser,
   type Api,
   type ArticleDecision,
@@ -51,11 +52,14 @@ export function normalizeMe(raw: unknown): Me {
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
+    // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
+    admin_sections: stringList(r.admin_sections),
   };
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /**
  * Приводит запись ключа ИИ к типу AiKey. Копирует только известные поля: даже если сервер по ошибке пришлет
@@ -114,7 +118,14 @@ export function normalizeAdminUser(raw: unknown): AdminUser {
     platform_role: r.platform_role === "super_admin" ? "super_admin" : "admin",
     last_login_at: strOrNull(r.last_login_at),
     is_me: r.is_me === true,
+    sections: stringList(r.sections),
   };
+}
+export function normalizeAdminSection(raw: unknown): AdminSection | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.key !== "string" || !r.key) return null;
+  return { key: r.key, label: str(r.label, r.key), hint: str(r.hint), default_for_admin: r.default_for_admin === true, grantable: r.grantable === true };
 }
 export function normalizeAdminInvite(raw: unknown): AdminInvite {
   const r = asObj(raw);
@@ -126,6 +137,7 @@ export function normalizeAdminTeam(raw: unknown): AdminTeam {
   return {
     items: r.items.map(normalizeAdminUser),
     invites: Array.isArray(r.invites) ? r.invites.map(normalizeAdminInvite) : [],
+    catalog: Array.isArray(r.catalog) ? r.catalog.map(normalizeAdminSection).filter((x): x is AdminSection => x !== null) : [],
     fresh_until: strOrNull(r.fresh_until),
   };
 }
@@ -224,6 +236,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
+    setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
     revokeAdmin: async (userId: string) => {
       await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
     },

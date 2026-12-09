@@ -121,6 +121,7 @@ class Connection(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_discover_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты поиска счетчиков
 
 
 class Site(Base):

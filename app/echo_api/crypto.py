@@ -6,6 +6,7 @@
 import base64
 import binascii
 import os
+import re
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -22,6 +23,9 @@ class KeyUnavailable(CryptoError):
 
 
 def _decode(raw: str) -> bytes:
+    raw = raw.strip().replace("+", "-").replace("/", "_")  # ключ openssl rand -base64 32 тоже принимается
+    if not re.fullmatch(r"[A-Za-z0-9_-]*={0,2}", raw):
+        return b""  # посторонние символы (опечатка) не отбрасываются молча
     try:
         key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)) if raw else b""
     except (binascii.Error, ValueError):
@@ -39,10 +43,16 @@ def _key() -> bytes:
 def _previous_key():
     """Прежний ключ только для расшифровки при смене ключа (TOKEN_ENC_KEY_PREV), необязателен.
 
-    Битое значение считается «прежнего ключа нет»: оно не должно ломать чтение текущим ключом.
+    Запрашивается лишь когда текущий ключ не подошел. Задан, но битый: KeyUnavailable (сбой настройки сервера,
+    а не вина клиента).
     """
-    key = _decode(os.environ.get("TOKEN_ENC_KEY_PREV", ""))
-    return key if len(key) == 32 else None
+    raw = os.environ.get("TOKEN_ENC_KEY_PREV", "")
+    if not raw:
+        return None
+    key = _decode(raw)
+    if len(key) != 32:
+        raise KeyUnavailable("TOKEN_ENC_KEY_PREV не 32 байта в base64url")
+    return key
 
 
 def _aad(client_id, provider, field) -> bytes:

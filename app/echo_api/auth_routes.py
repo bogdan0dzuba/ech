@@ -142,9 +142,13 @@ def _store_login_tokens(db, user, info, tokens) -> bool:
         if found is None:
             return False
         client, role = found
-        existing = connections.get(db, client.id)
+        if role != "owner":
+            return True
+        # строка блокируется и перечитывается: «Отключить» между проверкой и записью не должно оживать
+        existing = connections.get(db, client.id, lock=True)
         healing = existing is not None and existing.status == "needs_action" and existing.provider_uid == info.uid
-        if role != "owner" or (existing is not None and not healing):
+        if existing is not None and not healing:
+            db.rollback()
             return True  # отозванное и чужого аккаунта подключение вход не трогает
         connections.save_tokens(db, client.id, user.id, info.uid, tokens)
         return True

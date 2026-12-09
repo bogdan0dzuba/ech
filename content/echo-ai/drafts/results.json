@@ -1,0 +1,110 @@
+{
+ "judge": "",
+ "chosen": {
+  "claude-sonnet": "anthropic/claude-sonnet-5.5",
+  "gemini-flash": "google/gemini-3.8-flash",
+  "deepseek-pro": "~deepseek/deepseek-v4-pro-latest"
+ },
+ "prices": {
+  "claude-sonnet": {
+   "in": 0.0002178787,
+   "out": 0.0010893935,
+   "raw": {
+    "prompt": 0.0002178787,
+    "completion": 0.0010893935,
+    "web_search": 1.0893935,
+    "input_cache_read": 1.0893935e-05,
+    "input_cache_write": 0.000272348375,
+    "input_cache_write_1h": 0.0004357574
+   },
+   "hint": true
+  },
+  "gemini-flash": {
+   "in": 8.17045125e-05,
+   "out": 0.0004085225625,
+   "raw": {
+    "audio": 8.17045125e-05,
+    "image": 8.17045125e-05,
+    "prompt": 8.17045125e-05,
+    "completion": 0.0004085225625,
+    "web_search": 1.5251509,
+    "input_cache_read": 8.17045125e-06,
+    "input_audio_cache": 8.17045125e-06,
+    "input_cache_write": 4.539139583333333e-06,
+    "internal_reasoning": 0.0004085225625
+   },
+   "hint": true
+  },
+  "deepseek-pro": {
+   "in": 2.19438711492e-05,
+   "out": 6.58316134476e-05,
+   "raw": {
+    "prompt": 2.19438711492e-05,
+    "completion": 6.58316134476e-05,
+    "input_cache_read": 6.9821408202e-07
+   },
+   "hint": true
+  }
+ },
+ "results": [
+  {
+   "family": "gemini-flash",
+   "model": "google/gemini-3.8-flash",
+   "topic": "Заходы ChatGPT на сайт: робот или человек",
+   "title": "Заходы ChatGPT на сайт: как отличить робота и человека",
+   "completion_tokens": 4466,
+   "prompt_tokens": 1492,
+   "seconds": 38.0,
+   "rule_issues": [
+    "латиница в русском тексте: Tilda",
+    "число вне брифа: 35 000",
+    "число вне брифа: 60 000",
+    "число вне брифа: 10 000",
+    "число вне брифа: 25 000"
+   ],
+   "language_errors": [],
+   "errors_per_1000_tokens": null,
+   "major_errors": 0,
+   "cost": null,
+   "accepted": null
+  },
+  {
+   "family": "gemini-flash",
+   "model": "google/gemini-3.8-flash",
+   "topic": "Стоимость SEO статей: цены российских сервисов",
+   "title": "Стоимость SEO статей: цены сервисов и моделей оплаты",
+   "completion_tokens": 6201,
+   "prompt_tokens": 1491,
+   "seconds": 58.1,
+   "rule_issues": [
+    "латиница в русском тексте: Tilda",
+    "число вне брифа: 35 000",
+    "число вне брифа: 60 000",
+    "число вне брифа: 10 000",
+    "число вне брифа: 25 000"
+   ],
+   "language_errors": [],
+   "errors_per_1000_tokens": null,
+   "major_errors": 0,
+   "cost": null,
+   "accepted": null
+  },
+  {
+   "family": "gemini-flash",
+   "model": "google/gemini-3.8-flash",
+   "topic": "Чек-лист SEO статьи перед публикацией",
+   "title": "Чек-лист SEO статьи: правила проверки перед публикацией",
+   "completion_tokens": 6524,
+   "prompt_tokens": 1476,
+   "seconds": 43.0,
+   "rule_issues": [
+    "латиница в русском тексте: Description, Title"
+   ],
+   "language_errors": [],
+   "errors_per_1000_tokens": null,
+   "major_errors": 0,
+   "cost": null,
+   "accepted": null
+  }
+ ]
+}

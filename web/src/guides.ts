@@ -5,6 +5,7 @@ export const GUIDE = {
   yandexLogin: "yandex-login",
   metrikaFind: "metrika-find-counter",
   metrikaCreate: "metrika-create-counter",
+  metrikaInstall: "metrika-install-code",
   webmasterVerify: "webmaster-verify",
   foreignAccount: "foreign-account",
   wordpress: "wordpress",
@@ -14,7 +15,9 @@ export const GUIDE = {
   neverShare: "never-share",
 } as const;
 
-export const guideUrl = (id: string) => `/guides/${id}`;
+/** Ссылка на инструкцию. counter: номер счетчика, о котором речь (только цифры), подставляется в текст инструкции. */
+export const guideUrl = (id: string, opts: { counter?: string | null } = {}) =>
+  `/guides/${id}${opts.counter && /^[0-9]{1,16}$/.test(opts.counter) ? `?counter=${opts.counter}` : ""}`;
 
 export const ENGINE_LABEL: Record<Engine, string> = {
   wordpress: "WordPress",

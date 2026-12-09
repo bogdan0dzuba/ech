@@ -1,0 +1,92 @@
+// Логика мастера подключения (Issue #110): что показать клиенту по результату пробы сайта и списку на его аккаунте.
+// Чистые функции без экрана, чтобы каждый случай проверялся тестом. Правило честности: нет данных = «нет данных»,
+// а не «счетчика нет».
+import type { DiscoverResponse, Engine, MetrikaCounter, SiteProbe, SourceResult, WebmasterHost } from "./api/types";
+import { GUIDE } from "./guides";
+
+/** Имя сайта для сравнения: без схемы, www и пути; кириллический домен приводится к punycode (окна.рф = xn--80atjc.xn--p1ai). */
+export const hostOf = (u: string) => {
+  const host = u.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "").toLowerCase();
+  try {
+    return host ? new URL(`https://${host}`).hostname : host;
+  } catch {
+    return host;
+  }
+};
+
+/** Движок, который проба определила уверенно. unknown и «нет данных»: null, тогда вопрос про движок остается. */
+export function engineFromProbe(p: SiteProbe | null): Engine | null {
+  if (!p || p.status !== "ok") return null;
+  return p.engine === "wordpress" || p.engine === "tilda" || p.engine === "bitrix" ? p.engine : null;
+}
+
+/** Проба относится к этому сайту (по домену), а не к ранее введенному другому адресу. */
+export function probeIsFor(p: SiteProbe | null, url: string): p is SiteProbe {
+  return Boolean(p) && hostOf(p!.url) === hostOf(url);
+}
+
+export type MetrikaVerdict =
+  /** Счетчик найден на сайте и есть на Яндекс-аккаунте клиента. */
+  | { kind: "match"; counterId: string }
+  /** Найден на сайте, но на аккаунте клиента его нет: скорее всего заведен на другом аккаунте. */
+  | { kind: "foreign"; counterId: string }
+  /** Найден на сайте, а список счетчиков аккаунта получить не удалось: сверить нельзя. */
+  | { kind: "found_unchecked"; counterId: string }
+  /** В коде главной не найден. accountCounterId: на аккаунте есть счетчик под этот сайт (возможно, код не установлен). */
+  | { kind: "not_found"; accountCounterId: string | null }
+  /** Проверить не удалось (сайт недоступен, закрыт от ботов, тег-менеджер, проверку не запускали): нет данных. */
+  | { kind: "no_data"; reason: string };
+
+export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<MetrikaCounter> | null, siteHost: string): MetrikaVerdict {
+  if (!probe) return { kind: "no_data", reason: "Сайт еще не проверяли." };
+  if (probe.status !== "ok") return { kind: "no_data", reason: probe.reason ?? "Сайт не удалось проверить." };
+  const c = probe.counters;
+  if (c.status === "no_data") return { kind: "no_data", reason: "Счетчик по коду страницы определить не удалось." };
+  if (c.status === "not_determined") return { kind: "no_data", reason: "Счетчик может стоять через тег-менеджер или страница прочитана не полностью: по коду его не видно." };
+  if (c.status === "found" && c.ids.length > 0) {
+    if (!account || account.status === "error") return { kind: "found_unchecked", counterId: c.ids[0] };
+    const mine = new Set(account.items.map((i) => i.id));
+    const hit = c.ids.find((id) => mine.has(id));
+    return hit ? { kind: "match", counterId: hit } : { kind: "foreign", counterId: c.ids[0] };
+  }
+  // Списка счетчиков аккаунта нет (сбой Яндекса или Яндекс не подключен): «счетчика нет, создайте» утверждать нельзя.
+  if (!account || account.status === "error") {
+    return { kind: "no_data", reason: "В коде главной страницы счетчик не найден, а список счетчиков на вашем аккаунте получить не удалось." };
+  }
+  const near = account?.status === "ok" ? account.items.find((i) => i.suggested || (siteHost !== "" && hostOf(i.site) === siteHost)) : undefined;
+  return { kind: "not_found", accountCounterId: near?.id ?? null };
+}
+
+/** Какая инструкция нужна на шаге Метрики. null: инструкция не нужна или причина неизвестна. */
+export function metrikaGuide(v: MetrikaVerdict): { id: string; counter: string | null } | null {
+  switch (v.kind) {
+    case "foreign":
+      return { id: GUIDE.foreignAccount, counter: v.counterId };
+    case "not_found":
+      return v.accountCounterId ? { id: GUIDE.metrikaInstall, counter: v.accountCounterId } : { id: GUIDE.metrikaCreate, counter: null };
+    default:
+      return null;
+  }
+}
+
+export type WebmasterVerdict =
+  | { kind: "verified"; hostId: string }
+  | { kind: "unverified"; hostId: string }
+  /** Сайта клиента в Вебмастере на этом аккаунте нет. */
+  | { kind: "absent" }
+  | { kind: "no_data" };
+
+export function webmasterVerdict(account: SourceResult<WebmasterHost> | null, siteHost: string): WebmasterVerdict {
+  if (!account || account.status === "error" || siteHost === "") return { kind: "no_data" };
+  const mine = account.items.filter((h) => h.suggested || hostOf(h.url) === siteHost);
+  const ok = mine.find((h) => h.verified);
+  if (ok) return { kind: "verified", hostId: ok.id };
+  if (mine[0]) return { kind: "unverified", hostId: mine[0].id };
+  return { kind: "absent" };
+}
+
+/** Инструкция Вебмастера нужна, если сайт не добавлен или права не подтверждены. */
+export const webmasterGuide = (v: WebmasterVerdict) => (v.kind === "unverified" || v.kind === "absent" ? GUIDE.webmasterVerify : null);
+
+export const metrikaOf = (d: DiscoverResponse | null) => d?.metrika ?? null;
+export const webmasterOf = (d: DiscoverResponse | null) => d?.webmaster ?? null;

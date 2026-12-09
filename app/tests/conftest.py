@@ -10,7 +10,7 @@ from echo_api.main import app
 
 TABLES = (
     "publication, article_variant, article, audit_log, "
-    "consent, membership, user_session, oauth_nonce, connection, site, brief, app_user, client"
+    "consent, membership, user_session, oauth_nonce, connection, site, site_probe, brief, app_user, client"
 )
 
 

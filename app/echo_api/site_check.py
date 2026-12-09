@@ -1,0 +1,155 @@
+"""Проба сайта клиента для мастера подключения (Issue #110): лимит частоты, краткий вид результата, хранение.
+
+Сам обход сайта делает echo_api.site_probe (защита от SSRF там). Здесь только то, что нужно кабинету:
+движок и номера счетчиков Метрики на главной. Правило честности: нет данных = «нет данных», а не «нет счетчика».
+"""
+import re
+import threading
+from collections.abc import Callable
+from datetime import datetime
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from echo_api import site_probe
+from echo_api.models import SiteProbe
+
+PROBE_INTERVAL = 30  # секунд: один запуск на клиента и один на домен (проба делает до ~48 запросов к сайту)
+LOCK_KEY = 110_001  # первый ключ advisory-блокировки: не пересекается с блокировками других модулей
+PROBE_CONCURRENCY = 6  # одновременных проб на процесс: проба держит поток сервера до ~25 секунд
+_slots = threading.BoundedSemaphore(PROBE_CONCURRENCY)
+ENGINES = ("wordpress", "tilda", "bitrix", "unknown")
+MAX_COUNTERS = 5
+_DIGITS = re.compile(r"^[0-9]{5,10}$")
+
+Prober = Callable[[str], dict]
+
+
+def run_probe(url: str) -> dict:
+    """Боевой вызов пробы. В тестах подменяется зависимостью get_prober."""
+    return site_probe.probe(url)
+
+
+def get_prober() -> Prober:
+    return run_probe
+
+
+def try_acquire() -> bool:
+    """Общий потолок одновременных проб: иначе медленные сайты займут все потоки сервера (вход и /api/me встанут)."""
+    return _slots.acquire(blocking=False)
+
+
+def release() -> None:
+    _slots.release()
+
+
+def _no_data(url: str, checked_at, reason: str) -> dict:
+    return {"url": url, "checked_at": checked_at, "status": "no_data", "reason": reason[:200], "engine": None,
+            "counters": {"status": "no_data", "ids": []}}
+
+
+def view_of(result: dict, url: str) -> dict:
+    """Краткий вид результата пробы. engine: wordpress, tilda, bitrix, unknown (признаков нет или они спорят) или
+    null (нет данных). counters.status: found, not_in_html (в коде главной нет, внешние скрипты не проверялись),
+    not_determined (тег-менеджер или страница прочитана не полностью), no_data."""
+    checked_at = result.get("checked_at")
+    if result.get("status") != "ok":
+        # у ответа с ошибкой и у стены от ботов причина лежит во вложенном блоке (metrika), а не наверху
+        nested = (result.get("metrika") or {}).get("reason") if isinstance(result.get("metrika"), dict) else None
+        found = (result.get("reason"), nested)
+        reason = next((r for r in found if isinstance(r, str) and r), "Сайт не удалось проверить")
+        return _no_data(url, checked_at, reason)
+    engine = (result.get("engine") or {}).get("value")
+    counters = result.get("metrika") or {}
+    status = counters.get("status")
+    ids = [i for i in (counters.get("ids") or []) if isinstance(i, str) and _DIGITS.match(i)][:MAX_COUNTERS]
+    if status == "found" and ids:
+        counters_view = {"status": "found", "ids": ids}
+    elif status in ("not_found_in_html", "not_determined"):
+        counters_view = {"status": "not_in_html" if status == "not_found_in_html" else "not_determined", "ids": []}
+    else:
+        counters_view = {"status": "no_data", "ids": []}
+    return {
+        "url": url,
+        "checked_at": checked_at,
+        "status": "ok",
+        "reason": None,
+        "engine": engine if engine in ENGINES else None,
+        "counters": counters_view,
+    }
+
+
+class Claim:
+    """Итог попытки занять запуск. kind: run (идти на сайт, slot нужен для store), cached (свежий результат
+    другого клиента по тому же домену, сайт не трогаем, view готов), limited (рано: лимит частоты или проба
+    этого домена идет прямо сейчас)."""
+
+    def __init__(self, kind: str, slot: datetime | None = None, view: dict | None = None):
+        self.kind, self.slot, self.view = kind, slot, view
+
+
+def claim(db: Session, client_id, host: str, url: str) -> Claim:
+    """Занять запуск: не чаще раза в PROBE_INTERVAL на клиента и на домен (счетчик в базе, работает при нескольких
+    процессах и потоках: запросы по одному домену идут через advisory-блокировку до конца транзакции).
+
+    Свежий результат другого клиента по тому же домену (младше интервала) отдается без нового обхода сайта:
+    чужие запуски не закрывают клиенту проверку собственного сайта, а сайт не получает лишней нагрузки. Если
+    чужая проба этого домена идет прямо сейчас, ответ limited. Слот занимается до запроса к сайту."""
+    interval = text("interval '%d seconds'" % PROBE_INTERVAL)
+    db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(host))))
+    others = (SiteProbe.host == host, SiteProbe.client_id != client_id)
+    # Отдаем только законченный результат (не строку, где идет проба другого адреса) и со временем исходной пробы:
+    # копия не продлевает свежесть, поэтому сайт проверяется заново не реже раза в интервал.
+    shared = db.execute(
+        select(SiteProbe.result, SiteProbe.result_at)
+        .where(
+            *others,
+            SiteProbe.running.is_(False),
+            SiteProbe.result.is_not(None),
+            SiteProbe.result_at > func.now() - interval,
+        )
+        .order_by(SiteProbe.result_at.desc())
+        .limit(1)
+    ).first()
+    running = select(SiteProbe.client_id).where(
+        *others, SiteProbe.running.is_(True), SiteProbe.probed_at > func.now() - interval
+    )
+    if shared is None and db.scalar(running):
+        db.rollback()
+        return Claim("limited")
+    view = None if shared is None else dict(shared.result, url=url)
+    values = {"client_id": client_id, "host": host, "probed_at": func.now(), "running": shared is None}
+    # прежний result остается до конца пробы
+    update_set = {"host": host, "probed_at": func.now(), "running": shared is None}
+    if view is not None:
+        values |= {"result": view, "result_at": shared.result_at}
+        update_set |= {"result": view, "result_at": shared.result_at}
+    claimed = db.scalar(
+        insert(SiteProbe)
+        .values(**values)
+        .on_conflict_do_update(
+            index_elements=[SiteProbe.client_id], set_=update_set, where=SiteProbe.probed_at < func.now() - interval
+        )
+        .returning(SiteProbe.probed_at)
+    )
+    db.commit()  # блокировка домена снята
+    if claimed is None:
+        return Claim("limited")
+    return Claim("run", slot=claimed) if view is None else Claim("cached", view=view)
+
+
+def store(db: Session, client_id, claimed_at: datetime, view: dict) -> None:
+    """Записать результат, только если слот все еще наш (позже занявший слот не затирается). Интервал лимита
+    считается от конца пробы, а не от ее начала."""
+    db.execute(
+        update(SiteProbe)
+        .where(SiteProbe.client_id == client_id, SiteProbe.probed_at == claimed_at)
+        .values(result=view, result_at=func.now(), probed_at=func.now(), running=False)
+    )
+    db.commit()
+
+
+def last(db: Session, client_id) -> dict | None:
+    row = db.scalar(select(SiteProbe).where(SiteProbe.client_id == client_id))
+    return None if row is None or row.result is None else row.result

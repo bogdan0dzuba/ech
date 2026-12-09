@@ -1,6 +1,8 @@
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useMe } from "../auth/session";
 import { CONTACT_URL } from "../config";
 import { getGuide } from "../guides-data";
+import { fillGuide, guideContext, substituted } from "../guides-template";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, EmptyState, fmtDate, PageHead } from "../ui/kit";
 import { Markdown } from "../ui/Markdown";
@@ -10,6 +12,10 @@ const ACCESS = new Set<string>([GUIDE.wordpress, GUIDE.tilda, GUIDE.bitrix]);
 export default function Guide() {
   const { id } = useParams();
   const nav = useNavigate();
+  const me = useMe();
+  const [params] = useSearchParams();
+  // Данные клиента: сайт из кабинета и номер счетчика из ссылки мастера (проверяется: только цифры).
+  const ctx = guideContext(me.site, params.get("counter"));
   // Страницу могли открыть по ссылке: тогда истории внутри кабинета нет, и «Назад» ведет к подключению.
   const back = () => (window.history.state?.idx > 0 ? nav(-1) : nav("/connect"));
   const g = getGuide(id);
@@ -43,8 +49,9 @@ export default function Guide() {
         </button>
       </PageHead>
       {!g.verifiedLive && <Banner kind="warn">Инструкция сверена с официальной справкой, но не на живом интерфейсе. Названия кнопок в вашем кабинете могут отличаться.</Banner>}
+      {substituted(ctx).length > 0 && <Banner kind="info">В текст инструкции подставлено: {substituted(ctx).join(", ")}.</Banner>}
       <section className="card">
-        <Markdown source={g.body.replace(/^#\s.*\n+/, "")} />
+        <Markdown source={fillGuide(g.body.replace(/^#\s.*\n+/, ""), ctx)} />
       </section>
       {ACCESS.has(g.id) && (
         <Banner kind="info">

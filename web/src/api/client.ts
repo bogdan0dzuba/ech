@@ -10,6 +10,7 @@ import {
   type Me,
   type Site,
   type SiteInput,
+  type SiteProbe,
 } from "./types";
 import { emitUnauthorized } from "./events";
 
@@ -94,6 +95,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
+    probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
+    getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     revokeYandex: async () => {
       await call("DELETE", "/api/connections/yandex");
     },

@@ -14,6 +14,7 @@ import {
   type Me,
   type Site,
   type SiteInput,
+  type SiteProbe,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member" | "expired";
@@ -23,6 +24,7 @@ const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 interface State {
   signedIn: boolean;
+  probe: SiteProbe | null;
   scenario: MockScenario;
   connection: Connection;
   site: Site | null;
@@ -64,6 +66,7 @@ function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
+    probe: null,
     scenario,
     connection:
       scenario === "expired"
@@ -96,6 +99,19 @@ function discoverFor(s: MockScenario): DiscoverResponse {
     },
     webmaster: { status: "ok", items: hosts },
   };
+}
+
+/** Демо-проба по имени сайта: каждый домен показывает один из случаев мастера. Боевой сервер отвечает такой же формой. */
+function probeFor(url: string): SiteProbe {
+  const host = url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "");
+  const base = { url: `https://${host}`, checked_at: "2026-12-09T10:00:00Z", reason: null };
+  const ok = (engine: SiteProbe["engine"], counters: SiteProbe["counters"]): SiteProbe => ({ ...base, status: "ok", engine, counters });
+  if (host === "ventprom.example") return ok("wordpress", { status: "found", ids: ["10000001"] }); // счетчик есть и на аккаунте
+  if (host === "foreign.example") return ok("wordpress", { status: "found", ids: ["77777777"] }); // счетчик чужого аккаунта
+  if (host === "nocounter.example") return ok("tilda", { status: "not_in_html", ids: [] }); // на сайте счетчика нет
+  if (host === "unknown.example") return ok("unknown", { status: "not_in_html", ids: [] }); // движок не определился
+  if (host === "tagmanager.example") return ok("bitrix", { status: "not_determined", ids: [] }); // счетчик может быть в тег-менеджере
+  return { ...base, status: "no_data", reason: "Сайт не отвечает или закрыт проверкой от ботов", engine: null, counters: { status: "no_data", ids: [] } };
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
@@ -166,6 +182,21 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.site = { ...input };
       save();
       return state.site;
+    },
+    async probeSite(url: string) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(700);
+      if (/ratelimited\.example/.test(url)) throw new ApiRequestError("rate_limited", 429);
+      if (/broken\.example/.test(url)) throw new ApiRequestError("http_500", 500);
+      state.probe = probeFor(url);
+      save();
+      return state.probe;
+    },
+    async getProbe() {
+      need();
+      await delay(100);
+      return state.probe;
     },
     async revokeYandex() {
       need();

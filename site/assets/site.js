@@ -125,91 +125,194 @@
     return 'Не получилось проверить сайт. Попробуйте позже.' + tail;
   }
 
-  function statusIcon(st) {
-    var i = el('i', 'ar-ico ar-i-' + st, st === 'ok' ? '✓' : st === 'problem' ? '!' : '?');
+  // Значок: проблема окрашивается по важности (error, warning, info), «готовится» и «нет данных» серые.
+  function kindOf(c) {
+    if (c.status === 'ok') return 'ok';
+    if (c.status === 'problem') return c.severity === 'warning' ? 'warn' : c.severity === 'info' ? 'info' : 'problem';
+    if (c.status === 'preparing') return 'prep';
+    return 'no_data';
+  }
+  var MARK = { ok: '✓', problem: '!', warn: '!', info: 'i', prep: '…', no_data: '?' };
+  var SAY = { ok: 'В порядке', problem: 'Ошибка', warn: 'Предупреждение', info: 'Справка', prep: 'Готовится', no_data: 'Нет данных' };
+  function statusIcon(k) {
+    var i = el('i', 'ar-ico ar-i-' + k, MARK[k]);
     i.setAttribute('aria-hidden', 'true');
     return i;
   }
-  function checkRow(c, withFix) {
-    var li = el('li', 'ar-row ar-' + c.status);
-    li.appendChild(statusIcon(c.status));
+  function checkRow(c, withFix, count) {
+    var k = kindOf(c);
+    var li = el('li', 'ar-row');
+    li.appendChild(statusIcon(k));
     var box = el('div');
-    box.appendChild(el('b', '', c.title || ''));
-    var label = c.status === 'ok' ? 'В порядке' : c.status === 'problem' ? 'Проблема' : 'Нет данных';
-    box.appendChild(el('span', 'sr', ' ' + label + '. '));
+    var t = el('b', '', c.title || '');
+    if (count) t.appendChild(el('span', 'ar-cnt', count));
+    box.appendChild(t);
+    box.appendChild(el('span', 'sr', ' ' + SAY[k] + '. '));
     if (c.summary) box.appendChild(el('small', '', c.summary));
     if (withFix && c.detail) box.appendChild(el('small', 'ar-detail', c.detail));
     if (withFix && c.fix) box.appendChild(el('small', 'ar-fix', 'Что сделать: ' + c.fix));
     li.appendChild(box);
     return li;
   }
+  function section(rep, title, note) {
+    var h = el('div', 'arep-sec');
+    h.appendChild(el('span', '', title));
+    if (note) h.appendChild(el('em', '', note));
+    rep.appendChild(h);
+  }
+  var GROUPS = [['geo', 'GEO: готовность к нейросетям'], ['site', 'Сайт целиком']];
+  function num(v) { return typeof v === 'number' && isFinite(v); }
+  // Неизвестная группа не теряется: показываем ее в «Сайт целиком».
+  function groupOf(c) { return c.group === 'geo' ? 'geo' : 'site'; }
 
   function render(state) {
     var form = state.form, d = state.data, out = form.querySelector('.audit-out');
+    // Отчет перерисовывается при каждом опросе: возвращаем фокус на ту же кнопку.
+    var ae = document.activeElement;
+    var refocus = ae && out.contains(ae) ? ae.getAttribute('data-act') : null;
     out.textContent = '';
     out.hidden = false;
-    if (d.status === 'queued' || d.status === 'running') {
-      var pr = el('div', 'audit-prog');
-      pr.appendChild(el('p', '', 'Проверяем ' + (d.domain || 'сайт') + '...'));
-      var bar = el('div', 'audit-bar'); bar.appendChild(el('i')); pr.appendChild(bar);
-      out.appendChild(pr);
+    var pr = d.progress || null;
+    var running = d.status === 'queued' || d.status === 'running';
+    var full = d.full && !d.locked ? d.full : null;
+    var part = full || d.preview;
+    if (running && !part && !d.summary) {
+      var pg = el('div', 'audit-prog');
+      pg.appendChild(el('p', '', 'Проверяем ' + (d.domain || 'сайт') + '...'));
+      var bar = el('div', 'audit-bar'); bar.appendChild(el('i')); pg.appendChild(bar);
+      out.appendChild(pg);
       return;
     }
     if (d.status === 'failed') {
       out.appendChild(el('p', 'audit-msg err', 'Проверка не завершилась' + (d.error && d.error.code === 'timeout' ? ': сайт отвечал слишком долго.' : '.') + ' Попробуйте еще раз позже.'));
       return;
     }
-    var full = d.full && !d.locked ? d.full : null;
-    var part = full || d.preview;
-    if (!part) { out.appendChild(el('p', 'audit-msg err', 'Отчет пока пуст. Попробуйте еще раз.')); return; }
-    var t = part.totals || {};
+    if (!part && !d.summary) { out.appendChild(el('p', 'audit-msg err', 'Отчет пока пуст. Попробуйте еще раз.')); return; }
+    var t = (part && part.totals) || {};
     var rep = el('div', 'arep');
     var head = el('div', 'arep-h');
-    head.appendChild(el('b', '', 'Аудит ' + (d.domain || '')));
+    head.appendChild(el('b', '', 'Диагностика SEO и GEO: ' + (d.domain || '')));
     head.appendChild(el('span', '', d.checked_at ? 'Проверено ' + when(d.checked_at) : 'Время проверки: нет данных'));
     rep.appendChild(head);
     if (d.site_status && d.site_status !== 'ok') {
       var why = { unavailable: 'Сайт не открылся у нашего робота.', bot_check: 'Сайт показал роботу проверку «вы не робот», часть данных недоступна.', bad_response: 'Сайт ответил ошибкой.' }[d.site_status];
       if (why) rep.appendChild(el('p', 'arep-warn', why));
     }
-    if (typeof t.problems === 'number') {
-      var sc = el('div', 'arep-score');
-      sc.appendChild(el('b', '', String(t.problems)));
-      var more = !full && t.hidden ? (typeof t.shown === 'number' ? ' Ниже ' + t.shown + ' ' + plural(t.shown, 'проверка', 'проверки', 'проверок') + ',' : '') + ' еще ' + t.hidden + ' в полном отчете.' : '';
-      sc.appendChild(el('p', '', plural(t.problems, 'проблема найдена.', 'проблемы найдены.', 'проблем найдено.') + more));
-      rep.appendChild(sc);
+    if (running && pr) {
+      var line = el('div', 'arep-run');
+      var txt = pr.stage === 'pages' && num(pr.pages_checked) ? 'Проверяем страницы: ' + pr.pages_checked + (num(pr.pages_total) ? ' из ' + pr.pages_total : '') : 'Проверяем сайт...';
+      line.appendChild(el('span', '', txt));
+      var b2 = el('div', 'audit-bar'); b2.appendChild(el('i')); line.appendChild(b2);
+      rep.appendChild(line);
     }
-    var ul = el('ul', 'arep-list');
-    (part.checks || []).forEach(function (c) { ul.appendChild(checkRow(c, !!full)); });
-    rep.appendChild(ul);
+
+    var sm = d.summary;
+    if (sm) {
+      var sc = el('div', 'arep-scores');
+      function card(cls, value, label) {
+        var c = el('div', cls);
+        c.appendChild(el('b', '', value));
+        c.appendChild(el('span', '', label));
+        sc.appendChild(c);
+        return c;
+      }
+      var seo = sm.scores && sm.scores.seo, geo = sm.scores && sm.scores.geo;
+      card('sc-g', seo && num(seo.value) ? String(seo.value) : 'нет данных', 'Оценка SEO из 100' + (running && seo && seo.basis === 'site' ? ', пока без страниц' : ''));
+      card('sc-g', geo && num(geo.value) ? String(geo.value) : 'нет данных', 'Готовность к нейросетям (GEO) из 100');
+      var ct = sm.counts || {};
+      card('sc-e', num(ct.errors) ? String(ct.errors) : 'нет данных', plural(ct.errors || 0, 'ошибка', 'ошибки', 'ошибок'));
+      card('sc-w', num(ct.warnings) ? String(ct.warnings) : 'нет данных', plural(ct.warnings || 0, 'предупреждение', 'предупреждения', 'предупреждений'));
+      rep.appendChild(sc);
+      var ex = [];
+      [['SEO', seo], ['GEO', geo]].forEach(function (x) { if (x[1] && x[1].explain && x[1].explain.length) ex.push(x[0] + ': ' + x[1].explain.join('; ')); });
+      if (sm.note || ex.length) {
+        var nt = el('details', 'arep-note');
+        nt.appendChild(el('summary', '', (sm.note ? String(sm.note).replace(/[.\s]+$/, '') + '.' : 'Из чего сложена оценка') + (running && !sm.final ? ' Уточнится после проверки страниц.' : '')));
+        ex.forEach(function (x) { nt.appendChild(el('p', '', x)); });
+        rep.appendChild(nt);
+      }
+      if (sm.top_problems && sm.top_problems.length) {
+        var top = el('div', 'arep-top');
+        top.appendChild(el('b', '', 'Главное, что мешает'));
+        var ol = el('ol');
+        sm.top_problems.slice(0, 3).forEach(function (p) { ol.appendChild(el('li', '', p.title || '')); });
+        top.appendChild(ol);
+        rep.appendChild(top);
+      }
+    }
+
+    if (!sm && part && num(t.problems)) {
+      var one = el('div', 'arep-top');
+      one.appendChild(el('b', '', t.problems + ' ' + plural(t.problems, 'проблема найдена', 'проблемы найдены', 'проблем найдено')));
+      rep.appendChild(one);
+    }
+    var hiddenChecks = 0;
+    if (part) {
+      var groups = t.groups || {};
+      var checks = part.checks || [];
+      GROUPS.forEach(function (g) {
+        var list = checks.filter(function (c) { return groupOf(c) === g[0]; });
+        var pend = full && full.pending ? full.pending.filter(function (c) { return groupOf(c) === g[0]; }) : [];
+        var gt = groups[g[0]] || {};
+        if (!full && num(gt.checks)) hiddenChecks += Math.max(0, gt.checks - list.length);
+        if (!list.length && !pend.length) return;
+        var note = !full && num(gt.checks) ? list.length + ' из ' + gt.checks + ' ' + plural(gt.checks, 'проверки', 'проверок', 'проверок') : '';
+        section(rep, g[1], note);
+        var ul = el('ul', 'arep-list');
+        list.forEach(function (c) { ul.appendChild(checkRow(c, !!full)); });
+        pend.forEach(function (c) { ul.appendChild(checkRow({ title: c.title, status: 'preparing', summary: 'Готовится, допишем в отчет.' }, false)); });
+        rep.appendChild(ul);
+      });
+      if (!full && !num((groups.geo || {}).checks) && !num((groups.site || {}).checks) && num(t.hidden)) hiddenChecks = t.hidden;
+    }
+
+    var pages = d.pages, hiddenPages = 0;
+    if (pages) {
+      var pnote = num(pages.checked) ? (pages.scope === 'first_10' ? 'первые ' + pages.checked : pages.checked) + (num(pages.total) ? ' из ' + pages.total + ' ' + plural(pages.total, 'страницы', 'страниц', 'страниц') : ' ' + plural(pages.checked, 'страница', 'страницы', 'страниц')) : '';
+      section(rep, 'SEO по страницам', pnote);
+      var pl = el('ul', 'arep-list');
+      (pages.issues || []).forEach(function (is) {
+        var row = checkRow({ title: is.title, status: 'problem', severity: is.severity, summary: full && is.pages && is.pages.length ? is.pages.slice(0, 5).join(', ') + (is.pages.length > 5 ? ' и еще ' + (is.pages.length - 5) : '') : '' }, false,
+          num(is.count) ? is.count + ' ' + plural(is.count, 'страница', 'страницы', 'страниц') : '');
+        pl.appendChild(row);
+      });
+      if (!(pages.issues || []).length) pl.appendChild(pages.checked > 0 ? checkRow({ title: 'Проблем на проверенных страницах не найдено', status: 'ok' }, false) : checkRow({ title: 'Страницы: нет данных', status: 'no_data', summary: running ? 'Проверяем...' : 'Страницы проверить не удалось.' }, false));
+      rep.appendChild(pl);
+      if (pages.scope === 'first_10' && num(pages.total) && num(pages.checked)) hiddenPages = Math.max(0, pages.total - pages.checked);
+    }
 
     var api = form.getAttribute('data-api');
     var consent = form.getAttribute('data-consent') || '';
     var leadOpen = !!(d.lead && d.lead.open && dlg && consent && d.lead.consent_version === consent);
-    if (!full && t.hidden) {
+    if (!full && (hiddenChecks || hiddenPages)) {
       var lock = el('div', 'arep-lock');
       var ghost = el('ul', 'arep-ghost');
       ghost.setAttribute('aria-hidden', 'true');
       for (var g = 0; g < 3; g++) ghost.appendChild(el('li'));
       lock.appendChild(ghost);
-      var card = el('div', 'arep-lock-c');
-      card.appendChild(el('b', '', 'Еще ' + t.hidden + ' ' + plural(t.hidden, 'проверка', 'проверки', 'проверок') + ' и что исправить'));
+      var cardL = el('div', 'arep-lock-c');
+      var parts = [];
+      if (hiddenChecks) parts.push(hiddenChecks + ' ' + plural(hiddenChecks, 'проверка', 'проверки', 'проверок'));
+      if (hiddenPages) parts.push(hiddenPages + ' ' + plural(hiddenPages, 'страница', 'страницы', 'страниц'));
+      cardL.appendChild(el('b', '', 'Еще ' + parts.join(' и ') + ', что исправить и упоминают ли вас нейросети'));
       if (leadOpen) {
-        card.appendChild(el('span', '', 'Оставьте Telegram или телефон, пришлем полный отчет.'));
+        cardL.appendChild(el('span', '', 'Оставьте Telegram или телефон, пришлем полный отчет.'));
         var get = el('button', 'btn btn-accent', 'Получить полный отчет');
         get.type = 'button';
+        get.setAttribute('data-act', 'get-full');
         get.addEventListener('click', function () { openLead(state); });
-        card.appendChild(get);
+        cardL.appendChild(get);
       } else {
         var mail = form.getAttribute('data-mail');
-        card.appendChild(el('span', '', 'Полный отчет можно будет получить здесь в ближайшее время.' + (mail ? ' Пока напишите на ' + mail + ', пришлем вручную.' : '')));
+        cardL.appendChild(el('span', '', 'Полный отчет можно будет получить здесь в ближайшее время.' + (mail ? ' Пока напишите на ' + mail + ', пришлем вручную.' : '')));
       }
-      lock.appendChild(card);
+      lock.appendChild(cardL);
       rep.appendChild(lock);
     }
     var acts = el('div', 'arep-acts');
-    if (d.pdf_url && /^\/public\/audit\/[A-Za-z0-9_-]+\/pdf$/.test(d.pdf_url)) {
+    if (!running && d.pdf_url && /^\/public\/audit\/[A-Za-z0-9_-]+\/pdf$/.test(d.pdf_url)) {
       var a = el('a', 'btn btn-ghost', full ? 'Скачать полный отчет PDF' : 'Скачать эту часть PDF');
+      a.setAttribute('data-act', 'pdf');
       a.href = api + d.pdf_url;
       a.setAttribute('download', '');
       a.target = '_blank'; // другой домен: download может не сработать, страница с отчетом не должна закрываться
@@ -217,20 +320,21 @@
       if (!full && leadOpen) a.addEventListener('click', function () { setTimeout(function () { openLead(state); }, 600); });
       acts.appendChild(a);
     }
-    rep.appendChild(acts);
+    if (acts.childNodes.length) rep.appendChild(acts);
     out.appendChild(rep);
+    if (refocus) { var f = out.querySelector('[data-act="' + refocus + '"]'); if (f) f.focus({ preventScroll: true }); }
   }
 
   function poll(state, started) {
     call(state.api, 'GET', '/public/audit/' + encodeURIComponent(state.key)).then(function (res) {
       if (state !== active) return;
       if (res.status !== 200) { if (res.status === 404) forget(); state.say(errText(res, state.mail), 'err'); state.done(); return; }
-      state.data = res.body;
-      render(state);
+      // После заявки не возвращаем закрытую часть поверх полного отчета.
+      if (!(state.leadDone && res.body.locked)) { state.data = res.body; render(state); }
       if (res.body.status === 'queued' || res.body.status === 'running') {
-        if (Date.now() - started > 40000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
+        if (Date.now() - started > 150000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
         setTimeout(function () { poll(state, started); }, Math.min(Math.max(+res.body.poll_after_ms || 1500, 500), 5000));
-      } else { state.say('', ''); state.done(); }
+      } else { if (!state.leadDone) state.say('', ''); state.done(); }
     }).catch(function () { if (state === active) { state.say('Нет связи с сервером. Попробуйте позже.', 'err'); state.done(); } });
   }
 
@@ -345,6 +449,7 @@
       call(st.api, 'POST', '/public/audit/' + encodeURIComponent(st.key) + '/lead', { contact: { kind: kind(), value: value }, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
         if (res.status === 200 && res.body && res.body.key) {
           st.data = res.body;
+          st.leadDone = true;
           lf.reset();
           hints();
           lsay('', '');

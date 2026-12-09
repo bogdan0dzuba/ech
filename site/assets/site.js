@@ -3,19 +3,20 @@
   'use strict';
   document.documentElement.classList.add('js');
 
-  // Вкладки ролей. Без скрипта видны все роли подряд.
-  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab[role=tab]'));
-  function select(tab, focus) {
-    tabs.forEach(function (t) {
-      var on = t === tab;
-      t.setAttribute('aria-selected', on ? 'true' : 'false');
-      t.tabIndex = on ? 0 : -1;
-      var panel = document.getElementById(t.getAttribute('aria-controls'));
-      if (panel) panel.hidden = !on;
-    });
-    if (focus) tab.focus();
-  }
-  if (tabs.length) {
+  // Вкладки (шаги и роли), каждая группа отдельно. Без скрипта видны все панели подряд.
+  Array.prototype.forEach.call(document.querySelectorAll('[role=tablist]'), function (list) {
+    var tabs = Array.prototype.slice.call(list.querySelectorAll('[role=tab]'));
+    function select(tab, focus) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        var panel = document.getElementById(t.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !on;
+      });
+      if (focus) tab.focus();
+    }
+    if (!tabs.length) return;
     select(tabs[0], false);
     tabs.forEach(function (t, i) {
       t.addEventListener('click', function () { select(t, false); });
@@ -26,7 +27,7 @@
         if (next) { e.preventDefault(); select(next, true); }
       });
     });
-  }
+  });
 
   // Бесплатные почтовые домены: по ним сайт компании не определить, спрашиваем адрес сайта.
   var FREE = ['gmail.com', 'googlemail.com', 'yandex.ru', 'yandex.com', 'yandex.by', 'yandex.kz', 'ya.ru', 'mail.ru', 'bk.ru', 'inbox.ru', 'list.ru', 'internet.ru', 'rambler.ru', 'lenta.ru', 'autorambler.ru', 'myrambler.ru', 'ro.ru', 'icloud.com', 'me.com', 'mac.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'aol.com', 'zoho.com', 'tut.by', 'ukr.net', 'qip.ru', 'pm.me'];

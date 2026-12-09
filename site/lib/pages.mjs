@@ -40,6 +40,64 @@ function auditForm(id) {
 </form>`;
 }
 
+// Шаги «Как это работает»: вкладки с упрощенной картинкой экрана. Все данные на картинках примерные и так подписаны.
+const STEPS = [
+  {
+    id: 'proverit', tab: 'Проверить', title: 'Бесплатный аудит на рабочую почту',
+    text: 'Вы оставляете почту компании. Мы проверяем сайт снаружи, без доступов, и присылаем аудит на эту почту.',
+    screen: html`<div class="scr-h"><span>Аудит</span><b>ваш-сайт.ru</b></div>
+<ul class="scr-list">
+<li><span>Сайт открывается, HTTPS</span><em class="st st-ok">в порядке</em></li>
+<li><span>robots.txt и метатеги</span><em class="st st-ok">не закрыт</em></li>
+<li><span>Карта сайта</span><em class="st st-bad">не найдена</em></li>
+<li><span>Яндекс Метрика</span><em class="st st-ok">стоит</em></li>
+<li><span>Движок сайта</span><em class="st">WordPress</em></li>
+</ul>`,
+  },
+  {
+    id: 'podklyuchit', tab: 'Подключить', title: 'Подключение без паролей от сайта',
+    text: 'Вход через Яндекс ID дает доступ на чтение к Метрике и Вебмастеру. Сайт на WordPress подключается напрямую, для Тильды и других делаем блог на поддомене.',
+    screen: html`<div class="scr-h"><span>Подключения</span><b>ваш-сайт.ru</b></div>
+<ul class="scr-list">
+<li><span>Яндекс ID: Метрика и Вебмастер</span><em class="st st-ok">подключено</em></li>
+<li><span>Сайт на WordPress</span><em class="st st-ok">подключено</em></li>
+<li><span>Telegram-канал</span><em class="st st-wait">ждет бота-админа</em></li>
+<li><span>Дзен</span><em class="st">вручную</em></li>
+</ul>`,
+  },
+  {
+    id: 'opublikovat', tab: 'Опубликовать', title: 'План месяца и согласование каждой статьи',
+    text: 'До 30 статей в месяц, обычно не больше одной в день. Вы принимаете, правите или отклоняете статью, она выходит на сайте, анонс уходит в каналы.',
+    screen: html`<div class="scr-h"><span>Статьи</span><b>Декабрь: 12 из 30</b></div>
+<div class="scr-bar"><i style="--w:40%"></i></div>
+<ul class="scr-list">
+<li><span>Как выбрать вентиляцию для склада</span><em class="st st-ok">вышла · Telegram</em></li>
+<li><span>Расчет воздухообмена: таблица</span><em class="st st-wait">на согласовании</em></li>
+<li><span>Сколько стоит монтаж: из чего цена</span><em class="st">в плане</em></li>
+</ul>`,
+  },
+  {
+    id: 'izmerit', tab: 'Измерить', title: 'Отчет, где у каждого числа источник',
+    text: 'Поиск, визиты роботов нейросетей, цитирование и переходы людей идут отдельно. Нет данных, значит так и пишем.',
+    screen: html`<div class="scr-h"><span>Отчет</span><b>за 28 дней</b></div>
+<ul class="scr-list">
+<li><span>Страниц в поиске Яндекса</span><em class="st">Вебмастер</em></li>
+<li><span>Визиты роботов нейросетей</span><em class="st">журналы сервера</em></li>
+<li><span>Цитирование в ответах ИИ</span><em class="st st-wait">нет данных</em></li>
+<li><span>Переходы людей из нейросетей</span><em class="st">Метрика</em></li>
+</ul>`,
+  },
+];
+
+function stepsBlock() {
+  const tabs = STEPS.map((st, i) => html`<button class="tab" type="button" role="tab" id="tab-${st.id}" aria-controls="step-${st.id}" aria-selected="${i === 0 ? 'true' : 'false'}" tabindex="${i === 0 ? '0' : '-1'}"><span class="tab-n">${i + 1}</span>${st.tab}</button>`);
+  const panels = STEPS.map((st, i) => html`<div class="step" role="tabpanel" id="step-${st.id}" aria-labelledby="tab-${st.id}">
+<div class="step-copy"><p class="eyebrow">Шаг ${i + 1} · ${st.tab}</p><h3>${st.title}</h3><p class="muted">${st.text}</p></div>
+<figure class="scr" aria-label="Пример экрана: ${st.tab}">${st.screen}<figcaption>Пример экрана, данные условные</figcaption></figure>
+</div>`);
+  return html`<div class="tabs" role="tablist" aria-label="Шаги работы">${tabs}</div><div class="roles">${panels}</div>`;
+}
+
 const ROLES = [
   {
     id: 'vladelec', tab: 'Владелец бизнеса', title: 'Понятно, что происходит, без погружения в SEO',
@@ -111,13 +169,8 @@ ${heroVisual()}
 </div></section>
 
 <section id="kak-rabotaet" class="sec"><div class="wrap">
-<header class="sec-head"><p class="eyebrow">Как это работает</p><h2>От почты до первой статьи</h2><p class="muted">Четыре шага. Сервис запускается: с первыми клиентами часть подключений делаем вместе, вручную.</p></header>
-<ol class="flow">
-<li><h3>Бесплатный аудит</h3><p>Вы оставляете рабочую почту. Мы проверяем сайт и присылаем аудит на эту почту.</p></li>
-<li><h3>Подключение в пару нажатий</h3><p>Вход через Яндекс ID подключает Метрику и Вебмастер. Сайт на WordPress подключается напрямую, для Тильды и других делаем блог на поддомене.</p></li>
-<li><h3>План и согласование</h3><p>Контент-план на месяц: до 30 статей, обычно не больше одной в день. Каждую статью вы принимаете, правите или отклоняете в кабинете.</p></li>
-<li><h3>Публикация и отчет</h3><p>Статьи выходят по календарю, анонсы уходят в каналы. Отчет показывает, что изменилось, и откуда каждое число.</p></li>
-</ol>
+<header class="sec-head"><p class="eyebrow">Как это работает</p><h2>Проверить, подключить, опубликовать, измерить</h2><p class="muted">Четыре шага от почты до отчета. Сервис запускается: с первыми клиентами часть подключений делаем вместе, вручную.</p></header>
+${stepsBlock()}
 </div></section>
 
 <section class="sec sec-alt" id="audit-sostav"><div class="wrap split">

@@ -145,18 +145,24 @@ jobs:
         run: |
           if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
             echo "релиз $SHA уже на сервере, загрузка пропущена"
+            # Облегченный релиз (без колес) не умеет заново собрать окружение: если его окружение python уже удалено, говорим прямо
+            ssh $SSH_OPTS echo "r=/opt/echo/releases/$SHA/api; [ -f \$r/requirements.lock ] || exit 0; ls \$r/wheelhouse/*.whl >/dev/null 2>&1 && exit 0; v=\$(sha256sum \$r/requirements.lock | cut -c1-40); [ -x /opt/echo/venvs/\$v/bin/python ] || { echo '::error::релиз $SHA облегчен (без колес), а его окружение python уже удалено: выкатите новый коммит, чтобы колеса отправились заново'; exit 1; }"
           else
             # Колеса зависимостей (около 30 МБ) нужны только для сборки окружения python. Если на сервере уже есть окружение
             # с тем же хэшем requirements.lock (как считает echo-ctl lock_id), колеса не отправляем: wheelhouse остается пустым
             # каталогом (echo-ctl требует каталог, файлы в нем нужны только для новой сборки). Любой сбой проверки: отправляем все.
-            if vid=$(tar -xzOf release.tgz api/requirements.lock 2>/dev/null | sha256sum | cut -c1-40) && [[ "$vid" =~ ^[0-9a-f]{40}$ ]] \
+            # Хэш считается по файлу, не по конвейеру: пустой ввод не дает «валидный» хэш (нет pipefail в конвейере).
+            if tar -xzf release.tgz -O api/requirements.lock > lock.check 2>/dev/null && [ -s lock.check ] \
+               && vid=$(sha256sum < lock.check | cut -c1-40) && [[ "$vid" =~ ^[0-9a-f]{40}$ ]] \
                && ssh $SSH_OPTS echo "test -x /opt/echo/venvs/$vid/bin/python"; then
-              rm -rf slim && mkdir slim && tar -xzf release.tgz -C slim \
+              if rm -rf slim && mkdir slim && tar -xzf release.tgz -C slim \
                 && find slim/api/wheelhouse -type f -delete \
                 && tar -czf release-slim.tgz -C slim site web api \
-                && mv release-slim.tgz release.tgz \
-                && echo "wheelhouse не отправляем: окружение $vid уже на сервере" \
-                || { echo "::warning::не удалось облегчить релиз, отправляю полностью"; }
+                && mv release-slim.tgz release.tgz; then
+                echo "wheelhouse не отправляем: окружение $vid уже на сервере"
+              else
+                echo "::warning::не удалось облегчить релиз, отправляю полностью"
+              fi
             fi
             ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
           fi

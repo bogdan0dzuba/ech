@@ -1,0 +1,94 @@
+"""Поддельный редактор потока Тильды: локальный сервер с теми же подписями, что в LABELS драйвера. Это макет, не Тильда."""
+import csv
+import io
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+PAGE = """<!doctype html><html><body>
+<h1>Feed</h1>
+<div id="posts">%(posts)s</div>
+<a href="#" id="more">More</a>
+<div id="menu" hidden><a href="#" id="imp">Import posts as CSV</a></div>
+<div id="dlg" hidden>
+  <input type="file" id="f"><button id="go">Import</button>
+  <div id="map" hidden>
+    %(selects)s
+    %(start)s
+  </div>
+</div>
+<div id="done" hidden>Import complete</div>
+<script>
+let text = "";
+document.getElementById('more').onclick = e => { e.preventDefault(); document.getElementById('menu').hidden = false; };
+document.getElementById('imp').onclick = e => { e.preventDefault(); document.getElementById('dlg').hidden = false; };
+document.getElementById('f').onchange = async e => { text = await e.target.files[0].text(); };
+document.getElementById('go').onclick = () => { document.getElementById('map').hidden = false; };
+const st = document.getElementById('start');
+if (st) st.onclick = async () => { await fetch('/write', {method: 'POST', body: text}); document.getElementById('done').hidden = false; };
+</script></body></html>"""
+
+
+class FakeTilda:
+    def __init__(self):
+        self.posts: list[tuple[str, str]] = []  # (id, slug)
+        self.hide_start_button = False  # «интерфейс изменился»
+        self.drop_write = False  # импорт «прошел», но записи нет
+        self.logged_in = True
+        self.writes = 0
+        self.fail_after_write = False  # ответ /write обрывается после записи
+        self._server = HTTPServer(("127.0.0.1", 0), self._handler())
+        self.url = f"http://127.0.0.1:{self._server.server_port}/feed"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self._server.shutdown()
+
+    def add_post(self, slug):
+        self.posts.append((f"p{len(self.posts) + 1:04d}", slug))
+
+    def _handler(self):
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if not outer.logged_in and not self.path.startswith("/login"):
+                    self.send_response(302)
+                    self.send_header("Location", "/login")
+                    self.end_headers()
+                    return
+                if self.path.startswith("/login"):
+                    body = b"login"
+                else:
+                    posts = "".join(f'<a href="/tpost/{i}-{s}">{s}</a>' for i, s in outer.posts)
+                    cols = ("Title", "Descr", "Text", "Date", "Slug")
+                    selects = "".join(
+                        f'<select data-column="{c}"><option>Ignore</option>' + "".join(f"<option>{o}</option>" for o in cols)
+                        + "</select>" for c in cols)
+                    start = "" if outer.hide_start_button else '<button id="start">Start writing data</button>'
+                    body = (PAGE % {"posts": posts, "selects": selects, "start": start}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8").lstrip("﻿")
+                outer.writes += 1
+                if not outer.drop_write:
+                    for row in csv.DictReader(io.StringIO(raw), delimiter=";"):
+                        slug = row["Slug"]
+                        if any(s == slug for _, s in outer.posts):
+                            slug += "-2"  # Тильда при коллизии slug, по гипотезе, добавляет суффикс (не проверено)
+                        outer.add_post(slug)
+                if outer.fail_after_write:
+                    self.connection.close()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True}).encode())
+
+        return H

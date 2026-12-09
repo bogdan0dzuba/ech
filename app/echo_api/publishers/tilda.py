@@ -1,0 +1,173 @@
+"""Публикатор Тильды: жесткий скрипт без нейросети. Вся логика решений здесь, браузер за интерфейсом TildaDriver.
+
+Правила (ARCHITECTURE.md, «Публикация без дублей»; у Тильды нет ключа идемпотентности и записи по API):
+1. Перед импортом смотрим список записей потока. Запись с нашим slug уже есть: не импортируем, это `unknown` для человека.
+2. Импорт необратим с момента `driver.commit()` (кнопка «Начать запись данных»). Сбой до нее: `failed`, на Тильде ничего нет.
+   Сбой после нее: `unknown`, автоповтора нет.
+3. После импорта сверяем список. Ровно одна запись: `published`. Нет записи или две: `unknown`.
+4. Смена интерфейса (не нашли элемент, вход слетел): флаг остановки на диске, все следующие вызовы сразу `failed` без браузера,
+   пока человек не снимет флаг. Одно оповещение на сбой.
+"""
+import os
+import re
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from .base import Article, Match, Notifier, PublishResult, Reconciliation, Status
+from .tilda_csv import build_csv
+
+
+class DriverError(Exception):
+    """Базовая ошибка драйвера. Текст без доступов и без содержимого статьи."""
+
+
+class SessionExpired(DriverError):
+    """Сессия соавтора слетела: нужен ручной вход (почта, код, капча), робот их не проходит."""
+
+
+class InterfaceChanged(DriverError):
+    """Не нашли элемент интерфейса Тильды, который ждали: интерфейс изменился или страница другая."""
+
+
+@dataclass(frozen=True)
+class PostRef:
+    url: str
+    title: str = ""
+
+
+class TildaDriver(Protocol):
+    def open_feed(self) -> None: ...
+
+    def list_posts(self) -> list[PostRef]: ...
+
+    def import_csv(self, path: Path, commit_callback) -> None:
+        """Загружает файл, сопоставляет колонки, вызывает commit_callback() прямо перед необратимой кнопкой, нажимает ее."""
+
+    def close(self) -> None: ...
+
+
+class HaltFlag:
+    """Файл-признак остановки. Создает публикатор при смене интерфейса, снимает человек (удалить файл)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def is_set(self) -> bool:
+        return self.path.exists()
+
+    def set(self, reason: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(reason + "\n", encoding="utf-8")
+
+
+_TPOST = re.compile(r"/tpost/([a-z0-9]+)-([^/?#]+)")
+
+
+def slug_matches(url: str, slug: str) -> str:
+    """Адрес записи Тильды: /tpost/<id>-<slug>. exact: slug совпал; similar: <slug>-<число> (суффикс при коллизии); no."""
+    m = _TPOST.search(url)
+    if not m:
+        return "no"
+    tail = m.group(2)
+    if tail == slug:
+        return "exact"
+    if re.fullmatch(re.escape(slug) + r"-\d+", tail):
+        return "similar"
+    return "no"
+
+
+class TildaPublisher:
+    name = "tilda"
+
+    def __init__(self, driver_factory, halt: HaltFlag, notify: Notifier):
+        self._driver_factory = driver_factory
+        self._halt = halt
+        self._notify = notify
+
+    # --- сверка -----------------------------------------------------------------------------------------------
+    def _classify(self, article: Article, posts: list[PostRef], pre_import: bool = False) -> Reconciliation:
+        """pre_import: похожий slug (<slug>-2024) до импорта не мешает, коллизию суффикса создает только наш импорт."""
+        exact = [p for p in posts if slug_matches(p.url, article.slug) == "exact"]
+        similar = [] if pre_import else [p.url for p in posts if slug_matches(p.url, article.slug) == "similar"]
+        if len(exact) == 1:
+            return Reconciliation(Match.FOUND, external_id=_TPOST.search(exact[0].url).group(1), url=exact[0].url)
+        if not exact and not similar:
+            return Reconciliation(Match.ABSENT)
+        return Reconciliation(Match.AMBIGUOUS, candidates=tuple(p.url for p in exact) + tuple(similar))
+
+    def reconcile(self, article: Article) -> Reconciliation:
+        if self._halt.is_set():
+            raise SessionExpired("остановлено флагом")
+        driver = self._driver_factory()
+        try:
+            driver.open_feed()
+            return self._classify(article, driver.list_posts())
+        finally:
+            self._close(driver)
+
+    @staticmethod
+    def _close(driver) -> None:
+        try:
+            driver.close()
+        except Exception:  # сбой закрытия браузера не должен терять уже известный итог
+            pass
+
+    # --- публикация -------------------------------------------------------------------------------------------
+    def _fail(self, article: Article, reason: str, status: Status = Status.FAILED, halt: bool = False) -> PublishResult:
+        if halt:
+            try:
+                self._halt.set(reason)
+            except OSError:
+                reason += ":halt_flag_write_failed"  # флаг не записался: хотя бы скажем об этом в оповещении
+        self._notify(f"Тильда: {status.value}, причина {reason}, статья {article.key}")
+        return PublishResult(status, reason=reason, needs_human=True)
+
+    def publish(self, article: Article) -> PublishResult:
+        if self._halt.is_set():
+            return PublishResult(Status.FAILED, reason="halted", needs_human=True)  # браузер не запускаем, оповещения уже было
+        fd, name = tempfile.mkstemp(suffix=".csv", prefix="echo-tilda-")
+        path = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(build_csv([article]))
+            return self._publish(article, path)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def _publish(self, article: Article, path: Path) -> PublishResult:
+        committed = False
+
+        def commit() -> None:
+            nonlocal committed
+            committed = True
+
+        try:
+            driver = self._driver_factory()
+        except Exception as e:  # нет playwright, нет файла сессии, браузер не запустился: запрос не ушел
+            return self._fail(article, f"driver_start:{type(e).__name__}", Status.FAILED, halt=isinstance(e, SessionExpired))
+        try:
+            try:
+                driver.open_feed()
+                before = self._classify(article, driver.list_posts(), pre_import=True)
+                if before.match is not Match.ABSENT:
+                    # статус pending, а запись уже есть: состояние расходится, повторный импорт дал бы дубль
+                    return self._fail(article, "post_already_exists", Status.UNKNOWN)
+                driver.import_csv(path, commit)
+                after = self._classify(article, driver.list_posts())
+            except (SessionExpired, InterfaceChanged) as e:
+                reason = "session_expired" if isinstance(e, SessionExpired) else "interface_changed"
+                if committed:
+                    return self._fail(article, reason + "_after_commit", Status.UNKNOWN, halt=True)
+                return self._fail(article, reason, Status.FAILED, halt=True)
+            except Exception as e:  # таймаут, обрыв, падение браузера
+                reason = "error_after_commit" if committed else "error_before_commit"
+                status = Status.UNKNOWN if committed else Status.FAILED
+                return self._fail(article, f"{reason}:{type(e).__name__}", status)
+        finally:
+            self._close(driver)
+        if after.match is Match.FOUND:
+            return PublishResult(Status.PUBLISHED, external_id=after.external_id, url=after.url)
+        return self._fail(article, "not_found_after_import" if after.match is Match.ABSENT else "ambiguous_after_import",
+                          Status.UNKNOWN)

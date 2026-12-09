@@ -27,5 +27,6 @@ BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots   # desktop 1360×900 и iPh
 `?mock_login=1` входит, `?mock_login=0` выходит.
 
 ## Выкат
-Caddy для app.echo-ai.tech отдает `/opt/echo/current/web` (см. `ops/Caddyfile`). Чтобы кабинет появился на проде,
-`deploy.yml` должен собирать `web/` и класть `web/dist` в релиз как `web/`. Это отдельная правка выката, в этот PR не входит.
+Caddy для app.echo-ai.tech отдает `/opt/echo/current/web` (см. `ops/Caddyfile`). `deploy.yml` собирает
+`web/` (тесты, `npm run build`, `check:bundle`) и кладет `web/dist` в релиз как `web/` рядом с `site/`. Автоматического запуска выката
+на изменения в `web/` нет: кабинет выкатывается вручную (workflow_dispatch) после решения владельца.

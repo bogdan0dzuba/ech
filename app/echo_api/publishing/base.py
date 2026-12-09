@@ -3,7 +3,8 @@
 Публикатор (Issue #95) держит состояние и вызывает адаптер так:
 - `publish()` один раз на попытку; исключение определяет следующее состояние строки publication:
   NotSent -> pending (attempts + 1, не более 3), Rejected -> failed, Unknown -> unknown;
-- `reconcile()` только из unknown, перед любым повтором. Повторять `publish()` из unknown без сверки нельзя.
+- `reconcile()` только из unknown, перед любым повтором и не раньше чем через RECONCILE_MIN_DELAY (10 минут) после начала
+  последней попытки (адаптер отказывает сам: ReconcileTooEarly). Повторять `publish()` из unknown без сверки нельзя.
 Адаптер сам повторов не делает и состояние не хранит.
 """
 import re
@@ -14,6 +15,9 @@ from typing import Protocol
 KEY_RE = re.compile(r"^echo-[A-Za-z0-9_-]{1,100}$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SLUG = 150
+# сверка из unknown не раньше чем через 10 минут после НАЧАЛА последней попытки: после обрыва PHP на сайте клиента
+# может еще дописывать пост (max_execution_time, таймаут nginx/fastcgi), и немедленная сверка дала бы ложное «нет»
+RECONCILE_MIN_DELAY = 600
 
 
 class PublishError(RuntimeError):
@@ -38,6 +42,10 @@ class Unknown(PublishError):
 
 class ReconcileError(PublishError):
     """Сверка не удалась (нет доступа, сеть, странный ответ). Состояние остается unknown: «ничего не найдено» отсюда не делать."""
+
+
+class ReconcileTooEarly(ReconcileError):
+    """Сверка вызвана раньше RECONCILE_MIN_DELAY после начала попытки: подождать и повторить. Состояние остается unknown."""
 
 
 @dataclass(frozen=True)
@@ -79,4 +87,4 @@ FOUND, NOT_FOUND, AMBIGUOUS = "found", "not_found", "ambiguous"
 class SiteAdapter(Protocol):
     def publish(self, article: ArticlePayload) -> Published: ...
 
-    def reconcile(self, key: str, slug: str) -> Reconciled: ...
+    def reconcile(self, key: str, slug: str, *, attempt_started_at, now=None) -> Reconciled: ...

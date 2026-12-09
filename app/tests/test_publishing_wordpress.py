@@ -7,6 +7,7 @@ import json
 import logging
 import ssl
 import threading
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -19,6 +20,8 @@ SITE = "https://client.example"
 PASSWORD = "abcd EFGH 1234 ijkl MNOP 5678"
 PUBLIC_IP = "93.184.216.34"
 SECRET = b"S" * 32
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+LATE = {"attempt_started_at": NOW - timedelta(minutes=11), "now": NOW}  # сверка после паузы 10 минут
 EDITOR_CAPS = {"edit_posts": True, "publish_posts": True, "edit_others_posts": True}
 
 
@@ -27,7 +30,7 @@ def tok(key):
 
 
 def mark(key):
-    return "<!-- echo_key:%s -->" % tok(key)
+    return "<!-- ref:%s -->" % tok(key)
 
 
 def resolve_public(host, port):
@@ -46,10 +49,11 @@ class FakeWordPress:
         self.fail_get = None          # None | 'connect' | http-код | 'html'
         self.expect_auth = ("echo-ai", PASSWORD)
         self.post_body = None         # заменить тело ответа POST
+        self.strip_auth = False       # хостинг срезает заголовок Authorization
 
     def add(self, slug, content="x", status="publish"):
         post = {"id": len(self.posts) + 10, "slug": slug, "status": status, "content": {"raw": content},
-                "link": "%s/%s/" % (SITE, slug), "meta": {}}
+                "link": "%s/%s/" % (SITE, slug), "meta": {}, "author": 2}
         self.posts.append(post)
         return post
 
@@ -60,8 +64,10 @@ class FakeWordPress:
     def __call__(self, request):
         self.requests.append(request)
         user, _, pw = base64.b64decode(request.headers.get("authorization", "Basic ")[6:]).decode().partition(":")
-        if (user, pw) != self.expect_auth:
+        if self.strip_auth or "authorization" not in request.headers:
             return httpx.Response(401, json={"code": "rest_not_logged_in"})
+        if (user, pw) != self.expect_auth:
+            return httpx.Response(401, json={"code": "incorrect_password"})
         path, q = request.url.path, dict(request.url.params)
         if request.method == "POST" and path.endswith("/posts"):
             return self._post(request)
@@ -114,6 +120,8 @@ class FakeWordPress:
             if status not in ("any", p["status"]):
                 continue
             if "slug" in q and p["slug"] not in q["slug"].split(","):
+                continue
+            if "author" in q and str(p["author"]) != q["author"]:
                 continue
             if "search" in q and q["search"] not in p["content"]["raw"]:
                 continue
@@ -169,7 +177,7 @@ def test_timeout_after_accept_is_unknown_then_reconcile_finds_exactly_one_post(w
     with pytest.raises(Unknown):
         ad.publish(art())
     wp.fail_post = None
-    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert res.outcome == base.FOUND and res.post.external_id == "10"
     assert wp.count("echo-1-1") == 1  # публикатор из unknown не вызывает publish() повторно, пост один
 
@@ -210,7 +218,7 @@ class MiniPublisher:
         if self.status == "publishing":  # нет heartbeat: unknown
             self.status = "unknown"
         if self.status == "unknown":
-            r = self.adapter.reconcile(article.key, article.slug)
+            r = self.adapter.reconcile(article.key, article.slug, **LATE)
             if r.outcome == base.FOUND:
                 self.status, self.external_id = "published", r.post.external_id
             elif r.outcome == base.NOT_FOUND:
@@ -247,43 +255,43 @@ def test_slug_suffix_post_with_our_key_is_found_not_duplicated(wp):
     with pytest.raises(Unknown):
         ad.publish(art())
     assert [p["slug"] for p in wp.posts] == ["kak-vybrat-kuhnyu", "kak-vybrat-kuhnyu-2"]
-    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert res.outcome == base.FOUND and res.post.url.endswith("kak-vybrat-kuhnyu-2/")
 
 
 def test_foreign_posts_with_slug_without_our_key_stay_ambiguous(wp):
     wp.add("kak-vybrat-kuhnyu", "чужая")
-    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.AMBIGUOUS
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE).outcome == base.AMBIGUOUS
     wp.posts.clear()
     wp.add("kak-vybrat-kuhnyu-2", "чужая")
-    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.AMBIGUOUS
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE).outcome == base.AMBIGUOUS
 
 
 def test_nothing_found_allows_retry(wp):
     wp.add("drugaya-statya", "x")
-    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.NOT_FOUND
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE).outcome == base.NOT_FOUND
 
 
 def test_post_in_trash_is_found_and_reported_as_trash(wp):
     wp.add("kak-vybrat-kuhnyu__trashed", mark("echo-1-1") + "\nx", status="trash")
-    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert res.outcome == base.FOUND and res.post.remote_status == "trash"
 
 
 def test_key_match_is_exact_not_substring(wp):
     wp.add("a", mark("echo-1-11") + "\nx")
-    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.NOT_FOUND
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE).outcome == base.NOT_FOUND
 
 
 def test_changed_slug_is_still_found_by_key(wp):
     wp.add("klient-pomenyal-slug", mark("echo-1-1") + "\nx")
-    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.FOUND
+    assert make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE).outcome == base.FOUND
 
 
 def test_two_posts_with_our_key_are_ambiguous(wp):
     wp.add("a", mark("echo-1-1") + "\nx")
     wp.add("b", mark("echo-1-1") + "\ny")
-    assert make(wp).reconcile("echo-1-1", "a").outcome == base.AMBIGUOUS
+    assert make(wp).reconcile("echo-1-1", "a", **LATE).outcome == base.AMBIGUOUS
 
 
 # --- классификация исходов публикации -------------------------------------------------------------------------------------
@@ -340,24 +348,24 @@ def test_dns_failure_is_not_sent(wp):
 def test_reconcile_failures_never_mean_not_found(wp, fail):
     wp.fail_get = fail
     with pytest.raises(ReconcileError):
-        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
 
 
 def test_reconcile_with_wrong_password_raises(wp):
     wp.expect_auth = ("echo-ai", "another")
     with pytest.raises(ReconcileError):
-        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
 
 
 def test_reconcile_requires_edit_others_posts(wp):
     wp.caps = {"edit_posts": True, "publish_posts": True}  # роль «Автор»: чужих записей не видит
     with pytest.raises(ReconcileError):
-        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
 
 
 def test_reconcile_rejects_bad_key_and_slug(wp):
     with pytest.raises(ValueError):
-        make(wp).reconcile("echo-1 --> <script>", "a")
+        make(wp).reconcile("echo-1 --> <script>", "a", **LATE)
 
 
 # --- проверка доступа для кабинета -----------------------------------------------------------------------------------------
@@ -370,11 +378,14 @@ def test_check_access_editor_is_minimal(wp):
 def test_check_access_flags_admin_rights(wp):
     wp.caps = dict(EDITOR_CAPS, manage_options=True, install_plugins=True, edit_users=True)
     r = make(wp).check_access()
-    assert r.ok and set(r.excessive_caps) == {"manage_options", "install_plugins", "edit_users"}
+    assert not r.ok and r.problem == "excessive_rights"  # пароль с правами администратора не принимаем
+    assert set(r.excessive_caps) == {"manage_options", "install_plugins", "edit_users"}
+    assert not r.can_publish and not r.can_reconcile
 
 
 @pytest.mark.parametrize("setup, problem", [
     (lambda w: setattr(w, "expect_auth", ("x", "y")), "credentials"),
+    (lambda w: setattr(w, "strip_auth", True), "not_logged_in"),
     (lambda w: setattr(w, "fail_get", 403), "forbidden"),
     (lambda w: setattr(w, "fail_get", 404), "rest_disabled"),
     (lambda w: setattr(w, "fail_get", 301), "redirect"),
@@ -397,7 +408,7 @@ def test_internal_addresses_are_blocked_before_any_request(wp, addr):
         ad.publish(art())
     assert ad.check_access().problem == "url"
     with pytest.raises(ReconcileError):
-        ad.reconcile("echo-1-1", "a")
+        ad.reconcile("echo-1-1", "a", **LATE)
     assert wp.requests == []
 
 
@@ -475,7 +486,7 @@ def test_key_found_by_slug_when_site_search_misses_it(wp):
     wp.add("kak-vybrat-kuhnyu-2", mark("echo-1-1") + "\nx")
     orig = wp._list
     wp._list = lambda q: httpx.Response(200, json=[], headers={"X-WP-TotalPages": "1"}) if "search" in q else orig(q)
-    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert res.outcome == base.FOUND and res.post.external_id == "10"
 
 
@@ -483,7 +494,7 @@ def test_missing_total_pages_header_is_reconcile_error_not_not_found(wp):
     orig = wp._list
     wp._list = lambda q: httpx.Response(200, json=orig(q).json())  # CDN убрал X-WP-TotalPages
     with pytest.raises(ReconcileError):
-        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu")
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
 
 
 def test_token_depends_on_secret_and_marker_secret_is_required(wp):
@@ -493,7 +504,7 @@ def test_token_depends_on_secret_and_marker_secret_is_required(wp):
             WordPressAdapter(creds, marker_secret=bad)
     make(wp).publish(art())
     other = WordPressAdapter(creds, marker_secret=b"T" * 32, transport=httpx.MockTransport(wp), resolver=resolve_public)
-    assert other.reconcile("echo-1-1", "kak-vybrat-kuhnyu").outcome == base.AMBIGUOUS  # чужой секрет: свой пост не опознан
+    assert other.reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE).outcome == base.AMBIGUOUS  # чужой секрет: свой пост не опознан
 
 
 def test_only_certificate_errors_are_permanent(wp):
@@ -520,3 +531,90 @@ def test_second_address_is_tried_when_first_refuses(wp):
 def test_environment_proxy_is_ignored(wp, monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     assert make(wp).publish(art()).external_id == "10"
+
+
+# --- вторая проверка (PR 122) -----------------------------------------------------------------------------------------------
+
+def test_reconcile_too_early_after_connection_loss_then_late_post_gives_one_post(wp):
+    """B1: после обрыва PHP на сайте еще дописывает пост. Ранняя сверка отказывает, поздняя находит ровно один пост."""
+    ad = make(wp)
+    started = NOW
+    wp.fail_post = "timeout_before"  # ответ не пришел, пост пока не создан
+    with pytest.raises(Unknown):
+        ad.publish(art())
+    for minutes in (0, 1, 9):
+        with pytest.raises(base.ReconcileTooEarly):
+            ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu", attempt_started_at=started, now=started + timedelta(minutes=minutes))
+    assert wp.requests[-1].method == "POST"  # ранняя сверка не сделала ни одного запроса
+    wp.add("kak-vybrat-kuhnyu", mark("echo-1-1") + "\nx")  # PHP дописал пост
+    res = ad.reconcile("echo-1-1", "kak-vybrat-kuhnyu", attempt_started_at=started, now=started + timedelta(minutes=10))
+    assert res.outcome == base.FOUND and wp.count("echo-1-1") == 1
+
+
+def test_too_early_is_a_reconcile_error_and_none_is_refused_clearly(wp):
+    assert issubclass(base.ReconcileTooEarly, ReconcileError)
+    with pytest.raises(ValueError):
+        make(wp).reconcile("echo-1-1", "a", attempt_started_at=None, now=NOW)
+
+
+def test_attempt_started_at_must_be_timezone_aware(wp):
+    with pytest.raises(ValueError):
+        make(wp).reconcile("echo-1-1", "a", attempt_started_at=datetime(2026, 1, 1), now=NOW)
+
+
+def test_fallback_by_author_finds_trashed_post_with_changed_slug_when_search_is_broken(wp):
+    """5: плагин поиска вырезал комментарии из индекса, клиент сменил slug и удалил пост: находим по автору и корзине."""
+    wp.add("klient-pomenyal__trashed", mark("echo-1-1") + "\nx", status="trash")
+    orig = wp._list
+    wp._list = lambda q: httpx.Response(200, json=[], headers={"X-WP-TotalPages": "1"}) if "search" in q else orig(q)
+    res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
+    assert res.outcome == base.FOUND and res.post.remote_status == "trash"
+
+
+def test_exceptions_do_not_carry_request_with_password(wp):
+    """3: в цепочке исключений нет httpx-объектов с заголовком Authorization."""
+    def chain(exc):
+        seen = []
+        while exc is not None and len(seen) < 10:
+            seen.append(exc)
+            exc = exc.__cause__ or exc.__context__
+        return seen
+    wp.fail_post = "timeout_before"
+    with pytest.raises(Unknown) as e:
+        make(wp).publish(art())
+    assert chain(e.value) == [e.value]
+    wp.fail_get = "connect"
+    with pytest.raises(ReconcileError) as e:
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
+    assert chain(e.value) == [e.value]
+    wp.fail_post = "tls"
+    with pytest.raises(Rejected) as e:
+        make(wp).publish(art())
+    assert chain(e.value) == [e.value]
+
+
+@pytest.mark.parametrize("addr", ["64:ff9b::7f00:1", "64:ff9b::a00:1", "::7f00:1", "fec0::1", "::", "2002:7f00:1::1",
+                                  "2002:0a00:0001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "fe80::1", "ff02::1",
+                                  "::ffff:10.0.0.1", "not-an-ip"])
+def test_ipv6_corner_cases_are_blocked(wp, addr):
+    with pytest.raises(Rejected):
+        make(wp, resolver=lambda h, p: [addr]).publish(art())
+    assert wp.requests == []
+
+
+@pytest.mark.parametrize("addr", ["2606:2800:220:1:248:1893:25c8:1946", "2002:5db8:d822::1", "93.184.216.34"])
+def test_public_addresses_pass(wp, addr):
+    assert make(wp, resolver=lambda h, p: [addr]).publish(art()).external_id == "10"
+
+
+def test_reconcile_has_total_deadline(wp):
+    ticks = iter([0, 1] + [500] * 50)  # старт, первый запрос, дальше срок вышел
+    with pytest.raises(ReconcileError):
+        make(wp, clock=lambda: next(ticks)).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
+    assert len(wp.requests) <= 2
+
+
+def test_marker_name_is_neutral(wp):
+    make(wp).publish(art())
+    sent = json.loads(wp.requests[0].content)["content"]
+    assert sent.startswith("<!-- ref:") and "echo" not in sent.lower().split("-->")[0]

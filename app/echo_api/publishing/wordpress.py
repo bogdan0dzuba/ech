@@ -5,7 +5,7 @@
 
 Проверено на живом WordPress 6.5 (локальный, не клиентский), от чего зависит схема:
 - мета-поле `echo_key`, не зарегистрированное на сайте через register_meta, WordPress молча отбрасывает, а поиска по мета-полю
-  в ядре REST нет. Поэтому ключ надежно хранится только в теле записи: HTML-комментарий `<!-- echo_key:<токен> -->`
+  в ядре REST нет. Поэтому ключ надежно хранится только в теле записи: HTML-комментарий `<!-- ref:<токен> -->` (имя без названия сервиса, по нему нельзя собрать список наших клиентов)
   (читателю и роботу не виден, текст не меняет). Токен = HMAC-SHA256(секрет, ключ), 24 hex-символа: номера клиента и статьи
   из ключа в публичный HTML не попадают. Секрет (не короче 32 байт) постоянный: потеря секрета делает сверку старых постов
   невозможной (они остаются unknown и решаются человеком).
@@ -31,6 +31,7 @@ import socket
 import ssl
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import httpx
@@ -40,16 +41,19 @@ from .base import (
     FOUND,
     KEY_RE,
     NOT_FOUND,
+    RECONCILE_MIN_DELAY,
     SLUG_RE,
     NotSent,
     Published,
     Reconciled,
     ReconcileError,
+    ReconcileTooEarly,
     Rejected,
     Unknown,
 )
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
+RECONCILE_DEADLINE = 120.0  # секунд на всю сверку (обычно 6 запросов)
 TOTAL_DEADLINE = 110.0       # секунд на один вызов: меньше 2 минут правила 3
 MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать
 MAX_PAGES = 5                # страниц по 100 записей при сверке; больше значит, что что-то не так
@@ -76,7 +80,7 @@ class WordPressCredentials:
 @dataclass(frozen=True)
 class AccessReport:
     """Итог проверки доступа для кабинета. problem: None | url | resolve | network | tls | redirect | rest_disabled |
-    credentials | forbidden | unexpected. Тексты для клиента строит кабинет, здесь только коды."""
+    credentials | not_logged_in | excessive_rights | forbidden | unexpected. Тексты для клиента строит кабинет, здесь только коды."""
     ok: bool
     problem: str | None = None
     can_publish: bool = False
@@ -104,10 +108,26 @@ def _system_resolver(host, port):
         ex.shutdown(wait=False)
 
 
+_GLOBAL_V6 = ipaddress.ip_network("2000::/3")
+_TEREDO = ipaddress.ip_network("2001::/32")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
 def _is_public(addr):
-    ip = ipaddress.ip_address(addr)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
+    """Публичный адрес. IPv4: is_global. IPv6: только 2000::/3 (так отсекаются ::/96, fec0::/10, NAT64 64:ff9b::/96 и ::ffff:);
+    IPv4-совместимые ::ffff:a.b.c.d разворачиваются и проверяются как IPv4; Teredo отклоняется, у 6to4 проверяется вложенный IPv4.
+    Нераспознанное значение не публичное."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            return _is_public(str(ip.ipv4_mapped))
+        if ip not in _GLOBAL_V6 or ip in _TEREDO:
+            return False
+        if ip in _6TO4:
+            return _is_public(str(ipaddress.IPv4Address(ip.packed[2:6])))
     return ip.is_global and not ip.is_multicast
 
 
@@ -186,10 +206,10 @@ class WordPressAdapter:
 
     # --- транспорт -------------------------------------------------------------------------------------------------
 
-    def _request(self, method, route, *, params=None, payload=None):
+    def _request(self, method, route, *, params=None, payload=None, deadline=None):
         """Один HTTP-вызов. Возвращает (status, headers, body). Исключения httpx и _Blocked/_NoResolve идут наружу;
         порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел)."""
-        deadline = self._clock() + TOTAL_DEADLINE
+        deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
         urls, headers, ext = self._target()
         last = None
         for base in urls:
@@ -220,30 +240,32 @@ class WordPressAdapter:
         body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + article.html}
         if article.excerpt:
             body["excerpt"] = article.excerpt
+        err = None
         try:
             status, headers, raw = self._request("POST", "/posts", payload=body)
-        except _Blocked as e:
-            raise Rejected("адрес сайта указывает на внутренний адрес или недопустим") from e
-        except _NoResolve as e:
-            raise NotSent("имя сайта не разрешилось") from e
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
-            if _ssl_cause(e):
-                raise Rejected("сертификат сайта не прошел проверку") from e
-            raise NotSent("соединение с сайтом не установлено") from e
-        except (httpx.UnsupportedProtocol, httpx.InvalidURL) as e:
-            raise Rejected("адрес сайта недопустим") from e
-        except Exception as e:  # таймаут, обрыв, любой сбой после отправки: пост мог выйти
-            raise Unknown("ответ площадки не получен (%s)" % type(e).__name__) from e
+        except Exception as e:
+            err = _publish_error(e)  # не цепляем e: в нем запрос с заголовком Authorization (пароль приложения)
+        if err is not None:
+            raise err
         return _post_result(status, headers, raw)
 
     # --- сверка ----------------------------------------------------------------------------------------------------
 
-    def reconcile(self, key, slug):
+    def reconcile(self, key, slug, *, attempt_started_at, now=None):
+        """Сверка из unknown. attempt_started_at: когда началась последняя попытка publish() (datetime с часовым поясом).
+        Раньше RECONCILE_MIN_DELAY сверка отказывает (ReconcileTooEarly): после обрыва PHP на сайте клиента может
+        еще дописывать пост, и ответ «нет» был бы ложным."""
         if not KEY_RE.match(key) or not SLUG_RE.match(slug):
             raise ValueError("ключ или slug недопустимы")
-        me = self._get("/users/me", {"context": "edit"})
+        if not isinstance(attempt_started_at, datetime) or attempt_started_at.tzinfo is None:
+            raise ValueError("attempt_started_at: нужен datetime с часовым поясом")
+        now = now or datetime.now(timezone.utc)
+        if (now - attempt_started_at).total_seconds() < RECONCILE_MIN_DELAY:
+            raise ReconcileTooEarly("сверка не раньше чем через %d с после начала попытки" % RECONCILE_MIN_DELAY)
+        deadline = self._clock() + RECONCILE_DEADLINE
+        me = self._get("/users/me", {"context": "edit"}, deadline)
         caps = me.get("capabilities") if isinstance(me, dict) else None
-        if not isinstance(caps, dict) or not caps.get("edit_posts"):
+        if not isinstance(caps, dict) or not caps.get("edit_posts") or not isinstance(me.get("id"), int):
             raise ReconcileError("нет доступа: пользователь не авторизован или не может править записи")
         if not caps.get("edit_others_posts"):
             # не видим чужие записи и записи, переданные другому автору: «ничего не найдено» было бы ненадежным
@@ -251,12 +273,18 @@ class WordPressAdapter:
         token = self._token(key)
         by_key, others = {}, {}
         for status in ("any", "trash"):  # status=any не включает корзину
-            for p in self._get_list("/posts", {"search": token, "status": status, "context": "edit"}):
+            for p in self._get_list("/posts", {"search": token, "status": status, "context": "edit"}, deadline):
+                if _has_key(p, token):
+                    by_key[p["id"]] = p
+        # запасные пути без поиска сайта (плагины поиска могут вырезать комментарии из индекса): последние 100 записей
+        # нашего пользователя, в том числе в корзине, и записи со slug и slug-N
+        for status in ("any", "trash"):
+            mine = {"author": me["id"], "status": status, "context": "edit", "orderby": "date", "order": "desc"}
+            for p in self._get_list("/posts", mine, deadline, first_page_only=True):
                 if _has_key(p, token):
                     by_key[p["id"]] = p
         variants = [slug] + ["%s-%d" % (slug, n) for n in range(2, SLUG_VARIANTS + 1)]
-        # запасной путь: поиск сайта мог не сработать (плагин поиска), тогда запись с нашим ключом найдется по slug
-        for p in self._get_list("/posts", {"slug": ",".join(variants), "status": "any", "context": "edit"}):
+        for p in self._get_list("/posts", {"slug": ",".join(variants), "status": "any", "context": "edit"}, deadline):
             if _has_key(p, token):
                 by_key[p["id"]] = p
             else:
@@ -269,42 +297,38 @@ class WordPressAdapter:
             return Reconciled(AMBIGUOUS, detail="есть записи со slug %s или %s-N без нашего ключа: решает человек" % (slug, slug))
         return Reconciled(NOT_FOUND)
 
-    def _get(self, route, params):
+    def _fetch(self, route, params, deadline):
+        """GET с разбором JSON. Исключения создаются вне except и без цепочки (в ней запрос с паролем)."""
+        err = None
         try:
-            status, _, raw = self._request("GET", route, params=params)
-        except _Blocked as e:
-            raise ReconcileError("адрес сайта недопустим") from e
+            status, headers, raw = self._request("GET", route, params=params, deadline=deadline)
+        except _Blocked:
+            err = ReconcileError("адрес сайта недопустим")
         except Exception as e:
-            raise ReconcileError("нет ответа площадки (%s)" % type(e).__name__) from e
+            err = ReconcileError("нет ответа площадки (%s)" % type(e).__name__)
+        if err is not None:
+            raise err
         if status in (401, 403):
             raise ReconcileError("нет доступа (HTTP %d)" % status)
         if status != 200:
             raise ReconcileError("неожиданный ответ площадки (HTTP %d)" % status)
         try:
-            return json.loads(raw)
-        except ValueError as e:
-            raise ReconcileError("ответ площадки не JSON") from e
+            return json.loads(raw), headers
+        except ValueError:
+            raise ReconcileError("ответ площадки не JSON") from None
 
-    def _get_list(self, route, params):
+    def _get(self, route, params, deadline):
+        return self._fetch(route, params, deadline)[0]
+
+    def _get_list(self, route, params, deadline, first_page_only=False):
         out = []
         for page in range(1, MAX_PAGES + 1):
-            try:
-                status, headers, raw = self._request("GET", route, params=dict(params, per_page=100, page=page))
-            except _Blocked as e:
-                raise ReconcileError("адрес сайта недопустим") from e
-            except Exception as e:
-                raise ReconcileError("нет ответа площадки (%s)" % type(e).__name__) from e
-            if status in (401, 403):
-                raise ReconcileError("нет доступа (HTTP %d)" % status)
-            if status != 200:
-                raise ReconcileError("неожиданный ответ площадки (HTTP %d)" % status)
-            try:
-                items = json.loads(raw)
-            except ValueError as e:
-                raise ReconcileError("ответ площадки не JSON") from e
+            items, headers = self._fetch(route, dict(params, per_page=100, page=page), deadline)
             if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("id"), int) for i in items):
                 raise ReconcileError("ответ площадки неожиданной формы")
             out += items
+            if first_page_only:
+                return out
             try:
                 total = int(headers["X-WP-TotalPages"])  # без заголовка (CDN, WAF) полноту списка проверить нельзя
             except (KeyError, ValueError):
@@ -316,21 +340,25 @@ class WordPressAdapter:
     # --- проверка доступа для кабинета -----------------------------------------------------------------------------
 
     def check_access(self):
-        """Не меняет ничего на сайте: один GET /users/me. Никогда не бросает исключений, возвращает AccessReport."""
+        """Не меняет ничего на сайте: один GET /users/me. После создания адаптера не бросает исключений, возвращает AccessReport.
+        Лишние права (администратор и т.п.) дают ok=False, problem='excessive_rights': пароль с такими правами не принимаем."""
+        err = None
         try:
             status, _, raw = self._request("GET", "/users/me", params={"context": "edit"})
         except _Blocked:
             return AccessReport(False, "url")
         except _NoResolve:
             return AccessReport(False, "resolve")
-        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            return AccessReport(False, "tls" if _ssl_cause(e) else "network")
-        except Exception:
-            return AccessReport(False, "network")
+        except Exception as e:
+            err = "tls" if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) and _ssl_cause(e) else "network"
+        if err is not None:
+            return AccessReport(False, err)
         if 300 <= status < 400:
             return AccessReport(False, "redirect")
         if status == 401:
-            return AccessReport(False, "credentials")
+            # rest_not_logged_in: заголовок Authorization не дошел (хостинг срезает его, Apache + CGI) или пароли приложений выключены;
+            # неверный пароль дает другой код
+            return AccessReport(False, "not_logged_in" if _code(raw) == "rest_not_logged_in" else "credentials")
         if status == 403:
             return AccessReport(False, "forbidden")
         if status == 404:
@@ -341,8 +369,10 @@ class WordPressAdapter:
             caps = None
         if not isinstance(caps, dict):
             return AccessReport(False, "unexpected")
-        return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")),
-                            excessive_caps=tuple(c for c in EXCESSIVE_CAPS if caps.get(c)))
+        excessive = tuple(c for c in EXCESSIVE_CAPS if caps.get(c))
+        if excessive:  # пароль не принимается: флагов «можно» не выставляем, чтобы по ним его не приняли
+            return AccessReport(False, "excessive_rights", excessive_caps=excessive)
+        return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
 
 
 def _ssl_cause(exc):
@@ -355,8 +385,22 @@ def _ssl_cause(exc):
     return False
 
 
+def _publish_error(e):
+    if isinstance(e, _Blocked):
+        return Rejected("адрес сайта указывает на внутренний адрес или недопустим")
+    if isinstance(e, _NoResolve):
+        return NotSent("имя сайта не разрешилось")
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+        if _ssl_cause(e):
+            return Rejected("сертификат сайта не прошел проверку")
+        return NotSent("соединение с сайтом не установлено")
+    if isinstance(e, (httpx.UnsupportedProtocol, httpx.InvalidURL)):
+        return Rejected("адрес сайта недопустим")
+    return Unknown("ответ площадки не получен (%s)" % type(e).__name__)  # таймаут, обрыв, любой сбой после отправки
+
+
 def _marker(token):
-    return "<!-- echo_key:%s -->" % token
+    return "<!-- ref:%s -->" % token
 
 
 def _has_key(post, token):

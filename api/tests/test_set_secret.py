@@ -33,6 +33,17 @@ class SetSecretTests(unittest.TestCase):
                 s.set_secret(self.home.name, name, value)
         self.assertEqual(self.path.read_text(), "PSI_API_KEY=fixture\n")
 
+    def test_retired_telegram_names_are_dropped_on_next_write(self):
+        s.set_secret(self.home.name, "PSI_API_KEY", "fixture-1")
+        with self.path.open("a") as f:  # файл, записанный старой версией
+            f.write("TELEGRAM_BOT_TOKEN=old-test-bot\nTELEGRAM_TEST_CHAT_ID=-1001\nTELEGRAM_ALERT_CHAT_ID=-100123\n")
+        s.set_secret(self.home.name, "WORDSTAT_API_KEY", "fixture-2")
+        self.assertEqual(
+            self.path.read_text(), "PSI_API_KEY=fixture-1\nTELEGRAM_ALERT_CHAT_ID=-100123\nWORDSTAT_API_KEY=fixture-2\n"
+        )
+        with self.assertRaises(s.SecretError):  # новые записи под снятым именем не принимаются
+            s.set_secret(self.home.name, "TELEGRAM_BOT_TOKEN", "fixture")
+
     def test_encryption_key_not_allowed_here(self):
         with self.assertRaises(s.SecretError):
             s.set_secret(self.home.name, "CONNECTION_ENCRYPTION_KEY", "fixture")

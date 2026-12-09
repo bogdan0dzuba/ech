@@ -1,24 +1,27 @@
 # Проверка живости подключений Яндекса (Issue #111, app/echo_api/token_health.py). Запускает таймер echo-token-health.timer.
-# ЧЕРНОВИК: пути приложения и окружения должны совпасть с echo-api.service, которой на сервере еще нет.
-# Ставится вместе с выкатом API (после #18 и миграций 0002-0005), root, файлы unit принадлежат root.
+# Окружение и пути те же, что у echo-notify.service: база и ключ шифрования читаются из /etc/echo (DATABASE_URL, TOKEN_ENC_KEY).
+# Ставится вместе с выкатом API (после #18 и миграций), root, файлы unit принадлежат root.
 [Unit]
 Description=Echo AI: проверка токенов Яндекса клиентов
 After=postgresql.service network-online.target
-Wants=network-online.target
+Wants=network-online.target postgresql.service
+ConditionPathExists=/var/lib/echo/api-enabled
+ConditionPathExists=/opt/echo/current/api
 
 [Service]
 Type=oneshot
 User=echo
 Group=echo
-WorkingDirectory=/opt/echo/current/app
-# DATABASE_URL, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, TELEGRAM_ALERT_CHAT_ID: те же файлы, что у echo-api.service
-# (ключи приложения по docs/set-secret.md лежат в ~echo-deploy/.config/echo-ai/secrets.env; путь сверить при выкате)
-EnvironmentFile=/opt/echo/shared/api.env
-# TOKEN_ENC_KEY (и TOKEN_ENC_KEY_PREV при смене ключа): отдельный файл root:echo 0640, docs/CABINET.md
+WorkingDirectory=/opt/echo/current/api
+# DATABASE_URL: нужен и самой проверке, и оповещению (токен бота Telegram берется из кабинета, решение 54)
+EnvironmentFile=/etc/echo/database.env
+# TOKEN_ENC_KEY (и TOKEN_ENC_KEY_PREV при смене ключа): расшифровка токенов Яндекса клиентов и токена бота Telegram
 EnvironmentFile=/etc/echo/token.env
-# TELEGRAM_BOT_TOKEN боевого бота: пишет во все каналы клиентов, поэтому отдельный файл root:echo 0640 (docs/TELEGRAM.md, п. 4)
-EnvironmentFile=/etc/echo/telegram.env
-ExecStart=/opt/echo/shared/venv/bin/python -m echo_api.token_health
+# YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET и TELEGRAM_ALERT_CHAT_ID (чат владельца): их собирает `echo-ctl sync-env`
+EnvironmentFile=-/etc/echo/api.env
+EnvironmentFile=-/etc/echo/api-public.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/bin/sh -c 'exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.token_health'
 TimeoutStartSec=30min
 NoNewPrivileges=yes
 PrivateTmp=yes

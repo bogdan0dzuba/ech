@@ -4,9 +4,10 @@
 (docs/CONTENT-QUALITY.md, раздел 14): текст уже собран публикатором, адаптер его не меняет и не обрезает, а только
 проверяет пределы 14.1 и токен повтора. Правила docs/ARCHITECTURE.md, «Публикация без дублей»:
 - у Bot API нет ключа повтора, поэтому после любой неопределенности (таймаут, обрыв, 5xx) состояние `unknown`,
-  и из него автоповтора нет: решает человек (`store.resolve`); сверка по channel_post только подсказка;
+  и из него автоповтора нет: решает человек (`store.resolve`); автосверки нет (на боте webhook, решение 54);
 - автоповтор допустим лишь когда пост точно не принят: ответ 429 или соединение не установлено, не более 3 попыток;
-- токен бота живет только в окружении сервера (secrets.env, 0600), не пишется ни в базу, ни в журнал, ни в ошибки;
+- токен бота один на уведомления и публикацию, лежит зашифрованным в кабинете (platform_secret, notify/bot.py), не в
+  окружении и не в файлах; ни в журнал, ни в ошибки он не пишется (redact);
 - условия публикации (согласование, пауза, суточный предел) проверяются публикатором внутри захвата попытки
   `pending -> publishing` (контракт в `PublicationStore`); адаптер получает уже взятую попытку.
 
@@ -19,7 +20,6 @@ import hashlib
 import http.client
 import json
 import logging
-import os
 import re
 import socket
 import ssl
@@ -58,10 +58,10 @@ _TOKEN_IN_TEXT = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
 _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 _CHAT_NUMERIC = re.compile(r"^-?\d{1,20}$")
 _CHANNEL_NUMERIC = re.compile(r"^-100\d{6,15}$")  # числовой идентификатор канала или супергруппы
-# ключ канала решения 42 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
+# ключ канала решения 42 (14.7)
 # id клиента и статьи в базе UUID (решение 47); числовая форма оставлена для старых тестов
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-KEY_RE = re.compile(r"^echo-(%s-%s|\d{1,18}-\d{1,18}|check-\d{1,12})-tg$" % (_UUID, _UUID))
+KEY_RE = re.compile(r"^echo-(%s-%s|\d{1,18}-\d{1,18})-tg$" % (_UUID, _UUID))
 
 _BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
@@ -98,18 +98,6 @@ class TelegramConfig:
 
     def __repr__(self) -> str:  # токен не должен попасть в журнал через repr
         return "TelegramConfig(token=[токен], alert_chat_id=%r)" % (self.alert_chat_id,)
-
-    @classmethod
-    def from_env(cls) -> "TelegramConfig":
-        token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        if not token:
-            raise TelegramDisabled("Telegram не настроен: нет TELEGRAM_BOT_TOKEN")
-        if not TOKEN_RE.fullmatch(token):
-            raise TelegramDisabled("TELEGRAM_BOT_TOKEN: неверный формат")
-        alert = os.getenv("TELEGRAM_ALERT_CHAT_ID", "").strip() or None
-        if alert is not None:
-            alert = normalize_chat_id(alert, private_ok=True)
-        return cls(token, alert)
 
 
 def normalize_chat_id(value, private_ok: bool = False) -> str:
@@ -337,15 +325,6 @@ class TelegramApi:
             payload["link_preview_options"] = {"url": preview_url}
         return self.call("sendMessage", payload)
 
-    def get_channel_posts(self) -> Reply:
-        """Чтение без offset: обновления не подтверждаются и остаются на сервере Telegram (до 24 часов).
-
-        allowed_updates запоминается ботом для всех следующих вызовов getUpdates, поэтому передаем и my_chat_member:
-        мастер подключения (#110) узнает по нему, что бота добавили в канал.
-        """
-        updates = ["channel_post", "my_chat_member"]
-        return self.call("getUpdates", {"allowed_updates": updates, "limit": 100, "timeout": 0})
-
 
 # ---------- состояния публикации ----------
 
@@ -527,8 +506,6 @@ class Reconciliation:
 
 
 class TelegramPublisher:
-    _allow_check_keys = False  # True только в подклассе ручной проверки telegram_check (ключи echo-check-...)
-
     def __init__(
         self,
         api: TelegramApi,
@@ -556,9 +533,7 @@ class TelegramPublisher:
         digest = None
         try:
             digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-            if not isinstance(key, str) or not (
-                KEY_RE.fullmatch(key) and (self._allow_check_keys or not key.startswith("echo-check-"))
-            ):
+            if not isinstance(key, str) or not KEY_RE.fullmatch(key):
                 raise PostError("неверный ключ канала")
             plain, entities = prepare_text(text)
             # адрес карточки: ссылка этой статьи с токеном, ровно один раз (чужая ссылка с тем же токеном не пройдет)
@@ -611,7 +586,7 @@ class TelegramPublisher:
             return None
 
     def claim_and_send(self, key: str, text: str, article_url: str) -> PublishResult:
-        """Захват без условий 35/14.6 и отправка: только для telegram_check и тестов (публикатор #95 берет сам)."""
+        """Захват без условий 35/14.6 и отправка: только для тестов (публикатор #95 берет сам)."""
         attempt = self._store.claim(key, self._clock(), self._chat_id)
         if attempt is None:
             row = self._row(key)
@@ -685,23 +660,14 @@ class TelegramPublisher:
         return moved
 
     def reconcile(self, key: str) -> Reconciliation:
-        """Подсказка для `unknown`: ищет в обновлениях канала пост с токеном повтора. Состояние НЕ меняет."""
-        token = idempotency_token(key, self._key_secret)
-        reply = self._api.get_channel_posts()
-        if reply.kind != OK or not isinstance(reply.result, list):
-            return Reconciliation("no_data", note="обновления недоступны: %s" % (reply.reason or "ответ неясен"))
-        found = tuple(m for m in (_match_post(u, self._chat_id, token) for u in reply.result) if m is not None)
-        if found:
-            note = "пост с токеном есть в канале"
-            if len(found) > 1:
-                note = "ВНИМАНИЕ: %d постов с одним токеном, возможен дубль" % len(found)
-            return Reconciliation("found", found, note)
-        note = "в обновлениях за последние 24 часа поста нет; это не доказывает, что его нет в канале"
-        if len(reply.result) >= 100:
-            note = (
-                "окно из 100 обновлений заполнено, свежие посты могли не поместиться: отсутствие поста ничего не значит"
-            )
-        return Reconciliation("no_data", note=note)
+        """Сверки нет: бот один на уведомления и публикацию, на нем стоит webhook (решение 54), а getUpdates при
+        webhook отвечает 409. Запросов к Telegram не делает. Всегда «нет данных»: `unknown` решает человек
+        (docs/TELEGRAM.md, «Сверка»)."""
+        return Reconciliation(
+            "no_data",
+            note="автосверки нет: на боте стоит webhook уведомлений; откройте канал и найдите пост по тексту, "
+            "решение за человеком",
+        )
 
     def _alert(self, status: str, key: str, reason: Optional[str]) -> None:
         log.warning("telegram %s key=%s", status, key)
@@ -714,25 +680,6 @@ class TelegramPublisher:
             )
         except Exception:  # noqa: BLE001 - сбой оповещения не меняет состояние публикации
             log.warning("telegram: оповещение не отправлено key=%s", key)
-
-
-def _match_post(update, chat_id: str, token: str) -> Optional[int]:
-    post = update.get("channel_post") if isinstance(update, dict) else None
-    if not isinstance(post, dict) or not isinstance(post.get("chat"), dict):
-        return None
-    chat = post["chat"]
-    if chat_id.startswith("@"):
-        if str(chat.get("username", "")).lower() != chat_id[1:].lower():
-            return None
-    elif chat.get("id") != int(chat_id):
-        return None
-    haystack = [str(post.get("text", ""))]
-    haystack += [str(e.get("url", "")) for e in post.get("entities", []) if isinstance(e, dict)]
-    mark = re.compile("utm_content=%s(?![0-9A-Za-z])" % re.escape(token))
-    if any(mark.search(h) for h in haystack):
-        message_id = post.get("message_id")
-        return message_id if isinstance(message_id, int) else None
-    return None
 
 
 def alert_sender(api: TelegramApi, chat_id: str) -> Callable[[str], None]:

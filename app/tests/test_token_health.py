@@ -488,8 +488,7 @@ class FakeTelegram:
     def __init__(self, reply):
         self.reply, self.calls = reply, []
 
-    def __call__(self, config):
-        self.config = config
+    def __call__(self):  # api_provider: возвращает «клиент» Telegram
         return self
 
     def send_message(self, chat_id, text):
@@ -500,39 +499,63 @@ class FakeTelegram:
 def test_alert_without_settings_is_logged_not_sent(monkeypatch, caplog):
     from echo_api.telegram_publisher import OK, Reply
 
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_ALERT_CHAT_ID", raising=False)
     tg = FakeTelegram(Reply(OK))
     with caplog.at_level(logging.WARNING):
-        assert alerts.send("текст", api_factory=tg) is False
-    assert tg.calls == [] and "TELEGRAM_BOT_TOKEN" in caplog.text
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", BOT)  # бот есть, чата владельца нет
-    assert alerts.send("текст", api_factory=tg) is False and tg.calls == []
+        assert alerts.send("текст", api_provider=tg) is False
+    assert tg.calls == [] and "TELEGRAM_ALERT_CHAT_ID" in caplog.text
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "12 45; drop")  # неверный чат не уходит в запрос
+    assert alerts.send("текст", api_provider=tg) is False and tg.calls == []
+
+
+def test_alert_without_bot_in_cabinet_is_logged_not_sent(db, monkeypatch, caplog):
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100123")
+    with caplog.at_level(logging.WARNING):
+        assert alerts.send("текст") is False  # токена в платформенных секретах нет, сети нет
+    assert "не введен в кабинете" in caplog.text
+
+
+def test_alert_provider_failure_is_logged_without_token(monkeypatch, caplog):
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100123")
+
+    def broken():
+        raise RuntimeError("ключ шифрования недоступен " + BOT)
+
+    with caplog.at_level(logging.WARNING):
+        assert alerts.send("текст", api_provider=broken) is False
+    assert "RuntimeError" in caplog.text and BOT not in caplog.text and "A" * 35 not in caplog.text
+
+
+def test_alert_uses_cabinet_token_and_sends_to_owner_chat(db, tg, monkeypatch):
+    from notify_support import configure_bot
+
+    configure_bot(db, tg)  # токен введен в «админке»: platform_secret, зашифрован
+    tg.calls.clear()
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100123")
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)  # из окружения токен не берется
+    assert alerts.send("x" * 5000, api_provider=lambda: alerts.cabinet_api(tg.transport)) is True
+    sent = tg.sent()
+    assert len(sent) == 1 and sent[0]["chat_id"] == "-100123" and sent[0]["text"] == "x" * alerts.MAX_TEXT
 
 
 def test_alert_failure_does_not_log_bot_token(monkeypatch, caplog):
-    from echo_api.telegram_publisher import TelegramApi
+    from echo_api.telegram_publisher import TelegramApi, TelegramConfig
 
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", BOT)
     monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100123")
 
     def transport(path, body):
         raise OSError("failed " + path)  # в тексте исключения адрес с токеном
 
     with caplog.at_level(logging.ERROR):
-        assert alerts.send("текст", api_factory=lambda c: TelegramApi(c, transport)) is False
+        assert alerts.send("текст", api_provider=lambda: TelegramApi(TelegramConfig(BOT), transport)) is False
     assert BOT not in caplog.text and "A" * 35 not in caplog.text
 
 
-def test_alert_sends_to_owner_chat_and_cuts_text(monkeypatch):
-    from echo_api.telegram_publisher import OK, REJECTED, Reply
+def test_alert_rejected_by_telegram_returns_false(monkeypatch):
+    from echo_api.telegram_publisher import REJECTED, Reply
 
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", BOT)
     monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100123")
-    tg = FakeTelegram(Reply(OK))
-    assert alerts.send("x" * 5000, api_factory=tg) is True
-    assert tg.calls == [("-100123", "x" * alerts.MAX_TEXT)]
-    assert alerts.send("x", api_factory=FakeTelegram(Reply(REJECTED, code=403, reason="нет прав"))) is False
+    assert alerts.send("x", api_provider=FakeTelegram(Reply(REJECTED, code=403, reason="нет прав"))) is False
 
 
 def test_yandex_api_check_reports_worst_state():

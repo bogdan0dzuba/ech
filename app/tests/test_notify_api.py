@@ -73,8 +73,8 @@ def test_overview_lists_bot_options_and_only_own_chats(owner, db):
                              {"kind": "connections", "available": True}, {"kind": "positions", "available": False}]
     (chat,) = data["chats"]
     assert chat["title"] == "Мой чат" and chat["status"] == "active" and chat["kinds"] == ["published"]
-    assert set(chat) == {"id", "chat_type", "title", "status", "status_reason", "needs_relink", "frequency", "kinds",
-                         "consent_at", "paused", "paused_at", "linked_at", "last_sent_at"}
+    assert set(chat) == {"id", "chat_type", "title", "thread_id", "status", "status_reason", "needs_relink",
+                         "frequency", "kinds", "consent_at", "paused", "paused_at", "linked_at", "last_sent_at"}
     assert "tg_chat_id" not in chat and "2002" not in str(data)
 
 

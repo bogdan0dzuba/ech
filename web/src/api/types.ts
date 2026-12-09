@@ -206,6 +206,52 @@ export interface AiKeyCheck {
   models: string[];
 }
 
+/** Админка: админы и регистрация (только super_admin). Логин сервер нормализует сам: интерфейс только обрезает пробелы. */
+export interface AdminUser {
+  id: string;
+  login: string;
+  display_name: string;
+  platform_role: "admin" | "super_admin";
+  /** Последний вход (ISO). null = не входил. */
+  last_login_at: string | null;
+  /** Это текущий пользователь: себе права менять нельзя. */
+  is_me: boolean;
+}
+/** Приглашение админа: права появятся при первом входе. Действует до expires_at (7 дней). */
+export interface AdminInvite {
+  id: string;
+  login: string;
+  created_at: string;
+  expires_at: string;
+}
+/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа; null = нужен повторный вход. */
+export interface AdminTeam {
+  items: AdminUser[];
+  invites: AdminInvite[];
+  fresh_until: string | null;
+}
+/** POST /api/admin/admins: 200 granted (пользователь уже есть) или 201 invited (пользователя еще нет). */
+export type AdminGrantResult = { result: "granted"; item: AdminUser } | { result: "invited"; invite: AdminInvite };
+
+/** closed: закрыта, allowlist: по списку, open: открыта всем. */
+export type SignupMode = "closed" | "allowlist" | "open";
+export interface SignupAllowItem {
+  id: string;
+  login: string;
+  created_at: string;
+  /** Когда человек зарегистрировался по этому разрешению. null = еще нет. */
+  used_at: string | null;
+}
+/** GET и PUT /api/admin/signup. mode_source: откуда режим (interface: выбран здесь, server: задан ECHO_SIGNUP). */
+export interface SignupSettings {
+  mode: SignupMode;
+  mode_source: "interface" | "server";
+  /** Сколько логинов разрешено в настройках сервера (их здесь не видно). */
+  server_allowlist_count: number;
+  allowlist: SignupAllowItem[];
+  fresh_until: string | null;
+}
+
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
@@ -236,6 +282,22 @@ export interface Api {
   deleteAiKey(id: string): Promise<void>;
   /** POST /api/admin/ai-keys/{id}/check: проверка шлюза не чаще раза в 10 секунд (429 rate_limited). */
   checkAiKey(id: string): Promise<AiKeyCheck>;
+  /** GET /api/admin/admins (только super_admin). */
+  listAdmins(): Promise<AdminTeam>;
+  /** POST /api/admin/admins: выдать права или пригласить. */
+  grantAdmin(login: string): Promise<AdminGrantResult>;
+  /** DELETE /api/admin/admins/{user_id}: снять права админа. */
+  revokeAdmin(userId: string): Promise<void>;
+  /** DELETE /api/admin/admin-invites/{invite_id}. */
+  cancelAdminInvite(inviteId: string): Promise<void>;
+  /** GET /api/admin/signup. */
+  getSignup(): Promise<SignupSettings>;
+  /** PUT /api/admin/signup. */
+  setSignupMode(mode: SignupMode): Promise<SignupSettings>;
+  /** POST /api/admin/signup/allowlist. */
+  addSignupLogin(login: string): Promise<SignupAllowItem>;
+  /** DELETE /api/admin/signup/allowlist/{id}. */
+  removeSignupLogin(id: string): Promise<void>;
 }
 
 export class ApiRequestError extends Error {

@@ -7,6 +7,7 @@ import { ApiRequestError, type AiKey, type AiKeyCheck, type Api, type Me } from 
 import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
 import AdminApp from "./AdminApp";
 import AiKeys from "./AiKeys";
+import { aiKeyErrorText } from "./aiKeys";
 
 const SECRET = "sk-TOPSECRET-9876abcd";
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
@@ -41,11 +42,11 @@ function makeApi(over: Record<string, unknown> = {}, items: AiKey[] = [k1], fres
   } as unknown as Api & Mocked;
 }
 
-async function show(api: Api) {
+async function show(api: Api, canEdit = true) {
   render(
     <ApiProvider api={api}>
       <MemoryRouter>
-        <AiKeys />
+        <AiKeys canEdit={canEdit} />
       </MemoryRouter>
     </ApiProvider>,
   );
@@ -250,6 +251,64 @@ describe("экран «Ключи ИИ»", () => {
       </ApiProvider>,
     );
     await screen.findByText(/ключ шифрования/);
+  });
+});
+
+describe("экран «Ключи ИИ» для обычного админа", () => {
+  it("видны карточка и «Проверить», кнопок добавления, изменения и удаления нет, есть подпись", async () => {
+    await show(makeApi(), false);
+    expect(screen.getByText("Менять ключи может только суперадмин.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Изменить/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Удалить/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Добавить ключ" })).toBeNull();
+    expect(screen.queryByLabelText("Ключ")).toBeNull();
+    expect(screen.getByText("…a1b2")).toBeTruthy();
+  });
+
+  it("пустой список: формы добавления нет", async () => {
+    await show(makeApi({}, []), false);
+    expect(screen.getByText("Ключей пока нет")).toBeTruthy();
+    expect(screen.queryByLabelText("Ключ")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Добавить/ })).toBeNull();
+  });
+
+  it("без свежего входа плашки про вход нет: админу менять нечего", async () => {
+    await show(makeApi({}, [k1], null), false);
+    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+  });
+
+  it("«Проверить» работает", async () => {
+    const api = makeApi();
+    api.checkAiKey.mockResolvedValue(checkOk(k1));
+    await show(api, false);
+    await userEvent.click(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }));
+    await screen.findByText(/Проверка прошла/);
+  });
+
+  it("маршрут: админ получает экран без кнопок изменения, суперадмин с ними", async () => {
+    for (const [role, edit] of [
+      ["admin", false],
+      ["super_admin", true],
+    ] as const) {
+      const api = makeApi({ me: vi.fn().mockResolvedValue({ user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, platform_role: role, membership_role: "owner", connections: [], site: null }) });
+      const { unmount } = render(
+        <ApiProvider api={api}>
+          <SessionProvider>
+            <MemoryRouter>
+              <Gate />
+            </MemoryRouter>
+          </SessionProvider>
+        </ApiProvider>,
+      );
+      await screen.findByText("Шлюз ИИ");
+      expect(screen.queryByRole("button", { name: "Изменить «Шлюз ИИ»" }) !== null).toBe(edit);
+      unmount();
+    }
+  });
+
+  it("super_admin_only на сохранении объяснен по-русски", () => {
+    expect(aiKeyErrorText(new ApiRequestError("super_admin_only", 403))).toBe("Менять ключи может только суперадмин.");
   });
 });
 

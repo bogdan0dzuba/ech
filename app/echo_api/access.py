@@ -1,0 +1,142 @@
+"""Допуск к регистрации и роль admin по логину Яндекса или e-mail (решение 51, docs/ADMIN.md раздел 2б).
+
+Ключ человека (identity): «ya:<логин>» или «email:<адрес>». Почта на домене Яндекса сводится к логину Яндекса:
+владелец ящика ivan.petrov@yandex.ru и есть владелец аккаунта ivan-petrov, поэтому допуск по любой из записей
+действует и при входе через Яндекс ID, и при регистрации по почте (вход по почте делает отдельная задача: ей
+достаточно передать сюда ключи человека через keys_for).
+
+Кто может зарегистрироваться:
+1. владелец (ECHO_SUPERADMIN_YANDEX_LOGIN): всегда, иначе закрытая регистрация заперла бы его самого;
+2. человек с действующим приглашением в админы;
+3. по режиму: open всем; allowlist тем, кто в списке кабинета или в ECHO_SIGNUP_ALLOWLIST; closed никому.
+Режим из кабинета (platform_setting.signup_mode) важнее ECHO_SIGNUP; пока его не меняли, действует окружение.
+"""
+import re
+from datetime import timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api.config import Settings, normalize_login
+from echo_api.models import AccessGrant, AppUser, PlatformAuditLog, PlatformSetting, now
+
+MODES = ("closed", "allowlist", "open")
+SIGNUP_MODE = "signup_mode"
+INVITE_TTL = timedelta(days=7)
+YANDEX_DOMAINS = frozenset({"yandex.ru", "ya.ru", "yandex.com", "yandex.by", "yandex.kz", "yandex.ua", "narod.ru"})
+_LOGIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
+_EMAIL = re.compile(r"[^@\s\"'<>(),;:\\\[\]]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def identity_of(text: str | None) -> str | None:
+    """Ключ человека из того, что ввел суперадмин или вернул вход. None: это не логин Яндекса и не e-mail."""
+    value = (text or "").strip().lower()
+    if not value or len(value) > 254:
+        return None
+    if "@" in value:
+        if not _EMAIL.fullmatch(value):
+            return None
+        local, domain = value.rsplit("@", 1)
+        if domain not in YANDEX_DOMAINS:
+            return "email:" + value
+        value = local.split("+", 1)[0]  # ivan+shop@yandex.ru приходит в тот же ящик
+    login = normalize_login(value)
+    return "ya:" + login if _LOGIN.fullmatch(login) and "--" not in login else None
+
+
+def shown(identity: str) -> str:
+    """Как показать ключ в кабинете: логин Яндекса или адрес."""
+    return identity.split(":", 1)[1]
+
+
+def keys_for(user: AppUser) -> set[str]:
+    """Все ключи человека. Почта появится вместе с регистрацией по e-mail (атрибут email у app_user)."""
+    keys = {identity_of(getattr(user, "yandex_login", None)), identity_of(getattr(user, "email", None))}
+    keys.discard(None)
+    return keys
+
+
+def users_by_identity(db: Session, identity: str, lock=False) -> list[AppUser]:
+    kind, value = identity.split(":", 1)
+    if kind == "ya":
+        cond = func.replace(func.lower(AppUser.yandex_login), ".", "-") == value
+    elif hasattr(AppUser, "email"):
+        cond = func.lower(AppUser.email) == value
+    else:
+        return []
+    query = select(AppUser).where(cond).order_by(AppUser.created_at)
+    return list(db.scalars(query.with_for_update() if lock else query))
+
+
+def signup_mode(db: Session, settings: Settings) -> tuple[str, str]:
+    """(режим, источник): interface, если суперадмин выбрал режим в кабинете, иначе server (ECHO_SIGNUP)."""
+    row = db.get(PlatformSetting, SIGNUP_MODE)
+    if row is not None and row.value in MODES:
+        return row.value, "interface"
+    return settings.signup, "server"
+
+
+def server_allowlist(settings: Settings) -> set[str]:
+    return {k for k in (identity_of(x) for x in settings.allowlist) if k}
+
+
+def _active(query):
+    current = now()
+    return query.where(AccessGrant.used_at.is_(None),
+                       (AccessGrant.expires_at.is_(None)) | (AccessGrant.expires_at > current))
+
+
+def active_invites(db: Session, keys, lock=False) -> list[AccessGrant]:
+    if not keys:
+        return []
+    query = _active(select(AccessGrant).where(AccessGrant.kind == "admin_invite", AccessGrant.identity.in_(keys)))
+    return list(db.scalars(query.with_for_update() if lock else query))
+
+
+def is_owner(settings: Settings, keys) -> bool:
+    return bool(settings.owner_login) and ("ya:" + settings.owner_login) in keys
+
+
+def signup_allowed(db: Session, settings: Settings, keys) -> bool:
+    keys = set(keys)
+    if not keys:
+        return False
+    if is_owner(settings, keys) or active_invites(db, keys):
+        return True
+    mode, _ = signup_mode(db, settings)
+    if mode == "open":
+        return True
+    if mode != "allowlist":
+        return False
+    if keys & server_allowlist(settings):
+        return True
+    listed = select(AccessGrant.id).where(AccessGrant.kind == "signup", AccessGrant.identity.in_(keys))
+    return db.scalar(listed.limit(1)) is not None
+
+
+def audit(db: Session, actor: AppUser | None, action: str, object_id="", **detail) -> None:
+    """Журнал платформы. Без логинов и адресов (это ПДн): только id строк и флаги."""
+    db.add(PlatformAuditLog(actor_user_id=actor.id if actor else None,
+                            actor_role=actor.platform_role if actor else "system",
+                            action=action, object_id=str(object_id), detail=detail))
+
+
+def apply_on_login(db: Session, user: AppUser, created: bool) -> None:
+    """После входа (до commit): отметить использованный допуск и выдать роль admin по приглашению.
+
+    Приглашение применяется и к уже существующему человеку: суперадмин мог пригласить его, пока тот входил впервые.
+    Отключенный человек сюда не доходит (вход отказывает раньше). super_admin приглашение не понижает.
+    """
+    keys = keys_for(user)
+    if not keys:
+        return
+    current = now()
+    if created:
+        for grant in db.scalars(select(AccessGrant).where(
+                AccessGrant.kind == "signup", AccessGrant.identity.in_(keys), AccessGrant.used_at.is_(None))):
+            grant.used_at, grant.used_by = current, user.id
+    for invite in active_invites(db, keys, lock=True):
+        invite.used_at, invite.used_by = current, user.id
+        if user.platform_role == "client":
+            user.platform_role = "admin"
+            audit(db, None, "admin.invite_used", user.id, invite_id=str(invite.id))

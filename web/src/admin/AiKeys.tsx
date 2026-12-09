@@ -162,7 +162,8 @@ function statusView(k: AiKey): { tone: "ok" | "warn" | "crit" | undefined; label
   return { tone: undefined, label: "Не проверен" };
 }
 
-export default function AiKeys() {
+/** canEdit: менять ключи может только суперадмин. Админ видит список и может нажать «Проверить» (сервер на изменения отвечает 403 super_admin_only). */
+export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
   const api = useApi();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [items, setItems] = useState<AiKey[]>([]);
@@ -344,11 +345,12 @@ export default function AiKeys() {
     );
   }
 
-  const showCreate = items.length === 0 || adding;
+  const showCreate = canEdit && (items.length === 0 || adding);
   return (
     <div className="admin-page stack-lg">
       {head}
-      {reauth && (
+      {!canEdit && <Banner kind="info">Менять ключи может только суперадмин.</Banner>}
+      {canEdit && reauth && (
         <Banner kind="admin">
           <b>{REAUTH_TEXT}</b> Для безопасности менять ключи можно только сразу после входа. После входа вернитесь в этот раздел.
           <span className="row" style={{ marginTop: 10 }}>
@@ -362,7 +364,7 @@ export default function AiKeys() {
       {notice && <Banner kind={notice.kind}>{notice.text}</Banner>}
 
       {items.length === 0 ? (
-        <EmptyState title="Ключей пока нет">Добавьте ключ шлюза ИИ: после сохранения мы сразу проверим его.</EmptyState>
+        <EmptyState title="Ключей пока нет">{canEdit ? "Добавьте ключ шлюза ИИ: после сохранения мы сразу проверим его." : "Ключ добавляет суперадмин."}</EmptyState>
       ) : (
         <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Ключи ИИ">
           {items.map((k) => {
@@ -402,7 +404,7 @@ export default function AiKeys() {
                       {k.updated_by ? `, ${k.updated_by}` : ""}
                     </dd>
                   </dl>
-                  {confirmId === k.id ? (
+                  {canEdit && confirmId === k.id ? (
                     <Banner kind="warn">
                       <b>Удалить ключ «{k.name}»?</b> Он будет стерт на сервере, вернуть его нельзя: понадобится вставить ключ заново.
                       <span className="row" style={{ marginTop: 10 }}>
@@ -420,16 +422,20 @@ export default function AiKeys() {
                         <button className="btn sm" onClick={() => void runCheck(k.id, false)} disabled={checking !== null} aria-label={`Проверить «${k.name}»`}>
                           {checking === k.id ? "Проверяем…" : "Проверить"}
                         </button>
-                        <button className="btn sm" onClick={() => openEdit(k.id)} aria-label={`Изменить «${k.name}»`}>
-                          Изменить
-                        </button>
-                        <button className="btn sm danger" onClick={() => setConfirmId(k.id)} aria-label={`Удалить «${k.name}»`}>
-                          Удалить
-                        </button>
+                        {canEdit && (
+                          <button className="btn sm" onClick={() => openEdit(k.id)} aria-label={`Изменить «${k.name}»`}>
+                            Изменить
+                          </button>
+                        )}
+                        {canEdit && (
+                          <button className="btn sm danger" onClick={() => setConfirmId(k.id)} aria-label={`Удалить «${k.name}»`}>
+                            Удалить
+                          </button>
+                        )}
                       </div>
                     )
                   )}
-                  {editing && (
+                  {canEdit && editing && (
                     <KeyForm key={`${k.id}-${formNonce}`} original={k} models={models[k.id] ?? []} first={false} busy={saving} error={formError} onSubmit={(v) => void save(v, k)} onCancel={closeForm} />
                   )}
                 </article>
@@ -447,11 +453,13 @@ export default function AiKeys() {
           <KeyForm key={`new-${formNonce}`} original={null} models={[]} first={items.length === 0} busy={saving} error={editId ? null : formError} onSubmit={(v) => void save(v, null)} onCancel={items.length > 0 ? closeForm : undefined} />
         </section>
       ) : (
-        <div className="row">
-          <button className="btn" onClick={openAdd}>
-            Добавить ключ
-          </button>
-        </div>
+        canEdit && (
+          <div className="row">
+            <button className="btn" onClick={openAdd}>
+              Добавить ключ
+            </button>
+          </div>
+        )
       )}
     </div>
   );

@@ -97,6 +97,8 @@ export function aiKeyErrorText(e: unknown): string {
     switch (e.code) {
       case "admin_only":
         return "Раздел только для администраторов.";
+      case "super_admin_only":
+        return "Менять ключи может только суперадмин.";
       case "reauth_required":
         return REAUTH_TEXT;
       case "bad_base_url":

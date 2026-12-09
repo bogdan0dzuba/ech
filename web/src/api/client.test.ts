@@ -109,3 +109,65 @@ describe("форма /api/me", () => {
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startConnect()).rejects.toMatchObject({ code: "bad_login_url" });
   });
 });
+
+describe("боевой клиент: админы и регистрация", () => {
+  const admin = { id: "u2", login: "anna", display_name: "Анна", platform_role: "admin", last_login_at: null, is_me: false };
+  it("маршруты и тела запросов", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: [admin], invites: [], fresh_until: null }))
+      .mockResolvedValueOnce(json({ result: "granted", item: admin }))
+      .mockResolvedValueOnce(json({ result: "invited", invite: { id: "i1", login: "x", created_at: "a", expires_at: "b" } }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(json({ mode: "open", mode_source: "server", server_allowlist_count: 2, allowlist: [], fresh_until: null }))
+      .mockResolvedValueOnce(json({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: "2026-12-09T10:00:00Z" }))
+      .mockResolvedValueOnce(json({ id: "s1", login: "v", created_at: "a", used_at: null }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const call = (n: number) => f.mock.calls[n] as [string, RequestInit];
+    expect((await api.listAdmins()).items[0].login).toBe("anna");
+    expect(call(0)[0]).toBe("https://api.test/api/admin/admins");
+    expect(call(0)[1].method).toBe("GET");
+    expect((await api.grantAdmin("anna")).result).toBe("granted");
+    expect(JSON.parse(call(1)[1].body as string)).toEqual({ login: "anna" });
+    expect((await api.grantAdmin("x")).result).toBe("invited");
+    await api.revokeAdmin("u 2");
+    expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202");
+    expect(call(3)[1].method).toBe("DELETE");
+    await api.cancelAdminInvite("i1");
+    expect(call(4)[0]).toBe("https://api.test/api/admin/admin-invites/i1");
+    expect((await api.getSignup()).mode_source).toBe("server");
+    expect((await api.setSignupMode("closed")).mode).toBe("closed");
+    expect(call(6)[1].method).toBe("PUT");
+    expect(JSON.parse(call(6)[1].body as string)).toEqual({ mode: "closed" });
+    expect((await api.addSignupLogin("v")).used_at).toBeNull();
+    expect(call(7)[0]).toBe("https://api.test/api/admin/signup/allowlist");
+    await api.removeSignupLogin("s1");
+    expect(call(8)[0]).toBe("https://api.test/api/admin/signup/allowlist/s1");
+  });
+
+  it("403 super_admin_only и reauth_required приходят кодом", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ error: "super_admin_only" }, 403)).mockResolvedValueOnce(json({ error: "reauth_required" }, 403));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.listAdmins()).rejects.toMatchObject({ code: "super_admin_only", status: 403 });
+    await expect(api.grantAdmin("x")).rejects.toMatchObject({ code: "reauth_required", status: 403 });
+  });
+
+  it("неожиданный ответ: bad_response, лишние поля не проходят", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: "нет" }))
+      .mockResolvedValueOnce(json({ result: "unknown" }))
+      .mockResolvedValueOnce(json({ mode: "wide-open", allowlist: [] }))
+      .mockResolvedValueOnce(json({ items: [{ ...admin, secret: "x" }], invites: [] }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.listAdmins()).rejects.toMatchObject({ code: "bad_response" });
+    await expect(api.grantAdmin("x")).rejects.toMatchObject({ code: "bad_response" });
+    await expect(api.getSignup()).rejects.toMatchObject({ code: "bad_response" });
+    const t = await api.listAdmins();
+    expect(t.fresh_until).toBeNull();
+    expect(t.items[0]).not.toHaveProperty("secret");
+  });
+});
+

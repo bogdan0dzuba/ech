@@ -9,8 +9,8 @@ from echo_api.gateway import get_gateway
 from echo_api.main import app
 
 TABLES = (
-    "platform_audit_log, platform_secret, publication, article_variant, article, audit_log, "
-    "consent, membership, user_session, oauth_nonce, connection, site, site_probe, brief, app_user, client"
+    "access_grant, platform_setting, platform_audit_log, platform_secret, publication, article_variant, article, "
+    "audit_log, consent, membership, user_session, oauth_nonce, connection, site, site_probe, brief, app_user, client"
 )
 
 

@@ -115,23 +115,45 @@ def _admin_routes():
 
 def _call(c, route, headers=H):
     path, method = route
-    path = path.replace("{key_id}", "00000000-0000-0000-0000-000000000000")
-    return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH") else None)
+    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}"):
+        path = path.replace(name, "00000000-0000-0000-0000-000000000000")
+    return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
 
-def test_route_matrix_anonymous_client_admin(admin, db, gw, fetcher):
-    """Каждый маршрут /api/admin/*: аноним 401, клиент 403, админ проходит проверку роли."""
+ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST")}
+SUPER_ONLY = {
+    ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
+    ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
+    ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
+    ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
+}
+
+
+def staff_user(gw, db, uid="3003", login="olga"):
+    """Обычный admin (не super_admin): вошел клиентом, роль выдана в базе."""
+    c = client_user(gw, uid, login)
+    db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = :u"), {"u": uid})
+    db.commit()
+    return c
+
+
+def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
+    """Каждый маршрут /api/admin/*: аноним 401, клиент 403 admin_only, admin проходит только чтение ключей,
+    остальное 403 super_admin_only; super_admin проходит проверку роли везде."""
     routes = _admin_routes()
-    assert set(routes) == {
-        ("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"),
-        ("/api/admin/ai-keys/{key_id}", "DELETE"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
-    }, "новый маршрут админки: добавьте его в матрицу и в тест"
+    assert set(routes) == ADMIN_READ | SUPER_ONLY, "новый маршрут админки: добавьте его в матрицу и в тест"
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)
+    staff = staff_user(gw, db)
     for route in routes:
         assert _call(anon, route).status_code == 401, route
         r = _call(other, route)
         assert (r.status_code, r.json()) == (403, {"error": "admin_only"}), route
+        r = _call(staff, route)
+        if route in SUPER_ONLY:
+            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        else:
+            assert r.status_code not in (401, 403), route
         assert _call(admin, route).status_code not in (401, 403), route
 
 

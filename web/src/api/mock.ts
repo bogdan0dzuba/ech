@@ -1,12 +1,18 @@
 // Демо-API: выдуманная компания «ВентПром» (ventprom.example). Не боевой код: в боевой сборке не попадает в бандл.
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
-//   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin | member (не владелец)
+//   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
-// Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
+// Ключи ИИ (админка): admin и staff читают и проверяют, менять может только admin (staff получает 403 super_admin_only); остальные получают 403 admin_only.
+// «Команда» работает только в сценарии admin; остальные получают 403 super_admin_only.
+// Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import {
   ApiRequestError,
+  type AdminGrantResult,
+  type AdminInvite,
+  type AdminTeam,
+  type AdminUser,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -22,10 +28,13 @@ import {
   type Site,
   type SiteInput,
   type SiteProbe,
+  type SignupAllowItem,
+  type SignupMode,
+  type SignupSettings,
 } from "./types";
 
-export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member" | "expired";
-const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "member", "expired"];
+export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
+const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -39,6 +48,9 @@ interface State {
   articles: ArticleDetail[];
   aiKeys: AiKey[];
   reauth: boolean;
+  admins: AdminUser[];
+  invites: AdminInvite[];
+  signup: Omit<SignupSettings, "fresh_until">;
 }
 
 const MOCK_MODELS = ["gpt-4o-mini", "gpt-4o", "deepseek-chat", "llama-3.3-70b-instruct", "qwen2.5-72b-instruct"];
@@ -59,6 +71,31 @@ const aiKeysInitial = (): AiKey[] => [
     updated_by: "Иван Петров",
   },
 ];
+const adminsInitial = (): AdminUser[] => [
+  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true },
+  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false },
+  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false },
+];
+const invitesInitial = (): AdminInvite[] => [{ id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" }];
+const signupInitial = (): State["signup"] => ({
+  mode: "allowlist",
+  mode_source: "server",
+  server_allowlist_count: 2,
+  allowlist: [
+    { id: "s1", login: "vent.client", created_at: "2026-12-05T10:00:00Z", used_at: "2026-12-06T11:20:00Z" },
+    { id: "s2", login: "stroy.partner", created_at: "2026-12-08T10:00:00Z", used_at: null },
+  ],
+});
+/** Как на сервере: без регистра, без @yandex.ru и @ya.ru; пустой результат или лишние знаки = неверный логин. */
+/** Ключ для сравнения, как на сервере: регистр не важен, точка равна дефису, @yandex.ru и @ya.ru сводятся к логину. */
+function canon(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  if (/^[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(v) && !/@(yandex\.ru|ya\.ru)$/.test(v)) return `email:${v}`;
+  const login = v.replace(/@(yandex\.ru|ya\.ru)$/, "").replace(/\./g, "-");
+  if (!/^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/.test(login)) throw new ApiRequestError("invalid_login", 400);
+  return `ya:${login}`;
+}
+
 /** Демо-проверка по имени хоста: каждый случай из check_error виден на экране. */
 function mockCheck(k: AiKey): AiKeyCheck {
   const host = k.base_url.replace(/^https:\/\//, "").replace(/[/?#:].*$/, "");
@@ -118,7 +155,7 @@ function articles(): ArticleDetail[] {
 }
 
 function initial(scenario: MockScenario): State {
-  const connected = scenario === "connected" || scenario === "admin" || scenario === "member" || scenario === "expired";
+  const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
     probe: null,
@@ -132,8 +169,11 @@ function initial(scenario: MockScenario): State {
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
       : { data: {}, updated_at: null },
     articles: articles(),
-    aiKeys: scenario === "admin" ? aiKeysInitial() : [],
+    aiKeys: scenario === "admin" || scenario === "staff" ? aiKeysInitial() : [],
     reauth: false,
+    admins: adminsInitial(),
+    invites: invitesInitial(),
+    signup: signupInitial(),
   };
 }
 
@@ -183,7 +223,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   if (!state || (asked && SCENARIOS.includes(asked) && asked !== state.scenario)) {
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
-  state.aiKeys ??= state.scenario === "admin" ? aiKeysInitial() : [];
+  state.aiKeys ??= state.scenario === "admin" || state.scenario === "staff" ? aiKeysInitial() : [];
+  state.admins ??= adminsInitial();
+  state.invites ??= invitesInitial();
+  state.signup ??= signupInitial();
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -203,12 +246,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   const needAdmin = () => {
     need();
-    if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
+    if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
   };
+  const needSuper = () => {
+    need();
+    if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
+  };
+  /** Менять ключи и команду может только суперадмин со свежим входом. */
   const needFresh = () => {
-    needAdmin();
+    needSuper();
     if (state.reauth) throw new ApiRequestError("reauth_required", 403);
   };
+  const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
   const keyById = (id: string) => {
     const k = state.aiKeys.find((x) => x.id === id);
     if (!k) throw new ApiRequestError("not_found", 404);
@@ -226,7 +275,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov" },
         client: { id: "c1", name: "ВентПром", slug: "ventprom" },
-        platform_role: state.scenario === "admin" ? "super_admin" : "client",
+        platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: [state.connection],
         site: state.site,
@@ -328,7 +377,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listAiKeys() {
       needAdmin();
       await delay(150);
-      return { items: state.aiKeys.map((k) => ({ ...k })), fresh_until: state.reauth ? null : new Date(Date.now() + 15 * 60_000).toISOString() };
+      return { items: state.aiKeys.map((k) => ({ ...k })), fresh_until: freshUntil() };
     },
     async createAiKey(input: AiKeyInput) {
       needFresh();
@@ -384,6 +433,80 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       keyById(id);
       state.aiKeys = state.aiKeys.filter((k) => k.id !== id);
       if (state.aiKeys.length && !state.aiKeys.some((k) => k.is_primary)) state.aiKeys[0].is_primary = true;
+      save();
+    },
+    async listAdmins(): Promise<AdminTeam> {
+      needSuper();
+      await delay(150);
+      return { items: state.admins.map((u) => ({ ...u })), invites: state.invites.map((i) => ({ ...i })), fresh_until: freshUntil() };
+    },
+    async grantAdmin(raw: string): Promise<AdminGrantResult> {
+      needFresh();
+      await delay();
+      const key = canon(raw);
+      const login = raw.trim(); // сервер показывает то, что ввели, а сравнивает ключи
+      const known = state.admins.find((u) => canon(u.login) === key);
+      if (known) throw new ApiRequestError(known.platform_role === "super_admin" ? "cannot_change_super_admin" : "already_admin", 409);
+      if (state.invites.some((i) => canon(i.login) === key)) throw new ApiRequestError("already_invited", 409);
+      if (key === "ya:disabled-user") throw new ApiRequestError("user_disabled", 409);
+      if (key === "ya:existing-user") {
+        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false };
+        state.admins.push(item);
+        save();
+        return { result: "granted", item: { ...item } };
+      }
+      const now = Date.now();
+      const invite: AdminInvite = { id: `i${now}`, login: login, created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 24 * 3600_000).toISOString() };
+      state.invites.push(invite);
+      save();
+      return { result: "invited", invite: { ...invite } };
+    },
+    async revokeAdmin(userId: string) {
+      needFresh();
+      await delay();
+      const u = state.admins.find((x) => x.id === userId);
+      if (!u) throw new ApiRequestError("not_found", 404);
+      if (u.is_me) throw new ApiRequestError("cannot_change_self", 409);
+      if (u.platform_role === "super_admin") throw new ApiRequestError("cannot_change_super_admin", 409);
+      state.admins = state.admins.filter((x) => x.id !== userId);
+      save();
+    },
+    async cancelAdminInvite(inviteId: string) {
+      needFresh();
+      await delay();
+      if (!state.invites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
+      state.invites = state.invites.filter((i) => i.id !== inviteId);
+      save();
+    },
+    async getSignup(): Promise<SignupSettings> {
+      needSuper();
+      await delay(150);
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: freshUntil() };
+    },
+    async setSignupMode(mode: SignupMode): Promise<SignupSettings> {
+      needFresh();
+      await delay();
+      if (mode !== "closed" && mode !== "allowlist" && mode !== "open") throw new ApiRequestError("invalid_mode", 400);
+      state.signup = { ...state.signup, mode, mode_source: "interface" };
+      save();
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: freshUntil() };
+    },
+    async addSignupLogin(raw: string): Promise<SignupAllowItem> {
+      needFresh();
+      await delay();
+      const key = canon(raw);
+      const login = raw.trim();
+      if (state.signup.allowlist.some((x) => canon(x.login) === key)) throw new ApiRequestError("already_listed", 409);
+      const item: SignupAllowItem = { id: `s${Date.now()}`, login: login, created_at: new Date().toISOString(), used_at: null };
+      state.signup.allowlist.push(item);
+      save();
+      return { ...item };
+    },
+    async removeSignupLogin(id: string) {
+      needFresh();
+      await delay();
+      if (!state.signup.allowlist.some((x) => x.id === id)) throw new ApiRequestError("not_found", 404);
+      state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
     },
     async checkAiKey(id: string) {

@@ -2,12 +2,12 @@ import { SITE } from '../config.mjs';
 import { esc, html, raw } from './html.mjs';
 
 const NAV = [
-  { href: '/#kak-rabotaet', label: 'Как работает' },
+  { href: '/#platforma', label: 'Платформа' },
+  { href: '/#otrasli', label: 'Отрасли' },
   { href: '/#dlya-kogo', label: 'Для кого' },
-  { href: '/#chto-vhodit', label: 'Что входит' },
+  { href: '/#ceny', label: 'Цены' },
   { href: '/kejs/lida/', label: 'Кейс' },
   { href: '/blog/', label: 'Блог' },
-  { href: '/#voprosy', label: 'Вопросы' },
 ];
 
 export function abs(path) {
@@ -75,6 +75,7 @@ export function layout(page) {
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/manrope-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">${ld}</script>
 ${page.scripts ? '<script>document.documentElement.classList.add(\'js\')</script>' : ''}
@@ -83,11 +84,11 @@ ${metrika()}
 </head>
 <body>
 <a class="skip" href="#main">К содержанию</a>
-<header class="top"><div class="wrap bar">
+<header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 11h14M9 16h10M9 21h14" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg><span>Echo AI</span></a>
 <nav class="nav" aria-label="Основное">${navLinks.join('')}</nav>
-<div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-small" href="/#audit">Бесплатный аудит</a></div>
-</div></header>
+<div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
+</div></div></header>
 <main id="main">
 ${page.body}
 </main>

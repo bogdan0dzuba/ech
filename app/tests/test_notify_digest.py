@@ -15,7 +15,7 @@ from notify_support import (
 from sqlalchemy import text
 
 from echo_api.database import session_factory
-from echo_api.models import Connection
+from echo_api.models import Connection, NotifyMessage
 from echo_api.notify import digest
 from echo_api.notify.sender import Runner
 from echo_api.telegram_publisher import tg_len
@@ -83,6 +83,7 @@ def test_digest_lines_for_all_kinds(world, db, tg):
         "Опубликована (Telegram) %s: Пост в канал — https://t.me/c/1/2" % pub2,
         "Ждут согласования: 2 статьи", "- Ждет первая", "- Ждет вторая",
         "Подключение Яндекса требует действия: войдите заново в кабинете",
+        digest.FOOTER,
     ]
     assert row.text == tg.sent()[0]["text"] and len(row.text_sha256) == 64
     assert "<" not in row.text and "*" not in row.text  # без разметки
@@ -191,7 +192,8 @@ def test_long_digest_is_cut_to_4096_with_and_more_line(world, db, tg):
     run(tg, NOW)
     body = messages(db, chat)[0].text
     assert tg_len(body) <= 4096 and body == tg.sent()[0]["text"]
-    last = body.split("\n")[-1]
+    *_, last, footer = body.split("\n")
+    assert footer == digest.FOOTER
     shown = body.count("\n- ")
     assert last.startswith("и еще ") and int(last.split()[-1]) == 150 - shown and shown > 20
 
@@ -201,7 +203,7 @@ def test_text_has_no_line_injection_from_titles(world, db, tg):
     make_published(db, world.client, "Строка\nвторая третья\x07", NOW - timedelta(hours=2))
     run(tg, NOW)
     lines = tg.sent()[0]["text"].split("\n")
-    assert len(lines) == 2
+    assert len(lines) == 3 and lines[2] == digest.FOOTER
     assert lines[1].startswith("Опубликована %s: Строка вторая третья" % msk(NOW - timedelta(hours=2)))
 
 
@@ -217,3 +219,22 @@ def test_published_late_commit_is_not_lost(world, db, tg):
     make_published(db, world.client, "Поздняя фиксация", SLOT_10 - timedelta(minutes=2))
     run(tg, SLOT_10 + timedelta(hours=8, minutes=1))  # слот 18:00
     assert sum("Поздняя фиксация" in m["text"] for m in tg.sent()) == 1
+
+
+def test_relink_after_unlink_window_starts_at_new_consent(world, db, tg):
+    """После отвязки старые сводки чата не тянут окно назад: сводка начинается с нового согласия."""
+    chat = make_chat(db, world.client, 1001, kinds=("published",), consent_at=SLOT_10 - timedelta(minutes=30))
+    db.add(NotifyMessage(client_id=world.client.id, chat_id=chat.id, slot_at=NOW - timedelta(days=6),
+                         window_from=NOW - timedelta(days=7), window_to=NOW - timedelta(days=6), text="x",
+                         text_sha256="0" * 64, status="sent"))
+    db.commit()
+    make_published(db, world.client, "Пока чат был отвязан", NOW - timedelta(days=3))
+    run(tg, NOW)
+    (row,) = [m for m in messages(db, chat) if m.slot_at == SLOT_10]
+    assert row.window_from == SLOT_10 - timedelta(minutes=30) and row.status == "skipped" and tg.sent() == []
+
+
+def test_clean_strips_bidi_controls_but_keeps_emoji_zwj():
+    assert digest.clean("abc‮gpj.exe⁦x‏") == "abcgpj.exex"
+    family = "\U0001F468‍\U0001F469‍\U0001F467"
+    assert digest.clean("семья " + family) == "семья " + family

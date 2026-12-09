@@ -10,6 +10,7 @@
 import hmac
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
@@ -23,7 +24,7 @@ from echo_api import crypto
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, now
 from echo_api.notify import bot as bot_mod
-from echo_api.notify import link
+from echo_api.notify import digest, link
 from echo_api.publishing.content import audit as client_audit
 
 MAX_BODY = 64 * 1024
@@ -145,14 +146,30 @@ def on_member(db: Session, member: dict) -> None:
     if chat is None or status not in ("kicked", "left"):
         return
     chat_id, chat_type, _ = chat
+    since = _date(member)
+    if since is None:  # у настоящего обновления Telegram время есть всегда; без него не знаем, не устарело ли оно
+        return
     reason = "user_blocked" if chat_type == "private" else "bot_removed"
-    block(db, chat_id, reason)
+    block(db, chat_id, reason, since=since)
 
 
-def block(db: Session, tg_chat_id: int, reason: str) -> int:
+def _date(obj: dict) -> Optional[datetime]:
+    """Время события по часам Telegram (поле date, секунды Unix) или None."""
+    value = _int(obj.get("date"))
+    return datetime.fromtimestamp(value, UTC) if value is not None and value > 0 else None
+
+
+def _not_newer(since: Optional[datetime]):
+    """Событие из чата касается только привязок, сделанных не позже него: запоздавшее старое «бот удален» или /stop
+    не гасит свежую привязку. Привязка в ту же секунду считается более старой (date с точностью до секунды)."""
+    return True if since is None else NotifyChat.linked_at < since + timedelta(seconds=1)
+
+
+def block(db: Session, tg_chat_id: int, reason: str, since: Optional[datetime] = None) -> int:
     """Все активные привязки Telegram-чата -> blocked с причиной; сводки cancelled; запись в журнал клиента."""
     moment = now()
-    rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == tg_chat_id, NotifyChat.status == "active")
+    rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == tg_chat_id, NotifyChat.status == "active",
+                                               _not_newer(since))
                       .values(status="blocked", status_reason=reason)
                       .returning(NotifyChat.id, NotifyChat.client_id)).all()
     link.cancel_pending(db, [r.id for r in rows], "blocked")
@@ -161,9 +178,16 @@ def block(db: Session, tg_chat_id: int, reason: str) -> int:
     return len(rows)
 
 
-def migrate(db: Session, old_id: int, new_id: int) -> None:
-    """Группа стала супергруппой: у привязок меняется id чата (настройки сохраняются)."""
-    rows = db.execute(select(NotifyChat.id, NotifyChat.client_id).where(NotifyChat.tg_chat_id == old_id)).all()
+SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп и каналов Telegram: -100XXXXXXXXXX
+
+
+def migrate(db: Session, old_id: int, new_id: int) -> int:
+    """Группа стала супергруппой: у привязок меняется id чата (настройки сохраняются). Только из обычной группы и только
+    на id супергруппы: иначе поддельное обновление перенаправило бы сводки в чужой чат. Возвращает число привязок."""
+    if not isinstance(new_id, int) or new_id > SUPERGROUP_MAX_ID:
+        return 0
+    rows = db.execute(select(NotifyChat.id, NotifyChat.client_id).where(NotifyChat.tg_chat_id == old_id,
+                                                                        NotifyChat.chat_type == "group")).all()
     for chat_id, client_id in rows:
         clash = db.scalar(select(NotifyChat.id).where(NotifyChat.client_id == client_id,
                                                       NotifyChat.tg_chat_id == new_id))
@@ -174,6 +198,7 @@ def migrate(db: Session, old_id: int, new_id: int) -> None:
             db.execute(update(NotifyChat).where(NotifyChat.id == chat_id)
                        .values(status="blocked", status_reason="chat_not_found"))
             link.cancel_pending(db, [chat_id], "blocked")
+    return len(rows)
 
 
 def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[dict]:
@@ -184,7 +209,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     if channel != (chat_type == "channel"):
         return None  # канал приходит только как channel_post, остальное только как message
     migrate_to = _int(message.get("migrate_to_chat_id"))
-    if migrate_to is not None and not channel:
+    if migrate_to is not None and chat_type == "group":
         migrate(db, chat_id, migrate_to)
         return None
     text = message.get("text")
@@ -198,7 +223,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     if name == "start":
         reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "")
     elif name == "stop":
-        reply = _stop(db, chat_id)
+        since = _date(message)
+        reply = _stop(db, chat_id, since) if since is not None else None
     elif name == "status" and not channel:
         reply = _status(db, chat_id, chat_type)
     if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики
@@ -209,14 +235,15 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str) -> str:
     result = link.redeem(db, code, chat_id, chat_type, title)
     if result.status == "ok":
-        return TEXT_LINKED % result.client_name[:100]
+        return TEXT_LINKED % digest.clean(result.client_name, 100)
     return TEXT_LIMIT if result.status == "chat_limit" else TEXT_BAD_CODE
 
 
-def _stop(db: Session, chat_id: int) -> Optional[str]:
+def _stop(db: Session, chat_id: int, since: Optional[datetime] = None) -> Optional[str]:
     """Останавливает все привязки этого чата (чат могут делить несколько клиентов, инвариант 10)."""
     moment = now()
-    rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active")
+    rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active",
+                                               _not_newer(since))
                       .values(status="stopped", status_reason="stop_command")
                       .returning(NotifyChat.id, NotifyChat.client_id)).all()
     if not rows:
@@ -233,6 +260,11 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
                       .order_by(NotifyChat.linked_at)).all()
     if not rows:
         return TEXT_NOTHING if chat_type == "private" else None
+    if chat_type != "private":
+        # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем
+        active = sum(1 for chat, _ in rows if chat.status == "active")
+        return "К этому чату привязано кабинетов Echo AI: %d, активных: %d. Подробности в кабинете: Уведомления" % (
+            len(rows), active)
     lines = ["Кабинеты, привязанные к этому чату:"]
     for chat, name in rows:
         state = STATUS_LABELS.get(chat.status, chat.status)
@@ -241,5 +273,5 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
                 state += ", на паузе"
             if not chat.kinds:
                 state += ", что присылать, не выбрано"
-        lines.append("«%s»: %s, %s" % (name[:100], FREQUENCY_LABELS.get(chat.frequency, chat.frequency), state))
+        lines.append("«%s»: %s, %s" % (digest.clean(name, 100), FREQUENCY_LABELS.get(chat.frequency, chat.frequency), state))
     return "\n".join(lines)

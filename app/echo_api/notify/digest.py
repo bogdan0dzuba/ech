@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api.models import Article, Connection, NotifyMessage, Publication
+from echo_api.telegram_publisher import _BIDI as BIDI  # символы смены направления текста (U+202E и др.)
 from echo_api.telegram_publisher import tg_len
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -31,6 +32,7 @@ SLOTS = {  # частота -> часы по Москве
     "weekly": (10,),  # только понедельник
 }
 KINDS = ("published", "awaiting", "connections")
+FOOTER = "Остановить: /stop в этом чате или кабинет Echo AI, Уведомления"  # отписка в каждой сводке, как в письмах
 CHANNEL_LABELS = {"site": "", "tg": " (Telegram)", "max": " (MAX)", "vk": " (ВКонтакте)", "ok": " (Одноклассники)",
                   "dzen": " (Дзен)"}
 PROVIDER_LABELS = {"yandex": "Яндекса"}
@@ -56,16 +58,18 @@ def window_start(db: Session, chat, slot_at: datetime) -> Optional[datetime]:
     """Начало окна сводки или None, если окна нет (согласие дано позже слота)."""
     previous = db.scalar(select(func.max(NotifyMessage.window_to)).where(
         NotifyMessage.chat_id == chat.id, NotifyMessage.status.in_(("sent", "unknown", "skipped"))))
-    start = previous if previous is not None else chat.consent_at
-    if start is None:
+    if chat.consent_at is None:
         return None
+    # не раньше согласия: после отвязки и новой привязки старые сводки этого чата не тянут окно назад
+    start = chat.consent_at if previous is None else max(previous, chat.consent_at)
     start = max(start, slot_at - MAX_WINDOW)
     return start if start < slot_at else None
 
 
-def _clean(value: object, limit: int = 300) -> str:
+def clean(value: object, limit: int = 300) -> str:
     """Одна строка без управляющих знаков и переводов строк (в сводку не должна попасть разметка строк)."""
-    text = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in str(value or ""))
+    text = "".join("" if c in BIDI else " " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c
+                   for c in str(value or ""))
     return " ".join(text.split())[:limit]
 
 
@@ -93,8 +97,8 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
                    Publication.published_at <= window_to - PUBLISHED_LAG)
             .order_by(Publication.published_at, Publication.id)).all()
         for channel, url, title, at in rows:
-            line = "Опубликована%s %s: %s" % (CHANNEL_LABELS.get(channel, ""), _local(at), _clean(title))
-            lines.append(line + (" — " + _clean(url, 1000) if url else ""))
+            line = "Опубликована%s %s: %s" % (CHANNEL_LABELS.get(channel, ""), _local(at), clean(title))
+            lines.append(line + (" — " + clean(url, 1000) if url else ""))
     if "awaiting" in kinds:
         published = select(Publication.article_id).where(Publication.client_id == client_id,
                                                          Publication.status == "published")
@@ -106,7 +110,7 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
             .order_by(Article.created_at, Article.id)))
         if titles:
             lines.append("Ждут согласования: %d %s" % (len(titles), _plural(len(titles), "статья", "статьи", "статей")))
-            lines.extend("- " + _clean(t) for t in titles)
+            lines.extend("- " + clean(t) for t in titles)
     if "connections" in kinds:
         providers = list(db.scalars(select(Connection.provider)
                                     .where(Connection.client_id == client_id, Connection.status == "needs_action")
@@ -114,7 +118,7 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
         for provider in providers:
             label = PROVIDER_LABELS.get(provider)
             lines.append("Подключение %s требует действия: войдите заново в кабинете"
-                         % (label if label else "«%s»" % _clean(provider, 32)))
+                         % (label if label else "«%s»" % clean(provider, 32)))
     return lines
 
 
@@ -124,7 +128,7 @@ def render(lines: list[str], window_from: datetime, window_to: datetime) -> Opti
         return None
     head = "Echo AI: сводка на %s (МСК)" % _local(window_to)
     out = [head]
-    used = tg_len(head)
+    used = tg_len(head) + 1 + tg_len(FOOTER)  # строка отписки есть в каждой сводке
     for index, line in enumerate(lines):
         rest = len(lines) - index
         # запас под строку «и еще N» (до 5 цифр)
@@ -133,6 +137,7 @@ def render(lines: list[str], window_from: datetime, window_to: datetime) -> Opti
             break
         out.append(line)
         used += 1 + tg_len(line)
+    out.append(FOOTER)
     return "\n".join(out)
 
 

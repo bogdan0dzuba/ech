@@ -53,7 +53,7 @@ def world(db, bot, tg):
 
 
 def pending_row(db, chat, slot_offset=0, status="pending", **kw):
-    slot = SLOT_10 - timedelta(days=1, hours=slot_offset)
+    slot = SLOT_10 - timedelta(hours=20 + slot_offset)  # моложе 24 часов: старше устаревает (expired)
     row = NotifyMessage(client_id=chat.client_id, chat_id=chat.id, slot_at=slot,
                         window_from=NOW - timedelta(days=2), window_to=NOW - timedelta(days=1), text="Сводка",
                         text_sha256="0" * 64, status=status, **kw)
@@ -407,3 +407,45 @@ def test_lost_settle_does_not_touch_last_sent_at(world, db, tg, monkeypatch):
     monkeypatch.setattr(Runner, "_settle", steal)
     counts, _ = run(tg)
     assert counts["settle_lost"] == 1 and reload(db, world.chat).last_sent_at is None
+
+
+def test_two_clients_in_one_telegram_chat_get_one_message_per_run(db, bot, tg):
+    """Один Telegram-чат привязан к двум клиентам: за прогон в него уходит одно сообщение (предел 1 в секунду)."""
+    first, _ = make_client(db, "Первый")
+    second, _ = make_client(db, "Второй")
+    make_chat(db, first, -1001777)
+    make_chat(db, second, -1001777)
+    make_published(db, first, "Статья первого", NOW - timedelta(hours=3))
+    make_published(db, second, "Статья второго", NOW - timedelta(hours=3))
+    tg.calls.clear()
+    counts, _ = run(tg)
+    assert len(tg.sent()) == 1 and counts["deferred_same_chat"] == 1
+    run(tg, NOW + timedelta(minutes=5))
+    assert len(tg.sent()) == 2 and {m.status for m in messages(db)} == {"sent"}
+
+
+def test_pending_older_than_24_hours_expires_and_its_window_rolls_forward(world, db, tg):
+    """Бот был не настроен сутки: старая сводка не уходит с устаревшим текстом, ее содержимое войдет в следующую."""
+    old = pending_row(db, world.chat, slot_offset=10)  # слот 30 часов назад
+    counts, _ = run(tg)
+    assert counts["expired"] == 1 and reload(db, old).status == "cancelled" and reload(db, old).error == "expired"
+    assert len(tg.sent()) == 1 and TITLE in tg.sent()[0]["text"]
+
+
+def test_digest_ends_with_unsubscribe_line(world, db, tg):
+    run(tg)
+    assert tg.sent()[0]["text"].split("\n")[-1] == "Остановить: /stop в этом чате или кабинет Echo AI, Уведомления"
+
+
+@pytest.mark.parametrize("new_id,chat_type", [(-1001999888777, "private"), (-555, "group"), (12345, "group")])
+def test_migrate_reply_is_applied_only_from_group_to_supergroup_id(db, bot, tg, new_id, chat_type):
+    client, _ = make_client(db)
+    chat = make_chat(db, client, -777 if chat_type == "group" else 777, chat_type=chat_type)
+    make_published(db, client, TITLE, NOW - timedelta(hours=3))
+    tg.calls.clear()
+    tg.on("sendMessage", fail(400, "Bad Request: group chat was upgraded to a supergroup chat",
+                              migrate_to_chat_id=new_id))
+    run(tg)
+    got = reload(db, chat)
+    assert got.tg_chat_id != new_id and messages(db)[0].status == "failed"
+    assert messages(db)[0].error == "migrate_refused"

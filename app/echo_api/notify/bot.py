@@ -141,7 +141,10 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
     db.commit()  # токен сохранен до сетевого вызова: сбой setWebhook его не откатывает
     reply = TelegramApi(TelegramConfig(token), transport).call("setWebhook", {
         "url": webhook_url(origin), "secret_token": webhook_secret(token), "allowed_updates": ALLOWED_UPDATES,
-        "drop_pending_updates": True})
+        "drop_pending_updates": True,
+        # одно соединение: Telegram доставляет обновления по очереди, старое «бот удален» или /stop не обгонит новую
+        # привязку (по умолчанию до 40 параллельных доставок)
+        "max_connections": 1})
     row = db.get(PlatformSecret, row.id)
     if row is None:  # токен удалили, пока шел вызов
         raise BotError("not_configured")

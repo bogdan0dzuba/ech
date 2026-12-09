@@ -39,6 +39,7 @@ MAX_PER_RUN = 1000
 MIN_GAP = 0.05  # секунд между сообщениями: до 20 в секунду при пределе Telegram около 30
 RETRY_NO_CONNECTION = timedelta(minutes=1)
 UPDATES_KEEP = timedelta(days=7)
+PENDING_MAX_AGE = timedelta(hours=24)  # старая неотправленная сводка устарела; ее окно войдет в следующую
 
 
 def utcnow() -> datetime:
@@ -120,6 +121,12 @@ class Runner:
                                   NotifyMessage.send_started_at < moment - STALE_AFTER)
                            .values(status="unknown", error="stale_sending")).rowcount
         self.counts["stale_to_unknown"] += n
+        with self._sessions() as db, db.begin():
+            n = db.execute(update(NotifyMessage)
+                           .where(NotifyMessage.status == "pending",
+                                  NotifyMessage.slot_at < moment - PENDING_MAX_AGE)
+                           .values(status="cancelled", error="expired")).rowcount
+        self.counts["expired"] += n
 
     def cleanup(self) -> None:
         moment = self._clock()
@@ -175,7 +182,8 @@ class Runner:
         moment = self._clock()
         with self._sessions() as db:
             return list(db.execute(
-                select(NotifyMessage.id, NotifyMessage.chat_id)
+                select(NotifyMessage.id, NotifyMessage.chat_id, NotifyChat.tg_chat_id)
+                .join(NotifyChat, NotifyChat.id == NotifyMessage.chat_id)
                 .where(NotifyMessage.status == "pending",
                        (NotifyMessage.not_before.is_(None)) | (NotifyMessage.not_before <= moment))
                 .order_by(NotifyMessage.slot_at, NotifyMessage.id).limit(limit)).all())
@@ -214,20 +222,21 @@ class Runner:
                 self._sleep(wait)
 
     def send_pending(self, api: TelegramApi) -> None:
-        sent_chats: set = set()
+        sent_chats: set = set()  # по tg_chat_id: один Telegram-чат могут привязать несколько клиентов
         total = 0
-        for message_id, chat_id in self._pending(self._max):
+        for message_id, chat_id, pending_tg_chat in self._pending(self._max):
             if total >= self._max:
                 self.counts["run_limit"] += 1
                 break
-            if chat_id in sent_chats:  # один слот на чат за прогон
+            if pending_tg_chat in sent_chats:  # одно сообщение в Telegram-чат за прогон (предел 1 в секунду)
                 self.counts["deferred_same_chat"] += 1
                 continue
             claimed = self._claim(message_id)
             if claimed is None:
                 continue
             body, tg_chat_id, attempts, chat_type = claimed
-            sent_chats.add(chat_id)
+            sent_chats.add(pending_tg_chat)
+            sent_chats.add(tg_chat_id)  # id мог смениться (миграция группы) между выборкой и взятием
             total += 1
             self._pace()
             reply = api.call("sendMessage", {"chat_id": tg_chat_id, "text": body,
@@ -282,9 +291,12 @@ class Runner:
             return False
         if reply.migrate_to_chat_id is not None:  # группа стала супергруппой: сообщение не считается отправленным
             with self._sessions() as db, db.begin():
-                migrate(db, tg_chat_id, reply.migrate_to_chat_id)
-                self._finish_in(db, message_id, "pending", "migrated")
-            self.counts["migrated"] += 1
+                moved = migrate(db, tg_chat_id, reply.migrate_to_chat_id)
+                if moved:
+                    self._finish_in(db, message_id, "pending", "migrated")
+                else:  # id не похож на супергруппу или чат не группа: не перенаправляем
+                    self._finish_in(db, message_id, "failed", "migrate_refused")
+            self.counts["migrated" if moved else "failed"] += 1
             return False
         if reply.code == 401:  # токен отозван: ничего не уйдет, строку не теряем
             if attempts >= MAX_ATTEMPTS:

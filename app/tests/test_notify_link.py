@@ -8,6 +8,8 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 from notify_support import (
+    member_update,
+    tg_now,
     BOT,
     TOKEN,
     channel_post,
@@ -227,7 +229,8 @@ def test_my_chat_member_kicked_blocks_chat(web, db, bot):
     db.add(NotifyMessage(client_id=client.id, chat_id=chat.id, slot_at=now(), window_from=now(), window_to=now(),
                          text="x", text_sha256="0" * 64, status="pending"))
     db.commit()
-    member = {"chat": {"id": -777, "type": "group", "title": "Наша группа"}, "new_chat_member": {"status": "member"}}
+    member = {"chat": {"id": -777, "type": "group", "title": "Наша группа"}, "new_chat_member": {"status": "member"},
+              "date": tg_now()}
     assert say(post_update(web, update(1, my_chat_member=member))) == {"ok": True}
     assert reload(db, chat).status == "active"
     member["new_chat_member"] = {"status": "kicked"}
@@ -236,7 +239,7 @@ def test_my_chat_member_kicked_blocks_chat(web, db, bot):
     assert (got.status, got.status_reason) == ("blocked", "bot_removed")
     assert [m.status for m in messages(db)] == ["cancelled"]
     private = make_chat(db, client, 555)
-    left = {"chat": {"id": 555, "type": "private"}, "new_chat_member": {"status": "kicked"}}
+    left = {"chat": {"id": 555, "type": "private"}, "new_chat_member": {"status": "kicked"}, "date": tg_now()}
     post_update(web, update(3, my_chat_member=left))
     assert reload(db, private).status_reason == "user_blocked"
 
@@ -389,3 +392,44 @@ def test_relink_after_unlink_requires_new_consent(web, db, bot):
     (chat,) = chats(db)
     assert (chat.status, chat.kinds, chat.consent_at, chat.consent_by, chat.paused_at) == ("active", [], None, None,
                                                                                           None)
+
+
+def test_late_old_kicked_or_stop_does_not_cancel_fresh_binding(web, db, bot):
+    """Старое «бот удален» или /stop, доставленное после новой привязки, ее не гасит (сравнение по date)."""
+    client, user = make_client(db)
+    old_moment = tg_now() - 600
+    assert "привязан" in say(post_update(web, private_msg(11, "/start " + issue(db, client, user))))["text"]
+    post_update(web, member_update(10, 555, "kicked", date=old_moment))
+    post_update(web, private_msg(9, "/stop", date=old_moment))
+    (chat,) = chats(db)
+    assert chat.status == "active"
+    post_update(web, member_update(12, 555, "kicked"))  # без устаревания: блокирует
+    assert chats(db)[0].status == "blocked"
+
+
+def test_member_update_without_date_is_ignored(web, db, bot):
+    client, _ = make_client(db)
+    make_chat(db, client, 555)
+    post_update(web, update(5, my_chat_member={"chat": {"id": 555, "type": "private"},
+                                               "new_chat_member": {"status": "kicked"}}))
+    assert chats(db)[0].status == "active"
+
+
+def test_client_name_is_cleaned_in_replies_and_hidden_in_group_status(web, db, bot):
+    client, user = make_client(db, "Кухни\n«Чужой»: раз в день, активна‮")
+    reply = say(post_update(web, group_msg(1, "/start@%s %s" % (BOT, issue(db, client, user, "group")))))["text"]
+    assert "\n" not in reply.split(". Что")[0] and "‮" not in reply
+    status = say(post_update(web, group_msg(2, "/status")))["text"]
+    assert "Кухни" not in status and status.startswith("К этому чату привязано кабинетов Echo AI: 1")
+    private = say(post_update(web, private_msg(3, "/start " + issue(db, client, user))))  # личный чат
+    lines = say(post_update(web, private_msg(4, "/status")))["text"].split("\n")
+    assert len(lines) == 2 and private["method"] == "sendMessage" and "‮" not in lines[1]
+
+
+def test_migrate_update_only_from_group_to_supergroup_id(web, db, bot):
+    client, _ = make_client(db)
+    make_chat(db, client, -777, chat_type="group")
+    forged = update(1, message={"message_id": 1, "chat": {"id": -777, "type": "group"}, "date": tg_now(),
+                                "migrate_to_chat_id": 424242})
+    post_update(web, forged)
+    assert chats(db)[0].tg_chat_id == -777

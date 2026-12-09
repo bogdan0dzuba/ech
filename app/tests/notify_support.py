@@ -2,6 +2,7 @@
 import hashlib
 import json
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -179,18 +180,30 @@ def update(uid, **parts):
     return dict(update_id=uid, **parts)
 
 
-def private_msg(uid, text, chat_id=555, mid=1):
+def tg_now():
+    """Поле date обновления Telegram: секунды Unix по настоящим часам (привязка пишет linked_at = now())."""
+    return int(time.time())
+
+
+def private_msg(uid, text, chat_id=555, mid=1, date=None):
     return update(uid, message={"message_id": mid, "chat": {"id": chat_id, "type": "private"}, "text": text,
+                                "date": date or tg_now(),
                                 "from": {"id": chat_id, "first_name": "Имя", "username": "login"}})
 
 
-def group_msg(uid, text, chat_id=-777, title="Наша группа", kind="group"):
-    return update(uid, message={"message_id": 1, "chat": {"id": chat_id, "type": kind, "title": title}, "text": text})
+def group_msg(uid, text, chat_id=-777, title="Наша группа", kind="group", date=None):
+    return update(uid, message={"message_id": 1, "chat": {"id": chat_id, "type": kind, "title": title}, "text": text,
+                                "date": date or tg_now()})
 
 
-def channel_post(uid, text, chat_id=-1001234567890, title="Канал"):
+def channel_post(uid, text, chat_id=-1001234567890, title="Канал", date=None):
     return update(uid, channel_post={"message_id": 1, "chat": {"id": chat_id, "type": "channel", "title": title},
-                                     "text": text})
+                                     "text": text, "date": date or tg_now()})
+
+
+def member_update(uid, chat_id, status, chat_type="private", date=None):
+    return update(uid, my_chat_member={"chat": {"id": chat_id, "type": chat_type}, "date": date or tg_now(),
+                                       "new_chat_member": {"status": status}})
 
 
 def post_update(web, data, secret=None, raw=None):

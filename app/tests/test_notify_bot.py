@@ -56,7 +56,8 @@ def test_put_saves_encrypted_sets_webhook_and_hides_token(admin, db, tg, caplog,
     assert methods == ["getMe", "setWebhook"]
     hook = tg.calls[1][1]
     assert hook == {"url": "https://api.echo-ai.tech/tg/notify", "secret_token": bot_mod.webhook_secret(TOKEN),
-                    "allowed_updates": ["message", "channel_post", "my_chat_member"], "drop_pending_updates": True}
+                    "allowed_updates": ["message", "channel_post", "my_chat_member"], "drop_pending_updates": True,
+                    "max_connections": 1}
     row = secret_of(db)
     assert row.name == "notify" and row.base_url == "https://api.telegram.org" and row.model == "@" + BOT
     assert TOKEN.encode() not in bytes(row.key_enc) and bot_mod.open_token(row) == TOKEN

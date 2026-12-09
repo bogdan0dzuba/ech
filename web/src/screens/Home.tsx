@@ -40,9 +40,11 @@ export default function Home() {
     setParams(rest, { replace: true });
   }, [params, setParams]);
   const brief = useAsync(() => api.getBrief(), [api]);
+  const articles = useAsync(() => api.listArticles(), [api]);
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
   const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null });
   const stepLinks = STEP_LINKS;
+  const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;
@@ -81,6 +83,25 @@ export default function Home() {
             );
           })}
         </ol>
+      </section>
+      <section className="card stack" aria-labelledby="art-h">
+        <div className="panel-title">
+          <h2 id="art-h">Блог</h2>
+        </div>
+        <div className="row-between">
+          <p className="small muted">
+            {waiting === null
+              ? articles.status === "error"
+                ? "Нет данных: не удалось загрузить статьи."
+                : "Загружаем…"
+              : waiting > 0
+                ? `Ждут вашего решения: ${waiting}.`
+                : "Статей, которые ждут вашего решения, нет."}
+          </p>
+          <Link className="btn sm" to="/articles">
+            Открыть блог
+          </Link>
+        </div>
       </section>
       <section className="card stack" aria-labelledby="conn-h">
         <div className="panel-title">

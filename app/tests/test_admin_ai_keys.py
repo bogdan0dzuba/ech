@@ -7,7 +7,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from echo_api import admin_routes, ai_keys, crypto
@@ -234,7 +234,8 @@ def test_base_url_change_requires_new_key(admin, db):
     assert r.status_code == 200 and r.json()["base_url"] == BEGET and r.json()["key_hint"] == "…QwEr"
     db.refresh(row)
     assert ai_keys.open_key(row) == KEY2
-    actions = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail).order_by(PlatformAuditLog.id)).all()
+    actions = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail)
+                         .where(PlatformAuditLog.action.like("ai_key.%")).order_by(PlatformAuditLog.id)).all()
     assert [a for a, _ in actions] == ["ai_key.create", "ai_key.update"]
     assert actions[1][1]["fields"] == ["base_url", "key"] and actions[1][1]["key_changed"] is True
     assert_no_key(json.dumps([d for _, d in actions], ensure_ascii=False), r.text)
@@ -562,3 +563,88 @@ def test_concurrent_create_and_delete_primary_keep_one_primary(admin, db):
     db.expire_all()
     rows = db.execute(select(PlatformSecret.name, PlatformSecret.is_primary)).all()
     assert rows == [("Новый", True)]
+
+
+# ---- проверки 1 и 2 к PR 144 --------------------------------------------------------------------
+
+def test_route_matrix_plain_admin_role(admin, db, gw):
+    """Вторая роль из ADMIN_ROLES (admin, не super_admin) тоже проходит все маршруты админки."""
+    db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
+    db.commit()
+    for route in _admin_routes():
+        assert _call(admin, route).status_code not in (401, 403), route
+    assert create(admin).status_code == 201
+
+
+def test_super_admin_grant_is_audited(admin, db):
+    rows = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.actor_role, PlatformAuditLog.detail)).all()
+    assert rows == [("role.grant_super_admin", "system", {"reason": "owner_login", "previous": "client"})]
+    admin.post("/auth/logout", headers=H)
+    from helpers import sign_in as again
+
+    again(admin)  # повторный вход роль не выдает заново и журнал не множит
+    assert db.scalar(select(func.count()).select_from(PlatformAuditLog)) == 1
+
+
+def test_deeply_nested_gateway_reply_is_bad_response(admin, fetcher):
+    fetcher.reply = FakeResponse(200, b"[" * 300000)
+    kid = create(admin).json()["id"]
+    r = admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H)
+    assert r.status_code == 200 and r.json()["item"]["check_error"] == "bad_response"
+
+
+def test_two_concurrent_primary_deletes_leave_a_primary(admin, db):
+    """Удаление основного A и его наследника B в двух транзакциях: основным остается C."""
+    import threading
+
+    from echo_api.database import session_factory
+
+    a = create(admin, name="A").json()["id"]
+    b = create(admin, name="B", key=KEY2, is_primary=False).json()["id"]
+    create(admin, name="C", is_primary=False)
+    actor = db.scalar(select(AppUser))
+    s1, s2 = session_factory()(), session_factory()()
+    try:
+        ai_keys.lock_kind(s1)
+        ai_keys.remove(s1, actor, s1.get(PlatformSecret, uuid.UUID(a), with_for_update=True))
+        s1.flush()  # B стал основным, но еще не зафиксирован
+        errors = []
+
+        def delete_b():
+            try:
+                ai_keys.lock_kind(s2)
+                ai_keys.remove(s2, actor, s2.get(PlatformSecret, uuid.UUID(b), with_for_update=True))
+                s2.commit()
+            except Exception as e:  # noqa: BLE001 - тест сообщает любую ошибку потока
+                errors.append(e)
+
+        t = threading.Thread(target=delete_b)
+        t.start()
+        s1.commit()
+        t.join(10)
+        assert errors == []
+    finally:
+        s1.close()
+        s2.close()
+    db.expire_all()
+    assert db.execute(select(PlatformSecret.name, PlatformSecret.is_primary)).all() == [("C", True)]
+
+
+def test_downgrade_0009_refuses_to_drop_keys(admin, db):
+    import importlib.util
+    import pathlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    create(admin)
+    path = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0009_platform_secret.py"
+    spec = importlib.util.spec_from_file_location("m0009", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    conn = db.connection()
+    with Operations.context(MigrationContext.configure(conn)):
+        with pytest.raises(RuntimeError, match="не пуста"):
+            mod.downgrade()
+    db.rollback()
+    assert db.scalar(select(func.count()).select_from(PlatformSecret)) == 1

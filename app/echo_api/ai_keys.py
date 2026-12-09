@@ -236,7 +236,7 @@ def reflects_key(text: str, key: str) -> bool:
 def _parse_models(body: bytes):
     try:
         data = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):  # очень вложенный ответ: не 500, а bad_response
         return None
     items = data.get("data") if isinstance(data, dict) else data
     if not isinstance(items, list):

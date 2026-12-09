@@ -196,9 +196,9 @@ case "$cmd" in
     IFS= read -r value || true
     case "$name" in
       ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
-      ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую (адреса почты через CI не передаются: это ПДн в журнале GitHub)" ;;
+      ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую" ;;
       ECHO_EMAIL_LOGIN) [[ "$value" == on || "$value" == off ]] || die "ECHO_EMAIL_LOGIN: on или off (вход по почте, решение 50)" ;;
-      ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): до роли super_admin (#65) по нему нельзя давать права через CI" ;;
+      ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): по нему владелец получает роль super_admin при входе (решение 48), поэтому через CI его задавать нельзя" ;;
       *) die "имя не из белого списка" ;;
     esac
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT

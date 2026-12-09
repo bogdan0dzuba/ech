@@ -27,7 +27,7 @@
 | 6 | `Выкат` (workflow_dispatch, ref main), нужен только если main ушел вперед после слияния этого PR: релиз с `api/`, окружение python; API еще выключен, api.echo-ai.tech остается 503 | «Выкаты» | check-health зеленый |
 | 7 | `Запуск API` → `sync-env` (нужны YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, OAUTH_STATE_KEY в secrets.env; нет OAUTH_STATE_KEY: агент создает его потоком `openssl rand -hex 32 \| gh secret set`, `Интеграции` → `install-secrets`, затем удаляет копию в GitHub) | агент | в `api.env` три имени, чужих нет |
 | 8 | Логин владельца, `ECHO_SIGNUP=allowlist`, allowlist: `launch-setup.sh` спрашивает логин «как в профиле Яндекс ID» и записывает три значения (и вариант с дефисом вместо точки). Позже список меняет `set-public` через Actions (`ECHO_SUPERADMIN_YANDEX_LOGIN` только в консоли root) | владелец в консоли root | `status` показывает значения |
-| 9 | `migrate`: свежая копия, проверка хранилища, `alembic upgrade head` (0002, 0003, 0004) | агент | ревизия head (на момент запуска 0005 или новее), создан `api-enabled` |
+| 9 | `migrate`: свежая копия, проверка хранилища, `alembic upgrade head` (0002-0009) | агент | ревизия head (на момент запуска 0005 или новее), создан `api-enabled` |
 | 10 | `start-api`, затем `verify-api` | агент | `https://api.echo-ai.tech/health` 200, version равна sha релиза |
 | 11 | Живой вход: владелец открывает https://app.echo-ai.tech, «Войти через Яндекс ID», разрешает доступ | владелец | в кабинете клиент «Echo AI», сайт echo-ai.tech, подключение Яндекса «активно» |
 | 12 | `server-verify`, запись результата в STATUS.md, закрытие Issue по правилу (после проверки на сервере): #18, #34, #48, #70 | агент | server-verify зеленый |
@@ -37,7 +37,7 @@
 ## Условия, которые нельзя обходить
 - Миграции без свежей копии вне сервера и отметки проверенного восстановления не выполняются (`echo-ctl migrate` откажет).
 - `ECHO_SIGNUP=open` через `set-public` запрещен: открывается отдельным решением после публикации согласия и оферты.
-- Приватный ключ age и TOKEN_ENC_KEY в чат и в GitHub не попадают. Потеря age = копии не расшифровать. Потеря TOKEN_ENC_KEY = клиенты подключают Яндекс заново.
+- Приватный ключ age и TOKEN_ENC_KEY в чат и в GitHub не попадают. Потеря age = копии не расшифровать. Потеря TOKEN_ENC_KEY = клиенты подключают Яндекс заново, а ключи ИИ в админке (решение 48) вводятся заново.
 - Права приложения Яндекс ID «Echo AI»: `login:info`, `metrika:read`, `webmaster:hostinfo`, Redirect URI `https://api.echo-ai.tech/auth/yandex/callback` (Issue #34). Сверяет владелец в oauth.yandex.ru.
 
 ## Как восстановить из копии (владелец, при потере базы)

@@ -1,11 +1,11 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AiKey, type AiKeyCheck, type Api, type Me } from "../api/types";
-import { SessionProvider, useSession } from "../auth/session";
-import AdminAiKeysRoute from "./AdminRoute";
+import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
+import AdminApp from "./AdminApp";
 import AiKeys from "./AiKeys";
 
 const SECRET = "sk-TOPSECRET-9876abcd";
@@ -72,7 +72,7 @@ describe("экран «Ключи ИИ»", () => {
     expect((screen.getByLabelText("Основной") as HTMLInputElement).checked).toBe(true);
     const key = screen.getByLabelText("Ключ") as HTMLInputElement;
     expect(key.type).toBe("password");
-    expect(key.getAttribute("autocomplete")).toBe("off");
+    expect(key.getAttribute("autocomplete")).toBe("new-password");
     expect(key.getAttribute("spellcheck")).toBe("false");
   });
 
@@ -267,17 +267,24 @@ describe("маршрут админки", () => {
     render(
       <ApiProvider api={api}>
         <SessionProvider>
-          <MemoryRouter>
-            <Gate />
+          <MemoryRouter initialEntries={["/admin/ai-keys"]}>
+            <Routes>
+              <Route element={<RequireAuth />}>
+                <Route index element={<div>Главная кабинета</div>} />
+                <Route path="admin/*" element={<RequireAdmin />}>
+                  <Route path="*" element={<AdminApp />} />
+                </Route>
+              </Route>
+            </Routes>
           </MemoryRouter>
         </SessionProvider>
       </ApiProvider>,
     );
     return api;
   }
-  it("клиент без роли получает сообщение и не грузит ключи", async () => {
+  it("клиент без роли уходит на главную и не грузит ключи", async () => {
     const api = await route("client");
-    await screen.findByText("Раздел только для администраторов");
+    await screen.findByText("Главная кабинета");
     expect(api.listAiKeys).not.toHaveBeenCalled();
   });
   it("админ видит экран ключей", async () => {
@@ -286,9 +293,3 @@ describe("маршрут админки", () => {
     expect(api.listAiKeys).toHaveBeenCalled();
   });
 });
-
-/** Маршрут читает роль из сессии, которая подгружается асинхронно: как в кабинете, рисуем его после загрузки. */
-function Gate() {
-  const { state } = useSession();
-  return state.status === "ready" ? <AdminAiKeysRoute /> : null;
-}

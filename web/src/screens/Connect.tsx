@@ -396,12 +396,22 @@ function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext:
       {guide ? (
         <p>
           <Link className="btn" to={guideUrl(guide)}>
-            Инструкция для {engine ? ENGINE_LABEL[engine] : ""}
+            {engine === "other" ? "Инструкция: блог на поддомене" : `Инструкция для ${engine ? ENGINE_LABEL[engine] : ""}`}
           </Link>
+          {engine === "other" && (
+            <>
+              {" "}
+              Название поддомена и адрес для DNS мы пришлем:{" "}
+              <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
+                напишите нам
+              </a>
+              .
+            </>
+          )}
         </p>
       ) : (
         <Banner kind="info">
-          {engine === "other" || engine === "unknown" ? "Для вашего случая готовой инструкции нет. " : "Сначала укажите движок сайта на первом шаге. "}
+          {engine === "unknown" ? "Для вашего случая готовой инструкции нет. " : "Сначала укажите движок сайта на первом шаге. "}
           <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
             Напишите нам
           </a>

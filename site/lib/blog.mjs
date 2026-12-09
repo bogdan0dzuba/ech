@@ -27,8 +27,8 @@ export function parseFrontMatter(text, file = '') {
   return { meta, body: m[2] };
 }
 
-function safeUrl(u) {
-  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/\//.test(u.trim());
+export function safeUrl(u) {
+  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/[\/\\]/.test(u.trim());
 }
 
 export function validDate(iso) {
@@ -42,7 +42,7 @@ function slugify(s) {
   return s.toLowerCase().split('').map((c) => map[c] ?? c).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-function renderMarkdown(src) {
+export function renderMarkdown(src) {
   const used = new Set();
   const marked = new Marked({
     gfm: true,
@@ -79,7 +79,40 @@ function renderMarkdown(src) {
 }
 
 // Дата публикации считается по Москве (UTC+3).
-const moscowToday = () => new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
+export const moscowToday = () => new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
+
+// Разбор и проверка одного файла статьи. Возвращает null для черновика и статьи с будущей датой.
+// Общая для блога echo-ai.tech и блогов клиентов: правила формата одни (title 50-60, без «ё», front matter).
+export function parsePostFile(name, text, today) {
+  const { meta, body } = parseFrontMatter(text, name);
+  const errors = [];
+  const slug = meta.slug || basename(name, '.md').replace(/^\d+-/, '');
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) errors.push(`slug «${slug}» должен быть латиницей, цифрами и дефисами`);
+  if (!meta.title) errors.push('нет title');
+  if (!meta.description) errors.push('нет description');
+  if (!validDate(meta.date)) errors.push('date: существующая дата в формате ГГГГ-ММ-ДД');
+  if (meta.updated && !validDate(meta.updated)) errors.push('updated: существующая дата в формате ГГГГ-ММ-ДД');
+  if (validDate(meta.date) && validDate(meta.updated) && meta.updated < meta.date) errors.push('updated раньше date');
+  if (!['published', 'draft'].includes(meta.status || '')) errors.push('status: published или draft');
+  if (/^#\s/m.test(body)) errors.push('в тексте не должно быть заголовка первого уровня: title берется из front matter');
+  if (/ё/i.test(name + meta.title + meta.description + body)) errors.push('буква «ё» не используется');
+  if (meta.title && (meta.title.length < 50 || meta.title.length > 60)) errors.push(`title ${meta.title.length} символов, нужно 50-60`);
+  if (meta.description && meta.description.length > 160) errors.push(`description ${meta.description.length} символов, не больше 160`);
+  if (errors.length) throw new Error(`${name}: ${errors.join('; ')}`);
+  const hidden = meta.status !== 'published' || meta.date > today; // черновики и будущие даты не публикуем
+  return {
+    slug, hidden,
+    post: hidden ? null : {
+      slug, title: meta.title, description: meta.description, date: meta.date, updated: meta.updated || meta.date,
+      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), file: name,
+      words: body.replace(/[#>*_|`\-]|\n---+/g, ' ').split(/\s+/).filter(Boolean).length,
+    },
+  };
+}
+
+export function sortPosts(posts) {
+  return posts.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.slug.localeCompare(b.slug)));
+}
 
 export function loadPosts(dir, { today } = {}) {
   today = today || moscowToday();
@@ -89,33 +122,12 @@ export function loadPosts(dir, { today } = {}) {
   const posts = [];
   const slugs = new Map();
   for (const f of files) {
-    const file = join(dir, f);
-    const { meta, body } = parseFrontMatter(readFileSync(file, 'utf8'), f);
-    const errors = [];
-    const slug = meta.slug || basename(f, '.md').replace(/^\d+-/, '');
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) errors.push(`slug «${slug}» должен быть латиницей, цифрами и дефисами`);
-    if (!meta.title) errors.push('нет title');
-    if (!meta.description) errors.push('нет description');
-    if (!validDate(meta.date)) errors.push('date: существующая дата в формате ГГГГ-ММ-ДД');
-    if (meta.updated && !validDate(meta.updated)) errors.push('updated: существующая дата в формате ГГГГ-ММ-ДД');
-    if (validDate(meta.date) && validDate(meta.updated) && meta.updated < meta.date) errors.push('updated раньше date');
-    if (!['published', 'draft'].includes(meta.status || '')) errors.push('status: published или draft');
-    if (/^#\s/m.test(body)) errors.push('в тексте не должно быть заголовка первого уровня: title берется из front matter');
-    if (/ё/i.test(f + meta.title + meta.description + body)) errors.push('буква «ё» не используется');
-    if (meta.title && (meta.title.length < 50 || meta.title.length > 60)) errors.push(`title ${meta.title.length} символов, нужно 50-60`);
-    if (meta.description && meta.description.length > 160) errors.push(`description ${meta.description.length} символов, не больше 160`);
-    if (errors.length) throw new Error(`${f}: ${errors.join('; ')}`);
+    const { slug, post } = parsePostFile(f, readFileSync(join(dir, f), 'utf8'), today);
     if (slugs.has(slug)) throw new Error(`${f}: slug «${slug}» уже занят файлом ${slugs.get(slug)}`);
     slugs.set(slug, f);
-    if (meta.status !== 'published' || meta.date > today) continue; // черновики и будущие даты не публикуем
-    posts.push({
-      slug, title: meta.title, description: meta.description, date: meta.date, updated: meta.updated || meta.date,
-      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), file: f,
-      words: body.replace(/[#>*_|`\-]|\n---+/g, ' ').split(/\s+/).filter(Boolean).length,
-    });
+    if (post) posts.push(post);
   }
-  posts.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.slug.localeCompare(b.slug)));
-  return posts;
+  return sortPosts(posts);
 }
 
 export function blogIndexPage(posts) {

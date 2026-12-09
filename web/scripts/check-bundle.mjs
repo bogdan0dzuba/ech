@@ -5,8 +5,10 @@ import { join } from "node:path";
 
 const dir = new URL("../dist/assets/", import.meta.url).pathname;
 // Код админки живет только в чанке AdminApp-*.js: в остальных файлах его быть не должно.
-const adminMarkers = ["Раздел администратора", "audit_log"];
-const banned = ["echo-mock-state", "ventprom.example", "mock_login", "Демо-режим"];
+// Строки экрана «Ключи ИИ» тоже: они обязаны быть в чанке AdminApp и только в нем.
+const keyScreen = ["Ключей пока нет", "Добавить и проверить", "хранится на сервере зашифрованным", "Модель есть в списке шлюза"];
+const adminMarkers = ["Раздел администратора", "audit_log", ...keyScreen];
+const banned = ["echo-mock-state", "ventprom.example", "mock_login", "mock_reauth", "llm.gateway.example", "Демо-режим"];
 import { existsSync } from "node:fs";
 if (!existsSync(dir)) {
   console.error("Нет dist/assets: сначала выполните npm run build");
@@ -18,6 +20,10 @@ for (const f of readdirSync(dir).filter((x) => x.endsWith(".js"))) {
   if (!f.startsWith("AdminApp-")) for (const m of adminMarkers) if (text.includes(m)) { console.error(`dist/assets/${f}: код админки вне чанка AdminApp («${m}»)`); bad++; }
   for (const b of banned) if (text.includes(b)) { console.error(`dist/assets/${f}: найдено «${b}»`); bad++; }
 }
+
 if (bad) process.exit(1);
-if (!readdirSync(dir).some((x) => x.startsWith("AdminApp-"))) { console.error("нет отдельного чанка AdminApp-*.js"); process.exit(1); }
+const adminChunks = readdirSync(dir).filter((x) => x.startsWith("AdminApp-") && x.endsWith(".js"));
+if (!adminChunks.length) { console.error("нет отдельного чанка AdminApp-*.js"); process.exit(1); }
+const adminText = adminChunks.map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+for (const m of keyScreen) if (!adminText.includes(m)) { console.error(`строки «${m}» нет в чанке AdminApp: экран ключей потерян или проверка устарела`); process.exit(1); }
 console.log("боевая сборка чистая: демо-кода нет, админка в отдельном чанке");

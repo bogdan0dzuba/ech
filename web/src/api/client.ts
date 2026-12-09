@@ -2,6 +2,11 @@ import {
   ApiRequestError,
   type Api,
   type ArticleDecision,
+  type AiKey,
+  type AiKeyCheck,
+  type AiKeyInput,
+  type AiKeyList,
+  type AiKeyPatch,
   type ArticleDetail,
   type ArticleSummary,
   type Brief,
@@ -40,6 +45,48 @@ export function normalizeMe(raw: unknown): Me {
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
   };
+}
+
+const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/**
+ * Приводит запись ключа ИИ к типу AiKey. Копирует только известные поля: даже если сервер по ошибке пришлет
+ * сам ключ, до экрана он не дойдет. Нет данных = null, не ноль.
+ */
+export function normalizeAiKey(raw: unknown): AiKey {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== "object" || (typeof r.id !== "string" && typeof r.id !== "number")) throw new ApiRequestError("bad_response", 502);
+  const status = r.status === "ok" || r.status === "failed" || r.status === "unverified" ? r.status : "unchecked";
+  const count = typeof r.models_count === "number" && Number.isFinite(r.models_count) && r.models_count >= 0 ? r.models_count : null;
+  return {
+    id: String(r.id),
+    name: str(r.name),
+    base_url: str(r.base_url),
+    model: str(r.model),
+    key_hint: str(r.key_hint),
+    is_primary: r.is_primary === true,
+    status,
+    check_error: strOrNull(r.check_error),
+    checked_at: strOrNull(r.checked_at),
+    models_count: count,
+    model_found: typeof r.model_found === "boolean" ? r.model_found : null,
+    updated_at: str(r.updated_at),
+    updated_by: strOrNull(r.updated_by),
+  };
+}
+
+export function normalizeAiKeyList(raw: unknown): AiKeyList {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== "object" || !Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return { items: r.items.map(normalizeAiKey), fresh_until: strOrNull(r.fresh_until) };
+}
+
+export function normalizeAiKeyCheck(raw: unknown): AiKeyCheck {
+  const r = raw as Record<string, unknown> | null;
+  if (!r || typeof r !== "object") throw new ApiRequestError("bad_response", 502);
+  const models = Array.isArray(r.models) ? r.models.filter((m): m is string => typeof m === "string" && m !== "").slice(0, 300) : [];
+  return { item: normalizeAiKey(r.item), models };
 }
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
@@ -105,5 +152,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    listAiKeys: async () => normalizeAiKeyList(await must<unknown>("GET", "/api/admin/ai-keys")),
+    createAiKey: async (input: AiKeyInput) => normalizeAiKey(await must<unknown>("POST", "/api/admin/ai-keys", input)),
+    updateAiKey: async (id: string, patch: AiKeyPatch) => normalizeAiKey(await must<unknown>("PATCH", `/api/admin/ai-keys/${encodeURIComponent(id)}`, patch)),
+    deleteAiKey: async (id: string) => {
+      await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
+    },
+    checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
   };
 }

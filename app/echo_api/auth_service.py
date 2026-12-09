@@ -16,6 +16,7 @@ from echo_api.models import (
     Consent,
     Membership,
     OAuthNonce,
+    PlatformAuditLog,
     Site,
     UserSession,
     now,
@@ -92,6 +93,26 @@ def _is_owner(settings: Settings, login: str) -> bool:
     return bool(settings.owner_login) and normalize_login(login) == settings.owner_login
 
 
+def _ensure_super_admin(db: Session, user: AppUser):
+    """Владелец (логин из ECHO_SUPERADMIN_YANDEX_LOGIN, решение 29) получает роль super_admin, если ее ни у кого нет.
+
+    Роль привязывается к человеку (yandex_uid), а не к логину: смена переменной не передает роль другому. Передать
+    роль можно только правкой базы на сервере (команды echo-admin пока нет, Issue #65). Выдача пишется в журнал.
+    Второй super_admin запрещен и уникальным индексом (миграция 0009).
+    """
+    if user.platform_role == "super_admin":
+        return
+    other = db.scalar(select(AppUser.id).where(AppUser.platform_role == "super_admin", AppUser.id != user.id))
+    if other is not None:
+        log.warning("Роль super_admin уже у другого пользователя: владелец не повышен")
+        return
+    user.platform_role = "super_admin"
+    db.flush()
+    db.add(PlatformAuditLog(actor_user_id=user.id, actor_role="system", action="role.grant_super_admin",
+                            object_id=str(user.id), detail={"reason": "owner_login", "previous": "client"}))
+    log.info("Владелец получил роль super_admin")
+
+
 def _slug_free(db: Session, slug: str) -> bool:
     return db.scalar(select(Client.id).where(Client.slug == slug)) is None
 
@@ -156,6 +177,8 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         elif _is_owner(settings, info.login):
             _adopt_owner_client(db, user)
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
+        if _is_owner(settings, info.login):
+            _ensure_super_admin(db, user)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()

@@ -1,0 +1,231 @@
+"""Админка (/api/admin/*): решение 48, docs/ADMIN.md раздел 2 «Проверка на сервере».
+
+Каждый маршрут роутера проходит require_admin (роль читается из базы на каждый запрос). main.py при запуске
+проверяет, что ни один маршрут /api/admin/* не обходит эту зависимость; тест матрицы маршрутов перебирает их все.
+Роль админа не дает доступа к данным клиентов: здесь только данные компании.
+"""
+import uuid
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictStr
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api import ai_keys, crypto
+from echo_api import auth_service as svc
+from echo_api.auth_routes import SESSION_COOKIE, put_cookie
+from echo_api.config import Settings, get_settings
+from echo_api.database import get_db
+from echo_api.models import AppUser, PlatformSecret, now
+
+ADMIN_ROLES = ("admin", "super_admin")
+FRESH_LOGIN = timedelta(minutes=10)  # изменения ключей только в первые 10 минут после входа (ADMIN.md, правило 5)
+
+
+class Admin:
+    def __init__(self, user, session):
+        self.user, self.session = user, session
+
+
+def require_admin(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Admin:
+    raw = request.cookies.get(SESSION_COOKIE)
+    found = svc.user_for_session(db, raw, settings)
+    if found is None:
+        raise HTTPException(401, "unauthorized")
+    user, sess, touched = found
+    if user.platform_role not in ADMIN_ROLES:
+        raise HTTPException(403, "admin_only")
+    if touched:
+        put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
+    return Admin(user, sess)
+
+
+def fresh_until(sess):
+    until = svc._aware(sess.created_at) + FRESH_LOGIN
+    return until if until > now() else None
+
+
+def require_fresh(admin: Admin = Depends(require_admin)) -> Admin:
+    """Повторный вход вместо пароля (вход через Яндекс ID, решение 29): менять ключи можно только со свежей сессией."""
+    if fresh_until(admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    return admin
+
+
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
+
+
+def api_routes(app):
+    """(путь, методы, dependant) всех маршрутов приложения. FastAPI 0.16x хранит подключенные роутеры обертками
+    (effective_route_contexts), старые версии плоским списком APIRoute: поддержаны оба вида."""
+    for route in app.routes:
+        contexts = getattr(route, "effective_route_contexts", None)
+        for item in (contexts() if contexts else [route]):
+            if getattr(item, "dependant", None) is not None:
+                yield item.path, set(item.methods or ()), item.dependant
+
+
+def guarded(app) -> list[str]:
+    """Маршруты /api/admin/*, которые не проходят require_admin. Пустой список = все защищены."""
+    def deps(dependant):
+        for d in dependant.dependencies:
+            yield d.call
+            yield from deps(d)
+
+    return [path for path, _, dependant in api_routes(app)
+            if path.startswith("/api/admin") and require_admin not in set(deps(dependant))]
+
+
+class KeyIn(BaseModel):
+    name: StrictStr = Field("Шлюз ИИ", max_length=200)
+    base_url: StrictStr = Field(max_length=400)
+    model: StrictStr = Field("", max_length=300)
+    key: SecretStr = Field(max_length=600)  # SecretStr: значение не попадает в repr и сообщения проверки
+    is_primary: StrictBool = False
+
+
+class KeyPatch(BaseModel):
+    name: StrictStr | None = Field(None, max_length=200)
+    base_url: StrictStr | None = Field(None, max_length=400)
+    model: StrictStr | None = Field(None, max_length=300)
+    key: SecretStr | None = Field(None, max_length=600)
+    is_primary: StrictBool | None = None
+
+
+def _names(db: Session, rows) -> dict:
+    ids = {r.updated_by for r in rows if r.updated_by}
+    if not ids:
+        return {}
+    return dict(db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(ids))).all())
+
+
+def _row(db: Session, key_id: str, lock=False) -> PlatformSecret:
+    try:
+        rid = uuid.UUID(key_id)
+    except ValueError:
+        raise HTTPException(404, "not_found") from None
+    query = select(PlatformSecret).where(PlatformSecret.id == rid, PlatformSecret.kind == ai_keys.KIND)
+    row = db.scalar(query.with_for_update() if lock else query)
+    if row is None:
+        raise HTTPException(404, "not_found")
+    return row
+
+
+def _error(response: Response, code: str, status: int = 400) -> dict:
+    """Ошибка через внедренный Response: так продленная сессия (Set-Cookie из require_admin) доходит до браузера."""
+    response.status_code = status
+    return {"error": code}
+
+
+def _conflict(response: Response, error: IntegrityError) -> dict:
+    """Дубль названия: name_taken. Два основных одновременно (гонка двух админов): conflict, повторить."""
+    text = str(getattr(error, "orig", error))
+    return _error(response, "name_taken" if "uq_platform_secret_kind_name" in text else "conflict", 409)
+
+
+def _save(db: Session, response: Response, action) -> dict | None:
+    """Выполнить изменение и зафиксировать. Ошибка ввода или конфликт: откат и ответ с кодом."""
+    try:
+        action()
+        db.flush()
+        db.commit()
+    except ai_keys.InputError as e:
+        db.rollback()
+        return _error(response, e.code)
+    except IntegrityError as e:
+        db.rollback()
+        return _conflict(response, e)
+    return None
+
+
+@router.get("/ai-keys")
+def list_keys(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)):
+    rows = ai_keys.listing(db)
+    until = fresh_until(admin.session)
+    names = _names(db, rows)
+    return {"items": [ai_keys.view(r, names) for r in rows], "fresh_until": until.isoformat() if until else None}
+
+
+@router.post("/ai-keys", status_code=201)
+def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_fresh),
+               db: Session = Depends(get_db)):
+    made = []
+    ai_keys.lock_kind(db)
+
+    def action():
+        made.append(ai_keys.create(db, admin.user, body.name, body.base_url, body.model,
+                                   body.key.get_secret_value(), body.is_primary))
+
+    failed = _save(db, response, action)
+    if failed:
+        return failed
+    return ai_keys.view(made[0], _names(db, made))
+
+
+@router.patch("/ai-keys/{key_id}")
+def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_fresh),
+               db: Session = Depends(get_db)):
+    ai_keys.lock_kind(db)
+    row = _row(db, key_id, lock=True)
+
+    def action():
+        ai_keys.change(db, admin.user, row, name=body.name, base_url=body.base_url, model=body.model,
+                       key=None if body.key is None else body.key.get_secret_value(), is_primary=body.is_primary)
+
+    failed = _save(db, response, action)
+    if failed:
+        return failed
+    return ai_keys.view(row, _names(db, [row]))
+
+
+@router.delete("/ai-keys/{key_id}", status_code=204)
+def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_fresh),
+               db: Session = Depends(get_db)):
+    ai_keys.lock_kind(db)
+    row = _row(db, key_id, lock=True)
+    failed = _save(db, response, lambda: ai_keys.remove(db, admin.user, row))
+    return failed
+
+
+def get_fetcher():
+    """Подменяется в тестах: настоящая проверка ходит в сеть."""
+    return None
+
+
+@router.post("/ai-keys/{key_id}/check")
+def run_check(key_id: str, response: Response, admin: Admin = Depends(require_admin),
+              db: Session = Depends(get_db), fetcher=Depends(get_fetcher)):
+    """Проверить ключ запросом GET {base_url}/models. Не чаще раза в 10 секунд на ключ."""
+    row = _row(db, key_id)
+    if not ai_keys.claim_check(db, row):
+        response.headers["Retry-After"] = "10"
+        return _error(response, "rate_limited", 429)
+    db.refresh(row)
+    rid, used_blob, used_url, used_model = row.id, row.key_enc, row.base_url, row.model
+    db.commit()  # без открытой транзакции на время сетевого запроса
+    try:
+        key = ai_keys.open_key(row)
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        result = ai_keys.CheckResult("failed", "key_unreadable", [], None)
+    else:
+        result = ai_keys.fetch_models(used_url, key, fetcher)
+        del key
+    stored = ai_keys.store_check(db, rid, used_blob, used_url, used_model, result)
+    if stored:
+        ai_keys.audit(db, admin.user, "ai_key.check", row, status=result.status, error=result.error)
+    db.commit()  # итог про замененные за время проверки настройки не пишется ни в строку, ни в журнал
+    db.expire_all()
+    fresh = db.get(PlatformSecret, rid)
+    if fresh is None:  # ключ удалили, пока шла проверка
+        return _error(response, "not_found", 404)
+    return {"item": ai_keys.view(fresh, _names(db, [fresh])),
+            "models": result.models[: ai_keys.MODELS_SHOWN] if stored else []}

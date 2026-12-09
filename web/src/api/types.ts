@@ -164,6 +164,48 @@ export interface ApiError {
   error: string;
 }
 
+/** Админка: ключи ИИ (docs/ADMIN.md, серверная часть пишется параллельно). Сам ключ сервер не возвращает никогда: только маску key_hint. */
+/** unverified: адрес отвечает и список моделей есть, но он открыт и без ключа, поэтому сам ключ так не проверить. */
+export type AiKeyStatus = "unchecked" | "ok" | "unverified" | "failed";
+export interface AiKey {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  /** Маска вида «…a1b2». Пустая строка: ключ короткий, маски нет. */
+  key_hint: string;
+  is_primary: boolean;
+  status: AiKeyStatus;
+  /** Код сбоя проверки (unauthorized, not_found, unreachable, tls, timeout, blocked_address, bad_response, key_unreadable, models_public). */
+  check_error: string | null;
+  checked_at: string | null;
+  /** Сколько моделей отдал шлюз. null = нет данных. */
+  models_count: number | null;
+  /** Есть ли выбранная модель в списке шлюза. null = нет данных. */
+  model_found: boolean | null;
+  updated_at: string;
+  updated_by: string | null;
+}
+/** GET /api/admin/ai-keys. fresh_until: до какого времени (ISO) можно менять ключи без повторного входа; null = нужен повторный вход. */
+export interface AiKeyList {
+  items: AiKey[];
+  fresh_until: string | null;
+}
+export interface AiKeyInput {
+  name: string;
+  base_url: string;
+  model: string;
+  key: string;
+  is_primary: boolean;
+}
+/** PATCH: только измененные поля. Смена base_url без нового key сервер отклоняет (400 key_required). */
+export type AiKeyPatch = Partial<AiKeyInput>;
+/** POST /api/admin/ai-keys/{id}/check. models: id моделей шлюза (до 300), может быть пустым. */
+export interface AiKeyCheck {
+  item: AiKey;
+  models: string[];
+}
+
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
@@ -184,6 +226,16 @@ export interface Api {
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  /** GET /api/admin/ai-keys (admin, super_admin). */
+  listAiKeys(): Promise<AiKeyList>;
+  /** POST /api/admin/ai-keys. Ключ уходит на сервер один раз и обратно не возвращается. */
+  createAiKey(input: AiKeyInput): Promise<AiKey>;
+  /** PATCH /api/admin/ai-keys/{id}. */
+  updateAiKey(id: string, patch: AiKeyPatch): Promise<AiKey>;
+  /** DELETE /api/admin/ai-keys/{id}. */
+  deleteAiKey(id: string): Promise<void>;
+  /** POST /api/admin/ai-keys/{id}/check: проверка шлюза не чаще раза в 10 секунд (429 rate_limited). */
+  checkAiKey(id: string): Promise<AiKeyCheck>;
 }
 
 export class ApiRequestError extends Error {

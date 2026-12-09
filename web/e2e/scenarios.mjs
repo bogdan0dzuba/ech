@@ -292,6 +292,89 @@ export const scenarios = {
     await page.getByText(/Яндекс подключен/).waitFor();
   },
 
+  async adminKeys({ page, check, go, noOverflow, noYo, shot }) {
+    // Админка: «Ключи ИИ» видит только админ. Сам ключ после сохранения нигде не показывается.
+    const SECRET = "sk-E2E-SECRET-5f3a9c1d";
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    check(await nav.getByRole("group", { name: "Админка" }).isVisible(), "админ видит блок «Админка»");
+    check(await nav.getByRole("group", { name: "Админка" }).getByText("Админ", { exact: true }).isVisible(), "у блока есть значок «Админ»");
+    await nav.getByRole("link", { name: "Ключи ИИ" }).click();
+    await page.getByRole("heading", { name: "Ключи ИИ" }).waitFor();
+    check(page.url().endsWith("/admin/ai-keys"), "пункт меню ведет на /admin/ai-keys");
+    await page.getByText("…a1b2").waitFor();
+    check(await page.getByText(/хранится на сервере зашифрованным/).isVisible(), "объяснено, что ключ хранится зашифрованным");
+    await noOverflow("ключи ИИ");
+    await noYo("ключи ИИ");
+    await shot("20-admin-ai-keys");
+    // добавление ключа: проверка идет сама, ключа после сохранения нет
+    await page.getByRole("button", { name: "Добавить ключ" }).click();
+    await page.getByLabel("Название").fill("Запасной шлюз");
+    await page.getByLabel("Адрес API (base_url)").fill("https://notfound.gateway.example/v1");
+    await page.getByLabel("Модель").fill("gpt-4o");
+    await page.getByRole("button", { name: "Добавить и проверить" }).click();
+    await page.getByText("Вставьте ключ.").waitFor();
+    await page.getByLabel("Ключ", { exact: true }).fill(SECRET);
+    await page.getByRole("button", { name: "Добавить и проверить" }).click();
+    await page.getByText(/Проверка «Запасной шлюз» не прошла/).waitFor();
+    check(await page.getByText(/нет списка моделей/).first().isVisible(), "ошибка проверки показана по-русски");
+    check(!(await page.content()).includes(SECRET), "ключа нет в DOM после сохранения");
+    check(!(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes(SECRET), "ключа нет в localStorage и sessionStorage");
+    check(!page.url().includes("SECRET"), "ключа нет в адресе");
+    check((await page.getByText("…9c1d").count()) === 1, "видна только маска из последних четырех знаков");
+    await noYo("после сохранения");
+    await shot("21-admin-ai-keys-saved");
+    // смена адреса без ключа не отправляется
+    await page.getByRole("button", { name: "Изменить «Шлюз ИИ»" }).click();
+    await page.getByLabel("Адрес API (base_url)").fill("https://other.gateway.example/v1");
+    await page.getByRole("button", { name: "Сохранить и проверить" }).click();
+    check(await page.getByText(/вставьте ключ заново/).isVisible(), "смена адреса без ключа: подсказка");
+    await page.getByRole("button", { name: "Отмена" }).click();
+    // проверка основного ключа: есть список моделей, модель найдена
+    await page.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).click();
+    await page.getByText(/Проверка прошла/).waitFor();
+    // удаление с подтверждением в интерфейсе
+    await page.getByRole("button", { name: "Удалить «Запасной шлюз»" }).click();
+    await page.getByText(/Удалить ключ «Запасной шлюз»\?/).waitFor();
+    await page.getByRole("button", { name: "Да, удалить" }).click();
+    await page.getByRole("article", { name: "Запасной шлюз" }).waitFor({ state: "detached" });
+    check(true, "ключ удален после подтверждения");
+  },
+
+  async adminReauth({ page, check, go, noYo, shot }) {
+    // Изменения без свежего входа: плашка и кнопка входа через обычный вход кабинета
+    await go("/?mock=admin&mock_login=1&mock_reauth=1");
+    await go("/admin/ai-keys");
+    await page.getByText("Для изменения ключей войдите заново.").first().waitFor();
+    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
+    await noYo("повторный вход");
+    await shot("22-admin-reauth");
+    await page.getByRole("button", { name: "Войти заново" }).click();
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/ai-keys");
+    await page.getByText("…a1b2").waitFor();
+    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+  },
+
+  async adminForbidden({ page, check, go, noYo }) {
+    // Клиент без роли: пункта нет, прямой заход уводит на главную (RequireAdmin)
+    await go("/?mock=connected&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    check((await nav.getByRole("link", { name: "Ключи ИИ" }).count()) === 0, "клиент не видит пункт «Ключи ИИ»");
+    check((await nav.getByRole("group", { name: "Админка" }).count()) === 0, "клиент не видит блок «Админка»");
+    await go("/admin/ai-keys");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(!page.url().includes("/admin"), "прямой заход клиента в /admin/ai-keys уводит на главную");
+    check((await page.getByText("…a1b2").count()) === 0, "ключей клиенту не показано");
+    await noYo("доступ запрещен");
+  },
+
   async articles({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/articles");
     await page.getByRole("heading", { name: "Блог" }).waitFor();

@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AdminBadge, Banner, EmptyState, PageHead } from "../ui/kit";
+import AiKeys from "./AiKeys";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
@@ -57,6 +58,7 @@ export default function AdminApp() {
   return (
     <Routes>
       <Route index element={<Navigate to="finance" replace />} />
+      <Route path="ai-keys" element={<AiKeys />} />
       {ADMIN_SCREENS.map((p) => (
         <Route key={p.path} path={`${p.path}/*`} element={<Stub plan={p} />} />
       ))}

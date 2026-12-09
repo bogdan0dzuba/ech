@@ -64,6 +64,9 @@ class AppUser(Base):
     __tablename__ = "app_user"
     __table_args__ = (
         CheckConstraint("platform_role IN ('client', 'admin', 'super_admin')", name="ck_app_user_role"),
+        # super_admin ровно один (docs/ADMIN.md, раздел 2, правило 1); миграция 0009
+        Index("uq_app_user_one_super_admin", "platform_role", unique=True,
+              postgresql_where="platform_role = 'super_admin'"),
     )
     id: Mapped[uuid.UUID] = _id()
     yandex_uid: Mapped[str] = mapped_column(String(64), unique=True)
@@ -330,6 +333,60 @@ class AuditLog(Base):
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                              nullable=True)
     actor_role: Mapped[str] = mapped_column(String(16))  # client, admin, system
+    action: Mapped[str] = mapped_column(String(64))
+    object_id: Mapped[str] = mapped_column(String(64), default="")
+    detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PlatformSecret(Base):
+    """Ключ внешнего сервиса компании (не клиента), который админ вводит в кабинете: сейчас только шлюз ИИ
+    (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009.
+
+    Ключ только зашифрованным (crypto.py, TOKEN_ENC_KEY вне базы); AAD связывает шифртекст с id строки и base_url:
+    смена адреса без нового ключа не расшифруется, поэтому сохраненный ключ нельзя отправить на другой адрес.
+    key_hint: последние 4 символа для узнавания, только если ключ не короче 20 символов.
+    """
+
+    __tablename__ = "platform_secret"
+    __table_args__ = (
+        UniqueConstraint("kind", "name", name="uq_platform_secret_kind_name"),
+        CheckConstraint("kind IN ('ai_gateway')", name="ck_platform_secret_kind"),
+        CheckConstraint("status IN ('unchecked', 'ok', 'unverified', 'failed')", name="ck_platform_secret_status"),
+        Index("uq_platform_secret_primary", "kind", unique=True, postgresql_where="is_primary"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    kind: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(64))
+    base_url: Mapped[str] = mapped_column(String(300))
+    model: Mapped[str] = mapped_column(String(200), default="")
+    key_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    key_hint: Mapped[str] = mapped_column(String(8), default="")
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default="unchecked")
+    check_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    check_claimed_at: Mapped[datetime | None] = _ts(nullable=True)  # предел «раз в 10 секунд», не дата итога
+    models_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model_found: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class PlatformAuditLog(Base):
+    """Журнал действий админов вне клиентов (ключи компании, позже роли). audit_log требует client_id, а эти
+    действия ничьи; клиент этот журнал не видит. Без значений ключей и ПДн: только имена, хосты и флаги."""
+
+    __tablename__ = "platform_audit_log"
+    __table_args__ = (Index("ix_platform_audit_log_at", "created_at"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                             nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(16))  # admin, super_admin, system
     action: Mapped[str] = mapped_column(String(64))
     object_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)

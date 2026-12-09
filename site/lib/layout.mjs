@@ -3,12 +3,26 @@ import { esc, html, raw } from './html.mjs';
 
 const NAV = [
   { href: '/#platforma', label: 'Платформа' },
-  { href: '/#otrasli', label: 'Отрасли' },
   { href: '/#dlya-kogo', label: 'Для кого' },
   { href: '/#ceny', label: 'Цены' },
   { href: '/kejs/lida/', label: 'Кейс' },
   { href: '/blog/', label: 'Блог' },
 ];
+
+// Меню «Отрасли» в шапке (как у AthenaHQ). Страниц отраслей пока нет: пункты без ссылок, это план разделов.
+const INDUSTRIES = [
+  ['Производство и B2B', ['Оборудование', 'Промышленные услуги', 'Оптовые поставки', 'Логистика']],
+  ['Дом и стройка', ['Ремонт и строительство', 'Мебель и кухни на заказ', 'Окна и двери', 'Инженерные системы']],
+  ['Услуги', ['Юристы и бухгалтерия', 'Медицина и клиники', 'Обучение', 'Услуги для бизнеса']],
+  ['Торговля и город', ['Интернет-магазины', 'Авто и сервис', 'Рестораны и салоны', 'Несколько филиалов']],
+];
+
+function industriesMenu() {
+  const cols = INDUSTRIES.map(([h, items]) => html`<div class="mega-col"><p class="mega-h">${h}</p><ul>${items.map((x) => html`<li>${x}</li>`)}</ul></div>`);
+  return html`<details class="nav-dd"><summary>Отрасли</summary><div class="mega"><div class="mega-grid">${cols}</div>
+<div class="mega-card"><p class="mega-k">Бесплатный аудит</p><p>Покажем, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p><a class="btn btn-accent btn-small" href="/#audit">Получить аудит</a></div>
+<p class="mega-foot">Страницы по отраслям готовим. Медицина, право и финансы только с проверкой специалистом с вашей стороны.</p></div></details>`;
+}
 
 export function abs(path) {
   return SITE.url + path;
@@ -86,7 +100,7 @@ ${metrika()}
 <a class="skip" href="#main">К содержанию</a>
 <header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 11h14M9 16h10M9 21h14" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg><span>Echo AI</span></a>
-<nav class="nav" aria-label="Основное">${navLinks.join('')}</nav>
+<nav class="nav" aria-label="Основное">${navLinks[0]}${industriesMenu()}${navLinks.slice(1).join('')}</nav>
 <div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
 </div></div></header>
 <main id="main">

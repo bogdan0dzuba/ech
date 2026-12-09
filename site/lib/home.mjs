@@ -53,45 +53,76 @@ function featureSwitch(group, label, items, { reverse = false } = {}) {
 }
 
 // Пересечение: какие сайты-источники попадают в ответы каких нейросетей. Иллюстрация, данные условные.
+// Потоки рисуются при появлении на экране (site.js добавляет .in), потоки «вашего сайта» переливаются.
 function sankey() {
   const left = [
-    { name: 'ваш-сайт.ru', you: true }, { name: 'konkurent.ru' }, { name: 'spravochnik.ru' },
-    { name: 'dzen.ru' }, { name: 'otzyvy.ru' }, { name: 'vc.ru' },
+    { name: 'ваш-сайт.ru', you: true }, { name: 'konkurent.ru', comp: true }, { name: 'spravochnik.ru' },
+    { name: 'dzen.ru' }, { name: 'konkurent-2.ru', comp: true }, { name: 'otzyvy.ru' }, { name: 'vc.ru' }, { name: 'forum.ru' },
   ];
-  const right = ['Алиса', 'ГигаЧат', 'ChatGPT', 'DeepSeek'];
+  const right = ['Алиса', 'ГигаЧат', 'ChatGPT', 'Claude', 'DeepSeek', 'Perplexity'];
   // [источник, нейросеть, толщина]
-  const links = [[0, 0, 7], [0, 2, 4], [1, 0, 10], [1, 1, 8], [1, 2, 9], [2, 0, 9], [2, 1, 6], [2, 3, 5], [3, 0, 8], [3, 1, 7], [4, 2, 6], [4, 3, 6], [5, 2, 7], [5, 3, 4]];
-  const ly = (i) => 34 + i * 52;
-  const ry = (j) => 60 + j * 72;
-  const paths = links.map(([a, b, w]) => {
+  const links = [[0, 0, 9], [0, 2, 6], [1, 0, 12], [1, 1, 9], [1, 2, 10], [2, 0, 10], [2, 1, 8], [2, 3, 6], [3, 0, 9], [3, 1, 8],
+    [4, 2, 7], [4, 5, 6], [5, 2, 6], [5, 4, 7], [6, 4, 5], [6, 5, 8], [7, 5, 6], [7, 1, 4], [3, 3, 4], [6, 3, 5], [1, 3, 7]];
+  const ly = (i) => 30 + i * 46;
+  const ry = (j) => 44 + j * 60;
+  const cls = (n) => (n.you ? 'you' : n.comp ? 'comp' : 'oth');
+  const paths = links.map(([a, b, w], k) => {
     const y1 = ly(a); const y2 = ry(b);
-    const cls = left[a].you ? 'sk-you' : 'sk';
-    return `<path class="${cls}" d="M150 ${y1} C 260 ${y1}, 300 ${y2}, 410 ${y2}" stroke-width="${w}"/>`;
+    const d = `M172 ${y1} C 300 ${y1}, 330 ${y2}, 452 ${y2}`;
+    return `<path class="sk sk-${cls(left[a])}" d="${d}" stroke-width="${w}" pathLength="1" style="--i:${k}"/>${left[a].you ? `<path class="sk-flow" d="${d}" pathLength="1" style="--i:${k}"/>` : ''}`;
   }).join('');
-  const lnodes = left.map((n, i) => `<rect x="142" y="${ly(i) - 14}" width="8" height="28" rx="3" class="${n.you ? 'nd-you' : 'nd'}"/><text x="132" y="${ly(i) + 5}" text-anchor="end" class="${n.you ? 'tx-you' : 'tx'}">${n.name}</text>`).join('');
-  const rnodes = right.map((n, j) => `<rect x="410" y="${ry(j) - 22}" width="8" height="44" rx="3" class="nd-ai"/><text x="430" y="${ry(j) + 5}" class="tx-ai">${n}</text>`).join('');
-  return raw(`<svg class="sankey" viewBox="0 0 540 330" role="img" aria-label="Иллюстрация: какие сайты попадают в ответы каких нейросетей">${paths}${lnodes}${rnodes}</svg>`);
+  const lnodes = left.map((n, i) => `<rect x="164" y="${ly(i) - 13}" width="8" height="26" rx="3" class="nd nd-${cls(n)}"/><text x="154" y="${ly(i) + 5}" text-anchor="end" class="tx tx-${cls(n)}">${n.name}</text>`).join('');
+  const rnodes = right.map((n, j) => `<rect x="452" y="${ry(j) - 22}" width="8" height="44" rx="3" class="nd-ai"/><text x="472" y="${ry(j) + 5}" class="tx-ai">${n}</text>`).join('');
+  return raw(`<svg class="sankey" viewBox="0 0 590 380" role="img" aria-label="Иллюстрация: какие сайты попадают в ответы каких нейросетей">${paths}${lnodes}${rnodes}</svg>`);
+}
+
+// Блок «Пересечение» как у AthenaHQ: таблица источников позади, карта потоков впереди, выноска.
+function crossBlock() {
+  return html`<div class="cross">
+<div class="cross-art"><div class="glow" aria-hidden="true"></div>
+<div class="mock cross-table"><div class="mock-h"><b>Источники</b><span>вопросы ниши · 14 дней</span></div>
+<table class="mt"><thead><tr><th>#</th><th>Сайт</th><th>Кто</th><th>Доля</th></tr></thead><tbody>
+<tr><td>1</td><td>spravochnik.ru</td><td><i class="tag">сторонний</i></td><td>31%</td></tr>
+<tr><td>2</td><td>konkurent.ru</td><td><i class="tag tag-c">конкурент</i></td><td>24%</td></tr>
+<tr><td>3</td><td>dzen.ru</td><td><i class="tag">сторонний</i></td><td>17%</td></tr>
+<tr class="you"><td>4</td><td>ваш-сайт.ru</td><td><i class="tag tag-y">вы</i></td><td>9%</td></tr>
+<tr><td>5</td><td>konkurent-2.ru</td><td><i class="tag tag-c">конкурент</i></td><td>8%</td></tr>
+</tbody></table></div>
+<div class="callout callout-cross">Вас цитируют 2 нейросети из 6</div>
+<div class="mock cross-map">${sankey()}<p class="mock-cap">Пример экрана, данные условные. Раздел в разработке.</p></div>
+</div>
+<div class="cross-copy"><p class="eyebrow">Пересечение</p><h2>Узнайте, кто попадает в ответы нейросетей</h2>
+<p class="lead">Карта показывает, какие сайты Алиса, ГигаЧат, ChatGPT и Claude берут за источник по вопросам вашей ниши: вы, конкуренты, справочники, Дзен.</p>
+<ul class="cross-list">
+<li><b>Где вас уже читают</b><span>Какие нейросети цитируют ваш сайт и по каким вопросам.</span></li>
+<li><b>Где конкуренты сильнее</b><span>Вы добавляете конкурентов и видите, в каких ответах они есть, а вас нет.</span></li>
+<li><b>Куда идти дальше</b><span>Темы статей и площадки, которые ближе всего к источникам ответа.</span></li>
+</ul>
+<p class="small faint">Раздел в разработке. Трафик конкурентов не видим и не обещаем: только кого цитируют нейросети.</p>
+</div>
+</div>`;
 }
 
 const PLATFORM = [
   {
-    id: 'istochniki', icon: 'sources', soon: true, title: 'Источники ответов',
-    text: 'Какие сайты нейросети цитируют по вопросам вашей ниши: вы, конкуренты, справочники.',
-    screen: html`<div class="mock"><div class="mock-h"><b>Источники</b><span>вопросы ниши · 14 дней</span></div>
-<table class="mt"><thead><tr><th>#</th><th>Сайт</th><th>Кто</th><th>Доля цитирований</th></tr></thead><tbody>
-<tr><td>1</td><td>spravochnik.ru</td><td><i class="tag">сторонний</i></td><td><span class="mbar" style="--w:78%"></span></td></tr>
-<tr><td>2</td><td>konkurent.ru</td><td><i class="tag tag-c">конкурент</i></td><td><span class="mbar" style="--w:61%"></span></td></tr>
-<tr><td>3</td><td>dzen.ru</td><td><i class="tag">сторонний</i></td><td><span class="mbar" style="--w:44%"></span></td></tr>
-<tr class="you"><td>4</td><td>ваш-сайт.ru</td><td><i class="tag tag-y">вы</i></td><td><span class="mbar mbar-y" style="--w:22%"></span></td></tr>
-<tr><td>5</td><td>otzyvy.ru</td><td><i class="tag">сторонний</i></td><td><span class="mbar" style="--w:18%"></span></td></tr>
-</tbody></table>
-<div class="callout">Вы только на 4-м месте из 5 источников</div>
+    id: 'konkurenty', icon: 'sources', soon: true, title: 'Ваши конкуренты',
+    text: 'Вы сами добавляете конкурентов и видите, кого из вас нейросети упоминают чаще.',
+    screen: html`<div class="mock"><div class="mock-h"><b>Конкуренты</b><span>ваш-сайт.ru</span></div>
+<ul class="ml">
+<li><span>ваш-сайт.ru <i class="tag tag-y">вы</i></span><span class="mbar mbar-y" style="--w:22%"></span></li>
+<li><span>konkurent.ru <i class="tag tag-c">конкурент</i></span><span class="mbar" style="--w:61%"></span></li>
+<li><span>konkurent-2.ru <i class="tag tag-c">конкурент</i></span><span class="mbar" style="--w:35%"></span></li>
+<li class="ml-add"><span>+ Добавить конкурента</span><em class="st">адрес сайта</em></li>
+</ul>
 <p class="mock-cap">Пример экрана, данные условные. Раздел в разработке.</p></div>`,
   },
   {
-    id: 'peresechenie', icon: 'flow', soon: true, title: 'Пересечение источников и нейросетей',
-    text: 'Какой сайт попадает в ответы какой нейросети. Видно, где вас уже читают и куда идти дальше.',
-    screen: html`<div class="mock"><div class="mock-h"><b>Пересечение</b><span>сайты → нейросети</span></div>${sankey()}<p class="mock-cap">Пример экрана, данные условные. Раздел в разработке.</p></div>`,
+    id: 'dolya', icon: 'flow', soon: true, title: 'Доля упоминаний по нейросетям',
+    text: 'Как часто каждая нейросеть называет вас и конкурентов в ответах на вопросы вашей ниши.',
+    screen: html`<div class="mock"><div class="mock-h"><b>Доля упоминаний</b><span>вы · конкуренты</span></div>
+<div class="sov">${['Алиса', 'ГигаЧат', 'ChatGPT', 'Claude', 'DeepSeek', 'Perplexity'].map((n, i) => html`<div class="sov-col"><div class="sov-bars"><i class="sov-y" style="--h:${[34, 12, 22, 18, 8, 15][i]}%"></i><i class="sov-c" style="--h:${[58, 66, 47, 44, 52, 40][i]}%"></i></div><span>${n}</span></div>`)}</div>
+<p class="sov-legend"><i class="sov-y"></i>вы <i class="sov-c"></i>конкуренты</p>
+<p class="mock-cap">Пример экрана, данные условные. Раздел в разработке.</p></div>`,
   },
   {
     id: 'roboty', icon: 'robot', title: 'Доступность для роботов',
@@ -189,24 +220,16 @@ ${r.bars !== false ? html`<div class="r-bars" aria-hidden="true"><span style="--
 <p class="r-n">${r.note}</p></li>`)}</ul>`;
 }
 
-const NICHES = [
-  ['Производство и оборудование', 'Расчеты, таблицы подбора, сравнения моделей'],
-  ['Строительство и ремонт', 'Сметы, сроки, материалы, ответы на частые вопросы'],
-  ['Мебель и интерьер на заказ', 'Материалы, размеры, из чего складывается цена'],
-  ['Услуги для бизнеса', 'Как устроена услуга, чек-листы, примеры документов'],
-  ['Интернет-магазины', 'Гиды по выбору, сравнения, уход и совместимость'],
-  ['Медицина, право, финансы', 'Только с проверкой специалистом с вашей стороны'],
-];
 
 const FAQ = [
-  ['Что такое GEO и чем оно отличается от SEO?', 'SEO помогает странице попасть в поисковую выдачу. GEO помогает сайту попасть в ответ нейросети: Алисы, ГигаЧата, ChatGPT. Нейросети отвечают по страницам, которые могут прочитать и которым доверяют, поэтому основа одна: полезные статьи с фактами, источниками и понятной структурой.'],
+  ['Что такое GEO и чем оно отличается от SEO?', 'SEO помогает странице попасть в поисковую выдачу. GEO помогает сайту попасть в ответ нейросети: Алисы, ГигаЧата, ChatGPT, Claude. Нейросети отвечают по страницам, которые могут прочитать и которым доверяют, поэтому основа одна: полезные статьи с фактами, источниками и понятной структурой.'],
   ['Что входит в бесплатный аудит?', 'Проверка того, что видно снаружи: доступность и HTTPS, robots.txt и метатеги, карта сайта, Яндекс Метрика, движок сайта и способ публикации. Аудит придет на почту, которую вы укажете.'],
   ['Почему нужна корпоративная почта?', 'По домену почты мы понимаем, какой сайт проверить, и отправляем аудит человеку из компании. С личной почтой форма попросит адрес сайта.'],
   ['Сколько это стоит?', 'Стоимость зависит от сайта и каналов, поэтому называем ее после бесплатного аудита. До этого вы ничего не платите.'],
   ['Сколько статей в месяц?', 'Столько, сколько в вашем тарифе. В план входят только темы, которые прошли проверку: слабую статью ради числа не публикуем.'],
   ['Кто пишет статьи?', 'Черновик готовит нейросеть по вашему брифу, затем статья проходит проверки на пользу, факты, цены и повторы. Факты берем только из брифа, цены только из вашего файла цен. Публикуется только то, что вы согласовали.'],
   ['Куда публикуются статьи?', 'На ваш сайт: WordPress напрямую, для Тильды и сайтов без такой возможности на блог на поддомене. Анонсы идут в Telegram, ВКонтакте, MAX, Одноклассники, Дзен, VC.ru и на другие площадки. Telegram уже работает автоматически, ВКонтакте, MAX и Одноклассники подключаем, в Дзен и VC.ru пока публикуем вручную.'],
-  ['Видно ли, как я выгляжу в нейросетях против конкурентов?', 'Это раздел «Источники» и «Пересечение», он в разработке. Мы покажем, какие сайты нейросети цитируют по вопросам вашей ниши. Трафик конкурентов мы не видим и не обещаем.'],
+  ['Видно ли, как я выгляжу в нейросетях против конкурентов?', 'Это разделы «Ваши конкуренты», «Доля упоминаний по нейросетям» и «Пересечение», они в разработке. Мы покажем, какие сайты нейросети цитируют по вопросам вашей ниши. Трафик конкурентов мы не видим и не обещаем.'],
   ['Вы гарантируете рост позиций или трафика?', 'Нет. Позиции, трафик и упоминания в нейросетях зависят не только от нас. Мы обещаем понятный процесс и честный замер.'],
   ['Где хранятся мои данные и доступы?', 'На сервере в России. Доступы к площадкам хранятся зашифрованными, отозвать их можно в любой момент.'],
 ];
@@ -227,19 +250,23 @@ export function homePage(posts) {
 <section class="hero-home"><div class="wrap hero-grid">
 <p class="pill">SEO и GEO для бизнеса · сервис запускается, набираем первых клиентов</p>
 <h1>Станьте брендом, которому <span class="grad">доверяет ИИ</span></h1>
-<p class="lead">Покупатели все чаще спрашивают Алису, ГигаЧат и ChatGPT. Echo AI готовит экспертные статьи для вашего сайта и каналов, публикует их и показывает, видят ли вас поиск и нейросети.</p>
+<p class="lead">Покупатели все чаще спрашивают Алису, ГигаЧат, ChatGPT и Claude. Echo AI готовит экспертные статьи для вашего сайта и каналов, публикует их и показывает, видят ли вас поиск и нейросети.</p>
 ${auditForm('audit')}
 ${heroVisual()}
 </div></section>
 
 <section class="strip" aria-label="Где ищут ответы"><div class="wrap">
 <p class="strip-h">Готовим сайт к ответам поиска и нейросетей</p>
-<ul class="names"><li>Яндекс</li><li>Алиса</li><li>ГигаЧат</li><li>ChatGPT</li><li>DeepSeek</li><li>Perplexity</li><li>Google</li></ul>
+<div class="marquee"><ul class="names"><li>Яндекс</li><li>Алиса</li><li>ГигаЧат</li><li>ChatGPT</li><li>Claude</li><li>DeepSeek</li><li>Perplexity</li><li>Gemini</li><li>Google</li></ul><ul class="names" aria-hidden="true"><li>Яндекс</li><li>Алиса</li><li>ГигаЧат</li><li>ChatGPT</li><li>Claude</li><li>DeepSeek</li><li>Perplexity</li><li>Gemini</li><li>Google</li></ul></div>
 </div></section>
 
 <section id="platforma" class="sec"><div class="wrap">
-<div class="sec-intro"><p class="eyebrow">Видимость</p><h2>Узнайте, что формирует ответ нейросети</h2><p class="lead">Какие сайты нейросети берут за источник, где среди них вы и конкуренты, и открыт ли ваш сайт для роботов.</p></div>
+<div class="sec-intro"><p class="eyebrow">Видимость</p><h2>Узнайте, что формирует ответ нейросети</h2><p class="lead">Где среди ответов нейросетей вы и ваши конкуренты, и открыт ли ваш сайт для роботов.</p></div>
 ${featureSwitch('platforma', 'Возможности видимости', PLATFORM)}
+</div></section>
+
+<section id="peresechenie" class="sec sec-cross"><div class="wrap">
+${crossBlock()}
 </div></section>
 
 <section id="kontent" class="sec sec-alt"><div class="wrap">
@@ -267,11 +294,6 @@ ${rolesBlock()}
 <header class="sec-head"><p class="eyebrow">Кейс</p><h2>Проверили на собственном сайте</h2><p class="muted">lida-ai.ru, проект основателя Echo AI, а не клиент. Данные на ${SITE.caseDate}, контрольной группы нет, поэтому эффект сервиса не заявляем.</p></header>
 ${resultsBlock()}
 <p class="center"><a class="link-arrow" href="/kejs/lida/">Весь кейс с источниками и оговорками</a></p>
-</div></section>
-
-<section id="otrasli" class="sec sec-alt"><div class="wrap">
-<header class="sec-head"><p class="eyebrow">Отрасли</p><h2>Для бизнеса, которому есть что объяснить</h2><p class="muted">Лучше всего работает там, где клиенту нужно разобраться перед покупкой.</p></header>
-<ul class="niches">${NICHES.map(([t, d]) => html`<li><h3>${t}</h3><p>${d}</p></li>`)}</ul>
 </div></section>
 
 <section id="ceny" class="sec"><div class="wrap">

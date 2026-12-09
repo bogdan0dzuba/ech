@@ -57,6 +57,27 @@
     });
   });
 
+  // Карта «Пересечение» рисует потоки, когда попадает на экран.
+  // Пути прячутся только после sk-ready: без скрипта карта видна сразу.
+  Array.prototype.forEach.call(document.querySelectorAll('.sankey'), function (svg) {
+    if (!('IntersectionObserver' in window)) return;
+    svg.classList.add('sk-ready');
+    var io = new IntersectionObserver(function (es) {
+      if (es[0].isIntersecting) { svg.classList.add('in'); io.disconnect(); }
+    }, { threshold: 0.25 });
+    io.observe(svg);
+  });
+
+  // Меню «Отрасли»: закрывать по клику вне меню, по Escape и после выбора ссылки.
+  Array.prototype.forEach.call(document.querySelectorAll('.nav-dd'), function (dd) {
+    document.addEventListener('click', function (e) {
+      if (dd.open && (!dd.contains(e.target) || (e.target.closest && e.target.closest('.mega a')))) dd.open = false;
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && dd.open) { dd.open = false; dd.querySelector('summary').focus(); }
+    });
+  });
+
   // Бесплатные почтовые домены: по ним сайт компании не определить, спрашиваем адрес сайта.
   var FREE = ['gmail.com', 'googlemail.com', 'yandex.ru', 'yandex.com', 'yandex.by', 'yandex.kz', 'ya.ru', 'mail.ru', 'bk.ru', 'inbox.ru', 'list.ru', 'internet.ru', 'rambler.ru', 'lenta.ru', 'autorambler.ru', 'myrambler.ru', 'ro.ru', 'icloud.com', 'me.com', 'mac.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'aol.com', 'zoho.com', 'tut.by', 'ukr.net', 'qip.ru', 'pm.me'];
   // Домен: латиница, кириллица (.рф) или punycode (xn--).

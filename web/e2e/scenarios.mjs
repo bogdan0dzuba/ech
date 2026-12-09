@@ -183,4 +183,71 @@ export const scenarios = {
     await go("/?connected=1");
     await page.getByText(/Яндекс подключен/).waitFor();
   },
+
+  async articles({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/?mock=connected&mock_login=1");
+    await go("/articles");
+    await page.getByRole("heading", { name: "Блог" }).waitFor();
+    await page.getByText("2 статьи ждут вашего решения").waitFor();
+    check(true, "счетчик статей на утверждение");
+    await noOverflow("блог");
+    await noYo("блог");
+    await shot("12-articles");
+    await page.getByRole("tab", { name: /Опубликованные/ }).click();
+    check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованные»");
+    await page.getByRole("tab", { name: /Ждут решения/ }).click();
+    await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
+    await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
+    await noOverflow("статья");
+    await noYo("статья");
+    await shot("13-article");
+    await page.getByRole("button", { name: "Попросить правки" }).click();
+    await page.getByRole("button", { name: "Отправить правки" }).click();
+    check(await page.getByText(/Напишите комментарий/).isVisible(), "правки без комментария не уходят");
+    await page.locator("#dec-comment").fill("Добавьте пример расчета для цеха");
+    await page.getByRole("button", { name: "Отправить правки" }).click();
+    await page.getByText("Отправлена на правки").first().waitFor();
+    check(await page.getByText("Добавьте пример расчета для цеха").isVisible(), "комментарий виден");
+    check((await page.getByRole("button", { name: "Утвердить" }).count()) === 0, "после решения кнопок решения нет");
+    await go("/articles");
+    await page.getByRole("link", { name: /Как выбрать приточную/ }).click();
+    await page.getByRole("button", { name: "Утвердить" }).click();
+    await page.getByText("Утверждена").first().waitFor();
+    await go("/articles/net-takoj");
+    await page.getByText("Такой статьи нет").waitFor();
+  },
+
+  async adminHidden({ page, check, go }) {
+    const scripts = [];
+    page.on("response", (r) => { if (r.url().endsWith(".js") || r.url().includes(".tsx") || r.url().includes(".ts?")) scripts.push(r.url()); });
+    await go("/?mock=connected&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check((await page.getByText("Админка").count()) === 0, "клиент не видит пункты админки");
+    await go("/admin/finance");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(!page.url().includes("/admin"), "клиент с адреса админки уходит на обзор");
+    check(!scripts.some((u) => /admin/i.test(u.replace(/^https?:\/\/[^/]+/, ""))), `клиент не скачивает код админки: ${scripts.filter((u) => /admin/i.test(u)).join(", ")}`);
+  },
+
+  async admin({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const mobile = await page.locator(".burger").isVisible();
+    if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const group = page.getByRole("group", { name: "Админка" });
+    await group.waitFor();
+    check(await group.getByText("Админ", { exact: true }).isVisible(), "у админки есть значок «Админ», не только цвет");
+    await group.getByRole("link", { name: "Финансы" }).click();
+    await page.getByRole("heading", { name: "Финансы" }).waitFor();
+    check(await page.getByText("Нет данных").first().isVisible(), "раздел честно пишет «нет данных»");
+    await noOverflow("админка");
+    await noYo("админка");
+    await shot("14-admin");
+    const color = await page.locator(".admin-page").evaluate((el) => getComputedStyle(el).borderTopColor);
+    check(color === "rgb(180, 83, 9)", `янтарный цвет админки #B45309, а сейчас ${color}`);
+    await go("/admin/users");
+    await page.getByRole("heading", { name: "Пользователи" }).waitFor();
+    await go("/admin/neizvestno");
+    await page.getByRole("heading", { name: "Финансы" }).waitFor();
+  },
 };

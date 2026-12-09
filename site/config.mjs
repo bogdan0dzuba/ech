@@ -8,9 +8,10 @@ function normTelegram(v) {
   throw new Error('CONTACT_TELEGRAM: нужен https://t.me/имя или @имя');
 }
 
-function normEndpoint(v) {
+function normApi(v) {
   if (!v) return '';
-  if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[A-Za-z0-9/_-]*)?$/.test(v)) throw new Error('AUDIT_ENDPOINT: нужен https-адрес без параметров');
+  // Только адрес сервера (https://api.echo-ai.tech), без пути и параметров: пути задает site.js.
+  if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) throw new Error('AUDIT_API: нужен https-адрес сервера без пути, например https://api.echo-ai.tech');
   return v;
 }
 
@@ -30,12 +31,15 @@ export const SITE = {
     email: env.CONTACT_EMAIL || '',
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
-  // Прием заявок на бесплатный аудит (форма на главной). Пусто = форма ничего не отправляет и честно
-  // предлагает написать на почту. Адрес задается при сборке, когда на сервере есть прием заявок.
-  auditEndpoint: normEndpoint(env.AUDIT_ENDPOINT || ''),
-  // Тексты юриста для формы аудита: подпись согласия (обычный текст) и абзац политики (HTML).
-  // Пока пусто: на странице заметная заглушка, а включить прием заявок (AUDIT_ENDPOINT) сборка не даст.
+  // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API = адрес сервера проверки.
+  // Пусто = форма ничего не отправляет и честно говорит, что проверка скоро откроется.
+  auditApi: normApi(env.AUDIT_API || ''),
+  // Согласие на обработку контакта (Telegram или телефон) для полного отчета: отдельный документ /soglasie/
+  // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
+  // та же, что lead.consent_version на сервере. Пока пусто: окно контакта не показывается, контакты не собираем.
+  // auditPrivacy = абзац политики о форме (HTML).
   auditConsent: '',
+  auditConsentVersion: '',
   auditPrivacy: '',
   operator: env.OPERATOR_NAME || '', // ФИО самозанятого/ИП или название организации
   operatorInn: env.OPERATOR_INN || '',
@@ -44,8 +48,12 @@ export const SITE = {
 };
 
 export function requireForAudit() {
-  if (SITE.auditEndpoint && (!SITE.auditConsent || !SITE.auditPrivacy)) {
-    throw new Error('AUDIT_ENDPOINT задан, но нет текстов юриста: SITE.auditConsent и SITE.auditPrivacy в config.mjs');
+  const parts = [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy].filter(Boolean).length;
+  if (parts && parts < 3) {
+    throw new Error('Согласие для формы аудита заполнено не полностью: нужны SITE.auditConsent, auditConsentVersion и auditPrivacy');
+  }
+  if (SITE.auditConsentVersion && !/^\d{4}-\d{2}-\d{2}$/.test(SITE.auditConsentVersion)) {
+    throw new Error('SITE.auditConsentVersion: нужна дата ГГГГ-ММ-ДД');
   }
 }
 

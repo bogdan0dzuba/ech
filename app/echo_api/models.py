@@ -151,6 +151,11 @@ class Site(Base):
     __table_args__ = (
         UniqueConstraint("client_id", name="uq_site_client"),
         CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')", name="ck_site_engine"),
+        CheckConstraint(
+            "wm_state IS NULL OR wm_state IN "
+            "('NONE', 'IN_PROGRESS', 'VERIFIED', 'VERIFICATION_FAILED', 'INTERNAL_ERROR')",
+            name="ck_site_wm_state",
+        ),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -158,6 +163,13 @@ class Site(Base):
     engine: Mapped[str] = mapped_column(String(16), default="unknown")
     metrika_counter_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     webmaster_host_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # подтверждение прав в Вебмастере (Issue #113): NULL = «нет данных», в ноль и «не подтвержден» не превращается
+    wm_state: Mapped[str | None] = mapped_column(String(24), nullable=True)  # verification_state Яндекса
+    wm_method: Mapped[str | None] = mapped_column(String(12), nullable=True)  # verification_type Яндекса
+    wm_uin: Mapped[str | None] = mapped_column(String(128), nullable=True)  # код подтверждения (на сайте он публичный)
+    wm_fail_reason: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    wm_checked_at: Mapped[datetime | None] = _ts(nullable=True)  # когда мы последний раз прочли состояние у Яндекса
+    wm_last_call_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты вызовов Вебмастера
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -172,7 +184,7 @@ class Brief(Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
 
-# ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43) ----------
+# ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 45) ----------
 
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"
 CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen')"

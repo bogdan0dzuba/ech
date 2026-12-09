@@ -984,7 +984,7 @@ def test_resolve_rejects_url_with_newline(db):
         c.resolve_unknown(db, cid, p.id, "published", user_id=None, role="admin", now=T0, url="https://k.ru/p\n")
 
 
-# ---------- Telegram через публикатор (решение 44: адаптер без состояния) ----------
+# ---------- Telegram через публикатор (решение 45: адаптер без состояния) ----------
 
 def _tg_setup(db, script=()):
     from test_telegram_publisher import TEMPLATE, TOKEN, FakeTelegram

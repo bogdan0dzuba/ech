@@ -37,6 +37,7 @@ from echo_api.models import Client, Connection, now
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
 REFRESH_EVERY = 90 * 86400  # обновлять, если Яндекс не выдавал токены столько времени
 FAILS_TO_ALERT = 3  # прогонов подряд с недоступным Яндексом до оповещения
+MASS_MIN = 3  # предохранитель: от стольких отказов API за прогон и больше половины проверенных статусы не меняем
 LOCK_KEY = 111_000_111  # pg_advisory_lock: один прогон за раз
 MAX_LINES = 40
 
@@ -53,10 +54,12 @@ REASON_TEXT = {
 
 @dataclass
 class Result:
-    """kind: ok, expiring, needs_action, unavailable, app_rejected, unreadable, error, revoked, skipped."""
+    """kind: ok, expiring, needs_action, api_rejected (отказ API после обновления, статус ставит прогон),
+    unavailable, app_rejected, unreadable, error, revoked, skipped. used: шифртекст отвергнутого токена."""
 
     kind: str
     days_left: int | None = None
+    used: bytes | None = None
 
 
 def _since(conn: Connection) -> float:
@@ -96,9 +99,8 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
             token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected)
             db.rollback()
             state = api.check(token)
-            if state == "token_rejected" and not conns.mark_needs_action(db, conn, "api_rejected", used=used):
-                status = _status_now(db, conn_id)
-                return Result("revoked" if status == "revoked" else "skipped")  # отозвано или подключено заново
+            if state == "token_rejected":  # статус ставит прогон: при массовом отказе это сбой у нас (_settle)
+                return Result("api_rejected", used=used)
     except conns.TemporaryError as e:
         return Result("app_rejected" if e.app else "unavailable")
     except crypto.KeyUnavailable:
@@ -113,8 +115,6 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         return Result({"revoked": "revoked", "needs_action": "needs_action"}.get(status, "skipped"))
     finally:
         db.rollback()
-    if state == "token_rejected":
-        return Result("needs_action")
     if state != "ok":
         return Result("unavailable")
     db.refresh(conn)
@@ -166,7 +166,7 @@ def decide(db: Session, conn_id, result: Result):
         new = "unavailable" if failures >= FAILS_TO_ALERT else old
     elif result.kind == "ok":
         new = None
-    else:  # app_rejected, skipped: о сбое у нас общее сообщение, по клиенту ничего не меняем
+    else:  # app_rejected, api_rejected (массовый), skipped: о сбое у нас общее сообщение, по клиенту ничего не меняем
         new = old
     if new == old:
         return None, old, new
@@ -185,6 +185,15 @@ def decide(db: Session, conn_id, result: Result):
     return "- %s: %s" % (slug, line), old, new
 
 
+def _settle(db: Session, conn_id, result: Result) -> Result:
+    """Отказ API подтвержден и не массовый: «нужно действие», если в строке все еще отвергнутый токен."""
+    conn = db.get(Connection, conn_id, populate_existing=True)
+    if conn is not None and conns.mark_needs_action(db, conn, "api_rejected", used=result.used):
+        return Result("needs_action")
+    status = _status_now(db, conn_id)
+    return Result("revoked" if status == "revoked" else "skipped")  # отозвано или подключено заново
+
+
 def _set_alert(db: Session, conn_id, old, new):
     db.execute(
         update(Connection)
@@ -192,6 +201,13 @@ def _set_alert(db: Session, conn_id, old, new):
         .values(alert_kind=new)
     )
     db.commit()
+
+
+def _note(db: Session, conn_id, result: Result, items: list):
+    record(db, conn_id, result)
+    line, old, new = decide(db, conn_id, result)
+    if line is not None:
+        items.append((line, (conn_id, old, new)))
 
 
 def run(factory, gateway, api, notify=alerts.send) -> Counter:
@@ -215,6 +231,7 @@ def _run(factory, gateway, api, notify) -> Counter:
         query = select(Connection.id).where(Connection.status != "revoked").order_by(Connection.created_at)
         ids = db.scalars(query).all()
     items = []  # (строка или "" для тихой отметки, (id, прежний, новый))
+    pending = []  # отказы API: статус ставится после прогона, если отказ не массовый
     for conn_id in ids:
         with factory() as db:
             try:
@@ -228,17 +245,31 @@ def _run(factory, gateway, api, notify) -> Counter:
                 db.rollback()
                 log.error("Проверка подключения %s: ошибка %s", conn_id, type(e).__name__)
                 result = Result("error")
+            if result.kind == "api_rejected":
+                pending.append((conn_id, result))
+                continue
             counts[result.kind] += 1
-            record(db, conn_id, result)
-            line, old, new = decide(db, conn_id, result)
-            if line is not None:
-                items.append((line, (conn_id, old, new)))
+            _note(db, conn_id, result, items)
+    checked = sum(counts[k] for k in ("ok", "expiring", "unavailable", "app_rejected", "unreadable", "error"))
+    mass = len(pending) >= MASS_MIN and len(pending) * 2 > checked + len(pending)
+    for conn_id, result in pending:
+        with factory() as db:
+            if mass:  # Метрика или Вебмастер отказали большинству сразу: похоже на сбой у нас, клиентов не трогаем
+                counts["api_rejected_held"] += 1
+            else:
+                result = _settle(db, conn_id, result)
+                counts[result.kind] += 1
+            _note(db, conn_id, result, items)
     head = ["Echo AI, подключения Яндекса:"]
+    if mass:
+        head.append("- Метрика или Вебмастер отклоняют токены у %d из %d проверенных подключений: похоже на сбой у нас "
+                    "или у Яндекса, статусы клиентов не меняли. Проверьте приложение на oauth.yandex.ru."
+                    % (len(pending), checked + len(pending)))
     if counts["app_rejected"]:
         head.append("- Яндекс отклоняет наше приложение у %d подключений (invalid_client или unauthorized_client): "
                     "проверьте YANDEX_CLIENT_SECRET и приложение на oauth.yandex.ru. Статусы клиентов не меняли."
                     % counts["app_rejected"])
-    body, marks, left = list(head), [], 0
+    body, marks, left = list(head), [], 0  # строки сбоев у нас повторяются каждый прогон, пока сбой есть (решение 44)
     for line, mark in items:
         if not line:
             marks.append(mark)  # отметка без сообщения (клиент сам отключил)

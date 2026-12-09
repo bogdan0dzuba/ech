@@ -130,6 +130,11 @@ def refresh(db: Session, conn: Connection, gateway, needed) -> tuple[str, bytes]
         conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, cid, PROVIDER, "refresh")
     conn.expires_at = _dt(tokens.expires_at)
     conn.updated_at = conn.refreshed_at = now()
+    if tokens.scope is not None and not set(y.SCOPES) <= set(tokens.scope.split()) and conn.status == "active":
+        # права урезаны: новые токены сохраняем (старый refresh-токен мог стать недействительным), клиента просим
+        # подключиться заново; строка под блокировкой и перечитана, поэтому запись по объекту здесь безопасна
+        conn.status, conn.reason = "needs_action", "scopes_missing"
+        conn.scopes = " ".join(sorted(set(tokens.scope.split())))
     db.commit()
     return tokens.access_token, blob
 

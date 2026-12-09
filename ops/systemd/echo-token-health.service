@@ -11,10 +11,13 @@ Type=oneshot
 User=echo
 Group=echo
 WorkingDirectory=/opt/echo/current/app
-# DATABASE_URL, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_ALERT_CHAT_ID
+# DATABASE_URL, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, TELEGRAM_ALERT_CHAT_ID: те же файлы, что у echo-api.service
+# (ключи приложения по docs/set-secret.md лежат в ~echo-deploy/.config/echo-ai/secrets.env; путь сверить при выкате)
 EnvironmentFile=/opt/echo/shared/api.env
 # TOKEN_ENC_KEY (и TOKEN_ENC_KEY_PREV при смене ключа): отдельный файл root:echo 0640, docs/CABINET.md
 EnvironmentFile=/etc/echo/token.env
+# TELEGRAM_BOT_TOKEN боевого бота: пишет во все каналы клиентов, поэтому отдельный файл root:echo 0640 (docs/TELEGRAM.md, п. 4)
+EnvironmentFile=/etc/echo/telegram.env
 ExecStart=/opt/echo/shared/venv/bin/python -m echo_api.token_health
 TimeoutStartSec=30min
 NoNewPrivileges=yes

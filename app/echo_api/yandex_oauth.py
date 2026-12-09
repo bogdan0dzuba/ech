@@ -248,8 +248,10 @@ def refresh(refresh_token, post=_http_post_refresh, now=None):
     новый refresh_token, expires_in; срок refresh-токена равен сроку OAuth-токена; при большом остатке срока токен может
     не смениться. На живом токене не проверено (Issue #31, #111)."""
     now = now if now is not None else time.time()
+    # Права здесь не проверяются (required=()): Яндекс мог уже сменить refresh-токен, и отбросить ответ значит потерять
+    # рабочие токены. Неполные права вызывающий код сохраняет и ставит «нужно действие» (connections.refresh).
     return _token_call({'grant_type': 'refresh_token', 'refresh_token': refresh_token}, _env('YANDEX_CLIENT_ID'),
-                       _env('YANDEX_CLIENT_SECRET'), post, now, old_refresh=refresh_token)  # сохранять tokens.refresh_token целиком
+                       _env('YANDEX_CLIENT_SECRET'), post, now, old_refresh=refresh_token, required=())  # сохранять tokens.refresh_token целиком
 
 
 def handle_callback(query, cookie_nonce, session_id, expected_client_ref, state_key, store, post=_http_post, now=None):

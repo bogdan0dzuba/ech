@@ -667,3 +667,58 @@ def test_discover_retries_with_refreshed_token_before_marking(web, db, gw):
     assert r.status_code == 200 and r.json()["metrika"]["status"] == "none"
     c = conn_row(db)
     assert c.status == "active" and gw.refreshed == 1 and decrypt_access(c) == "NEW-ACCESS-TOKEN"
+
+
+def test_refresh_with_fewer_scopes_keeps_new_tokens(web, db, gw, api):
+    """Ответ на обновление с урезанными правами не отбрасывается: Яндекс мог уже сменить refresh-токен."""
+    sign_in(web)
+    set_row(db, expires_at=now() + timedelta(days=5))
+    refresh_with(gw, lambda _: y.Tokens("NARROW", "R-NARROW", int(time.time()) + 365 * DAY, "login:info metrika:read"))
+    run(gw, api)
+    c = conn_row(db)
+    assert c.status == "needs_action" and c.reason == "scopes_missing" and decrypt_access(c) == "NARROW"
+    assert crypto.decrypt(c.refresh_token_enc, c.client_id, "yandex", "refresh") == "R-NARROW"
+
+
+def test_yandex_refresh_does_not_drop_tokens_on_scope_check(env):
+    reply = {"access_token": "a", "refresh_token": "r", "expires_in": 10, "scope": "login:info"}
+    tokens = y.refresh("old", post=lambda u, d, h: reply, now=0)
+    assert tokens.access_token == "a" and tokens.scope == "login:info"
+
+
+def _extra_active_clients(db, n, prefix="c-mass"):
+    from echo_api import crypto as cr
+
+    for i in range(n):
+        cid = db.scalar(text("INSERT INTO client (id, name, slug, created_at) "
+                             "VALUES (gen_random_uuid(), 'x', :s, now()) RETURNING id"), {"s": "%s%d" % (prefix, i)})
+        db.execute(text("INSERT INTO connection (id, client_id, provider, provider_uid, scopes, status, "
+                        "check_failures, access_token_enc, refresh_token_enc, expires_at, refreshed_at, created_at, "
+                        "updated_at) VALUES (gen_random_uuid(), :c, 'yandex', '1', '', 'active', 0, :a, :r, "
+                        "now() + interval '300 days', now(), now(), now())"),
+                   {"c": cid, "a": cr.encrypt("TOK%d" % i, cid, "yandex", "access"),
+                    "r": cr.encrypt("REF%d" % i, cid, "yandex", "refresh")})
+    db.commit()
+
+
+def test_mass_api_rejection_does_not_touch_clients(web, db, gw, api):
+    """Метрика отказала всем сразу (сбой у нас): статусы не меняются, нам одна строка."""
+    sign_in(web)
+    _extra_active_clients(db, 3)
+    refresh_with(gw, fresh())
+    api.answer = lambda token: "token_rejected"
+    notes = Notes()
+    counts = run(gw, api, notes)
+    assert counts["api_rejected_held"] == 4 and counts["needs_action"] == 0
+    assert db.scalar(text("SELECT count(*) FROM connection WHERE status = 'active'")) == 4
+    assert "у 4 из 4" in notes.sent[0]
+
+
+def test_single_api_rejection_among_many_is_marked(web, db, gw, api):
+    sign_in(web)
+    _extra_active_clients(db, 3)
+    refresh_with(gw, fresh())
+    api.answer = lambda token: "token_rejected" if token in (TOKEN, "NEW-ACCESS-TOKEN") else "ok"
+    counts = run(gw, api)
+    assert counts["needs_action"] == 1 and counts["ok"] == 3
+    assert db.scalar(text("SELECT count(*) FROM connection WHERE status = 'needs_action'")) == 1

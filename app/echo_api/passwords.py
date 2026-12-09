@@ -7,8 +7,7 @@
   а если пароля нет, свежий вход не старше 10 минут); любая смена закрывает все другие сеансы человека;
 - ответ входа один и тот же (401 bad_credentials) для неизвестного адреса, аккаунта без пароля и неверного пароля,
   и время ответа выровнено проверкой фиктивного хеша;
-- неудачи считаются по паре (адрес, IP), по адресу и по IP; чужие неудачи с другого IP не блокируют человека, пока
-  не набран суточный потолок адреса (50, подбор с многих IP): тогда пароль закрыт для всех, а вход кодом работает.
+- неудачи считаются по паре (адрес, IP), по адресу и по IP; чужие неудачи с другого IP не блокируют человека.
 """
 import logging
 import os
@@ -92,8 +91,6 @@ def check_limits(db: Session, email: str, ip: str | None):
     if wait is None:
         wait = _wait(db, (PasswordFailure.email == email,), EMAIL_LIMIT, current)
         if wait is not None:
-            # потолок на адрес набран (подбор с многих IP): пароль по этому адресу закрыт до суток для всех,
-            # человек входит кодом из письма; это сознательный размен: иначе ботнет подбирал бы без предела
             log.warning("Потолок неудачных паролей на адрес за сутки (возможен подбор): адрес %s",
                         ip_hash(email).hex()[:8])
     if wait is None:
@@ -123,11 +120,6 @@ def login(db: Session, email: str, password, ip: str | None) -> AppUser | None:
         return None
     clear_pair(db, email, ip)
     return user
-
-
-def clear_email(db: Session, email: str):
-    """Пароль сменен после подтверждения владения (код или текущий пароль): прежние неудачи адреса снимаются."""
-    db.execute(delete(PasswordFailure).where(PasswordFailure.email == email))
 
 
 def set_password(db: Session, user: AppUser, password_hash: str, keep_session_id=None):

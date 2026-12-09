@@ -336,15 +336,9 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
                 db.rollback()  # отключенный или админ: объединяет поддержка вручную (решение 50)
                 raise LinkError("merge_needs_support")
             if _droppable(db, other) and not (yandex is not None and me.yandex_uid is not None):
-                # пароль пустого аккаунта привязан к его почте, которую человек только что подтвердил кодом:
-                # почта переходит к текущему вместе с паролем (если у текущего своего пароля нет)
-                carry = (other.password_hash, other.password_changed_at) if email and me.password_hash is None \
-                    else None
                 _move_consents(db, other, me)
                 _drop_account(db, other)
                 _set_identity(me, email=email, yandex=yandex)
-                if carry and carry[0]:
-                    me.password_hash, me.password_changed_at = carry
                 keep, dropped = me, other.id
             elif _droppable(db, me):
                 _move_consents(db, me, other)

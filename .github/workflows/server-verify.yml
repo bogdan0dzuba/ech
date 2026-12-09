@@ -47,7 +47,7 @@ jobs:
           grep -o '<meta name="robots"[^>]*>' <<< "$html" | head -1
           if grep -q 'content="noindex' <<< "$html" || grep -qi noindex <<< "$hdr"; then echo "noindex на месте"; else echo "ВНИМАНИЕ: noindex нет (допустимо только если владелец открыл индексацию)"; fi
           echo "== главная и ресурсы лендинга (только чтение)"
-          for u in /site.js /styles.css /fonts/manrope-cyrillic-wght-normal.woff2 /fonts/manrope-latin-wght-normal.woff2; do
+          for u in /site.js /styles.css /favicon.ico /favicon.svg /apple-touch-icon.png /fonts/manrope-cyrillic-wght-normal.woff2 /fonts/manrope-latin-wght-normal.woff2; do
             c=$(curl -sS -m 20 -o /dev/null -w '%{http_code} %{size_download}' "https://echo-ai.tech$u" 2>&1)
             echo "$u: $c"
             [[ "$c" == 200\ * ]] || bad "$u: ожидался 200, получено $c"

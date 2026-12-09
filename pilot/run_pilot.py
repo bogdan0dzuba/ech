@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Пилот статей через шлюз Beget (OpenAI-формат). Только стандартная библиотека.
-Ключ берется из BEGET_AI_KEY, нигде не печатается. Результат: pilot/out/results.json и report.md."""
+"""Пилот статей через ИИ-роутер routerai.ru (OpenAI-формат). Только стандартная библиотека.
+Ключ берется из AI_KEY, нигде не печатается. Результат: pilot/out/results.json и report.md."""
 import json, os, re, sys, time, urllib.request, urllib.error
 
-BASE = os.environ.get("BEGET_BASE", "https://api-llm.beget.com/v1")
-KEY = os.environ.get("BEGET_AI_KEY", "")
+BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
+KEY = os.environ.get("AI_KEY", "")
 OUT = os.environ.get("PILOT_OUT", "pilot/out")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRIEF = open(os.path.join(ROOT, "content/echo-ai/brief-public.md"), encoding="utf-8").read()
@@ -121,7 +121,7 @@ def judge(judge_model, text):
 
 
 def main():
-    if not KEY: sys.exit("Не задан BEGET_AI_KEY")
+    if not KEY: sys.exit("Не задан AI_KEY")
     os.makedirs(OUT, exist_ok=True)
     models = call("/models")
     data = models.get("data", models if isinstance(models, list) else [])

@@ -358,6 +358,151 @@ class PageChecksTests(ProbeCase):
         self.assertTrue(result['response']['truncated'])
 
 
+class DeadlineTests(ProbeCase):
+    """Общий срок пробы жесткий: медленный сервер не держит ее дольше срока (B1 независимой проверки)."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (('TOTAL_TIMEOUT', 1.5), ('CONNECT_TIMEOUT', 1.0)):
+            original = getattr(sp, name)
+            setattr(sp, name, value)
+            self.addCleanup(setattr, sp, name, original)
+
+    def timed(self, **kw):
+        started = time.monotonic()
+        result = self.run_probe(**kw)
+        return result, time.monotonic() - started
+
+    def test_body_one_byte_at_a_time(self):
+        def drip(handler):
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'text/html')
+            handler.send_header('Content-Length', '1000')
+            handler.end_headers()
+            try:
+                for _ in range(1000):
+                    handler.wfile.write(b'x')
+                    handler.wfile.flush()
+                    time.sleep(0.3)
+            except OSError:
+                pass
+        self.site.routes[('site.test', '/')] = drip
+        result, spent = self.timed()
+        self.assertLess(spent, sp.TOTAL_TIMEOUT + 2.0)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(result['reason_code'], 'timeout')
+
+    def test_headers_one_byte_at_a_time(self):
+        def drip(handler):
+            try:
+                for byte in b'HTTP/1.1 200 OK\r\nX-A: ' + b'a' * 500:
+                    handler.wfile.write(bytes([byte]))
+                    handler.wfile.flush()
+                    time.sleep(0.3)
+            except OSError:
+                pass
+        self.site.routes[('site.test', '/')] = drip
+        result, spent = self.timed()
+        self.assertLess(spent, sp.TOTAL_TIMEOUT + 2.0)
+        self.assertEqual(result['reason_code'], 'timeout')
+
+    def test_many_silent_addresses(self):
+        calls = []
+
+        def silent(ip, port, timeout):
+            calls.append(ip)
+            time.sleep(min(timeout, 0.5))
+            raise TimeoutError()
+        ips = ['93.184.216.%d' % n for n in range(1, 13)]
+        result, spent = self.timed(resolver=lambda h, p: ips, connector=silent)
+        self.assertLessEqual(len(calls), sp.MAX_ADDRESSES)
+        self.assertLess(spent, sp.TOTAL_TIMEOUT + 2.0)
+        self.assertEqual(result['status'], 'unavailable')
+
+    def test_default_resolver_gets_deadline(self):
+        seen = []
+        original = sp.resolve
+
+        def spy(host, port, timeout=None):
+            seen.append(timeout)
+            return [PUBLIC]
+        sp.resolve = spy
+        self.addCleanup(setattr, sp, 'resolve', original)
+        self.home(html(WP_HOME))
+        fetcher = sp.Fetcher(resolver=spy, connector=self.site.connector)
+        fetcher.resolver = sp.resolve  # как в боевом вызове: по умолчанию подставляется resolve
+        fetcher.get('http://site.test/', 4096)
+        self.assertTrue(seen and seen[0] is not None and seen[0] <= sp.TOTAL_TIMEOUT)
+
+
+class RobustnessTests(ProbeCase):
+    def test_cyrillic_path_and_redirect_do_not_raise(self):
+        self.site.routes[('site.test', '/%D0%BA%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3')] = html(WP_HOME)
+        result = self.run_probe('http://site.test/каталог')
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['engine']['value'], 'wordpress')
+
+    def test_raw_utf8_location(self):
+        def redirect(handler):
+            handler.wfile.write(b'HTTP/1.1 301 Moved\r\nContent-Length: 0\r\nConnection: close\r\n'
+                                b'Location: /' + 'каталог'.encode('utf-8') + b'\r\n\r\n')
+        self.site.routes[('site.test', '/')] = redirect
+        self.site.routes[('site.test', '/%D0%BA%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3')] = html(WP_HOME)
+        result = self.run_probe()
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['engine']['value'], 'wordpress')
+
+    def test_space_in_location_is_encoded(self):
+        self.site.routes[('site.test', '/')] = (302, {'Location': '/a b'}, '')
+        self.site.routes[('site.test', '/a%20b')] = html(WP_HOME)
+        self.assertEqual(self.run_probe()['status'], 'ok')
+
+    def test_unexpected_error_becomes_no_data(self):
+        def boom(host, port):
+            raise RuntimeError('unexpected')
+        result = self.run_probe(resolver=boom)
+        self.assertEqual((result['status'], result['reason_code']), ('unavailable', 'internal'))
+        self.assertEqual(result['engine']['status'], 'no_data')
+
+    def test_rejected_url_is_cut(self):
+        result = self.run_probe('ftp://' + 'a' * 5000)
+        self.assertEqual(result['status'], 'rejected')
+        self.assertLessEqual(len(result['url']), sp.MAX_URL)
+
+    def test_noindex_none_token_and_yandexbot_group(self):
+        self.home(html('<meta name="robots" content="none">'))
+        self.assertTrue(self.run_probe()['noindex']['noindex'])
+        self.home(html('<body>x</body>', **{'X-Robots-Tag': 'none'}))
+        self.assertTrue(self.run_probe()['noindex']['noindex'])
+        self.home(html('<meta name="robots" content="index, follow, max-snippet:-1">'))
+        self.assertFalse(self.run_probe()['noindex']['noindex'])
+        self.assertTrue(sp.parse_robots('User-agent: YandexBot\nDisallow: /\n')['blocks_yandex'])
+        self.assertFalse(sp.parse_robots('User-agent: YandexMetrika\nDisallow: /\n')['blocks_yandex'])
+
+    def test_tilda_main_metrika_id(self):
+        self.home(html(TILDA_HOME + "<script>window.mainMetrikaId = '88776655';</script>"))
+        metrika = self.run_probe()['metrika']
+        self.assertEqual(metrika['ids'], ['88776655'])
+        self.assertIn('не сверен', metrika['notes'][0])
+
+    def test_bot_check_page_is_no_data(self):
+        for body in ('<html><head><title>Just a moment...</title></head><body>checking</body></html>',
+                     '<html><body>Protected by DDoS-Guard</body></html>'):
+            self.home(html(body))
+            result = self.run_probe()
+            self.assertEqual(result['status'], 'bot_check', body)
+            self.assertEqual(result['engine']['status'], 'no_data')
+            self.assertEqual(result['metrika']['status'], 'no_data')
+
+    def test_bot_word_in_footer_of_normal_page_is_not_a_wall(self):
+        self.home(html('<html><body>' + 'text ' * 1500 + 'Protected by DDoS-Guard</body></html>'))
+        self.assertEqual(self.run_probe()['status'], 'ok')
+
+    def test_bot_word_on_real_site_with_counter_is_still_read(self):
+        self.home(html(YM_HOME + '<!-- qrator -->'))
+        self.assertEqual(self.run_probe()['metrika']['status'], 'found')
+
+
 class SsrfTests(ProbeCase):
     def assert_rejected(self, url, code):
         result = self.run_probe(url)
@@ -392,7 +537,8 @@ class SsrfTests(ProbeCase):
     def test_name_resolving_to_internal_address_is_blocked(self):
         for ip in ('127.0.0.1', '10.1.2.3', '172.16.0.5', '192.168.1.1', '169.254.169.254', '100.64.0.1',
                    '0.0.0.0', '::1', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1',
-                   '64:ff9b::7f00:1', '2002:7f00:1::1', '224.0.0.1', '192.0.0.8'):
+                   '64:ff9b::7f00:1', '2002:7f00:1::1', '224.0.0.1', '192.0.0.8', '::7f00:1',
+                   '::ffff:0:7f00:1', 'fec0::1', '159.194.252.11'):
             result = self.run_probe(resolver=lambda host, port, ip=ip: [ip])
             self.assertEqual(result['reason_code'], 'blocked_address', ip)
         self.assertEqual(self.site.requests, [])

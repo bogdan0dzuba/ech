@@ -27,6 +27,7 @@ USER_AGENT = 'EchoAI-SiteProbe/1.0 (+https://echo-ai.tech/)'
 ALLOWED_PORTS = {'http': 80, 'https': 443}
 MAX_URL = 2048
 MAX_REDIRECTS = 5
+MAX_ADDRESSES = 4  # сколько адресов из DNS пробуем при соединении
 CONNECT_TIMEOUT = 5.0
 TOTAL_TIMEOUT = 25.0  # весь запуск probe
 DNS_TIMEOUT = 5.0
@@ -49,21 +50,26 @@ class ProbeError(Exception):
 
 # ---------------------------------------------------------------- проверка адреса
 
-_EMBEDDED_V4 = (ipaddress.ip_network('64:ff9b::/96'), ipaddress.ip_network('2002::/16'))
+_SIX_TO_FOUR = ipaddress.ip_network('2002::/16')
 _TEREDO = ipaddress.ip_network('2001::/32')
+_GLOBAL_V6 = ipaddress.ip_network('2000::/3')  # из IPv6 разрешен только глобальный unicast
+# Собственный адрес сервера Echo AI (docs/STATUS.md): проба не ходит на наш же сервер.
+OWN_ADDRESSES = frozenset({'159.194.252.11'})
 
 
 def is_public_ip(value):
     """True только для адреса, до которого можно ходить из интернета (не внутренний, не служебный)."""
     ip = ipaddress.ip_address(value)
+    if str(ip) in OWN_ADDRESSES:
+        return False
     if ip.version == 6:
         if ip.ipv4_mapped is not None:
             return is_public_ip(ip.ipv4_mapped)
+        if ip not in _GLOBAL_V6:
+            return False
         if ip in _TEREDO:
             return False
-        if ip in _EMBEDDED_V4[0]:
-            return is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        if ip in _EMBEDDED_V4[1]:
+        if ip in _SIX_TO_FOUR:
             return is_public_ip(ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF))
     return ip.is_global and not ip.is_multicast
 
@@ -102,9 +108,9 @@ def parse_url(url):
         raise ProbeError('bad_host', 'Нужно доменное имя сайта, а не адрес или локальное имя')
     if port is not None and port != ALLOWED_PORTS[scheme]:
         raise ProbeError('bad_port', 'Разрешены только порты 80 и 443')
-    path = parts.path or '/'
+    path = urllib.parse.quote(parts.path or '/', safe="/%:@!$&'()*+,;=~")
     if parts.query:
-        path += '?' + parts.query
+        path += '?' + urllib.parse.quote(parts.query, safe="/?%:@!$&'()*+,;=~[]")
     return scheme, host, ALLOWED_PORTS[scheme], path
 
 
@@ -138,33 +144,65 @@ def connect(ip, port, timeout):
 # ---------------------------------------------------------------- HTTP
 
 class _Pinned(http.client.HTTPConnection):
-    """Соединение на заранее проверенный адрес; имя нужно только для Host и TLS."""
+    """Соединение на заранее проверенный адрес; имя нужно только для Host и TLS.
+    Сторож: по сроку пробы сокет закрывается принудительно, поэтому медленный сервер (по байту раз в
+    несколько секунд) не удерживает пробу дольше общего срока."""
 
-    def __init__(self, host, port, scheme, ips, connector, context, timeout):
-        super().__init__(host, port, timeout=timeout)
+    def __init__(self, host, port, scheme, ips, connector, context, remaining):
+        super().__init__(host, port)
         self._scheme = scheme
-        self._ips = ips
+        self._ips = ips[:MAX_ADDRESSES]
         self._connector = connector
         self._context = context
-        self._timeout = timeout
+        self._remaining = remaining  # секунд до конца срока пробы; сам бросает ProbeError('timeout')
+        self._live = None
+        self._timer = None
+
+    def _kill(self):
+        try:
+            if self._live is not None:
+                self._live.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def connect(self):
+        sock = None
         last = None
         for ip in self._ips:
+            timeout = min(CONNECT_TIMEOUT, self._remaining())
             try:
-                sock = self._connector(ip, self.port, self._timeout)
+                sock = self._connector(ip, self.port, timeout)
                 break
             except OSError as error:
                 last = error
-        else:
+        if sock is None:
             raise last or OSError('нет адресов')
+        self._live = sock
+        self._timer = threading.Timer(self._remaining(), self._kill)
+        self._timer.daemon = True
+        self._timer.start()
+        sock.settimeout(min(CONNECT_TIMEOUT, self._remaining()))
         if self._scheme == 'https':
-            try:
-                sock = self._context.wrap_socket(sock, server_hostname=self.host)
-            except Exception:
-                sock.close()
+            try:  # рукопожатие отдельным шагом, чтобы сторож видел уже обернутый сокет
+                sock = self._context.wrap_socket(sock, server_hostname=self.host, do_handshake_on_connect=False)
+                self._live = sock
+                sock.do_handshake()
+            except BaseException:
+                self.release()
                 raise
         self.sock = sock
+
+    def release(self):
+        """Конец запроса: снять сторожа и закрыть сокет. close() из http.client сторожа не трогает:
+        он вызывается уже при разборе заголовков, а тело еще читается."""
+        if self._timer is not None:
+            self._timer.cancel()
+        if self._live is not None:
+            try:
+                self._live.close()
+            except OSError:
+                pass
+        self.close()
 
 
 class Response:
@@ -205,7 +243,10 @@ class Fetcher:
     def checked_ips(self, host, port):
         self.left()
         try:
-            ips = self.resolver(host, port)
+            if self.resolver is resolve:
+                ips = resolve(host, port, self.left())
+            else:
+                ips = self.resolver(host, port)
             self.left()
         except ProbeError:
             raise
@@ -247,6 +288,10 @@ class Fetcher:
                 chain.append((status, current))
                 if not location:
                     raise ProbeError('bad_redirect', 'Редирект без адреса')
+                try:  # http.client читает заголовки как latin-1; сырой UTF-8 в Location возвращаем в UTF-8
+                    location = location.encode('latin-1').decode('utf-8')
+                except UnicodeError:
+                    pass
                 url = urllib.parse.urljoin(current, location.strip())
                 continue
             return Response(current, status, headers, body, truncated, chain,
@@ -254,8 +299,8 @@ class Fetcher:
         raise ProbeError('too_many_redirects', 'Слишком много редиректов')
 
     def _once(self, scheme, host, port, path, ips, limit):
-        timeout = min(CONNECT_TIMEOUT, self.left())
-        connection = _Pinned(host, port, scheme, ips, self.connector, self.context, timeout)
+        self.left()
+        connection = _Pinned(host, port, scheme, ips, self.connector, self.context, self.left)
         try:
             connection.request('GET', path, headers={
                 'Host': host, 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xml,*/*;q=0.5',
@@ -273,16 +318,21 @@ class Fetcher:
                     del body[limit:]
                     truncated = True
                     break
+            self.left()  # принудительно закрытый сторожем сокет выглядит как конец тела
             headers = [(k.lower(), v) for k, v in response.getheaders()]
             return response.status, headers, bytes(body), truncated
         except ssl.SSLError as error:
             raise ProbeError('tls', 'Ошибка сертификата или TLS: ' + type(error).__name__) from None
         except TimeoutError:
             raise ProbeError('timeout', 'Сайт не ответил вовремя') from None
+        except (ValueError, http.client.InvalidURL):
+            raise ProbeError('bad_url', 'Адрес содержит недопустимые символы') from None
         except (OSError, http.client.HTTPException):
+            if self.clock() >= self.deadline:
+                raise ProbeError('timeout', 'Сайт не ответил вовремя') from None
             raise ProbeError('connection', 'Сайт недоступен') from None
         finally:
-            connection.close()
+            connection.release()
 
 
 # ---------------------------------------------------------------- разбор страницы
@@ -382,6 +432,8 @@ _COUNTER_PATTERNS = (
     re.compile(r'mc\.yandex\.(?:ru|com)/metrika/tag\.js\?id=(\d{5,10})'),
     re.compile(r'\byaCounter(\d{5,10})\b'),
 )
+# Тильда: счетчик из настроек проекта. Шаблон по чужому описанию, на живом сайте Тильды не сверен.
+_TILDA_ID = re.compile(r'\bmainMetrikaId\s*=\s*["\'](\d{5,10})')
 _TAG_MANAGERS = (
     ('googletagmanager.com/gtm.js', 'Google Tag Manager'),
     ('googletagmanager.com/ns.html', 'Google Tag Manager'),
@@ -397,6 +449,11 @@ def find_counters(text, truncated=False):
         for match in pattern.finditer(text):
             if match.group(1) not in ids:
                 ids.append(match.group(1))
+    notes = []
+    for match in _TILDA_ID.finditer(text):
+        if match.group(1) not in ids:
+            ids.append(match.group(1))
+        notes.append('Номер ' + match.group(1) + ' из mainMetrikaId (Тильда): шаблон не сверен на живом сайте')
     low = text.lower()
     managers = sorted({label for needle, label in _TAG_MANAGERS if needle in low})
     if ids:
@@ -411,16 +468,34 @@ def find_counters(text, truncated=False):
                   'reason': 'В коде главной не найден; загрузка из внешних скриптов не проверялась'}
     if managers:
         result['tag_managers'] = managers
+    if notes:
+        result['notes'] = notes
     return result
+
+
+def _is_noindex(value):
+    tokens = re.split(r'[\s,:]+', value.lower())
+    return 'noindex' in tokens or 'none' in tokens
+
+
+_BOT_WALL = re.compile(
+    r'<title>\s*(?:just a moment|attention required|ddos-guard|проверка браузера|вы не робот|are you a robot)', re.I)
+_BOT_WALL_WORDS = ('ddos-guard', 'qrator', 'smartcaptcha', 'cf-browser-verification')
+
+
+def is_bot_wall(text):
+    """Страница защиты от ботов с кодом 200: настоящего сайта мы не видели."""
+    return bool(_BOT_WALL.search(text[:4000])) or (
+        len(text) < 5000 and any(word in text.lower() for word in _BOT_WALL_WORDS))
 
 
 def find_noindex(headers, meta):
     reasons = []
     for key, value in headers:
-        if key == 'x-robots-tag' and 'noindex' in value.lower():
+        if key == 'x-robots-tag' and _is_noindex(value):
             reasons.append('заголовок X-Robots-Tag: ' + _short(value))
     for name, content in meta.metas:
-        if name in ('robots', 'yandex', 'googlebot') and 'noindex' in content.lower():
+        if name in ('robots', 'yandex', 'googlebot') and _is_noindex(content):
             reasons.append('meta %s: %s' % (name, _short(content)))
     return reasons
 
@@ -454,7 +529,7 @@ def parse_robots(text):
             current[2].append(value)
 
     def blocked(agent):
-        specific = [g for g in groups if agent in g[0]]
+        specific = [g for g in groups if any(a == agent or (agent == 'yandex' and a == 'yandexbot') for a in g[0])]
         chosen = specific or [g for g in groups if '*' in g[0]]
         shut = any(rule in ('/', '/*') for g in chosen for rule in g[1])
         return shut and not any(rule in ('/', '/*') for g in chosen for rule in g[2])
@@ -477,19 +552,25 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
     """Проба сайта. Не бросает исключений на недоступный сайт: возвращает «нет данных» с причиной.
     Неверный адрес (ProbeError до сети) тоже возвращается как status 'rejected'."""
     checked_at = (now or dt.datetime.now(dt.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    result = {'checked_at': checked_at, 'url': url if isinstance(url, str) else None}
+    result = {'checked_at': checked_at, 'url': url[:MAX_URL] if isinstance(url, str) else None}
     try:
         parse_url(url)
     except ProbeError as error:
         return dict(result, status='rejected', reason_code=error.code, reason=error.message)
-    fetcher = Fetcher(resolver, connector, context, clock)
     try:
-        page = fetcher.get(url, LIMIT_PAGE)
+        return _probe(url, result, Fetcher(resolver, connector, context, clock))
     except ProbeError as error:
-        reason = _no_data(error.message)
-        return dict(result, status='unavailable', reason_code=error.code, reason=error.message,
-                    engine=dict(reason, value=None), metrika=reason, https=reason,
-                    robots=reason, sitemap=reason, noindex=reason)
+        code, message = error.code, error.message
+    except Exception:  # noqa: BLE001 - последняя страховка: проба не бросает исключений
+        code, message = 'internal', 'Внутренняя ошибка пробы'
+    reason = _no_data(message)
+    return dict(result, status='unavailable', reason_code=code, reason=message,
+                engine=dict(reason, value=None), metrika=reason, https=reason,
+                robots=reason, sitemap=reason, noindex=reason)
+
+
+def _probe(url, result, fetcher):
+    page = fetcher.get(url, LIMIT_PAGE)
 
     result['status'] = 'ok'
     result['final_url'] = page.url
@@ -505,6 +586,12 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
         # страница ошибки не показывает ни движок, ни счетчик: «нет данных», а не «нет»
         reason = _no_data('Главная ответила кодом %d' % page.status)
         result['status'] = 'bad_response'
+        result['engine'] = dict(reason, value=None)
+        result['metrika'] = reason
+        result['noindex'] = reason
+    elif is_bot_wall(text) and not find_counters(text)['ids']:
+        reason = _no_data('Сайт закрыт проверкой от ботов: страницу сайта проба не увидела')
+        result['status'] = 'bot_check'
         result['engine'] = dict(reason, value=None)
         result['metrika'] = reason
         result['noindex'] = reason

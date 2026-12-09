@@ -590,12 +590,17 @@ def test_concurrent_create_and_delete_primary_keep_one_primary(admin, db):
 # ---- проверки 1 и 2 к PR 144 --------------------------------------------------------------------
 
 def test_route_matrix_plain_admin_role(admin, db, gw):
-    """Вторая роль из ADMIN_ROLES (admin, не super_admin) тоже проходит все маршруты админки."""
+    """Роль admin (не super_admin): ключи только читает и проверяет, остальное super_admin_only (решение 52,
+    уточняет 48)."""
     db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
     db.commit()
     for route in _admin_routes():
-        assert _call(admin, route).status_code not in (401, 403), route
-    assert create(admin).status_code == 201
+        r = _call(admin, route)
+        if route in SUPER_ONLY:
+            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        else:
+            assert r.status_code not in (401, 403), route
+    assert create(admin).json() == {"error": "super_admin_only"}
 
 
 def test_super_admin_grant_is_audited(admin, db):

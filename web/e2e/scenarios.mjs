@@ -480,7 +480,8 @@ export const scenarios = {
     check(!page.url().includes("/admin"), "прямой заход клиента в /admin/ai-keys уводит на главную");
     check((await page.getByText("…a1b2").count()) === 0, "ключей клиенту не показано");
     await go("/admin/team");
-    await page.getByText("Раздел только для администраторов").waitFor();
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(!page.url().includes("/admin"), "прямой заход клиента в /admin/team уводит на главную");
     await noYo("доступ запрещен");
   },
 

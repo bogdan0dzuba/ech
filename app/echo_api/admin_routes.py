@@ -53,7 +53,7 @@ def fresh_until(sess):
 
 
 def require_super(admin: Admin = Depends(require_admin)) -> Admin:
-    """Только super_admin: роли, допуск регистрации, изменение ключей ИИ (решение 51). Проверка после require_admin,
+    """Только super_admin: роли, допуск регистрации, изменение ключей ИИ (решение 52). Проверка после require_admin,
     поэтому клиент получает admin_only, а admin получает super_admin_only."""
     if admin.user.platform_role != "super_admin":
         raise HTTPException(403, "super_admin_only")

@@ -295,8 +295,14 @@ describe("экран «Ключи ИИ» для обычного админа", 
       const { unmount } = render(
         <ApiProvider api={api}>
           <SessionProvider>
-            <MemoryRouter>
-              <Gate />
+            <MemoryRouter initialEntries={["/admin/ai-keys"]}>
+              <Routes>
+                <Route element={<RequireAuth />}>
+                  <Route path="admin/*" element={<RequireAdmin />}>
+                    <Route path="*" element={<AdminApp />} />
+                  </Route>
+                </Route>
+              </Routes>
             </MemoryRouter>
           </SessionProvider>
         </ApiProvider>,

@@ -1,4 +1,4 @@
-"""Админы и допуск регистрации (решение 51): инварианты ролей, приглашения, режим регистрации, журнал."""
+"""Админы и допуск регистрации (решение 52): инварианты ролей, приглашения, режим регистрации, журнал."""
 import json
 
 import pytest
@@ -285,7 +285,7 @@ def test_owner_can_always_register(db, gw, monkeypatch, web):
     monkeypatch.setenv("ECHO_SIGNUP", "closed")
     assert errors(sign_in(web)) is None
     assert web.get("/api/me").json()["platform_role"] == "super_admin"
-    assert actions(db) == ["super_admin.grant"]
+    assert actions(db) == ["role.grant_super_admin"]
 
 
 def test_disabled_user_with_invite_stays_out(boss, db, gw, monkeypatch):

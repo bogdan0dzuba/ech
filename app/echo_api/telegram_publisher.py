@@ -16,7 +16,6 @@
 """
 
 import hashlib
-import hmac
 import http.client
 import json
 import logging
@@ -60,7 +59,9 @@ _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 _CHAT_NUMERIC = re.compile(r"^-?\d{1,20}$")
 _CHANNEL_NUMERIC = re.compile(r"^-100\d{6,15}$")  # числовой идентификатор канала или супергруппы
 # ключ канала решения 42 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
-KEY_RE = re.compile(r"^echo-(\d{1,18}-\d{1,18}|check-\d{1,12})-tg$")
+# id клиента и статьи в базе UUID (решение 47); числовая форма оставлена для старых тестов
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+KEY_RE = re.compile(r"^echo-(%s-%s|\d{1,18}-\d{1,18}|check-\d{1,12})-tg$" % (_UUID, _UUID))
 
 _BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
@@ -127,23 +128,28 @@ def normalize_chat_id(value, private_ok: bool = False) -> str:
 # ---------- ключ повтора и текст варианта ----------
 
 
-def key_secret_from_env() -> str:
-    """Секрет HMAC токена повтора: `ECHO_MARKER_SECRET`, как у маркера WordPress (решения 39, 42), не токен бота."""
-    secret = os.getenv("ECHO_MARKER_SECRET", "").strip()
-    if len(secret) < MIN_SECRET:
-        raise TelegramDisabled("нет ECHO_MARKER_SECRET (не короче %d знаков)" % MIN_SECRET)
-    return secret
+def key_secret_from_env() -> bytes:
+    """Секрет токена повтора: `ECHO_MARKER_SECRET` (32 байта base64url), как у маркера WordPress (решения 39, 47)."""
+    from echo_api.publishing.marker import MarkerSecretMissing, marker_secret_from_env
+
+    try:
+        return marker_secret_from_env()
+    except MarkerSecretMissing:
+        raise TelegramDisabled("нет ECHO_MARKER_SECRET (32 байта base64url)") from None
 
 
-def idempotency_token(key: str, secret: str) -> str:
-    """Токен из ключа канала `echo-<client_id>-<article_id>-tg`: 24 знака hex от HMAC-SHA256, стабилен между попытками.
+def idempotency_token(key: str, secret) -> str:
+    """Токен из ключа канала `echo-<client_id>-<article_id>-tg`: 24 знака hex от HMAC-SHA256(секрет, ключ).
 
-    Секрет `ECHO_MARKER_SECRET` общий с маркером WordPress (решение 42, 14.7): читатель канала не восстановит перебором
-    client_id и article_id, а перевыпуск токена бота не лишает сверку старых постов.
+    Та же функция, что у маркера WordPress и у публикатора (publishing/marker.py, решение 47): публикатор подставляет
+    ссылку сам, адаптер сверяет, что в тексте ровно она. Секрет bytes (из окружения) или str (тесты, ручная проверка).
     """
-    if not isinstance(key, str) or not key or not isinstance(secret, str) or len(secret) < MIN_SECRET:
+    from echo_api.publishing.marker import token
+
+    raw = secret.encode("utf-8") if isinstance(secret, str) else secret
+    if not isinstance(key, str) or not key or not isinstance(raw, bytes) or len(raw) < MIN_SECRET:
         raise PostError("Нужны ключ повтора и секрет не короче %d знаков" % MIN_SECRET)
-    return hmac.new(secret.encode("utf-8"), ("echo-tg:" + key).encode("utf-8"), hashlib.sha256).hexdigest()[:TOKEN_LEN]
+    return token(raw, key)
 
 
 def tg_len(text: str) -> int:
@@ -160,11 +166,17 @@ def article_link(url: str, token: str) -> str:
         host = parts.hostname
     except ValueError:
         raise PostError("Неверная ссылка на статью") from None
-    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url or "?" in url:
+    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url:
         raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #")
     if not re.fullmatch(r"[0-9a-f]{%d}" % TOKEN_LEN, token):
         raise PostError("Неверный токен повтора")
-    return "%s?%s&utm_content=%s" % (url, UTM, token)
+    from echo_api.publishing.marker import VariantError
+    from echo_api.publishing.marker import article_link as common_link
+
+    try:  # та же сборка ссылки, что у публикатора (решение 47): адрес без ЧПУ `?p=123` получает метки через `&`
+        return common_link(url, "tg", token)
+    except VariantError:
+        raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #") from None
 
 
 def render_variant(template: str, article_url: str, key: str, secret: str) -> str:

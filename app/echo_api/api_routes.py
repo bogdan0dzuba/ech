@@ -1,11 +1,24 @@
 """Клиентский API кабинета (/api/*). Клиент берется из членства пользователя в сессии, не из запроса."""
+import re
+from ipaddress import ip_address
+from typing import Annotated
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, StrictInt, StrictStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api.auth_routes import SESSION_COOKIE, put_cookie
+from echo_api import connections, crypto
+from echo_api import yandex_oauth as y
+from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.gateway import YandexGateway, get_gateway
+from echo_api.models import Site, now
+from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 router = APIRouter(prefix="/api")
 
@@ -34,15 +47,182 @@ def current(
     return Current(user, sess, membership[0], membership[1])
 
 
+def owner(cur: Current = Depends(current)) -> Current:
+    """Подключение, отключение и сайт меняет только владелец клиента."""
+    if cur.role != "owner":
+        raise HTTPException(403, "owner_only")
+    return cur
+
+
+def _site_view(site):
+    if site is None:
+        return None
+    return {
+        "url": site.url,
+        "engine": site.engine,
+        "metrika_counter_id": None if site.metrika_counter_id is None else str(site.metrika_counter_id),
+        "webmaster_host_id": site.webmaster_host_id,
+    }
+
+
+def _site(db, client_id):
+    return db.scalar(select(Site).where(Site.client_id == client_id))
+
+
 @router.get("/me")
-def me(cur: Current = Depends(current)):
+def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Форма ответа совпадает с типом Me в web/src/api/types.ts."""
     return {
         "user": {
             "id": str(cur.user.id),
             "display_name": cur.user.display_name,
             "yandex_login": cur.user.yandex_login,
-            "platform_role": cur.user.platform_role,
         },
-        "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug, "role": cur.role},
-        "connections": [],  # PR 2: статусы подключений
+        "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
+        "platform_role": cur.user.platform_role,
+        "membership_role": cur.role,
+        "connections": connections.summary(connections.get(db, cur.client.id)),
+        "site": _site_view(_site(db, cur.client.id)),
     }
+
+
+@router.post("/connections/yandex/start")
+def connect_start(cur: Current = Depends(owner)):
+    """Подключить Метрику и Вебмастер (в том числе другим Яндекс-аккаунтом, не меняя вход). Ответ: {url}."""
+    try:
+        url, nonce = y.start(
+            y.state_key(), str(cur.client.id), str(cur.session.id), svc.NoNonceStore(), scopes=y.SCOPES
+        )
+    except y.OAuthError:
+        return JSONResponse({"error": "oauth_failed"}, status_code=503)
+    response = JSONResponse({"url": url})
+    put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
+    return response
+
+
+def _discover_part(fn, token, convert):
+    """Форма источника как SourceResult в web/src/api/types.ts: ok, none (пусто), error."""
+    try:
+        items = [convert(x) for x in fn(token)]
+    except ApiError as e:
+        return {"status": "error", "error": e.code, "items": []}
+    return {"status": "ok" if items else "none", "items": items}
+
+
+def _counter(c):
+    return {"id": str(c["id"]), "name": c["name"], "site": c["site"]}
+
+
+def _host(h):
+    return {"id": h["host_id"], "url": h["url"], "verified": h["verified"]}
+
+
+@router.post("/connections/yandex/discover")
+def discover(
+    cur: Current = Depends(owner),
+    db: Session = Depends(get_db),
+    gateway: YandexGateway = Depends(get_gateway),
+    api: YandexApi = Depends(get_api),
+):
+    """Найти счетчики Метрики и сайты Вебмастера на токене клиента. Сбой одного источника не прячет другой."""
+    conn = connections.get(db, cur.client.id)
+    if conn is None or conn.status == "revoked":
+        return JSONResponse({"error": "not_connected"}, status_code=409)
+    try:
+        token = connections.access_token(db, conn, gateway)
+    except connections.TemporaryError:
+        return JSONResponse({"error": "yandex_unavailable"}, status_code=503)
+    except crypto.KeyUnavailable:
+        raise
+    except (y.OAuthError, crypto.CryptoError):
+        return JSONResponse({"error": "reconnect_needed"}, status_code=409)
+    if not connections.allow_discover(db, cur.client.id):  # слот занимает только запрос, дошедший до Яндекса
+        return JSONResponse(
+            {"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(connections.DISCOVER_INTERVAL)}
+        )
+    metrika = _discover_part(api.metrika_counters, token, _counter)
+    webmaster = _discover_part(api.webmaster_hosts, token, _host)
+    if "token_rejected" in (metrika.get("error"), webmaster.get("error")):
+        connections.mark_needs_action(db, conn)
+    db.refresh(conn)
+    if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
+        return JSONResponse({"error": "not_connected"}, status_code=409)
+    site = _site(db, cur.client.id)
+    wanted = host_of(site.url) if site else ""
+    for c in metrika["items"]:
+        c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
+    for h in webmaster["items"]:
+        h["suggested"] = bool(wanted) and host_of(h["url"]) == wanted
+    return {"metrika": metrika, "webmaster": webmaster}
+
+
+@router.delete("/connections/yandex", status_code=204)
+def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    connections.revoke(db, cur.client.id)
+    return Response(status_code=204)
+
+
+_HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$")
+
+
+def normalize_site_url(raw: str) -> str:
+    """https://хост без пути. Кириллические домены в punycode. IP-адреса, localhost и внутренние имена отклоняются."""
+    value = raw.strip()
+    if "//" not in value:
+        value = "https://" + value
+    parts = urlsplit(value)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme not in ("http", "https") or parts.username or parts.password or not host:
+        raise ValueError
+    try:
+        ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError  # IP-адрес не принимаем
+    try:
+        host = host.encode("idna").decode()
+    except UnicodeError:
+        raise ValueError from None
+    if not _HOST.match(host) or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError
+    return "https://" + host
+
+
+def _counter_id(value):
+    """Номер счетчика: только цифры (число или строка), не больше 2**53. Пусто или None: без счетчика."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not (isinstance(value, int) or re.fullmatch(r"[0-9]{1,16}", value)):
+        raise HTTPException(422, "bad_counter")
+    number = int(value)
+    if not 0 < number < 2**53:
+        raise HTTPException(422, "bad_counter")
+    return number
+
+
+class SiteBody(BaseModel):
+    url: str = Field(max_length=300)
+    engine: str = "unknown"
+    metrika_counter_id: StrictInt | Annotated[StrictStr, Field(max_length=20)] | None = None
+    webmaster_host_id: str | None = Field(default=None, max_length=300, pattern=r"^[A-Za-z0-9:._-]*$")
+
+
+@router.put("/site")
+def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown"):
+        raise HTTPException(422, "bad_engine")
+    try:
+        url = normalize_site_url(body.url)
+    except ValueError:
+        raise HTTPException(422, "bad_url") from None
+    counter = _counter_id(body.metrika_counter_id)
+    site = _site(db, cur.client.id)
+    if site is None:
+        site = Site(client_id=cur.client.id, url=url)
+        db.add(site)
+    site.url, site.engine = url, body.engine
+    site.metrika_counter_id, site.webmaster_host_id = counter, body.webmaster_host_id or None
+    site.updated_at = now()
+    db.commit()
+    return _site_view(site)

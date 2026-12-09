@@ -35,6 +35,14 @@ class OAuthError(RuntimeError):
     """Сообщение без секретов, кодов и тел ответов."""
 
 
+class OAuthRejected(OAuthError):
+    """Яндекс отказал по существу (HTTP 400, 401: код или refresh-токен недействительны). Остальное временное."""
+
+
+class ScopesMissing(OAuthRejected):
+    """Яндекс выдал не все запрошенные права."""
+
+
 class Tokens:
     def __init__(self, access_token, refresh_token, expires_at, scope):
         self.access_token, self.refresh_token, self.expires_at, self.scope = access_token, refresh_token, expires_at, scope
@@ -147,7 +155,7 @@ def _http_post(url, data, headers):
     except urllib.error.HTTPError as e:
         code = e.code
         e.close()
-        raise OAuthError('Яндекс OAuth HTTP ' + str(code)) from None  # 400 при refresh: токен отозван, 5xx: повторить позже
+        raise (OAuthRejected if code in (400, 401) else OAuthError)('Яндекс OAuth HTTP ' + str(code)) from None  # 400 при refresh: токен отозван, 5xx: повторить позже
     except (OSError, ValueError, http.client.HTTPException):
         raise OAuthError('Яндекс OAuth недоступен') from None
 
@@ -192,7 +200,7 @@ def _token_call(data, client_id, client_secret, post, now, old_refresh=None, req
     try:
         granted = reply.get('scope')
         if granted is not None and not set(required) <= set(granted.split()):
-            raise OAuthError('Выданы не все нужные права')  # токены остаются у Яндекса: клиент отзывает их в настройках Яндекс ID; формат scope проверить на живом токене (#31). scope приходит только если выдано меньше запрошенного
+            raise ScopesMissing('Выданы не все нужные права')  # токены остаются у Яндекса: клиент отзывает их в настройках Яндекс ID; формат scope проверить на живом токене (#31). scope приходит только если выдано меньше запрошенного
         return Tokens(reply['access_token'], reply.get('refresh_token') or old_refresh, int(now) + int(reply['expires_in']), granted)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise OAuthError('Неожиданный ответ Яндекс OAuth') from None

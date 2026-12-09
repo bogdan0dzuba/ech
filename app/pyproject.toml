@@ -8,6 +8,10 @@ select = ["E", "F", "I"]
 [tool.ruff.lint.per-file-ignores]
 # перенесено из api/auth без переписывания (стиль stdlib-модуля), логика проверена 20 тестами
 "echo_api/yandex_oauth.py" = ["E501"]
+# прототип адаптера Тильды: длинные строки в докстрингах и макете страницы
+"echo_api/publishers/*.py" = ["E501"]
+"tests/fixtures/*.py" = ["E501"]
+"tests/test_tilda_publisher.py" = ["E501"]
 "tests/test_yandex_oauth.py" = ["E501", "E731", "E402"]
 
 [tool.pytest.ini_options]

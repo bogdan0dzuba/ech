@@ -46,14 +46,14 @@ export interface MetrikaCounter {
   name: string;
   /** Адрес сайта, на который поставлен счетчик. */
   site: string;
-  /** Сервер отметил: совпадает с сайтом клиента. */
+  /** Сервер отметил: совпадает с сайтом клиента. Необязательное поле. */
   suggested?: boolean;
 }
 export interface WebmasterHost {
   id: string;
   url: string;
   verified: boolean;
-  /** Сервер отметил: совпадает с сайтом клиента. */
+  /** Сервер отметил: совпадает с сайтом клиента. Необязательное поле. */
   suggested?: boolean;
 }
 /** Каждый источник отвечает отдельно: сбой одного не прячет другой. error: код (token_rejected, unavailable), не текст. */

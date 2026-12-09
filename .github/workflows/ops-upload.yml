@@ -1,6 +1,7 @@
 name: Передать ops на сервер
 
-# Кладет проверенный архив ops/ в домашний каталог echo-deploy и печатает ОДНУ команду для root.
+# Кладет проверенный архив ops/ в домашний каталог echo-deploy и печатает команды для root (длинные с полным sha256 и одну короткую
+# для ручного набора, root-apply.sh: сверка первых 24 знаков, решение 55).
 # Ничего на сервере не устанавливает и не меняет, кроме файла ~/echo-ops.tar.
 on:
   workflow_dispatch:
@@ -42,6 +43,7 @@ jobs:
         run: |
           echo "commit=${GITHUB_SHA} sha256=${{ steps.pack.outputs.hash }}"  # не секрет: по нему любой может пересобрать архив и сверить
           {
+            echo "Ветка: \`${GITHUB_REF_NAME}\`, коммит: \`${GITHUB_SHA}\`. Владельцу: должна быть ветка main."
             echo "### Команда для запуска от root (одна строка)"
             echo '```'
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/bootstrap.sh"
@@ -55,7 +57,7 @@ jobs:
             echo "### Обновление root-частей после запуска кабинета (echo-ctl, таймеры бота, Caddyfile): КОРОТКАЯ команда, ее можно набрать руками"
             echo "Проверка: первые 24 знака sha256 архива сверяются до запуска (весь хэш выше). Без вопросов, без ключей. Сначала можно добавить --dry-run."
             echo '```'
-            echo "cd \$(mktemp -d)&&cp /home/echo-deploy/echo-ops.tar .&&sha256sum echo-ops.tar|grep -q ^${{ steps.pack.outputs.hash24 }}&&tar xf echo-ops.tar&&bash ops/root-apply.sh"
+            echo "d=\$(mktemp -d)&&cd \$d&&cp ~echo-deploy/echo-ops.tar o&&sha256sum o|cut -c1-24|grep -qx ${{ steps.pack.outputs.hash24 }}&&tar xf o&&bash ops/root-apply.sh"
             echo '```'
             echo "### Если bootstrap уже выполнялся: НЕ повторять его, а запустить только исправление sudoers (одна строка)"
             echo '```'

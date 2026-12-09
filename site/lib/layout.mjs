@@ -77,7 +77,9 @@ export function layout(page) {
 <link rel="canonical" href="${esc(canonical)}">
 <meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
 <meta name="theme-color" content="#fbfbfc">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/markdown" href="/llms.txt" title="llms.txt">
 <meta property="og:type" content="${page.ogType || 'website'}">
 <meta property="og:site_name" content="${esc(SITE.name)}">
@@ -99,7 +101,7 @@ ${metrika()}
 <body>
 <a class="skip" href="#main">К содержанию</a>
 <header class="top"><div class="wrap"><div class="bar">
-<a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 11h14M9 16h10M9 21h14" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg><span>Echo AI</span></a>
+<a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="eg-h" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2146e0"/><stop offset="1" stop-color="#5a4cf2"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#eg-h)"/><g transform="translate(1.8 0)"><circle cx="10.5" cy="16" r="3.2" fill="#fff"/><path d="M14.4 11.4a6 6 0 0 1 0 9.2M17.3 8a10.5 10.5 0 0 1 0 16" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></g></svg><span>Echo AI</span></a>
 <nav class="nav" aria-label="Основное">${navLinks[0]}${industriesMenu()}${navLinks.slice(1).join('')}</nav>
 <div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
 </div></div></header>

@@ -1,0 +1,321 @@
+// Блог клиента на его поддомене (Issue #105): Echo AI раздает статические страницы для сайтов, куда нельзя писать по API
+// (Тильда, Битрикс и другие). Вход: настройки клиента (JSON) и каталог его статей. Выход: файлы в <корень>/sites/<client_id>/.
+// Правила: docs/ARCHITECTURE.md, раздел «Блог на поддомене». Секретов здесь нет.
+import {
+  readdirSync, readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, existsSync,
+  rmSync, rmdirSync, readlinkSync, symlinkSync, unlinkSync,
+} from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { join, dirname, relative, resolve, sep, basename } from 'node:path';
+import { esc, html, raw } from './html.mjs';
+import { parsePostFile, parseFrontMatter, sortPosts } from './blog.mjs';
+
+const OWN_DOMAIN = 'echo-ai.tech';
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function validateHost(host) {
+  if (typeof host !== 'string' || host !== host.toLowerCase() || host.length > 253) throw new Error('host: нужно имя маленькими буквами, например blog.example.ru');
+  const labels = host.split('.');
+  if (labels.length < 3 || !labels.every((l) => LABEL.test(l))) {
+    throw new Error('host: нужен поддомен вида blog.example.ru (не корень сайта клиента, не IP-адрес)');
+  }
+  if (/^\d+$/.test(labels[labels.length - 1])) throw new Error('host: IP-адрес не допускается');
+  if (labels[0] === 'www') throw new Error('host: www это основной сайт клиента, нужен отдельный поддомен, например blog');
+  if (host === OWN_DOMAIN || host.endsWith('.' + OWN_DOMAIN)) throw new Error(`host: домен ${OWN_DOMAIN} и его поддомены заняты самим Echo AI`);
+  return host;
+}
+
+function originOf(u, field) {
+  let url;
+  try { url = new URL(u); } catch { throw new Error(`${field}: нужен адрес вида https://example.ru`); }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error(`${field}: нужен адрес http или https без логина и пароля`);
+  return url.origin;
+}
+
+// Настройки клиента. Приходят из кабинета (позже из базы), здесь только проверка и значения по умолчанию.
+export function parseClientConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('настройки клиента: ожидается объект JSON');
+  const clientId = cfg.client_id;
+  if (typeof clientId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(clientId)) throw new Error('client_id: латиница, цифры и дефисы, до 63 знаков');
+  const name = typeof cfg.name === 'string' ? cfg.name.trim() : '';
+  if (!name || name.length > 80 || /[\u0000-\u001f<>]/.test(name)) throw new Error('name: от 1 до 80 знаков, без управляющих знаков и угловых скобок');
+  const host = validateHost(cfg.host);
+  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null };
+  if (!cfg.site_url) throw new Error('site_url: нужен адрес сайта клиента, например https://example.ru');
+  out.siteUrl = originOf(cfg.site_url, 'site_url');
+  // Поддомен блога должен принадлежать домену сайта клиента: чужой домен, корень и домены вида example.msk.ru не проходят.
+  const siteHost = new URL(out.siteUrl).hostname.replace(/^www\./, '');
+  if (!host.endsWith('.' + siteHost)) throw new Error(`host: поддомен должен принадлежать сайту клиента (оканчиваться на .${siteHost})`);
+  if (cfg.description != null) {
+    if (typeof cfg.description !== 'string' || cfg.description.length > 160) throw new Error('description: строка до 160 знаков');
+    out.description = cfg.description.trim();
+  }
+  if (cfg.metrika_id != null && cfg.metrika_id !== '') {
+    const id = String(cfg.metrika_id);
+    if (!/^\d{4,12}$/.test(id)) throw new Error('metrika_id: номер счетчика, только цифры');
+    out.metrikaId = id;
+  }
+  if (cfg.indexable != null) {
+    if (typeof cfg.indexable !== 'boolean') throw new Error('indexable: true или false');
+    out.indexable = cfg.indexable;
+  }
+  if (cfg.accent != null) {
+    if (typeof cfg.accent !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(cfg.accent)) throw new Error('accent: цвет вида #2146e0');
+    out.accent = cfg.accent.toLowerCase();
+  }
+  if (cfg.approved != null) {
+    if (typeof cfg.approved !== 'object' || Array.isArray(cfg.approved)) throw new Error('approved: объект «slug: sha256»');
+    for (const [k, v] of Object.entries(cfg.approved)) {
+      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k) || !/^[0-9a-f]{64}$/.test(String(v))) throw new Error(`approved: неверная запись «${k}»`);
+    }
+    out.approved = cfg.approved;
+  }
+  // Без согласования клиента ничего не публикуем: нет поля approved = ошибка, а не «все статьи согласованы».
+  if (!out.approved) throw new Error('approved: нужна карта «slug: sha256» согласованных статей (пустая {} = ничего не согласовано)');
+  return out;
+}
+
+// Статьи клиента: рекурсивно все .md (content/<клиент>/<ГГГГ-ММ>/NN-slug.md), ссылки на другие каталоги не читаем.
+function listMarkdown(dir, base = dir, acc = []) {
+  if (!existsSync(dir)) return acc;
+  for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) listMarkdown(p, base, acc);
+    else if (e.isFile() && e.name.endsWith('.md') && e.name.toLowerCase() !== 'readme.md') acc.push({ name: relative(base, p).split(sep).join('/'), path: p });
+  }
+  return acc;
+}
+
+export function loadClientPosts(articlesDir, cfg, today) {
+  const posts = [];
+  const skipped = [];
+  const slugs = new Map();
+  for (const f of listMarkdown(articlesDir)) {
+    const text = readFileSync(f.path, 'utf8');
+    // Согласование проверяется до разбора: чужая или неодобренная статья с ошибкой формата не останавливает выгрузку согласованных.
+    let slug = basename(f.name, '.md').replace(/^\d+-/, '');
+    try { slug = parseFrontMatter(text, f.name).meta.slug || slug; } catch { /* неразобранный файл не согласован */ }
+    const sha = createHash('sha256').update(text).digest('hex');
+    if (cfg.approved[slug] !== sha) { skipped.push({ slug, reason: 'не согласована клиентом или текст изменен после согласования' }); continue; }
+    const { post } = parsePostFile(f.name, text, today);
+    if (slugs.has(slug)) throw new Error(`${f.name}: slug «${slug}» уже занят файлом ${slugs.get(slug)}`);
+    slugs.set(slug, f.name);
+    if (post) posts.push(post);
+  }
+  return { posts: sortPosts(posts), skipped };
+}
+
+// ---------- Страницы ----------
+
+const url = (cfg, path) => `https://${cfg.host}${path}`;
+
+function metrika(cfg) {
+  if (!cfg.metrikaId) return '';
+  // Счетчик клиента из его настроек. Вебвизор (запись действий посетителей) не включаем.
+  return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${cfg.metrikaId},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:false});</script>`;
+}
+
+function layout(cfg, page) {
+  const canonical = url(cfg, page.path);
+  const noindex = page.noindex || !cfg.indexable;
+  const publisher = { '@type': 'Organization', '@id': url(cfg, '/#org'), name: cfg.name, ...(cfg.siteUrl ? { url: cfg.siteUrl } : {}) };
+  const graph = [publisher, ...(page.ld || [])];
+  if (page.breadcrumbs) {
+    graph.push({ '@type': 'BreadcrumbList', itemListElement: page.breadcrumbs.map((b, i) => ({ '@type': 'ListItem', position: i + 1, name: b.name, item: url(cfg, b.path) })) });
+  }
+  const ld = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
+  const toSite = cfg.siteUrl ? html`<a class="to-site" href="${cfg.siteUrl}/">На сайт ${cfg.name}</a>` : '';
+  return `<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(page.title)}</title>
+<meta name="description" content="${esc(page.description)}">
+<link rel="canonical" href="${esc(canonical)}">
+<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
+<meta property="og:type" content="${page.ogType || 'website'}">
+<meta property="og:site_name" content="${esc(cfg.name)}">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:title" content="${esc(page.title)}">
+<meta property="og:description" content="${esc(page.description)}">
+<meta property="og:url" content="${esc(canonical)}">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">${ld}</script>
+${metrika(cfg)}
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top"><div class="wrap bar"><a class="logo" href="/">${esc(cfg.name)}<span class="logo-s"> · блог</span></a>${toSite}</div></header>
+<main id="main">
+${page.body}
+</main>
+<footer class="foot"><div class="wrap"><p class="small">© ${esc(page.year)} ${esc(cfg.name)}${cfg.siteUrl ? html` · <a href="${cfg.siteUrl}/">сайт компании</a>` : ''}</p></div></footer>
+</body>
+</html>
+`;
+}
+
+function indexPage(cfg, posts, year) {
+  const title = `Блог ${cfg.name}: статьи`;
+  const description = cfg.description || `Статьи компании ${cfg.name}.`;
+  const list = posts.length
+    ? html`<ul class="cards">${posts.map((p) => html`<li class="card"><a class="card-t" href="/${p.slug}/">${p.title}</a><p class="muted">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`
+    : html`<p class="notice">Первые статьи скоро появятся.</p>`;
+  return {
+    path: '/', title, description, year, noindex: false,
+    body: html`<section class="wrap prose"><h1>Блог ${cfg.name}</h1><p class="lead">${description}</p>${list}</section>`,
+    ld: [{
+      '@type': 'Blog', '@id': url(cfg, '/#blog'), url: url(cfg, '/'), name: `Блог ${cfg.name}`, inLanguage: 'ru', publisher: { '@id': url(cfg, '/#org') },
+      blogPost: posts.map((p) => ({ '@type': 'BlogPosting', headline: p.title, url: url(cfg, `/${p.slug}/`), datePublished: p.date })),
+    }],
+  };
+}
+
+function postPage(cfg, p, year) {
+  const link = url(cfg, `/${p.slug}/`);
+  return {
+    path: `/${p.slug}/`, title: p.title, description: p.description, year, ogType: 'article',
+    breadcrumbs: [{ name: `Блог ${cfg.name}`, path: '/' }, { name: p.title, path: `/${p.slug}/` }],
+    body: html`<article class="wrap prose">
+<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Блог</a></nav>
+<h1>${p.title}</h1>
+<p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''}</p>
+${raw(p.content)}
+<hr>
+<p class="small muted"><a href="/">Все статьи блога</a></p>
+</article>`,
+    ld: [{
+      '@type': 'BlogPosting', '@id': link + '#article', mainEntityOfPage: link, url: link, headline: p.title, description: p.description,
+      datePublished: p.date, dateModified: p.updated, inLanguage: 'ru', wordCount: p.words,
+      author: { '@id': url(cfg, '/#org') }, publisher: { '@id': url(cfg, '/#org') }, isPartOf: { '@id': url(cfg, '/#blog') },
+    }],
+  };
+}
+
+function notFoundPage(cfg, year) {
+  return {
+    path: '/404.html', title: `Страница не найдена: блог ${cfg.name}`, description: 'Такой страницы нет. Вернитесь к списку статей блога.', year, noindex: true,
+    body: html`<section class="wrap prose"><h1>Страницы нет</h1><p>Такой статьи нет или адрес изменился. <a href="/">Все статьи блога</a>.</p></section>`,
+  };
+}
+
+function css(cfg, base) {
+  return base.replace('__ACCENT__', cfg.accent);
+}
+
+// Набор файлов блога: путь внутри каталога клиента -> содержимое. Путь статьи = slug.
+export function renderClientBlog(cfg, posts, { today, cssBase }) {
+  const year = today.slice(0, 4);
+  const files = new Map();
+  // Порядок записи важен: сначала страницы статей и стили, список и sitemap последними (ссылки не ведут в пустоту).
+  for (const p of posts) files.set(`${p.slug}/index.html`, layout(cfg, postPage(cfg, p, year)));
+  files.set('styles.css', css(cfg, cssBase));
+  files.set('404.html', layout(cfg, notFoundPage(cfg, year)));
+  files.set('index.html', layout(cfg, indexPage(cfg, posts, year)));
+  const lastIndex = posts.map((x) => x.updated).sort().pop();
+  const urls = [`  <url><loc>${url(cfg, '/')}</loc>${lastIndex ? `<lastmod>${lastIndex}</lastmod>` : ''}</url>`,
+    ...posts.map((p) => `  <url><loc>${url(cfg, `/${p.slug}/`)}</loc><lastmod>${p.updated}</lastmod></url>`)];
+  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
+  files.set('robots.txt', `User-agent: *\nAllow: /\n${cfg.indexable ? `\nSitemap: ${url(cfg, '/sitemap.xml')}\n` : ''}`);
+  return files;
+}
+
+// ---------- Запись на диск ----------
+
+function assertPlainDir(p) {
+  if (existsSync(p) && lstatSync(p).isSymbolicLink()) throw new Error(`${p}: символическая ссылка вместо каталога, остановились`);
+}
+
+function safeRel(rel) {
+  if (!rel || rel.startsWith('/') || rel.split('/').some((x) => x === '..' || x === '' || x === '.')) throw new Error(`небезопасный путь «${rel}»`);
+  return rel;
+}
+
+// Ни один уровень пути внутри каталога клиента не должен быть ссылкой: иначе запись или удаление уйдут за его пределы.
+function assertNoLinksInside(siteDir, rel) {
+  let cur = siteDir;
+  for (const part of rel.split('/')) {
+    cur = join(cur, part);
+    if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) throw new Error(`${cur}: символическая ссылка внутри каталога клиента, остановились`);
+  }
+}
+
+// Атомарная запись: временный файл рядом, затем rename. Тот же текст не перезаписывается (повтор безопасен).
+export function writeFileAtomic(path, content) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
+  if (existsSync(path) && !lstatSync(path).isSymbolicLink() && readFileSync(path, 'utf8') === content) return false;
+  const tmp = join(dirname(path), `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  try {
+    writeFileSync(tmp, content, { mode: 0o644 });
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  return true;
+}
+
+function replaceSymlink(link, target) {
+  const tmp = `${link}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  try { symlinkSync(target, tmp); renameSync(tmp, link); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+
+// Публикует блог клиента в <root>/sites/<client_id>/, привязывает host через <root>/hosts/<host> -> ../sites/<client_id>.
+// Чужой host не перехватывается; остальные клиенты не затрагиваются.
+export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
+  root = resolve(root);
+  const sites = join(root, 'sites');
+  const hosts = join(root, 'hosts');
+  const state = join(root, 'state');
+  for (const d of [root, sites, hosts, state]) assertPlainDir(d);
+  const siteDir = join(sites, cfg.clientId);
+  assertPlainDir(siteDir);
+  const target = `../sites/${cfg.clientId}`;
+  const link = join(hosts, cfg.host);
+
+  // Проверка до записи: host не занят другим клиентом.
+  if (existsSync(link) || (existsSync(hosts) && readdirSync(hosts).includes(cfg.host))) {
+    const st = lstatSync(link);
+    if (!st.isSymbolicLink() || readlinkSync(link) !== target) throw new Error(`host ${cfg.host} уже привязан к другому клиенту или занят, остановились`);
+  }
+
+  const files = renderClientBlog(cfg, posts, { today, cssBase });
+  const stateFile = join(state, `${cfg.clientId}.json`);
+  let prev = [];
+  if (existsSync(stateFile)) {
+    try { prev = JSON.parse(readFileSync(stateFile, 'utf8')).files || []; } catch { prev = []; }
+  }
+
+  let written = 0;
+  let unchanged = 0;
+  mkdirSync(siteDir, { recursive: true, mode: 0o755 });
+  for (const [rel, content] of files) {
+    safeRel(rel);
+    assertNoLinksInside(siteDir, rel);
+    (writeFileAtomic(join(siteDir, rel), content) ? written++ : unchanged++);
+  }
+  mkdirSync(hosts, { recursive: true, mode: 0o755 });
+  if (!existsSync(link)) replaceSymlink(link, target);
+  // Прежние привязки этого клиента (если host сменили) убираем, чужие не трогаем.
+  for (const name of readdirSync(hosts)) {
+    if (name === cfg.host || name.includes('.tmp-')) continue;
+    const p = join(hosts, name);
+    if (lstatSync(p).isSymbolicLink() && readlinkSync(p) === target) unlinkSync(p);
+  }
+  // Файлы, которых больше нет в блоге (статья снята, сменился slug), удаляем по списку прошлой выгрузки.
+  const keep = new Set(files.keys());
+  let removed = 0;
+  for (const rel of prev) {
+    try { safeRel(rel); } catch { continue; }
+    if (keep.has(rel)) continue;
+    assertNoLinksInside(siteDir, rel);
+    const p = join(siteDir, rel);
+    if (existsSync(p)) { rmSync(p, { force: true }); removed++; }
+    const dir = dirname(p);
+    if (dir !== siteDir) { try { rmdirSync(dir); } catch { /* каталог не пуст */ } }
+  }
+  writeFileAtomic(stateFile, JSON.stringify({ client_id: cfg.clientId, host: cfg.host, files: [...files.keys()].sort(), generated: today }, null, 2) + '\n');
+  return { written, unchanged, removed, siteDir, link };
+}

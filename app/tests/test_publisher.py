@@ -979,3 +979,64 @@ def test_resolve_rejects_url_with_newline(db):
     db.commit()
     with pytest.raises(c.ContentError):
         c.resolve_unknown(db, cid, p.id, "published", user_id=None, role="admin", now=T0, url="https://k.ru/p\n")
+
+
+# ---------- Telegram через публикатор (решение 44: адаптер без состояния) ----------
+
+def _tg_setup(db, script=()):
+    from test_telegram_publisher import TEMPLATE, TOKEN, FakeTelegram
+
+    from echo_api.publishing.channels import TelegramChannel
+    from echo_api.telegram_publisher import TelegramApi, TelegramConfig
+
+    cid = make_client(db, channel_daily_limit=2)
+    aid = new_article(db, cid, variants=[c.ImportedVariant("tg", TEMPLATE, sha("tg" + TEMPLATE))])
+    c.approve_variant(db, cid, aid, "tg", sha("tg" + TEMPLATE), user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/kak-vybrat/", T0 - timedelta(days=2)
+    db.commit()
+    fake = FakeTelegram(script)
+    ch = TelegramChannel(TelegramApi(TelegramConfig(TOKEN), fake.transport), "-1001234567890", SECRET)
+    return cid, aid, fake, ch
+
+
+def test_telegram_variant_goes_out_exactly_as_rendered(db):
+    cid, aid, fake, ch = _tg_setup(db)
+    alerts = Alerts()
+    publisher(Source(tg=ch), FakeClock(), alerts, page_ok=lambda u: True).run_once()
+    pt = pub(db, aid, "tg")
+    key = channel_key(cid, aid, "tg")
+    assert pt.status == "published" and pt.external_id == "100" and pt.url == "https://t.me/c/1234567890/100"
+    sent = fake.payloads[0]
+    assert sent["link_preview_options"]["url"].endswith("utm_content=%s" % token(SECRET, key))
+    assert sent["text"].count("https://kuhni.ru/kak-vybrat/?utm_source=tg") == 1 and "**" not in sent["text"]
+    assert pt.target == "-1001234567890" and not alerts
+
+
+@pytest.mark.parametrize("script,status,calls", [
+    (["accept_then_timeout"], "unknown", 1),   # пост вышел, ответа нет: человек, автоповтора нет
+    (["400"], "failed", 1),
+    (["429", "429", "429"], "failed", 3),        # 3 попытки всего
+    (["connect_error"], "published", 2),       # соединение не установилось: повтор, один пост
+])
+def test_telegram_outcomes_through_publisher(db, script, status, calls):
+    cid, aid, fake, ch = _tg_setup(db, script)
+    clock = FakeClock()
+    for _ in range(6):
+        publisher(Source(tg=ch), clock, page_ok=lambda u: True).run_once()
+        clock.advance(hours=2)
+    assert pub(db, aid, "tg").status == status and len(fake.calls) == calls
+    assert len(fake.posts) == (1 if status in ("unknown", "published") else 0)
+
+
+def test_telegram_rejects_text_without_our_token_link(db):
+    from echo_api.publishing.base import Outgoing
+
+    _cid, _aid, fake, ch = _tg_setup(db)
+    key = "echo-%s-%s-tg" % (uuid.uuid4(), uuid.uuid4())
+    link = "https://kuhni.ru/kak-vybrat/?utm_source=tg&utm_medium=social&utm_campaign=echo&utm_content=" + "0" * 24
+    text_ = "Анонс " * 50 + link
+    with pytest.raises(Rejected):
+        ch.publish(Outgoing(key=key, channel="tg", slug="a", title="t", body=text_, published_on="2026-12-10",
+                            article_url="https://kuhni.ru/kak-vybrat/"))
+    assert fake.calls == []

@@ -1,13 +1,17 @@
-"""Прослойки площадок к единому контракту ChannelAdapter (решение 43). Сами адаптеры не меняются.
+"""Прослойки площадок к единому контракту ChannelAdapter (решение 44). Сами адаптеры не меняются.
 
 - WordPressChannel: адаптер #108 уже в нужной форме (исключения NotSent/Rejected/Unknown, сверка из unknown).
 - TildaChannel: прототип #118 возвращает статусы, а не исключения, и сам оповещает; здесь статусы переводятся в
   исключения, оповещение адаптера выключено (оповещает публикатор, один раз на сбой). Сверка Тильды на живом проекте
   не проверена, поэтому unknown решает человек (auto_reconcile = False). Флаг остановки: ready() отдает причину,
   публикатор строки клиента не берет и браузер не запускает.
+- TelegramChannel: бот Echo AI админ канала (#109). Без состояния: строку, попытки и канал строки держит публикатор
+  (таблица publication вместо PublicationStore), текст варианта с подставленной ссылкой собирает публикатор,
+  прослойка проверяет пределы и ссылку статьи с токеном и шлет ровно этот текст. unknown решает человек.
 - BlogChannel: блог на поддомене (#105, решение 40) раздает Echo AI сам. «Опубликовать» значит включить согласованную
   версию в выгрузку блога (blog_export_map в publisher.py); запись файлов и проверку адреса делает доставка.
 """
+import re
 from urllib.parse import urlsplit
 
 from .base import (
@@ -19,6 +23,7 @@ from .base import (
     Outgoing,
     Published,
     Reconciled,
+    ReconcileError,
     Rejected,
     Unknown,
 )
@@ -97,6 +102,65 @@ class TildaChannel:
         if found.match is Match.ABSENT:
             return Reconciled(NOT_FOUND)
         return Reconciled(AMBIGUOUS, detail=", ".join(found.candidates[:5]))
+
+    def close(self) -> None:
+        pass
+
+
+class TelegramChannel:
+    platform = "telegram"
+    channel = "tg"
+    auto_reconcile = False  # у Bot API нет поиска по каналу: unknown решает человек (ARCHITECTURE.md)
+
+    def __init__(self, api, chat_id: str, secret: bytes):
+        """api: telegram_publisher.TelegramApi; chat_id: -100... или @имя из подключения клиента (мастер #110)."""
+        from echo_api import telegram_publisher as tp
+
+        self._tp, self._api, self._secret = tp, api, secret
+        self._chat = tp.normalize_chat_id(chat_id)
+        tp.idempotency_token("echo-0-0-tg", secret)  # секрет проверяется сразу, а не при первой публикации
+
+    def target(self) -> str:
+        return self._chat.lower()  # имена каналов без учета регистра
+
+    def ready(self) -> str:
+        return ""
+
+    def publish(self, item: Outgoing) -> Published:
+        tp = self._tp
+        if item.channel != "tg" or not tp.KEY_RE.fullmatch(item.key) or item.key.startswith("echo-check-"):
+            raise Rejected("telegram: неверный ключ канала")
+        try:
+            plain, entities = tp.prepare_text(item.body)
+            preview = tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret))
+        except tp.PostError as e:
+            raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
+        boundary = r"(?<![^\s(«\"'])" + re.escape(preview) + r"(?![0-9A-Za-z])"  # ссылка не вложена в чужой адрес
+        if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
+            raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
+        try:
+            reply = self._api.send_message(self._chat, plain, entities, preview)
+        except Exception as e:  # после возможной отправки: пост мог выйти
+            raise Unknown("telegram: сбой после отправки: %s" % type(e).__name__) from None
+        reason = "telegram: " + tp.redact(reply.reason or "")[:200]
+        if reply.kind == tp.OK:
+            mid = reply.result.get("message_id") if isinstance(reply.result, dict) else None
+            if not isinstance(mid, int) or isinstance(mid, bool):
+                raise Unknown("telegram: ответ ok без message_id")
+            return Published(str(mid), self._post_url(mid), "publish")
+        if reply.kind == tp.RETRY:  # 429 или соединение не установлено: пост точно не принят
+            raise NotSent(reason, retry_after=reply.retry_after)
+        if reply.kind == tp.REJECTED:
+            raise Rejected(reason)
+        raise Unknown(reason)
+
+    def _post_url(self, message_id: int) -> str:
+        if self._chat.startswith("@"):
+            return "https://t.me/%s/%d" % (self._chat[1:], message_id)
+        return "https://t.me/c/%s/%d" % (self._chat[4:], message_id)  # -100<id>: ссылка видна участникам канала
+
+    def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
+        raise ReconcileError("telegram: сверку делает человек")
 
     def close(self) -> None:
         pass

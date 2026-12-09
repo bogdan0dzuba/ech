@@ -1,6 +1,11 @@
 # Управляется ops/bootstrap.sh (метка echo-managed). Правки только через репозиторий.
 # HTTPS: Caddy сам получает и продлевает сертификаты Let's Encrypt (порты 80 и 443 открыты).
 {
+	# Блоги клиентов на их поддоменах (Issue #105): сертификат выпускается только для имен, у которых есть блог.
+	# Вопрос «можно ли выпускать сертификат для этого имени» Caddy задает локальному адресу ниже.
+	on_demand_tls {
+		ask http://127.0.0.1:9123/ask
+	}
 	# Без адреса почты: сертификаты работают без него.
 	servers {
 		timeouts {
@@ -82,5 +87,47 @@ api.echo-ai.tech {
 	reverse_proxy 127.0.0.1:8000 {
 		health_uri /health
 		health_interval 10s
+	}
+}
+
+# Ответ на вопрос on_demand_tls: 200, если у имени есть опубликованный блог (каталог hosts/<имя> с index.html), иначе 404.
+# Слушает только 127.0.0.1. Имя проверяется по шаблону поддомена (поддомен.домен.зона), без «..» и косых черт.
+http://127.0.0.1:9123 {
+	bind 127.0.0.1
+	# Путь в проверке file ниже задан от корня файловой системы.
+	root * /
+	@known {
+		expression {query.domain}.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}$')
+		file /var/lib/echo-blogs/hosts/{query.domain}/index.html
+	}
+	respond @known 200
+	respond 404
+}
+
+# Блоги клиентов без API (Тильда, Битрикс и др.): имя клиента blog.<сайт клиента> -> /var/lib/echo-blogs/hosts/<имя> -> sites/<client_id>.
+# Остальные имена этот блок не получает: echo-ai.tech, app., api. описаны выше и выбираются раньше.
+https:// {
+	tls {
+		on_demand
+	}
+	import security
+	@validhost expression {http.request.host}.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}$')
+	handle @validhost {
+		root * /var/lib/echo-blogs/hosts/{http.request.host}
+		# Временные файлы записи (.tmp-...) и любые файлы с точки наружу не отдаем.
+		@dot path */.*
+		respond @dot 404
+		header Cache-Control "public, max-age=300"
+		file_server
+	}
+	handle {
+		respond 404
+	}
+	handle_errors {
+		@404 expression {err.status_code} == 404
+		handle @404 {
+			rewrite * /404.html
+			file_server
+		}
 	}
 }

@@ -13,9 +13,13 @@
 """
 
 import hashlib
+import hmac
+import http.client
+import json
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 import unicodedata
@@ -24,9 +28,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Optional, Protocol
 from urllib.parse import urlsplit
 
-import httpx
-
-API_HOST = "https://api.telegram.org"
+API_HOST = "api.telegram.org"
 TEXT_LIMIT = 4096  # sendMessage: text 1-4096 символов после разбора разметки (core.telegram.org/bots/api, sendMessage)
 CAPTION_LIMIT = 1024  # подпись к медиа; адаптер шлет только текст, предел держим как свой потолок короткого поста
 POST_LIMIT = CAPTION_LIMIT  # короткий пост: заголовок, 1-2 фразы и ссылка; полный текст статьи в Telegram не уходит
@@ -35,7 +37,8 @@ MAX_ATTEMPTS = 3  # автоповторов до приема: не более 
 STALE_SECONDS = 600  # publishing без heartbeat дольше 10 минут -> unknown
 RETRY_PAUSE = 30
 RETRY_CAP = 3600
-TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)  # весь вызов заметно меньше 2 минут
+CONNECT_TIMEOUT = 10.0
+READ_TIMEOUT = 30.0  # весь вызов заметно меньше 2 минут
 
 PENDING, PUBLISHING, PUBLISHED, FAILED, UNKNOWN = "pending", "publishing", "published", "failed", "unknown"
 
@@ -47,7 +50,7 @@ _CHAT_NUMERIC = re.compile(r"^-?\d{1,20}$")
 log = logging.getLogger("echo.telegram")
 
 
-# ---------- токен не попадает в тексты и журналы ----------
+# ---------- токен не попадает в тексты и журналы (сеть на http.client: адрес с токеном нигде не пишется) ----------
 
 
 def redact(text, token: Optional[str] = None) -> str:
@@ -56,22 +59,6 @@ def redact(text, token: Optional[str] = None) -> str:
     if token:
         text = text.replace(token, "[токен]")
     return _TOKEN_IN_TEXT.sub("[токен]", text)
-
-
-class _RedactFilter(logging.Filter):
-    """httpx пишет в журнал на уровне INFO полный адрес запроса, а в адресе Telegram стоит токен."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            record.msg = redact(record.getMessage())
-        except Exception:  # noqa: BLE001 - журнал не должен ронять вызов
-            record.msg = "[сообщение скрыто]"
-        record.args = ()
-        return True
-
-
-for _name in ("httpx", "httpcore"):
-    logging.getLogger(_name).addFilter(_RedactFilter())
 
 
 class TelegramError(RuntimeError):
@@ -118,11 +105,15 @@ def normalize_chat_id(value) -> str:
 # ---------- ключ повтора и текст поста ----------
 
 
-def idempotency_token(key: str) -> str:
-    """Непрозрачный токен из ключа `echo-<client_id>-<article_id>-<канал>`: без id клиента, стабилен между попытками."""
-    if not isinstance(key, str) or not key:
-        raise PostError("Нужен ключ повтора")
-    return hashlib.sha256(("echo-tg:" + key).encode("utf-8")).hexdigest()[:16]
+def idempotency_token(key: str, secret: str) -> str:
+    """Непрозрачный токен из ключа `echo-<client_id>-<article_id>-<канал>`, стабилен между попытками.
+
+    HMAC с секретом сервера (токеном бота): читатель канала не может перебором восстановить client_id и article_id.
+    После смены токена бота сверка старых постов токен не найдет: `unknown` решает человек, как и без сверки.
+    """
+    if not isinstance(key, str) or not key or not secret:
+        raise PostError("Нужны ключ повтора и секрет")
+    return hmac.new(secret.encode("utf-8"), ("echo-tg:" + key).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 
 def tg_len(text: str) -> int:
@@ -156,8 +147,12 @@ def _truncate(text: str, limit: int) -> str:
 def _valid_url(url) -> str:
     if not isinstance(url, str) or not url or len(url) > URL_LIMIT or re.search(r"[\s\x00-\x1f\x7f]", url):
         raise PostError("Неверная ссылка на статью")
-    parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or parts.fragment:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        raise PostError("Неверная ссылка на статью") from None
+    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url:
         raise PostError("Ссылка на статью: нужен https-адрес без логина и без #")
     return url
 
@@ -171,7 +166,7 @@ class Post:
     url: str
 
 
-def build_text(post: Post, key: str) -> str:
+def build_text(post: Post, key: str, secret: str) -> str:
     """Короткий пост: заголовок, краткое содержание, ссылка с токеном повтора. Ссылка и токен никогда не обрезаются.
 
     Длинный текст = короткий пост со ссылкой: summary обрезается, потом заголовок; текст статьи не отправляется.
@@ -180,7 +175,7 @@ def build_text(post: Post, key: str) -> str:
     summary = _clean(post.summary or "", one_line=False)
     if not title:
         raise PostError("Пустой заголовок")
-    link = _valid_url(post.url) + "#t=" + idempotency_token(key)
+    link = _valid_url(post.url) + "#t=" + idempotency_token(key, secret)
     budget = POST_LIMIT - tg_len(link) - 2  # пустая строка перед ссылкой
     if budget < 20:
         raise PostError("Ссылка слишком длинная для короткого поста")
@@ -208,26 +203,58 @@ class Reply:
     retry_after: Optional[int] = None
 
 
-class TelegramApi:
-    def __init__(self, config: TelegramConfig, client: Optional[httpx.Client] = None):
-        self._config = config
-        self._client = client or httpx.Client(timeout=TIMEOUT, follow_redirects=False)
+class NotSent(Exception):
+    """Соединение с Telegram не установлено: запрос точно не ушел (можно повторять по правилу 4)."""
 
-    def close(self) -> None:
-        self._client.close()
+
+Transport = Callable[[str, bytes], "tuple[int, bytes]"]  # (путь с токеном, тело JSON) -> (HTTP-статус, тело ответа)
+
+
+def make_transport(host: str = API_HOST, port: int = 443, tls: bool = True) -> Transport:
+    """http.client без перенаправлений. Сбой до отправки (соединение) это NotSent, сбой после отправки неясен."""
+
+    def post(path: str, body: bytes) -> "tuple[int, bytes]":
+        if tls:
+            conn = http.client.HTTPSConnection(
+                host, port, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context()
+            )
+        else:  # только для тестов с локальным сервером
+            conn = http.client.HTTPConnection(host, port, timeout=CONNECT_TIMEOUT)
+        try:
+            try:
+                conn.connect()
+            except (OSError, ssl.SSLError) as e:  # отказ, DNS, таймаут и сбой TLS до отправки
+                raise NotSent(type(e).__name__) from None
+            conn.sock.settimeout(READ_TIMEOUT)
+            conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            return resp.status, resp.read(1_000_000)
+        finally:
+            conn.close()
+
+    return post
+
+
+class TelegramApi:
+    def __init__(self, config: TelegramConfig, transport: Optional[Transport] = None):
+        self._config = config
+        self._transport = transport or make_transport()
+
+    @property
+    def secret(self) -> str:
+        """Секрет для HMAC токена повтора. Только внутри модуля: в журналы и тексты не идет."""
+        return self._config.token
 
     def call(self, method: str, payload: dict) -> Reply:
         token = self._config.token
         try:
-            resp = self._client.post("%s/bot%s/%s" % (API_HOST, token, method), json=payload, timeout=TIMEOUT)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
-            # запрос не ушел: соединение не установлено или не получено из пула
-            return Reply(RETRY, reason="нет соединения: %s" % type(e).__name__)
+            status, raw = self._transport("/bot%s/%s" % (token, method), json.dumps(payload).encode("utf-8"))
+        except NotSent as e:
+            return Reply(RETRY, reason="нет соединения: %s" % e)
         except Exception as e:  # noqa: BLE001 - таймаут чтения, обрыв, любая неожиданность: пост мог выйти
             return Reply(UNKNOWN_REPLY, reason="сбой после отправки: %s" % type(e).__name__)
-        status = resp.status_code
         try:
-            body = resp.json()
+            body = json.loads(raw)
         except ValueError:
             body = None
         if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
@@ -338,6 +365,7 @@ class InMemoryStore:
                 status=decision,
                 decided_by=decided_by,
                 external_id=external_id or row.external_id,
+                attempts=0 if decision == PENDING else row.attempts,  # ручной повтор получает полный запас попыток
                 next_attempt_at=None,
                 reason="решение человека",
             )
@@ -388,14 +416,13 @@ class TelegramPublisher:
         """Одна попытка публикации. Вызывать только для статьи, согласованной клиентом (#95)."""
         self._store.add(key)
         try:
-            text = build_text(post, key)
+            text = build_text(post, key, self._api.secret)
         except PostError as e:
             attempt = self._store.claim(key, self._clock())
             if attempt is None:
                 return self._skipped(key)
-            self._store.finish(key, attempt.attempt_id, FAILED, self._clock(), reason="пост не собран: %s" % e)
-            self._alert(FAILED, key, "пост не собран: %s" % e)
-            return PublishResult(FAILED, sent=False, reason=str(e))
+            reason = "пост не собран: %s" % e
+            return self._record(key, attempt, Reply(REJECTED, reason=reason), sent=False)
         attempt = self._store.claim(key, self._clock())
         if attempt is None:  # не pending, или еще рано после 429, или другой публикатор уже взял
             return self._skipped(key)
@@ -403,7 +430,7 @@ class TelegramPublisher:
             reply = self._api.send_message(self._chat_id, text)
         except Exception as e:  # noqa: BLE001 - адаптер не должен падать после того, как запрос мог уйти
             reply = Reply(UNKNOWN_REPLY, reason="сбой после отправки: %s" % type(e).__name__)
-        return self._record(key, attempt, reply)
+        return self._record(key, attempt, reply, sent=True)
 
     def _skipped(self, key: str) -> PublishResult:
         row = self._store.get(key)
@@ -411,31 +438,40 @@ class TelegramPublisher:
             row.status if row else PENDING, sent=False, skipped=True, reason=row.reason if row else None
         )
 
-    def _record(self, key: str, attempt: Publication, reply: Reply) -> PublishResult:
+    def _record(self, key: str, attempt: Publication, reply: Reply, sent: bool) -> PublishResult:
         now = self._clock()
-        done = lambda status, **f: self._store.finish(key, attempt.attempt_id, status, now, **f)  # noqa: E731
+        message_id = None
         if reply.kind == OK:
             message_id = reply.result.get("message_id") if isinstance(reply.result, dict) else None
-            if isinstance(message_id, int) and not isinstance(message_id, bool):
-                done(PUBLISHED, external_id=str(message_id), reason=None)
-                return PublishResult(PUBLISHED, sent=True, message_id=message_id)
-            reply = Reply(UNKNOWN_REPLY, reason="ответ ok без message_id")
-        if reply.kind == RETRY:
-            if attempt.attempts + 1 >= MAX_ATTEMPTS:
-                reason = "после %d отказов до приема: %s" % (MAX_ATTEMPTS, reply.reason)
-                done(FAILED, reason=reason)
-                self._alert(FAILED, key, reason)
-                return PublishResult(FAILED, sent=True, reason=reason)
+            if not isinstance(message_id, int) or isinstance(message_id, bool):
+                message_id = None
+                reply = Reply(UNKNOWN_REPLY, reason="ответ ok без message_id")
+        if reply.kind == OK:
+            status, fields, reason = PUBLISHED, {"external_id": str(message_id), "reason": None}, None
+        elif reply.kind == RETRY and attempt.attempts + 1 < MAX_ATTEMPTS:
             wait = reply.retry_after or RETRY_PAUSE * (attempt.attempts + 1)
-            done(PENDING, reason=reply.reason, next_attempt_at=now + wait)
-            return PublishResult(PENDING, sent=True, reason=reply.reason)
-        if reply.kind == REJECTED:
-            done(FAILED, reason=reply.reason)
-            self._alert(FAILED, key, reply.reason)
-            return PublishResult(FAILED, sent=True, reason=reply.reason)
-        done(UNKNOWN, reason=reply.reason)  # unknown: автоповтора нет, решает человек
-        self._alert(UNKNOWN, key, reply.reason)
-        return PublishResult(UNKNOWN, sent=True, reason=reply.reason)
+            status, fields, reason = PENDING, {"reason": reply.reason, "next_attempt_at": now + wait}, reply.reason
+        elif reply.kind in (RETRY, REJECTED):  # явный отказ, непригодный пост или третий отказ до приема
+            reason = reply.reason
+            if reply.kind == RETRY:
+                reason = "после %d отказов до приема: %s" % (MAX_ATTEMPTS, reply.reason)
+            status, fields = FAILED, {"reason": reason}
+        else:  # неопределенность: автоповтора нет, решает человек
+            status, reason = UNKNOWN, reply.reason
+            fields = {"reason": reply.reason}
+        if not self._store.finish(key, attempt.attempt_id, status, now, **fields):
+            # строку успели перевести (например в unknown по таймауту), результат этой попытки не записан
+            row = self._store.get(key)
+            note = "результат вызова не записан (строка в состоянии %s); итог вызова: %s%s" % (
+                row.status if row else "нет данных",
+                status,
+                ", message_id %s" % message_id if message_id else "",
+            )
+            self._alert(UNKNOWN, key, note)
+            return PublishResult(row.status if row else UNKNOWN, sent=sent, message_id=message_id, reason=note)
+        if status in (FAILED, UNKNOWN):
+            self._alert(status, key, reason)
+        return PublishResult(status, sent=sent, message_id=message_id, reason=reason)
 
     def recover_stale(self) -> list:
         """При старте публикатора: publishing без heartbeat дольше 10 минут -> unknown (вызова повторять нельзя)."""
@@ -446,7 +482,7 @@ class TelegramPublisher:
 
     def reconcile(self, key: str) -> Reconciliation:
         """Подсказка для `unknown`: ищет в обновлениях канала пост с токеном повтора. Состояние НЕ меняет."""
-        token = idempotency_token(key)
+        token = idempotency_token(key, self._api.secret)
         reply = self._api.get_channel_posts()
         if reply.kind != OK or not isinstance(reply.result, list):
             return Reconciliation("no_data", note="обновления недоступны: %s" % (reply.reason or "ответ неясен"))
@@ -458,7 +494,9 @@ class TelegramPublisher:
             return Reconciliation("found", found, note)
         note = "в обновлениях за последние 24 часа поста нет; это не доказывает, что его нет в канале"
         if len(reply.result) >= 100:
-            note += " (прочитано 100 обновлений, список мог быть неполным)"
+            note = (
+                "окно из 100 обновлений заполнено, свежие посты могли не поместиться: отсутствие поста ничего не значит"
+            )
         return Reconciliation("no_data", note=note)
 
     def _alert(self, status: str, key: str, reason: Optional[str]) -> None:

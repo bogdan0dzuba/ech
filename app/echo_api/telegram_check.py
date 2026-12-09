@@ -40,9 +40,9 @@ def main(argv: list[str], api=None) -> int:
     load_secrets()
     try:
         config = tp.TelegramConfig.from_env()
-        chat = tp.normalize_chat_id(os.getenv("TELEGRAM_TEST_CHAT_ID", ""))
+        chat = tp.normalize_chat_id(os.getenv("TELEGRAM_TEST_CHAT_ID", ""))  # нет значения: «Неверный идентификатор»
     except tp.TelegramError as e:
-        print("Не отправлено: %s (нужны TELEGRAM_BOT_TOKEN и TELEGRAM_TEST_CHAT_ID)" % tp.redact(e))
+        print("Не отправлено: %s" % tp.redact(e))
         return 1
     api = api or tp.TelegramApi(config)
     key = "echo-check-%d-tg" % int(time.time())

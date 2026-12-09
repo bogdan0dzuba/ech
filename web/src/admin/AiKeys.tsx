@@ -117,7 +117,7 @@ function KeyForm({
           className={`input ${errors.key ? "invalid" : ""}`}
           value={v.key}
           onChange={(e) => set("key", e.target.value)}
-          autoComplete="off"
+          autoComplete="new-password" /* off Chrome игнорирует и предлагает сохранить ключ в менеджер паролей */
           spellCheck={false}
           data-lpignore="true"
           data-1p-ignore="true"

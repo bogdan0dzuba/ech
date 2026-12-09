@@ -72,7 +72,7 @@ describe("экран «Ключи ИИ»", () => {
     expect((screen.getByLabelText("Основной") as HTMLInputElement).checked).toBe(true);
     const key = screen.getByLabelText("Ключ") as HTMLInputElement;
     expect(key.type).toBe("password");
-    expect(key.getAttribute("autocomplete")).toBe("off");
+    expect(key.getAttribute("autocomplete")).toBe("new-password");
     expect(key.getAttribute("spellcheck")).toBe("false");
   });
 

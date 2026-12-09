@@ -106,7 +106,8 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
       toast(`Бот ${b.bot ?? ""}: ${botState(b).label.toLowerCase()}`.trim());
     } catch (e) {
       if (!alive.current) return;
-      setFormError(failure(e));
+      // Причину показываем под кнопкой «Сохранить»: плашка входа наверху страницы легко остается незамеченной.
+      setFormError(failure(e) ?? `${REAUTH_TEXT} Нажмите «Войти заново» в плашке вверху страницы, затем сохраните токен снова.`);
     } finally {
       if (alive.current) setSaving(false);
     }

@@ -16,7 +16,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,9 @@ CHAT_TYPES = ("private", "group", "supergroup", "channel")
 
 TEXT_LINKED = ("Чат привязан к кабинету «%s». Что присылать, выберите в кабинете: Уведомления. "
                "Остановить: /stop")
+TEXT_STOP_OTHER_TOPIC = ("В этой теме сводок нет. Сводки в других темах этой группы остановит /stop, "
+                         "написанный в той теме или в общем чате группы.")
+TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
 TEXT_STOPPED = "Сводки в этот чат остановлены. Включить снова можно новым кодом из кабинета"
@@ -123,8 +126,20 @@ def _chat(message) -> Optional[tuple[int, str, Optional[str]]]:
     return chat_id, chat_type, title if isinstance(title, str) else None
 
 
-def _say(chat_id: int, text: str) -> dict:
-    return {"method": "sendMessage", "chat_id": chat_id, "text": text}
+def _thread(message, chat_type: str) -> Optional[int]:
+    """Тема форум-группы, из которой пришла команда. Только настоящая тема (`is_topic_message`) супергруппы:
+    в обычной супергруппе `message_thread_id` бывает у ответов (цепочка), и привязывать к ней нельзя."""
+    if chat_type != "supergroup" or message.get("is_topic_message") is not True:
+        return None
+    thread = _int(message.get("message_thread_id"))
+    return thread if thread is not None and thread > 0 else None
+
+
+def _say(chat_id: int, text: str, thread: Optional[int] = None) -> dict:
+    reply = {"method": "sendMessage", "chat_id": chat_id, "text": text}
+    if thread is not None:
+        reply["message_thread_id"] = thread  # ответ остается в той же теме
+    return reply
 
 
 def dispatch(db: Session, update_obj: dict, bot: str) -> Optional[dict]:
@@ -178,6 +193,19 @@ def block(db: Session, tg_chat_id: int, reason: str, since: Optional[datetime] =
     return len(rows)
 
 
+def block_binding(db: Session, notify_chat_id, reason: str, thread: Optional[int]) -> int:
+    """Одна привязка -> blocked (тема группы пропала, а сам чат жив). Только если привязка еще смотрит в эту тему."""
+    moment = now()
+    same = NotifyChat.tg_thread_id.is_(None) if thread is None else NotifyChat.tg_thread_id == thread
+    rows = db.execute(update(NotifyChat).where(NotifyChat.id == notify_chat_id, NotifyChat.status == "active", same)
+                      .values(status="blocked", status_reason=reason)
+                      .returning(NotifyChat.id, NotifyChat.client_id)).all()
+    link.cancel_pending(db, [r.id for r in rows], "blocked")
+    for chat_id, client_id in rows:
+        client_audit(db, client_id, "notify.blocked", role="system", object_id=chat_id, now=moment, reason=reason)
+    return len(rows)
+
+
 SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп и каналов Telegram: -100XXXXXXXXXX
 
 
@@ -220,33 +248,41 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     if target is not None and target.lower() != bot.lstrip("@").lower():
         return None  # команда другому боту в той же группе
     reply = None
+    thread = _thread(message, chat_type)
     if name == "start":
-        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "")
+        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", thread)
     elif name == "stop":
         since = _date(message)
-        reply = _stop(db, chat_id, since) if since is not None else None
+        reply = _stop(db, chat_id, since, thread) if since is not None else None
     elif name == "status" and not channel:
         reply = _status(db, chat_id, chat_type)
     if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики
         return None
-    return _say(chat_id, reply)
+    return _say(chat_id, reply, thread)
 
 
-def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str) -> str:
-    result = link.redeem(db, code, chat_id, chat_type, title)
+def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
+           thread: Optional[int] = None) -> str:
+    result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":
-        return TEXT_LINKED % digest.clean(result.client_name, 100)
+        return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")
     return TEXT_LIMIT if result.status == "chat_limit" else TEXT_BAD_CODE
 
 
-def _stop(db: Session, chat_id: int, since: Optional[datetime] = None) -> Optional[str]:
-    """Останавливает все привязки этого чата (чат могут делить несколько клиентов, инвариант 10)."""
+def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: Optional[int] = None) -> Optional[str]:
+    """Останавливает привязки этого чата (чат могут делить несколько клиентов, инвариант 10). В общем чате все привязки
+    чата, в теме группы привязки этой темы и привязки «весь чат» (сводка без темы приходит и в эту группу, подвал
+    обещает /stop в чате); привязки других тем не трогаем."""
     moment = now()
+    in_topic = True if thread is None else or_(NotifyChat.tg_thread_id == thread, NotifyChat.tg_thread_id.is_(None))
     rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active",
-                                               _not_newer(since))
+                                               _not_newer(since), in_topic)
                       .values(status="stopped", status_reason="stop_command")
                       .returning(NotifyChat.id, NotifyChat.client_id)).all()
     if not rows:
+        if thread is not None and db.scalar(select(NotifyChat.id).where(
+                NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active", _not_newer(since)).limit(1)):
+            return TEXT_STOP_OTHER_TOPIC  # в группе есть сводки в других темах: объясняем, а не молчим
         return None
     link.cancel_pending(db, [r.id for r in rows], "stopped")
     for row_id, client_id in rows:

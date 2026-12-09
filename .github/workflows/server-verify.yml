@@ -55,8 +55,8 @@ jobs:
           page=$(curl -sS -m 20 https://echo-ai.tech/)
           grep -q 'Отрасли' <<< "$page" && echo "меню «Отрасли»: есть" || bad "на главной нет меню «Отрасли»"
           grep -q '<form class="audit"' <<< "$page" && echo "форма аудита: есть" || bad "на главной нет формы аудита"
-          ep=$(grep -o 'class="audit"[^>]*data-endpoint="[^"]*"' <<< "$page" | head -1 | sed 's/.*data-endpoint="//; s/"$//')
-          echo "адрес приема заявок в форме: ${ep:-пусто (заявки пока не принимаются)}"
+          ep=$(grep -o 'class="audit"[^>]*data-api="[^"]*"' <<< "$page" | head -1 | sed 's/.*data-api="//; s/"$//')
+          echo "адрес сервера аудита в форме: ${ep:-пусто (проверка на странице пока выключена)}"
           grep -q 'class="todo"' <<< "$page" && echo "заглушка юриста видна: да" || echo "заглушка юриста видна: нет"
           if grep -qiE '[0-9][0-9 ]{2,}[ ]?(₽|руб)' <<< "$page"; then echo "ВНИМАНИЕ: на главной есть цена в рублях"; else echo "цен в рублях на главной нет"; fi
           echo "== version.txt"

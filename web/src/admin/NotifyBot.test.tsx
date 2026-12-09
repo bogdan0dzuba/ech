@@ -115,6 +115,8 @@ describe("админка: «Telegram-бот»", () => {
     await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByRole("button", { name: "Войти заново" });
     expect(document.body.textContent).not.toContain("reauth_required");
+    // причина еще и под кнопкой «Сохранить»
+    expect(screen.getAllByText(/Для изменения токена войдите заново/).length).toBeGreaterThan(1);
   });
 
   it("Telegram не принял токен: понятный текст без самого токена", async () => {

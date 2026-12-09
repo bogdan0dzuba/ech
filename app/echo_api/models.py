@@ -511,6 +511,7 @@ class NotifyChat(Base):
     tg_chat_id: Mapped[int] = mapped_column(BigInteger)
     chat_type: Mapped[str] = mapped_column(String(16))
     title: Mapped[str | None] = mapped_column(String(128), nullable=True)  # личный чат: пусто, имя не храним
+    tg_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # тема форум-группы; пусто: общий чат
     status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
     status_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     frequency: Mapped[str] = mapped_column(String(16), default="daily1", server_default="daily1")

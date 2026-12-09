@@ -1,0 +1,43 @@
+# Управляется ops/launch-setup.sh. Правки только через репозиторий; unit принадлежит root, CI его не меняет.
+[Unit]
+Description=Echo AI API (FastAPI, только 127.0.0.1:8000, журнала доступа нет)
+After=network.target postgresql.service
+Wants=postgresql.service
+# Служба запускается только после успешных миграций (файл создает echo-ctl migrate). Restart без файла ничего не запускает.
+ConditionPathExists=/var/lib/echo/api-enabled
+ConditionPathExists=/opt/echo/current/api
+
+[Service]
+User=echo
+Group=echo
+WorkingDirectory=/opt/echo/current/api
+EnvironmentFile=/etc/echo/database.env
+EnvironmentFile=/etc/echo/token.env
+EnvironmentFile=-/etc/echo/api.env
+EnvironmentFile=-/etc/echo/api-public.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 ECHO_PORT=8000
+# ECHO_VERSION = sha текущего релиза: по нему проверка здоровья узнает, что отвечает именно он.
+# Окружение python выбирается по хэшу requirements.lock текущего релиза: откат релиза берет прежнее окружение.
+ExecStart=/bin/sh -c 'ECHO_VERSION=$(basename "$(readlink -f /opt/echo/current)") exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api'
+Restart=on-failure
+RestartSec=3
+StartLimitIntervalSec=60
+StartLimitBurst=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/echo
+MemoryMax=1G
+TasksMax=200
+
+[Install]
+WantedBy=multi-user.target

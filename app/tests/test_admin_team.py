@@ -441,3 +441,16 @@ def test_invited_admin_gets_default_sections(boss, db, gw):
     boss.post("/api/admin/admins", json={"login": "petr"}, headers=H)
     petr, _ = login_as(gw, "4004", "petr")
     assert petr.get("/api/me").json()["admin_sections"] == ["clients", "articles"]
+
+
+@pytest.mark.parametrize("email,login", [
+    ("Ivan.Petrov@Yandex.ru", "ivan-petrov"), ("ivan.petrov+shop@ya.ru", "ivan-petrov"),
+    ("anna@mail.ru", None), ("ivan@yandex.ru.evil.com", None),
+])
+def test_ya_login_of_email_sql_matches_identity_of(db, email, login):
+    """Пользователь только с почтой на yandex.ru находится по ключу ya:логин (для регистрации по e-mail, PR 148)."""
+    from sqlalchemy import literal
+
+    assert db.scalar(select(access.ya_login_of_email_sql(literal(email)))) == login
+    key = access.identity_of(email)
+    assert (key == "ya:" + login) if login else not key.startswith("ya:")

@@ -14,7 +14,7 @@
 import re
 from datetime import timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from echo_api.config import Settings, normalize_login
@@ -91,10 +91,20 @@ def keys_for(user: AppUser) -> set[str]:
     return keys
 
 
+def ya_login_of_email_sql(column):
+    """SQL-выражение: логин Яндекса из почты на домене Яндекса (как identity_of), иначе NULL."""
+    low = func.lower(column)
+    local = func.split_part(func.split_part(low, "@", 1), "+", 1)
+    return case((func.split_part(low, "@", 2).in_(sorted(YANDEX_DOMAINS)), func.replace(local, ".", "-")),
+                else_=None)
+
+
 def users_by_identity(db: Session, identity: str, lock=False) -> list[AppUser]:
     kind, value = identity.split(":", 1)
     if kind == "ya":
         cond = func.replace(func.lower(AppUser.yandex_login), ".", "-") == value
+        if hasattr(AppUser, "email"):  # вошел только по почте ivan.petrov@yandex.ru: тот же человек, что ivan-petrov
+            cond = cond | (ya_login_of_email_sql(AppUser.email) == value)
     else:
         # логин Яндекса бывает адресом (аккаунт на своем домене в Яндекс 360): keys_for дает ему ключ email:
         cond = func.lower(AppUser.yandex_login) == value

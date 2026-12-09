@@ -85,7 +85,7 @@ export function layout(page) {
 <meta property="og:title" content="${esc(page.title)}">
 <meta property="og:description" content="${esc(page.description)}">
 <meta property="og:url" content="${esc(canonical)}">
-<meta property="og:image" content="${abs('/og.png')}">
+<meta property="og:image" content="${abs('/og.png?v=2')}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">

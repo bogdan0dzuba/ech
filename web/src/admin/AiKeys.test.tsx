@@ -320,7 +320,7 @@ describe("экран «Ключи ИИ» для обычного админа", 
 
 describe("маршрут админки", () => {
   const me = (role: Me["platform_role"]): Me => ({
-    user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true, has_password: false },
+    user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
     client: { id: "c", name: "К", slug: "k" },
     platform_role: role,
     membership_role: "owner",

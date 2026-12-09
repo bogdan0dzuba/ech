@@ -86,8 +86,7 @@ function plural(n: number, one: string, few: string, many: string): string {
 
 /**
  * Ошибки входа и привязки по почте (docs: контракт /auth/email/* и /api/account/*). Коды сервера: bad_email, bad_code (с attempts_left),
- * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, same_email, merge_needs_support, already_linked,
- * bad_credentials, weak_password, bad_current_password, email_required, reauth_required (пароль).
+ * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, same_email, merge_needs_support, already_linked.
  */
 export function emailErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
@@ -118,16 +117,6 @@ export function emailErrorText(e: unknown): string {
         return "Эта почта занята другим аккаунтом, где уже есть данные. Напишите в поддержку, объединим вручную.";
       case "already_linked":
         return "Яндекс ID уже привязан к этому аккаунту.";
-      case "bad_credentials":
-        return "Неверная почта или пароль. Если пароль не задавали, войдите по коду из письма.";
-      case "weak_password":
-        return "Пароль не подходит: нужно от 8 до 128 символов, и он не должен совпадать с адресом почты.";
-      case "bad_current_password":
-        return "Текущий пароль неверный. Проверьте его или выйдите и восстановите пароль через код из письма.";
-      case "email_required":
-        return "Сначала привяжите почту: пароль нужен для входа по почте.";
-      case "reauth_required":
-        return "Войдите заново и задайте пароль в течение 10 минут.";
     }
   }
   return errorText(e);

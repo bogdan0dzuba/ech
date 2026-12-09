@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { EmailCodeForm } from "../auth/EmailCodeForm";
-import { PasswordSettings } from "../auth/PasswordSettings";
 import { beginConnect, beginLink } from "../auth/login";
 import { isOwner } from "../roles";
 import { useMe, useSession } from "../auth/session";
@@ -28,15 +27,9 @@ export default function Settings() {
   const [emailDone, setEmailDone] = useState<string | null>(null);
   // Почту можно привязать, только если вход по почте включен на сервере (иначе код не придет).
   const [emailOn, setEmailOn] = useState(false);
-  // Пароль показываем, только если сервер его включил.
-  const [passwordOn, setPasswordOn] = useState(false);
   useEffect(() => {
     let alive = true;
-    void api.authMethods().then((m) => {
-      if (!alive) return;
-      setEmailOn(m.email);
-      setPasswordOn(m.password === true);
-    });
+    void api.authMethods().then((m) => alive && setEmailOn(m.email));
     return () => {
       alive = false;
     };
@@ -165,7 +158,6 @@ export default function Settings() {
             <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
           </EmailCodeForm>
         )}
-        {passwordOn && <PasswordSettings hasPassword={me.user.has_password} email={me.user.email} />}
       </section>
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">

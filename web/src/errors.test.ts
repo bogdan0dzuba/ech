@@ -21,7 +21,7 @@ describe("тексты ошибок", () => {
 });
 
 describe("тексты входа по почте", () => {
-  it.each(["bad_email", "consent_required", "bad_code", "code_expired", "rate_limited", "email_login_disabled", "signup_closed", "disabled", "same_email", "merge_needs_support", "already_linked", "bad_credentials", "weak_password", "bad_current_password", "email_required", "reauth_required"])("код %s: понятный текст без кода и без буквы «ё»", (c) => {
+  it.each(["bad_email", "consent_required", "bad_code", "code_expired", "rate_limited", "email_login_disabled", "signup_closed", "disabled", "same_email", "merge_needs_support", "already_linked"])("код %s: понятный текст без кода и без буквы «ё»", (c) => {
     const t = emailErrorText(new ApiRequestError(c, 400));
     expect(t.length).toBeGreaterThan(20);
     expect(t).not.toContain(c);
@@ -39,11 +39,6 @@ describe("тексты входа по почте", () => {
     expect(waitText(1)).toBe("1 секунду");
     expect(waitText(120)).toBe("2 минуты");
     expect(waitText(21)).toBe("21 секунду");
-  });
-  it("пароль: точные тексты bad_credentials и reauth_required, 401 не превращается в «сессия закончилась»", () => {
-    expect(emailErrorText(new ApiRequestError("bad_credentials", 401))).toBe("Неверная почта или пароль. Если пароль не задавали, войдите по коду из письма.");
-    expect(emailErrorText(new ApiRequestError("reauth_required", 403))).toBe("Войдите заново и задайте пароль в течение 10 минут.");
-    expect(emailErrorText(new ApiRequestError("weak_password", 422))).toContain("от 8 до 128");
   });
   it("остальное уходит в общий разбор", () => {
     expect(emailErrorText(new ApiRequestError("network", 0))).toContain("Нет связи");

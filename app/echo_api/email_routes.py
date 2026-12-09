@@ -5,17 +5,15 @@ email_login_disabled, а GET /auth/methods говорит кабинету не 
 ограничивает ECHO_SIGNUP (closed, allowlist с адресами, open), как и для Яндекс ID.
 """
 import logging
-from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import access, mail
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
-from echo_api import passwords as pw
+from echo_api import mail
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current
 from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
@@ -23,7 +21,6 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 
 router = APIRouter()
-FRESH_LOGIN = timedelta(minutes=10)  # задать первый пароль можно только со свежим входом (как ключи в решении 48)
 LOGIN_FLOW_COOKIE = "echo_email_flow"
 LOGIN_PATH = "/auth/email"
 LINK_FLOW_COOKIE = "echo_email_link"
@@ -83,14 +80,12 @@ def _ip(request: Request) -> str | None:
 
 @router.get("/auth/methods")
 def methods(settings: Settings = Depends(get_settings)):
-    on = email_enabled(settings)
-    return {"yandex": True, "email": on, "password": on}
+    return {"yandex": True, "email": email_enabled(settings)}
 
 
 class EmailStartBody(BaseModel):
     email: StrictStr
     consent: StrictBool = False
-    password: StrictStr | None = None  # регистрация с паролем или восстановление: задается после верного кода
 
 
 class CodeBody(BaseModel):
@@ -115,12 +110,8 @@ def login_start(
     email = ea.normalize_email(body.email)
     if email is None:
         return JSONResponse({"error": "bad_email"}, status_code=422)
-    if body.password is not None and pw.weak(body.password, email):
-        return JSONResponse({"error": "weak_password"}, status_code=422)
-    new_hash = pw.hash_password(body.password) if body.password is not None else None
     try:
-        started = ea.start(db, "login", email, _ip(request), consent_version=settings.consent_version,
-                           password_hash=new_hash)
+        started = ea.start(db, "login", email, _ip(request), consent_version=settings.consent_version)
     except ea.RateLimited as e:
         return _limited(e)
     if svc.email_signup_allowed(db, settings, email):
@@ -148,11 +139,8 @@ def login_verify(
         user = svc.sign_in_email(db, row.email, settings)
     except svc.AuthError as e:
         return JSONResponse({"error": e.code}, status_code=403 if e.code in ("signup_closed", "disabled") else 503)
-    if row.password_hash:  # почта подтверждена кодом: пароль задается, прежние сеансы закрываются
-        pw.set_password(db, user, row.password_hash)
-        db.commit()
     raw = svc.create_session(db, user, settings)
-    response = JSONResponse({"ok": True, "password_set": bool(row.password_hash)})
+    response = JSONResponse({"ok": True})
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     response.delete_cookie(LOGIN_FLOW_COOKIE, path=LOGIN_PATH)
     return response
@@ -234,80 +222,3 @@ def link_yandex_start(cur: Current = Depends(current), settings: Settings = Depe
     response = JSONResponse({"url": url})
     put_cookie(response, NONCE_COOKIE, nonce, settings, OAUTH_PATH, y.STATE_TTL)
     return response
-
-
-class PasswordLoginBody(BaseModel):
-    email: StrictStr
-    password: StrictStr
-    consent: StrictBool = False
-
-
-@router.post("/auth/password/login")
-def password_login(
-    body: PasswordLoginBody,
-    request: Request,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-):
-    """Вход по почте и паролю. Неизвестный адрес, аккаунт без пароля и неверный пароль: один ответ 401."""
-    if not email_enabled(settings):
-        return _disabled()
-    if body.consent is not True:
-        return JSONResponse({"error": "consent_required"}, status_code=400)
-    email = ea.normalize_email(body.email) or body.email.strip().lower()[:254]
-    try:
-        user = pw.login(db, email, body.password, _ip(request))
-    except ea.RateLimited as e:
-        return _limited(e)
-    if user is None:
-        return JSONResponse({"error": "bad_credentials"}, status_code=401)
-    if user.disabled_at is not None:
-        db.rollback()
-        return JSONResponse({"error": "disabled"}, status_code=403)
-    user.last_login_at = svc.now()
-    access.apply_on_login(db, user, False)  # приглашение в админы по почте (решение 52)
-    svc._record_consents(db, user, settings.consent_version)
-    db.commit()
-    raw = svc.create_session(db, user, settings)
-    response = JSONResponse({"ok": True})
-    put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
-    return response
-
-
-class PasswordChangeBody(BaseModel):
-    new_password: StrictStr
-    current_password: StrictStr | None = None
-
-
-@router.post("/api/account/password")
-def password_change(
-    body: PasswordChangeBody,
-    request: Request,
-    cur: Current = Depends(current),
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-):
-    """Задать или сменить пароль. Есть пароль: нужен текущий. Нет: вход не старше 10 минут. Другие сеансы
-    закрываются, текущий остается."""
-    if not email_enabled(settings):
-        return _disabled()
-    user = cur.user
-    if user.email is None:
-        return JSONResponse({"error": "email_required"}, status_code=409)
-    if pw.weak(body.new_password, user.email):
-        return JSONResponse({"error": "weak_password"}, status_code=422)
-    if user.password_hash is not None:
-        try:
-            pw.check_limits(db, user.email, _ip(request))
-        except ea.RateLimited as e:
-            return _limited(e)
-        if body.current_password is None or not pw.verify_password(body.current_password, user.password_hash):
-            pw.record_failure(db, user.email, _ip(request))
-            return JSONResponse({"error": "bad_current_password"}, status_code=400)
-    elif svc._aware(cur.session.created_at) + FRESH_LOGIN < svc.now():
-        return JSONResponse({"error": "reauth_required"}, status_code=403)
-    new_hash = pw.hash_password(body.new_password)
-    db.refresh(user)
-    pw.set_password(db, user, new_hash, keep_session_id=cur.session.id)
-    db.commit()
-    return {"ok": True}

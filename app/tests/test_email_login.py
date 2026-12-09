@@ -77,7 +77,7 @@ def age(db, seconds):
 # --- переключатель ---------------------------------------------------------------------------------------------
 
 def test_email_login_is_off_by_default_and_needs_postbox(web, monkeypatch):
-    assert web.get("/auth/methods").json() == {"yandex": True, "email": False, "password": False}
+    assert web.get("/auth/methods").json() == {"yandex": True, "email": False}
     assert start(web).status_code == 404 and start(web).json() == {"error": "email_login_disabled"}
     monkeypatch.setenv("ECHO_EMAIL_LOGIN", "on")  # без ключей Postbox письмо не уйдет: форму не показываем
     monkeypatch.delenv("POSTBOX_KEY_ID", raising=False)
@@ -86,7 +86,7 @@ def test_email_login_is_off_by_default_and_needs_postbox(web, monkeypatch):
 
 
 def test_methods_on(web, box):
-    assert web.get("/auth/methods").json() == {"yandex": True, "email": True, "password": True}
+    assert web.get("/auth/methods").json() == {"yandex": True, "email": True}
 
 
 # --- запрос кода ------------------------------------------------------------------------------------------------

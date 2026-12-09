@@ -9,7 +9,7 @@ import { reconnectNotice } from "../setup";
 import { ReconnectBanner } from "./Layout";
 
 const base: Me = {
-  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true, has_password: false },
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "К", slug: "k" },
   platform_role: "client",
   membership_role: "owner",

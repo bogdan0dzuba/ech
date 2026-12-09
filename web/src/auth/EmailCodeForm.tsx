@@ -3,8 +3,6 @@ import { emailErrorText } from "../errors";
 import type { EmailCodeSent } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { Banner } from "../ui/kit";
-import { isWeakPassword } from "./password";
-import { PasswordField } from "./PasswordField";
 import { useCountdown } from "./useCountdown";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
@@ -14,12 +12,8 @@ interface Props {
   idp: string;
   startLabel: string;
   submitLabel: string;
-  /** Запрос кода на почту. С withPassword вторым аргументом приходит пароль, который сервер задаст после верного кода. */
-  onStart: (email: string, password?: string) => Promise<EmailCodeSent>;
-  /** Поле нового пароля на первом шаге (регистрация и восстановление пароля). */
-  withPassword?: boolean;
-  /** Подпись поля пароля (по умолчанию «Пароль»). */
-  passwordLabel?: string;
+  /** Запрос кода на почту. */
+  onStart: (email: string) => Promise<EmailCodeSent>;
   /** Проверка кода; бросает ошибку, если код не принят. */
   onVerify: (code: string) => Promise<void>;
   /** Перед отправкой адреса: false = не отправлять (например, нет согласия). */
@@ -30,10 +24,9 @@ interface Props {
 }
 
 /** Два шага: адрес почты, затем код из письма. Общая для экрана входа и настроек. */
-export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, withPassword, passwordLabel = "Пароль", onVerify, beforeStart, onCancel, children }: Props) {
+export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, onCancel, children }: Props) {
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,14 +42,10 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, withPassw
       setError(emailErrorText(new ApiRequestError("bad_email", 422)));
       return;
     }
-    if (withPassword && isWeakPassword(password, addr)) {
-      setError(emailErrorText(new ApiRequestError("weak_password", 422)));
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
-      const r = await (withPassword ? onStart(addr, password) : onStart(addr));
+      const r = await onStart(addr);
       setEmail(addr);
       setCode("");
       setStep("code");
@@ -99,7 +88,6 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, withPassw
           <label htmlFor={`${idp}-email`}>Почта</label>
           <input id={`${idp}-email`} className="input" type="email" inputMode="email" autoComplete="email" placeholder="name@company.ru" value={email} onChange={(e) => setEmail(e.target.value)} />
         </div>
-        {withPassword && <PasswordField id={`${idp}-password`} label={passwordLabel} value={password} onChange={setPassword} autoComplete="new-password" hint />}
         {error && <Banner kind="crit">{error}</Banner>}
         <div className="row">
           <button className="btn primary" type="submit" disabled={busy}>

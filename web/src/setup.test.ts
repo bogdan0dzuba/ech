@@ -3,7 +3,7 @@ import type { Me } from "./api/types";
 import { computeSteps, needsYandexHint } from "./setup";
 
 const base: Me = {
-  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true, has_password: false },
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "К", slug: "k" },
   platform_role: "client",
   membership_role: "owner",
@@ -41,7 +41,7 @@ describe("шаги запуска", () => {
     expect(get(base, "brief", null).state).toBe("unknown");
   });
   it("вход по почте: шаг входа готов, в заметке почта, а не логин Яндекса", () => {
-    const me: Me = { ...base, user: { ...base.user, yandex_login: null, email: "ivan@example.ru", yandex_linked: false, has_password: false }, connections: [] };
+    const me: Me = { ...base, user: { ...base.user, yandex_login: null, email: "ivan@example.ru", yandex_linked: false }, connections: [] };
     const step = get(me, "login");
     expect(step.state).toBe("done");
     expect(step.note).toBe("Вы вошли как ivan@example.ru");
@@ -49,11 +49,11 @@ describe("шаги запуска", () => {
     expect(get(me, "metrika").state).toBe("todo");
   });
   it("нет ни логина, ни почты: показываем имя, не «null»", () => {
-    const me: Me = { ...base, user: { ...base.user, yandex_login: null, email: null, yandex_linked: false, has_password: false } };
+    const me: Me = { ...base, user: { ...base.user, yandex_login: null, email: null, yandex_linked: false } };
     expect(get(me, "login").note).toBe("Вы вошли как Иван Петров");
   });
   it("строку про Яндекс ID получает только вошедший без привязки и без подключения", () => {
-    const emailUser: Me = { ...base, user: { ...base.user, yandex_login: null, email: "a@b.ru", yandex_linked: false, has_password: false }, connections: [] };
+    const emailUser: Me = { ...base, user: { ...base.user, yandex_login: null, email: "a@b.ru", yandex_linked: false }, connections: [] };
     expect(needsYandexHint(emailUser)).toBe(true);
     expect(needsYandexHint(base)).toBe(false);
     expect(needsYandexHint({ ...emailUser, connections: base.connections })).toBe(false);

@@ -44,9 +44,8 @@ export interface Me {
    * yandex_login: null у пользователя, который вошел по почте и не привязал Яндекс ID.
    * email: null у пользователя, который вошел через Яндекс и не привязал почту.
    * yandex_linked: к аккаунту привязан Яндекс ID для входа.
-   * has_password: у аккаунта задан пароль для входа по почте (старый ответ без поля = false).
    */
-  user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean; has_password: boolean };
+  user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
   platform_role: PlatformRole;
   /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
@@ -216,8 +215,6 @@ export interface AiKeyCheck {
 export interface AuthMethods {
   yandex: boolean;
   email: boolean;
-  /** Вход по почте и паролю. false или нет поля в ответе: формы пароля нет. */
-  password: boolean;
 }
 /** Ответ на запрос кода из письма: через сколько секунд можно запросить новый код и сколько секунд код действует. */
 export interface EmailCodeSent {
@@ -276,17 +273,10 @@ export interface Api {
   startLogin(): Promise<string>;
   /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */
   authMethods(): Promise<AuthMethods>;
-  /**
-   * POST /auth/email/start с согласием: сервер отправляет код на почту и ставит cookie потока. Ответ одинаковый для нового и существующего адреса.
-   * С password это регистрация с паролем или восстановление пароля: пароль задается после верного кода (422 weak_password).
-   */
-  startEmailLogin(email: string, password?: string): Promise<EmailCodeSent>;
-  /** POST /auth/email/verify: код из письма, тот же браузер. После успеха сервер ставит cookie сессии. password_set: пароль задан этим входом. */
-  verifyEmailLogin(code: string): Promise<{ password_set: boolean }>;
-  /** POST /auth/password/login с согласием: вход по почте и паролю, сервер ставит cookie сессии. 401 bad_credentials: неверная пара или пароля нет. */
-  passwordLogin(email: string, password: string): Promise<void>;
-  /** POST /api/account/password: задать или сменить пароль. Другие сеансы закрываются, текущий остается. current нужен, если пароль уже есть. */
-  setPassword(newPassword: string, currentPassword?: string): Promise<void>;
+  /** POST /auth/email/start с согласием: сервер отправляет код на почту и ставит cookie потока. Ответ одинаковый для нового и существующего адреса. */
+  startEmailLogin(email: string): Promise<EmailCodeSent>;
+  /** POST /auth/email/verify: код из письма, тот же браузер. После успеха сервер ставит cookie сессии. */
+  verifyEmailLogin(code: string): Promise<void>;
   /** POST /api/account/email/start: код на новую почту вошедшего пользователя. */
   startAccountEmail(email: string): Promise<EmailCodeSent>;
   /** POST /api/account/email/verify: merged=true, если аккаунты объединены. */

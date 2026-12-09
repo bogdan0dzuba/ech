@@ -30,8 +30,6 @@ export const scenarios = {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках
     await go("/?mock=fresh&mock_login=0");
     await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
-    // Пароль включен в демо по умолчанию: вход по коду это вкладка рядом
-    await page.getByRole("tab", { name: "Код из письма" }).click();
     await page.getByRole("button", { name: "Получить код" }).waitFor();
     await noOverflow("вход по почте");
     await noYo("вход по почте");
@@ -61,89 +59,6 @@ export const scenarios = {
     await page.getByText(/Яндекс ID привязан к аккаунту/).waitFor();
     check(!page.url().includes("linked="), "параметр linked убран из адреса");
     check((await page.getByRole("button", { name: "Привязать Яндекс ID" }).count()) === 0, "после привязки кнопки нет");
-  },
-  async loginPassword({ page, check, go, noOverflow, noYo, shot }) {
-    // Вход по почте и паролю (демо-пароль demo-password), рядом с кодом; регистрация и смена пароля в настройках
-    await go("/?mock=fresh&mock_login=0");
-    await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
-    check((await page.getByRole("tab", { name: "Пароль" }).getAttribute("aria-selected")) === "true", "по умолчанию вкладка «Пароль»");
-    await noOverflow("вход по паролю");
-    await noYo("вход по паролю");
-    await shot("1c-login-password");
-    await page.getByLabel("Почта").fill("ivan@example.ru");
-    await page.getByLabel("Пароль", { exact: true }).fill("wrong-password");
-    await page.getByRole("button", { name: "Войти", exact: true }).click();
-    check(await page.getByText("Без согласия войти нельзя.").isVisible(), "без согласия по паролю не входим");
-    await page.getByRole("checkbox").check();
-    await page.getByRole("button", { name: "Войти", exact: true }).click();
-    await page.getByText("Неверная почта или пароль. Если пароль не задавали, войдите по коду из письма.").waitFor();
-    check(page.url().endsWith("/login"), "неверный пароль не выкидывает с экрана входа");
-    await page.getByLabel("Пароль", { exact: true }).fill("demo-password");
-    await page.getByRole("button", { name: "Войти", exact: true }).click();
-    await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.getByText("Вы вошли как ivan@example.ru").isVisible(), "шаг входа: почта");
-    await go("/settings");
-    await page.getByRole("heading", { name: "Способы входа" }).waitFor();
-    await page.getByText("Задан", { exact: true }).waitFor();
-    await noYo("настройки с паролем");
-    await shot("3c-settings-password");
-    await page.getByRole("button", { name: "Сменить пароль" }).click();
-    await page.getByLabel("Текущий пароль").fill("nope-nope-nope");
-    await page.getByLabel("Новый пароль").fill("new-password-1");
-    await page.getByRole("button", { name: "Сохранить пароль" }).click();
-    await page.getByText(/Текущий пароль неверный/).waitFor();
-    await page.getByLabel("Текущий пароль").fill("demo-password");
-    await page.getByRole("button", { name: "Сохранить пароль" }).click();
-    await page.getByText("Пароль сохранен, другие устройства вышли из кабинета.").waitFor();
-    await noOverflow("настройки после смены пароля");
-  },
-  async registerPassword({ page, check, go, noOverflow, noYo, shot }) {
-    // Регистрация с паролем: почта и пароль, затем код 123456
-    await go("/?mock=fresh&mock_login=0");
-    await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
-    await page.getByRole("tab", { name: "Регистрация" }).click();
-    await page.getByRole("checkbox").check();
-    await page.getByLabel("Почта").fill("new@example.ru");
-    await page.getByLabel("Пароль", { exact: true }).fill("short");
-    await page.getByRole("button", { name: "Получить код" }).click();
-    await page.getByText(/Пароль не подходит/).waitFor();
-    await page.getByLabel("Пароль", { exact: true }).fill("long-password");
-    await page.getByRole("button", { name: "Получить код" }).click();
-    await page.getByLabel("Код из письма").waitFor();
-    await noOverflow("регистрация, код");
-    await noYo("регистрация, код");
-    await shot("1d-register-code");
-    await page.getByLabel("Код из письма").fill("123456");
-    await page.getByRole("button", { name: "Создать аккаунт и войти" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(await page.getByText("Вы вошли как new@example.ru").isVisible(), "вошли после регистрации");
-    await go("/settings");
-    await page.getByText("Задан", { exact: true }).waitFor();
-    check((await page.getByRole("button", { name: "Сменить пароль" }).count()) === 1, "после регистрации пароль задан");
-  },
-  async forgotPassword({ page, check, go, noOverflow, noYo }) {
-    await go("/?mock=fresh&mock_login=0");
-    await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
-    await page.getByRole("checkbox").check();
-    await page.getByRole("button", { name: "Забыли пароль?" }).click();
-    await page.getByText(/Пароль сменится после ввода кода из письма/).waitFor();
-    await noOverflow("забыли пароль");
-    await noYo("забыли пароль");
-    await page.getByLabel("Почта").fill("ivan@example.ru");
-    await page.getByLabel("Новый пароль").fill("restored-password");
-    await page.getByRole("button", { name: "Получить код" }).click();
-    await page.getByLabel("Код из письма").fill("123456");
-    await page.getByRole("button", { name: "Сменить пароль и войти" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
-    check(true, "после восстановления пароля вошли");
-  },
-  async passwordOff({ page, check, go }) {
-    // Пароль выключен на сервере: вкладок нет, вход по коду как раньше
-    await go("/?mock=fresh&mock_login=0&mock_password=0");
-    await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
-    await page.getByRole("button", { name: "Получить код" }).waitFor();
-    check((await page.getByRole("tab").count()) === 0, "пароль выключен: вкладок нет");
-    check((await page.getByLabel("Пароль", { exact: true }).count()) === 0, "пароль выключен: поля пароля нет");
   },
   async loginEmailOff({ page, check, go, noYo }) {
     await go("/?mock=fresh&mock_login=0&mock_email=0");

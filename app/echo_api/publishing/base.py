@@ -88,3 +88,49 @@ class SiteAdapter(Protocol):
     def publish(self, article: ArticlePayload) -> Published: ...
 
     def reconcile(self, key: str, slug: str, *, attempt_started_at, now=None) -> Reconciled: ...
+
+
+# ---------- единый контракт канала для публикатора (Issue #95, решение 47) ----------
+# Все площадки (WordPress, Тильда, блог на поддомене, Telegram и следующие) подключаются к публикатору одной прослойкой
+# ChannelAdapter. Состояние (строка publication, попытки, пауза, предел, оповещения) держит только публикатор; адаптер
+# состояние не хранит, сам не повторяет, строк не создает, условий публикации не проверяет и не оповещает.
+
+CHANNEL_RE = re.compile(r"^(site|tg|max|vk|ok|dzen)$")
+
+
+@dataclass(frozen=True)
+class Outgoing:
+    """То, что уходит на площадку в одной попытке. Публикатор собирает его из согласованной версии под блокировкой
+    клиента; адаптер текст не меняет и не обрезает (вне пределов площадки: Rejected без вызова)."""
+    key: str             # echo-<client_id>-<article_id> для сайта, echo-<client_id>-<article_id>-<канал> для каналов
+    channel: str         # site, tg, max, vk, ok, dzen
+    slug: str
+    title: str
+    body: str            # site: HTML статьи; канал: текст варианта с уже подставленной ссылкой на статью
+    published_on: str    # ГГГГ-ММ-ДД (Тильде нужна дата записи)
+    article_url: str = ""  # канал: адрес статьи на сайте без меток
+
+    def __post_init__(self):
+        if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):
+            raise ValueError("неверный ключ или канал")
+
+
+class ChannelAdapter(Protocol):
+    platform: str        # wordpress, tilda, blog, telegram
+    channel: str         # какой канал обслуживает
+    auto_reconcile: bool  # True: итог сверки меняет состояние сам; False: unknown решает человек (кнопки «вышло»/«не вышло»)
+
+    def target(self) -> str:
+        """Куда пишет адаптер (хост сайта, id канала). Пишется в строку при попытке; другая площадка у той же строки
+        означает, что подключение сменили: публикатор не публикует (failed, решает человек)."""
+
+    def ready(self) -> str:
+        """Пустая строка: можно брать строки. Иначе причина (флаг остановки Тильды): строки клиента не берутся."""
+
+    def publish(self, item: Outgoing) -> Published:
+        """Один вызов площадки не дольше 2 минут. NotSent -> pending, Rejected -> failed, Unknown -> unknown."""
+
+    def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
+        """Только из unknown и не раньше RECONCILE_MIN_DELAY после начала попытки. ReconcileError оставляет unknown."""
+
+    def close(self) -> None: ...

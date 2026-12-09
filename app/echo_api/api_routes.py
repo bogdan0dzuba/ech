@@ -12,13 +12,15 @@ from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
-from echo_api import connections, crypto
+from echo_api import connections, crypto, site_check
+from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.models import Site, now
+from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 router = APIRouter(prefix="/api")
@@ -118,6 +120,10 @@ def _host(h):
     return {"id": h["host_id"], "url": h["url"], "verified": h["verified"]}
 
 
+def _rejected(*parts):
+    return any(p.get("error") == "token_rejected" for p in parts)
+
+
 @router.post("/connections/yandex/discover")
 def discover(
     cur: Current = Depends(owner),
@@ -130,7 +136,7 @@ def discover(
     if conn is None or conn.status == "revoked":
         return JSONResponse({"error": "not_connected"}, status_code=409)
     try:
-        token = connections.access_token(db, conn, gateway)
+        token, used = connections.access(db, conn, gateway)
     except connections.TemporaryError:
         return JSONResponse({"error": "yandex_unavailable"}, status_code=503)
     except crypto.KeyUnavailable:
@@ -143,8 +149,19 @@ def discover(
         )
     metrika = _discover_part(api.metrika_counters, token, _counter)
     webmaster = _discover_part(api.webmaster_hosts, token, _host)
-    if "token_rejected" in (metrika.get("error"), webmaster.get("error")):
-        connections.mark_needs_action(db, conn)
+    if _rejected(metrika, webmaster):
+        # как ежедневная проверка (решение 45): одно обновление и повтор, только потом «нужно действие»
+        try:
+            token, used = connections.refresh(db, conn, gateway, lambda c, r=used: c.access_token_enc == r)
+        except crypto.KeyUnavailable:
+            raise
+        except (connections.TemporaryError, y.OAuthError, crypto.CryptoError):
+            token = None  # временный сбой: статус не меняем; отказ refresh: статус уже выставлен; отозвано: ниже
+        if token is not None:
+            metrika = _discover_part(api.metrika_counters, token, _counter)
+            webmaster = _discover_part(api.webmaster_hosts, token, _host)
+            if _rejected(metrika, webmaster):
+                connections.mark_needs_action(db, conn, "api_rejected", used=used)
     db.refresh(conn)
     if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
         return JSONResponse({"error": "not_connected"}, status_code=409)
@@ -218,15 +235,76 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     except ValueError:
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
-    site = _site(db, cur.client.id)
+    # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
+    site = db.scalar(
+        select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
+    )
     if site is None:
         site = Site(client_id=cur.client.id, url=url)
         db.add(site)
+    # поле не передано: сохраненный сайт Вебмастера остается (старая форма не стирает добавленное в /api/site/webmaster)
+    new_host = site.webmaster_host_id
+    if "webmaster_host_id" in body.model_fields_set:
+        new_host = body.webmaster_host_id or None
+    if new_host:
+        target = wm.origin_of(new_host)
+        if target is None or host_of(target) != host_of(url):
+            if new_host != site.webmaster_host_id:
+                raise HTTPException(422, "host_mismatch")  # сайт Вебмастера = сайт клиента (имя без www то же)
+            new_host = None  # адрес сменили, старое значение пришло из формы: прежний сайт Вебмастера не подходит
+    if site.url != url or site.webmaster_host_id != new_host:
+        wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine
-    site.metrika_counter_id, site.webmaster_host_id = counter, body.webmaster_host_id or None
+    site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
     db.commit()
     return _site_view(site)
+
+
+class ProbeBody(BaseModel):
+    url: str = Field(max_length=300)
+
+
+@router.post("/site/probe")
+def probe_site(
+    body: ProbeBody,
+    cur: Current = Depends(owner),
+    db: Session = Depends(get_db),
+    prober: Prober = Depends(get_prober),
+):
+    """Проба сайта клиента без его участия: движок и счетчики Метрики на главной (docs/CABINET.md, раздел 4).
+    Адрес не обязан быть сохранен: мастер проверяет сайт до сохранения. Лимит: раз в 30 секунд на клиента и на домен
+    (429 rate_limited, Retry-After); свежий результат другого клиента по тому же домену отдается без нового обхода
+    сайта; все пробы процесса ограничены общим потолком (503 busy). Недоступный сайт это не ошибка запроса: ответ 200 со
+    status no_data и причиной."""
+    try:
+        url = normalize_site_url(body.url)
+    except ValueError:
+        raise HTTPException(422, "bad_url") from None
+    if not site_check.try_acquire():  # слот проб занят до запроса к базе: у клиента лимит не тратится
+        return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
+    try:
+        claim = site_check.claim(db, cur.client.id, host_of(url), url)
+        if claim.kind == "limited":
+            return JSONResponse(
+                {"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(site_check.PROBE_INTERVAL)}
+            )
+        if claim.kind == "cached":
+            return claim.view
+        try:
+            view = site_check.view_of(prober(url), url)
+        except Exception:  # noqa: BLE001 - проба не должна ронять запрос; причину в ответ не отдаем
+            view = site_check.view_of({"status": "unavailable", "reason": "Внутренняя ошибка пробы"}, url)
+        site_check.store(db, cur.client.id, claim.slot, view)
+        return view
+    finally:
+        site_check.release()
+
+
+@router.get("/site/probe")
+def get_site_probe(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Последняя проба клиента (краткий вид) или null, если сайт еще не проверялся."""
+    return site_check.last(db, cur.client.id)
 
 
 class BriefBody(BaseModel):

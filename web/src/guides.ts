@@ -5,15 +5,19 @@ export const GUIDE = {
   yandexLogin: "yandex-login",
   metrikaFind: "metrika-find-counter",
   metrikaCreate: "metrika-create-counter",
+  metrikaInstall: "metrika-install-code",
   webmasterVerify: "webmaster-verify",
   foreignAccount: "foreign-account",
   wordpress: "wordpress",
   tilda: "tilda",
   bitrix: "bitrix",
+  blogSubdomain: "blog-subdomain",
   neverShare: "never-share",
 } as const;
 
-export const guideUrl = (id: string) => `/guides/${id}`;
+/** Ссылка на инструкцию. counter: номер счетчика, о котором речь (только цифры), подставляется в текст инструкции. */
+export const guideUrl = (id: string, opts: { counter?: string | null } = {}) =>
+  `/guides/${id}${opts.counter && /^[0-9]{1,16}$/.test(opts.counter) ? `?counter=${opts.counter}` : ""}`;
 
 export const ENGINE_LABEL: Record<Engine, string> = {
   wordpress: "WordPress",
@@ -23,7 +27,7 @@ export const ENGINE_LABEL: Record<Engine, string> = {
   unknown: "Не знаю",
 };
 
-/** Инструкция доступа под движок сайта. Для «другого» и «не знаю» инструкции нет: клиент пишет нам. */
+/** Инструкция доступа под движок сайта. Для «другого» это общий блог на поддомене (Issue #105); для «не знаю» инструкции нет: клиент пишет нам. */
 export function accessGuideFor(engine: Engine): string | null {
   switch (engine) {
     case "wordpress":
@@ -32,6 +36,8 @@ export function accessGuideFor(engine: Engine): string | null {
       return GUIDE.tilda;
     case "bitrix":
       return GUIDE.bitrix;
+    case "other":
+      return GUIDE.blogSubdomain;
     default:
       return null;
   }

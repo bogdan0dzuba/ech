@@ -2,8 +2,9 @@ name: Выкат
 
 # Сайт-заглушка (site/) выкатывается новым релизом в /opt/echo/releases/<sha>,
 # current переключается симлинком, затем проверка по HTTPS; при сбое откат.
-# Миграций пока нет. Когда появятся, до их запуска нужна запись о проверенном
-# восстановлении копии в docs/STATUS.md (решение 21 в docs/DECISIONS.md).
+# API (app/) едет в релизе как api/: код + wheelhouse с проверкой хэшей из requirements.lock. Пока API не включен
+# (docs/LAUNCH-CABINET.md), выкат только кладет окружение. Когда API работает, перед переключением выполняется
+# echo-ctl migrate: свежая внешняя копия, проверенное восстановление, затем alembic (решение 21, расширяющие миграции).
 on:
   push:
     branches: [main]
@@ -75,6 +76,17 @@ jobs:
           npm test
           npm run build
           npm run check:bundle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: API (код и wheelhouse под Python 3.14 для сервера, только wheel, хэши из requirements.lock)
+        run: |
+          mkdir -p release-api/api
+          cp -r app/echo_api app/migrations app/alembic.ini app/requirements.lock release-api/api/
+          find release-api -name __pycache__ -type d -prune -exec rm -rf {} +
+          python -m pip download --only-binary=:all: --require-hashes --no-deps -r app/requirements.lock -d release-api/api/wheelhouse
+          test -n "$(ls release-api/api/wheelhouse)"
+          test -z "$(find release-api -type l -print -quit)"
       - name: Версия релиза (по ней проверка здоровья узнает, что отдается именно он)
         run: |
           echo "${{ steps.rev.outputs.sha }}" > site/dist/version.txt
@@ -85,7 +97,8 @@ jobs:
           mkdir release
           cp -r site/dist release/site
           cp -r web/dist release/web
-          tar -czf release.tgz -C release site web
+          cp -r release-api/api release/api
+          tar -czf release.tgz -C release site web api
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -133,7 +146,30 @@ jobs:
           if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
             echo "релиз $SHA уже на сервере, загрузка пропущена"
           else
-            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
+            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
+          fi
+      - name: API до переключения (окружение python; если API включен на сервере, еще и копия с миграциями)
+        run: |
+          set +e
+          ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl'; rc=$?
+          set -e
+          # 0 = echo-ctl есть, 1 = нет; любой другой код (255 и т.п.) это сбой соединения, а не «нет echo-ctl»: падаем, миграции не пропускаем молча.
+          if [ "$rc" = 0 ]; then
+            st=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl status")
+            if printf '%s\n' "$st" | grep -q 'флаг-запуска=есть'; then
+              echo "API_REQ=1" >> "$GITHUB_ENV"
+              ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl api-install $SHA"
+              ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl migrate $SHA"
+            else
+              echo "API_REQ=0" >> "$GITHUB_ENV"
+              # API выключен: сбой окружения не должен останавливать выкат сайта
+              ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl api-install $SHA" || echo "::warning::api-install не прошел (API выключен, выкат сайта продолжается)"
+            fi
+          elif [ "$rc" = 1 ]; then
+            echo "API_REQ=0" >> "$GITHUB_ENV"
+            echo "echo-ctl на сервере еще нет (ops/launch-setup.sh не запускался): шаг API пропущен"
+          else
+            echo "::error::Не удалось проверить наличие echo-ctl (ssh код $rc): выкат остановлен"; exit 1
           fi
       - name: Переключить релиз
         run: |
@@ -141,8 +177,11 @@ jobs:
       - name: Проверка здоровья по HTTPS
         id: health
         run: ops/check-health.sh "$SHA"
+      - name: Проверка API (версия в /health; обязательна, если API работал до выката)
+        id: apihealth
+        run: ops/check-api.sh "$SHA" "$API_REQ"
       - name: Откат при сбое
-        if: ${{ failure() && steps.health.outcome == 'failure' }}
+        if: ${{ failure() && (steps.health.outcome == 'failure' || steps.apihealth.outcome == 'failure') }}
         run: |
           if [ "$PREV" = "$SHA" ]; then
             echo "::error::Проверка не прошла у уже текущего релиза $SHA: откат на старый релиз не делаю, нужен человек"
@@ -150,6 +189,7 @@ jobs:
           fi
           ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch rollback"
           RETRIES=6 DELAY=5 ops/check-health.sh "$PREV" || echo "::error::После отката проверка не пройдена, нужен человек"
+          if [[ "$PREV" =~ ^[0-9a-f]{40}$ ]]; then RETRIES=6 DELAY=5 ops/check-api.sh "$PREV" "$API_REQ" || echo "::error::После отката API не отвечает версией $PREV, нужен человек"; fi
           echo "### Откат выполнен: релиз $SHA не прошел проверку, возврат на $PREV" >> "$GITHUB_STEP_SUMMARY"
       - name: Журнал выката на сервере
         if: ${{ always() }}

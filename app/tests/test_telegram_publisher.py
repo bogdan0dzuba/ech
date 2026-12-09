@@ -1,5 +1,6 @@
 """Адаптер Telegram: поддельный Telegram (функция-транспорт), без сети и без настоящего токена."""
 
+import base64
 import hashlib
 import json
 import logging
@@ -475,10 +476,13 @@ def test_render_variant_needs_exactly_one_mark_and_valid_link():
     for template in ("нет метки", TEMPLATE + " {{article_url}}"):
         with pytest.raises(tp.PostError):
             tp.render_variant(template, URL, KEY, SECRET)
-    for url in ("http://a.ru/x", "https://u:p@a.ru/x", "https://a.ru/x#f", "https://a.ru/x?y=1", "https://[bad/x", ""):
+    for url in ("http://a.ru/x", "https://u:p@a.ru/x", "https://a.ru/x#f", "https://a.ru/x?utm_source=x",
+                "https://a.ru/x?", "https://[bad/x", ""):
         with pytest.raises(tp.PostError):
             tp.render_variant(TEMPLATE, url, KEY, SECRET)
     token = tp.idempotency_token(KEY, SECRET)
+    # адрес без ЧПУ (WordPress ?p=123): метки через & (решение 47)
+    assert tp.article_link("https://a.ru/?p=12", token).startswith("https://a.ru/?p=12&utm_source=tg&")
     assert text_for().endswith("%s?utm_source=tg&utm_medium=social&utm_campaign=echo&utm_content=%s" % (URL, token))
 
 
@@ -503,8 +507,8 @@ def test_key_secret_from_env(monkeypatch):
     monkeypatch.setenv("ECHO_MARKER_SECRET", "короткий")
     with pytest.raises(tp.TelegramDisabled):
         tp.key_secret_from_env()
-    monkeypatch.setenv("ECHO_MARKER_SECRET", SECRET)
-    assert tp.key_secret_from_env() == SECRET
+    monkeypatch.setenv("ECHO_MARKER_SECRET", base64.urlsafe_b64encode(b"k" * 32).decode().rstrip("="))
+    assert tp.key_secret_from_env() == b"k" * 32
     with pytest.raises(tp.PostError):
         TelegramPublisher(TelegramApi(TelegramConfig(TOKEN), FakeTelegram().transport), InMemoryStore(), CHAT, "x")
 

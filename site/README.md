@@ -33,3 +33,8 @@ status: published       # draft не публикуется
 
 ## Разметка
 JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
+
+## Блог клиента на его поддомене (Issue #105)
+Отдельный запуск, не часть сайта echo-ai.tech: `node client-blog.mjs --config client.json --articles <каталог статей клиента> --out <корень> [--today ГГГГ-ММ-ДД]`.
+Поля настроек, правила записи и изоляции: docs/ARCHITECTURE.md, раздел «Блог на поддомене клиента». Стили: `client-assets/blog.css`. Тесты: `npm test` (файл `test/client-blog.test.mjs`, статьи для проверки в `test/fixtures/client-articles`).
+

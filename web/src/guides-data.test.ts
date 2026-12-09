@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getGuide, guideIds, parseGuide } from "./guides-data";
-import { GUIDE } from "./guides";
+import { accessGuideFor, GUIDE, guideUrl } from "./guides";
 
 describe("инструкции", () => {
   it("разбирает front matter, кавычки и только https-источники", () => {
@@ -25,5 +25,16 @@ describe("инструкции", () => {
       const g = getGuide(id)!;
       expect(g.checked, id).toBeTruthy();
     }
+  });
+  it("ссылка на инструкцию: номер счетчика только цифрами", () => {
+    expect(guideUrl("foreign-account")).toBe("/guides/foreign-account");
+    expect(guideUrl("foreign-account", { counter: "12345678" })).toBe("/guides/foreign-account?counter=12345678");
+    expect(guideUrl("foreign-account", { counter: "1&x=<script>" })).toBe("/guides/foreign-account");
+    expect(guideUrl("foreign-account", { counter: null })).toBe("/guides/foreign-account");
+  });
+  it("для движка «другое» выдается инструкция блога на поддомене, для «не знаю» ее нет", () => {
+    expect(accessGuideFor("other")).toBe("blog-subdomain");
+    expect(getGuide("blog-subdomain")?.checked).toBeTruthy();
+    expect(accessGuideFor("unknown")).toBeNull();
   });
 });

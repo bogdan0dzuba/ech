@@ -110,6 +110,24 @@ jobs:
           echo "== SSH (директивы)"
           ssh_cfg=$(grep -hiE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null); echo "$ssh_cfg"
           echo "== подкачка и диск"; swapon --show | grep -q swapfile || bad "подкачка не включена"; swapon --show; df -h / | tail -1; free -h | head -2
+          echo "== запуск кабинета (echo-ctl status; проверяется, только если ops/launch-setup.sh уже запускали)"
+          if [[ -x /opt/echo/bin/echo-ctl ]]; then
+            st=$(sudo -n /opt/echo/bin/echo-ctl status 2>&1); echo "$st"
+            grep -q 'root:echo 640 token.env' <<< "$st" || bad "нет /etc/echo/token.env с правами root:echo 640"
+            grep -q 'root:root 600 backup.env' <<< "$st" || bad "нет /etc/echo/backup.env с правами root:root 600"
+            grep -q '^restore-verified: [0-9]' <<< "$st" || bad "нет отметки проверенного восстановления"
+            ro=$(sed -n 's/^remote-ok: //p' <<< "$st" | head -1)
+            if [[ "$ro" =~ ^[0-9]{9,}$ ]] && (( $(date +%s) - ro < 129600 )); then echo "копия в хранилище проверена менее 36 ч назад"; else bad "проверка копии в хранилище старше 36 ч или не выполнялась (remote-ok=${ro:-нет})"; fi
+            grep -q '^key-confirmed: [0-9]' <<< "$st" || bad "владелец не подтвердил сохранение ключа age (key-confirmed)"
+            grep -q '^timer: active' <<< "$st" || bad "таймер копий не активен"
+            ! grep -qE 'WORDSTAT|PSI_API' <<< "$(sed -n '/api.env:/p' <<< "$st")" || bad "в api.env попали ключи Вордстата или PageSpeed (решение 30)"
+            if grep -q 'echo-api: active=active' <<< "$st"; then
+              grep -q '(head)' <<< "$st" || bad "API запущен, но миграции не на head"
+              ! sudo -n /usr/bin/systemctl --no-pager status echo-api.service 2>&1 | grep -qE 'code=[A-Za-z0-9_-]{8,}' || bad "в статусе службы виден code= (журнал доступа должен быть выключен)"
+            fi
+          else
+            echo "echo-ctl еще нет: запуск кабинета не выполнялся"
+          fi
           echo "== версии"; python3 --version; psql --version 2>&1 | head -1; caddy version 2>&1 | head -1
           exit $fail
           REMOTE

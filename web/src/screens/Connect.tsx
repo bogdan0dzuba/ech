@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { DiscoverResponse, Engine, Me, SourceResult } from "../api/types";
+import { ApiRequestError } from "../api/types";
+import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { CONTACT_URL } from "../config";
 import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { errorText, sourceErrorText } from "../errors";
+import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { yandex } from "../setup";
-import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 
 const STEPS = [
   { id: "site", title: "Сайт" },
@@ -29,8 +31,6 @@ function firstStep(me: Me): StepId {
   if (!me.site.webmaster_host_id) return "webmaster";
   return "access";
 }
-
-const hostOf = (u: string) => u.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase();
 
 type DiscoverState = { status: "idle" } | { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: DiscoverResponse };
 
@@ -53,6 +53,24 @@ function useDiscover(enabled: boolean) {
     }
   }, [enabled, run]);
   return { state, retry: run };
+}
+
+/** Последняя проба сайта: с сервера при открытии мастера (не проверять сайт заново при каждом заходе). */
+function useStoredProbe(site: Me["site"]) {
+  const api = useApi();
+  const [probe, setProbe] = useState<SiteProbe | null>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!site || asked.current) return;
+    asked.current = true;
+    api.getProbe().then(
+      (p) => p && setProbe(p),
+      () => {
+        /* нет сохраненной пробы: мастер работает без нее, «нет данных» */
+      },
+    );
+  }, [api, site]);
+  return [probe, setProbe] as const;
 }
 
 function Stepper({ current, done }: { current: StepId; done: Set<StepId> }) {
@@ -145,6 +163,20 @@ function ConnectWizard() {
   const [host, setHost] = useState<string | null>(me.site?.webmaster_host_id ?? null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [probe, setProbe] = useStoredProbe(me.site);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeNote, setProbeNote] = useState<{ host: string; text: string } | null>(null);
+  const [manualEngine, setManualEngine] = useState(false);
+
+  // Проверка сайта (Issue #110): движок определяется по коду главной, вопрос про движок остается, только если не определился.
+  const typed = checkSiteUrl(url);
+  const probeForUrl = typed.ok && probeIsFor(probe, typed.url) ? probe : null;
+  const detected = engineFromProbe(probeForUrl);
+  const savedSame = Boolean(me.site) && typed.ok && hostOf(me.site!.url) === hostOf(typed.url);
+  const noteForUrl = typed.ok && probeNote && probeNote.host === hostOf(typed.url) ? probeNote.text : null;
+  const choosing = Boolean(probeForUrl) || noteForUrl !== null || savedSame;
+  const showEngines = choosing && (!detected || manualEngine);
+  const engineValue: Engine | null = detected && !manualEngine ? detected : engine;
 
   const done = new Set<StepId>();
   if (me.site) done.add("site");
@@ -170,6 +202,31 @@ function ConnectWizard() {
     }
   }
 
+  async function runProbe(address: string) {
+    const host = hostOf(address);
+    setProbeBusy(true);
+    setProbeNote(null);
+    setManualEngine(false);
+    setSaveError(null);
+    try {
+      setProbe(await api.probeSite(address));
+    } catch (e) {
+      let last: SiteProbe | null = null;
+      if (e instanceof ApiRequestError && e.code === "rate_limited") last = await api.getProbe().catch(() => null);
+      if (probeIsFor(last, address)) setProbe(last);
+      else
+        setProbeNote({
+          host,
+          text:
+            e instanceof ApiRequestError && e.code === "rate_limited"
+              ? "Проверку сайта можно запускать раз в полминуты. Выберите движок сами или повторите через минуту."
+              : "Проверка сайта сейчас недоступна. Выберите движок сами: на остальные шаги это не влияет.",
+        });
+    } finally {
+      setProbeBusy(false);
+    }
+  }
+
   function submitSite(e: React.FormEvent) {
     e.preventDefault();
     const c = checkSiteUrl(url);
@@ -177,15 +234,28 @@ function ConnectWizard() {
       setUrlError(c.message);
       return;
     }
-    if (!engine) {
+    setUrlError(null);
+    if (!choosing) {
+      void runProbe(c.url);
+      return;
+    }
+    if (!engineValue) {
       setUrlError("Выберите, на чем сделан сайт. Если не знаете, так и отметьте.");
       return;
     }
-    setUrlError(null);
-    void save({ url: c.url, engine }, "metrika");
+    // Новый адрес: выбранные для прежнего сайта счетчик и сайт Вебмастера не переносим.
+    const same = savedSame;
+    void save({ url: c.url, engine: engineValue, counter: same ? undefined : null, host: same ? undefined : null }, "metrika");
   }
 
   const siteHost = me.site ? hostOf(me.site.url) : "";
+  const siteProbe = me.site && probeIsFor(probe, me.site.url) ? probe : null;
+  const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
+  const mv = metrikaVerdict(siteProbe, metrikaRes, siteHost);
+  const wv = webmasterVerdict(disc.status === "ready" ? disc.data.webmaster : null, siteHost);
+  // Найденное и подтвержденное выбирается заранее; клиент может выбрать другое.
+  const counterValue = counter ?? (mv.kind === "match" ? mv.counterId : null);
+  const hostValue = host ?? (wv.kind === "verified" ? wv.hostId : null);
 
   return (
     <>
@@ -211,21 +281,47 @@ function ConnectWizard() {
               <label htmlFor="site-url">Адрес сайта</label>
               <input id="site-url" className={`input ${urlError ? "invalid" : ""}`} inputMode="url" autoComplete="url" placeholder="company.ru" value={url} onChange={(e) => setUrl(e.target.value)} aria-invalid={Boolean(urlError)} aria-describedby={urlError ? "site-err" : undefined} />
             </div>
-            <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
-              <legend className="label" style={{ marginBottom: 8 }}>
-                На чем сделан сайт
-              </legend>
-              {ENGINES.map((en) => (
-                <label key={en}>
-                  <input type="radio" name="engine" checked={engine === en} onChange={() => setEngine(en)} />
-                  <span>
-                    {ENGINE_LABEL[en]}
-                    {en === "unknown" && <span className="sub"> · подскажем, как узнать</span>}
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            <p className="hint">Движок нужен, чтобы показать правильную инструкцию доступа. WordPress, Тильда, Битрикс и другие системы, на которых работает сайт.</p>
+            {probeBusy && (
+              <div role="status">
+                <LoadingBlock rows={1} label="Смотрим ваш сайт: движок и счетчик Метрики. Это до полуминуты" />
+              </div>
+            )}
+            {!probeBusy && probeForUrl && probeForUrl.status === "ok" && detected && !manualEngine && (
+              <Banner kind="info">
+                Определили по коду сайта: <b>{ENGINE_LABEL[detected]}</b>
+                {probeForUrl.checked_at ? ` (проверено ${fmtDate(probeForUrl.checked_at)})` : ""}.{" "}
+                <button type="button" className="btn sm ghost" onClick={() => setManualEngine(true)}>
+                  Это не так
+                </button>
+              </Banner>
+            )}
+            {!probeBusy && probeForUrl && probeForUrl.status === "ok" && !detected && (
+              <Banner kind="info">По коду сайта движок определить не удалось. Выберите сами, на остальные шаги это не влияет.</Banner>
+            )}
+            {!probeBusy && probeForUrl && probeForUrl.status !== "ok" && (
+              <Banner kind="info">Сайт проверить не удалось: {probeForUrl.reason ?? "нет данных"}. Выберите, на чем он сделан, сами.</Banner>
+            )}
+            {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
+            {showEngines && !probeBusy && (
+              <>
+                <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
+                  <legend className="label" style={{ marginBottom: 8 }}>
+                    На чем сделан сайт
+                  </legend>
+                  {ENGINES.map((en) => (
+                    <label key={en}>
+                      <input type="radio" name="engine" checked={engineValue === en} onChange={() => { setEngine(en); setManualEngine(true); }} />
+                      <span>
+                        {ENGINE_LABEL[en]}
+                        {en === "unknown" && <span className="sub"> · подскажем, как узнать</span>}
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+                <p className="hint">Движок нужен, чтобы показать правильную инструкцию доступа. WordPress, Тильда, Битрикс и другие системы, на которых работает сайт.</p>
+              </>
+            )}
+            {!choosing && !probeBusy && <p className="hint">Мы посмотрим главную страницу сайта и сами определим, на чем он сделан и стоит ли на нем счетчик Метрики. Вход на сайт и пароли для этого не нужны.</p>}
             {urlError && (
               <p id="site-err" className="error-text" role="alert">
                 {urlError}
@@ -233,9 +329,14 @@ function ConnectWizard() {
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" type="submit" disabled={busy}>
-                {busy ? "Сохраняем…" : "Дальше"}
+              <button className="btn primary" type="submit" disabled={busy || probeBusy}>
+                {busy ? "Сохраняем…" : probeBusy ? "Проверяем…" : choosing ? "Дальше" : "Проверить сайт"}
               </button>
+              {choosing && typed.ok && (
+                <button className="btn ghost" type="button" disabled={busy || probeBusy} onClick={() => void runProbe(typed.url)}>
+                  Проверить сайт заново
+                </button>
+              )}
             </div>
           </form>
         )}
@@ -249,22 +350,28 @@ function ConnectWizard() {
             {disc.status === "failed" && <ErrorState title="Не удалось найти счетчики" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (
               <>
+                <MetrikaVerdictBanner verdict={mv} probe={siteProbe} />
                 <SourceBlock
                   result={disc.data.metrika}
                   title="Счетчики на вашем аккаунте"
                   none={
-                    <>
-                      Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
-                      <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
-                    </>
+                    metrikaGuide(mv) ? (
+                      // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
+                      <>Счетчиков на этом Яндекс-аккаунте нет.</>
+                    ) : (
+                      <>
+                        Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
+                        <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                      </>
+                    )
                   }
-                  value={counter}
+                  value={counterValue}
                   onPick={setCounter}
                   render={(c) => (
                     <>
                       <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
                       <div className="sub">{c.site}</div>
-                      {(c.suggested ?? (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+                      {(c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                     </>
                   )}
                 />
@@ -279,7 +386,7 @@ function ConnectWizard() {
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !counter} onClick={() => void save({ counter }, "webmaster")}>
+              <button className="btn primary" disabled={busy || !counterValue} onClick={() => void save({ counter: counterValue }, "webmaster")}>
                 {busy ? "Сохраняем…" : "Дальше"}
               </button>
               <button className="btn ghost" onClick={() => go("webmaster")}>
@@ -302,6 +409,7 @@ function ConnectWizard() {
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (
               <>
+                <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />
                 <SourceBlock
                   result={disc.data.webmaster}
                   title="Сайты в Вебмастере"
@@ -310,14 +418,14 @@ function ConnectWizard() {
                       В Вебмастере на этом аккаунте сайтов нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить права</Link>.
                     </>
                   }
-                  value={host}
+                  value={hostValue}
                   onPick={setHost}
                   disabledFor={(h) => !h.verified}
                   render={(h) => (
                     <>
                       <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
                       {h.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>}
-                      {(h.suggested ?? (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+                      {(h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                       {!h.verified && (
                         <div className="sub">
                           Выбрать нельзя, пока не подтверждены права. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
@@ -337,7 +445,7 @@ function ConnectWizard() {
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !host} onClick={() => void save({ host }, "access")}>
+              <button className="btn primary" disabled={busy || !hostValue} onClick={() => void save({ host: hostValue }, "access")}>
                 {busy ? "Сохраняем…" : "Дальше"}
               </button>
               <button className="btn ghost" onClick={() => go("access")}>
@@ -383,6 +491,70 @@ function ConnectWizard() {
   );
 }
 
+const ago = (p: SiteProbe | null) => (p?.checked_at ? ` Проверено ${fmtDate(p.checked_at)}.` : "");
+
+/** Результат пробы сайта рядом со списком счетчиков аккаунта: четыре случая из Issue #110, нет данных не равно «нет счетчика». */
+function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; probe: SiteProbe | null }) {
+  const guide = metrikaGuide(verdict);
+  const link = (text: string) => guide && <Link className="btn sm" to={guideUrl(guide.id, { counter: guide.counter })}>{text}</Link>;
+  switch (verdict.kind) {
+    case "match":
+      return (
+        <Banner kind="info">
+          Нашли на вашем сайте счетчик № <b>{verdict.counterId}</b>, он есть на вашем Яндекс-аккаунте. Выбрали его ниже.{ago(probe)}
+        </Banner>
+      );
+    case "foreign":
+      return (
+        <Banner kind="warn">
+          <p>
+            Нашли на вашем сайте счетчик № <b>{verdict.counterId}</b>, но на вашем Яндекс-аккаунте его нет. Скорее всего он заведен на другом аккаунте.{ago(probe)}
+          </p>
+          <p>{link("Что делать")}</p>
+        </Banner>
+      );
+    case "found_unchecked":
+      return (
+        <Banner kind="info">
+          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на вашем аккаунте, проверить не удалось: нет данных. Выберите счетчик из списка ниже или повторите поиск.{ago(probe)}
+        </Banner>
+      );
+    case "not_found":
+      return (
+        <Banner kind="info">
+          <p>
+            В коде главной страницы счетчик не найден.
+            {verdict.accountCounterId ? ` На вашем аккаунте есть счетчик № ${verdict.accountCounterId} для этого сайта: возможно, код на сайт не поставлен.` : ""} Если счетчик подключен через тег-менеджер или подгружается скриптом, так мы его не увидим.{ago(probe)}
+          </p>
+          <p>{link(verdict.accountCounterId ? "Как поставить код счетчика" : "Как создать и поставить счетчик")}</p>
+        </Banner>
+      );
+    default:
+      return <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому выберите счетчик из списка ниже.</Banner>;
+  }
+}
+
+function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict; listed: boolean }) {
+  const guide = webmasterGuide(verdict);
+  if (verdict.kind === "verified") return <Banner kind="info">Ваш сайт уже добавлен в Вебмастере, права подтверждены. Выбрали его ниже.</Banner>;
+  if (verdict.kind === "unverified")
+    return (
+      <Banner kind="warn">
+        <p>Ваш сайт есть в Вебмастере, но права на него не подтверждены, поэтому читать данные мы не сможем.</p>
+        <p>{guide && <Link className="btn sm" to={guideUrl(guide)}>Как подтвердить права</Link>}</p>
+      </Banner>
+    );
+  // Списка нет совсем: подсказка уже стоит в блоке списка, второй раз не повторяем.
+  if (verdict.kind === "absent" && listed)
+    return (
+      <Banner kind="info">
+        <p>Вашего сайта в Вебмастере на этом аккаунте нет.</p>
+        <p>{guide && <Link className="btn sm" to={guideUrl(guide)}>Как добавить сайт и подтвердить права</Link>}</p>
+      </Banner>
+    );
+  return null;
+}
+
 function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext: () => void; onBack: () => void }) {
   const guide = engine ? accessGuideFor(engine) : null;
   return (
@@ -393,15 +565,30 @@ function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext:
       <p className="muted">
         Чтобы публиковать утвержденные вами статьи, нам нужен доступ к блогу сайта. <b>Пароли сюда не вводятся</b>: инструкция покажет, как выдать ограниченный доступ в самой системе сайта.
       </p>
+      {engine && engine !== "unknown" && engine !== "other" && (
+        <p className="small">
+          Движок вашего сайта: <b>{ENGINE_LABEL[engine]}</b>. Если это не так, исправьте на первом шаге.
+        </p>
+      )}
       {guide ? (
         <p>
           <Link className="btn" to={guideUrl(guide)}>
-            Инструкция для {engine ? ENGINE_LABEL[engine] : ""}
+            {engine === "other" ? "Инструкция: блог на поддомене" : `Инструкция для ${engine ? ENGINE_LABEL[engine] : ""}`}
           </Link>
+          {engine === "other" && (
+            <>
+              {" "}
+              Название поддомена и адрес для DNS мы пришлем:{" "}
+              <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
+                напишите нам
+              </a>
+              .
+            </>
+          )}
         </p>
       ) : (
         <Banner kind="info">
-          {engine === "other" || engine === "unknown" ? "Для вашего случая готовой инструкции нет. " : "Сначала укажите движок сайта на первом шаге. "}
+          {engine === "unknown" ? "Для вашего случая готовой инструкции нет. " : "Сначала укажите движок сайта на первом шаге. "}
           <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
             Напишите нам
           </a>

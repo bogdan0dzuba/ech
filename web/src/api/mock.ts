@@ -1,6 +1,7 @@
 // Демо-API: выдуманная компания «ВентПром» (ventprom.example). Не боевой код: в боевой сборке не попадает в бандл.
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin | member (не владелец)
+//   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
 import {
   ApiRequestError,
   type Api,
@@ -13,15 +14,17 @@ import {
   type Me,
   type Site,
   type SiteInput,
+  type SiteProbe,
 } from "./types";
 
-export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member";
-const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "member"];
+export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member" | "expired";
+const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 interface State {
   signedIn: boolean;
+  probe: SiteProbe | null;
   scenario: MockScenario;
   connection: Connection;
   site: Site | null;
@@ -60,11 +63,15 @@ function articles(): ArticleDetail[] {
 }
 
 function initial(scenario: MockScenario): State {
-  const connected = scenario === "connected" || scenario === "admin" || scenario === "member";
+  const connected = scenario === "connected" || scenario === "admin" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
+    probe: null,
     scenario,
-    connection: { provider: "yandex", status: "connected", scopes, updated_at: NOW },
+    connection:
+      scenario === "expired"
+        ? { provider: "yandex", status: "action_required", scopes, updated_at: NOW, reason: "refresh_rejected", checked_at: NOW }
+        : { provider: "yandex", status: "connected", scopes, updated_at: NOW },
     site: connected ? { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "10000001", webmaster_host_id: "https:ventprom.example:443" } : null,
     brief: connected
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
@@ -94,6 +101,19 @@ function discoverFor(s: MockScenario): DiscoverResponse {
   };
 }
 
+/** Демо-проба по имени сайта: каждый домен показывает один из случаев мастера. Боевой сервер отвечает такой же формой. */
+function probeFor(url: string): SiteProbe {
+  const host = url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "");
+  const base = { url: `https://${host}`, checked_at: "2026-12-09T10:00:00Z", reason: null };
+  const ok = (engine: SiteProbe["engine"], counters: SiteProbe["counters"]): SiteProbe => ({ ...base, status: "ok", engine, counters });
+  if (host === "ventprom.example") return ok("wordpress", { status: "found", ids: ["10000001"] }); // счетчик есть и на аккаунте
+  if (host === "foreign.example") return ok("wordpress", { status: "found", ids: ["77777777"] }); // счетчик чужого аккаунта
+  if (host === "nocounter.example") return ok("tilda", { status: "not_in_html", ids: [] }); // на сайте счетчика нет
+  if (host === "unknown.example") return ok("unknown", { status: "not_in_html", ids: [] }); // движок не определился
+  if (host === "tagmanager.example") return ok("bitrix", { status: "not_determined", ids: [] }); // счетчик может быть в тег-менеджере
+  return { ...base, status: "no_data", reason: "Сайт не отвечает или закрыт проверкой от ботов", engine: null, counters: { status: "no_data", ids: [] } };
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -108,7 +128,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (params.get("mock_login") === "1") {
     // Новый вход через Яндекс выдает права заново, но только если входили не мы в этой же сессии.
-    if (!state.signedIn) state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
+    // Сценарий expired показывает плашку и после входа (на сервере вход того же аккаунта подключение лечит).
+    if (!state.signedIn && state.scenario !== "expired") state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
     state.signedIn = true;
   }
   if (params.get("mock_login") === "0") state.signedIn = false;
@@ -161,6 +182,21 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.site = { ...input };
       save();
       return state.site;
+    },
+    async probeSite(url: string) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(700);
+      if (/ratelimited\.example/.test(url)) throw new ApiRequestError("rate_limited", 429);
+      if (/broken\.example/.test(url)) throw new ApiRequestError("http_500", 500);
+      state.probe = probeFor(url);
+      save();
+      return state.probe;
+    },
+    async getProbe() {
+      need();
+      await delay(100);
+      return state.probe;
     },
     async revokeYandex() {
       need();

@@ -19,8 +19,8 @@ jobs:
       - name: Архив ops и контрольная сумма
         id: pack
         run: |
-          bash -n ops/bootstrap.sh ops/deploy-switch ops/fix-sudoers.sh
-          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf echo-ops.tar ops/bootstrap.sh ops/deploy-switch ops/Caddyfile ops/sudoers-echo-deploy ops/fix-sudoers.sh
+          bash -n ops/bootstrap.sh ops/deploy-switch ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf echo-ops.tar ops/bootstrap.sh ops/deploy-switch ops/Caddyfile ops/sudoers-echo-deploy ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/echo-api.service ops/echo-backup.service ops/echo-backup.timer
           echo "hash=$(sha256sum echo-ops.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Загрузить на сервер (проверка ключа сервера обязательна)
         env:
@@ -44,6 +44,11 @@ jobs:
             echo "### Команда для запуска от root (одна строка)"
             echo '```'
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/bootstrap.sh"
+            echo '```'
+            echo "Сначала можно добавить --dry-run в конец: покажет план без изменений."
+            echo "### Запуск кабинета (docs/LAUNCH-CABINET.md): копии, ключи, служба API. Bootstrap не повторять. Скрипт спросит ключи хранилища скрытым вводом"
+            echo '```'
+            echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/launch-setup.sh"
             echo '```'
             echo "Сначала можно добавить --dry-run в конец: покажет план без изменений."
             echo "### Если bootstrap уже выполнялся: НЕ повторять его, а запустить только исправление sudoers (одна строка)"

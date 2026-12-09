@@ -1,0 +1,13 @@
+# Управляется ops/launch-setup.sh.
+[Unit]
+Description=Echo AI: резервная копия базы и файлов клиентов (шифрование age, Beget S3)
+After=network-online.target postgresql.service
+Wants=network-online.target
+ConditionPathExists=/etc/echo/backup.env
+
+[Service]
+Type=oneshot
+ExecStart=/opt/echo/bin/echo-backup run
+ExecStartPost=/opt/echo/bin/echo-backup verify-remote
+TimeoutStartSec=3600
+Nice=10

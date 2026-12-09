@@ -14,6 +14,22 @@ export function yandex(me: Me): Connection | undefined {
   return me.connections.find((c) => c.provider === "yandex");
 }
 
+const REASON_TEXT: Record<string, string> = {
+  scopes_missing: "При подключении Яндекса выданы не все права. Подключите заново и разрешите доступ к Метрике и Вебмастеру.",
+  refresh_rejected: "Доступ к Яндексу перестал работать: его отозвали в настройках Яндекс ID или истек срок. Подключите заново.",
+  no_refresh_token: "Доступ к Яндексу перестал работать. Подключите заново.",
+  api_rejected: "Метрика или Вебмастер не принимают доступ. Подключите заново тем Яндекс-аккаунтом, где ваш счетчик и сайт.",
+};
+
+/** Плашка «Подключить заново» (Issue #111): только когда сервер сказал «нужно действие». Писем клиенту не шлем. */
+export function reconnectNotice(me: Me): { text: string; canReconnect: boolean } | null {
+  const ya = yandex(me);
+  if (ya?.status !== "action_required") return null;
+  const owner = me.membership_role === "owner";
+  const text = REASON_TEXT[ya.reason ?? ""] ?? "Доступ к Яндексу перестал работать. Подключите заново.";
+  return { text: owner ? text : `${text} Подключить заново может владелец проекта.`, canReconnect: owner };
+}
+
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
 export function computeSteps(me: Me, opts: { briefFilled: boolean | null }): SetupStep[] {
   const ya = yandex(me);

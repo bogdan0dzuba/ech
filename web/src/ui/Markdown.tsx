@@ -27,7 +27,7 @@ function inline(tokens: Token[] | undefined, key = ""): ReactNode {
         return <Fragment key={k}>{inline((t as Tokens.Del).tokens, k)}</Fragment>;
       case "link": {
         const l = t as Tokens.Link;
-        if (/^\/guides\/[a-z0-9-]+$/.test(l.href)) return <Link key={k} to={l.href}>{inline(l.tokens, k)}</Link>;
+        if (/^\/guides\/[a-z0-9-]+(\?counter=[0-9]{1,16})?$/.test(l.href)) return <Link key={k} to={l.href}>{inline(l.tokens, k)}</Link>;
         return /^https:\/\//.test(l.href) ? (
           <a key={k} href={l.href} target="_blank" rel="noopener noreferrer">
             {inline(l.tokens, k)}

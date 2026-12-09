@@ -6,7 +6,7 @@ import { join } from "node:path";
 const dir = new URL("../dist/assets/", import.meta.url).pathname;
 // Код админки живет только в чанке AdminApp-*.js: в остальных файлах его быть не должно.
 // Строки экрана «Ключи ИИ» тоже: они обязаны быть в чанке AdminApp и только в нем.
-const keyScreen = ["Ключей пока нет", "Добавить и проверить", "хранится на сервере зашифрованным", "Модель есть в списке шлюза"];
+const keyScreen = ["Ключей пока нет", "Добавить и проверить", "хранится на сервере зашифрованным", "Показать модели шлюза"];
 const adminMarkers = ["Раздел администратора", "audit_log", ...keyScreen];
 const banned = ["echo-mock-state", "ventprom.example", "mock_login", "mock_reauth", "llm.gateway.example", "Демо-режим"];
 import { existsSync } from "node:fs";

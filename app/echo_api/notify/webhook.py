@@ -273,5 +273,6 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
                 state += ", на паузе"
             if not chat.kinds:
                 state += ", что присылать, не выбрано"
-        lines.append("«%s»: %s, %s" % (digest.clean(name, 100), FREQUENCY_LABELS.get(chat.frequency, chat.frequency), state))
+        frequency = FREQUENCY_LABELS.get(chat.frequency, chat.frequency)
+        lines.append("«%s»: %s, %s" % (digest.clean(name, 100), frequency, state))
     return "\n".join(lines)

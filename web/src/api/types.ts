@@ -26,13 +26,18 @@ export interface Site {
   webmaster_host_id: string | null;
 }
 
-/** GET /api/me (CABINET.md: пользователь, клиент, роль, статусы подключений). Форма полей: ПРЕДЛОЖЕНИЕ. */
+/**
+ * GET /api/me. Форма как в серверном PR 82 (app/echo_api/api_routes.py): роли на верхнем уровне, сайт отдельным полем.
+ * Клиент (src/api/client.ts) принимает и форму из PR 77 (роли внутри user и client) и приводит ее к этой.
+ */
 export interface Me {
   user: { id: string; display_name: string; yandex_login: string };
-  client: { id: string; name: string; slug: string } | null;
+  client: { id: string; name: string; slug: string };
   platform_role: PlatformRole;
-  membership_role: MembershipRole | null;
+  /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
+  membership_role: MembershipRole;
   connections: Connection[];
+  /** null = сайт еще не указан. */
   site: Site | null;
 }
 
@@ -51,7 +56,7 @@ export interface WebmasterHost {
   /** Сервер отметил: совпадает с сайтом клиента. Необязательное поле. */
   suggested?: boolean;
 }
-/** Каждый источник отвечает отдельно: сбой одного не прячет другой. */
+/** Каждый источник отвечает отдельно: сбой одного не прячет другой. error: код (token_rejected, unavailable), не текст. */
 export type SourceResult<T> =
   | { status: "ok"; items: T[] }
   | { status: "none"; items: [] }
@@ -131,10 +136,12 @@ export interface ApiError {
 
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 export interface Api {
-  /** Адрес для перехода на вход через Яндекс ID. */
-  loginUrl(): string;
+  /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
+  startLogin(): Promise<string>;
   me(): Promise<Me | null>;
   logout(): Promise<void>;
+  /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
+  startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
   saveSite(input: SiteInput): Promise<Site>;
   revokeYandex(): Promise<void>;

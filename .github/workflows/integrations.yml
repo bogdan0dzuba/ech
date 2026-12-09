@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-export, psi, yandex-app, yandex-live]
+        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live]
 
 permissions:
   contents: read
@@ -48,7 +48,7 @@ jobs:
       - name: Доставить код проверки (каталог по sha)
         run: |
           set -o pipefail
-          tar -czf - api/seo docs/CONTENT-PLAN-echo-ai.md | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
+          tar -czf - api/seo docs/CONTENT-PLAN-echo-ai.md docs/research/wordstat-2026-12-09/batch2-phrases.txt | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
       - name: Записать ключи на сервер
         if: ${{ inputs.action == 'install-secrets' }}
         env:
@@ -74,10 +74,10 @@ jobs:
         if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' }}
         run: ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py $ACTION"
       - name: Забрать сохраненные ответы Вордстата (в артефакт, не в журнал)
-        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot') }}
+        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot' || inputs.action == 'wordstat-batch2') }}
         run: ssh $SSH_OPTS echo "python3 -I \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py wordstat-export" > wordstat.json
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot') }}
+        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot' || inputs.action == 'wordstat-batch2') }}
         with:
           name: wordstat
           path: wordstat.json

@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { ALL_FIELDS, briefFilled, piiFindings } from "./brief-fields";
+import { BRIEF_FIELDS } from "./api/types";
+
+describe("поля брифа", () => {
+  it("описаны все поля контракта и только они", () => {
+    expect(ALL_FIELDS.map((f) => f.id).sort()).toEqual([...BRIEF_FIELDS].sort());
+  });
+  it("контакты остаются на сервере, остальное идет в облачный бриф", () => {
+    for (const f of ALL_FIELDS) expect(f.where).toBe(f.id.startsWith("contact_") ? "server" : "cloud");
+  });
+  it("заполненность по обязательным полям", () => {
+    expect(briefFilled({})).toBe(false);
+    expect(briefFilled({ company: "A", services: "B", regions: "C" })).toBe(true);
+    expect(briefFilled({ company: "A", services: " ", regions: "C" })).toBe(false);
+  });
+});
+
+describe("подсказка о личных данных", () => {
+  it.each([
+    ["пишите на ivan@firma.ru", "почты"],
+    ["звоните +7 (912) 345-67-89", "телефона"],
+    ["8 912 345 67 89", "телефона"],
+    ["ИНН 7701234567", "ИНН"],
+  ])("находит: %s", (t, what) => {
+    expect(piiFindings(t).join(" ")).toContain(what);
+  });
+  it.each(["Монтаж вентиляции для складов", "Гарантия 5 лет, сроки 10-14 дней", "Работаем с 2010 года, 120 объектов"])("не ругается на обычный текст: %s", (t) => {
+    expect(piiFindings(t)).toEqual([]);
+  });
+});

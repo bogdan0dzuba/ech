@@ -1,5 +1,8 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { RequireAuth } from "./auth/session";
+import Brief from "./screens/Brief";
+import Connect from "./screens/Connect";
+import Guide from "./screens/Guide";
 import Home from "./screens/Home";
 import Layout from "./screens/Layout";
 import Login from "./screens/Login";
@@ -14,6 +17,9 @@ export default function App() {
         <Route element={<RequireAuth />}>
           <Route element={<Layout />}>
             <Route index element={<Home />} />
+            <Route path="connect" element={<Connect />} />
+            <Route path="brief" element={<Brief />} />
+            <Route path="guides/:id" element={<Guide />} />
             <Route path="settings" element={<Settings />} />
           </Route>
         </Route>

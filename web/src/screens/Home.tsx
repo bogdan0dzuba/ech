@@ -1,7 +1,11 @@
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
+import { briefFilled } from "../brief-fields";
 import { computeSteps, yandex, type SetupStep } from "../setup";
-import { Badge, PageHead } from "../ui/kit";
+import { connectErrorText } from "../errors";
+import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
@@ -11,9 +15,34 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   unknown: { label: "Нет данных" },
 };
 
-export default function Home({ stepLinks = {} }: { stepLinks?: Partial<Record<SetupStep["id"], string>> }) {
+const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
+  site: "/connect?step=site",
+  metrika: "/connect?step=metrika",
+  webmaster: "/connect?step=webmaster",
+  access: "/connect?step=access",
+  brief: "/brief",
+};
+
+export default function Home() {
   const me = useMe();
-  const steps = computeSteps(me, { briefFilled: null });
+  const api = useApi();
+  // Возврат с подключения Яндекса: ?connected=1 или ?connect_error=<код>. Читаем один раз и убираем из адреса.
+  const [params, setParams] = useSearchParams();
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    const err = params.get("connect_error");
+    if (params.get("connected") === "1") setNotice({ ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт в мастере подключения." });
+    else if (err) setNotice({ ok: false, text: connectErrorText(err) ?? "" });
+    else return;
+    const rest = new URLSearchParams(params);
+    rest.delete("connected");
+    rest.delete("connect_error");
+    setParams(rest, { replace: true });
+  }, [params, setParams]);
+  const brief = useAsync(() => api.getBrief(), [api]);
+  // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null });
+  const stepLinks = STEP_LINKS;
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;
@@ -24,6 +53,7 @@ export default function Home({ stepLinks = {} }: { stepLinks?: Partial<Record<Se
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
         sub={left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены."}
       />
+      {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="steps-h">
         <div className="panel-title">
           <h2 id="steps-h">Запуск</h2>

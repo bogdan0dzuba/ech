@@ -65,7 +65,7 @@ export default function Settings() {
           <Badge tone={st.tone}>{st.label}</Badge>
         </div>
         <p className="small muted">
-          Права: {ya && ya.scopes.length ? ya.scopes.join(", ") : "нет данных"}. Обновлено: {fmtDate(ya?.updated_at)}.
+          Права: {ya && ya.scopes.length ? ya.scopes.join(", ") : "нет данных"}. Обновлено: {fmtDate(ya?.updated_at)}. Проверка доступа: {fmtDate(ya?.checked_at)}.
         </p>
         {error && <Banner kind="crit">{error}</Banner>}
         {!owner && <Banner kind="info">Подключение Яндекса меняет только владелец клиента.</Banner>}

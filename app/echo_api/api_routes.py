@@ -130,7 +130,7 @@ def discover(
     if conn is None or conn.status == "revoked":
         return JSONResponse({"error": "not_connected"}, status_code=409)
     try:
-        token = connections.access_token(db, conn, gateway)
+        token, used = connections.access(db, conn, gateway)
     except connections.TemporaryError:
         return JSONResponse({"error": "yandex_unavailable"}, status_code=503)
     except crypto.KeyUnavailable:
@@ -144,7 +144,7 @@ def discover(
     metrika = _discover_part(api.metrika_counters, token, _counter)
     webmaster = _discover_part(api.webmaster_hosts, token, _host)
     if "token_rejected" in (metrika.get("error"), webmaster.get("error")):
-        connections.mark_needs_action(db, conn)
+        connections.mark_needs_action(db, conn, "api_rejected", used=used)
     db.refresh(conn)
     if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
         return JSONResponse({"error": "not_connected"}, status_code=409)

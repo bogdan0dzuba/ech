@@ -1,0 +1,11 @@
+# Раз в сутки утром по Москве: сбой видно в начале рабочего дня. Persistent: пропущенный прогон догоняется после перезагрузки.
+[Unit]
+Description=Echo AI: ежедневная проверка токенов Яндекса клиентов
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 Europe/Moscow
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

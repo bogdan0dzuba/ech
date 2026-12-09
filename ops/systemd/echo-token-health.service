@@ -1,0 +1,23 @@
+# Проверка живости подключений Яндекса (Issue #111, app/echo_api/token_health.py). Запускает таймер echo-token-health.timer.
+# ЧЕРНОВИК: пути приложения и окружения должны совпасть с echo-api.service, которой на сервере еще нет.
+# Ставится вместе с выкатом API (после #18 и миграций 0002-0005), root, файлы unit принадлежат root.
+[Unit]
+Description=Echo AI: проверка токенов Яндекса клиентов
+After=postgresql.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=echo
+Group=echo
+WorkingDirectory=/opt/echo/current/app
+# DATABASE_URL, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_ALERT_CHAT_ID
+EnvironmentFile=/opt/echo/shared/api.env
+# TOKEN_ENC_KEY (и TOKEN_ENC_KEY_PREV при смене ключа): отдельный файл root:echo 0640, docs/CABINET.md
+EnvironmentFile=/etc/echo/token.env
+ExecStart=/opt/echo/shared/venv/bin/python -m echo_api.token_health
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

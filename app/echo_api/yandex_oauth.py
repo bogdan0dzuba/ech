@@ -36,7 +36,12 @@ class OAuthError(RuntimeError):
 
 
 class OAuthRejected(OAuthError):
-    """Яндекс отказал по существу (HTTP 400, 401: код или refresh-токен недействительны). Остальное временное."""
+    """Яндекс отказал по существу: код или refresh-токен недействительны (error=invalid_grant). Остальное временное."""
+
+
+class AppRejected(OAuthError):
+    """Яндекс отказал нашему приложению (error=invalid_client, unauthorized_client: неверный секрет, приложение
+    заблокировано или на модерации). Это сбой у нас, а не у клиента: статус подключений не меняется."""
 
 
 class ScopesMissing(OAuthRejected):
@@ -147,17 +152,42 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
         raise OAuthError('Неверный или просроченный state') from None
 
 
-def _http_post(url, data, headers):
+REFRESH_TIMEOUT = 10  # секунд: обновление идет под блокировкой строки подключения, держать ее долго нельзя
+_APP_ERRORS = ('invalid_client', 'unauthorized_client')
+
+
+def _oauth_error_code(e):
+    """Код ошибки из тела ответа Яндекса (поле error, https://yandex.ru/dev/id/doc/ru/tokens/refresh-client).
+    Тело не печатается и не возвращается: берется только короткий код из известного набора символов."""
+    try:
+        code = json.loads(e.read(4096)).get('error')
+    except Exception:  # тела может не быть, это может быть не JSON
+        return None
+    return code if isinstance(code, str) and code.replace('_', '').isalpha() and len(code) <= 40 else None
+
+
+def _http_post(url, data, headers, timeout=20):
     req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(), headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         code = e.code
+        reason = _oauth_error_code(e) if code in (400, 401) else None
         e.close()
-        raise (OAuthRejected if code in (400, 401) else OAuthError)('Яндекс OAuth HTTP ' + str(code)) from None  # 400 при refresh: токен отозван, 5xx: повторить позже
+        text = 'Яндекс OAuth HTTP %d%s' % (code, ' ' + reason if reason else '')
+        # отказ по существу только invalid_grant: иначе сбой у нас (секрет, модерация) перевел бы всех клиентов в «нужно действие»
+        if reason == 'invalid_grant':
+            raise OAuthRejected(text) from None
+        if reason in _APP_ERRORS:
+            raise AppRejected(text) from None
+        raise OAuthError(text) from None  # 5xx, неизвестный ответ: повторить позже
     except (OSError, ValueError, http.client.HTTPException):
         raise OAuthError('Яндекс OAuth недоступен') from None
+
+
+def _http_post_refresh(url, data, headers):
+    return _http_post(url, data, headers, timeout=REFRESH_TIMEOUT)
 
 
 def _http_get(url, headers):
@@ -211,8 +241,10 @@ def exchange_code(code, post=_http_post, now=None, required=SCOPES):
     return _token_call({'grant_type': 'authorization_code', 'code': code}, _env('YANDEX_CLIENT_ID'), _env('YANDEX_CLIENT_SECRET'), post, now, required=required)
 
 
-def refresh(refresh_token, post=_http_post, now=None):
-    """Формат обновления на странице Яндекса не описан: используем стандартный OAuth2, проверить на живом токене (Issue #31)."""
+def refresh(refresh_token, post=_http_post_refresh, now=None):
+    """Обновление по https://yandex.ru/dev/id/doc/ru/tokens/refresh-client (прочитано 09.12.2026): ответ access_token,
+    новый refresh_token, expires_in; срок refresh-токена равен сроку OAuth-токена; при большом остатке срока токен может
+    не смениться. На живом токене не проверено (Issue #31, #111)."""
     now = now if now is not None else time.time()
     return _token_call({'grant_type': 'refresh_token', 'refresh_token': refresh_token}, _env('YANDEX_CLIENT_ID'),
                        _env('YANDEX_CLIENT_SECRET'), post, now, old_refresh=refresh_token)  # сохранять tokens.refresh_token целиком

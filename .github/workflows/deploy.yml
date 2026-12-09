@@ -146,6 +146,18 @@ jobs:
           if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
             echo "релиз $SHA уже на сервере, загрузка пропущена"
           else
+            # Колеса зависимостей (около 30 МБ) нужны только для сборки окружения python. Если на сервере уже есть окружение
+            # с тем же хэшем requirements.lock (как считает echo-ctl lock_id), колеса не отправляем: wheelhouse остается пустым
+            # каталогом (echo-ctl требует каталог, файлы в нем нужны только для новой сборки). Любой сбой проверки: отправляем все.
+            if vid=$(tar -xzOf release.tgz api/requirements.lock 2>/dev/null | sha256sum | cut -c1-40) && [[ "$vid" =~ ^[0-9a-f]{40}$ ]] \
+               && ssh $SSH_OPTS echo "test -x /opt/echo/venvs/$vid/bin/python"; then
+              rm -rf slim && mkdir slim && tar -xzf release.tgz -C slim \
+                && find slim/api/wheelhouse -type f -delete \
+                && tar -czf release-slim.tgz -C slim site web api \
+                && mv release-slim.tgz release.tgz \
+                && echo "wheelhouse не отправляем: окружение $vid уже на сервере" \
+                || { echo "::warning::не удалось облегчить релиз, отправляю полностью"; }
+            fi
             ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
           fi
       - name: API до переключения (окружение python; если API включен на сервере, еще и копия с миграциями)

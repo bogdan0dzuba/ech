@@ -233,6 +233,26 @@ class PageChecksTests(ProbeCase):
         self.assertEqual(result['response']['redirects'], [{'status': 301, 'url': 'http://site.test/'}])
         self.assertEqual(result['engine']['value'], 'wordpress')
 
+    def test_redirect_does_not_resend_response_headers(self):
+        """Заголовки ответа редиректа не уходят заголовками следующего запроса (замечание /code-review к #48)."""
+        seen = {}
+
+        def target(handler):
+            seen.update({k.lower(): v for k, v in handler.headers.items()})
+            body = WP_HOME.encode()
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'text/html; charset=utf-8')
+            handler.send_header('Content-Length', str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        self.site.routes[('site.test', '/')] = (301, {'Location': 'http://www.site.test/', 'Set-Cookie': 'a=b'},
+                                                'moved here')
+        self.site.routes[('www.site.test', '/')] = target
+        result = self.run_probe()
+        self.assertEqual(result['engine']['value'], 'wordpress')
+        self.assertFalse({'location', 'set-cookie', 'content-length'} & set(seen))
+
     def test_robots_and_sitemap_from_robots(self):
         self.home(html(WP_HOME))
         self.site.routes[('site.test', '/robots.txt')] = (

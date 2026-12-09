@@ -2,8 +2,15 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
+// Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
+// ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
+// Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import {
   ApiRequestError,
+  type AiKey,
+  type AiKeyCheck,
+  type AiKeyInput,
+  type AiKeyPatch,
   type Api,
   type ArticleDecision,
   type ArticleDetail,
@@ -30,7 +37,55 @@ interface State {
   site: Site | null;
   brief: Brief;
   articles: ArticleDetail[];
+  aiKeys: AiKey[];
+  reauth: boolean;
 }
+
+const MOCK_MODELS = ["gpt-4o-mini", "gpt-4o", "deepseek-chat", "llama-3.3-70b-instruct", "qwen2.5-72b-instruct"];
+const aiKeysInitial = (): AiKey[] => [
+  {
+    id: "k1",
+    name: "Шлюз ИИ",
+    base_url: "https://llm.gateway.example/v1",
+    model: "gpt-4o-mini",
+    key_hint: "…a1b2",
+    is_primary: true,
+    status: "ok",
+    check_error: null,
+    checked_at: NOW,
+    models_count: MOCK_MODELS.length,
+    model_found: true,
+    updated_at: NOW,
+    updated_by: "Иван Петров",
+  },
+];
+/** Демо-проверка по имени хоста: каждый случай из check_error виден на экране. */
+function mockCheck(k: AiKey): AiKeyCheck {
+  const host = k.base_url.replace(/^https:\/\//, "").replace(/[/?#:].*$/, "");
+  const fail = (code: string): AiKeyCheck => ({
+    item: { ...k, status: "failed", check_error: code, checked_at: new Date().toISOString(), models_count: null, model_found: null },
+    models: [],
+  });
+  if (/ratelimited/.test(host)) throw new ApiRequestError("rate_limited", 429);
+  if (/badkey/.test(host)) return fail("unauthorized");
+  if (/notfound/.test(host)) return fail("not_found");
+  if (/unreachable/.test(host)) return fail("unreachable");
+  if (/timeout/.test(host)) return fail("timeout");
+  const found = MOCK_MODELS.includes(k.model);
+  return {
+    item: { ...k, status: "ok", check_error: null, checked_at: new Date().toISOString(), models_count: MOCK_MODELS.length, model_found: found },
+    models: [...MOCK_MODELS],
+  };
+}
+const goodBaseUrl = (u: string) => {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && x.hostname.includes(".") && !x.username && !x.password && (x.port === "" || x.port === "443") && !/^\d+(\.\d+){3}$/.test(x.hostname);
+  } catch {
+    return false;
+  }
+};
+const hintOf = (key: string) => (key.length >= 20 ? `…${key.slice(-4)}` : ""); // как HINT_MIN_LEN на сервере
 
 const NOW = "2026-12-08T12:00:00Z";
 const scopes = ["login:info", "metrika:read", "webmaster:hostinfo"];
@@ -77,6 +132,8 @@ function initial(scenario: MockScenario): State {
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
       : { data: {}, updated_at: null },
     articles: articles(),
+    aiKeys: scenario === "admin" ? aiKeysInitial() : [],
+    reauth: false,
   };
 }
 
@@ -126,7 +183,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   if (!state || (asked && SCENARIOS.includes(asked) && asked !== state.scenario)) {
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
+  state.aiKeys ??= state.scenario === "admin" ? aiKeysInitial() : [];
+  if (params.get("mock_reauth") === "1") state.reauth = true;
+  if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
+    // Новый вход дает свежую сессию: повторный вход для изменений больше не нужен.
+    if (params.get("mock_reauth") !== "1") state.reauth = false;
     // Новый вход через Яндекс выдает права заново, но только если входили не мы в этой же сессии.
     // Сценарий expired показывает плашку и после входа (на сервере вход того же аккаунта подключение лечит).
     if (!state.signedIn && state.scenario !== "expired") state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
@@ -138,6 +200,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
 
   const need = () => {
     if (!state.signedIn) throw new ApiRequestError("unauthorized", 401);
+  };
+  const needAdmin = () => {
+    need();
+    if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
+  };
+  const needFresh = () => {
+    needAdmin();
+    if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+  };
+  const keyById = (id: string) => {
+    const k = state.aiKeys.find((x) => x.id === id);
+    if (!k) throw new ApiRequestError("not_found", 404);
+    return k;
+  };
+  const makePrimary = (id: string) => {
+    for (const x of state.aiKeys) x.is_primary = x.id === id;
   };
 
   return {
@@ -246,6 +324,76 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       a.updated_at = new Date().toISOString();
       save();
       return a;
+    },
+    async listAiKeys() {
+      needAdmin();
+      await delay(150);
+      return { items: state.aiKeys.map((k) => ({ ...k })), fresh_until: state.reauth ? null : new Date(Date.now() + 15 * 60_000).toISOString() };
+    },
+    async createAiKey(input: AiKeyInput) {
+      needFresh();
+      await delay();
+      if (!goodBaseUrl(input.base_url)) throw new ApiRequestError("bad_base_url", 400);
+      if (!input.key || !input.name || !input.model) throw new ApiRequestError("invalid_request", 422);
+      if (state.aiKeys.some((k) => k.name === input.name)) throw new ApiRequestError("name_taken", 409);
+      const k: AiKey = {
+        id: `k${Date.now()}`,
+        name: input.name,
+        base_url: input.base_url,
+        model: input.model,
+        key_hint: hintOf(input.key),
+        is_primary: false,
+        status: "unchecked",
+        check_error: null,
+        checked_at: null,
+        models_count: null,
+        model_found: null,
+        updated_at: new Date().toISOString(),
+        updated_by: "Иван Петров",
+      };
+      state.aiKeys.push(k);
+      if (input.is_primary || state.aiKeys.length === 1) makePrimary(k.id);
+      save();
+      return { ...k };
+    },
+    async updateAiKey(id: string, patch: AiKeyPatch) {
+      needFresh();
+      await delay();
+      const k = keyById(id);
+      if (patch.base_url !== undefined && patch.base_url !== k.base_url && !patch.key) throw new ApiRequestError("key_required", 400);
+      if (patch.base_url !== undefined && !goodBaseUrl(patch.base_url)) throw new ApiRequestError("bad_base_url", 400);
+      if (patch.name !== undefined && state.aiKeys.some((x) => x.id !== id && x.name === patch.name)) throw new ApiRequestError("name_taken", 409);
+      if (patch.name === "") throw new ApiRequestError("bad_name", 400);
+      if (patch.is_primary === false && k.is_primary) throw new ApiRequestError("primary_required", 400);
+      if (patch.name !== undefined) k.name = patch.name;
+      if (patch.base_url !== undefined) k.base_url = patch.base_url;
+      if (patch.model !== undefined) k.model = patch.model;
+      if (patch.key) k.key_hint = hintOf(patch.key);
+      if (patch.key || patch.base_url !== undefined || patch.model !== undefined) {
+        Object.assign(k, { status: "unchecked", check_error: null, checked_at: null, models_count: null, model_found: null });
+      }
+      if (patch.is_primary) makePrimary(id);
+      k.updated_at = new Date().toISOString();
+      k.updated_by = "Иван Петров";
+      save();
+      return { ...k };
+    },
+    async deleteAiKey(id: string) {
+      needFresh();
+      await delay();
+      keyById(id);
+      state.aiKeys = state.aiKeys.filter((k) => k.id !== id);
+      if (state.aiKeys.length && !state.aiKeys.some((k) => k.is_primary)) state.aiKeys[0].is_primary = true;
+      save();
+    },
+    async checkAiKey(id: string) {
+      needAdmin();
+      await delay(400);
+      const k = keyById(id);
+      const r = mockCheck(k);
+      Object.assign(k, r.item);
+      save();
+      return { item: { ...k }, models: r.models };
     },
   };
 }

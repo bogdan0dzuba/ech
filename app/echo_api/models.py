@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -176,3 +177,20 @@ class Brief(Base):
     data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     updated_at: Mapped[datetime] = _ts(default=now)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class SiteProbe(Base):
+    """Последняя проба сайта клиента (Issue #110): одна строка на клиента. Служит и лимитом частоты (probed_at,
+    занимается до запроса к сайту), и хранилищем краткого результата, чтобы мастер не перепроверял сайт при
+    каждом открытии. host нужен для лимита по домену между клиентами. Полный ответ пробы не хранится."""
+
+    __tablename__ = "site_probe"
+    __table_args__ = (Index("ix_site_probe_host", "host"),)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    probed_at: Mapped[datetime] = _ts(default=now)  # занят слот (до запроса к сайту); после результата обновляется
+    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    # когда проба, давшая result, закончилась (у копии чужого результата время исходной пробы)
+    result_at: Mapped[datetime | None] = _ts(nullable=True)
+    # проба идет сейчас: result в строке относится к прежнему адресу и чужим клиентам не отдается
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

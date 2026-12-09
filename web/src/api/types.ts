@@ -82,6 +82,27 @@ export interface SiteInput {
   webmaster_host_id: string | null;
 }
 
+/** Движок по пробе сайта. unknown: признаков нет или они спорят. null: проверить не удалось (нет данных). */
+export type ProbeEngine = "wordpress" | "tilda" | "bitrix" | "unknown" | null;
+/**
+ * Что проба нашла в коде главной страницы (POST и GET /api/site/probe, docs/CABINET.md, раздел 4).
+ * found: номера найдены. not_in_html: в коде главной нет, но скрипты и теги-менеджеры проба не читает: это не «счетчика нет».
+ * not_determined: тег-менеджер или страница прочитана не полностью. no_data: сайт проверить не удалось.
+ */
+export interface ProbeCounters {
+  status: "found" | "not_in_html" | "not_determined" | "no_data";
+  ids: string[];
+}
+export interface SiteProbe {
+  url: string;
+  checked_at: string | null;
+  /** no_data: сайт недоступен, закрыт проверкой от ботов или ответил ошибкой; reason: причина простыми словами. */
+  status: "ok" | "no_data";
+  reason: string | null;
+  engine: ProbeEngine;
+  counters: ProbeCounters;
+}
+
 /** Поля брифа по docs/ARCHITECTURE.md, «Бриф клиента». Сохранение частями. */
 export const BRIEF_FIELDS = [
   "company",
@@ -153,6 +174,10 @@ export interface Api {
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
   saveSite(input: SiteInput): Promise<Site>;
+  /** POST /api/site/probe (только владелец): проверить сайт без его участия. Не чаще раза в 30 секунд (429 rate_limited). */
+  probeSite(url: string): Promise<SiteProbe>;
+  /** GET /api/site/probe: последняя проба или null, если сайт еще не проверяли. */
+  getProbe(): Promise<SiteProbe | null>;
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;

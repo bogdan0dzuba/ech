@@ -20,6 +20,12 @@ describe("показ Markdown", () => {
     expect(h).toContain('href="/guides/never-share"');
     expect(h).not.toContain("javascript:");
   });
+  it("ссылка на инструкцию с номером счетчика работает, с чужим параметром нет", () => {
+    const h = html("[a](/guides/foreign-account?counter=12345678) [b](/guides/foreign-account?x=1) [c](/guides/a?counter=abc)");
+    expect(h).toContain('href="/guides/foreign-account?counter=12345678"');
+    expect(h).not.toContain("x=1");
+    expect(h).not.toContain("counter=abc");
+  });
   it("списки и заголовки", () => {
     const h = html("## Шаги\n\n1. один\n2. два\n\n- пункт");
     expect(h).toContain("<h2>Шаги</h2>");

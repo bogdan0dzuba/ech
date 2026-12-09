@@ -62,17 +62,25 @@ export const scenarios = {
     await noOverflow("шаг сайт");
     await noYo("шаг сайт");
     await shot("5-connect-site");
-    await page.getByRole("button", { name: "Дальше" }).click();
+    check((await page.getByRole("radio").count()) === 0, "вопроса про движок до проверки сайта нет");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
     check(await page.getByText("Введите адрес сайта").isVisible(), "пустой адрес отклонен");
     await page.locator("#site-url").fill("localhost");
-    await page.getByRole("radio", { name: /WordPress/ }).check();
-    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
     check(await page.getByText(/внутренний или служебный адрес/).isVisible(), "внутренний адрес отклонен");
     await page.locator("#site-url").fill("ventprom.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    check(await page.getByText("WordPress", { exact: true }).first().isVisible(), "движок определился: WordPress");
+    check((await page.getByRole("radio").count()) === 0, "движок определился: вопроса про него нет");
+    await shot("5b-connect-site-detected");
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
     await page.getByText("Совпадает с вашим сайтом").waitFor();
-    check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "без выбора счетчика дальше нельзя");
+    await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
+    check(await page.getByText(/он есть на вашем Яндекс-аккаунте/).isVisible(), "статус: найден и есть на аккаунте");
+    check(await page.getByRole("radio", { name: /Сайт ВентПром/ }).isChecked(), "найденный счетчик выбран заранее");
+    check(await page.getByRole("button", { name: "Дальше" }).isEnabled(), "выбор делать не нужно, можно дальше");
     await noOverflow("шаг метрика");
     await shot("6-connect-metrika");
     await page.getByRole("radio", { name: /Сайт ВентПром/ }).check();
@@ -81,12 +89,17 @@ export const scenarios = {
     await page.getByText("Права не подтверждены").waitFor();
     check(await page.getByRole("radio", { name: /old-ventprom/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
     await shot("7-connect-webmaster");
-    await page.getByRole("radio", { name: /^ventprom\.example/ }).check();
+    check(await page.getByText(/уже добавлен в Вебмастере, права подтверждены/).isVisible(), "статус Вебмастера: подтвержден");
+    check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
     check(await page.getByText("Пароли сюда не вводятся").isVisible(), "про пароли сказано");
+    check(await page.getByText(/Движок вашего сайта:/).isVisible(), "движок виден на шаге доступа");
     await page.getByRole("link", { name: /Инструкция для WordPress/ }).click();
     await page.getByRole("heading", { name: /Доступ к сайту на WordPress/ }).waitFor();
+    await page.getByText(/подставлено: ventprom\.example/).waitFor();
+    check(true, "в инструкцию подставлен домен клиента");
+    check(await page.getByText("https://ventprom.example/wp-json/").isVisible(), "в инструкции адрес проверки с доменом клиента");
     check(await page.getByText(/Проверено по справке: 08\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
     check(await page.getByText(/не на живом интерфейсе/).isVisible(), "пометка про живой интерфейс");
     await noOverflow("инструкция");
@@ -104,10 +117,13 @@ export const scenarios = {
   async connectFailing({ page, check, go }) {
     await go("/?mock=failing&mock_login=1");
     await go("/connect?step=site");
-    await page.locator("#site-url").fill("ventprom.example");
+    await page.locator("#site-url").fill("unknown.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/По коду сайта движок определить не удалось/).waitFor();
     await page.getByRole("radio", { name: "Не знаю" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByText("Яндекс не ответил. Повторите поиск через минуту.").waitFor();
+    check((await page.getByRole("link", { name: /Как создать и поставить счетчик/ }).count()) === 0, "при сбое Метрики инструкция «создать счетчик» не навязывается");
     check(await page.getByRole("button", { name: "Повторить поиск" }).isVisible(), "есть повтор поиска");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByText("Права не подтверждены").waitFor();
@@ -121,16 +137,106 @@ export const scenarios = {
   async connectEmpty({ page, check, go }) {
     await go("/?mock=empty&mock_login=1");
     await go("/connect");
-    await page.locator("#site-url").fill("https://ventprom.example");
-    await page.getByRole("radio", { name: "Тильда" }).check();
+    await page.locator("#site-url").fill("https://nocounter.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByText(/Счетчиков на этом Яндекс-аккаунте нет/).waitFor();
+    await page.getByText(/В коде главной страницы счетчик не найден/).waitFor();
+    check(await page.getByText(/так мы его не увидим/).isVisible(), "не найден: честная оговорка про тег-менеджер");
+    check((await page.getByRole("link", { name: "Как создать и поставить счетчик" }).count()) === 1, "нужная инструкция показана один раз");
     await page.getByRole("link", { name: "Как создать и поставить счетчик" }).click();
     await page.getByRole("heading").first().waitFor();
     check(page.url().endsWith("/guides/metrika-create-counter"), "ссылка ведет на инструкцию по созданию счетчика");
+    await page.getByText(/подставлено: nocounter\.example/).waitFor();
+    check(true, "в инструкции домен клиента");
     await page.goto(page.url().replace("metrika-create-counter", "net-takoj"));
     await page.getByText("Такой инструкции нет").waitFor();
     check(true, "незнакомая инструкция: понятный экран");
+  },
+
+  async connectForeign({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/?mock=fresh&mock_login=1");
+    await go("/connect");
+    await page.locator("#site-url").fill("foreign.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
+    check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "статус: найден, но не на аккаунте");
+    check(await page.getByText("77777777").first().isVisible(), "номер найденного счетчика показан");
+    check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "чужой счетчик не выбирается за клиента");
+    await noOverflow("чужой счетчик");
+    await noYo("чужой счетчик");
+    await shot("16-connect-foreign");
+    await page.getByRole("link", { name: "Что делать" }).click();
+    await page.getByRole("heading", { name: /чужом аккаунте/ }).waitFor();
+    check(page.url().includes("counter=77777777"), "номер счетчика передан в инструкцию");
+    check(await page.getByText(/На сайте foreign\.example стоит счетчик № 77777777/).isVisible(), "инструкция подставила домен и номер");
+    await shot("17-guide-foreign");
+    await page.goBack();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
+    await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
+    check(await page.getByRole("link", { name: "Как добавить сайт и подтвердить права" }).isVisible(), "Вебмастер: нужная инструкция");
+  },
+
+  async connectNoData({ page, check, go, noOverflow, shot }) {
+    await go("/?mock=fresh&mock_login=1");
+    await go("/connect");
+    await page.locator("#site-url").fill("closed.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Сайт проверить не удалось: Сайт не отвечает или закрыт/).waitFor();
+    check((await page.getByRole("radio").count()) === 5, "движок не определен: вопрос про него остается");
+    await shot("18-connect-no-data");
+    await page.getByRole("radio", { name: "WordPress" }).check();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.getByText(/Нет данных, поэтому выберите счетчик из списка/).waitFor();
+    check((await page.getByRole("link", { name: /Что делать|Как создать/ }).count()) === 0, "нет данных: инструкция не навязывается");
+    check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "без выбора счетчика дальше нельзя");
+    await noOverflow("нет данных");
+    await go("/connect?step=site");
+    await page.locator("#site-url").fill("ratelimited.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/раз в полминуты/).waitFor();
+    check((await page.getByRole("radio").count()) === 5, "проверка недоступна: движок выбирается вручную");
+    await page.locator("#site-url").fill("broken.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Проверка сайта сейчас недоступна/).waitFor();
+    check(!(await page.locator("body").innerText()).includes("http_500"), "код ошибки сервера клиенту не показан");
+  },
+
+  async connectUnverified({ page, check, go, noYo }) {
+    await go("/?mock=fresh&mock_login=1");
+    await go("/connect");
+    await page.locator("#site-url").fill("old-ventprom.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Сайт проверить не удалось/).waitFor();
+    await page.getByRole("radio", { name: "Битрикс" }).check();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
+    await page.getByText(/права на него не подтверждены/).waitFor();
+    await page.getByRole("link", { name: "Как подтвердить права" }).click();
+    await page.getByRole("heading", { name: /Вебмастер/ }).first().waitFor();
+    await page.getByText("https://old-ventprom.example").first().waitFor();
+    await page.getByText(/Для вашего сайта на Битриксе проще всего/).waitFor();
+    check(true, "в инструкции адрес сайта клиента и совет только для его движка");
+    check((await page.getByText(/Для вашего сайта на Тильде/).count()) === 0, "чужие движки не показаны");
+    await noYo("инструкция Вебмастера");
+  },
+
+  async connectReopen({ page, check, go }) {
+    // Проверка сайта не повторяется при каждом заходе в мастер: последний результат берется с сервера.
+    await go("/?mock=fresh&mock_login=1");
+    await go("/connect");
+    await page.locator("#site-url").fill("foreign.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
+    await page.reload();
+    await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
+    check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "после перезагрузки результат проверки на месте");
   },
 
   async brief({ page, check, go, noOverflow, noYo, shot }) {

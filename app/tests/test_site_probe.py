@@ -1,15 +1,12 @@
 import datetime as dt
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import socket
 import ssl
-import sys
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from seo import site_probe as sp
+from echo_api import site_probe as sp
 
 PUBLIC = '93.184.216.34'
 

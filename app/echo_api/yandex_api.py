@@ -135,7 +135,11 @@ def host_of(url):
     if "//" not in value:
         value = "//" + value
     host = urllib.parse.urlsplit(value).hostname or ""
-    return host[4:] if host.startswith("www.") else host
+    host = host[4:] if host.startswith("www.") else host
+    try:
+        return host.encode("idna").decode()  # окна.рф и xn--... сравниваются как один сайт
+    except UnicodeError:
+        return host
 
 
 class YandexApi:

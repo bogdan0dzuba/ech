@@ -3,6 +3,8 @@
 Расширяющая: Яндекс-поля app_user становятся необязательными (NOT NULL снимается, данные не меняются), новые колонки
 и таблица. Старый код на новой схеме работает, пока нет пользователей только с почтой (их создает только новый код,
 и только при настроенном Postbox). На проде не применять до копии вне сервера и проверки восстановления (#18).
+Откат отказывает, пока есть пользователи только с почтой; при остальных удаляет колонку email, то есть привязанные
+адреса пользователей с Яндекс ID теряются (входить они продолжат через Яндекс), и таблицу кодов.
 
 Revision ID: 0011
 Revises: 0010
@@ -39,6 +41,7 @@ def upgrade() -> None:
         sa.Column('consent_version', sa.String(length=32), nullable=True),
         sa.Column('ip_hash', sa.LargeBinary(length=16), nullable=False),
         sa.Column('attempts', sa.SmallInteger(), server_default='0', nullable=False),
+        sa.Column('mailed', sa.Boolean(), server_default='true', nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('used_at', sa.DateTime(timezone=True), nullable=True),

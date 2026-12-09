@@ -134,6 +134,8 @@ describe("экран входа", () => {
   it("шаги: адрес, потом код; «Изменить почту» возвращает к адресу, отсчет блокирует повтор", async () => {
     await setup();
     await toCodeStep();
+    // письмо уходит не на любой адрес (закрытая регистрация), поэтому не «отправили», а «если можно войти»
+    expect(screen.getByRole("status").textContent).toMatch(/^Если по адресу ivan@example\.ru можно войти, код придет/);
     expect(api.startEmailLogin).toHaveBeenCalledWith("ivan@example.ru");
     const code = screen.getByLabelText("Код из письма") as HTMLInputElement;
     expect(code.getAttribute("inputmode")).toBe("numeric");

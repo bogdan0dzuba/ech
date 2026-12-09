@@ -18,13 +18,16 @@ interface Props {
   onVerify: (code: string) => Promise<void>;
   /** Перед отправкой адреса: false = не отправлять (например, нет согласия). */
   beforeStart?: () => boolean;
+  /** Вход: сервер отвечает одинаково для любого адреса, а письмо уходит не всегда (закрытая регистрация, отключенный
+   * аккаунт). Тогда пишем «если можно войти», а не «отправили». */
+  maybeSent?: boolean;
   /** Кнопка «Отмена» (в настройках форма закрывается). */
   onCancel?: () => void;
   children?: ReactNode;
 }
 
 /** Два шага: адрес почты, затем код из письма. Общая для экрана входа и настроек. */
-export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, onCancel, children }: Props) {
+export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, maybeSent, onCancel, children }: Props) {
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -106,7 +109,15 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify,
   return (
     <form className="stack" onSubmit={(e) => void verify(e)} noValidate>
       <p className="small muted" role="status">
-        Отправили код на <b>{email}</b>. Он действует {minutes} мин.
+        {maybeSent ? (
+          <>
+            Если по адресу <b>{email}</b> можно войти, код придет в течение пары минут. Он действует {minutes} мин.
+          </>
+        ) : (
+          <>
+            Отправили код на <b>{email}</b>. Он действует {minutes} мин.
+          </>
+        )}
       </p>
       <div className="field">
         <label htmlFor={`${idp}-code`}>Код из письма</label>

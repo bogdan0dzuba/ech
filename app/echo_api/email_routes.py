@@ -15,6 +15,7 @@ from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import mail
 from echo_api import yandex_oauth as y
+from echo_api.admin_routes import fresh_until
 from echo_api.api_routes import Current, current
 from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
@@ -25,6 +26,8 @@ LOGIN_FLOW_COOKIE = "echo_email_flow"
 LOGIN_PATH = "/auth/email"
 LINK_FLOW_COOKIE = "echo_email_link"
 LINK_PATH = "/api/account/email"
+TRUST_COOKIE = "echo_email_trust"  # браузер, где уже входили по адресу: снимает потолки адреса (email_auth)
+TRUST_DAYS = 180
 
 log = logging.getLogger("echo_api.email")
 
@@ -73,6 +76,14 @@ def _sent(flow: str, cookie: str, path: str, settings: Settings):
     return response
 
 
+def _stale(cur: Current):
+    """Способы входа меняются только в первые 10 минут после входа (как ключи ИИ, решение 48): украденная старая
+    сессия не должна тихо подменять почту или Яндекс ID для входа."""
+    if fresh_until(cur.session) is None:
+        return JSONResponse({"error": "reauth_required"}, status_code=403)
+    return None
+
+
 def _ip(request: Request) -> str | None:
     # служба слушает 127.0.0.1 за Caddy; uvicorn берет адрес клиента из X-Forwarded-For только от 127.0.0.1
     return request.client.host if request.client else None
@@ -110,11 +121,14 @@ def login_start(
     email = ea.normalize_email(body.email)
     if email is None:
         return JSONResponse({"error": "bad_email"}, status_code=422)
+    allowed = svc.email_signup_allowed(db, settings, email)
+    db.rollback()
     try:
-        started = ea.start(db, "login", email, _ip(request), consent_version=settings.consent_version)
+        started = ea.start(db, "login", email, _ip(request), consent_version=settings.consent_version,
+                           trust=request.cookies.get(TRUST_COOKIE), mailed=allowed)
     except ea.RateLimited as e:
         return _limited(e)
-    if svc.email_signup_allowed(db, settings, email):
+    if allowed:
         tasks.add_task(ea.send_code, sender, "login_code", email, started.code, settings.app_origin)
     db.rollback()  # чтение выше не держит транзакцию до фоновой отправки
     return _sent(started.flow, LOGIN_FLOW_COOKIE, LOGIN_PATH, settings)
@@ -130,18 +144,23 @@ def login_verify(
     if not email_enabled(settings):
         return _disabled()
     try:
-        row = ea.verify(db, "login", request.cookies.get(LOGIN_FLOW_COOKIE), body.code)
+        row = ea.verify(db, "login", request.cookies.get(LOGIN_FLOW_COOKIE), body.code,
+                        trust=request.cookies.get(TRUST_COOKIE))
     except ea.CodeError as e:
         return _code_error(e)
+    except ea.RateLimited as e:
+        return _limited(e)
     if row.consent_version != settings.consent_version:
         return _code_error(ea.CodeError("code_expired"))  # тексты согласия сменились после запроса кода
     try:
         user = svc.sign_in_email(db, row.email, settings)
     except svc.AuthError as e:
-        return JSONResponse({"error": e.code}, status_code=403 if e.code in ("signup_closed", "disabled") else 503)
+        code = 403 if e.code in ("signup_closed", "disabled", "use_yandex") else 503
+        return JSONResponse({"error": e.code}, status_code=code)
     raw = svc.create_session(db, user, settings)
     response = JSONResponse({"ok": True})
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    put_cookie(response, TRUST_COOKIE, ea.trust_token(row.email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
     response.delete_cookie(LOGIN_FLOW_COOKIE, path=LOGIN_PATH)
     return response
 
@@ -163,6 +182,8 @@ def link_email_start(
     """Добавить или сменить почту для входа. Адрес попадает в аккаунт только после кода из письма."""
     if not email_enabled(settings):
         return _disabled()
+    if (stale := _stale(cur)) is not None:
+        return stale
     email = ea.normalize_email(body.email)
     if email is None:
         return JSONResponse({"error": "bad_email"}, status_code=422)
@@ -187,20 +208,29 @@ def _switch_session(response, db, keep, cur: Current, settings: Settings):
 def link_email_verify(
     body: CodeBody,
     request: Request,
+    tasks: BackgroundTasks,
     cur: Current = Depends(current),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    sender=Depends(get_mailer),
 ):
     if not email_enabled(settings):
         return _disabled()
+    # свежесть сессии проверена при запросе кода: cookie потока и user_id связывают код с тем запросом
     try:
         row = ea.verify(db, "link", request.cookies.get(LINK_FLOW_COOKIE), body.code, user_id=cur.user.id)
     except ea.CodeError as e:
         return _code_error(e)
+    except ea.RateLimited as e:
+        return _limited(e)
+    previous = cur.user.email
     try:
         keep, merged = svc.link_identity(db, cur.user, email=row.email)
     except svc.LinkError as e:
         return JSONResponse({"error": e.code}, status_code=409 if e.code != "disabled" else 403)
+    if previous and previous != row.email:
+        # прежний адрес узнает о смене: если сессию украли, человек увидит это в своей почте
+        tasks.add_task(ea.send_notice, sender, "email_changed", previous, settings.app_origin)
     response = JSONResponse({"ok": True, "merged": merged})
     _switch_session(response, db, keep, cur, settings)
     response.delete_cookie(LINK_FLOW_COOKIE, path=LINK_PATH)
@@ -212,6 +242,8 @@ def link_yandex_start(cur: Current = Depends(current), settings: Settings = Depe
     """Привязать Яндекс ID для входа (только логин и имя; Метрику подключает отдельная кнопка). Ответ: {url}."""
     if cur.user.yandex_uid is not None:
         return JSONResponse({"error": "already_linked"}, status_code=409)
+    if (stale := _stale(cur)) is not None:
+        return stale
     try:
         url, nonce = y.start(
             y.state_key(), LINK_REF + str(cur.user.id), str(cur.session.id), svc.NoNonceStore(),

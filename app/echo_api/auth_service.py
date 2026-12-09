@@ -87,7 +87,7 @@ def email_signup_allowed(db: Session, settings: Settings, email: str) -> bool:
     """
     user = db.scalar(select(AppUser).where(AppUser.email == email))
     if user is not None:
-        return user.disabled_at is None
+        return user.disabled_at is None and user.platform_role != "super_admin"
     return access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None})
 
 
@@ -214,6 +214,8 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     не угадывается (Яндекс почту нам не отдает), объединить аккаунты можно привязкой в настройках.
 
     Роль super_admin и клиент «Echo AI» по почте не выдаются: владелец определяется Яндекс-логином (решение 29).
+    В аккаунт super_admin по почте не входят (use_yandex), даже если почта привязана: свежая сессия открывает окно
+    10 минут для ключей ИИ и «Команды» (решения 48, 52), а код из письма слабее входа в Яндекс ID.
     """
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.email == email))
@@ -229,6 +231,8 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
             created = True
         elif user.disabled_at is not None:
             raise AuthError("disabled")
+        elif user.platform_role == "super_admin":
+            raise AuthError("use_yandex")
         else:
             created = False
         user.last_login_at = now()

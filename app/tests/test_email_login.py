@@ -588,3 +588,222 @@ def test_owner_yandex_mailbox_registers_even_when_closed_but_gets_no_super_admin
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan.petrov")
     email_login(web, box, "ivan-petrov@yandex.ru")
     assert db.scalar(select(AppUser.platform_role)) == "client"  # роль только входом через Яндекс ID
+
+
+# --- правки по проверке 1 PR 148 --------------------------------------------------------------------------------
+
+def test_super_admin_with_linked_email_cannot_log_in_by_email(web, box, db, monkeypatch):
+    """B1: почта владельца привязана, но код из письма в аккаунт super_admin не пускает (только Яндекс ID)."""
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    assert db.scalar(select(AppUser.platform_role)) == "super_admin"
+    assert link_email(web, "boss@mail.ru").status_code == 200
+    assert link_verify(web, box.code()).json() == {"ok": True, "merged": False}  # для уведомлений почту привязать можно
+    box.sent.clear()
+    age(db, 61)
+    thief = TestClient(app, follow_redirects=False)
+    assert start(thief, "boss@mail.ru").json()["sent"] is True  # ответ тот же
+    assert box.sent == []  # письмо с кодом в аккаунт super_admin не уходит
+    started = ea.start(db, "login", "boss@mail.ru", "7.7.7.7", consent_version=settings().consent_version)
+    thief.cookies.set("echo_email_flow", started.flow, path="/auth/email")
+    r = verify(thief, started.code)  # даже с верным кодом (перехват) входа нет
+    assert r.status_code == 403 and r.json() == {"error": "use_yandex"}
+    assert "echo_session" not in r.headers.get("set-cookie", "")
+    assert count(db, UserSession) == 1
+
+
+def test_admin_with_email_still_logs_in_by_email(web, box, db):
+    email_login(web, box, "adm@mail.ru")
+    db.execute(update(AppUser).values(platform_role="admin"))
+    db.commit()
+    web.cookies.clear()
+    age(db, 61)
+    email_login(web, box, "adm@mail.ru")  # решение 52: админа приглашают по почте, вход по почте ему нужен
+
+
+def test_new_code_keeps_previous_code_alive(web, box, db):
+    """B2, как записано в решении 50: новый код не гасит прежние (чужой запрос не ломает код человека)."""
+    start(web)
+    first = box.code()
+    other = TestClient(app, follow_redirects=False)
+    age(db, 61)
+    assert start(other).status_code == 200
+    assert verify(web, first).status_code == 200
+
+
+def wrong(s):
+    return "000000" if s.code != "000000" else "111111"
+
+
+def test_failed_attempts_per_address_capped_at_20_a_day_across_codes_and_ips(web, box, db):
+    """B2: после 20 неверных попыток на адрес за сутки (вход и привязка вместе) код дальше не проверяется; первая
+    попытка свежего кода идет без потолка, поэтому бюджет подбора не больше 20 + 30 кодов = 50 в сутки."""
+    cv = settings().consent_version
+    fails = 0
+    for i in range(4):
+        s = ea.start(db, "login", "anna@mail.ru", "10.9.0.%d" % i, consent_version=cv)
+        for _ in range(ea.MAX_ATTEMPTS):
+            with pytest.raises(ea.CodeError):
+                ea.verify(db, "login", s.flow, wrong(s))
+            fails += 1
+    assert fails == ea.EMAIL_FAILS_PER_DAY == 20
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.1.1", consent_version=cv)
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "login", s.flow, wrong(s))  # первая попытка нового кода проверяется
+    with pytest.raises(ea.RateLimited) as e:
+        ea.verify(db, "login", s.flow, s.code)  # вторая уже нет, даже верная
+    assert 86000 < e.value.retry_after <= 86401  # честное время: когда первые неверные попытки выйдут из суток
+    fresh = ea.start(db, "login", "anna@mail.ru", "10.9.1.2", consent_version=cv)
+    assert ea.verify(db, "login", fresh.flow, fresh.code).email == "anna@mail.ru"  # свежий код человека работает
+    other = ea.start(db, "login", "boris@mail.ru", "10.9.1.1", consent_version=cv)
+    assert ea.verify(db, "login", other.flow, other.code).email == "boris@mail.ru"  # другой адрес не задет
+    db.execute(update(EmailChallenge).values(created_at=EmailChallenge.created_at - timedelta(hours=23, minutes=59)))
+    db.commit()
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.2.1", consent_version=cv)
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "login", s.flow, wrong(s))
+    with pytest.raises(ea.RateLimited) as e:
+        ea.verify(db, "login", s.flow, wrong(s))
+    assert e.value.retry_after <= 61
+
+
+def test_guess_budget_is_at_most_50_a_day_and_counts_link_codes_too(web, box, db):
+    cv = settings().consent_version
+    email_login(web, box, "eve@mail.ru")  # у злоумышленника свой аккаунт для привязки
+    eve = db.scalar(select(AppUser.id).where(AppUser.email == "eve@mail.ru"))
+    guesses = 0
+    for i in range(40):
+        try:
+            purpose = "link" if i % 2 else "login"
+            s = ea.start(db, purpose, "anna@mail.ru", "10.6.%d.1" % i, consent_version=cv,
+                         user_id=eve if purpose == "link" else None)
+        except ea.RateLimited:
+            continue
+        for _ in range(ea.MAX_ATTEMPTS):
+            try:
+                ea.verify(db, purpose, s.flow, wrong(s), user_id=eve if purpose == "link" else None)
+            except ea.CodeError:
+                guesses += 1
+            except ea.RateLimited:
+                break
+    assert guesses <= ea.EMAIL_FAILS_PER_DAY + ea.EMAIL_DAY_LIMIT[1] == 50
+    assert guesses >= 40
+
+
+def test_parallel_first_attempts_do_not_bypass_cap(web, box, db):
+    cv = settings().consent_version
+    for i in range(4):
+        s = ea.start(db, "login", "anna@mail.ru", "10.5.0.%d" % i, consent_version=cv)
+        for _ in range(ea.MAX_ATTEMPTS):
+            with pytest.raises(ea.CodeError):
+                ea.verify(db, "login", s.flow, wrong(s))
+    s = ea.start(db, "login", "anna@mail.ru", "10.5.1.1", consent_version=cv)
+    results = []
+
+    def go():
+        local = session_factory()()
+        try:
+            ea.verify(local, "login", s.flow, wrong(s))
+        except (ea.CodeError, ea.RateLimited) as e:
+            results.append(type(e).__name__)
+        finally:
+            local.close()
+
+    threads = [threading.Thread(target=go) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == ["CodeError"] + ["RateLimited"] * 4, results
+
+
+def test_trusted_browser_is_not_locked_out_by_attacker_with_many_ips(web, box, db):
+    """Человек уже входил в этом браузере: злоумышленник с разных IP не отключает ему вход по почте."""
+    r = email_login(web, box)
+    assert "echo_email_trust" in r.headers["set-cookie"] and "Path=/auth/email" in r.headers["set-cookie"]
+    cv = settings().consent_version
+    for i in range(29):  # потолок кодов на адрес за сутки (30 вместе с кодом входа выше)
+        s = ea.start(db, "login", "anna@mail.ru", "10.8.0.%d" % i, consent_version=cv)
+        if i < 4:
+            for _ in range(ea.MAX_ATTEMPTS):  # и потолок неверных попыток
+                with pytest.raises(ea.CodeError):
+                    ea.verify(db, "login", s.flow, wrong(s))
+    stranger = TestClient(app, follow_redirects=False, client=("9.9.9.1", 5555))
+    r = start(stranger)
+    assert r.status_code == 429 and r.json()["retry_after"] > 3600  # без доверия адрес закрыт до конца суток
+    forged = TestClient(app, follow_redirects=False, client=("9.9.9.2", 5555))
+    forged.cookies.set("echo_email_trust", ea.trust_token("boris@mail.ru"), path="/auth/email")
+    assert start(forged).status_code == 429  # доверие к другому адресу не подходит
+    old = TestClient(app, follow_redirects=False, client=("9.9.9.3", 5555))
+    issued = int(svc.now().timestamp()) - 181 * 86400
+    old.cookies.set("echo_email_trust", ea.trust_token("anna@mail.ru", issued), path="/auth/email")
+    assert start(old).status_code == 429  # просроченное доверие не подходит
+    for junk in ("", "x", "1.2.3", "abc." + "0" * 64, "9" * 20 + ".00"):
+        assert ea.trusted("anna@mail.ru", junk) is False
+    web.cookies.delete("echo_session")
+    age(db, 61)
+    email_login(web, box)  # а в своем браузере человек входит
+
+
+def test_ipv6_counts_by_64_network(web, box, db):
+    assert ea.ip_hash("2001:db8:1:2::1") == ea.ip_hash("2001:db8:1:2:ffff::9")
+    assert ea.ip_hash("2001:db8:1:3::1") != ea.ip_hash("2001:db8:1:2::1")
+    assert ea.ip_hash("::ffff:10.0.0.1") == ea.ip_hash("10.0.0.1") != ea.ip_hash("10.0.0.2")
+    for i in range(20):
+        ea.start(db, "login", "u%d@mail.ru" % i, "2001:db8:1:2::%x" % (i + 1))
+    with pytest.raises(ea.RateLimited):
+        ea.start(db, "login", "u99@mail.ru", "2001:db8:1:2::ff")
+
+
+def test_service_wide_daily_cap_counts_only_mailed_codes(web, box, db, monkeypatch):
+    monkeypatch.setattr(ea, "SERVICE_DAY_LIMIT", (timedelta(days=1), 5))
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    for i in range(10):  # чужие адреса при закрытой регистрации: письма нет, потолок службы не тратится
+        assert start(TestClient(app, client=("10.7.2.%d" % i, 1)), "x%d@mail.ru" % i).status_code == 200
+    assert box.sent == []
+    for i in range(5):
+        ea.start(db, "login", "s%d@mail.ru" % i, "10.7.0.%d" % i)
+    with pytest.raises(ea.RateLimited):
+        ea.start(db, "login", "s9@mail.ru", "10.7.1.1")
+    r = start(TestClient(app, client=("10.7.3.1", 1)), "y@mail.ru")
+    assert r.status_code == 429  # при достижении потолка ответ один для всех адресов
+
+
+def test_ip_bucket_handles_scope_id_and_junk(web, box, db):
+    assert ea.ip_hash("fe80::1%eth0") == ea.ip_hash("fe80::2")
+    assert ea.ip_hash("not-an-ip") != ea.ip_hash("10.0.0.1")
+    assert ea.ip_hash(None) == ea.ip_hash("-")
+
+
+def stale(db):
+    db.execute(update(UserSession).values(created_at=UserSession.created_at - timedelta(minutes=11)))
+    db.commit()
+
+
+def test_changing_login_methods_needs_fresh_login(web, box, db, gw):
+    """Украденная старая сессия не меняет почту и не привязывает Яндекс ID: только первые 10 минут после входа."""
+    email_login(web, box)
+    stale(db)
+    assert link_email(web, "new@mail.ru").json() == {"error": "reauth_required"}
+    r = web.post("/api/account/yandex/link", headers=H)
+    assert r.status_code == 403 and r.json() == {"error": "reauth_required"}
+    assert db.scalar(select(AppUser.email)) == "anna@mail.ru" and all(m[0] != "new@mail.ru" for m in box.sent)
+
+
+def test_code_requested_in_fresh_window_can_be_entered_after_it(web, box, db):
+    """Свежесть проверяется при запросе кода: код, запрошенный на 9-й минуте, вводится и на 11-й."""
+    email_login(web, box)
+    age(db, 61)
+    assert link_email(web, "new@mail.ru").status_code == 200
+    stale(db)
+    assert link_verify(web, box.code("new@mail.ru")).json() == {"ok": True, "merged": False}
+
+
+def test_old_address_is_told_about_change(web, box, db):
+    email_login(web, box)
+    box.sent.clear()
+    assert link_email(web, "new@mail.ru").status_code == 200
+    assert link_verify(web, box.code("new@mail.ru")).json()["ok"] is True
+    notices = [m for m in box.sent if m[0] == "anna@mail.ru"]
+    assert len(notices) == 1 and "изменена" in notices[0][1] and "new@mail.ru" not in notices[0][2]
+    assert db.scalar(select(AppUser.email)) == "new@mail.ru"

@@ -125,6 +125,7 @@ export default function Login() {
               startLabel="Получить код"
               submitLabel="Войти"
               beforeStart={needConsent}
+              maybeSent
               onStart={(email) => api.startEmailLogin(email)}
               onVerify={async (code) => {
                 await api.verifyEmailLogin(code);

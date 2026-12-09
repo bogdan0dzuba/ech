@@ -21,7 +21,7 @@ describe("тексты ошибок", () => {
 });
 
 describe("тексты входа по почте", () => {
-  it.each(["bad_email", "consent_required", "bad_code", "code_expired", "rate_limited", "email_login_disabled", "signup_closed", "disabled", "same_email", "merge_needs_support", "already_linked"])("код %s: понятный текст без кода и без буквы «ё»", (c) => {
+  it.each(["bad_email", "consent_required", "bad_code", "code_expired", "rate_limited", "email_login_disabled", "signup_closed", "disabled", "use_yandex", "reauth_required", "same_email", "merge_needs_support", "already_linked"])("код %s: понятный текст без кода и без буквы «ё»", (c) => {
     const t = emailErrorText(new ApiRequestError(c, 400));
     expect(t.length).toBeGreaterThan(20);
     expect(t).not.toContain(c);

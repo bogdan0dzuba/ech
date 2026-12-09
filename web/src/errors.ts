@@ -86,7 +86,8 @@ function plural(n: number, one: string, few: string, many: string): string {
 
 /**
  * Ошибки входа и привязки по почте (docs: контракт /auth/email/* и /api/account/*). Коды сервера: bad_email, bad_code (с attempts_left),
- * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, same_email, merge_needs_support, already_linked.
+ * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, use_yandex, reauth_required, same_email,
+ * merge_needs_support, already_linked.
  */
 export function emailErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
@@ -111,6 +112,10 @@ export function emailErrorText(e: unknown): string {
         return "Регистрация сейчас закрыта. Если вам обещали доступ, напишите нам.";
       case "disabled":
         return "Этот аккаунт отключен. Напишите нам, если это ошибка.";
+      case "use_yandex":
+        return "В этот аккаунт входят только через Яндекс ID.";
+      case "reauth_required":
+        return "Способ входа можно менять только в первые 10 минут после входа. Выйдите, войдите снова и повторите.";
       case "same_email":
         return "Эта почта уже привязана к вашему аккаунту.";
       case "merge_needs_support":

@@ -140,6 +140,8 @@ class EmailChallenge(Base):
     consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ip_hash: Mapped[bytes] = mapped_column(LargeBinary(16))
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # письмо с кодом уходит (адрес допущен); потолок службы считает только такие строки
+    mailed: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
     used_at: Mapped[datetime | None] = _ts(nullable=True)

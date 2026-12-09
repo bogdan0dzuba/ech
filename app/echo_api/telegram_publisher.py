@@ -40,7 +40,7 @@ MIN_TEXT = (
 )
 MAX_TEXT = 1000  # ниже обоих пределов площадки: так вариант помещается и в подпись к картинке
 URL_LIMIT = 400
-TOKEN_LEN = 12  # знаков hex в токене повтора (решение 39, 14.7)
+TOKEN_LEN = 24  # знаков hex в токене повтора (решение 42, раздел 14.7)
 MIN_SECRET = 32
 UTM = "utm_source=tg&utm_medium=social&utm_campaign=echo"
 ARTICLE_URL_MARK = "{{article_url}}"
@@ -59,7 +59,7 @@ _TOKEN_IN_TEXT = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
 _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 _CHAT_NUMERIC = re.compile(r"^-?\d{1,20}$")
 _CHANNEL_NUMERIC = re.compile(r"^-100\d{6,15}$")  # числовой идентификатор канала или супергруппы
-# ключ канала решения 39 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
+# ключ канала решения 42 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
 KEY_RE = re.compile(r"^echo-(\d{1,18}-\d{1,18}|check-\d{1,12})-tg$")
 
 _BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
@@ -128,10 +128,10 @@ def normalize_chat_id(value, private_ok: bool = False) -> str:
 
 
 def key_secret_from_env() -> str:
-    """Секрет HMAC токена повтора: отдельный секрет сервера, не токен бота и не в базе (решение 39, 14.7)."""
-    secret = os.getenv("ECHO_IDEMPOTENCY_SECRET", "").strip()
+    """Секрет HMAC токена повтора: `ECHO_MARKER_SECRET`, как у маркера WordPress (решения 39, 42), не токен бота."""
+    secret = os.getenv("ECHO_MARKER_SECRET", "").strip()
     if len(secret) < MIN_SECRET:
-        raise TelegramDisabled("нет ECHO_IDEMPOTENCY_SECRET (не короче %d знаков)" % MIN_SECRET)
+        raise TelegramDisabled("нет ECHO_MARKER_SECRET (не короче %d знаков)" % MIN_SECRET)
     return secret
 
 
@@ -152,7 +152,7 @@ def tg_len(text: str) -> int:
 
 
 def article_link(url: str, token: str) -> str:
-    """Адрес статьи с метками для Метрики и токеном повтора (решение 39, 14.6): utm_content=<токен>."""
+    """Адрес статьи с метками для Метрики и токеном повтора (решение 42, 14.6): utm_content=<токен>."""
     if not isinstance(url, str) or not url or len(url) > URL_LIMIT or re.search(r"[\s\x00-\x1f\x7f]", url):
         raise PostError("Неверная ссылка на статью")
     try:
@@ -341,6 +341,7 @@ class Publication:
     external_id: Optional[str] = None
     reason: Optional[str] = None
     decided_by: Optional[str] = None
+    sent_at: Optional[float] = None  # отметка begin_send: эта попытка уже отправляла запрос (одноразовая)
     chat_id: Optional[str] = None  # канал первой попытки: другой канал в той же строке отвергается (дубль при смене)
 
 
@@ -350,11 +351,15 @@ class PublicationStore(Protocol):
     Строки создает импорт (#95), адаптер их не создает: строка канала, удаленная кнопкой «Не публиковать в этом
     канале», не должна появиться снова.
 
-    Контракт `claim` для SQL-хранилища (решения 35, 39, раздел 14.6): `pending -> publishing` только если в той же
+    Контракт `claim` для SQL-хранилища (решения 35, 42, раздел 14.6): `pending -> publishing` только если в той же
     транзакции под `pg_advisory_xact_lock(client_id)` верны все условия: `approved_sha256 = content_sha256` варианта,
     статья на сайте `published`, у клиента нет паузы, суточный предел канала (1, не выше 2) не исчерпан. Любое условие
     не выполнено: вернуть None и ничего не менять. Проверять условия отдельно от `claim` нельзя: два публикатора пройдут
     проверку предела одновременно, а пауза между проверкой и захватом не сработает. Адаптер получает уже взятую попытку.
+    Запрос к странице статьи (ответ 200) делается ДО транзакции, внутри проверяется только состояние строки сайта.
+    Одноразовость: `begin_send` это `UPDATE ... SET sent_at = now() WHERE status = 'publishing' AND attempt_id = :id AND
+    sent_at IS NULL`; адаптер отправляет только при True. Иначе повтор задачи с той же попыткой после сбоя базы сразу
+    после отправки, или ошибка в цикле публикатора, выпустили бы второй пост. `claim` сбрасывает `sent_at`.
     Канал: `claim` записывает `chat_id` при первой попытке и отказывает (None) при другом `chat_id`: иначе после
     `unknown` смена канала в кабинете дала бы пост в двух каналах. Канал строки меняет только ручной повтор `failed`
     (поста точно нет), он сбрасывает `chat_id`.
@@ -363,6 +368,7 @@ class PublicationStore(Protocol):
     def add(self, key: str) -> Publication: ...
     def get(self, key: str) -> Optional[Publication]: ...
     def claim(self, key: str, now: float, chat_id: str) -> Optional[Publication]: ...  # pending -> publishing
+    def begin_send(self, key: str, attempt_id: str, now: float) -> bool: ...  # одноразовая отметка перед вызовом
     def finish(self, key: str, attempt_id: str, status: str, now: float, **fields) -> bool: ...
     def expire_stale(self, now: float, max_age: float = STALE_SECONDS) -> list: ...
     def resolve(
@@ -404,10 +410,24 @@ class InMemoryStore:
             if self._gate is not None and not self._gate(key, dict(self._rows)):
                 return None
             row = replace(
-                row, status=PUBLISHING, attempt_id=uuid.uuid4().hex, heartbeat=now, reason=None, chat_id=chat_id
+                row,
+                status=PUBLISHING,
+                attempt_id=uuid.uuid4().hex,
+                heartbeat=now,
+                reason=None,
+                chat_id=chat_id,
+                sent_at=None,
             )
             self._rows[key] = row
             return row
+
+    def begin_send(self, key: str, attempt_id: str, now: float) -> bool:
+        with self._lock:
+            row = self._rows.get(key)
+            if row is None or row.status != PUBLISHING or row.attempt_id != attempt_id or row.sent_at is not None:
+                return False
+            self._rows[key] = replace(row, sent_at=now, heartbeat=now)
+            return True
 
     def finish(self, key: str, attempt_id: str, status: str, now: float, **fields) -> bool:
         if status not in (PUBLISHED, PENDING, FAILED, UNKNOWN):
@@ -488,17 +508,20 @@ class TelegramPublisher:
         key_secret: str,
         notify: Optional[Callable[[str], None]] = None,
         clock: Callable[[], float] = time.time,
+        allow_check_keys: bool = False,
     ):
         self._api, self._store, self._clock, self._notify = api, store, clock, notify
+        self._allow_check_keys = allow_check_keys  # ключи echo-check-... только у ручной проверки telegram_check
         self._chat_id = normalize_chat_id(chat_id)
         idempotency_token("echo-0-0-tg", key_secret)  # секрет проверяется при создании, а не при первой публикации
         self._key_secret = key_secret
 
-    def publish(self, attempt: Publication, text: str) -> PublishResult:
+    def publish(self, attempt: Publication, text: str, article_url: str) -> PublishResult:
         """Отправить согласованный вариант по УЖЕ ВЗЯТОЙ публикатором попытке (status publishing, #95).
 
-        `text` это вариант после подстановки ссылки (`render_variant`). Адаптер его не меняет и не обрезает: вне
-        пределов 14.1, без токена повтора или с неверным ключом это `failed` без вызова Telegram.
+        `text` это вариант после подстановки ссылки (`render_variant` с тем же `article_url`). Адаптер его не меняет и
+        не обрезает: вне пределов 14.1, без ссылки статьи с токеном повтора или с неверным ключом это `failed` без
+        вызова Telegram. Попытка одноразовая: перед отправкой `begin_send` ставит отметку, без нее запрос не уходит.
         """
         if attempt.status != PUBLISHING or not attempt.attempt_id:
             raise TelegramError("Попытка не взята: нужна строка в состоянии publishing")
@@ -506,16 +529,17 @@ class TelegramPublisher:
         digest = None
         try:
             digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-            if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+            if not isinstance(key, str) or not (
+                KEY_RE.fullmatch(key) and (self._allow_check_keys or not key.startswith("echo-check-"))
+            ):
                 raise PostError("неверный ключ канала")
             plain, entities = prepare_text(text)
-            # адрес карточки: ссылка статьи кончается токеном (render_variant ставит utm_content последним)
-            found = re.search(
-                r"https://[^\s,;()<>]*?utm_content=%s(?![0-9A-Za-z])" % idempotency_token(key, self._key_secret), plain
-            )
-            if found is None:
-                raise PostError("в тексте нет ссылки с токеном повтора этой статьи (подстановка не render_variant)")
-            preview = found.group(0)
+            # адрес карточки: ссылка этой статьи с токеном, ровно один раз (чужая ссылка с тем же токеном не пройдет)
+            preview = article_link(article_url, idempotency_token(key, self._key_secret))
+            if plain.count(preview) != 1 or not re.search(re.escape(preview) + r"(?![0-9A-Za-z])", plain):
+                raise PostError(
+                    "в тексте нет ровно одной ссылки статьи с токеном повтора (подстановка не render_variant)"
+                )
             if attempt.chat_id != self._chat_id:
                 raise PostError("канал попытки не совпал с каналом адаптера")
         except Exception as e:  # noqa: BLE001 - любая ошибка проверки: попытка закрывается как failed, строка не виснет
@@ -524,12 +548,32 @@ class TelegramPublisher:
                 key, attempt, Reply(REJECTED, reason="пост не принят к отправке: %s" % detail), False, digest
             )
         try:
+            begun = self._store.begin_send(key, attempt.attempt_id, self._clock())
+        except Exception as e:  # noqa: BLE001 - отметку не поставили, запрос не уходил: строка дойдет до unknown по таймауту
+            log.warning("telegram: begin_send не выполнен key=%s %s", key, type(e).__name__)
+            return PublishResult(
+                PUBLISHING,
+                sent=False,
+                skipped=True,
+                reason="хранилище недоступно: запрос не отправлялся",
+                text_sha256=digest,
+            )
+        if not begun:  # эта попытка уже отправляла (повтор задачи, второй вызов с той же попыткой)
+            row = self._store.get(key)
+            return PublishResult(
+                row.status if row else "none",
+                sent=False,
+                skipped=True,
+                reason="попытка уже использована",
+                text_sha256=digest,
+            )
+        try:
             reply = self._api.send_message(self._chat_id, plain, entities, preview)
         except Exception as e:  # noqa: BLE001 - адаптер не должен падать после того, как запрос мог уйти
             reply = Reply(UNKNOWN_REPLY, reason="сбой после отправки: %s" % type(e).__name__)
         return self._record(key, attempt, reply, True, digest)
 
-    def claim_and_send(self, key: str, text: str) -> PublishResult:
+    def claim_and_send(self, key: str, text: str, article_url: str) -> PublishResult:
         """Захват без условий 35/14.6 и отправка: только для telegram_check и тестов (публикатор #95 берет сам)."""
         attempt = self._store.claim(key, self._clock(), self._chat_id)
         if attempt is None:
@@ -539,7 +583,7 @@ class TelegramPublisher:
                 reason = "канал строки другой: после неясного исхода смену канала решает человек (docs/TELEGRAM.md)"
                 self._alert(row.status, key, reason)
             return PublishResult(row.status if row else "none", sent=False, skipped=True, reason=reason)
-        return self.publish(attempt, text)
+        return self.publish(attempt, text, article_url)
 
     def _record(
         self, key: str, attempt: Publication, reply: Reply, sent: bool, digest: Optional[str] = None
@@ -565,7 +609,21 @@ class TelegramPublisher:
         else:  # неопределенность: автоповтора нет, решает человек
             status, reason = UNKNOWN, reply.reason
             fields = {"reason": reply.reason}
-        if not self._store.finish(key, attempt.attempt_id, status, now, **fields):
+        try:
+            written = self._store.finish(key, attempt.attempt_id, status, now, **fields)
+        except Exception as e:  # noqa: BLE001 - сбой базы после отправки: пост мог выйти, повтор запрещен begin_send
+            note = (
+                "итог вызова не записан (сбой хранилища, %s); итог: %s%s; строку переведет в unknown проверка зависших"
+                % (
+                    type(e).__name__,
+                    status,
+                    ", message_id %s" % message_id if message_id else "",
+                )
+            )
+            log.warning("telegram: итог не записан key=%s message_id=%s", key, message_id)
+            self._alert(UNKNOWN, key, note)
+            return PublishResult(UNKNOWN, sent=sent, message_id=message_id, reason=note, text_sha256=digest)
+        if not written:
             # строку успели перевести (например в unknown по таймауту), результат этой попытки не записан
             row = self._store.get(key)
             note = "результат вызова не записан (строка в состоянии %s); итог вызова: %s%s" % (

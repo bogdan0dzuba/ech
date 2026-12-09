@@ -137,7 +137,7 @@ def make(script=(), store=None, notify=None, clock=None, fake=None, keys=(KEY,),
 
 
 def send(pub, key=KEY, text=None):
-    return pub.claim_and_send(key, text if text is not None else text_for(key))
+    return pub.claim_and_send(key, text if text is not None else text_for(key), URL)
 
 
 # ---------- инварианты (ARCHITECTURE.md, «Тесты на инварианты») ----------
@@ -172,26 +172,67 @@ def test_invariant1b_502_after_send_is_unknown_not_failed():
     assert len(fake.posts) == 1 and store.get(KEY).status == UNKNOWN
 
 
-def test_invariant2_crash_between_telegram_call_and_record_never_resends():
-    class CrashingStore(InMemoryStore):
-        crash = True
+def test_invariant2_database_failure_right_after_send_never_resends():
+    """finish падает один раз после успешной отправки; повтор задачи с той же попыткой не дает второго поста."""
+
+    class FlakyStore(InMemoryStore):
+        broken = True
 
         def finish(self, key, attempt_id, status, now, **fields):
-            if self.crash and status == PUBLISHED:
-                raise RuntimeError("процесс упал")
+            if self.broken and status == PUBLISHED:
+                self.broken = False
+                raise RuntimeError("база недоступна")
             return super().finish(key, attempt_id, status, now, **fields)
+
+    alerts = []
+    store = FlakyStore()
+    fake, _, clock, pub = make(store=store, notify=alerts.append)
+    attempt = store.claim(KEY, clock(), CHAT)
+    first = pub.publish(attempt, TEXT, URL)
+    assert first.status == UNKNOWN and first.sent and first.message_id == 100  # сбой не выброшен и не принят за успех
+    assert len(fake.posts) == 1 and len(alerts) == 1 and "100" in alerts[0]
+    again = pub.publish(attempt, TEXT, URL)  # задача повторилась с той же попыткой
+    assert again.skipped and not again.sent and len(fake.calls) == 1 and len(fake.posts) == 1
+    assert store.get(KEY).status == PUBLISHING  # строку переведет в unknown проверка зависших
+    clock.now += 601
+    assert pub.recover_stale() == [KEY] and store.get(KEY).status == UNKNOWN
+    assert send(pub).skipped and len(fake.posts) == 1
+
+
+def test_attempt_is_single_use_even_when_the_publisher_loop_passes_it_twice():
+    fake, store, clock, pub = make()
+    attempt = store.claim(KEY, clock(), CHAT)
+    assert pub.publish(attempt, TEXT, URL).status == PUBLISHED
+    assert pub.publish(attempt, TEXT, URL).skipped
+    assert len(fake.posts) == 1
+
+
+def test_begin_send_failure_means_nothing_was_sent():
+    class NoBegin(InMemoryStore):
+        def begin_send(self, key, attempt_id, now):
+            raise RuntimeError("база недоступна")
+
+    fake, store, clock, pub = make(store=NoBegin())
+    attempt = store.claim(KEY, clock(), CHAT)
+    result = pub.publish(attempt, TEXT, URL)
+    assert result.skipped and not result.sent and fake.calls == []
+    assert store.get(KEY).status == PUBLISHING  # дойдет до unknown по таймауту, человек решит
+
+
+def test_process_crash_between_telegram_call_and_record_never_resends():
+    class CrashingStore(InMemoryStore):
+        def finish(self, key, attempt_id, status, now, **fields):
+            raise KeyboardInterrupt  # процесс убит: исключение не Exception, наружу уходит
 
     store = CrashingStore()
     fake, _, clock, pub = make(store=store)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(KeyboardInterrupt):
         send(pub)
     assert len(fake.posts) == 1 and store.get(KEY).status == PUBLISHING
-    # перезапуск: публикатор не публикует, пока строка в publishing
     assert send(pub).skipped and len(fake.calls) == 1
-    clock.now += 601  # heartbeat устарел
+    clock.now += 601
     assert pub.recover_stale() == [KEY]
-    assert store.get(KEY).status == UNKNOWN
-    assert send(pub).skipped and len(fake.calls) == 1 and len(fake.posts) == 1
+    assert send(pub).skipped and len(fake.posts) == 1
 
 
 def test_invariant3_two_publishers_at_once_one_post():
@@ -296,6 +337,24 @@ def test_link_preview_is_pinned_to_the_article_not_to_a_domain_in_the_text():
     send(pub, text=text)
     link = tp.article_link(URL, tp.idempotency_token(KEY, SECRET))
     assert fake.payloads[0]["link_preview_options"] == {"url": link}
+
+
+def test_foreign_link_with_our_token_does_not_hijack_the_preview():
+    token = tp.idempotency_token(KEY, SECRET)
+    evil = "https://evil.example/?utm_content=" + token
+    template = "Смотрите " + evil + " " + "слова " * 40 + "{{article_url}}"
+    fake, *_, pub = make()
+    send(pub, text=text_for(template=template))
+    assert fake.payloads[0]["link_preview_options"] == {"url": tp.article_link(URL, token)}
+
+
+def test_check_keys_are_refused_by_the_production_adapter():
+    key = "echo-check-1-tg"
+    fake, store, _, pub = make(keys=(key,))
+    assert send(pub, key=key).status == FAILED and fake.calls == []
+    fake2, store2, _, pub2 = make(keys=(key,))
+    pub2._allow_check_keys = True
+    assert send(pub2, key=key).status == PUBLISHED
 
 
 def test_bold_offsets_count_utf16_units():
@@ -418,9 +477,9 @@ def test_render_variant_needs_exactly_one_mark_and_valid_link():
 def test_idempotency_token_is_12_hex_stable_and_independent_of_bot_token():
     token = tp.idempotency_token(KEY, SECRET)
     assert token == tp.idempotency_token(KEY, SECRET) != tp.idempotency_token("echo-7-43-tg", SECRET)
-    assert len(token) == 12 and all(c in "0123456789abcdef" for c in token)
+    assert len(token) == 24 and all(c in "0123456789abcdef" for c in token)
     assert token != tp.idempotency_token(KEY, SECRET + "x")
-    assert token != hashlib.sha256(("echo-tg:" + KEY).encode()).hexdigest()[:12]  # без секрета ключ не подобрать
+    assert token != hashlib.sha256(("echo-tg:" + KEY).encode()).hexdigest()[:24]  # без секрета ключ не подобрать
     for bad in ("", "short", None):
         with pytest.raises(tp.PostError):
             tp.idempotency_token(KEY, bad)
@@ -430,13 +489,13 @@ def test_idempotency_token_is_12_hex_stable_and_independent_of_bot_token():
 
 
 def test_key_secret_from_env(monkeypatch):
-    monkeypatch.delenv("ECHO_IDEMPOTENCY_SECRET", raising=False)
+    monkeypatch.delenv("ECHO_MARKER_SECRET", raising=False)
     with pytest.raises(tp.TelegramDisabled):
         tp.key_secret_from_env()
-    monkeypatch.setenv("ECHO_IDEMPOTENCY_SECRET", "короткий")
+    monkeypatch.setenv("ECHO_MARKER_SECRET", "короткий")
     with pytest.raises(tp.TelegramDisabled):
         tp.key_secret_from_env()
-    monkeypatch.setenv("ECHO_IDEMPOTENCY_SECRET", SECRET)
+    monkeypatch.setenv("ECHO_MARKER_SECRET", SECRET)
     assert tp.key_secret_from_env() == SECRET
     with pytest.raises(tp.PostError):
         TelegramPublisher(TelegramApi(TelegramConfig(TOKEN), FakeTelegram().transport), InMemoryStore(), CHAT, "x")
@@ -454,7 +513,7 @@ def test_adapter_does_not_create_rows_and_missing_row_is_not_sent():
 def test_publish_requires_an_attempt_already_taken_by_the_publisher():
     fake, store, _, pub = make()
     with pytest.raises(tp.TelegramError):
-        pub.publish(store.get(KEY), TEXT)  # строка pending, захвата не было
+        pub.publish(store.get(KEY), TEXT, URL)  # строка pending, захвата не было
     assert fake.calls == []
 
 

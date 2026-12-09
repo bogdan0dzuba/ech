@@ -53,8 +53,8 @@ def main(argv: list[str], api=None) -> int:
     secret = uuid.uuid4().hex + uuid.uuid4().hex  # разовый секрет: проверка не трогает секрет сервера
     store = tp.InMemoryStore()
     store.add(key)
-    publisher = tp.TelegramPublisher(api, store, chat, secret)
-    result = publisher.claim_and_send(key, tp.render_variant(TEST_TEMPLATE, TEST_URL, key, secret))
+    publisher = tp.TelegramPublisher(api, store, chat, secret, allow_check_keys=True)
+    result = publisher.claim_and_send(key, tp.render_variant(TEST_TEMPLATE, TEST_URL, key, secret), TEST_URL)
     print("Публикация: %s%s" % (result.status, " (message_id %s)" % result.message_id if result.message_id else ""))
     if result.reason:
         print("Причина: %s" % tp.redact(result.reason, config.token))

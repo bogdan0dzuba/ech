@@ -63,8 +63,9 @@ def instruction(purpose: str, bot: str, code: str) -> str:
     if purpose == "private":
         return "Откройте ссылку в Telegram и нажмите «Start». Код действует 30 минут и работает один раз."
     if purpose == "group":
-        return ("Откройте ссылку в Telegram, выберите группу и добавьте бота. Код действует 30 минут и работает один "
-                "раз.")
+        return ("Откройте ссылку в Telegram, выберите группу и добавьте бота. Чтобы сводки приходили в тему группы с "
+                "темами, напишите в нужной теме: /start@%s %s. Код действует 30 минут и работает один раз."
+                % (_bare(bot), code))
     return ("Сначала добавьте бота %s администратором канала с правом публикации, потом опубликуйте в канале "
             "сообщение: /start %s. После привязки этот пост можно удалить. Код действует 30 минут и работает один раз. "
             "Проверьте в кабинете, что привязан именно ваш канал." % (bot, code))
@@ -104,7 +105,8 @@ class Redeemed:
     chat_id: Optional[uuid.UUID] = None
 
 
-def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optional[str]) -> Redeemed:
+def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optional[str],
+           thread: Optional[int] = None) -> Redeemed:
     """Погасить код и привязать чат. Все действия в транзакции вызывающего (вместе с отметкой update_id).
 
     Параллельные погашения одного кода сериализует блокировка клиента, а решает условный UPDATE: код гасится один раз.
@@ -138,11 +140,11 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     chat_id = db.execute(
         pg_insert(NotifyChat).values(
             id=uuid.uuid4(), client_id=found.client_id, tg_chat_id=tg_chat_id, chat_type=chat_type,
-            title=stored_title, status="active", linked_by=used.created_by, linked_at=moment)
+            title=stored_title, tg_thread_id=thread, status="active", linked_by=used.created_by, linked_at=moment)
         .on_conflict_do_update(
             constraint="uq_notify_chat_client_tg",
             set_={"status": "active", "status_reason": None, "chat_type": chat_type, "title": stored_title,
-                  "linked_by": used.created_by, "linked_at": moment})
+                  "tg_thread_id": thread, "linked_by": used.created_by, "linked_at": moment})
         .returning(NotifyChat.id)
     ).scalar_one()
     if existing is not None and existing.status == "unlinked":

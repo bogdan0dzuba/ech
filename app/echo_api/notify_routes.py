@@ -45,6 +45,7 @@ def chat_view(chat: NotifyChat) -> dict:
         "id": str(chat.id),
         "chat_type": chat.chat_type,
         "title": chat.title,
+        "thread_id": chat.tg_thread_id,  # тема группы или None (весь чат)
         "status": chat.status,
         "status_reason": chat.status_reason,
         "needs_relink": chat.status in ("blocked", "stopped"),  # вернуть можно только новым кодом

@@ -123,8 +123,20 @@ def _chat(message) -> Optional[tuple[int, str, Optional[str]]]:
     return chat_id, chat_type, title if isinstance(title, str) else None
 
 
-def _say(chat_id: int, text: str) -> dict:
-    return {"method": "sendMessage", "chat_id": chat_id, "text": text}
+def _thread(message, chat_type: str) -> Optional[int]:
+    """Тема форум-группы, из которой пришла команда. Только настоящая тема (`is_topic_message`) супергруппы:
+    в обычной супергруппе `message_thread_id` бывает у ответов (цепочка), и привязывать к ней нельзя."""
+    if chat_type != "supergroup" or message.get("is_topic_message") is not True:
+        return None
+    thread = _int(message.get("message_thread_id"))
+    return thread if thread is not None and thread > 0 else None
+
+
+def _say(chat_id: int, text: str, thread: Optional[int] = None) -> dict:
+    reply = {"method": "sendMessage", "chat_id": chat_id, "text": text}
+    if thread is not None:
+        reply["message_thread_id"] = thread  # ответ остается в той же теме
+    return reply
 
 
 def dispatch(db: Session, update_obj: dict, bot: str) -> Optional[dict]:
@@ -178,6 +190,18 @@ def block(db: Session, tg_chat_id: int, reason: str, since: Optional[datetime] =
     return len(rows)
 
 
+def block_binding(db: Session, notify_chat_id, reason: str) -> int:
+    """Одна привязка -> blocked (тема группы пропала, а сам чат жив)."""
+    moment = now()
+    rows = db.execute(update(NotifyChat).where(NotifyChat.id == notify_chat_id, NotifyChat.status == "active")
+                      .values(status="blocked", status_reason=reason)
+                      .returning(NotifyChat.id, NotifyChat.client_id)).all()
+    link.cancel_pending(db, [r.id for r in rows], "blocked")
+    for chat_id, client_id in rows:
+        client_audit(db, client_id, "notify.blocked", role="system", object_id=chat_id, now=moment, reason=reason)
+    return len(rows)
+
+
 SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп и каналов Telegram: -100XXXXXXXXXX
 
 
@@ -220,8 +244,9 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     if target is not None and target.lower() != bot.lstrip("@").lower():
         return None  # команда другому боту в той же группе
     reply = None
+    thread = _thread(message, chat_type)
     if name == "start":
-        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "")
+        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", thread)
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since) if since is not None else None
@@ -229,11 +254,12 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         reply = _status(db, chat_id, chat_type)
     if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики
         return None
-    return _say(chat_id, reply)
+    return _say(chat_id, reply, thread)
 
 
-def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str) -> str:
-    result = link.redeem(db, code, chat_id, chat_type, title)
+def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
+           thread: Optional[int] = None) -> str:
+    result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":
         return TEXT_LINKED % digest.clean(result.client_name, 100)
     return TEXT_LIMIT if result.status == "chat_limit" else TEXT_BAD_CODE

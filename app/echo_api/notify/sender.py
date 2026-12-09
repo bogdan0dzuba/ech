@@ -29,7 +29,7 @@ from echo_api import crypto
 from echo_api.models import NotifyChat, NotifyMessage, NotifyTgUpdate
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest
-from echo_api.notify.webhook import block, migrate
+from echo_api.notify.webhook import block, block_binding, migrate
 from echo_api.telegram_publisher import OK, REJECTED, RETRY, UNKNOWN_REPLY, TelegramApi, TelegramConfig
 
 RUN_LOCK = (97, 0)  # класс 97: 95 у клиентов публикатора, 96 у его запуска
@@ -57,8 +57,8 @@ def blocked_reason(code: Optional[int], description: str, chat_type: str = "") -
         if "kicked" in low or "not a member" in low or "deleted" in low or "removed" in low:
             return "bot_removed"
         return "user_blocked" if chat_type == "private" else "bot_removed"
-    if code == 400 and "chat not found" in low:
-        return "chat_not_found"
+    if code == 400 and ("chat not found" in low or "message thread not found" in low):
+        return "chat_not_found"  # тема удалена или закрыта для бота: привязку надо сделать заново
     return None
 
 
@@ -190,7 +190,7 @@ class Runner:
 
     def _claim(self, message_id):
         """pending -> sending одним UPDATE: условия инварианта 1 в нем же; send_started_at ставится здесь.
-        Возвращает (текст, tg_chat_id, взятий, тип чата) или None (не взята: чат не подходит или уже взята)."""
+        Возвращает (текст, tg_chat_id, взятий, тип чата, тема) или None (не взята: чат не подходит или уже взята)."""
         moment = self._clock()
         with self._sessions() as db, db.begin():
             row = db.execute(text(
@@ -200,9 +200,10 @@ class Runner:
                 "WHERE m.id = :id AND m.status = 'pending' AND (m.not_before IS NULL OR m.not_before <= :now) "
                 "AND c.id = m.chat_id AND c.status = 'active' AND c.paused_at IS NULL AND c.consent_at IS NOT NULL "
                 "AND cardinality(c.kinds) > 0 "
-                "RETURNING m.text, c.tg_chat_id, m.attempts, c.chat_type"), {"id": message_id, "now": moment}).first()
+                "RETURNING m.text, c.tg_chat_id, m.attempts, c.chat_type, c.tg_thread_id"),
+                {"id": message_id, "now": moment}).first()
             if row is not None:
-                return row.text, row.tg_chat_id, row.attempts, row.chat_type
+                return row.text, row.tg_chat_id, row.attempts, row.chat_type, row.tg_thread_id
             # не взята: если это не пауза после 429 (время еще не пришло), условия не выполнены -> cancelled
             cancelled = db.execute(text(
                 "UPDATE notify_message m SET status = 'cancelled', error = 'chat_not_allowed' "
@@ -234,18 +235,21 @@ class Runner:
             claimed = self._claim(message_id)
             if claimed is None:
                 continue
-            body, tg_chat_id, attempts, chat_type = claimed
+            body, tg_chat_id, attempts, chat_type, thread = claimed
             sent_chats.add(pending_tg_chat)
             sent_chats.add(tg_chat_id)  # id мог смениться (миграция группы) между выборкой и взятием
             total += 1
             self._pace()
-            reply = api.call("sendMessage", {"chat_id": tg_chat_id, "text": body,
-                                             "link_preview_options": {"is_disabled": True}})
+            payload = {"chat_id": tg_chat_id, "text": body, "link_preview_options": {"is_disabled": True}}
+            if thread is not None:
+                payload["message_thread_id"] = thread
+            reply = api.call("sendMessage", payload)
             self._last_request = self._mono()
-            if self._settle(message_id, chat_id, tg_chat_id, attempts, reply, chat_type):
+            if self._settle(message_id, chat_id, tg_chat_id, attempts, reply, chat_type, thread):
                 break  # 429 или нет соединения: дальше в этом прогоне не шлем
 
-    def _settle(self, message_id, chat_id, tg_chat_id, attempts: int, reply, chat_type: str) -> bool:
+    def _settle(self, message_id, chat_id, tg_chat_id, attempts: int, reply, chat_type: str,
+                thread: Optional[int] = None) -> bool:
         """Записать исход. True: прогон надо остановить."""
         moment = self._clock()
         if reply.kind == OK:
@@ -276,16 +280,19 @@ class Runner:
             self.counts["unknown"] += 1
             return False
         if reply.kind == REJECTED:
-            return self._rejected(message_id, chat_id, tg_chat_id, attempts, reply, moment, chat_type)
+            return self._rejected(message_id, chat_id, tg_chat_id, attempts, reply, moment, chat_type, thread)
         self._finish(message_id, "unknown", "bad_outcome")
         self.counts["unknown"] += 1
         return False
 
-    def _rejected(self, message_id, chat_id, tg_chat_id, attempts, reply, moment, chat_type) -> bool:
+    def _rejected(self, message_id, chat_id, tg_chat_id, attempts, reply, moment, chat_type, thread=None) -> bool:
         reason = blocked_reason(reply.code, reply.description, chat_type)
         if reason is not None:
             with self._sessions() as db, db.begin():
-                block(db, tg_chat_id, reason)  # чат blocked, его сводки cancelled; это сообщение еще sending
+                if thread is not None and "thread not found" in (reply.description or "").lower():
+                    block_binding(db, chat_id, reason)  # пропала только тема: другие привязки чата не трогаем
+                else:
+                    block(db, tg_chat_id, reason)  # чат blocked, его сводки cancelled; это сообщение еще sending
                 self._finish_in(db, message_id, "cancelled", reason)
             self.counts["blocked"] += 1
             return False

@@ -630,4 +630,137 @@ export const scenarios = {
     await go("/admin/neizvestno");
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
   },
+
+  async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {
+    // Кабинет: «Уведомления». Привязка чата кодом, выбор частоты и видов сводок, согласие, пауза, отвязка.
+    await start("connected");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await nav.getByRole("link", { name: "Уведомления", exact: true }).click();
+    await page.getByRole("heading", { name: "Уведомления" }).waitFor();
+    check(page.url().endsWith("/notifications"), "пункт меню ведет на /notifications");
+    const card = page.getByRole("article", { name: /ВентПром: маркетинг/ });
+    await card.waitFor();
+    check(await card.getByText("Работает").isVisible(), "чат работает");
+    check(await card.getByLabel(/Позиции в поиске/).isDisabled(), "позиции выбрать нельзя: нет данных");
+    await noOverflow("уведомления");
+    await noYo("уведомления");
+    await shot("30-notify");
+    // меняем частоту и виды
+    await card.getByLabel("Раз в неделю, в понедельник в 10:00").check();
+    await card.getByLabel(/Подключения, которым нужно действие/).check();
+    await card.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await page.getByText("Сохранено: сводки пойдут в этот чат").waitFor();
+    // пауза
+    await card.getByRole("button", { name: "Пауза" }).click();
+    await card.getByText("На паузе").first().waitFor();
+    await card.getByRole("button", { name: "Включить снова" }).click();
+    await card.getByText("Работает").waitFor();
+    // привязка нового чата: код, ссылка t.me, чат появляется сам
+    await page.getByLabel(/Личный чат/).check();
+    await page.getByRole("button", { name: "Получить код" }).click();
+    const open = page.getByRole("link", { name: "Открыть в Telegram" });
+    await open.waitFor();
+    check((await open.getAttribute("href"))?.startsWith("https://t.me/") === true, "ссылка ведет на t.me");
+    check(await page.getByText(/Код показан один раз/).isVisible(), "сказано, что код виден один раз");
+    await noYo("код привязки");
+    await shot("31-notify-code");
+    const fresh = page.getByRole("article", { name: "Личный чат с ботом" });
+    await fresh.waitFor({ timeout: 15000 });
+    check(await fresh.getByText("Ждет вашего выбора").isVisible(), "новый чат ждет выбора: без согласия сводок нет");
+    check((await fresh.getByRole("checkbox", { checked: true }).count()) === 0, "в новом чате ничего не отмечено заранее");
+    check(await fresh.getByText(/Сохранив выбор, вы разрешаете/).isVisible(), "согласие объяснено");
+    await shot("32-notify-new-chat");
+    // отвязка с подтверждением
+    await fresh.getByRole("button", { name: "Отвязать" }).click();
+    await fresh.getByRole("button", { name: "Да, отвязать" }).click();
+    await fresh.waitFor({ state: "detached" });
+    // канал: код публикуется в канале, ссылки нет
+    await page.getByLabel(/Канал/).check();
+    await page.getByRole("button", { name: "Получить код" }).click();
+    await page.getByTestId("notify-code").waitFor();
+    check((await page.getByRole("link", { name: "Открыть в Telegram" }).count()) === 0, "для канала ссылки нет");
+    await noOverflow("код для канала");
+  },
+
+  async notifyMember({ page, check, noYo, shot, start }) {
+    await start("member", "/notifications");
+    await page.getByText("Настраивает владелец").waitFor();
+    check((await page.getByRole("button", { name: "Получить код" }).count()) === 0, "участнику привязка недоступна");
+    await noYo("уведомления участника");
+    await shot("33-notify-member");
+  },
+
+  async adminNotifyBot({ page, check, go, noOverflow, noYo, shot }) {
+    // Админка: «Telegram-бот». Токен виден только как маска, менять можно в окне после входа.
+    const TOKEN = "123456789:AAH-e2eSECRETtokenSECRETtoken_ab12";
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await nav.getByRole("group", { name: "Админка" }).getByRole("link", { name: "Telegram-бот" }).click();
+    await page.getByRole("heading", { name: "Telegram-бот" }).waitFor();
+    check(page.url().endsWith("/admin/telegram-bot"), "пункт меню ведет на /admin/telegram-bot");
+    const bot = page.getByRole("article");
+    await bot.getByText("Бот работает").waitFor();
+    check(await bot.getByText("…a1b2").isVisible(), "видна маска токена");
+    await noOverflow("бот уведомлений");
+    await noYo("бот уведомлений");
+    await shot("34-admin-telegram-bot");
+    await page.getByRole("button", { name: "Проверить" }).click();
+    await page.getByText("Бот: бот работает").waitFor();
+    // замена токена: плохой формат, потом хороший. Токена после сохранения нигде нет
+    await page.getByRole("button", { name: "Заменить токен" }).click();
+    await page.getByLabel("Токен бота").fill("не токен");
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByText(/не похож на токен BotFather/).waitFor();
+    await page.getByLabel("Токен бота").fill(TOKEN.replace("ab12", "rejected"));
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByText(/Telegram не принял этот токен/).waitFor();
+    await page.getByLabel("Токен бота").fill(TOKEN);
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await bot.getByText("…ab12").waitFor();
+    check(!(await page.content()).includes("e2eSECRET"), "токена нет в DOM после сохранения");
+    check(!(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes("e2eSECRET"), "токена нет в localStorage и sessionStorage");
+    check(!page.url().includes("SECRET"), "токена нет в адресе");
+    await noYo("после сохранения токена");
+    await shot("35-admin-telegram-bot-saved");
+    // удаление с подтверждением, потом форма добавления
+    await page.getByRole("button", { name: "Удалить бота" }).click();
+    await page.getByText(/Удалить бота\?/).waitFor();
+    await page.getByRole("button", { name: "Да, удалить" }).click();
+    await page.getByRole("heading", { name: "Добавить бота" }).waitFor();
+  },
+
+  async adminNotifyBotReauth({ page, check, go, noYo, shot }) {
+    await go("/?mock=admin&mock_login=1&mock_reauth=1");
+    await go("/admin/telegram-bot");
+    await page.getByText("Для изменения токена войдите заново.").first().waitFor();
+    await noYo("повторный вход для бота");
+    await shot("36-admin-telegram-bot-reauth");
+    await page.getByRole("button", { name: "Войти заново" }).click();
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/telegram-bot");
+    await page.getByText("Бот работает").waitFor();
+    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+  },
+
+  async adminNotifyBotStaff({ page, check, go, noOverflow, noYo, shot }) {
+    // Обычный админ с разделом «Ключи ИИ»: состояние видит и проверяет, токен менять не может
+    await go("/?mock=staff&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/telegram-bot");
+    await page.getByText("Бот работает").waitFor();
+    check(await page.getByText(/Менять токен бота может только суперадмин/).isVisible(), "подпись про суперадмина");
+    check((await page.getByRole("button", { name: "Заменить токен" }).count()) === 0, "нет «Заменить токен»");
+    check((await page.getByRole("button", { name: "Удалить бота" }).count()) === 0, "нет «Удалить бота»");
+    await page.getByRole("button", { name: "Проверить" }).click();
+    await page.getByText("Бот: бот работает").waitFor();
+    await noOverflow("бот уведомлений для админа");
+    await noYo("бот уведомлений для админа");
+    await shot("37-admin-telegram-bot-staff");
+  },
 };

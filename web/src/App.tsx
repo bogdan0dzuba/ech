@@ -9,6 +9,7 @@ import Guide from "./screens/Guide";
 import Home from "./screens/Home";
 import Layout from "./screens/Layout";
 import Login from "./screens/Login";
+import Notify from "./screens/Notify";
 import Settings from "./screens/Settings";
 import { LoadingBlock, ToastHost } from "./ui/kit";
 
@@ -27,6 +28,7 @@ export default function App() {
             <Route path="articles/:id" element={<ArticleView />} />
             <Route path="connect" element={<Connect />} />
             <Route path="brief" element={<Brief />} />
+            <Route path="notifications" element={<Notify />} />
             <Route path="guides/:id" element={<Guide />} />
             <Route path="settings" element={<Settings />} />
             <Route path="admin/*" element={<RequireAdmin />}>

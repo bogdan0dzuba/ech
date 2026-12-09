@@ -578,7 +578,8 @@ def test_route_matrix_plain_admin_role(admin, db, gw):
 
 def test_super_admin_grant_is_audited(admin, db):
     rows = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.actor_role, PlatformAuditLog.detail)).all()
-    assert rows == [("role.grant_super_admin", "system", {"reason": "owner_login", "previous": "client"})]
+    assert rows == [("role.grant_super_admin", "system",
+                     {"reason": "owner_login", "source": "env", "previous": "client"})]
     admin.post("/auth/logout", headers=H)
     from helpers import sign_in as again
 

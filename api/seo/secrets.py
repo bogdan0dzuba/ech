@@ -1,4 +1,10 @@
-"""Источники секретов. FileSource читает отдельный файл с одним значением без изменения байтов.
+"""Источники секретов.
+
+Формат FileSource: отдельный файл с одним значением в UTF-8. Читаются байты, перевод
+строк не преобразуется. Ровно один завершающий перевод строки ("\\n" или "\\r\\n")
+считается окончанием строки файла и в значение не входит (так файл сохраняют редакторы
+и echo). Все остальные символы, включая внутренние CR и LF, пробелы по краям и BOM,
+остаются как есть. Невалидный UTF-8 или файл больше 64 КиБ дает SecretError.
 
 Общий secrets.env загружается systemd как EnvironmentFile; FileSource не разбирает shell.
 """
@@ -35,12 +41,16 @@ class FileSource:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.geteuid() or info.st_size > 65536:
                 raise SecretError('Небезопасный файл секрета')
-            with os.fdopen(fd, 'r', encoding='utf-8') as stream:
+            with os.fdopen(fd, 'rb') as stream:
                 fd = None
-                value = stream.read(65537)
-            if len(value.encode('utf-8')) > 65536:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
                 raise SecretError('Небезопасный файл секрета')
-            return _value(value)
+            if raw.endswith(b'\r\n'):
+                raw = raw[:-2]
+            elif raw.endswith(b'\n'):
+                raw = raw[:-1]
+            return _value(raw.decode('utf-8'))
         except (OSError, UnicodeError, ValueError):
             raise SecretError('Файл секрета недоступен') from None
         finally:

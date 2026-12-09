@@ -1,5 +1,6 @@
 """Ограниченный клиент управления целями Метрики без автоматических повторов."""
 import json
+import threading
 import urllib.error
 import urllib.request
 
@@ -33,13 +34,52 @@ def _send(method, url, token, body):
     except (OSError, ValueError):
         raise MetrikaError('Метрика недоступна') from None
 
+def _counter_id(counter):
+    """Положительный int или строка из ASCII-цифр; иначе MetrikaError (без ValueError/TypeError)."""
+    if isinstance(counter, int) and not isinstance(counter, bool):
+        value = counter
+    elif isinstance(counter, str) and counter.isascii() and counter.isdigit() and len(counter) <= 18:
+        value = int(counter)
+    else:
+        raise MetrikaError('Некорректный счетчик')
+    if value <= 0 or value >= 10 ** 18:
+        raise MetrikaError('Некорректный счетчик')
+    return value
+
+
+def _goal_name(name):
+    if not isinstance(name, str) or name not in GOALS:
+        raise MetrikaError('Недопустимая цель')
+    return name
+
+
+def _matches(goal, name):
+    """Цель из списка Метрики с этим именем настроена так же, как создаем мы."""
+    if goal.get('type', 'action') != 'action':
+        return False
+    conditions = goal.get('conditions')
+    if conditions is None:
+        return True
+    return isinstance(conditions, list) and any(
+        isinstance(c, dict) and c.get('type') == 'exact' and c.get('url') == name for c in conditions)
+
+
 class MetrikaClient:
+    # Блокировки по счетчику живут в процессе: защищают от параллельных вызовов ensure_goal
+    # в одном процессе. Между процессами защиты нет, ее даст вызывающий код (блокировка в БД).
+    _locks = {}
+    _locks_guard = threading.Lock()
+
     def __init__(self, token_source, transport=_send):
         self.token_source, self.transport = token_source, transport
 
+    @classmethod
+    def _lock_for(cls, counter):
+        with cls._locks_guard:
+            return cls._locks.setdefault(counter, threading.Lock())
+
     def _call(self, counter, method, suffix='', body=None):
-        if isinstance(counter, bool) or not str(counter).isdigit() or int(counter) <= 0:
-            raise MetrikaError('Некорректный счетчик')
+        counter = _counter_id(counter)
         try:
             token = self.token_source()
             if not isinstance(token, str) or not token:
@@ -57,7 +97,46 @@ class MetrikaClient:
         return self._call(counter, 'GET', '/goals')
 
     def create_goal(self, counter, name):
-        if name not in GOALS:
-            raise MetrikaError('Недопустимая цель')
+        """Низкоуровневый POST без проверки наличия. Для рабочего кода использовать ensure_goal."""
+        _goal_name(name)
         goal = {'name': name, 'type': 'action', 'conditions': [{'type': 'exact', 'url': name}]}
         return self._call(counter, 'POST', '/goals', {'goal': goal})
+
+    def _find_goal(self, counter, name):
+        reply = self.list_goals(counter)
+        goals = reply.get('goals')
+        if not isinstance(goals, list):
+            raise MetrikaError('Некорректный ответ')
+        found = [g for g in goals if isinstance(g, dict) and g.get('name') == name]
+        if not found:
+            return None
+        if not any(_matches(g, name) for g in found):
+            raise MetrikaError('Цель с таким именем настроена иначе')
+        return next(g for g in found if _matches(g, name))
+
+    def ensure_goal(self, counter, name):
+        """Гарантирует цель: возвращает (goal, created); created=False и когда цель найдена после неясного исхода POST. POST вслепую не повторяется.
+
+        Сначала читается список целей; создаем только отсутствующую. Вызовы по одному
+        счетчику идут по очереди (в одном процессе). Если POST завершился ошибкой или
+        тайм-аутом, исход неизвестен: список читается заново, и цель, принятая Метрикой,
+        признается существующей; если ее нет, ошибка наружу без второго POST.
+        """
+        counter = _counter_id(counter)
+        _goal_name(name)
+        with self._lock_for(counter):
+            goal = self._find_goal(counter, name)
+            if goal is not None:
+                return goal, False
+            try:
+                reply = self.create_goal(counter, name)
+            except MetrikaError:
+                try:
+                    goal = self._find_goal(counter, name)
+                except MetrikaError:
+                    raise MetrikaError('Исход создания цели неизвестен, проверьте список целей') from None
+                if goal is None:
+                    raise
+                return goal, False  # цель есть, но создали ли ее мы, неизвестно
+            created = reply.get('goal')
+            return (created if isinstance(created, dict) else {'name': name}), True

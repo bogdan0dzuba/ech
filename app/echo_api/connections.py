@@ -40,7 +40,8 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> C
     conn.reason = None if full else "scopes_missing"
     conn.revoked_at = None
     conn.updated_at = conn.refreshed_at = now()
-    conn.check_failures = 0
+    # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)
+    conn.check_failures, conn.checked_at, conn.check_result, conn.alert_kind = 0, None, None, None
     db.commit()
     return conn
 
@@ -215,7 +216,7 @@ def revoke(db: Session, client_id) -> bool:
         .where(Connection.client_id == client_id, Connection.provider == PROVIDER, Connection.status != "revoked")
         .values(
             access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked", reason=None,
-            revoked_at=now(), updated_at=now(),
+            revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
         )
     )
     db.commit()

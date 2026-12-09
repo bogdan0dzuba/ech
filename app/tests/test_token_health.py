@@ -132,7 +132,7 @@ def test_expiry_not_extended_alerts_us_once(web, db, gw, api):
     refresh_with(gw, fresh(days=10))  # Яндекс вернул токен с тем же коротким сроком
     notes = Notes()
     assert run(gw, api, notes)["expiring"] == 1
-    assert len(notes.sent) == 1 and "истекает через" in notes.sent[0]
+    assert len(notes.sent) == 1 and "истекает (через" in notes.sent[0]
     run(gw, api, notes)
     assert len(notes.sent) == 1  # один сбой = одно оповещение
     assert conn_row(db).status == "active"  # токен еще работает: клиента не трогаем
@@ -478,7 +478,7 @@ def test_refresh_uses_short_timeout(env):
 
     with mock.patch("urllib.request.urlopen", side_effect=fake), pytest.raises(y.OAuthError):
         y.refresh("R")
-    assert seen["timeout"] == y.REFRESH_TIMEOUT <= 10
+    assert seen["timeout"] == y.REFRESH_TIMEOUT
 
 
 BOT = "123456:" + "A" * 35
@@ -577,3 +577,93 @@ def test_reconnect_during_discover_keeps_fresh_token(web, db, gw):
     web.post("/api/connections/yandex/discover", headers=H)
     c = conn_row(db)
     assert c.status == "active" and decrypt_access(c) == "RECONNECTED"
+
+
+# ---- замечания /code-review ------------------------------------------------------------------------
+
+def test_no_refresh_token_does_not_break_working_connection(web, db, gw, api):
+    """Работающий токен без refresh-токена не уходит в «нужно действие» плановым обновлением; нам «истекает»."""
+    sign_in(web)
+    set_row(db, refresh_token_enc=None, refreshed_at=now() - timedelta(days=200), expires_at=now() + timedelta(days=20))
+    refresh_with(gw, fresh())
+    notes = Notes()
+    assert run(gw, api, notes)["expiring"] == 1
+    c = conn_row(db)
+    assert c.status == "active" and gw.refreshed == 0 and "нет refresh-токена" in notes.sent[0]
+    set_row(db, expires_at=now() + timedelta(days=200))
+    assert run(gw, api)["ok"] == 1 and conn_row(db).status == "active"
+
+
+def test_unknown_expiry_is_no_data_not_zero(web, db, gw, api):
+    sign_in(web)
+    c = conn_row(db)
+    with other_session() as s:
+        assert token_health.decide(s, c.id, token_health.Result("expiring"))[0].count("срок: нет данных") == 1
+
+
+def test_our_code_error_is_reported_as_ours(web, db, gw, api):
+    sign_in(web)
+
+    def boom(token):
+        raise TypeError("ошибка в коде")
+
+    api.answer = boom
+    notes = Notes()
+    assert run(gw, api, notes)["error"] == 1
+    assert "ошибка в нашем коде" in notes.sent[0] and conn_row(db).check_failures == 0
+
+
+def test_reconnect_resets_alert_so_next_failure_is_reported(web, db, gw, api):
+    sign_in(web)
+    set_row(db, status="needs_action", reason="refresh_rejected")
+    notes = Notes()
+    run(gw, api, notes)
+    c = conn_row(db)
+    assert c.alert_kind == "needs_action"
+    conn_svc.save_tokens(db, c.client_id, c.created_by, c.provider_uid, y.Tokens("A2", "R2", 9999999999, None))
+    assert conn_row(db).alert_kind is None
+    set_row(db, status="needs_action", reason="api_rejected")  # новый сбой до следующего прогона
+    run(gw, api, notes)
+    assert len(notes.sent) == 2 and "Метрика или Вебмастер" in notes.sent[1]
+
+
+def test_long_alert_fits_and_unsent_lines_wait_for_next_run(web, db, gw, api):
+    sign_in(web)
+    for i in range(60):
+        cid = db.scalar(text("INSERT INTO client (id, name, slug, created_at) "
+                             "VALUES (gen_random_uuid(), 'x', :s, now()) RETURNING id"), {"s": "c-many%02d" % i})
+        db.execute(text("INSERT INTO connection (id, client_id, provider, provider_uid, scopes, status, reason, "
+                        "check_failures, created_at, updated_at) VALUES (gen_random_uuid(), :c, 'yandex', '1', '', "
+                        "'needs_action', 'refresh_rejected', 0, now(), now())"), {"c": cid})
+    db.commit()
+    notes = Notes()
+    run(gw, api, notes)
+    first = notes.sent[0]
+    assert len(first) <= alerts.MAX_TEXT and "придут в следующий прогон" in first
+    named = first.count("\n- c-many")
+    marked = db.scalar(text("SELECT count(*) FROM connection WHERE alert_kind = 'needs_action'"))
+    assert marked == named  # отмечены только названные в сообщении
+    run(gw, api, notes)
+    assert sum(m.count("\n- c-many") for m in notes.sent) >= named + 1
+
+
+def test_discover_retries_with_refreshed_token_before_marking(web, db, gw):
+    from echo_api.main import app
+    from echo_api.yandex_api import ApiError, get_api
+
+    class OldTokenRejected:
+        def metrika_counters(self, token):
+            if token == TOKEN:
+                raise ApiError("token_rejected")
+            return []
+
+        def webmaster_hosts(self, token):
+            return []
+
+    app.dependency_overrides[get_api] = lambda: OldTokenRejected()
+    sign_in(web)
+    refresh_with(gw, fresh())
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 200 and r.json()["metrika"]["status"] == "none"
+    c = conn_row(db)
+    assert c.status == "active" and gw.refreshed == 1 and decrypt_access(c) == "NEW-ACCESS-TOKEN"

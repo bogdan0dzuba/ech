@@ -118,6 +118,10 @@ def _host(h):
     return {"id": h["host_id"], "url": h["url"], "verified": h["verified"]}
 
 
+def _rejected(*parts):
+    return any(p.get("error") == "token_rejected" for p in parts)
+
+
 @router.post("/connections/yandex/discover")
 def discover(
     cur: Current = Depends(owner),
@@ -143,8 +147,19 @@ def discover(
         )
     metrika = _discover_part(api.metrika_counters, token, _counter)
     webmaster = _discover_part(api.webmaster_hosts, token, _host)
-    if "token_rejected" in (metrika.get("error"), webmaster.get("error")):
-        connections.mark_needs_action(db, conn, "api_rejected", used=used)
+    if _rejected(metrika, webmaster):
+        # как ежедневная проверка (решение 44): одно обновление и повтор, только потом «нужно действие»
+        try:
+            token, used = connections.refresh(db, conn, gateway, lambda c, r=used: c.access_token_enc == r)
+        except crypto.KeyUnavailable:
+            raise
+        except (connections.TemporaryError, y.OAuthError, crypto.CryptoError):
+            token = None  # временный сбой: статус не меняем; отказ refresh: статус уже выставлен; отозвано: ниже
+        if token is not None:
+            metrika = _discover_part(api.metrika_counters, token, _counter)
+            webmaster = _discover_part(api.webmaster_hosts, token, _host)
+            if _rejected(metrika, webmaster):
+                connections.mark_needs_action(db, conn, "api_rejected", used=used)
     db.refresh(conn)
     if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
         return JSONResponse({"error": "not_connected"}, status_code=409)

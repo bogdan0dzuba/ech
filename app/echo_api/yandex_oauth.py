@@ -152,7 +152,9 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
         raise OAuthError('Неверный или просроченный state') from None
 
 
-REFRESH_TIMEOUT = 10  # секунд: обновление идет под блокировкой строки подключения, держать ее долго нельзя
+# Обновление идет под блокировкой строки, но короче 20 с не делаем: если Яндекс ответит позже и уже сменил
+# refresh-токен, новый токен потеряется, а старый может стать недействительным (клиенту пришлось бы переподключаться).
+REFRESH_TIMEOUT = 20
 _APP_ERRORS = ('invalid_client', 'unauthorized_client')
 
 

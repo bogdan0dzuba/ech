@@ -65,6 +65,10 @@ def _since(conn: Connection) -> float:
 
 
 def _due(conn: Connection) -> bool:
+    """Плановое обновление. Без refresh-токена его не делаем: работающий токен не должен уходить в «нужно действие»
+    раньше срока; если срок подходит, нам приходит «истекает» (ниже), клиента переводит только настоящий отказ."""
+    if conn.refresh_token_enc is None:
+        return False
     return conns._expiring(conn, REFRESH_AHEAD) or time.time() - _since(conn) >= REFRESH_EVERY
 
 
@@ -116,8 +120,10 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
     db.refresh(conn)
     if conn.status != "active":
         return Result("revoked" if conn.status == "revoked" else "needs_action")
-    if conns._expiring(conn, REFRESH_AHEAD):  # обновили, а срок не продлился
-        left = conns._aware(conn.expires_at).timestamp() - time.time() if conn.expires_at else 0
+    if conns._expiring(conn, REFRESH_AHEAD):  # обновили, а срок не продлился, или обновить нечем
+        if conn.expires_at is None:
+            return Result("expiring")  # срок неизвестен: «нет данных», не ноль
+        left = conns._aware(conn.expires_at).timestamp() - time.time()
         return Result("expiring", max(0, int(left // 86400)))
     return Result("ok")
 
@@ -128,9 +134,9 @@ def record(db: Session, conn_id, result: Result):
         return
     if result.kind in ("ok", "expiring"):
         failures = 0
-    elif result.kind in ("unavailable", "error"):
+    elif result.kind == "unavailable":
         failures = Connection.check_failures + 1
-    else:  # app_rejected это сбой у нас, needs_action и unreadable сообщаются сразу
+    else:  # app_rejected и error это сбой у нас, needs_action и unreadable сообщаются сразу
         failures = Connection.check_failures
     db.execute(
         update(Connection)
@@ -154,9 +160,9 @@ def decide(db: Session, conn_id, result: Result):
         new = None
     elif status == "needs_action":
         new = "needs_action"
-    elif result.kind in ("expiring", "unreadable"):
+    elif result.kind in ("expiring", "unreadable", "error"):
         new = result.kind
-    elif result.kind in ("unavailable", "error"):
+    elif result.kind == "unavailable":
         new = "unavailable" if failures >= FAILS_TO_ALERT else old
     elif result.kind == "ok":
         new = None
@@ -169,9 +175,12 @@ def decide(db: Session, conn_id, result: Result):
     line = {
         None: "снова в порядке",
         "needs_action": "нужно действие: %s. Клиент видит плашку «Подключить заново»" % REASON_TEXT.get(reason, reason),
-        "expiring": "токен истекает через %s дн., Яндекс не продлил срок при обновлении" % result.days_left,
+        "expiring": "токен истекает (%s), продлить не удалось: нет refresh-токена или Яндекс не продлил срок"
+        % ("срок: нет данных" if result.days_left is None else "через %d дн." % result.days_left),
         "unreadable": "токен не расшифровывается (ключ шифрования?), статус не меняли",
-        "unavailable": "проверка не проходит %d раз подряд (Яндекс недоступен), статус не меняли" % failures,
+        "error": "ошибка в нашем коде проверки, смотрите журнал echo-token-health; статус не меняли",
+        "unavailable": "проверка не проходит %d раз подряд (Яндекс недоступен или непонятный ответ), статус не меняли"
+        % failures,
     }[new]
     return "- %s: %s" % (slug, line), old, new
 
@@ -205,7 +214,7 @@ def _run(factory, gateway, api, notify) -> Counter:
     with factory() as db:
         query = select(Connection.id).where(Connection.status != "revoked").order_by(Connection.created_at)
         ids = db.scalars(query).all()
-    lines, marks = [], []
+    items = []  # (строка или "" для тихой отметки, (id, прежний, новый))
     for conn_id in ids:
         with factory() as db:
             try:
@@ -223,19 +232,27 @@ def _run(factory, gateway, api, notify) -> Counter:
             record(db, conn_id, result)
             line, old, new = decide(db, conn_id, result)
             if line is not None:
-                marks.append((conn_id, old, new))
-                if line:
-                    lines.append(line)
+                items.append((line, (conn_id, old, new)))
+    head = ["Echo AI, подключения Яндекса:"]
     if counts["app_rejected"]:
-        lines.insert(0, "- Яндекс отклоняет наше приложение у %d подключений (invalid_client или unauthorized_client): "
-                        "проверьте YANDEX_CLIENT_SECRET и приложение на oauth.yandex.ru. Статусы клиентов не меняли."
-                     % counts["app_rejected"])
+        head.append("- Яндекс отклоняет наше приложение у %d подключений (invalid_client или unauthorized_client): "
+                    "проверьте YANDEX_CLIENT_SECRET и приложение на oauth.yandex.ru. Статусы клиентов не меняли."
+                    % counts["app_rejected"])
+    body, marks, left = list(head), [], 0
+    for line, mark in items:
+        if not line:
+            marks.append(mark)  # отметка без сообщения (клиент сам отключил)
+        elif left == 0 and len(body) - len(head) < MAX_LINES and len("\n".join(body + [line])) <= alerts.MAX_TEXT - 40:
+            body.append(line)
+            marks.append(mark)
+        else:
+            left += 1  # не вошло в сообщение: не отмечаем, попадет в следующий прогон
+    if left:
+        body.append("- и еще %d, придут в следующий прогон" % left)
     sent = True
-    if lines:
-        extra = len(lines) - MAX_LINES
-        body = lines[:MAX_LINES] + (["- и еще %d" % extra] if extra > 0 else [])
-        sent = notify("Echo AI, подключения Яндекса:\n" + "\n".join(body))
-        counts["alerts"] = len(lines)
+    if len(body) > 1:
+        sent = notify("\n".join(body))
+        counts["alerts"] = len(body) - 1
     if sent:  # не принято Telegram: отметки не ставим, сбои попадут в следующий прогон
         with factory() as db:
             for conn_id, old, new in marks:

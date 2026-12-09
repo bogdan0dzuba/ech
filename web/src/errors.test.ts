@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectErrorText, errorText, sourceErrorText } from "./errors";
+import { connectErrorText, emailErrorText, errorText, linkErrorText, sourceErrorText, waitText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 describe("тексты ошибок", () => {
@@ -17,5 +17,36 @@ describe("тексты ошибок", () => {
     expect(connectErrorText("scopes_missing")).toContain("не все права");
     expect(connectErrorText("new_code")).toContain("new_code");
     expect(connectErrorText(null)).toBeNull();
+  });
+});
+
+describe("тексты входа по почте", () => {
+  it.each(["bad_email", "consent_required", "bad_code", "code_expired", "rate_limited", "email_login_disabled", "signup_closed", "disabled", "use_yandex", "reauth_required", "same_email", "merge_needs_support", "already_linked"])("код %s: понятный текст без кода и без буквы «ё»", (c) => {
+    const t = emailErrorText(new ApiRequestError(c, 400));
+    expect(t.length).toBeGreaterThan(20);
+    expect(t).not.toContain(c);
+    expect(t).not.toMatch(/[ёЁ]/);
+  });
+  it("bad_code: число попыток и склонение", () => {
+    expect(emailErrorText(new ApiRequestError("bad_code", 400, { attempts_left: 1 }))).toContain("Осталась 1 попытка");
+    expect(emailErrorText(new ApiRequestError("bad_code", 400, { attempts_left: 3 }))).toContain("Осталось 3 попытки");
+    expect(emailErrorText(new ApiRequestError("bad_code", 400, { attempts_left: 5 }))).toContain("Осталось 5 попыток");
+    expect(emailErrorText(new ApiRequestError("bad_code", 400, { attempts_left: 0 }))).toContain("Запросите новый код");
+  });
+  it("rate_limited: время из retry_after, при его отсутствии минута", () => {
+    expect(emailErrorText(new ApiRequestError("rate_limited", 429, { retry_after: 45 }))).toContain("через 45 секунд");
+    expect(emailErrorText(new ApiRequestError("rate_limited", 429))).toContain("через минуту");
+    expect(waitText(1)).toBe("1 секунду");
+    expect(waitText(120)).toBe("2 минуты");
+    expect(waitText(21)).toBe("21 секунду");
+  });
+  it("остальное уходит в общий разбор", () => {
+    expect(emailErrorText(new ApiRequestError("network", 0))).toContain("Нет связи");
+    expect(emailErrorText(new Error("x"))).toContain("Не получилось");
+  });
+  it("возврат с привязки Яндекс ID: известные и неизвестные коды", () => {
+    expect(linkErrorText("merge_needs_support")).toContain("объединим вручную");
+    expect(linkErrorText("new")).toContain("new");
+    expect(linkErrorText(null)).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import logging
 import uuid
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select, text
@@ -115,25 +115,55 @@ def _admin_routes():
 
 def _call(c, route, headers=H):
     path, method = route
-    path = path.replace("{key_id}", "00000000-0000-0000-0000-000000000000")
-    return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH") else None)
+    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}"):
+        path = path.replace(name, "00000000-0000-0000-0000-000000000000")
+    return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
 
-def test_route_matrix_anonymous_client_admin(admin, db, gw, fetcher):
-    """Каждый маршрут /api/admin/*: аноним 401, клиент 403, админ проходит проверку роли."""
+ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
+              ("/api/admin/telegram-bot", "GET")}  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
+SUPER_ONLY = {
+    ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
+    ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
+    ("/api/admin/admins/{user_id}/sections", "PUT"),
+    ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
+    ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
+    ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
+}
+
+
+def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys",)):
+    """Обычный admin (не super_admin): вошел клиентом, роль выдана в базе."""
+    c = client_user(gw, uid, login)
+    db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = :u"), {"u": uid})
+    if sections:
+        db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) SELECT id, s, now() FROM app_user, "
+                        "unnest(CAST(:s AS text[])) AS s WHERE yandex_uid = :u"), {"u": uid, "s": list(sections)})
+    db.commit()
+    return c
+
+
+def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
+    """Каждый маршрут /api/admin/*: аноним 401, клиент 403 admin_only, admin проходит только чтение ключей,
+    остальное 403 super_admin_only; super_admin проходит проверку роли везде."""
     routes = _admin_routes()
-    assert set(routes) == {
-        ("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"),
-        ("/api/admin/ai-keys/{key_id}", "DELETE"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
-        ("/api/admin/telegram-bot", "GET"), ("/api/admin/telegram-bot", "PUT"),  # бот уведомлений (решение 51)
-        ("/api/admin/telegram-bot", "DELETE"),
-    }, "новый маршрут админки: добавьте его в матрицу и в тест"
+    assert set(routes) == ADMIN_READ | SUPER_ONLY, "новый маршрут админки: добавьте его в матрицу и в тест"
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)
+    staff = staff_user(gw, db)
+    closed = staff_user(gw, db, "4004", "anna", sections=())
     for route in routes:
+        r = _call(closed, route)
+        expected = "super_admin_only" if route in SUPER_ONLY else "section_closed"
+        assert (r.status_code, r.json()) == (403, {"error": expected}), route
         assert _call(anon, route).status_code == 401, route
         r = _call(other, route)
         assert (r.status_code, r.json()) == (403, {"error": "admin_only"}), route
+        r = _call(staff, route)
+        if route in SUPER_ONLY:
+            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        else:
+            assert r.status_code not in (401, 403), route
         assert _call(admin, route).status_code not in (401, 403), route
 
 
@@ -143,7 +173,12 @@ def test_admin_route_without_guard_is_detected():
     leaky.add_api_route("/leak", lambda: {"ok": True})
     bare.include_router(leaky)
     bare.include_router(admin_routes.router)
-    assert admin_routes.guarded(bare) == ["/api/admin/leak"]
+    # только require_admin мало: такой маршрут открыт любому admin без раздела (решение 52)
+    wide = APIRouter(prefix="/api/admin", dependencies=[Depends(admin_routes.require_admin)])
+    wide.add_api_route("/wide", lambda: {"ok": True})
+    wide.add_api_route("/narrow", lambda: {"ok": True}, dependencies=[Depends(admin_routes.require_section("finance"))])
+    bare.include_router(wide)
+    assert admin_routes.guarded(bare) == ["/api/admin/leak", "/api/admin/wide"]
     assert admin_routes.guarded(app) == []
 
 
@@ -570,17 +605,25 @@ def test_concurrent_create_and_delete_primary_keep_one_primary(admin, db):
 # ---- проверки 1 и 2 к PR 144 --------------------------------------------------------------------
 
 def test_route_matrix_plain_admin_role(admin, db, gw):
-    """Вторая роль из ADMIN_ROLES (admin, не super_admin) тоже проходит все маршруты админки."""
+    """Роль admin (не super_admin): ключи только читает и проверяет, остальное super_admin_only (решение 52,
+    уточняет 48)."""
     db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) "
+                    "SELECT id, 'ai_keys', now() FROM app_user"))
     db.commit()
     for route in _admin_routes():
-        assert _call(admin, route).status_code not in (401, 403), route
-    assert create(admin).status_code == 201
+        r = _call(admin, route)
+        if route in SUPER_ONLY:
+            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        else:
+            assert r.status_code not in (401, 403), route
+    assert create(admin).json() == {"error": "super_admin_only"}
 
 
 def test_super_admin_grant_is_audited(admin, db):
     rows = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.actor_role, PlatformAuditLog.detail)).all()
-    assert rows == [("role.grant_super_admin", "system", {"reason": "owner_login", "previous": "client"})]
+    assert rows == [("role.grant_super_admin", "system",
+                     {"reason": "owner_login", "source": "env", "previous": "client"})]
     admin.post("/auth/logout", headers=H)
     from helpers import sign_in as again
 

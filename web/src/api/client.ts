@@ -1,5 +1,11 @@
 import {
   ApiRequestError,
+  type ApiErrorData,
+  type AdminGrantResult,
+  type AdminInvite,
+  type AdminTeam,
+  type AdminSection,
+  type AdminUser,
   type Api,
   type ArticleDecision,
   type AiKey,
@@ -12,10 +18,15 @@ import {
   type Brief,
   type BriefData,
   type DiscoverResponse,
+  type AuthMethods,
+  type EmailCodeSent,
   type Me,
   type Site,
   type SiteInput,
   type SiteProbe,
+  type SignupAllowItem,
+  type SignupMode,
+  type SignupSettings,
 } from "./types";
 import { emitUnauthorized } from "./events";
 
@@ -34,7 +45,15 @@ export function normalizeMe(raw: unknown): Me {
   const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   // Нет клиента: пространство не создано, выдумывать пустого клиента нельзя.
   if (!r || typeof r.client !== "object" || r.client === null) throw new ApiRequestError("no_client", 403);
-  const { platform_role: userRole, ...user } = (r.user ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const { platform_role: userRole, ...rawUser } = (r.user ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  // Старый ответ без email и yandex_linked: вход был только через Яндекс.
+  const yandexLogin = typeof rawUser.yandex_login === "string" && rawUser.yandex_login !== "" ? rawUser.yandex_login : null;
+  const user = {
+    ...rawUser,
+    yandex_login: yandexLogin,
+    email: typeof rawUser.email === "string" && rawUser.email !== "" ? rawUser.email : null,
+    yandex_linked: typeof rawUser.yandex_linked === "boolean" ? rawUser.yandex_linked : yandexLogin !== null,
+  };
   const { role: clientRole, ...client } = (r.client ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   return {
     user: user as Me["user"],
@@ -44,11 +63,14 @@ export function normalizeMe(raw: unknown): Me {
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
+    // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
+    admin_sections: stringList(r.admin_sections),
   };
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /**
  * Приводит запись ключа ИИ к типу AiKey. Копирует только известные поля: даже если сервер по ошибке пришлет
@@ -89,6 +111,75 @@ export function normalizeAiKeyCheck(raw: unknown): AiKeyCheck {
   return { item: normalizeAiKey(r.item), models };
 }
 
+const posInt = (v: unknown, fallback: number): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback);
+function normalizeCodeSent(raw: unknown): EmailCodeSent {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  return { resend_after: posInt(r.resend_after, 60), expires_in: posInt(r.expires_in, 900) };
+}
+const asObj = (raw: unknown): Record<string, unknown> => {
+  if (!raw || typeof raw !== "object") throw new ApiRequestError("bad_response", 502);
+  return raw as Record<string, unknown>;
+};
+const reqId = (v: unknown): string => {
+  if (typeof v !== "string" && typeof v !== "number") throw new ApiRequestError("bad_response", 502);
+  return String(v);
+};
+
+export function normalizeAdminUser(raw: unknown): AdminUser {
+  const r = asObj(raw);
+  return {
+    id: reqId(r.id),
+    login: str(r.login),
+    display_name: str(r.display_name),
+    platform_role: r.platform_role === "super_admin" ? "super_admin" : "admin",
+    last_login_at: strOrNull(r.last_login_at),
+    is_me: r.is_me === true,
+    sections: stringList(r.sections),
+  };
+}
+export function normalizeAdminSection(raw: unknown): AdminSection | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.key !== "string" || !r.key) return null;
+  return { key: r.key, label: str(r.label, r.key), hint: str(r.hint), default_for_admin: r.default_for_admin === true, grantable: r.grantable === true };
+}
+export function normalizeAdminInvite(raw: unknown): AdminInvite {
+  const r = asObj(raw);
+  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at) };
+}
+export function normalizeAdminTeam(raw: unknown): AdminTeam {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return {
+    items: r.items.map(normalizeAdminUser),
+    invites: Array.isArray(r.invites) ? r.invites.map(normalizeAdminInvite) : [],
+    catalog: Array.isArray(r.catalog) ? r.catalog.map(normalizeAdminSection).filter((x): x is AdminSection => x !== null) : [],
+    fresh_until: strOrNull(r.fresh_until),
+  };
+}
+export function normalizeAdminGrant(raw: unknown): AdminGrantResult {
+  const r = asObj(raw);
+  if (r.result === "granted") return { result: "granted", item: normalizeAdminUser(r.item) };
+  if (r.result === "invited") return { result: "invited", invite: normalizeAdminInvite(r.invite) };
+  throw new ApiRequestError("bad_response", 502);
+}
+export function normalizeSignupItem(raw: unknown): SignupAllowItem {
+  const r = asObj(raw);
+  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), used_at: strOrNull(r.used_at) };
+}
+export function normalizeSignup(raw: unknown): SignupSettings {
+  const r = asObj(raw);
+  if (r.mode !== "closed" && r.mode !== "allowlist" && r.mode !== "open") throw new ApiRequestError("bad_response", 502);
+  const count = typeof r.server_allowlist_count === "number" && Number.isFinite(r.server_allowlist_count) && r.server_allowlist_count > 0 ? Math.floor(r.server_allowlist_count) : 0;
+  return {
+    mode: r.mode as SignupMode,
+    mode_source: r.mode_source === "server" ? "server" : "interface",
+    server_allowlist_count: count,
+    allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
+    fresh_until: strOrNull(r.fresh_until),
+  };
+}
+
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
@@ -109,13 +200,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     if (res.status === 401) emitUnauthorized();
     if (!res.ok) {
       let code = `http_${res.status}`;
+      const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown };
         if (typeof j.error === "string") code = j.error;
+        if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
+        if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
       } catch {
         /* тело не JSON: остается код по статусу */
       }
-      throw new ApiRequestError(code, res.status);
+      throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
     return (await res.json()) as T;
@@ -125,6 +219,29 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   return {
     startLogin: async () => {
       const r = await must<{ url?: unknown }>("POST", "/auth/yandex/start", { consent: true });
+      if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
+    },
+    authMethods: async (): Promise<AuthMethods> => {
+      // Любой сбой (сеть, не тот ответ): показываем только Яндекс, форму почты не выдумываем.
+      try {
+        const r = await call<{ yandex?: unknown; email?: unknown }>("GET", "/auth/methods");
+        return { yandex: true, email: r?.email === true };
+      } catch {
+        return { yandex: true, email: false };
+      }
+    },
+    startEmailLogin: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/auth/email/start", { email, consent: true })),
+    verifyEmailLogin: async (code: string) => {
+      await must("POST", "/auth/email/verify", { code });
+    },
+    startAccountEmail: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/api/account/email/start", { email })),
+    verifyAccountEmail: async (code: string) => {
+      const r = await must<{ merged?: unknown }>("POST", "/api/account/email/verify", { code });
+      return { merged: r?.merged === true };
+    },
+    linkYandex: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/api/account/yandex/link");
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
@@ -159,5 +276,20 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
+    grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
+    setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
+    revokeAdmin: async (userId: string) => {
+      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
+    },
+    cancelAdminInvite: async (inviteId: string) => {
+      await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
+    },
+    getSignup: async () => normalizeSignup(await must<unknown>("GET", "/api/admin/signup")),
+    setSignupMode: async (mode: SignupMode) => normalizeSignup(await must<unknown>("PUT", "/api/admin/signup", { mode })),
+    addSignupLogin: async (login: string) => normalizeSignupItem(await must<unknown>("POST", "/api/admin/signup/allowlist", { login: login })),
+    removeSignupLogin: async (id: string) => {
+      await call("DELETE", `/api/admin/signup/allowlist/${encodeURIComponent(id)}`);
+    },
   };
 }

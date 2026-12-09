@@ -9,16 +9,18 @@ import { reconnectNotice } from "../setup";
 import { ReconnectBanner } from "./Layout";
 
 const base: Me = {
-  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan" },
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "К", slug: "k" },
   platform_role: "client",
   membership_role: "owner",
+  admin_sections: [],
   connections: [],
   site: null,
 };
 const withYa = (c: Partial<Connection>, role: Me["membership_role"] = "owner"): Me => ({
   ...base,
   membership_role: role,
+  admin_sections: [],
   connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null, ...c }],
 });
 const assign = vi.fn();

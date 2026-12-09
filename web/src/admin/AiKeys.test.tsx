@@ -7,6 +7,7 @@ import { ApiRequestError, type AiKey, type AiKeyCheck, type Api, type Me } from 
 import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
 import AdminApp from "./AdminApp";
 import AiKeys from "./AiKeys";
+import { aiKeyErrorText } from "./aiKeys";
 
 const SECRET = "sk-TOPSECRET-9876abcd";
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
@@ -41,11 +42,11 @@ function makeApi(over: Record<string, unknown> = {}, items: AiKey[] = [k1], fres
   } as unknown as Api & Mocked;
 }
 
-async function show(api: Api) {
+async function show(api: Api, canEdit = true) {
   render(
     <ApiProvider api={api}>
       <MemoryRouter>
-        <AiKeys />
+        <AiKeys canEdit={canEdit} />
       </MemoryRouter>
     </ApiProvider>,
   );
@@ -76,16 +77,65 @@ describe("экран «Ключи ИИ»", () => {
     expect(key.getAttribute("spellcheck")).toBe("false");
   });
 
-  it("показывает карточку: маска, статус, «модель есть в списке шлюза», «нет данных» вместо нуля", async () => {
+  it("карточка короткая: только известное, статус одним словом", async () => {
     await show(makeApi({}, [k1, { ...k1, id: "k2", name: "Запасной", is_primary: false, status: "unchecked", checked_at: null, models_count: null, model_found: null, key_hint: "" }]));
     const a = within(screen.getByRole("article", { name: "Шлюз ИИ" }));
     expect(a.getByText("…a1b2")).toBeTruthy();
     expect(a.getByText("Основной")).toBeTruthy();
-    expect(a.getByText("да")).toBeTruthy();
+    expect(a.getByText("Ключ работает")).toBeTruthy();
+    expect(a.queryByText("Проверка")).toBeNull(); // при «работает» строки с причиной нет
     const b = within(screen.getByRole("article", { name: "Запасной" }));
-    expect(b.getByText("не проверен")).toBeTruthy();
-    expect(b.getAllByText("нет данных").length).toBeGreaterThanOrEqual(2);
-    expect(b.getByText(/маски нет/)).toBeTruthy();
+    expect(b.getByText("Не проверен")).toBeTruthy();
+    expect(b.queryByText("Ключ")).toBeNull(); // маски нет: строки тоже нет
+    const text = document.body.textContent ?? "";
+    for (const gone of ["нет данных", "Моделей у шлюза", "Модель есть в списке шлюза", "маски нет", "Иван Петров"]) expect(text).not.toContain(gone);
+  });
+
+  it("ключ не подтвержден: короткая причина, подробности спрятаны в «Подробнее»", async () => {
+    const k = { ...k1, model: "", status: "unverified" as const, check_error: "models_public", model_found: null, models_count: 628 };
+    await show(makeApi({}, [k]));
+    const a = within(screen.getByRole("article", { name: "Шлюз ИИ" }));
+    expect(a.getByText("Не подтвержден")).toBeTruthy();
+    const summary = a.getByText("Адрес работает, ключ проверится при первом запросе");
+    const details = summary.closest("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("без ключа");
+    expect(a.queryByText(/628/)).toBeNull();
+  });
+
+  it("модель не выбрана: кнопка «Выбрать модель» открывает форму и загружает список шлюза", async () => {
+    const k = { ...k1, model: "", status: "unverified" as const, check_error: "models_public", model_found: null };
+    const api = makeApi({}, [k]);
+    api.checkAiKey.mockResolvedValue({ item: k, models: ["google/gemini-3.8-flash", "openai/gpt-5"] });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Выбрать модель для «Шлюз ИИ»" }));
+    await waitFor(() => expect(api.checkAiKey).toHaveBeenCalledWith("k1"));
+    const input = await screen.findByLabelText("Модель");
+    await waitFor(() => expect(document.getElementById(input.getAttribute("list") ?? "none")?.querySelectorAll("option")).toHaveLength(2));
+    expect(screen.getByText(/например gemini/)).toBeTruthy();
+  });
+
+  it("пока открыта форма, «Выбрать модель» не показывается и введенное не теряется", async () => {
+    const k = { ...k1, model: "" };
+    await show(makeApi({}, [k]));
+    await userEvent.click(screen.getByRole("button", { name: "Изменить «Шлюз ИИ»" }));
+    await userEvent.type(screen.getByLabelText("Ключ"), SECRET);
+    expect(screen.queryByRole("button", { name: "Выбрать модель для «Шлюз ИИ»" })).toBeNull();
+    expect((screen.getByLabelText("Ключ") as HTMLInputElement).value).toBe(SECRET);
+  });
+
+  it("список моделей не получен: причина видна, а не молчаливая смена статуса", async () => {
+    const k = { ...k1, model: "" };
+    const api = makeApi({}, [k]);
+    api.checkAiKey.mockResolvedValue({ item: { ...k, status: "failed", check_error: "unreachable" }, models: [] });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Выбрать модель для «Шлюз ИИ»" }));
+    await screen.findByText(/Список моделей «Шлюз ИИ» не получен: Шлюз недоступен/);
+  });
+
+  it("выбранной модели нет у шлюза: так и сказано рядом с моделью", async () => {
+    await show(makeApi({}, [{ ...k1, model_found: false }]));
+    expect(screen.getByText(/нет в списке шлюза/)).toBeTruthy();
   });
 
   it("после сохранения ключа его нет ни в DOM, ни в полях, ни в хранилищах, ни в консоли, ни в адресе", async () => {
@@ -105,7 +155,8 @@ describe("экран «Ключи ИИ»", () => {
 
     await waitFor(() => expect(api.checkAiKey).toHaveBeenCalledWith("k9"));
     expect(api.createAiKey).toHaveBeenCalledWith({ name: "Шлюз ИИ", base_url: "https://api-llm.beget.com/v1", model: "gpt-4o-mini", key: SECRET, is_primary: true });
-    await screen.findByText(/Проверка прошла/);
+    await screen.findByText("…abcd");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).hasAttribute("disabled")).toBe(false));
     // ключ нигде не остался
     expect(document.body.innerHTML).not.toContain(SECRET);
     expect(document.body.innerHTML).not.toContain("TOPSECRET");
@@ -132,7 +183,7 @@ describe("экран «Ключи ИИ»", () => {
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и проверить" }));
     await waitFor(() => expect(api.checkAiKey).toHaveBeenCalled());
     expect(api.updateAiKey).toHaveBeenCalledWith("k1", { key: SECRET });
-    await screen.findByText(/Проверка прошла/);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).hasAttribute("disabled")).toBe(false));
     expect(document.body.innerHTML).not.toContain("TOPSECRET");
     await userEvent.click(screen.getByRole("button", { name: "Изменить «Шлюз ИИ»" }));
     expect((screen.getByLabelText("Ключ") as HTMLInputElement).value).toBe("");
@@ -189,8 +240,9 @@ describe("экран «Ключи ИИ»", () => {
     api.checkAiKey.mockResolvedValue({ item: { ...k1, status: "failed", check_error: "unauthorized", model_found: null, models_count: null }, models: [] });
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }));
-    await screen.findByText(/Проверка «Шлюз ИИ» не прошла/);
-    expect(screen.getAllByText(/Шлюз отклонил ключ/).length).toBeGreaterThanOrEqual(1);
+    await screen.findByText("Шлюз отклонил ключ");
+    expect(screen.getByText("Ошибка")).toBeTruthy();
+    expect(screen.queryByText(/не прошла/)).toBeNull(); // без плашки, повторяющей статус
     expect(document.body.textContent).not.toMatch(/\bunauthorized\b/);
   });
 
@@ -213,7 +265,8 @@ describe("экран «Ключи ИИ»", () => {
     api.checkAiKey.mockResolvedValue(checkOk(k1));
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }));
-    await screen.findByText(/Проверка прошла/);
+    await waitFor(() => expect(api.checkAiKey).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).hasAttribute("disabled")).toBe(false));
     await userEvent.click(screen.getByRole("button", { name: "Изменить «Шлюз ИИ»" }));
     const input = screen.getByLabelText("Модель");
     const list = document.getElementById(input.getAttribute("list") ?? "none");
@@ -253,12 +306,90 @@ describe("экран «Ключи ИИ»", () => {
   });
 });
 
+describe("экран «Ключи ИИ» для обычного админа", () => {
+  it("видны карточка и «Проверить», кнопок добавления, изменения и удаления нет, есть подпись", async () => {
+    await show(makeApi(), false);
+    expect(screen.getByText("Менять ключи может только суперадмин.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Изменить/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Удалить/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Добавить ключ" })).toBeNull();
+    expect(screen.queryByLabelText("Ключ")).toBeNull();
+    expect(screen.getByText("…a1b2")).toBeTruthy();
+  });
+
+  it("пустой список: формы добавления нет", async () => {
+    await show(makeApi({}, []), false);
+    expect(screen.getByText("Ключей пока нет")).toBeTruthy();
+    expect(screen.queryByLabelText("Ключ")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Добавить/ })).toBeNull();
+  });
+
+  it("без свежего входа плашки про вход нет: админу менять нечего", async () => {
+    await show(makeApi({}, [k1], null), false);
+    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+  });
+
+  it("«Проверить» работает", async () => {
+    const api = makeApi();
+    api.checkAiKey.mockResolvedValue(checkOk(k1));
+    await show(api, false);
+    await userEvent.click(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }));
+    await waitFor(() => expect(api.checkAiKey).toHaveBeenCalledWith("k1"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByRole("button", { name: /Выбрать модель/ })).toBeNull(); // выбирать модель может только суперадмин
+  });
+
+  it("маршрут: админ получает экран без кнопок изменения, суперадмин с ними", async () => {
+    for (const [role, edit] of [
+      ["admin", false],
+      ["super_admin", true],
+    ] as const) {
+      const api = makeApi({ me: vi.fn().mockResolvedValue({ user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, platform_role: role, membership_role: "owner", admin_sections: role === "admin" ? ["ai_keys"] : [], connections: [], site: null }) });
+      const { unmount } = render(
+        <ApiProvider api={api}>
+          <SessionProvider>
+            <MemoryRouter initialEntries={["/admin/ai-keys"]}>
+              <Routes>
+                <Route element={<RequireAuth />}>
+                  <Route path="admin/*" element={<RequireAdmin />}>
+                    <Route path="*" element={<AdminApp />} />
+                  </Route>
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </SessionProvider>
+        </ApiProvider>,
+      );
+      await screen.findByText("Шлюз ИИ");
+      expect(screen.queryByRole("button", { name: "Изменить «Шлюз ИИ»" }) !== null).toBe(edit);
+      unmount();
+    }
+  });
+
+  it("super_admin_only на сохранении объяснен по-русски", () => {
+    expect(aiKeyErrorText(new ApiRequestError("super_admin_only", 403))).toBe("Менять ключи может только суперадмин.");
+  });
+
+  it("section_closed от сервера: «Суперадмин не открыл вам этот раздел.» в тексте и экран «Раздел закрыт»", async () => {
+    expect(aiKeyErrorText(new ApiRequestError("section_closed", 403))).toBe("Суперадмин не открыл вам этот раздел.");
+    const api = makeApi({ listAiKeys: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    render(
+      <ApiProvider api={api}>
+        <AiKeys canEdit={false} />
+      </ApiProvider>,
+    );
+    await screen.findByText("Раздел закрыт");
+  });
+});
+
 describe("маршрут админки", () => {
   const me = (role: Me["platform_role"]): Me => ({
-    user: { id: "u", display_name: "Иван", yandex_login: "ivan" },
+    user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
     client: { id: "c", name: "К", slug: "k" },
     platform_role: role,
     membership_role: "owner",
+    admin_sections: [],
     connections: [],
     site: null,
   });

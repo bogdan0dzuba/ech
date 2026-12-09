@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import ai_keys, crypto
+from echo_api import access, ai_keys, crypto
 from echo_api import auth_service as svc
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
@@ -22,7 +22,7 @@ from echo_api.models import AppUser, PlatformSecret, now
 from echo_api.notify import bot as notify_bot
 
 ADMIN_ROLES = ("admin", "super_admin")
-FRESH_LOGIN = timedelta(minutes=10)  # изменения ключей только в первые 10 минут после входа (ADMIN.md, правило 5)
+FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
 
 
 class Admin:
@@ -53,8 +53,34 @@ def fresh_until(sess):
     return until if until > now() else None
 
 
-def require_fresh(admin: Admin = Depends(require_admin)) -> Admin:
-    """Повторный вход вместо пароля (вход через Яндекс ID, решение 29): менять ключи можно только со свежей сессией."""
+def require_super(admin: Admin = Depends(require_admin)) -> Admin:
+    """Только super_admin: роли, допуск регистрации, изменение ключей ИИ (решение 52). Проверка после require_admin,
+    поэтому клиент получает admin_only, а admin получает super_admin_only."""
+    if admin.user.platform_role != "super_admin":
+        raise HTTPException(403, "super_admin_only")
+    return admin
+
+
+def require_section(key: str):
+    """Раздел админки: super_admin проходит всегда, admin только с открытым ему разделом (решение 52)."""
+    if key not in access.SECTION_KEYS:
+        raise ValueError(key)
+
+    def dependency(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
+        if admin.user.platform_role != "super_admin" and key not in access.sections_of(db, admin.user):
+            raise HTTPException(403, "section_closed")
+        return admin
+
+    dependency.__name__ = f"require_section_{key}"
+    dependency.role_guard = True
+    return dependency
+
+
+require_ai_keys = require_section("ai_keys")
+
+
+def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
+    """Повторный вход вместо пароля (вход через Яндекс ID, решение 29): изменения только со свежей сессией."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin
@@ -74,14 +100,23 @@ def api_routes(app):
 
 
 def guarded(app) -> list[str]:
-    """Маршруты /api/admin/*, которые не проходят require_admin. Пустой список = все защищены."""
+    """Маршруты /api/admin/*, которые не проходят require_admin и вторую проверку: раздел (require_section) или
+    super_admin (require_super). Иначе новый маршрут открылся бы любому admin (решение 52). Пустой список = все
+    защищены."""
     def deps(dependant):
         for d in dependant.dependencies:
             yield d.call
             yield from deps(d)
 
-    return [path for path, _, dependant in api_routes(app)
-            if path.startswith("/api/admin") and require_admin not in set(deps(dependant))]
+    bad = []
+    for path, _, dependant in api_routes(app):
+        if not path.startswith("/api/admin"):
+            continue
+        calls = set(deps(dependant))
+        narrowed = require_super in calls or any(getattr(c, "role_guard", False) for c in calls)
+        if require_admin not in calls or not narrowed:
+            bad.append(path)
+    return bad
 
 
 class KeyIn(BaseModel):
@@ -147,7 +182,7 @@ def _save(db: Session, response: Response, action) -> dict | None:
 
 
 @router.get("/ai-keys")
-def list_keys(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)):
+def list_keys(admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db)):
     rows = ai_keys.listing(db)
     until = fresh_until(admin.session)
     names = _names(db, rows)
@@ -155,7 +190,7 @@ def list_keys(admin: Admin = Depends(require_admin), db: Session = Depends(get_d
 
 
 @router.post("/ai-keys", status_code=201)
-def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_fresh),
+def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_super_fresh),
                db: Session = Depends(get_db)):
     made = []
     ai_keys.lock_kind(db)
@@ -171,7 +206,7 @@ def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_f
 
 
 @router.patch("/ai-keys/{key_id}")
-def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_fresh),
+def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_super_fresh),
                db: Session = Depends(get_db)):
     ai_keys.lock_kind(db)
     row = _row(db, key_id, lock=True)
@@ -187,7 +222,7 @@ def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = D
 
 
 @router.delete("/ai-keys/{key_id}", status_code=204)
-def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_fresh),
+def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
                db: Session = Depends(get_db)):
     ai_keys.lock_kind(db)
     row = _row(db, key_id, lock=True)
@@ -201,7 +236,7 @@ def get_fetcher():
 
 
 @router.post("/ai-keys/{key_id}/check")
-def run_check(key_id: str, response: Response, admin: Admin = Depends(require_admin),
+def run_check(key_id: str, response: Response, admin: Admin = Depends(require_ai_keys),
               db: Session = Depends(get_db), fetcher=Depends(get_fetcher)):
     """Проверить ключ запросом GET {base_url}/models. Не чаще раза в 10 секунд на ключ."""
     row = _row(db, key_id)
@@ -244,14 +279,15 @@ def get_notify_transport():
 
 
 @router.get("/telegram-bot")
-def bot_info(response: Response, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
-             transport=Depends(get_notify_transport)):
-    """Настроен ли бот, его имя, последние 4 знака токена и состояние webhook (getWebhookInfo). Токена нет."""
+def bot_info(response: Response, admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db),
+             settings: Settings = Depends(get_settings), transport=Depends(get_notify_transport)):
+    """Настроен ли бот, его имя, последние 4 знака токена и состояние webhook (getWebhookInfo). Токена нет.
+    Видит раздел «Ключи ИИ» (ключи компании, решение 52); менять токен может только super_admin со свежим входом."""
     return notify_bot.info(db, settings.api_origin, transport)
 
 
 @router.put("/telegram-bot")
-def bot_set(body: BotIn, response: Response, admin: Admin = Depends(require_fresh), db: Session = Depends(get_db),
+def bot_set(body: BotIn, response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
             settings: Settings = Depends(get_settings), transport=Depends(get_notify_transport)):
     """Токен бота: формат, getMe, запись зашифрованно, setWebhook. Сбой setWebhook: токен сохранен, статус failed."""
     try:
@@ -262,7 +298,7 @@ def bot_set(body: BotIn, response: Response, admin: Admin = Depends(require_fres
 
 
 @router.delete("/telegram-bot")
-def bot_remove(admin: Admin = Depends(require_fresh), db: Session = Depends(get_db),
+def bot_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
                transport=Depends(get_notify_transport)):
     """deleteWebhook и удаление токена: все сводки стоят (бот не настроен)."""
     notify_bot.remove(db, admin.user, transport)

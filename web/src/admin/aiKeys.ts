@@ -84,11 +84,38 @@ const CHECK_ERRORS: Record<string, string> = {
   models_public:
     "Адрес верный, список моделей получен, но шлюз отдает его и без ключа, поэтому сам ключ так не проверить. Он проверится при первом запросе к модели.",
 };
+/** Та же причина одной короткой фразой для карточки; полный текст в «Подробнее». */
+const CHECK_SHORT: Record<string, string> = {
+  unauthorized: "Шлюз отклонил ключ",
+  not_found: "По адресу нет списка моделей",
+  unreachable: "Шлюз недоступен",
+  tls: "Ошибка защищенного соединения",
+  timeout: "Шлюз не ответил вовремя",
+  blocked_address: "Адрес внутренний, запрос запрещен",
+  bad_response: "Ответ не похож на OpenAI-совместимый",
+  key_unreadable: "Ключ не расшифровался, вставьте заново",
+  models_public: "Адрес работает, ключ проверится при первом запросе",
+  no_models: "шлюз вернул пустой список",
+};
+export function checkShortText(code: string | null): string {
+  if (!code) return "Причина не указана";
+  return CHECK_SHORT[code] ?? `Незнакомый ответ проверки (код: ${code.slice(0, 40)})`;
+}
+
+/** Статус ключа одним словом для значка карточки. */
+export function statusLabel(status: string): { tone: "ok" | "warn" | "crit" | undefined; label: string } {
+  if (status === "ok") return { tone: "ok", label: "Ключ работает" };
+  if (status === "failed") return { tone: "crit", label: "Ошибка" };
+  if (status === "unverified") return { tone: "warn", label: "Не подтвержден" };
+  return { tone: undefined, label: "Не проверен" };
+}
+
 export function checkErrorText(code: string | null): string {
-  if (!code) return "причина не указана";
+  if (!code) return "Причина не указана.";
   return CHECK_ERRORS[code] ?? `Проверка не прошла (код: ${code.slice(0, 40)}).`;
 }
 
+export const SECTION_CLOSED_TEXT = "Суперадмин не открыл вам этот раздел.";
 export const REAUTH_TEXT = "Для изменения ключей войдите заново.";
 
 /** Ошибка запроса к админке ключей по-русски. Тело ответа и сам ключ не показываем. */
@@ -97,6 +124,10 @@ export function aiKeyErrorText(e: unknown): string {
     switch (e.code) {
       case "admin_only":
         return "Раздел только для администраторов.";
+      case "super_admin_only":
+        return "Менять ключи может только суперадмин.";
+      case "section_closed":
+        return SECTION_CLOSED_TEXT;
       case "reauth_required":
         return REAUTH_TEXT;
       case "bad_base_url":
@@ -137,6 +168,7 @@ export function aiKeyErrorText(e: unknown): string {
 }
 
 export const isReauth = (e: unknown) => e instanceof ApiRequestError && e.code === "reauth_required";
+export const isSectionClosed = (e: unknown) => e instanceof ApiRequestError && e.code === "section_closed";
 export const isAdminOnly = (e: unknown) => e instanceof ApiRequestError && e.code === "admin_only";
 
 /** Дата и время ISO в вид «08.12.2026, 15:00 МСК». Нет данных = «нет данных». */

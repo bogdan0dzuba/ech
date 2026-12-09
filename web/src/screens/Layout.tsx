@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
 import { beginConnect } from "../auth/login";
+import { hasSection } from "../roles";
 import { useApi } from "../api/context";
 import { errorText } from "../errors";
 import { reconnectNotice } from "../setup";
@@ -32,6 +33,10 @@ export interface NavItem {
   icon: ReactElement;
   end?: boolean;
   short?: string;
+  /** Пункт только для суперадмина: админ его не видит. */
+  superOnly?: boolean;
+  /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
+  section?: string;
 }
 
 /** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
@@ -45,14 +50,15 @@ export const CLIENT_NAV: NavItem[] = [
 
 /** Раздел админки: другой цвет и значок «Админ». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
-  { to: "/admin/finance", label: "Финансы", icon: ICONS.money },
-  { to: "/admin/users", label: "Пользователи", icon: ICONS.users },
-  { to: "/admin/audit", label: "Журнал", icon: ICONS.log },
-  { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key },
+  { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
+  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
+  { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
+  { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key, section: "ai_keys" },
 ];
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
+  const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
   return (
     <nav className="nav" aria-label="Разделы кабинета">
       {CLIENT_NAV.map((it) => (
@@ -61,13 +67,13 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           {it.label}
         </NavLink>
       ))}
-      {isAdmin(me.platform_role) && ADMIN_NAV.length > 0 && (
+      {isAdmin(me.platform_role) && adminItems.length > 0 && (
         <div className="nav-admin" role="group" aria-label="Админка">
           <div className="nav-title">
             <span>Админка</span>
             <AdminBadge />
           </div>
-          {ADMIN_NAV.map((it) => (
+          {adminItems.map((it) => (
             <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => `admin ${isActive ? "active" : ""}`}>
               {it.icon}
               {it.label}
@@ -122,7 +128,7 @@ export default function Layout() {
         <Nav />
         <div style={{ marginTop: "auto" }} className="stack" >
           {IS_MOCK && <DemoTag label="Демо-режим" />}
-          <span className="xs muted">{me.user.display_name} · {me.user.yandex_login}</span>
+          <span className="xs muted">{[me.user.display_name, me.user.yandex_login ?? me.user.email].filter(Boolean).join(" · ")}</span>
           <button className="btn sm" onClick={() => void signOut()}>
             Выйти
           </button>

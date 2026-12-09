@@ -104,8 +104,146 @@ describe("форма /api/me", () => {
     expect(me.membership_role).toBe("member");
     expect(me.site).toBeNull();
   });
+  it("admin_sections: список строк берется как есть, нет поля или не список = пусто", () => {
+    const raw = { ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" } };
+    expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: ["finance", "ai_keys"] }).admin_sections).toEqual(["finance", "ai_keys"]);
+    expect(normalizeMe({ ...raw, platform_role: "super_admin", admin_sections: [] }).admin_sections).toEqual([]);
+    expect(normalizeMe({ ...raw, platform_role: "admin" }).admin_sections).toEqual([]);
+    expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: "finance" }).admin_sections).toEqual([]);
+    expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: ["audit", 5, null] }).admin_sections).toEqual(["audit"]);
+  });
   it("создание подключения тоже ведет только на адрес Яндекса", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://evil.example/" }));
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startConnect()).rejects.toMatchObject({ code: "bad_login_url" });
   });
+  it("вход по почте: логин Яндекса null и почта проходят как есть", () => {
+    const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: null, email: "a@b.ru", yandex_linked: false }, client: { id: "c", name: "К", slug: "k" } });
+    expect(me.user).toMatchObject({ yandex_login: null, email: "a@b.ru", yandex_linked: false });
+  });
+  it("старый ответ без email и yandex_linked: вход был через Яндекс", () => {
+    const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" } });
+    expect(me.user).toMatchObject({ yandex_login: "i", email: null, yandex_linked: true });
+  });
 });
+
+describe("вход по почте: запросы", () => {
+  const mk = (res: Response | Error) => vi.fn().mockImplementation(() => (res instanceof Error ? Promise.reject(res) : Promise.resolve(res)));
+  it("способы входа: email=true только при явном true, сбой сети дает только Яндекс", async () => {
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+    expect(await createHttpApi("https://api.test", mk(new TypeError("offline")) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+    expect(await createHttpApi("https://api.test", mk(json({ error: "x" }, 500)) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+  });
+  it("запрос кода: тело с согласием, cookie включены", async () => {
+    const f = mk(json({ sent: true, resend_after: 60, expires_in: 900 }));
+    const r = await createHttpApi("https://api.test", f as unknown as typeof fetch).startEmailLogin("a@b.ru");
+    expect(r).toEqual({ resend_after: 60, expires_in: 900 });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("https://api.test/auth/email/start");
+    expect(init.credentials).toBe("include");
+    expect(JSON.parse(init.body)).toEqual({ email: "a@b.ru", consent: true });
+  });
+  it("bad_code несет attempts_left, rate_limited несет retry_after", async () => {
+    const a = createHttpApi("https://api.test", mk(json({ error: "bad_code", attempts_left: 2 }, 400)) as unknown as typeof fetch);
+    await expect(a.verifyEmailLogin("111111")).rejects.toMatchObject({ code: "bad_code", status: 400, data: { attempts_left: 2 } });
+    const b = createHttpApi("https://api.test", mk(json({ error: "rate_limited", retry_after: 30 }, 429)) as unknown as typeof fetch);
+    await expect(b.startEmailLogin("a@b.ru")).rejects.toMatchObject({ code: "rate_limited", data: { retry_after: 30 } });
+  });
+  it("привязка почты и Яндекса: пути, merged и проверка адреса Яндекса", async () => {
+    const f = mk(json({ ok: true, merged: true }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.verifyAccountEmail("123456")).toEqual({ merged: true });
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/account/email/verify");
+    expect(await createHttpApi("https://api.test", mk(json({ url: "https://oauth.yandex.ru/x" })) as unknown as typeof fetch).linkYandex()).toBe("https://oauth.yandex.ru/x");
+    await expect(createHttpApi("https://api.test", mk(json({ url: "https://evil.example/" })) as unknown as typeof fetch).linkYandex()).rejects.toMatchObject({ code: "bad_login_url" });
+  });
+});
+
+describe("боевой клиент: админы и регистрация", () => {
+  const admin = { id: "u2", login: "anna", display_name: "Анна", platform_role: "admin", last_login_at: null, is_me: false };
+  it("разделы: каталог и sections в списке, PUT /sections с полным набором", async () => {
+    const cat = { key: "finance", label: "ДДС и финансы", hint: "Остатки", default_for_admin: false, grantable: true };
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: [{ ...admin, sections: ["clients"] }, { ...admin, id: "u3" }], invites: [], catalog: [cat, { key: "team", label: "Команда", hint: "", grantable: false }, { label: "без ключа" }, "мусор"], fresh_until: null }))
+      .mockResolvedValueOnce(json({ ...admin, sections: ["clients", "finance"] }))
+      .mockResolvedValueOnce(json({ error: "unknown_section" }, 400));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const call = (n: number) => f.mock.calls[n] as [string, RequestInit];
+    const t = await api.listAdmins();
+    expect(t.items[0].sections).toEqual(["clients"]);
+    expect(t.items[1].sections).toEqual([]);
+    expect(t.catalog).toEqual([cat, { key: "team", label: "Команда", hint: "", default_for_admin: false, grantable: false }]);
+    const saved = await api.setAdminSections("u 2", ["clients", "finance"]);
+    expect(saved.sections).toEqual(["clients", "finance"]);
+    expect(call(1)[0]).toBe("https://api.test/api/admin/admins/u%202/sections");
+    expect(call(1)[1].method).toBe("PUT");
+    expect(JSON.parse(call(1)[1].body as string)).toEqual({ sections: ["clients", "finance"] });
+    await expect(api.setAdminSections("u2", ["zzz"])).rejects.toMatchObject({ code: "unknown_section", status: 400 });
+  });
+
+  it("список без каталога: catalog пуст, а не ошибка", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ items: [admin], invites: [], fresh_until: null }));
+    const t = await createHttpApi("https://api.test", f as unknown as typeof fetch).listAdmins();
+    expect(t.catalog).toEqual([]);
+  });
+
+  it("маршруты и тела запросов", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: [admin], invites: [], fresh_until: null }))
+      .mockResolvedValueOnce(json({ result: "granted", item: admin }))
+      .mockResolvedValueOnce(json({ result: "invited", invite: { id: "i1", login: "x", created_at: "a", expires_at: "b" } }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(json({ mode: "open", mode_source: "server", server_allowlist_count: 2, allowlist: [], fresh_until: null }))
+      .mockResolvedValueOnce(json({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: "2026-12-09T10:00:00Z" }))
+      .mockResolvedValueOnce(json({ id: "s1", login: "v", created_at: "a", used_at: null }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const call = (n: number) => f.mock.calls[n] as [string, RequestInit];
+    expect((await api.listAdmins()).items[0].login).toBe("anna");
+    expect(call(0)[0]).toBe("https://api.test/api/admin/admins");
+    expect(call(0)[1].method).toBe("GET");
+    expect((await api.grantAdmin("anna")).result).toBe("granted");
+    expect(JSON.parse(call(1)[1].body as string)).toEqual({ login: "anna" });
+    expect((await api.grantAdmin("x")).result).toBe("invited");
+    await api.revokeAdmin("u 2");
+    expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202");
+    expect(call(3)[1].method).toBe("DELETE");
+    await api.cancelAdminInvite("i1");
+    expect(call(4)[0]).toBe("https://api.test/api/admin/admin-invites/i1");
+    expect((await api.getSignup()).mode_source).toBe("server");
+    expect((await api.setSignupMode("closed")).mode).toBe("closed");
+    expect(call(6)[1].method).toBe("PUT");
+    expect(JSON.parse(call(6)[1].body as string)).toEqual({ mode: "closed" });
+    expect((await api.addSignupLogin("v")).used_at).toBeNull();
+    expect(call(7)[0]).toBe("https://api.test/api/admin/signup/allowlist");
+    await api.removeSignupLogin("s1");
+    expect(call(8)[0]).toBe("https://api.test/api/admin/signup/allowlist/s1");
+  });
+
+  it("403 super_admin_only и reauth_required приходят кодом", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ error: "super_admin_only" }, 403)).mockResolvedValueOnce(json({ error: "reauth_required" }, 403));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.listAdmins()).rejects.toMatchObject({ code: "super_admin_only", status: 403 });
+    await expect(api.grantAdmin("x")).rejects.toMatchObject({ code: "reauth_required", status: 403 });
+  });
+
+  it("неожиданный ответ: bad_response, лишние поля не проходят", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: "нет" }))
+      .mockResolvedValueOnce(json({ result: "unknown" }))
+      .mockResolvedValueOnce(json({ mode: "wide-open", allowlist: [] }))
+      .mockResolvedValueOnce(json({ items: [{ ...admin, secret: "x" }], invites: [] }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.listAdmins()).rejects.toMatchObject({ code: "bad_response" });
+    await expect(api.grantAdmin("x")).rejects.toMatchObject({ code: "bad_response" });
+    await expect(api.getSignup()).rejects.toMatchObject({ code: "bad_response" });
+    const t = await api.listAdmins();
+    expect(t.fresh_until).toBeNull();
+    expect(t.items[0]).not.toHaveProperty("secret");
+  });
+});
+

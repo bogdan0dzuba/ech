@@ -287,6 +287,15 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .nav a.admin:hover { color: var(--admin); }
 .admin-page { border-top: 3px solid var(--admin); padding-top: 16px; }
 .admin-page .page-head h1 { color: var(--fg); }
+.team-person { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 12px 20px; align-items: start; }
+.access { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0 0 0 12px; border: 0; border-left: 3px solid var(--admin); }
+.access-title { padding: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.access .check-row { color: var(--fg); }
+.access-label { display: block; font-weight: 500; }
+.access-hint { display: block; }
+.access-all { gap: 2px; }
+.access:disabled { opacity: .6; }
+@media (max-width: 860px) { .team-person { grid-template-columns: minmax(0, 1fr); } }
 .banner.admin { background: var(--admin-soft); border: 1px solid var(--admin-line); }
 .btn.admin { background: var(--admin); border-color: var(--admin); color: var(--admin-ink); }
 .content a:not(.btn) { text-underline-offset: 2px; }

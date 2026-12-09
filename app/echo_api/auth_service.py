@@ -8,13 +8,17 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import access
 from echo_api import yandex_oauth as y
-from echo_api.config import CONSENT_KINDS, Settings, normalize_login
+from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.models import (
     AppUser,
+    Article,
+    Brief,
     Client,
     Consent,
     Membership,
+    NotifyChat,
     OAuthNonce,
     PlatformAuditLog,
     Site,
@@ -75,12 +79,16 @@ def hash_token(raw: str) -> bytes:
     return hashlib.sha256(raw.encode()).digest()
 
 
-def _signup_allowed(settings: Settings, login: str) -> bool:
-    if settings.signup == "open":
-        return True
-    if settings.signup == "allowlist":
-        return login.lower() in settings.allowlist
-    return False
+def email_signup_allowed(db: Session, settings: Settings, email: str) -> bool:
+    """Отправлять ли код входа: аккаунт с адресом есть и не отключен, или регистрация допускает адрес (access,
+    решение 52: режим, список, приглашение; почта на домене Яндекса считается логином Яндекса).
+
+    Ответ клиенту от этого не зависит (одинаковый для всех адресов), меняется только то, уйдет ли письмо.
+    """
+    user = db.scalar(select(AppUser).where(AppUser.email == email))
+    if user is not None:
+        return user.disabled_at is None and user.platform_role != "super_admin"
+    return access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None})
 
 
 OWN_NAME, OWN_SLUG, OWN_SITE = "Echo AI", "echo-ai", "https://echo-ai.tech"
@@ -90,11 +98,12 @@ log = logging.getLogger("echo_api.auth")
 
 
 def _is_owner(settings: Settings, login: str) -> bool:
-    return bool(settings.owner_login) and normalize_login(login) == settings.owner_login
+    return access.is_owner_login(settings, login)
 
 
-def _ensure_super_admin(db: Session, user: AppUser):
-    """Владелец (логин из ECHO_SUPERADMIN_YANDEX_LOGIN, решение 29) получает роль super_admin, если ее ни у кого нет.
+def _ensure_super_admin(db: Session, user: AppUser, source: str):
+    """Владелец (логин из ECHO_SUPERADMIN_YANDEX_LOGIN, решение 29, без нее хэш OWNER_YANDEX_LOGIN_SHA256, решение 53)
+    получает роль super_admin, если ее ни у кого нет.
 
     Роль привязывается к человеку (yandex_uid), а не к логину: смена переменной не передает роль другому. Передать
     роль можно только правкой базы на сервере (команды echo-admin пока нет, Issue #65). Выдача пишется в журнал.
@@ -106,10 +115,12 @@ def _ensure_super_admin(db: Session, user: AppUser):
     if other is not None:
         log.warning("Роль super_admin уже у другого пользователя: владелец не повышен")
         return
+    previous = user.platform_role
     user.platform_role = "super_admin"
     db.flush()
     db.add(PlatformAuditLog(actor_user_id=user.id, actor_role="system", action="role.grant_super_admin",
-                            object_id=str(user.id), detail={"reason": "owner_login", "previous": "client"}))
+                            object_id=str(user.id),
+                            detail={"reason": "owner_login", "source": source, "previous": previous}))
     log.info("Владелец получил роль super_admin")
 
 
@@ -154,10 +165,13 @@ def _record_consents(db: Session, user: AppUser, version: str):
 
 def sign_in(db: Session, info, settings: Settings) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
+    if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
+        raise AuthError("oauth_failed")
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
-        if user is None:
-            if not _signup_allowed(settings, info.login):
+        created = user is None
+        if created:
+            if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             own = _is_owner(settings, info.login)
@@ -178,7 +192,8 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             _adopt_owner_client(db, user)
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
-            _ensure_super_admin(db, user)
+            _ensure_super_admin(db, user, settings.owner_login_source)
+        access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
@@ -188,6 +203,169 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             if attempt == 2:
                 raise AuthError("oauth_failed") from None
     raise AuthError("oauth_failed")
+
+
+def _name_from_email(email: str) -> str:
+    return email.split("@", 1)[0][:200] or "Клиент"
+
+
+def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
+    """Вход по подтвержденному кодом адресу (решение 50). Человек ищется только по почте: совпадение с Яндекс-аккаунтом
+    не угадывается (Яндекс почту нам не отдает), объединить аккаунты можно привязкой в настройках.
+
+    Роль super_admin и клиент «Echo AI» по почте не выдаются: владелец определяется Яндекс-логином (решение 29).
+    В аккаунт super_admin по почте не входят (use_yandex), даже если почта привязана: свежая сессия открывает окно
+    10 минут для ключей ИИ и «Команды» (решения 48, 52), а код из письма слабее входа в Яндекс ID.
+    """
+    for attempt in (1, 2):
+        user = db.scalar(select(AppUser).where(AppUser.email == email))
+        if user is None:
+            if not access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None}):
+                raise AuthError("signup_closed")
+            name = _name_from_email(email)
+            user = AppUser(email=email, email_verified_at=now(), display_name=name)
+            client = Client(name=name, slug=_new_slug(db))
+            db.add_all([user, client])
+            db.flush()
+            db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+            created = True
+        elif user.disabled_at is not None:
+            raise AuthError("disabled")
+        elif user.platform_role == "super_admin":
+            raise AuthError("use_yandex")
+        else:
+            created = False
+        user.last_login_at = now()
+        access.apply_on_login(db, user, created)
+        _record_consents(db, user, settings.consent_version)
+        try:
+            db.commit()
+            return user
+        except IntegrityError:  # два первых входа одним адресом одновременно: вторая попытка найдет аккаунт
+            db.rollback()
+            if attempt == 2:
+                raise AuthError("oauth_failed") from None
+    raise AuthError("oauth_failed")
+
+
+class LinkError(RuntimeError):
+    """already_linked, merge_needs_support, disabled."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _droppable(db: Session, user: AppUser) -> bool:
+    """Аккаунт можно удалить при слиянии: обычный клиент, не отключен, один клиент, где он единственный владелец, и у
+    клиента нет сайта, брифа и статей. Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает
+    одна кнопка «Подключить»."""
+    if user.platform_role != "client" or user.disabled_at is not None:
+        return False
+    clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
+    if len(clients) > 1:
+        return False
+    if not clients:
+        return True
+    cid = clients[0]
+    # блокировка клиента: параллельная запись сайта, брифа или статьи (она берет KEY SHARE на клиента) либо уже
+    # закончилась и видна проверке ниже, либо будет ждать и упадет на удаленном клиенте, но не пропадет молча
+    db.execute(select(Client.id).where(Client.id == cid).with_for_update())
+    members = db.execute(select(Membership.user_id, Membership.role).where(Membership.client_id == cid)).all()
+    if len(members) != 1 or members[0].role != "owner":
+        return False
+    for model in (Site, Brief, Article, NotifyChat):  # привязанный чат Telegram (решение 51) при слиянии не теряем
+        if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:
+            return False
+    return True
+
+
+def _drop_account(db: Session, user: AppUser):
+    """Удалить пустой аккаунт после слияния: его клиента (каскадом подключение, пробу) и человека (сессии, коды).
+    Согласия не теряются: факт согласия переносит вызывающий код."""
+    clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
+    db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    for cid in clients:
+        db.execute(delete(Client).where(Client.id == cid))
+    db.delete(user)
+    db.flush()
+
+
+def _move_consents(db: Session, src: AppUser, dst: AppUser):
+    have = set(db.execute(select(Consent.kind, Consent.version).where(Consent.user_id == dst.id)).all())
+    for c in db.scalars(select(Consent).where(Consent.user_id == src.id)).all():
+        if (c.kind, c.version) not in have:
+            db.add(Consent(user_id=dst.id, kind=c.kind, version=c.version, accepted_at=c.accepted_at))
+
+
+def _set_identity(user: AppUser, email=None, yandex=None):
+    if email is not None:
+        user.email, user.email_verified_at = email, now()
+    if yandex is not None:
+        user.yandex_uid, user.yandex_login = yandex.uid, yandex.login
+
+
+def link_identity(db: Session, current: AppUser, *, email: str | None = None, yandex=None) -> tuple[AppUser, bool]:
+    """Привязать к вошедшему человеку способ входа, который он только что подтвердил (код из письма или вход в
+    Яндекс в этой же сессии). Вернуть (аккаунт, с которым дальше работает сессия, было ли слияние).
+
+    Совпадение никогда не угадывается: привязка только после подтверждения. Если способ уже у другого аккаунта, это
+    дубль одного человека (он доказал владение обоими): пустой аккаунт удаляется, способ остается у аккаунта с данными.
+    Оба с данными, админская роль или отключенный аккаунт: merge_needs_support, объединяет поддержка вручную.
+    Если удаляется текущий аккаунт, его прежний способ входа НЕ переносится: сессия могла быть открыта давно, а
+    перенос дал бы владельцу старой сессии вход в аккаунт с данными. Человек добавит его заново в настройках.
+    """
+    if (email is None) == (yandex is None):
+        raise ValueError("нужен ровно один способ входа")
+    for attempt in (1, 2):
+        if email is not None:
+            other_id = db.scalar(select(AppUser.id).where(AppUser.email == email))
+        else:
+            other_id = db.scalar(select(AppUser.id).where(AppUser.yandex_uid == yandex.uid))
+        ids = sorted({current.id} | ({other_id} if other_id else set()))
+        # блокировка обоих по порядку id: две встречные привязки не взаимоблокируются
+        locked = {u.id: u for u in db.scalars(select(AppUser).where(AppUser.id.in_(ids)).order_by(AppUser.id)
+                                               .with_for_update().execution_options(populate_existing=True))}
+        me = locked.get(current.id)
+        if me is None or me.disabled_at is not None:
+            db.rollback()
+            raise LinkError("disabled")
+        other = locked.get(other_id) if other_id else None
+        if other is not None and (other.email != email if email else other.yandex_uid != yandex.uid):
+            db.rollback()
+            continue  # способ сменил владельца между поиском и блокировкой: еще раз
+        try:
+            if other is None or other.id == me.id:
+                if yandex is not None and me.yandex_uid not in (None, yandex.uid):
+                    db.rollback()
+                    raise LinkError("already_linked")
+                _set_identity(me, email=email, yandex=yandex)
+                db.commit()
+                return me, False
+            if other.disabled_at is not None or "client" != me.platform_role or "client" != other.platform_role:
+                db.rollback()  # отключенный или админ: объединяет поддержка вручную (решение 50)
+                raise LinkError("merge_needs_support")
+            if _droppable(db, other) and not (yandex is not None and me.yandex_uid is not None):
+                _move_consents(db, other, me)
+                _drop_account(db, other)
+                _set_identity(me, email=email, yandex=yandex)
+                keep, dropped = me, other.id
+            elif _droppable(db, me):
+                _move_consents(db, me, other)
+                _drop_account(db, me)
+                keep, dropped = other, me.id
+            else:
+                db.rollback()
+                raise LinkError("merge_needs_support")
+            keep.last_login_at = now()
+            db.commit()
+            log.info("Аккаунты объединены: удален %s, остался %s", dropped, keep.id)
+            return keep, True
+        except IntegrityError:
+            db.rollback()
+            if attempt == 2:
+                raise LinkError("merge_needs_support") from None
+    raise LinkError("merge_needs_support")
 
 
 def create_session(db: Session, user: AppUser, settings: Settings) -> str:

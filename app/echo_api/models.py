@@ -67,10 +67,17 @@ class AppUser(Base):
         # super_admin ровно один (docs/ADMIN.md, раздел 2, правило 1); миграция 0009
         Index("uq_app_user_one_super_admin", "platform_role", unique=True,
               postgresql_where="platform_role = 'super_admin'"),
+        # вход через Яндекс ID или по почте (решение 50, миграция 0011): у человека есть хотя бы один способ
+        CheckConstraint("yandex_uid IS NOT NULL OR email IS NOT NULL", name="ck_app_user_identity"),
+        CheckConstraint("email = lower(email)", name="ck_app_user_email_lower"),
+        CheckConstraint("(yandex_uid IS NULL) = (yandex_login IS NULL)", name="ck_app_user_yandex_pair"),
     )
     id: Mapped[uuid.UUID] = _id()
-    yandex_uid: Mapped[str] = mapped_column(String(64), unique=True)
-    yandex_login: Mapped[str] = mapped_column(String(128))
+    yandex_uid: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    yandex_login: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # подтвержденный кодом из письма адрес; без подтверждения в эту колонку ничего не пишется
+    email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
+    email_verified_at: Mapped[datetime | None] = _ts(nullable=True)
     display_name: Mapped[str] = mapped_column(String(200))
     platform_role: Mapped[str] = mapped_column(String(16), default="client", server_default="client")
     created_at: Mapped[datetime] = _ts(default=now)
@@ -106,6 +113,38 @@ class OAuthNonce(Base):
     __tablename__ = "oauth_nonce"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[datetime] = _ts()
+
+
+class EmailChallenge(Base):
+    """Код из письма для входа (purpose login) или привязки почты к аккаунту (purpose link), решение 50.
+
+    В базе только HMAC кода (ключ OAUTH_STATE_KEY, с id строки) и sha256 cookie потока: код вводится в том же
+    браузере, где запрошен. Строка одноразовая (used_at), попыток не больше email_auth.MAX_ATTEMPTS. Строки старше
+    суток удаляются при запросах.
+    ip_hash и email нужны только для лимитов частоты.
+    """
+
+    __tablename__ = "email_challenge"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('login', 'link')", name="ck_email_challenge_purpose"),
+        CheckConstraint("(purpose = 'link') = (user_id IS NOT NULL)", name="ck_email_challenge_link_user"),
+        Index("ix_email_challenge_email_at", "email", "created_at"),
+        Index("ix_email_challenge_ip_at", "ip_hash", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    purpose: Mapped[str] = mapped_column(String(8))
+    email: Mapped[str] = mapped_column(String(254))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), nullable=True)
+    flow_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    code_hash: Mapped[bytes] = mapped_column(LargeBinary(32))
+    consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ip_hash: Mapped[bytes] = mapped_column(LargeBinary(16))
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # письмо с кодом уходит (адрес допущен); потолок службы считает только такие строки
+    mailed: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    used_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class Consent(Base):
@@ -341,7 +380,7 @@ class AuditLog(Base):
 
 class PlatformSecret(Base):
     """Ключ внешнего сервиса компании (не клиента), который админ вводит в кабинете: сейчас только шлюз ИИ
-    (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009. С миграции 0010 еще токен бота
+    (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009. С миграции 0012 еще токен бота
     уведомлений Telegram (kind = 'telegram_notify', одна строка, решение 51).
 
     Ключ только зашифрованным (crypto.py, TOKEN_ENC_KEY вне базы); AAD связывает шифртекст с id строки и base_url:
@@ -394,7 +433,57 @@ class PlatformAuditLog(Base):
     created_at: Mapped[datetime] = _ts(default=now)
 
 
-# ---------- бот уведомлений в Telegram (решение 51, docs/TELEGRAM-NOTIFY.md, миграция 0010) ----------
+class AccessGrant(Base):
+    """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
+
+    kind: signup (можно зарегистрироваться при режиме «по списку») или admin_invite (при первом входе человек
+    получает роль admin; срок 7 дней). identity: нормализованный ключ «ya:<логин>» или «email:<адрес>»
+    (access.identity_of), почта на домене Яндекса сводится к логину. Клиент эту таблицу не видит.
+    """
+
+    __tablename__ = "access_grant"
+    __table_args__ = (
+        UniqueConstraint("kind", "identity", name="uq_access_grant_kind_identity"),
+        CheckConstraint("kind IN ('signup', 'admin_invite')", name="ck_access_grant_kind"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    kind: Mapped[str] = mapped_column(String(16))
+    identity: Mapped[str] = mapped_column(String(330))
+    label: Mapped[str] = mapped_column(String(320), default="")  # как ввел суперадмин: для показа, не для сравнения
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                      nullable=True)
+
+
+class PlatformSetting(Base):
+    """Настройки платформы, которые суперадмин меняет в кабинете (сейчас только signup_mode). Нет строки: действует
+    значение из окружения сервера (ECHO_SIGNUP)."""
+
+    __tablename__ = "platform_setting"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(64))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class AdminAccess(Base):
+    """Открытый админу раздел админки (решение 52). Строка = доступ. super_admin видит все без строк; у client строк
+    нет (снятие роли admin удаляет все). Ключи разделов: access.SECTIONS."""
+
+    __tablename__ = "admin_access"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    section: Mapped[str] = mapped_column(String(32), primary_key=True)
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    granted_at: Mapped[datetime] = _ts(default=now)
+
+
+# ---------- бот уведомлений в Telegram (решение 51, docs/TELEGRAM-NOTIFY.md, миграция 0012) ----------
 
 NOTIFY_CHAT_TYPES = "('private', 'group', 'supergroup', 'channel')"
 NOTIFY_CHAT_STATUSES = "('active', 'stopped', 'blocked', 'unlinked')"

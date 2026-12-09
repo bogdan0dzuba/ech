@@ -7,7 +7,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from echo_api import admin_routes, api_routes, auth_routes, crypto, notify_routes, webmaster_routes
+from echo_api import (
+    admin_routes,
+    api_routes,
+    auth_routes,
+    crypto,
+    email_routes,
+    notify_routes,
+    team_routes,
+    webmaster_routes,
+)
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
 from echo_api.notify import webhook as notify_webhook
@@ -57,15 +66,17 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(auth_routes.router)
+app.include_router(email_routes.router)
 app.include_router(api_routes.router)
 app.include_router(webmaster_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(admin_routes.router)
+app.include_router(team_routes.router)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)
-    raise RuntimeError("маршруты /api/admin без require_admin: %s" % _unguarded)
+    raise RuntimeError("маршруты /api/admin без require_admin и без раздела или require_super: %s" % _unguarded)
 
 
 def _check_token_key():

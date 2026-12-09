@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { useApi } from "../api/context";
+import type { AuthMethods } from "../api/types";
+import { EmailCodeForm } from "../auth/EmailCodeForm";
 import { useSession } from "../auth/session";
 import { BRAND } from "../brand";
 import { LEGAL } from "../config";
@@ -11,13 +13,26 @@ import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
 
 export default function Login() {
   const api = useApi();
-  const { state } = useSession();
+  const { state, refresh } = useSession();
   const [params] = useSearchParams();
   const [consent, setConsent] = useState(false);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const error = authErrorText(params.get("auth_error"));
+  // null: ответа еще нет. Пока его нет и при ошибке сети показываем только Яндекс.
+  const [methods, setMethods] = useState<AuthMethods | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api
+      .authMethods()
+      .then((m) => alive && setMethods(m))
+      .catch(() => alive && setMethods({ yandex: true, email: false }));
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+  const emailOn = methods?.email === true;
 
   if (state.status === "ready") return <Navigate to="/" replace />;
   if (state.status === "loading") {
@@ -29,10 +44,7 @@ export default function Login() {
   }
 
   const go = async () => {
-    if (!consent) {
-      setTouched(true);
-      return;
-    }
+    if (!needConsent()) return;
     setBusy(true);
     setStartError(null);
     try {
@@ -42,6 +54,13 @@ export default function Login() {
       setStartError(errorText(e));
       setBusy(false);
     }
+  };
+
+  // Согласие одно на оба способа входа.
+  const needConsent = () => {
+    if (consent) return true;
+    setTouched(true);
+    return false;
   };
 
   return (
@@ -54,7 +73,11 @@ export default function Login() {
         </div>
         <div className="stack" style={{ gap: 8 }}>
           <h1>Вход в кабинет</h1>
-          <p className="muted">Один вход через Яндекс ID. Пароль не нужен. Тот же вход дает нам доступ на чтение к вашим Метрике и Вебмастеру.</p>
+          {emailOn ? (
+            <p className="muted">Войдите через Яндекс ID или по коду из письма. Пароль не нужен.</p>
+          ) : (
+            <p className="muted">Один вход через Яндекс ID. Пароль не нужен. Тот же вход дает нам доступ на чтение к вашим Метрике и Вебмастеру.</p>
+          )}
         </div>
         {error && <Banner kind="crit">{error}</Banner>}
         {startError && <Banner kind="crit">{startError}</Banner>}
@@ -90,7 +113,37 @@ export default function Login() {
         <button className="btn yandex lg" onClick={() => void go()} disabled={busy}>
           {busy ? "Переходим в Яндекс…" : "Войти через Яндекс ID"}
         </button>
-        <p className="xs faint">Мы просим только логин и имя, права на чтение Метрики и Вебмастера. Почту и телефон не запрашиваем.</p>
+        {emailOn && (
+          <>
+            <div className="row" style={{ gap: 12 }} role="separator" aria-label="или по почте">
+              <hr style={{ flex: 1, border: 0, borderTop: "1px solid var(--line)" }} />
+              <span className="small muted">или по почте</span>
+              <hr style={{ flex: 1, border: 0, borderTop: "1px solid var(--line)" }} />
+            </div>
+            <EmailCodeForm
+              idp="login"
+              startLabel="Получить код"
+              submitLabel="Войти"
+              beforeStart={needConsent}
+              maybeSent
+              onStart={(email) => api.startEmailLogin(email)}
+              onVerify={async (code) => {
+                await api.verifyEmailLogin(code);
+                // Сервер поставил cookie сессии: перечитываем сессию, дальше экран сам уводит на главную.
+                await refresh();
+              }}
+            >
+              <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
+            </EmailCodeForm>
+            <p className="xs muted">
+              Метрику и Вебмастер подключают через Яндекс ID: если у вас есть Яндекс, удобнее войти через него. Если войдете по почте, Яндекс подключите позже в кабинете.
+            </p>
+            <p className="xs muted">Уже регистрировались? Входите тем же способом, иначе получится второй аккаунт. Привязать Яндекс ID к аккаунту можно в настройках.</p>
+          </>
+        )}
+        <p className="xs faint">
+          Через Яндекс мы просим логин, имя и права на чтение Метрики и Вебмастера.{emailOn ? " По почте просим только адрес." : ""}
+        </p>
       </div>
     </main>
   );

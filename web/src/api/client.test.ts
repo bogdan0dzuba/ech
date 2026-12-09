@@ -108,4 +108,45 @@ describe("форма /api/me", () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://evil.example/" }));
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startConnect()).rejects.toMatchObject({ code: "bad_login_url" });
   });
+  it("вход по почте: логин Яндекса null и почта проходят как есть", () => {
+    const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: null, email: "a@b.ru", yandex_linked: false }, client: { id: "c", name: "К", slug: "k" } });
+    expect(me.user).toMatchObject({ yandex_login: null, email: "a@b.ru", yandex_linked: false });
+  });
+  it("старый ответ без email и yandex_linked: вход был через Яндекс", () => {
+    const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" } });
+    expect(me.user).toMatchObject({ yandex_login: "i", email: null, yandex_linked: true });
+  });
+});
+
+describe("вход по почте: запросы", () => {
+  const mk = (res: Response | Error) => vi.fn().mockImplementation(() => (res instanceof Error ? Promise.reject(res) : Promise.resolve(res)));
+  it("способы входа: email=true только при явном true, сбой сети дает только Яндекс", async () => {
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true, email: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: true });
+    expect(await createHttpApi("https://api.test", mk(json({ yandex: true })) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+    expect(await createHttpApi("https://api.test", mk(new TypeError("offline")) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+    expect(await createHttpApi("https://api.test", mk(json({ error: "x" }, 500)) as unknown as typeof fetch).authMethods()).toEqual({ yandex: true, email: false });
+  });
+  it("запрос кода: тело с согласием, cookie включены", async () => {
+    const f = mk(json({ sent: true, resend_after: 60, expires_in: 900 }));
+    const r = await createHttpApi("https://api.test", f as unknown as typeof fetch).startEmailLogin("a@b.ru");
+    expect(r).toEqual({ resend_after: 60, expires_in: 900 });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("https://api.test/auth/email/start");
+    expect(init.credentials).toBe("include");
+    expect(JSON.parse(init.body)).toEqual({ email: "a@b.ru", consent: true });
+  });
+  it("bad_code несет attempts_left, rate_limited несет retry_after", async () => {
+    const a = createHttpApi("https://api.test", mk(json({ error: "bad_code", attempts_left: 2 }, 400)) as unknown as typeof fetch);
+    await expect(a.verifyEmailLogin("111111")).rejects.toMatchObject({ code: "bad_code", status: 400, data: { attempts_left: 2 } });
+    const b = createHttpApi("https://api.test", mk(json({ error: "rate_limited", retry_after: 30 }, 429)) as unknown as typeof fetch);
+    await expect(b.startEmailLogin("a@b.ru")).rejects.toMatchObject({ code: "rate_limited", data: { retry_after: 30 } });
+  });
+  it("привязка почты и Яндекса: пути, merged и проверка адреса Яндекса", async () => {
+    const f = mk(json({ ok: true, merged: true }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.verifyAccountEmail("123456")).toEqual({ merged: true });
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/account/email/verify");
+    expect(await createHttpApi("https://api.test", mk(json({ url: "https://oauth.yandex.ru/x" })) as unknown as typeof fetch).linkYandex()).toBe("https://oauth.yandex.ru/x");
+    await expect(createHttpApi("https://api.test", mk(json({ url: "https://evil.example/" })) as unknown as typeof fetch).linkYandex()).rejects.toMatchObject({ code: "bad_login_url" });
+  });
 });

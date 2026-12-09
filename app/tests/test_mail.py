@@ -112,7 +112,7 @@ def test_templates_render_one_line_values():
 
 def test_all_templates_build_valid_messages():
     for name in mail_templates.TEMPLATES:
-        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", title="Т")
+        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", title="Т", code="123456")
         assert mail.build(CFG, "a@example.ru", subject, text)["Subject"]
 
 

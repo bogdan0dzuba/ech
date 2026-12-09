@@ -67,3 +67,71 @@ export function sourceErrorText(code: string): string {
   if (code === "unavailable") return "Яндекс не ответил. Повторите поиск через минуту.";
   return `Не удалось получить данные (код: ${code.slice(0, 40)}).`;
 }
+
+/** Время ожидания простыми словами: «45 секунд», «2 минуты». */
+export function waitText(sec: number): string {
+  const s = Math.max(1, Math.ceil(sec));
+  if (s < 60) return `${s} ${plural(s, "секунду", "секунды", "секунд")}`;
+  const m = Math.ceil(s / 60);
+  return `${m} ${plural(m, "минуту", "минуты", "минут")}`;
+}
+function plural(n: number, one: string, few: string, many: string): string {
+  const a = n % 100;
+  const b = n % 10;
+  if (a >= 11 && a <= 14) return many;
+  if (b === 1) return one;
+  if (b >= 2 && b <= 4) return few;
+  return many;
+}
+
+/**
+ * Ошибки входа и привязки по почте (docs: контракт /auth/email/* и /api/account/*). Коды сервера: bad_email, bad_code (с attempts_left),
+ * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, same_email, merge_needs_support, already_linked.
+ */
+export function emailErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    switch (e.code) {
+      case "bad_email":
+        return "Проверьте адрес почты: он должен быть вида name@example.ru.";
+      case "consent_required":
+        return "Нужно согласие на обработку персональных данных.";
+      case "bad_code": {
+        const n = e.data.attempts_left;
+        if (n === undefined) return "Код не подошел. Проверьте цифры в письме.";
+        if (n <= 0) return "Код не подошел, попытки кончились. Запросите новый код.";
+        return `Код не подошел. ${n % 10 === 1 && n % 100 !== 11 ? "Осталась" : "Осталось"} ${n} ${plural(n, "попытка", "попытки", "попыток")}.`;
+      }
+      case "code_expired":
+        return "Код больше не действует: он истек, уже использован, попытки кончились, или письмо запрошено в другом браузере. Запросите новый код.";
+      case "rate_limited":
+        return e.data.retry_after !== undefined ? `Слишком часто. Повторите через ${waitText(e.data.retry_after)}.` : "Слишком часто. Повторите через минуту.";
+      case "email_login_disabled":
+        return "Вход по почте сейчас выключен. Войдите через Яндекс ID.";
+      case "signup_closed":
+        return "Регистрация сейчас закрыта. Если вам обещали доступ, напишите нам.";
+      case "disabled":
+        return "Этот аккаунт отключен. Напишите нам, если это ошибка.";
+      case "same_email":
+        return "Эта почта уже привязана к вашему аккаунту.";
+      case "merge_needs_support":
+        return "Эта почта занята другим аккаунтом, где уже есть данные. Напишите в поддержку, объединим вручную.";
+      case "already_linked":
+        return "Яндекс ID уже привязан к этому аккаунту.";
+    }
+  }
+  return errorText(e);
+}
+
+/** Возврат с привязки Яндекс ID: ?link_error=<код>. Незнакомый код показываем как есть. */
+const LINK_ERRORS: Record<string, string> = {
+  denied: "Вы не дали доступ в Яндексе. Яндекс ID не привязан.",
+  already_linked: "Этот Яндекс ID уже привязан к другому входу. Выберите другой Яндекс ID или напишите нам.",
+  merge_needs_support: "Этот Яндекс ID уже используется в аккаунте с данными. Напишите в поддержку, объединим вручную.",
+  session_expired: "Время привязки вышло. Начните еще раз.",
+  oauth_failed: "Привязать Яндекс ID не получилось. Повторите позже.",
+  disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
+};
+export function linkErrorText(code: string | null): string | null {
+  if (!code) return null;
+  return LINK_ERRORS[code] ?? `Не удалось привязать Яндекс ID (код: ${code.slice(0, 40)}).`;
+}

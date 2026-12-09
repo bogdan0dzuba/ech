@@ -10,6 +10,17 @@ export interface SetupStep {
   note: string;
 }
 
+/** Как назвать вошедшего: логин Яндекса, иначе почта, иначе имя. */
+export function loginName(me: Me): string {
+  return me.user.yandex_login ?? me.user.email ?? me.user.display_name;
+}
+
+/** Строка для вошедшего по почте, у которого нет подключения Метрики и Вебмастера. */
+export const EMAIL_USER_YANDEX_HINT = "Чтобы подключить Метрику и Вебмастер, войдите в Яндекс ID на следующем шаге: тот аккаунт, где ваш счетчик Метрики.";
+export function needsYandexHint(me: Me): boolean {
+  return !me.user.yandex_linked && yandex(me)?.status !== "connected";
+}
+
 export function yandex(me: Me): Connection | undefined {
   return me.connections.find((c) => c.provider === "yandex");
 }
@@ -41,7 +52,7 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null }): Set
     return ok ? { state: "done", note: what } : { state: "todo", note: "Выберите в мастере подключения" };
   };
   return [
-    { id: "login", title: "Вход через Яндекс ID", state: "done", note: `Вы вошли как ${me.user.yandex_login}` },
+    { id: "login", title: me.user.yandex_login ? "Вход через Яндекс ID" : me.user.email ? "Вход по почте" : "Вход", state: "done", note: `Вы вошли как ${loginName(me)}` },
     { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
     { id: "metrika", title: "Яндекс Метрика", ...bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`) },
     { id: "webmaster", title: "Яндекс Вебмастер", ...bySite(Boolean(site?.webmaster_host_id), "Сайт выбран") },

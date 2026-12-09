@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from echo_api import admin_routes, api_routes, auth_routes, crypto, webmaster_routes
+from echo_api import admin_routes, api_routes, auth_routes, crypto, email_routes, webmaster_routes
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
 
@@ -56,6 +56,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(auth_routes.router)
+app.include_router(email_routes.router)
 app.include_router(api_routes.router)
 app.include_router(webmaster_routes.router)
 app.include_router(admin_routes.router)

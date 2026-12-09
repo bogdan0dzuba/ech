@@ -20,6 +20,7 @@ SESSION_COOKIE = "echo_session"
 FLOW_COOKIE = "echo_oauth_flow"
 NONCE_COOKIE = "echo_oauth_nonce"
 OAUTH_PATH = "/auth/yandex"
+LINK_REF = "link|"  # привязка Яндекс ID к вошедшему аккаунту (решение 50): state несет id человека
 
 
 def client_ref(settings: Settings) -> str:
@@ -95,7 +96,9 @@ def callback(
     query = dict(request.query_params)
     nonce = request.cookies.get(NONCE_COOKIE, "")
     ref = _peek_ref(query.get("state", ""))
-    if ref is not None and not ref.startswith("login|"):
+    if ref is not None and ref.startswith(LINK_REF):
+        result = _finish_link(request, query, nonce, db, settings, gateway)
+    elif ref is not None and not ref.startswith("login|"):
         result = _finish_connect(request, query, nonce, db, settings, gateway)
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway)
@@ -187,6 +190,44 @@ def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
     except y.OAuthError:
         return _back_connect(settings, "oauth_failed")
     return _back_connect(settings)
+
+
+def _back_link(settings: Settings, error: str | None = None, merged=False) -> RedirectResponse:
+    if error:
+        params = {"link_error": error}
+    else:
+        params = {"linked": "yandex", "merged": "1"} if merged else {"linked": "yandex"}
+    response = RedirectResponse(settings.app_origin + "/settings?" + urlencode(params), status_code=302)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _finish_link(request, query, nonce, db, settings, gateway) -> Response:
+    """Привязка Яндекс ID к аккаунту, вошедшему по почте (решение 50). state привязан к этой сессии и одноразовый,
+    поэтому чужой код Яндекса к чужому аккаунту не прикрепить. Токены с правом только login:info не хранятся."""
+    if query.get("error") == "access_denied":
+        return _back_link(settings, "denied")
+    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    if found is None:
+        return _back_link(settings, "session_expired")
+    user, sess, _ = found
+    try:
+        ref = y.check_state(y.state_key(), query.get("state", ""), nonce, str(sess.id), svc.DbNonceStore(db))
+        if query.get("error") or not query.get("code") or ref != LINK_REF + str(user.id):
+            raise y.OAuthError("неверный ответ")
+        tokens = gateway.exchange_code(query["code"])
+        info = gateway.user_info(tokens.access_token)
+    except y.OAuthError:
+        return _back_link(settings, "oauth_failed")
+    try:
+        keep, merged = svc.link_identity(db, user, yandex=info)
+    except svc.LinkError as e:
+        return _back_link(settings, e.code)
+    response = _back_link(settings, merged=merged)
+    if keep.id != user.id:  # текущий пустой аккаунт удален при слиянии: сессия ведет в оставшийся
+        raw = svc.create_session(db, keep, settings)
+        put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    return response
 
 
 @router.post("/auth/logout", status_code=204)

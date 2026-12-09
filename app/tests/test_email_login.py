@@ -1,0 +1,559 @@
+"""Вход и регистрация по коду из письма, привязка почты и Яндекс ID, слияние дублей (решение 50).
+
+Инварианты: код и cookie потока в базе только хешами; код одноразовый, 15 минут, 5 попыток, в том же браузере;
+ответ на запрос кода не выдает, есть ли аккаунт; лимиты по адресу и IP; привязка только после подтверждения;
+слияние удаляет только пустой обычный аккаунт; super_admin и аккаунты с данными не удаляются никогда.
+"""
+import threading
+from datetime import timedelta
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, count, sign_in, state_of
+from sqlalchemy import select, update
+
+from echo_api import auth_service as svc
+from echo_api import email_auth as ea
+from echo_api import yandex_oauth as y
+from echo_api.config import get_settings as settings
+from echo_api.database import session_factory
+from echo_api.email_routes import get_mailer
+from echo_api.main import app
+from echo_api.models import AppUser, Brief, Client, Connection, Consent, EmailChallenge, Membership, Site, UserSession
+
+H = {"Origin": ORIGIN}
+
+
+class Mailbox:
+    def __init__(self):
+        self.sent = []
+        self.fail = None
+
+    def __call__(self, to, subject, text):
+        if self.fail:
+            raise self.fail
+        self.sent.append((to, subject, text))
+
+    def code(self, to=None):
+        for addr, _, text in reversed(self.sent):
+            if to is None or addr == to:
+                return text.split("Эхо: ", 1)[1][:6] if "Эхо: " in text else text.split("подтверждения: ")[1][:6]
+        raise AssertionError("письма нет")
+
+
+@pytest.fixture
+def box(web, monkeypatch):
+    monkeypatch.setenv("ECHO_EMAIL_LOGIN", "on")
+    monkeypatch.setenv("POSTBOX_KEY_ID", "id")
+    monkeypatch.setenv("POSTBOX_KEY_SECRET", "secret")
+    monkeypatch.setenv("POSTBOX_FROM", "noreply@echo-ai.tech")
+    b = Mailbox()
+    app.dependency_overrides[get_mailer] = lambda: b
+    return b
+
+
+def start(web, email="anna@mail.ru", consent=True):
+    return web.post("/auth/email/start", json={"email": email, "consent": consent}, headers=H)
+
+
+def verify(web, code):
+    return web.post("/auth/email/verify", json={"code": code}, headers=H)
+
+
+def email_login(web, box, email="anna@mail.ru"):
+    assert start(web, email).status_code == 200
+    r = verify(web, box.code(email))
+    assert r.status_code == 200, r.text
+    return r
+
+
+def age(db, seconds):
+    """Сдвинуть все коды в прошлое (вместо ожидания)."""
+    db.execute(update(EmailChallenge).values(created_at=EmailChallenge.created_at - timedelta(seconds=seconds)))
+    db.commit()
+
+
+# --- переключатель ---------------------------------------------------------------------------------------------
+
+def test_email_login_is_off_by_default_and_needs_postbox(web, monkeypatch):
+    assert web.get("/auth/methods").json() == {"yandex": True, "email": False}
+    assert start(web).status_code == 404 and start(web).json() == {"error": "email_login_disabled"}
+    monkeypatch.setenv("ECHO_EMAIL_LOGIN", "on")  # без ключей Postbox письмо не уйдет: форму не показываем
+    monkeypatch.delenv("POSTBOX_KEY_ID", raising=False)
+    assert web.get("/auth/methods").json()["email"] is False
+    assert verify(web, "123456").status_code == 404
+
+
+def test_methods_on(web, box):
+    assert web.get("/auth/methods").json() == {"yandex": True, "email": True}
+
+
+# --- запрос кода ------------------------------------------------------------------------------------------------
+
+def test_start_needs_origin_consent_and_valid_address(web, box, db):
+    assert web.post("/auth/email/start", json={"email": "a@mail.ru", "consent": True}).status_code == 403
+    assert start(web, consent=False).json() == {"error": "consent_required"}
+    for bad in ("", "anna", "a@b", "a b@mail.ru", "a@mail.ru\nBcc: x@y.ru", "x" * 250 + "@mail.ru"):
+        assert start(web, bad).status_code == 422, bad
+    r = web.post("/auth/email/start", json={"email": 5, "consent": True}, headers=H)
+    assert r.status_code == 422
+    assert count(db, EmailChallenge) == 0 and box.sent == []
+
+
+def test_same_answer_for_new_and_existing_address(web, box, db):
+    email_login(web, box, "old@mail.ru")
+    web.cookies.clear()
+    age(db, 61)
+    a, b = start(web, "old@mail.ru"), start(web, "new@mail.ru")
+    assert a.status_code == b.status_code == 200
+    assert a.json() == b.json() == {"sent": True, "resend_after": 60, "expires_in": 900}
+    assert ("echo_email_flow" in a.headers["set-cookie"]) and ("echo_email_flow" in b.headers["set-cookie"])
+
+
+def test_code_and_flow_are_stored_only_as_hashes(web, box, db):
+    r = start(web, "Anna@Mail.RU ")
+    flow = r.cookies.get("echo_email_flow") or web.cookies.get("echo_email_flow")
+    code = box.code()
+    assert box.sent[0][0] == "anna@mail.ru" and code in box.sent[0][1]
+    row = db.scalar(select(EmailChallenge))
+    assert row.email == "anna@mail.ru" and row.attempts == 0 and row.used_at is None
+    raw = repr([getattr(row, c.key) for c in EmailChallenge.__table__.columns])
+    assert code.encode() not in row.code_hash and flow.encode() not in row.flow_hash
+    assert code not in raw and flow not in raw
+    assert row.expires_at - row.created_at == timedelta(minutes=15)
+    assert "HttpOnly" in r.headers["set-cookie"] and "Path=/auth/email" in r.headers["set-cookie"]
+
+
+def test_closed_signup_sends_nothing_to_unknown_but_same_answer(web, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    r = start(web, "stranger@mail.ru")
+    assert r.status_code == 200 and r.json()["sent"] is True
+    assert box.sent == []  # письмо чужому адресу при закрытой регистрации не уходит
+    assert count(db, EmailChallenge) == 1  # лимиты считаются и для него
+
+
+def test_allowlist_accepts_listed_email(web, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP", "allowlist")
+    monkeypatch.setenv("ECHO_SIGNUP_ALLOWLIST", "ivan, Boss@Mail.ru")
+    email_login(web, box, "boss@mail.ru")
+    assert db.scalar(select(AppUser.email)) == "boss@mail.ru"
+    web.cookies.clear()
+    start(web, "other@mail.ru")
+    assert [s[0] for s in box.sent] == ["boss@mail.ru"]
+
+
+def test_mail_failure_does_not_break_answer_or_leak_address(web, box, caplog):
+    from echo_api.mail import MailError
+
+    box.fail = MailError("Postbox недоступен")
+    r = start(web, "anna@mail.ru")
+    assert r.status_code == 200
+    assert "anna@mail.ru" not in caplog.text
+
+
+# --- лимиты -----------------------------------------------------------------------------------------------------
+
+def test_resend_only_after_a_minute(web, box, db):
+    assert start(web).status_code == 200
+    r = start(web)
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    assert 1 <= int(r.headers["Retry-After"]) <= 61 and r.json()["retry_after"] == int(r.headers["Retry-After"])
+    assert len(box.sent) == 1
+
+
+def test_per_address_limits(web, box, db):
+    for _ in range(3):
+        assert start(web).status_code == 200
+        age(db, 61)
+    r = start(web)
+    assert r.status_code == 429  # 3 кода за 15 минут
+    age(db, 15 * 60)
+    for _ in range(4):
+        assert start(web).status_code == 200
+        age(db, 16 * 60)
+    for _ in range(3):
+        start(web)
+        age(db, 16 * 60)
+    assert start(web).status_code == 429  # 10 кодов за сутки
+
+
+def test_per_ip_limit(web, box, db):
+    for i in range(20):
+        assert start(web, "u%d@mail.ru" % i).status_code == 200
+    r = start(web, "u99@mail.ru")
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 60
+
+
+def test_old_rows_are_purged(web, box, db):
+    start(web, "a@mail.ru")
+    age(db, 2 * 86400)
+    start(web, "b@mail.ru")
+    assert [r.email for r in db.scalars(select(EmailChallenge))] == ["b@mail.ru"]
+
+
+# --- проверка кода ----------------------------------------------------------------------------------------------
+
+def test_first_email_login_creates_account_client_and_consents(web, box, db):
+    r = email_login(web, box)
+    assert "echo_session" in r.headers["set-cookie"]
+    user = db.scalar(select(AppUser))
+    assert (user.email, user.yandex_uid, user.yandex_login, user.platform_role) == (
+        "anna@mail.ru", None, None, "client")
+    assert user.email_verified_at is not None and user.display_name == "anna"
+    m = db.scalar(select(Membership))
+    assert m.user_id == user.id and m.role == "owner"
+    assert {c.kind for c in db.scalars(select(Consent))} == {"pd", "offer"}
+    me = web.get("/api/me").json()
+    assert me["user"]["email"] == "anna@mail.ru" and me["user"]["yandex_linked"] is False
+    assert me["user"]["yandex_login"] is None and me["connections"] == []
+    web.cookies.clear()
+    age(db, 61)
+    email_login(web, box)  # второй вход тем же адресом: тот же аккаунт
+    assert count(db, AppUser) == 1 and count(db, Client) == 1
+
+
+def test_wrong_code_spends_attempts_then_code_is_dead(web, box, db):
+    start(web)
+    good = box.code()
+    bad = "000000" if good != "000000" else "111111"
+    for left in (4, 3, 2, 1):
+        r = verify(web, bad)
+        assert r.status_code == 400 and r.json() == {"error": "bad_code", "attempts_left": left}
+    assert verify(web, bad).json() == {"error": "code_expired"}
+    assert verify(web, good).json() == {"error": "code_expired"}  # верный код после 5 попыток не принимается
+    assert count(db, UserSession) == 0
+
+
+@pytest.mark.parametrize("junk", ["12345", "1234567", "abcdef", "١٢٣٤٥٦", " 12345", ""])
+def test_malformed_code_is_a_failed_attempt(web, box, db, junk):
+    start(web)
+    assert verify(web, junk).json()["error"] == "bad_code"
+    assert db.scalar(select(EmailChallenge.attempts)) == 1
+
+
+def test_code_is_single_use(web, box, db):
+    start(web)
+    code, flow = box.code(), web.cookies.get("echo_email_flow")
+    assert verify(web, code).status_code == 200
+    again = TestClient(app, follow_redirects=False)  # повтор с тем же cookie потока и кодом (перехват, второй клик)
+    again.cookies.set("echo_email_flow", flow)
+    assert again.post("/auth/email/verify", json={"code": code}, headers=H).json() == {"error": "code_expired"}
+    assert count(db, UserSession) == 1
+
+
+def test_code_bound_to_browser(web, box, db, gw):
+    start(web)
+    code = box.code()
+    other = TestClient(app, follow_redirects=False)
+    assert other.post("/auth/email/verify", json={"code": code}, headers=H).json() == {"error": "code_expired"}
+    assert count(db, UserSession) == 0
+
+
+def test_code_expires_after_15_minutes(web, box, db):
+    start(web)
+    db.execute(update(EmailChallenge).values(expires_at=EmailChallenge.created_at))
+    db.commit()
+    assert verify(web, box.code()).json() == {"error": "code_expired"}
+
+
+def test_foreign_request_does_not_kill_code_or_lock_out_person(web, box, db, monkeypatch):
+    """Злоумышленник с другого IP запрашивает коды на адрес человека: код человека жив, его лимит не тронут."""
+    start(web)
+    mine = box.code()
+    for _ in range(10):
+        ea.start(db, "login", "anna@mail.ru", "6.6.6.6", consent_version="2026-12-08")
+        age(db, 16 * 60)
+    db.execute(update(EmailChallenge).where(EmailChallenge.ip_hash == ea.ip_hash("testclient"))
+               .values(created_at=svc.now(), expires_at=svc.now() + timedelta(minutes=15)))
+    db.commit()
+    assert verify(web, mine).status_code == 200
+    with pytest.raises(ea.RateLimited):  # у злоумышленника исчерпан лимит пары (адрес, его IP)
+        ea.start(db, "login", "anna@mail.ru", "6.6.6.6")
+    age(db, 61)
+    assert start(web).status_code == 200  # а человек код получает
+
+
+def test_daily_cap_per_address_across_ips(web, box, db):
+    for i in range(30):
+        ea.start(db, "login", "anna@mail.ru", "10.0.0.%d" % i)
+    with pytest.raises(ea.RateLimited):
+        ea.start(db, "login", "anna@mail.ru", "10.0.1.1")
+    ea.start(db, "login", "other@mail.ru", "10.0.1.1")
+
+
+def test_email_login_off_without_state_key(web, box, monkeypatch):
+    monkeypatch.delenv("OAUTH_STATE_KEY")
+    assert web.get("/auth/methods").json()["email"] is False
+    assert start(web).status_code == 404
+
+
+def test_consent_version_change_kills_code(web, box, db, monkeypatch):
+    start(web)
+    monkeypatch.setenv("ECHO_CONSENT_VERSION", "2027-01-01")
+    assert verify(web, box.code()).json() == {"error": "code_expired"}
+
+
+def test_closed_signup_rejects_unknown_even_with_code(web, box, db, monkeypatch):
+    start(web, "late@mail.ru")
+    code = box.code()
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    r = verify(web, code)
+    assert r.status_code == 403 and r.json() == {"error": "signup_closed"}
+    assert count(db, AppUser) == 0
+
+
+def test_disabled_user_gets_no_mail_and_no_session(web, box, db):
+    email_login(web, box)
+    db.execute(update(AppUser).values(disabled_at=svc.now()))
+    db.commit()
+    web.cookies.clear()
+    box.sent.clear()
+    age(db, 61)
+    assert start(web).status_code == 200 and box.sent == []
+    # код создан (ответ одинаковый), письма нет; даже с подтвержденным адресом вход закрыт
+    with pytest.raises(svc.AuthError, match="disabled"):
+        svc.sign_in_email(db, "anna@mail.ru", settings())
+
+
+def test_parallel_verify_gives_one_session(web, box, db):
+    start(web)
+    flow = web.cookies.get("echo_email_flow")
+    code = box.code()
+    results, barrier = [], threading.Barrier(4)
+
+    def run():
+        with session_factory()() as s:
+            barrier.wait()
+            try:
+                results.append(ea.verify(s, "login", flow, code).id)
+            except ea.CodeError as e:
+                results.append(e.code)
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(1 for r in results if r != "code_expired") == 1, results
+
+
+def test_email_login_never_grants_super_admin(web, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "anna")
+    email_login(web, box, "anna@mail.ru")
+    assert db.scalar(select(AppUser.platform_role)) == "client"
+    assert db.scalar(select(Client.slug)) != "echo-ai"
+
+
+# --- привязка почты к аккаунту ---------------------------------------------------------------------------------
+
+def link_email(web, email):
+    return web.post("/api/account/email/start", json={"email": email}, headers=H)
+
+
+def link_verify(web, code):
+    return web.post("/api/account/email/verify", json={"code": code}, headers=H)
+
+
+def test_yandex_user_adds_email_only_after_code(web, box, db):
+    sign_in(web)
+    assert link_email(web, "Ivan@Mail.ru").status_code == 200
+    user = db.scalar(select(AppUser))
+    assert user.email is None  # до кода адрес в аккаунт не попадает
+    assert "подтверждения" in box.sent[0][2]
+    r = link_verify(web, box.code())
+    assert r.json() == {"ok": True, "merged": False}
+    db.refresh(user)
+    assert user.email == "ivan@mail.ru" and user.yandex_uid == "1001"
+    assert link_email(web, "ivan@mail.ru").json() == {"error": "same_email"}
+    web.cookies.clear()
+    age(db, 61)
+    email_login(web, box, "ivan@mail.ru")  # теперь входит и по почте в тот же аккаунт
+    assert count(db, AppUser) == 1 and web.get("/api/me").json()["user"]["yandex_login"] == "ivan"
+
+
+def test_link_needs_session_and_code_of_this_user(web, box, db):
+    assert link_email(web, "x@mail.ru").status_code == 401
+    sign_in(web)
+    link_email(web, "x@mail.ru")
+    code = box.code()
+    flow = web.cookies.get("echo_email_link")
+    # другой человек с этим cookie потока (чужая сессия) код не применит
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "eve@mail.ru")
+    other.cookies.set("echo_email_link", flow)
+    r = other.post("/api/account/email/verify", json={"code": code}, headers=H)
+    assert r.json() == {"error": "code_expired"}
+    # код входа не годится для привязки и наоборот
+    assert db.scalar(select(AppUser.email).where(AppUser.yandex_uid == "1001")) is None
+
+
+def test_link_email_of_empty_duplicate_merges_and_keeps_consents(web, box, db):
+    dup = TestClient(app, follow_redirects=False)
+    email_login(dup, box, "ivan@mail.ru")  # случайно создал пустой аккаунт по почте
+    dup_id = db.scalar(select(AppUser.id).where(AppUser.email == "ivan@mail.ru"))
+    sign_in(web)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id).where(Membership.user_id != dup_id)),
+                url="https://ivan.ru", engine="other"))
+    db.commit()
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    assert link_verify(web, box.code("ivan@mail.ru")).json() == {"ok": True, "merged": True}
+    users = db.scalars(select(AppUser)).all()
+    assert len(users) == 1 and users[0].email == "ivan@mail.ru" and users[0].yandex_uid == "1001"
+    assert count(db, Client) == 1 and db.get(AppUser, dup_id) is None
+    assert dup.get("/api/me").status_code == 401  # сессии удаленного дубля закрыты
+    assert web.get("/api/me").status_code == 200
+
+
+def test_link_email_of_account_with_data_needs_support(web, box, db):
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    other_client = db.scalar(select(Membership.client_id))
+    db.add(Brief(client_id=other_client, data={"company": "X"}))
+    db.commit()
+    sign_in(web)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id).where(Membership.client_id != other_client)),
+                url="https://ivan.ru", engine="other"))
+    db.commit()
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
+    assert count(db, AppUser) == 2 and count(db, Client) == 2
+    assert db.scalar(select(AppUser.email).where(AppUser.yandex_uid == "1001")) is None
+
+
+# --- привязка Яндекс ID -----------------------------------------------------------------------------------------
+
+def link_yandex(web, code="code-link"):
+    r = web.post("/api/account/yandex/link", headers=H)
+    assert r.status_code == 200, r.text
+    q = parse_qs(urlparse(r.json()["url"]).query)
+    assert q["scope"] == ["login:info"]  # привязка входа не просит Метрику и Вебмастер
+    return web.get("/auth/yandex/callback", params={"code": code, "state": q["state"][0]})
+
+
+def back(r):
+    u = urlparse(r.headers["location"])
+    return u.path, {k: v[0] for k, v in parse_qs(u.query).items()}
+
+
+def test_email_user_links_yandex_then_yandex_login_enters_same_account(web, box, db, gw):
+    email_login(web, box)
+    r = link_yandex(web)
+    assert back(r) == ("/settings", {"linked": "yandex"})
+    user = db.scalar(select(AppUser))
+    db.refresh(user)
+    assert (user.yandex_uid, user.yandex_login, user.email) == ("1001", "ivan", "anna@mail.ru")
+    assert count(db, Connection) == 0  # токены с правом только на вход не хранятся
+    assert web.post("/api/account/yandex/link", headers=H).json() == {"error": "already_linked"}
+    web.cookies.clear()
+    sign_in(web)
+    assert count(db, AppUser) == 1 and web.get("/api/me").json()["user"]["email"] == "anna@mail.ru"
+
+
+def test_link_yandex_absorbs_empty_yandex_duplicate(web, box, db, gw):
+    dup = TestClient(app, follow_redirects=False)
+    sign_in(dup)  # пустой аккаунт через Яндекс, с подключением Метрики от входа
+    assert count(db, Connection) == 1
+    email_login(web, box)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                                    .where(AppUser.email == "anna@mail.ru")), url="https://a.ru", engine="other"))
+    db.commit()
+    r = link_yandex(web)
+    assert back(r) == ("/settings", {"linked": "yandex", "merged": "1"})
+    users = db.scalars(select(AppUser)).all()
+    assert len(users) == 1 and users[0].email == "anna@mail.ru" and users[0].yandex_uid == "1001"
+    assert count(db, Client) == 1 and count(db, Connection) == 0
+    assert dup.get("/api/me").status_code == 401
+
+
+def test_empty_current_account_moves_into_account_with_data_without_its_email(web, box, db, gw):
+    yandex_web = TestClient(app, follow_redirects=False)
+    sign_in(yandex_web)
+    yc = db.scalar(select(Membership.client_id))
+    db.add(Site(client_id=yc, url="https://ivan.ru", engine="other"))
+    db.commit()
+    email_login(web, box, "ivan@mail.ru")  # пустой дубль по почте
+    r = link_yandex(web)
+    assert back(r) == ("/settings", {"linked": "yandex", "merged": "1"})
+    assert "echo_session" in r.headers["set-cookie"]  # сессия переведена в оставшийся аккаунт
+    users = db.scalars(select(AppUser)).all()
+    assert len(users) == 1 and users[0].yandex_uid == "1001"
+    assert users[0].email is None  # почта старой сессии не переносится (добавляется заново кодом)
+    me = web.get("/api/me").json()
+    assert me["client"]["id"] == str(yc)
+    assert {c.kind for c in db.scalars(select(Consent))} == {"pd", "offer"}
+
+
+def test_link_yandex_both_with_data_or_super_admin_needs_support(web, box, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    boss = TestClient(app, follow_redirects=False)
+    sign_in(boss)  # владелец: super_admin, клиент Echo AI с сайтом
+    assert db.scalar(select(AppUser.platform_role)) == "super_admin"
+    email_login(web, box)
+    db.add(Brief(client_id=db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                                     .where(AppUser.email == "anna@mail.ru")), data={"company": "A"}))
+    db.commit()
+    r = link_yandex(web)
+    assert back(r) == ("/settings", {"link_error": "merge_needs_support"})
+    assert count(db, AppUser) == 2
+    assert db.scalar(select(AppUser.platform_role).where(AppUser.yandex_uid == "1001")) == "super_admin"
+
+
+def test_empty_account_does_not_merge_into_admin(web, box, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    boss = TestClient(app, follow_redirects=False)
+    sign_in(boss)
+    email_login(web, box)  # пустой аккаунт по почте привязывает Яндекс ID владельца
+    r = link_yandex(web)
+    assert back(r)[1] == {"link_error": "merge_needs_support"}
+    assert count(db, AppUser) == 2 and "echo_session" not in r.headers.get("set-cookie", "")
+
+
+def test_super_admin_is_never_dropped_even_if_empty(web, box, db, gw, monkeypatch):
+    sign_in(web)
+    db.execute(update(AppUser).values(platform_role="super_admin"))
+    db.execute(Site.__table__.delete())
+    db.commit()
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "x@mail.ru")
+    db.add(Brief(client_id=db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                                     .where(AppUser.email == "x@mail.ru")), data={"company": "A"}))
+    db.commit()
+    r = link_yandex(other)
+    assert back(r)[1] == {"link_error": "merge_needs_support"}
+    assert count(db, AppUser) == 2
+
+
+def test_link_state_is_bound_to_session(web, box, db, gw):
+    email_login(web, box)
+    url = web.post("/api/account/yandex/link", headers=H).json()["url"]
+    state = state_of(url)
+    attacker = TestClient(app, follow_redirects=False)
+    email_login(attacker, box, "eve@mail.ru")
+    r = attacker.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert back(r)[1] == {"link_error": "oauth_failed"}
+    nobody = TestClient(app, follow_redirects=False)
+    assert back(nobody.get("/auth/yandex/callback", params={"code": "c", "state": state}))[1] == {
+        "link_error": "session_expired"}
+    assert db.scalar(select(AppUser.yandex_uid).where(AppUser.email == "anna@mail.ru")) is None
+
+
+def test_link_denied_and_yandex_error(web, box, db, gw):
+    email_login(web, box)
+    r = web.post("/api/account/yandex/link", headers=H)
+    state = state_of(r.json()["url"])
+    assert back(web.get("/auth/yandex/callback", params={"error": "access_denied", "state": state}))[1] == {
+        "link_error": "denied"}
+    gw.fail = y.OAuthError("сбой")
+    assert back(link_yandex(web))[1] == {"link_error": "oauth_failed"}
+
+
+def test_yandex_login_does_not_guess_email_account(web, box, db, gw):
+    """Без привязки вход через Яндекс создает отдельный аккаунт: совпадение по почте не угадывается."""
+    email_login(web, box, "ivan@yandex.ru")
+    web.cookies.clear()
+    sign_in(web)
+    assert count(db, AppUser) == 2

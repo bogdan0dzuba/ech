@@ -12,6 +12,14 @@ BAD_CALLS = re.compile(r"^(drop_.*|alter_column|rename_table)$")
 BAD_SQL = re.compile(r"\b(DROP|TRUNCATE|RENAME|ALTER\s+\S+\s+\S+\s+(DROP|ALTER|RENAME))\b", re.I)
 
 
+def _only_relaxes_not_null(node: ast.Call) -> bool:
+    """alter_column(таблица, колонка, existing_type=..., nullable=True) и ничего больше."""
+    kw = {k.arg: k.value for k in node.keywords}
+    nullable = kw.get("nullable")
+    return (set(kw) <= {"existing_type", "nullable"} and isinstance(nullable, ast.Constant)
+            and nullable.value is True and len(node.args) == 2)
+
+
 def _violations(path: pathlib.Path) -> list[str]:
     src = path.read_text(encoding="utf-8")
     tree = ast.parse(src)
@@ -22,6 +30,8 @@ def _violations(path: pathlib.Path) -> list[str]:
             continue
         for node in ast.walk(fn):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "alter_column" and _only_relaxes_not_null(node):
+                    continue  # снять NOT NULL расширяет схему: старый код пишет и читает как раньше (0010)
                 if BAD_CALLS.match(node.func.attr):
                     out.append(f"{path.name}:{node.lineno}: op.{node.func.attr} в upgrade()")
                 if node.func.attr == "add_column":
@@ -65,3 +75,15 @@ def test_detector_catches_destructive(tmp_path):
         "    op.drop_column('t', 'c')\n"
     )
     assert _violations(ok) == []
+
+
+def test_detector_allows_only_relaxing_not_null(tmp_path):
+    f = tmp_path / "9996_nullable.py"
+    f.write_text(
+        "import sqlalchemy as sa\nfrom alembic import op\n\ndef upgrade():\n"
+        "    op.alter_column('t', 'a', existing_type=sa.Text(), nullable=True)\n"
+        "    op.alter_column('t', 'b', existing_type=sa.Text(), nullable=False)\n"
+        "    op.alter_column('t', 'c', nullable=True, new_column_name='d')\n"
+        "    op.alter_column('t', 'e', type_=sa.Integer(), nullable=True)\n"
+    )
+    assert len(_violations(f)) == 3

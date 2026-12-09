@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
-import { computeSteps, yandex, type SetupStep } from "../setup";
+import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex, type SetupStep } from "../setup";
 import { connectErrorText } from "../errors";
 import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
@@ -90,6 +90,7 @@ export default function Home() {
           <div>
             <b>Яндекс ID (Метрика и Вебмастер)</b>
             <p className="small muted">Доступ только на чтение. Отозвать его можно в любой момент.</p>
+            {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
           </div>
           <Badge tone={st.tone}>{st.label}</Badge>
         </div>

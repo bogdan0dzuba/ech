@@ -6,8 +6,9 @@ import type { Api, Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
 import Layout from "./Layout";
 
+
 const me = (role: Me["platform_role"]): Me => ({
-  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan" },
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "ВентПром", slug: "v" },
   platform_role: role,
   membership_role: "owner",
@@ -15,8 +16,10 @@ const me = (role: Me["platform_role"]): Me => ({
   site: null,
 });
 
-async function show(role: Me["platform_role"]) {
-  const api = { me: vi.fn().mockResolvedValue(me(role)) } as unknown as Api;
+const emailMe: Me = { ...me("client"), user: { id: "u", display_name: "Иван Петров", yandex_login: null, email: "ivan@example.ru", yandex_linked: false } };
+
+async function show(role: Me["platform_role"], who: Me = me(role)) {
+  const api = { me: vi.fn().mockResolvedValue(who) } as unknown as Api;
   render(
     <ApiProvider api={api}>
       <SessionProvider>
@@ -57,4 +60,21 @@ describe("пункт «Ключи ИИ» в меню", () => {
       expect(link.getAttribute("href")).toBe("/admin/ai-keys");
     });
   }
+});
+
+describe("подпись пользователя в меню", () => {
+  beforeEach(() => {
+    window.scrollTo = vi.fn();
+  });
+
+  it("вошел через Яндекс: имя и логин", async () => {
+    await show("client");
+    expect(screen.getByText("Иван Петров · ivan")).toBeTruthy();
+  });
+
+  it("вошел по почте (логин Яндекса null): имя и почта, без «null»", async () => {
+    await show("client", emailMe);
+    expect(screen.getByText("Иван Петров · ivan@example.ru")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("null");
+  });
 });

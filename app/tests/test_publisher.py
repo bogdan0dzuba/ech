@@ -1231,7 +1231,7 @@ def test_unexpected_exception_text_is_not_stored(db):
     assert p.status == "unknown" and p.last_reason == "RuntimeError" and "Basic" not in alerts[0]
 
 
-@pytest.mark.parametrize("prefix", ["👉", "Подробнее: ", "→ ", "("])
+@pytest.mark.parametrize("prefix", ["👉", "Подробнее: ", "→ ", "(", "["])
 def test_telegram_link_after_emoji_or_colon_is_accepted(db, prefix):
     from test_telegram_publisher import TEMPLATE
 
@@ -1242,3 +1242,160 @@ def test_telegram_link_after_emoji_or_colon_is_accepted(db, prefix):
     db.commit()
     publisher(Source(tg=ch), FakeClock(), page_ok=lambda u: True).run_once()
     assert pub(db, aid, "tg").status == "published" and len(fake.posts) == 1
+
+
+# ---------- /code-review по правкам: начатые failed, сверка перед повтором, зависший вызов ----------
+
+def _unknown_then_human_failed(db, cid, aid, u, clock):
+    plat = Platform(["timeout_after_accept"])
+    publisher(Source(site=FakeChannel(plat, auto=False), tg=FakeChannel(Platform(), channel="tg", auto=False)),
+              clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.maybe_posted
+    assert c.resolve_unknown(db, cid, p.id, "failed", user_id=u, role="admin", now=clock())
+    db.commit()
+    return plat
+
+
+def test_failed_after_unknown_counts_as_started_for_import_and_decline(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    _unknown_then_human_failed(db, cid, aid, u, FakeClock())
+    r = imp(db, cid, body="v2")
+    assert r.status == "refused" and r.reason == "article_failed"
+    tg = c.ImportedVariant("tg", "Анонс {{article_url}}", sha("x"))
+    # строка канала, побывавшая в unknown, не удаляется ни кнопкой, ни импортом без варианта
+    imp(db, cid, variants=[tg])
+    pt = pub(db, aid, "tg")
+    pt.status, pt.maybe_posted = "failed", True
+    db.commit()
+    assert not c.decline_channel(db, cid, aid, "tg", user_id=u, role="client", now=T0)
+    r = imp(db, cid, variants=[])
+    assert r.refused_channels == ("tg",) and pub(db, aid, "tg") is not None
+
+
+def test_failed_without_unknown_does_not_use_limit(db):
+    cid = make_client(db, site_daily_limit=1)
+    a1 = new_article(db, cid, slug="st-1", publish_after=T0 - timedelta(minutes=2))
+    plat, clock = Platform(["429", "429", "429"]), FakeClock()
+    for _ in range(4):
+        publisher(Source(site=FakeChannel(plat)), clock).run_once()
+        clock.advance(hours=1)
+    assert pub(db, a1).status == "failed" and not pub(db, a1).maybe_posted and plat.count() == 0
+    a2 = new_article(db, cid, slug="st-2")  # те же сутки, лимит 1: отказ без отправки места не занял
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub(db, a2).status == "published" and plat.count() == 1
+
+
+def test_retry_failed_after_unknown_reconciles_first(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    clock = FakeClock()
+    plat = _unknown_then_human_failed(db, cid, aid, u, clock)
+    assert c.retry_failed(db, cid, pub(db, aid).id, user_id=u, role="admin", now=clock())
+    db.commit()
+    assert pub(db, aid).reconcile_first
+    clock.advance(minutes=30)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()  # площадка с автосверкой: пост найден, не повторен
+    assert plat.count() == 1 and plat.calls == 1 and pub(db, aid).status == "published"
+
+
+def test_reconcile_first_error_returns_to_queue_then_fails_with_alert(db):
+    cid = make_client(db, site_daily_limit=1)
+    u = make_user(db)
+    aid = new_article(db, cid, publish_after=T0 - timedelta(minutes=1))
+    other = new_article(db, cid, slug="drugaya")
+    clock = FakeClock()
+    plat = Platform(["timeout_after_accept"])
+    publisher(Source(site=FakeChannel(plat, auto=False)), clock).run_once()
+    clock.advance(minutes=30)
+    c.resolve_unknown(db, cid, pub(db, aid).id, "not_published", user_id=u, role="admin", now=clock(), confirmed=True)
+    db.commit()
+    plat.reconcile_error = True
+    alerts = Alerts()
+    for _ in range(3):
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+        clock.advance(minutes=31)
+    p = pub(db, aid)
+    assert p.status == "pending" and p.reconcile_errors >= 2 and plat.calls == 1 and not alerts
+    assert pub(db, other).status == "pending"  # прошлая попытка могла дойти: место в сутках занято, лимит 1 не превышен
+    for _ in range(6):
+        clock.advance(minutes=31)
+        publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "failed" and "reconcile_first_failing" in p.last_reason and len(alerts) == 1
+    assert plat.count() == 1 and pub(db, other).status in ("published", "pending")
+
+
+def test_reconcile_first_waits_10_min_after_stall_detection(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["crash_after_accept"]), FakeClock()
+    with pytest.raises(SystemExit):
+        publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    clock.advance(minutes=11)
+    publisher(Source(site=FakeChannel(plat, auto=False)), clock).run_once()  # обнаружили: unknown, сверка с T0+21
+    clock.advance(minutes=1)
+    c.resolve_unknown(db, cid, pub(db, aid).id, "not_published", user_id=u, role="admin", now=clock(), confirmed=True)
+    db.commit()
+    ch = FakeChannel(plat)
+    clock.advance(minutes=3)  # T0+15: сверять рано, сайт мог дописывать
+    publisher(Source(site=ch), clock).run_once()
+    assert ch.reconciles == 0 and plat.calls == 1 and pub(db, aid).status == "pending"
+    clock.advance(minutes=7)  # T0+22
+    publisher(Source(site=ch), clock).run_once()
+    assert ch.reconciles == 1 and plat.count() == 1 and pub(db, aid).status == "published"
+
+
+def test_hung_call_is_reported_by_busy_run_and_still_one_post(db, monkeypatch):
+    from echo_api.publishing import publisher as P
+
+    monkeypatch.setattr(P, "HEARTBEAT_MAX", 0.1)
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(), FakeClock(), Alerts()
+    gate, started = threading.Event(), threading.Event()
+    t = threading.Thread(target=publisher(Source(site=SlowChannel(plat, gate, started)), clock, alerts,
+                                          heartbeat_every=0.02).run_once)
+    t.start()
+    assert started.wait(5)
+    time.sleep(0.3)  # отметка живости перестала обновляться
+    clock.advance(minutes=11)
+    report = publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert report.counts["busy"] == 1 and pub(db, aid).status == "unknown" and len(alerts) == 1
+    gate.set()
+    t.join(10)
+    assert plat.count() == 1 and pub(db, aid).status == "published"
+
+
+def test_manual_rows_do_not_touch_adapter_source(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("vk")])
+    plat = Platform()
+
+    def source(client_id):
+        return FakeChannel(plat)
+
+    class Strict(Source):
+        def get(self, db_, client_id, channel):
+            if channel != "site":
+                raise KeyError(channel)
+            return source(client_id)
+
+    report = publisher(Strict(), FakeClock()).run_once()
+    assert pub(db, aid).status == "published" and not any(k.startswith("client_error") for k in report.counts)
+
+
+def test_telegram_link_inside_foreign_url_is_rejected(db):
+    from test_telegram_publisher import TEMPLATE
+
+    cid, aid, fake, ch = _tg_setup(db)
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    tmpl = TEMPLATE.replace("{{article_url}}", "https://evil.example/go?u=x,{{article_url}}")
+    var.body, var.body_sha256 = tmpl, sha(tmpl)
+    db.commit()
+    publisher(Source(tg=ch), FakeClock(), page_ok=lambda u: True).run_once()
+    assert pub(db, aid, "tg").status == "failed" and fake.calls == []

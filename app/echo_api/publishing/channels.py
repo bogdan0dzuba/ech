@@ -138,7 +138,7 @@ class TelegramChannel:
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
         # ссылка не вложена в чужой адрес: перед ней не символ адреса (эмодзи, «:», «→», скобка допустимы)
-        boundary = r"(?<![0-9A-Za-z/._~%?&=-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
+        boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         try:

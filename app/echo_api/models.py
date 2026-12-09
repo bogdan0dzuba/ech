@@ -270,6 +270,10 @@ class Publication(Base):
     auto_retries_from_unknown: Mapped[int] = mapped_column(SmallInteger, default=0)
     page_checks: Mapped[int] = mapped_column(SmallInteger, default=0)  # неудачных проверок страницы статьи
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
+    # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
+    # не скажет «не найдено» или не выйдет пост
+    maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
+    reconcile_errors: Mapped[int] = mapped_column(SmallInteger, default=0)  # подряд сбоев сверки перед повтором
     not_before: Mapped[datetime | None] = _ts(nullable=True)  # пауза после 429 или ошибки проверки страницы
     attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     attempt_started_at: Mapped[datetime | None] = _ts(nullable=True)

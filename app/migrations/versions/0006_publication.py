@@ -96,6 +96,8 @@ def upgrade() -> None:
     sa.Column('auto_retries_from_unknown', sa.SmallInteger(), nullable=False),
     sa.Column('page_checks', sa.SmallInteger(), nullable=False),
     sa.Column('reconcile_first', sa.Boolean(), nullable=False),
+    sa.Column('maybe_posted', sa.Boolean(), nullable=False),
+    sa.Column('reconcile_errors', sa.SmallInteger(), nullable=False),
     sa.Column('not_before', sa.DateTime(timezone=True), nullable=True),
     sa.Column('attempt_id', sa.Uuid(), nullable=True),
     sa.Column('attempt_started_at', sa.DateTime(timezone=True), nullable=True),

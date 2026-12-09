@@ -18,6 +18,7 @@
 """
 import sys
 import threading
+import time
 import uuid
 from collections import Counter
 from contextlib import contextmanager
@@ -53,11 +54,13 @@ MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в
 WINDOW = timedelta(hours=24)
 MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
 MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
-# в пределе считаются все попытки, дошедшие до вызова площадки за сутки: failed тоже (человек мог решить «ошибка»
-# по unknown, а пост вышел); NotSent возвращает строку в pending и предел не тратит
-COUNTED = ("publishing", "unknown", "published", "failed")
+# в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
+# (человек мог решить «ошибка», а пост вышел); NotSent и явный отказ площадки предел не тратят
+COUNTED = ("publishing", "unknown", "published")  # плюс pending и failed с maybe_posted (см. _used)
 RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: один публикатор за раз (класс 96, не 95 у клиентов)
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
+HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (вызов до 2 минут)
+MAX_RECONCILE_ERRORS = 6  # сбоев сверки перед повтором подряд (раз в 30 минут) до failed с оповещением
 
 
 def utcnow() -> datetime:
@@ -81,6 +84,9 @@ class Claimed:
     sha256: str
     reconcile_first: bool = False
     prev_attempt_started_at: datetime | None = None
+    prev_attempt_sha256: str | None = None
+    prev_reconcile_after: datetime | None = None
+    reconcile_errors: int = 0
 
 
 @dataclass
@@ -128,12 +134,19 @@ class Publisher:
             conn = lock_db.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
             args = {"a": RUN_LOCK[0], "b": RUN_LOCK[1]}
             if not conn.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), args).scalar():
+                # другой запуск идет: только зависшие и оповещения (без сверки и захвата, иначе дубль); если тот
+                # запуск завис на вызове, его строка без отметки живости станет unknown и человек узнает
                 report.add("busy")
+                self.recover_stale(report)
+                self.send_alerts(report)
                 return report
             try:
                 return self._run(report)
             finally:
-                conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
+                try:
+                    conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
+                except Exception as e:  # соединение оборвалось: блокировка снята вместе с ним, исходную ошибку не прячем
+                    print("run lock unlock: %s" % type(e).__name__, file=sys.stderr, flush=True)
 
     def _run(self, report: RunReport) -> RunReport:
         self.recover_stale(report)
@@ -168,7 +181,8 @@ class Publisher:
 
     def _clients_with_work(self) -> list:
         with self._sessions() as db:
-            return list(db.scalars(select(Publication.client_id).where(Publication.status.in_(("pending", "unknown")))
+            return list(db.scalars(select(Publication.client_id).where(Publication.status.in_(("pending", "unknown")),
+                                                                       Publication.mode == "auto")
                                    .distinct().order_by(Publication.client_id)))
 
     def _adapters(self, client_id, report) -> dict:
@@ -176,7 +190,8 @@ class Publisher:
         try:
             with self._sessions() as db:
                 channels = list(db.scalars(select(Publication.channel).where(
-                    Publication.client_id == client_id, Publication.status.in_(("pending", "unknown"))).distinct()))
+                    Publication.client_id == client_id, Publication.status.in_(("pending", "unknown")),
+                    Publication.mode == "auto").distinct()))
                 for channel in channels:
                     adapter = self._source.get(db, client_id, channel)
                     if adapter is None:
@@ -200,7 +215,7 @@ class Publisher:
                 update(Publication)
                 .where(Publication.status == "publishing", Publication.heartbeat_at < now - STALE_AFTER)
                 .values(status="unknown", alert_pending=True, last_reason="stale_publishing", updated_at=now,
-                        reconcile_after=now + RECONCILE_DELAY)  # отсчет от обнаружения: сайт мог дописывать
+                        maybe_posted=True, reconcile_after=now + RECONCILE_DELAY)  # отсчет от обнаружения: сайт мог дописывать
                 .returning(Publication.id, Publication.client_id)
             ).all()
             for pub_id, client_id in rows:
@@ -270,7 +285,7 @@ class Publisher:
                 return
             ok = self._set(pub, now, status="pending", attempt_id=None, attempts=0, not_before=None,
                            auto_retries_from_unknown=Publication.auto_retries_from_unknown + 1,
-                           alert_pending=True, last_reason="reconciled_not_found")  # человек узнает об автоповторе
+                           alert_pending=True, maybe_posted=False, last_reason="reconciled_not_found")  # человек узнает об автоповторе
             report.add("reconciled_not_found" if ok else "reconcile_stale_row")
         elif result.outcome == AMBIGUOUS:
             self._unknown_needs_human(pub, now, ("ambiguous: " + result.detail)[:300], report)
@@ -309,7 +324,9 @@ class Publisher:
                 limit = client.site_daily_limit if pub.channel == "site" else client.channel_daily_limit
                 if pub.channel not in used:
                     used[pub.channel] = self._used(db, client_id, pub.channel, now)
-                if used[pub.channel] >= limit:
+                # своя прошлая попытка, которая могла дойти, место не занимает: повтор после сверки дает не больше 1 поста
+                own = 1 if pub.maybe_posted and pub.attempt_started_at and pub.attempt_started_at > now - WINDOW else 0
+                if used[pub.channel] - own >= limit:
                     report.add("limit")
                     continue
                 adapter = adapters[pub.channel]
@@ -326,7 +343,7 @@ class Publisher:
                     continue
                 item, sha = built
                 attempt_id = uuid.uuid4()
-                prev_started = pub.attempt_started_at
+                prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
                 done = db.execute(
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
@@ -337,13 +354,14 @@ class Publisher:
                     continue
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
-                               sha, pub.reconcile_first, prev_started)
+                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors)
             return None
 
     @staticmethod
     def _used(db: Session, client_id, channel: str, now: datetime) -> int:
         return db.scalar(select(func.count()).select_from(Publication).where(
-            Publication.client_id == client_id, Publication.channel == channel, Publication.status.in_(COUNTED),
+            Publication.client_id == client_id, Publication.channel == channel,
+            or_(Publication.status.in_(COUNTED), Publication.maybe_posted),
             Publication.attempt_started_at > now - WINDOW))
 
     def _build(self, db, client_id, pub, art, var, now):
@@ -385,9 +403,10 @@ class Publisher:
         """Отметка живости, пока идут проверка страницы и вызов площадки: зависшей считается только строка умершего
         процесса, а не долгий вызов (иначе второй запуск увел бы ее в unknown и после сверки выпустил дубль)."""
         stop = threading.Event()
+        deadline = time.monotonic() + HEARTBEAT_MAX
 
         def beat():
-            while not stop.wait(self._heartbeat_every):
+            while not stop.wait(self._heartbeat_every) and time.monotonic() < deadline:
                 try:
                     with self._sessions() as db, db.begin():
                         db.execute(update(Publication).where(Publication.id == c.publication_id,
@@ -410,24 +429,38 @@ class Publisher:
             return self._publish_claimed(c, adapter, report)
 
     def _reconcile_before_retry(self, c: Claimed, adapter, report: RunReport) -> str | None:
-        """Человек сказал «не вышло» или повторил вручную: на площадке с автосверкой сначала сверка, потом вызов."""
+        """Человек сказал «не вышло» или повторил вручную после unknown: на площадке с автосверкой сначала сверка.
+        Не раньше 10 минут от начала прошлой попытки и от обнаружения обрыва (сайт мог дописывать пост)."""
         started = c.prev_attempt_started_at or c.attempt_started_at
-        try:
-            result = adapter.reconcile(c.item, attempt_started_at=started, now=self._clock())
-        except ReconcileTooEarly:
-            self._finish(c, status="pending", where_status=("publishing",), attempt_id=None,
-                         not_before=started + RECONCILE_DELAY + timedelta(minutes=1), last_reason="reconcile_too_early")
+        earliest = max(started + RECONCILE_DELAY, c.prev_reconcile_after or started)
+        now = self._clock()
+        if now < earliest:
+            self._finish(c, status="pending", where_status=("publishing",), attempt_id=None, not_before=earliest,
+                         attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first_wait")
             report.add("reconcile_first_wait")
             return "pending"
-        except Exception as e:
-            return self._outcome(c, "unknown", report, last_reason="reconcile_first: " + _reason(e), needs_human=True)
+        try:
+            result = adapter.reconcile(c.item, attempt_started_at=started, now=now)
+        except Exception as e:  # сбой сверки: ничего не отправляли, вернем в очередь; долго не выходит: человек
+            if c.reconcile_errors + 1 >= MAX_RECONCILE_ERRORS:
+                return self._outcome(c, "failed", report, last_reason="reconcile_first_failing: " + _reason(e),
+                                     reconcile_errors=c.reconcile_errors + 1, attempt_started_at=c.prev_attempt_started_at,
+                                     needs_human=True)
+            self._finish(c, status="pending", where_status=("publishing",), attempt_id=None,
+                         not_before=now + RECONCILE_BACKOFF, reconcile_errors=c.reconcile_errors + 1,
+                         attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first: " + _reason(e))
+            report.add("reconcile_first_error")
+            return "pending"
         if result.outcome == FOUND and result.post is not None:
             return self._outcome(c, "published", report, external_id=str(result.post.external_id)[:255],
-                                 url=result.post.url[:1000], published_sha256=c.sha256, published_at=self._clock(),
-                                 last_reason="reconciled_found", reconcile_first=False)
+                                 url=result.post.url[:1000], published_sha256=c.prev_attempt_sha256 or c.sha256,
+                                 published_at=now, last_reason="reconciled_found", reconcile_first=False,
+                                 attempt_started_at=c.prev_attempt_started_at)
         if result.outcome != NOT_FOUND:
             return self._outcome(c, "unknown", report, last_reason=("reconcile_first: " + result.detail)[:300],
-                                 needs_human=True)
+                                 needs_human=True, attempt_started_at=c.prev_attempt_started_at)
+        self._finish(c, status="publishing", where_status=("publishing",), maybe_posted=False, reconcile_first=False,
+                     reconcile_errors=0)
         return None  # не найдено: можно публиковать
 
     def _publish_claimed(self, c: Claimed, adapter, report: RunReport) -> str:
@@ -475,6 +508,7 @@ class Publisher:
         where = ("publishing", "unknown") if status == "published" else ("publishing",)
         if status == "unknown":
             values["reconcile_after"] = self._clock() + RECONCILE_DELAY  # от обрыва, не от начала: сайт мог дописывать
+            values["maybe_posted"] = True
         if alert:
             values["alert_pending"] = True  # published не снимает неотправленное оповещение об unknown этой попытки
         values.setdefault("needs_human", False)

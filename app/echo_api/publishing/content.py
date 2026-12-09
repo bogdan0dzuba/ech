@@ -22,6 +22,11 @@ LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пр
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 STARTED = ("publishing", "unknown", "published")  # пост мог выйти или вышел: новый текст не принимается
+
+
+def _started(pub) -> bool:
+    """Начатая строка: пост вышел или мог выйти (в том числе failed после unknown по решению человека)."""
+    return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
 # каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
 MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
 ROLES = ("client", "admin", "system")
@@ -118,7 +123,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     site = _pub(db, art.id, "site")
     article_changed = art.content_sha256 != item.content_sha256
     if article_changed:
-        if site is not None and site.status in STARTED:
+        if _started(site):
             return ImportResult("refused", art.id, "article_%s" % site.status)
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None)
@@ -140,7 +145,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
     wanted = {v.channel: v for v in item.variants}
     for channel, var in current.items():
         pub = _pub(db, art.id, channel)
-        started = pub is not None and pub.status in STARTED
+        started = _started(pub)
         if channel not in wanted:
             if started:
                 refused.append(channel)
@@ -216,7 +221,7 @@ def decline_channel(db: Session, client_id, article_id, channel: str, *, user_id
     done = db.execute(
         delete(Publication).where(Publication.client_id == client_id, Publication.article_id == article_id,
                                   Publication.channel == channel, Publication.channel != "site",
-                                  Publication.status.in_(("pending", "failed")))
+                                  Publication.status.in_(("pending", "failed")), Publication.maybe_posted.is_(False))
     ).rowcount
     if done:
         audit(db, client_id, "channel_declined", role=role, user_id=user_id, object_id=article_id, now=now,
@@ -272,7 +277,7 @@ def resolve_unknown(db: Session, client_id, publication_id, outcome: str, *, use
         "published": dict(status="published", url=url, published_sha256=Publication.attempt_sha256, published_at=now),
         # перед повтором публикатор сверит площадку с автоматической сверкой: человек мог смотреть не туда
         "not_published": dict(status="pending", attempt_id=None, attempts=0, not_before=None,
-                              auto_retries_from_unknown=0, page_checks=0, reconcile_first=True),
+                              auto_retries_from_unknown=0, page_checks=0, reconcile_first=True, reconcile_errors=0),
         "failed": dict(status="failed"),
     }.get(outcome)
     if values is None:
@@ -299,7 +304,7 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
                                   Publication.status == "failed")
         .values(status="pending", attempts=0, attempt_id=None, not_before=None, target=None,
                 auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False,
-                last_reason="human:retry", reconcile_first=Publication.attempt_sha256.is_not(None),
+                last_reason="human:retry", reconcile_first=Publication.maybe_posted, reconcile_errors=0,
                 updated_at=now)
     ).rowcount
     if done:
@@ -318,6 +323,8 @@ def manual_text(db: Session, client_id, publication_id, *, secret: bytes) -> str
     site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
     if var is None or var.approved_sha256 is None or var.approved_sha256 != var.content_sha256:
         raise ContentError("вариант не согласован")
+    if sha256_text(var.body) != var.body_sha256:
+        raise ContentError("текст варианта изменен мимо импорта")
     if site is None or site.status != "published" or not site.url:
         raise ContentError("статья на сайте еще не вышла")
     return render_variant(var.body, article_url=site.url, site_url=site_url, key=pub.idempotency_key,

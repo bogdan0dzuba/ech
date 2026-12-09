@@ -39,11 +39,18 @@ export async function walk(label, contextOpts, scenarios) {
         if (m.type() === "error" && !/fonts\.(googleapis|gstatic)|ERR_(TUNNEL|NAME|CONNECTION|PROXY)/.test(m.text())) errors.push(m.text());
       });
       const t = (s) => `${label}/${name}: ${s}`;
-      const h = { page, check: (c, m) => check(c, t(m)), noOverflow: (l) => noOverflow(page, t(l)), noYo: (l) => noYo(page, t(l)), shot: (n) => shot(page, `${label}-${name}-${n}`), go: (path) => page.goto(`${BASE}${path}`) };
+      const h = { page, check: (c, m) => check(c, t(m)), noOverflow: (l) => noOverflow(page, t(l)), noYo: (l) => noYo(page, t(l)), shot: (n) => shot(page, `${label}-${name}-${n}`), go: (path) => page.goto(`${BASE}${path}`),
+        // Одна навигация сразу на нужный адрес с демо-входом и ожидание готового экрана. Две навигации подряд без ожидания
+        // давали гонку: второй переход мог начаться раньше, чем демо-API сохранил состояние (ломалось под нагрузкой).
+        start: async (scenario, path = "/") => {
+          await page.goto(`${BASE}${path}${path.includes("?") ? "&" : "?"}mock=${scenario}&mock_login=1`);
+          await page.locator(".app, .login").first().waitFor();
+        },
+      };
       try {
         await fn(h);
       } catch (e) {
-        failures.push(t(`сценарий упал: ${String(e.message).split("\n")[0]}`));
+        failures.push(t(`сценарий упал: ${process.env.FULL_ERRORS ? String(e.message) : String(e.message).split("\n")[0]}`));
         await shot(page, `${label}-${name}-FAIL`).catch(() => {});
       }
       check(errors.length === 0, t(`ошибки в консоли: ${errors.join(" | ")}`));
@@ -54,10 +61,18 @@ export async function walk(label, contextOpts, scenarios) {
   }
 }
 
-import { scenarios } from "./scenarios.mjs";
+import { scenarios as all } from "./scenarios.mjs";
 
-await walk("desktop", { viewport: { width: 1360, height: 900 } }, scenarios);
-await walk("iphone13", { ...devices["iPhone 13"] }, scenarios);
+// Отладка: ONLY=revoke,member (через запятую) и DEVICE=desktop|iphone13 запускают часть сценариев, REPEAT=N повторяет.
+const only = process.env.ONLY?.split(",").filter(Boolean);
+const scenarios = only ? Object.fromEntries(Object.entries(all).filter(([n]) => only.includes(n))) : all;
+const device = process.env.DEVICE;
+const repeat = Number(process.env.REPEAT ?? 1);
+
+for (let i = 0; i < repeat; i++) {
+  if (!device || device === "desktop") await walk("desktop", { viewport: { width: 1360, height: 900 } }, scenarios);
+  if (!device || device === "iphone13") await walk("iphone13", { ...devices["iPhone 13"] }, scenarios);
+}
 
 if (failures.length) {
   console.error(`e2e: ${failures.length} ошибок`);

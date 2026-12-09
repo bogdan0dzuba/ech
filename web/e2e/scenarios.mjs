@@ -22,13 +22,12 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
     await noYo("настройки");
     await shot("3-settings");
-    await go("/?mock_login=0");
-    await go("/login?auth_error=denied");
+    await go("/login?auth_error=denied&mock_login=0");
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
-  async logout({ page, check, go }) {
-    await go("/?mock=connected&mock_login=1");
+  async logout({ page, check, go, start }) {
+    await start("connected");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) {
@@ -41,10 +40,8 @@ export const scenarios = {
     check(page.url().endsWith("/login"), "после выхода экран входа");
   },
 
-  async connectFresh({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=fresh&mock_login=1");
-    await page.getByRole("link", { name: "Подключение" }).first().isVisible().catch(() => {});
-    await go("/connect");
+  async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect");
     await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
     await noOverflow("шаг сайт");
     await noYo("шаг сайт");
@@ -88,9 +85,8 @@ export const scenarios = {
     check((await page.getByText("Готово").count()) >= 4, "на обзоре готовы вход, сайт, Метрика, Вебмастер");
   },
 
-  async connectFailing({ page, check, go }) {
-    await go("/?mock=failing&mock_login=1");
-    await go("/connect?step=site");
+  async connectFailing({ page, check, go, start }) {
+    await start("failing", "/connect?step=site");
     await page.locator("#site-url").fill("ventprom.example");
     await page.getByRole("radio", { name: "Не знаю" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
@@ -105,9 +101,8 @@ export const scenarios = {
     check(await page.getByRole("link", { name: "Напишите нам" }).isVisible(), "для «не знаю» инструкции нет, предложено написать нам");
   },
 
-  async connectEmpty({ page, check, go }) {
-    await go("/?mock=empty&mock_login=1");
-    await go("/connect");
+  async connectEmpty({ page, check, go, start }) {
+    await start("empty", "/connect");
     await page.locator("#site-url").fill("https://ventprom.example");
     await page.getByRole("radio", { name: "Тильда" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
@@ -120,9 +115,8 @@ export const scenarios = {
     check(true, "незнакомая инструкция: понятный экран");
   },
 
-  async brief({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/brief");
+  async brief({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/brief");
     await page.getByRole("heading", { name: "Бриф о компании" }).waitFor();
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор").count()) >= 8, "облачные поля помечены");
@@ -145,9 +139,8 @@ export const scenarios = {
     await page.getByText("Заполнен").waitFor();
   },
 
-  async revoke({ page, check, go, shot }) {
-    await go("/?mock=connected&mock_login=1");
-    await go("/settings");
+  async revoke({ page, check, go, shot, start }) {
+    await start("connected", "/settings");
     await page.getByRole("button", { name: "Отозвать доступ" }).click();
     check(await page.getByText("Отозвать доступ у нас?").isVisible(), "просит подтверждение");
     await shot("11-revoke-confirm");
@@ -158,8 +151,8 @@ export const scenarios = {
     await page.getByText(/Доступ к Яндексу отозван/).first().waitFor();
   },
 
-  async member({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=member&mock_login=1");
+  async member({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("member");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     await go("/connect");
     await page.getByText(/настраивает владелец вашего клиента/).waitFor();
@@ -173,9 +166,8 @@ export const scenarios = {
     check((await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).count()) === 0, "не владелец не видит «Подключить»");
   },
 
-  async connectReturn({ page, check, go }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/?connect_error=scopes_missing");
+  async connectReturn({ page, check, go, start }) {
+    await start("fresh", "/?connect_error=scopes_missing");
     await page.getByText(/Яндекс выдал не все права/).waitFor();
     check(!page.url().includes("connect_error"), "код ошибки убран из адреса");
     await go("/?connect_error=strannyj");
@@ -184,9 +176,8 @@ export const scenarios = {
     await page.getByText(/Яндекс подключен/).waitFor();
   },
 
-  async articles({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=connected&mock_login=1");
-    await go("/articles");
+  async articles({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("connected", "/articles");
     await page.getByRole("heading", { name: "Блог" }).waitFor();
     await page.getByText("2 статьи ждут вашего решения").waitFor();
     check(true, "счетчик статей на утверждение");
@@ -217,10 +208,10 @@ export const scenarios = {
     await page.getByText("Такой статьи нет").waitFor();
   },
 
-  async adminHidden({ page, check, go }) {
+  async adminHidden({ page, check, go, start }) {
     const scripts = [];
     page.on("response", (r) => { if (r.url().endsWith(".js") || r.url().includes(".tsx") || r.url().includes(".ts?")) scripts.push(r.url()); });
-    await go("/?mock=connected&mock_login=1");
+    await start("connected");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check((await page.getByText("Админка").count()) === 0, "клиент не видит пункты админки");
     await go("/admin/finance");
@@ -229,8 +220,8 @@ export const scenarios = {
     check(!scripts.some((u) => /admin/i.test(u.replace(/^https?:\/\/[^/]+/, ""))), `клиент не скачивает код админки: ${scripts.filter((u) => /admin/i.test(u)).join(", ")}`);
   },
 
-  async admin({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=admin&mock_login=1");
+  async admin({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("admin");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const mobile = await page.locator(".burger").isVisible();
     if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();

@@ -15,6 +15,7 @@ from echo_api.models import (
     Consent,
     Membership,
     OAuthNonce,
+    Site,
     UserSession,
     now,
 )
@@ -80,6 +81,9 @@ def _signup_allowed(settings: Settings, login: str) -> bool:
     return False
 
 
+OWN_NAME, OWN_SLUG, OWN_SITE = "Echo AI", "echo-ai", "https://echo-ai.tech"
+
+
 def _new_slug(db: Session) -> str:
     while True:
         slug = "c-" + secrets.token_hex(4)
@@ -106,10 +110,16 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             if not _signup_allowed(settings, info.login):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
-            client = Client(name=info.display_name, slug=_new_slug(db))
+            own = bool(settings.owner_login) and info.login.lower() == settings.owner_login
+            if own and db.scalar(select(Client.id).where(Client.slug == OWN_SLUG)) is None:
+                client = Client(name=OWN_NAME, slug=OWN_SLUG)  # наш сайт подключается как обычный клиент (ADMIN.md)
+            else:
+                client = Client(name=info.display_name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+            if client.slug == OWN_SLUG:
+                db.add(Site(client_id=client.id, url=OWN_SITE, engine="other"))
         elif user.disabled_at is not None:
             raise AuthError("disabled")
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()

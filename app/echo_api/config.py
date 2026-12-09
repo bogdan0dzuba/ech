@@ -13,6 +13,7 @@ class Settings:
     allowlist: frozenset
     consent_version: str
     session_days: int
+    owner_login: str = ""  # Яндекс-логин владельца: его клиент называется «Echo AI» (решение 28, Issue #70)
 
 
 def get_settings() -> Settings:
@@ -32,4 +33,5 @@ def get_settings() -> Settings:
         allowlist=allowlist,
         consent_version=version,
         session_days=30,
+        owner_login=os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "").strip().lower(),
     )

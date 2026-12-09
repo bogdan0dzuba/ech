@@ -574,3 +574,38 @@ def test_login_heals_needs_action_connection_of_same_account(web, db, gw, api):
     sign_in(web)
     db.refresh(c)
     assert c.status == "active" and c.access_token_enc is not None
+
+
+# ---- клиент «Echo AI» для владельца (Issue #70) ---------------------------------------------------
+
+def test_owner_login_gets_echo_ai_client_with_site(web, db, gw, api, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "Ivan")  # регистр логина не важен
+    sign_in(web)
+    me = web.get("/api/me").json()
+    assert me["client"]["name"] == "Echo AI" and me["client"]["slug"] == "echo-ai" and me["membership_role"] == "owner"
+    assert me["site"]["url"] == "https://echo-ai.tech"
+    # подключение Метрики у него то же, что у обычных клиентов
+    assert me["connections"][0]["status"] == "connected"
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+
+
+def test_other_user_is_not_echo_ai_and_second_login_changes_nothing(web, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "somebody-else")
+    sign_in(web)
+    me = web.get("/api/me").json()
+    assert me["client"]["name"] == "Иван" and me["client"]["slug"] != "echo-ai" and me["site"] is None
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    web.post("/auth/logout", headers=H)
+    sign_in(web)  # уже существующий пользователь: клиент не переименовывается
+    assert web.get("/api/me").json()["client"]["name"] == "Иван"
+
+
+def test_echo_ai_slug_taken_falls_back_to_random(web, db, gw, monkeypatch):
+    from echo_api.models import Client
+
+    db.add(Client(name="Занят", slug="echo-ai"))
+    db.commit()
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    me = web.get("/api/me").json()
+    assert me["client"]["slug"].startswith("c-") and me["site"] is None

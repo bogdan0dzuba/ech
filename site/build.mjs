@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SITE, requireForIndexing, requireForAudit } from './config.mjs';
 import { layout, abs } from './lib/layout.mjs';
-import { homePage, casePage, cabinetPage, contactsPage, privacyPage, notFoundPage } from './lib/pages.mjs';
+import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadPosts, blogIndexPage, postPage } from './lib/blog.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -15,7 +15,7 @@ requireForIndexing();
 requireForAudit();
 const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), cabinetPage(), contactsPage(), privacyPage(), notFoundPage()];
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), cabinetPage(), contactsPage(), privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });

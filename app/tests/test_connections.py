@@ -275,6 +275,7 @@ def test_key_rotation_reads_old_tokens_and_rewraps(web, db, gw, api, monkeypatch
     monkeypatch.setenv("TOKEN_ENC_KEY", new)
     monkeypatch.setenv("TOKEN_ENC_KEY_PREV", old)
     assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200  # старый ключ читается
+    reset_discover_limit(db)
     assert conn_svc.rewrap_all(db) == (2, 0)
     assert conn_svc.rewrap_all(db) == (0, 0)
     monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
@@ -536,6 +537,11 @@ def test_session_table_unaffected(web, db, gw):
     assert count(db, UserSession) == 1
 
 
+def reset_discover_limit(db):
+    db.execute(text("UPDATE connection SET last_discover_at = NULL"))
+    db.commit()
+
+
 def test_rewrap_skips_unreadable_field_and_reports_it(web, db, gw, api, monkeypatch):
     sign_in(web)
     old = os.environ["TOKEN_ENC_KEY"]
@@ -574,3 +580,109 @@ def test_login_heals_needs_action_connection_of_same_account(web, db, gw, api):
     sign_in(web)
     db.refresh(c)
     assert c.status == "active" and c.access_token_enc is not None
+
+
+# ---- гонки отзыва (вторая приемка PR #82) ---------------------------------------------------------
+
+def other_session():
+    from echo_api.database import session_factory
+
+    return session_factory()()
+
+
+def test_revoke_during_discover_with_rejected_token_stays_revoked(web, db, gw, api):
+    sign_in(web)
+    client_id = db.scalar(select(Connection.client_id))
+
+    def metrika_rejected(token):
+        with other_session() as second:  # «Отключить» нажато, пока идет запрос к Яндексу
+            assert conn_svc.revoke(second, client_id)
+        raise ApiError("token_rejected")
+
+    api.metrika_counters = metrika_rejected
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "not_connected"}  # результат по отозванному токену не отдаем
+    c = db.scalar(select(Connection))
+    db.refresh(c)
+    assert c.status == "revoked" and c.access_token_enc is None and c.revoked_at is not None
+    web.post("/auth/logout", headers=H)
+    sign_in(web)  # следующий вход не оживляет отозванное
+    db.refresh(c)
+    assert c.status == "revoked" and c.access_token_enc is None and c.refresh_token_enc is None
+
+
+def test_mark_needs_action_does_not_touch_revoked_row(web, db, gw):
+    sign_in(web)
+    c = db.scalar(select(Connection))  # объект в памяти остается «active»
+    with other_session() as second:
+        conn_svc.revoke(second, c.client_id)
+    assert c.status == "active"
+    assert conn_svc.mark_needs_action(db, c) is False
+    assert c.status == "revoked"  # объект перечитан, строка не изменена
+
+
+def test_login_heal_rereads_row_under_lock(web, db, gw):
+    from echo_api import auth_routes
+
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    conn_svc.mark_needs_action(db, c)
+    user = db.scalar(select(AppUser))
+    assert c.status == "needs_action"  # устаревший объект, как у входа, проверившего «лечение»
+    with other_session() as second:
+        conn_svc.revoke(second, c.client_id)  # «Отключить» между проверкой и записью
+    tokens = y.Tokens("NEW", "NEW-R", 9999999999, "login:info metrika:read webmaster:hostinfo")
+    assert auth_routes._store_login_tokens(db, user, y.YandexUser(user.yandex_uid, "ivan", "Иван"), tokens)
+    db.refresh(c)
+    assert c.status == "revoked" and c.access_token_enc is None and c.revoked_at is not None
+
+
+# ---- ограничение частоты поиска -----------------------------------------------------------------
+
+def test_discover_is_rate_limited_per_client(web, db, gw, api):
+    sign_in(web)
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 429 and r.json() == {"error": "rate_limited"} and r.headers["retry-after"] == "15"
+    assert len(api.tokens_seen) == 2  # второй вызов до Яндекса не дошел
+    other = TestClient(app, follow_redirects=False)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    sign_in(other)
+    assert other.post("/api/connections/yandex/discover", headers=H).status_code == 200
+    reset_discover_limit(db)
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+
+
+# ---- ключ -----------------------------------------------------------------------------------------
+
+def test_broken_previous_key_is_server_error_when_needed(web, db, gw, api, monkeypatch):
+    sign_in(web)
+    monkeypatch.setenv("TOKEN_ENC_KEY", base64.urlsafe_b64encode(b"\x07" * 32).decode().rstrip("="))
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", "oops")  # токены зашифрованы старым ключом, а прежний ключ битый
+    r = web.post("/api/connections/yandex/discover", headers=H)
+    assert r.status_code == 503 and r.json() == {"error": "storage_unavailable"}
+    assert db.scalar(select(Connection)).status == "active"
+
+
+def test_key_with_stray_characters_is_rejected(env, monkeypatch):
+    monkeypatch.setenv("TOKEN_ENC_KEY", os.environ["TOKEN_ENC_KEY"] + "!!")
+    with pytest.raises(crypto.KeyUnavailable):
+        crypto.encrypt("x", "c", "yandex", "access")
+
+
+def test_failed_token_step_does_not_use_rate_limit_slot(web, db, gw, api):
+    sign_in(web)
+    c = db.scalar(select(Connection))
+    c.expires_at = now()
+    db.commit()
+    real = gw.refresh
+    gw.refresh = lambda token: (_ for _ in ()).throw(y.OAuthError("сеть"))
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 503
+    gw.refresh = real
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200  # не 429
+
+
+def test_standard_base64_key_is_accepted(env, monkeypatch):
+    key = base64.b64encode(bytes(range(32, 64))).decode()  # как openssl rand -base64 32, возможны + и /
+    monkeypatch.setenv("TOKEN_ENC_KEY", key + "\n")
+    assert crypto.decrypt(crypto.encrypt("t", "c", "yandex", "access"), "c", "yandex", "access") == "t"

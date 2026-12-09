@@ -1,7 +1,7 @@
 """Подключения клиента к Яндексу: сохранение, чтение и отзыв токенов. Все запросы с client_id из сессии."""
 import time
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
@@ -12,17 +12,19 @@ PROVIDER = "yandex"
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем
 
 
-def get(db: Session, client_id) -> Connection | None:
-    return db.scalar(
-        select(Connection).where(Connection.client_id == client_id, Connection.provider == PROVIDER)
-    )
+def get(db: Session, client_id, lock: bool = False) -> Connection | None:
+    """lock=True: строка блокируется до конца транзакции и перечитывается из базы (не из устаревшего объекта сессии)."""
+    query = select(Connection).where(Connection.client_id == client_id, Connection.provider == PROVIDER)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
 
 
 def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> Connection:
     """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся."""
     granted = set((tokens.scope or "").split())
     full = set(y.SCOPES) <= granted if tokens.scope is not None else True
-    conn = get(db, client_id)
+    conn = get(db, client_id, lock=True)
     if conn is None:
         conn = Connection(client_id=client_id, provider=PROVIDER, created_by=user_id)
         db.add(conn)
@@ -126,9 +128,35 @@ def rewrap_all(db: Session) -> tuple[int, int]:
 
 
 def mark_needs_action(db: Session, conn: Connection):
-    conn.status = "needs_action"
-    conn.updated_at = now()
+    """Условный UPDATE по состоянию в базе, а не по объекту в памяти: отозванное подключение (клиент нажал «Отключить»,
+    пока шел запрос к Яндексу) не оживает. Возвращает True, если статус изменен."""
+    result = db.execute(
+        update(Connection)
+        .where(Connection.id == conn.id, Connection.status == "active")
+        .values(status="needs_action", updated_at=now())
+    )
     db.commit()
+    db.refresh(conn)
+    return result.rowcount == 1
+
+
+DISCOVER_INTERVAL = 15  # секунд между поисками счетчиков у одного клиента (квоты Яндекса общие для приложения)
+
+
+def allow_discover(db: Session, client_id) -> bool:
+    """Один поиск в 15 секунд на клиента, счетчик в базе (работает при нескольких процессах)."""
+    result = db.execute(
+        update(Connection)
+        .where(
+            Connection.client_id == client_id,
+            Connection.provider == PROVIDER,
+            (Connection.last_discover_at.is_(None))
+            | (Connection.last_discover_at < func.now() - text("interval '%d seconds'" % DISCOVER_INTERVAL)),
+        )
+        .values(last_discover_at=func.now())
+    )
+    db.commit()
+    return result.rowcount == 1
 
 
 def revoke(db: Session, client_id) -> bool:

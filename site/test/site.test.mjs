@@ -132,3 +132,26 @@ test('robots.txt: Sitemap только при открытой индексац�
 test('файл подтверждения Вебмастера попадает в сборку без изменений', () => {
   assert.match(read(out, 'yandex_c016710c36711a04.html'), /Verification: c016710c36711a04/);
 });
+
+test('главная: форма аудита, FAQPage, скрипт; адрес приема заявок только https', () => {
+  const h = read(out, 'index.html');
+  assert.equal((h.match(/<form class="audit"/g) || []).length, 2);
+  assert.match(h, /data-endpoint=""/); // по умолчанию заявки никуда не уходят
+  assert.match(h, /<script src="\/site\.js" defer><\/script>/);
+  assert.ok(existsSync(join(out, 'site.js')));
+  const ld = JSON.parse(h.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)[1]);
+  const faq = ld['@graph'].find((x) => x['@type'] === 'FAQPage');
+  assert.ok(faq && faq.mainEntity.length >= 5);
+  // Вопросы в разметке совпадают с видимыми на странице (одинаковый текст для роботов и людей)
+  for (const q of faq.mainEntity) assert.ok(h.includes(`<summary>${q.name}</summary>`), q.name);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /форма ничего не отправляет/);
+  // Без текстов юриста включить прием заявок нельзя; поля формы без name, чтобы без скрипта ничего не ушло
+  assert.throws(() => build({ AUDIT_ENDPOINT: 'https://api.echo-ai.tech/api/public/audit-request' }), /текстов юриста/);
+  assert.ok(!/<input[^>]*\sname=/.test(h));
+  assert.throws(() => build({ AUDIT_ENDPOINT: 'http://api.echo-ai.tech/x' }));
+  assert.throws(() => build({ AUDIT_ENDPOINT: 'https://api.echo-ai.tech/x?a="><script>' }));
+});
+
+test('site.js без буквы «ё»', () => {
+  assert.ok(!/ё/i.test(readFileSync(join(root, 'assets', 'site.js'), 'utf8')));
+});

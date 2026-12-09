@@ -15,7 +15,16 @@ export interface Connection {
   scopes: string[];
   /** Когда статус последний раз менялся (ISO). Нет данных = null. */
   updated_at: string | null;
+  /**
+   * Почему нужно действие (только при action_required, Issue #111): scopes_missing, refresh_rejected,
+   * no_refresh_token, api_rejected. null или нет поля = нет данных.
+   */
+  reason?: ConnectionReason | null;
+  /** Последняя ежедневная проверка живости токена (ISO). null = еще не проверяли. */
+  checked_at?: string | null;
 }
+
+export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
 
 export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown";
 

@@ -546,11 +546,50 @@ def test_yandex_errors_map_to_cabinet_errors_and_keep_connection(web, db, gw, fa
 
 
 def test_rejected_token_requires_reconnect(web, db, gw, fake):
+    """Решение 45: сначала одно обновление токена. Отказ в обновлении: «нужно действие»."""
+    ready(web)
+    fake.error["add"] = "token_rejected"
+    gw.refresh = lambda token: (_ for _ in ()).throw(y.OAuthRejected("Яндекс OAuth HTTP 400 invalid_grant"))
+    r = web.post("/api/site/webmaster/add", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "reconnect_needed"}
+    c = db.scalar(select(Connection))
+    db.refresh(c)
+    assert c.status == "needs_action" and c.reason == "refresh_rejected"
+
+
+def test_rejected_token_is_refreshed_once_and_retry_asked(web, db, gw, fake):
+    """Токен обновился: клиента не переподключаем, просим повторить (запись в Вебмастер сама не повторяется)."""
     ready(web)
     fake.error["add"] = "token_rejected"
     r = web.post("/api/site/webmaster/add", headers=H)
-    assert r.status_code == 409 and r.json() == {"error": "reconnect_needed"}
-    assert db.scalar(select(Connection)).status == "needs_action"
+    assert r.status_code == 503 and r.json() == {"error": "yandex_unavailable"} and r.headers["Retry-After"] == "15"
+    c = db.scalar(select(Connection))
+    db.refresh(c)
+    assert c.status == "active" and gw.refreshed == 1
+
+
+def test_reconnect_during_webmaster_call_keeps_fresh_token(web, db, gw, fake):
+    """Клиент подключился заново, пока шел вызов: отказ по старому токену не тратит refresh и не трогает новый."""
+    from echo_api import connections as conn_svc
+    from echo_api import crypto
+    from echo_api.database import session_factory
+
+    ready(web)
+    c = db.scalar(select(Connection))
+
+    def reconnect():
+        with session_factory()() as second:
+            conn_svc.save_tokens(second, c.client_id, c.created_by, c.provider_uid,
+                                 y.Tokens("RECONNECTED", "R2", 9999999999, None))
+        raise ApiError("token_rejected")  # Яндекс отверг уже старый токен
+
+    fake.on_add = reconnect
+    gw.refreshed = 0
+    r = web.post("/api/site/webmaster/add", headers=H)
+    assert r.status_code == 503
+    db.refresh(c)
+    assert c.status == "active" and gw.refreshed == 0
+    assert crypto.decrypt(c.access_token_enc, c.client_id, "yandex", "access") == "RECONNECTED"
 
 
 def test_site_changed_during_call_is_not_stored(web, db, gw, fake):

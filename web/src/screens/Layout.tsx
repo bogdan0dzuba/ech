@@ -2,7 +2,11 @@ import { useEffect, useState, type ReactElement } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
-import { AdminBadge, DemoTag, Logo, toast } from "../ui/kit";
+import { beginConnect } from "../auth/login";
+import { useApi } from "../api/context";
+import { errorText } from "../errors";
+import { reconnectNotice } from "../setup";
+import { AdminBadge, Banner, DemoTag, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -68,6 +72,25 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** На всех экранах, пока подключение Яндекса требует действия. */
+export function ReconnectBanner() {
+  const me = useMe();
+  const api = useApi();
+  const notice = reconnectNotice(me);
+  if (!notice) return null;
+  const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
+  return (
+    <Banner kind="warn">
+      {notice.text}{" "}
+      {notice.canReconnect && (
+        <button className="btn sm primary" onClick={() => void start()}>
+          Подключить заново
+        </button>
+      )}
+    </Banner>
+  );
+}
+
 export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
@@ -111,6 +134,7 @@ export default function Layout() {
           {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
         </div>
         <div className="content">
+          <ReconnectBanner />
           <Outlet />
         </div>
       </div>

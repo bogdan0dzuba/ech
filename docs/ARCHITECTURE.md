@@ -7,7 +7,7 @@
   app.echo-ai.tech    статика кабинета (React, сборка в Actions)
   api.echo-ai.tech -> 127.0.0.1:8000 echo-api (Python, FastAPI)   systemd
   blog.<сайт клиента> статические блоги клиентов без API (Тильда и т.п.)
-Таймеры systemd: echo-publisher (каждые 5 минут), бэкап, мониторинг
+Таймеры systemd: echo-publisher (каждые 5 минут), echo-token-health (раз в сутки, решение 45), бэкап, мониторинг
 PostgreSQL только 127.0.0.1
 /var/lib/echo/clients/<slug>/  файлы клиента (позже: SQLite ядра «Контур»)
 ```

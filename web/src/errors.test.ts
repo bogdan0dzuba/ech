@@ -3,7 +3,7 @@ import { connectErrorText, errorText, sourceErrorText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 describe("тексты ошибок", () => {
-  it.each(["owner_only", "yandex_unavailable", "storage_unavailable", "not_connected", "reconnect_needed", "rate_limited"])("код сервера %s превращается в понятный текст без кода", (c) => {
+  it.each(["owner_only", "yandex_unavailable", "storage_unavailable", "not_connected", "reconnect_needed", "rate_limited", "webmaster_rate_limited", "yandex_rate_limited", "webmaster_forbidden", "host_mismatch", "site_changed", "yandex_bad_reply"])("код сервера %s превращается в понятный текст без кода", (c) => {
     const t = errorText(new ApiRequestError(c, 403));
     expect(t.length).toBeGreaterThan(20);
     expect(t).not.toContain(c);

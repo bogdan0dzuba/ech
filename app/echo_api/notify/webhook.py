@@ -16,7 +16,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,8 @@ CHAT_TYPES = ("private", "group", "supergroup", "channel")
 
 TEXT_LINKED = ("Чат привязан к кабинету «%s». Что присылать, выберите в кабинете: Уведомления. "
                "Остановить: /stop")
+TEXT_STOP_OTHER_TOPIC = ("В этой теме сводок нет. Сводки в других темах этой группы остановит /stop, "
+                         "написанный в той теме или в общем чате группы.")
 TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
@@ -268,15 +270,19 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
 
 
 def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: Optional[int] = None) -> Optional[str]:
-    """Останавливает привязки этого чата (чат могут делить несколько клиентов, инвариант 10). /stop в теме группы
-    останавливает только привязки этой темы, в общем чате все."""
+    """Останавливает привязки этого чата (чат могут делить несколько клиентов, инвариант 10). В общем чате все привязки
+    чата, в теме группы привязки этой темы и привязки «весь чат» (сводка без темы приходит и в эту группу, подвал
+    обещает /stop в чате); привязки других тем не трогаем."""
     moment = now()
-    in_topic = True if thread is None else NotifyChat.tg_thread_id == thread
+    in_topic = True if thread is None else or_(NotifyChat.tg_thread_id == thread, NotifyChat.tg_thread_id.is_(None))
     rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active",
                                                _not_newer(since), in_topic)
                       .values(status="stopped", status_reason="stop_command")
                       .returning(NotifyChat.id, NotifyChat.client_id)).all()
     if not rows:
+        if thread is not None and db.scalar(select(NotifyChat.id).where(
+                NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active", _not_newer(since)).limit(1)):
+            return TEXT_STOP_OTHER_TOPIC  # в группе есть сводки в других темах: объясняем, а не молчим
         return None
     link.cancel_pending(db, [r.id for r in rows], "stopped")
     for row_id, client_id in rows:

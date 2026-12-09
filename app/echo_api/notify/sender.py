@@ -47,9 +47,14 @@ def utcnow() -> datetime:
 
 
 def is_topic_error(description: str) -> bool:
-    """Telegram отказал из-за темы группы: «message thread not found», TOPIC_CLOSED, TOPIC_DELETED."""
+    """Тема группы пропала насовсем: «message thread not found», TOPIC_DELETED. TOPIC_CLOSED сюда не входит: тему
+    можно открыть снова (is_topic_closed)."""
     low = (description or "").lower()
-    return "thread not found" in low or "topic_closed" in low or "topic_deleted" in low
+    return "thread not found" in low or "topic_deleted" in low
+
+
+def is_topic_closed(description: str) -> bool:
+    return "topic_closed" in (description or "").lower()
 
 
 def blocked_reason(code: Optional[int], description: str, chat_type: str = "") -> Optional[str]:
@@ -292,6 +297,12 @@ class Runner:
         return False
 
     def _rejected(self, message_id, chat_id, tg_chat_id, attempts, reply, moment, chat_type, thread=None) -> bool:
+        if reply.code == 400 and is_topic_closed(reply.description):
+            # тема закрыта: обратимо, привязку не блокируем; сводка не уходит, ее содержимое войдет в следующую,
+            # когда тему откроют (окно сводки считается от последней отправленной)
+            self._finish(message_id, "cancelled", "topic_closed")
+            self.counts["topic_closed"] += 1
+            return False
         reason = blocked_reason(reply.code, reply.description, chat_type)
         if reason is not None:
             with self._sessions() as db, db.begin():

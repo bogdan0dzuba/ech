@@ -130,14 +130,29 @@ def test_stop_in_general_stops_every_binding_of_the_chat(web, db, bot):
     assert (reload(db, a).status, reload(db, b).status) == ("stopped", "stopped")
 
 
-@pytest.mark.parametrize("description", ["Bad Request: TOPIC_CLOSED", "Bad Request: TOPIC_DELETED"])
-def test_closed_or_deleted_topic_blocks_binding(db, bot, tg, description):
+def test_deleted_topic_blocks_binding(db, bot, tg):
     client, _ = make_client(db)
     chat = make_chat(db, client, -1001111, chat_type="supergroup", tg_thread_id=42)
     make_published(db, client, "Как выбрать кухню", NOW - timedelta(hours=3))
-    tg.on("sendMessage", fail(400, description))
+    tg.on("sendMessage", fail(400, "Bad Request: TOPIC_DELETED"))
     run(tg)
     assert (reload(db, chat).status, reload(db, chat).status_reason) == ("blocked", "chat_not_found")
+
+
+def test_closed_topic_does_not_block_and_digest_arrives_after_reopening(db, bot, tg):
+    client, _ = make_client(db)
+    chat = make_chat(db, client, -1001111, chat_type="supergroup", tg_thread_id=42)
+    make_published(db, client, "Как выбрать кухню", NOW - timedelta(hours=3))
+    tg.on("sendMessage", fail(400, "Bad Request: TOPIC_CLOSED"))
+    counts, _ = run(tg)
+    assert counts["topic_closed"] == 1
+    assert reload(db, chat).status == "active" and [m.status for m in messages(db, chat)] == ["cancelled"]
+    assert messages(db, chat)[0].error == "topic_closed"
+    # тему открыли: следующий слот (через день) несет и статью, не вышедшую в прошлый раз
+    tg.calls.clear()
+    run(tg, at=NOW + timedelta(days=1))
+    (sent,) = tg.sent()
+    assert "Как выбрать кухню" in sent["text"] and sent["message_thread_id"] == 42
 
 
 def test_relinked_binding_is_not_blocked_by_error_of_old_topic(db):
@@ -147,3 +162,25 @@ def test_relinked_binding_is_not_blocked_by_error_of_old_topic(db):
     assert block_binding(db, chat.id, "chat_not_found", 42) == 0  # отправляли в тему 42, привязку уже перенесли в 77
     db.commit()
     assert reload(db, chat).status == "active"
+
+
+def test_stop_in_topic_also_stops_whole_chat_binding_but_not_other_topics(web, db, bot):
+    whole, _ = make_client(db, "Общий", "a")
+    mine, _ = make_client(db, "Своя тема", "b")
+    other, _ = make_client(db, "Другая тема", "c")
+    w = make_chat(db, whole, -1001111, chat_type="supergroup")
+    m = make_chat(db, mine, -1001111, chat_type="supergroup", tg_thread_id=10)
+    o = make_chat(db, other, -1001111, chat_type="supergroup", tg_thread_id=20)
+    body = say(post_update(web, topic_msg(1, "/stop@%s" % BOT, thread=10)))
+    assert body["message_thread_id"] == 10
+    assert (reload(db, w).status, reload(db, m).status, reload(db, o).status) == ("stopped", "stopped", "active")
+
+
+def test_stop_in_topic_without_bindings_there_hints_about_other_topics(web, db, bot):
+    client, _ = make_client(db)
+    chat = make_chat(db, client, -1001111, chat_type="supergroup", tg_thread_id=20)
+    body = say(post_update(web, topic_msg(1, "/stop@%s" % BOT, thread=10)))
+    assert "В этой теме сводок нет" in body["text"] and body["message_thread_id"] == 10
+    assert reload(db, chat).status == "active"
+    # группа, где вообще нет наших привязок: молчим, как раньше
+    assert say(post_update(web, topic_msg(2, "/stop@%s" % BOT, thread=10, chat_id=-1009999))) == {"ok": True}

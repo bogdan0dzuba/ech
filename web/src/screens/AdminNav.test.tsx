@@ -54,7 +54,7 @@ describe("пункт «Ключи ИИ» в меню", () => {
 
   it("клиент без роли его не видит и админского блока нет", async () => {
     await show("client");
-    expect(screen.queryByRole("link", { name: /Ключи ИИ/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Ключи и боты/ })).toBeNull();
     expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
     expect(screen.getAllByRole("link", { name: /О компании/ }).length).toBeGreaterThan(0);
   });
@@ -67,9 +67,11 @@ describe("пункт «Ключи ИИ» в меню", () => {
       expect(group.querySelector("svg.ico")).toBeTruthy();
       expect(document.body.textContent).not.toContain("Админка");
       expect(document.querySelector(".admin-badge")).toBeNull();
-      const link = screen.getByRole("link", { name: /Ключи ИИ/ });
+      const link = screen.getByRole("link", { name: /Ключи и боты/ });
       expect(group.contains(link)).toBe(true);
       expect(link.getAttribute("href")).toBe("/admin/ai-keys");
+      // «Telegram-бот» не отдельный пункт: он вкладка внутри «Ключи и боты»
+      expect(screen.queryByRole("link", { name: /Telegram-бот/ })).toBeNull();
     });
   }
 });
@@ -87,10 +89,10 @@ describe("пункт «Команда» в меню", () => {
     expect(link.getAttribute("href")).toBe("/admin/team");
   });
 
-  it("админ его не видит, но «Ключи ИИ» остаются", async () => {
+  it("админ его не видит, но «Ключи и боты» остаются", async () => {
     await show("admin");
     expect(screen.queryByRole("link", { name: /Команда/ })).toBeNull();
-    expect(screen.getByRole("link", { name: /Ключи ИИ/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Ключи и боты/ })).toBeTruthy();
   });
 
   it("клиент не видит ни пункта, ни админского блока", async () => {
@@ -281,12 +283,12 @@ describe("пункты меню по открытым разделам", () => {
   beforeEach(() => {
     window.scrollTo = vi.fn();
   });
-  const names = ["Финансы", "Журнал", "Ключи ИИ", "Команда"];
+  const names = ["Финансы", "Журнал", "Ключи и боты", "Команда"];
   const visible = () => names.filter((n) => screen.queryByRole("link", { name: new RegExp(n) }));
 
   it("админ видит только открытые ему разделы", async () => {
     await show("admin", ["ai_keys"]);
-    expect(visible()).toEqual(["Ключи ИИ"]);
+    expect(visible()).toEqual(["Ключи и боты"]);
   });
 
   it("админ с finance и audit: два пункта, «Команда» не видна даже при ключе team", async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { BRAND } from "../brand";
 
@@ -97,11 +97,18 @@ export function Banner({ kind = "info", children }: { kind?: "info" | "warn" | "
   );
 }
 
+/**
+ * Экран открыт вкладкой внутри общей страницы (например «Ключи и боты»): заголовок страницы и вкладки рисует обертка.
+ * Тогда PageHead экрана не повторяет название вкладки крупно: заголовок остается только для чтения с экрана.
+ */
+export const InTabs = createContext(false);
+
 export function PageHead({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
+  const inTabs = useContext(InTabs);
   return (
     <div className="page-head">
       <div>
-        <h1>{title}</h1>
+        {inTabs ? <h2 className="sr-only">{title}</h2> : <h1>{title}</h1>}
         {sub && <p>{sub}</p>}
       </div>
       {children && <div className="row">{children}</div>}

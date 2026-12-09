@@ -45,6 +45,8 @@ export interface NavItem {
   superOnly?: boolean;
   /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
   section?: string;
+  /** Другие адреса, на которых пункт тоже подсвечен (вкладки того же экрана). */
+  also?: string[];
 }
 
 /** Разделы клиента. «Настройки» (/settings) в меню нет: вход в них из меню аккаунта. */
@@ -67,14 +69,15 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
-  { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key, section: "ai_keys" },
-  { to: "/admin/telegram-bot", label: "Telegram-бот", icon: ICONS.bell, section: "ai_keys" },
+  // Один пункт с вкладками «Ключи ИИ» | «Telegram-бот» (оба в разделе ai_keys, решение 52). Старые адреса открываются.
+  { to: "/admin/ai-keys", label: "Ключи и боты", icon: ICONS.key, section: "ai_keys", also: ["/admin/telegram-bot"] },
 ];
 
 const ADMIN_TITLE = "Управление · для админов";
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
+  const path = useLocation().pathname;
   const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
   return (
     <nav className="nav" aria-label="Разделы кабинета">
@@ -97,12 +100,22 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
             {ICONS.lock}
             {ADMIN_TITLE}
           </div>
-          {adminItems.map((it) => (
-            <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
-              {it.icon}
-              {it.label}
-            </NavLink>
-          ))}
+          {adminItems.map((it) => {
+            // Пункт подсвечен и на адресах своих вкладок (also): и цветом, и для чтения с экрана.
+            const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
+            return (
+              <NavLink
+                key={it.to}
+                to={it.to}
+                onClick={onNavigate}
+                aria-current={onTab ? "page" : undefined}
+                className={({ isActive }) => (isActive || onTab ? "active" : "")}
+              >
+                {it.icon}
+                {it.label}
+              </NavLink>
+            );
+          })}
         </div>
       )}
     </nav>

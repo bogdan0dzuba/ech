@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
-import { Banner, EmptyState, PageHead } from "../ui/kit";
+import { Banner, EmptyState, InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
 import NotifyBot from "./NotifyBot";
@@ -79,6 +79,31 @@ function NotifyBotRoute() {
   return <NotifyBot canEdit={me.platform_role === "super_admin"} />;
 }
 
+/** Вкладки одного пункта меню «Ключи и боты». Адреса у вкладок свои, старые ссылки работают. */
+const KEYS_TABS = [
+  { to: "/admin/ai-keys", label: "Ключи ИИ" },
+  { to: "/admin/telegram-bot", label: "Telegram-бот" },
+];
+
+/** Общая рамка вкладок: при переключении вкладки заголовок и вкладки не пересоздаются, меняется только содержимое. */
+function KeysAndBots() {
+  return (
+    <div className="stack-lg">
+      <PageHead title="Ключи и боты" />
+      <nav className="tabs" aria-label="Ключи и боты">
+        {KEYS_TABS.map((t) => (
+          <NavLink key={t.to} to={t.to}>
+            {t.label}
+          </NavLink>
+        ))}
+      </nav>
+      <InTabs.Provider value={true}>
+        <Outlet />
+      </InTabs.Provider>
+    </div>
+  );
+}
+
 /** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
 function AdminIndex() {
   const me = useMe();
@@ -92,21 +117,15 @@ export default function AdminApp() {
     <Routes>
       <Route index element={<AdminIndex />} />
       <Route
-        path="ai-keys"
         element={
           <Gate section="ai_keys">
-            <AiKeysRoute />
+            <KeysAndBots />
           </Gate>
         }
-      />
-      <Route
-        path="telegram-bot"
-        element={
-          <Gate section="ai_keys">
-            <NotifyBotRoute />
-          </Gate>
-        }
-      />
+      >
+        <Route path="ai-keys" element={<AiKeysRoute />} />
+        <Route path="telegram-bot" element={<NotifyBotRoute />} />
+      </Route>
       <Route path="team" element={<TeamRoute />} />
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       {ADMIN_SCREENS.map((p) => (

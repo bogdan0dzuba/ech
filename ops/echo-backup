@@ -127,7 +127,10 @@ case "$cmd" in
     dump_db echo "$db"
     # Каталог принадлежит пользователю echo (служба в интернете): root его не создает и не меняет, по симлинку не идет.
     [[ -d "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT" ]] || die "$CLIENTS_ROOT/clients отсутствует или является симлинком"
-    tar -cf - -C "$CLIENTS_ROOT" clients | age -r "$RECIPIENT" -o "$fl"
+    # Каталог живой: tar может сообщить «файл изменился при чтении» (код 1), это не сбой копии; код 2 и больше или сбой age это сбой.
+    set +e; tar -cf - -C "$CLIENTS_ROOT" clients | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
+    (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
+    (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
     upload "$db" db; upload "$fl" files
     prune
@@ -136,18 +139,20 @@ case "$cmd" in
     log "копия готова: $(basename "$db") ($(stat -c %s "$db") байт), $(basename "$fl")" ;;
   verify-remote)
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    newest=$(rclone lsf --files-only "$REMOTE/db" | grep -v '\.sha256$' | sort | tail -n 1 || true)
-    [[ -n "$newest" ]] || die "в хранилище нет копий базы"
-    ts=${newest#db-}; ts=${ts%%.*}
-    when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)
-    age_h=$(( ($(date -u +%s) - when) / 3600 ))
-    (( age_h < MAX_AGE_H )) || die "последняя копия в хранилище старше $MAX_AGE_H ч: $newest"
     tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
-    rclone copyto "$REMOTE/db/$newest" "$tmp/f" >/dev/null; rclone copyto "$REMOTE/db/$newest.sha256" "$tmp/f.sha256" >/dev/null
-    [[ "$(cut -d' ' -f1 "$tmp/f.sha256")" == "$(sha_of "$tmp/f")" ]] || die "контрольная сумма скачанной копии не совпала"
-    head -c 22 "$tmp/f" | grep -q '^age-encryption.org/' || die "скачанный файл не в формате age"
-    date -u +%s > "$DIR/remote-ok"
-    log "в хранилище копия $newest, ей $age_h ч, сумма совпала, формат age" ;;
+    for kind in db files; do
+      newest=$(rclone lsf --files-only "$REMOTE/$kind" | grep -v '\.sha256$' | sort | tail -n 1 || true)
+      [[ -n "$newest" ]] || die "в хранилище нет копий ($kind)"
+      ts=${newest#"$kind"-}; ts=${ts%%.*}
+      when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)
+      age_h=$(( ($(date -u +%s) - when) / 3600 ))
+      (( age_h < MAX_AGE_H )) || die "последняя копия ($kind) в хранилище старше $MAX_AGE_H ч: $newest"
+      rclone copyto "$REMOTE/$kind/$newest" "$tmp/f" >/dev/null; rclone copyto "$REMOTE/$kind/$newest.sha256" "$tmp/f.sha256" >/dev/null
+      [[ "$(cut -d' ' -f1 "$tmp/f.sha256")" == "$(sha_of "$tmp/f")" ]] || die "контрольная сумма скачанной копии ($kind) не совпала"
+      head -c 22 "$tmp/f" | grep -q '^age-encryption.org/' || die "скачанный файл ($kind) не в формате age"
+      log "в хранилище $newest ($kind), ей $age_h ч, сумма совпала, формат age"
+    done
+    date -u +%s > "$DIR/remote-ok" ;;
   selftest)
     [[ $# -eq 2 ]] || die "нужен файл ключа"
     key=$2; [[ -f "$key" ]] || die "нет файла ключа"

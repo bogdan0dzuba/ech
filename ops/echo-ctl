@@ -5,6 +5,7 @@
 #   status                   состояние: служба, копии, миграции, имена переменных (значения секретов не печатаются)
 #   api-install SHA          виртуальное окружение из wheelhouse релиза, только wheel с проверкой хэшей, без сети
 #   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
+#   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
@@ -98,7 +99,7 @@ case "$cmd" in
     done
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"
-    sha=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+    sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
@@ -139,11 +140,21 @@ case "$cmd" in
       if [[ "$b" =~ ^[0-9a-f]{40}$ && "$keep" != *" $b "* ]]; then rm -rf -- "$d"; fi
     done
     log "api-install $sha: окружение $vid готово" ;;
+  api-start)
+    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
+    [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "запускать можно только текущий релиз (deploy-switch status)"
+    [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
+    "$BACKUP" gate || die "условия копий не выполнены: запуск запрещен (решение 21)"
+    run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -q '(head)' || die "миграции не на head: сначала migrate $sha"
+    install -m 0644 -o root -g root /dev/null "$FLAG"
+    systemctl restart echo-api.service
+    log "api-start $sha: разрешение выдано, служба перезапущена" ;;
   api-stop)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     rm -f -- "$FLAG"
     systemctl stop echo-api.service
-    log "api-stop: служба остановлена, разрешение на запуск снято (запуск: migrate или start-api после проверки)" ;;
+    log "api-stop: служба остановлена, разрешение на запуск снято (обратно: api-start после проверки причины)" ;;
   migrate)
     [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
     sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
@@ -195,5 +206,5 @@ case "$cmd" in
     log "set-public: $name=$value" ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify" ;;
 esac

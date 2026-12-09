@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-production   # общая очередь с выкатом: запуск службы не совпадет с переключением релиза
+  group: launch-api   # отдельная группа: общая с выкатом отменяла бы ожидающий выкат
   cancel-in-progress: false
 
 jobs:
@@ -63,8 +63,15 @@ jobs:
           ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl' || { echo "::error::На сервере нет echo-ctl: владелец еще не запускал ops/launch-setup.sh"; exit 3; }
       - name: Определить релиз
         run: |
+          cur=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p')
           rel=$RELEASE
-          if [ -z "$rel" ]; then rel=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p'); fi
+          case "$ACTION" in
+            start-api|verify-api)
+              # служба и /health работают на текущем релизе сервера: другой sha здесь бессмыслен
+              [[ -z "$rel" || "$rel" == "$cur" ]] || { echo "::error::$ACTION работает только с текущим релизом сервера ($cur)"; exit 1; }
+              rel=$cur ;;
+            *) [ -n "$rel" ] || rel=$cur ;;
+          esac
           if [ -n "$rel" ]; then [[ "$rel" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha релиза должен быть 40 hex"; exit 1; }; fi
           case "$ACTION" in install-api|migrate|start-api|verify-api) [ -n "$rel" ] || { echo "::error::нужен sha релиза (40 hex), текущего релиза на сервере нет"; exit 1; } ;; esac
           echo "REL=$rel" >> "$GITHUB_ENV"
@@ -83,10 +90,7 @@ jobs:
               [[ "$PUBLIC_VALUE" =~ ^[A-Za-z0-9.,-]{1,400}$ ]] || { echo "::error::значение: только буквы, цифры, точка, дефис, запятая"; exit 1; }
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;
-            start-api)
-              # Запуск после миграций: флаг api-enabled уже создан echo-ctl migrate; перезапуск штатным правилом sudo.
-              ssh $SSH_OPTS echo "sudo -n /usr/bin/systemctl restart echo-api.service"
-              ssh $SSH_OPTS echo "sudo -n /usr/bin/systemctl --no-pager status echo-api.service" | sed -n '1,12p' || true ;;
+            start-api)     ssh $SSH_OPTS echo "$ctl api-start $REL" ;;
             api-stop)      ssh $SSH_OPTS echo "$ctl api-stop" ;;
             verify-api)    ops/check-api.sh "$REL" 1 ;;
           esac

@@ -1,4 +1,5 @@
-"""Решение 6: миграции только расширяющие. Выкат делает миграцию ДО переключения релиза при работающем старом коде,
+"""Эвристика, не доказательство: ловит явные удаления, переименования и NOT NULL без значения по умолчанию.
+Решение 6: миграции только расширяющие. Выкат делает миграцию ДО переключения релиза при работающем старом коде,
 а откат релиза возвращает старый код на новую схему, поэтому upgrade() не должен удалять и переименовывать.
 Разрушительная миграция допускается только с комментарием `# destructive-ok: причина` внутри upgrade() и отдельным
 разрешением владельца (решение 6)."""
@@ -23,6 +24,10 @@ def _violations(path: pathlib.Path) -> list[str]:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if BAD_CALLS.match(node.func.attr):
                     out.append(f"{path.name}:{node.lineno}: op.{node.func.attr} в upgrade()")
+                if node.func.attr == "add_column":
+                    seg = ast.get_source_segment(src, node) or ""
+                    if "nullable=False" in seg and "server_default" not in seg:
+                        out.append(f"{path.name}:{node.lineno}: add_column NOT NULL без server_default")
                 if node.func.attr == "execute":
                     for arg in node.args:
                         text = ast.get_source_segment(src, arg) or ""
@@ -34,6 +39,15 @@ def _violations(path: pathlib.Path) -> list[str]:
 def test_upgrade_is_expanding_only():
     found = [v for p in sorted(VERSIONS.glob("*.py")) for v in _violations(p)]
     assert not found, "Миграции должны быть расширяющими (решение 6):\n" + "\n".join(found)
+
+
+def test_detector_catches_not_null_without_default(tmp_path):
+    bad = tmp_path / "9997_nn.py"
+    bad.write_text(
+        "import sqlalchemy as sa\nfrom alembic import op\n\ndef upgrade():\n"
+        "    op.add_column('t', sa.Column('x', sa.Text, nullable=False))\n"
+    )
+    assert len(_violations(bad)) == 1
 
 
 def test_detector_catches_destructive(tmp_path):

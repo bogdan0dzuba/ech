@@ -156,12 +156,14 @@ jobs:
           # 0 = echo-ctl есть, 1 = нет; любой другой код (255 и т.п.) это сбой соединения, а не «нет echo-ctl»: падаем, миграции не пропускаем молча.
           if [ "$rc" = 0 ]; then
             st=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl status")
-            ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl api-install $SHA"
             if printf '%s\n' "$st" | grep -q 'флаг-запуска=есть'; then
               echo "API_REQ=1" >> "$GITHUB_ENV"
+              ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl api-install $SHA"
               ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl migrate $SHA"
             else
               echo "API_REQ=0" >> "$GITHUB_ENV"
+              # API выключен: сбой окружения не должен останавливать выкат сайта
+              ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl api-install $SHA" || echo "::warning::api-install не прошел (API выключен, выкат сайта продолжается)"
             fi
           elif [ "$rc" = 1 ]; then
             echo "API_REQ=0" >> "$GITHUB_ENV"
@@ -187,6 +189,7 @@ jobs:
           fi
           ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch rollback"
           RETRIES=6 DELAY=5 ops/check-health.sh "$PREV" || echo "::error::После отката проверка не пройдена, нужен человек"
+          if [[ "$PREV" =~ ^[0-9a-f]{40}$ ]]; then RETRIES=6 DELAY=5 ops/check-api.sh "$PREV" "$API_REQ" || echo "::error::После отката API не отвечает версией $PREV, нужен человек"; fi
           echo "### Откат выполнен: релиз $SHA не прошел проверку, возврат на $PREV" >> "$GITHUB_STEP_SUMMARY"
       - name: Журнал выката на сервере
         if: ${{ always() }}

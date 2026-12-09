@@ -112,7 +112,11 @@ if [[ -f "$conf" && ! -f "$confirmed" ]]; then
   rm -f -- "$conf" /var/backups/echo/restore-verified
 fi
 if [[ -f "$conf" ]]; then
-  log "$conf уже есть и ключ подтвержден: настройку хранилища пропускаю (проверка: echo-ctl backup-verify)"
+  log "$conf уже есть и ключ подтвержден: настройку хранилища пропускаю"
+  if [[ ! -f /var/backups/echo/remote-ok ]]; then
+    log "Первой проверенной копии в хранилище еще нет: делаю ее сейчас"
+    "$ebk" run && "$ebk" verify-remote || fail "копия не прошла: исправьте причину (доступ к S3) и запустите снова"
+  fi
 else
   read -r -p "Адрес S3 (https://...): " endpoint
   read -r -p "Имя бакета: " bucket
@@ -125,7 +129,13 @@ else
   [[ "$keyid" =~ ^[A-Za-z0-9_.-]{4,128}$ && "$secret" =~ ^[A-Za-z0-9_./+=-]{8,200}$ ]] || fail "ключи в неожиданном формате"
   keyfile=/dev/shm/echo-age-key.$$
   # Любое прерывание (Ctrl-C, обрыв SSH, ошибка) до подтверждения ключа убирает все следы настройки: копий с потерянным ключом не будет.
-  abort_backup() { shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"; rm -f -- "$pending" /var/backups/echo/restore-verified /var/backups/echo/key-confirmed; if [[ "${backup_done:-0}" != 1 ]]; then rm -f -- "$conf"; fi; rm -rf -- "$tmp"; }
+  # После подтверждения ключа (backup_done=1) настройка остается: сбой первой копии не должен стирать то, что владелец уже сохранил.
+  abort_backup() {
+    shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"
+    rm -f -- "$pending"
+    if [[ "${backup_done:-0}" != 1 ]]; then rm -f -- "$conf" /var/backups/echo/restore-verified /var/backups/echo/key-confirmed; fi
+    rm -rf -- "$tmp"
+  }
   trap abort_backup EXIT
   trap 'exit 130' INT TERM HUP
   age-keygen -o "$keyfile" 2>/dev/null

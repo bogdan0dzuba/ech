@@ -16,6 +16,20 @@ describe("боевой клиент API", () => {
     expect(Object.keys(init.headers as object).map((h) => h.toLowerCase())).not.toContain("authorization");
   });
 
+  it("проба сайта: POST с адресом в теле, GET последней пробы, null если проб не было, 429 как код", async () => {
+    const view = { url: "https://a.ru", checked_at: null, status: "ok", reason: null, engine: "tilda", counters: { status: "found", ids: ["12345"] } };
+    const f = vi.fn().mockResolvedValueOnce(json(view)).mockResolvedValueOnce(json(null)).mockResolvedValueOnce(json({ error: "rate_limited" }, 429));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.probeSite("a.ru")).toEqual(view);
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/site/probe");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ url: "a.ru" });
+    expect(await api.getProbe()).toBeNull();
+    expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("GET");
+    await expect(api.probeSite("a.ru")).rejects.toMatchObject({ code: "rate_limited", status: 429 });
+  });
+
   it("me(): 401 означает «не вошли», а не ошибку", async () => {
     const f = vi.fn().mockResolvedValue(json({ error: "unauthorized" }, 401));
     expect(await createHttpApi("https://api.test", f as unknown as typeof fetch).me()).toBeNull();

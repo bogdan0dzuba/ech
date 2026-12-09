@@ -1,13 +1,26 @@
 """Настройки из окружения. Секреты здесь не хранятся: ключи читает yandex_oauth (secrets.env на сервере)."""
+import hashlib
 import os
 from dataclasses import dataclass
 
 CONSENT_KINDS = ("pd", "offer")
 
+# Решение 53 (уточняет 48): владелец записан в репозитории хэшем SHA-256 своего нормализованного Яндекс-логина
+# (сам логин в репозиторий не кладем: AGENTS.md, персональные данные). Хэш действует, только если на сервере не задана
+# переменная ECHO_SUPERADMIN_YANDEX_LOGIN (переменная из консоли root важнее; значение "-" выключает владельца совсем).
+# По нему владелец при входе получает super_admin, лишь пока роли ни у кого нет; после выдачи роль привязана к человеку,
+# и правка этой строки ее никому не передает. Менять строку только решением владельца.
+OWNER_YANDEX_LOGIN_SHA256 = "79a2b07b5d4f1716278a03a41ecb1d6a2e49accf8c2deb7b87bddffbd279939b"
+OWNER_OFF = "-"
+
 
 def normalize_login(value: str) -> str:
     """Яндекс считает логины без учета регистра и точку равной дефису."""
     return value.strip().lower().replace(".", "-")
+
+
+def login_sha256(value: str) -> str:
+    return hashlib.sha256(normalize_login(value).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -19,6 +32,8 @@ class Settings:
     consent_version: str
     session_days: int
     owner_login: str = ""  # Яндекс-логин владельца: его клиент называется «Echo AI» (решение 28, Issue #70)
+    owner_login_sha256: str = ""  # хэш логина владельца из кода, если переменной нет (решение 53)
+    owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
     email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
 
 
@@ -30,6 +45,7 @@ def get_settings() -> Settings:
     allowlist = frozenset(
         x.strip().lower() for x in os.getenv("ECHO_SIGNUP_ALLOWLIST", "").split(",") if x.strip()
     )
+    env_owner = os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "").strip()
     version = os.getenv("ECHO_CONSENT_VERSION", "2026-12-08").strip()
     if not version or len(version) > 32 or "|" in version:
         raise ValueError("ECHO_CONSENT_VERSION: от 1 до 32 символов, без символа |")
@@ -40,6 +56,8 @@ def get_settings() -> Settings:
         allowlist=allowlist,
         consent_version=version,
         session_days=30,
-        owner_login=normalize_login(os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "")),
+        owner_login="" if env_owner == OWNER_OFF else normalize_login(env_owner),
+        owner_login_sha256="" if env_owner else OWNER_YANDEX_LOGIN_SHA256,
+        owner_login_source="off" if env_owner == OWNER_OFF else "env" if env_owner else "code",
         email_login=os.getenv("ECHO_EMAIL_LOGIN", "on").strip().lower() != "off",
     )

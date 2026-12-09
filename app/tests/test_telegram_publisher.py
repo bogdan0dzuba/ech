@@ -44,7 +44,6 @@ class FakeTelegram:
         self.calls = []  # все вызовы sendMessage: (chat_id, text)
         self.payloads = []
         self.paths = []
-        self.updates = None  # None: getUpdates отвечает 409 (стоит webhook); список: ответ
         self.delay = 0.0
         self.lock = threading.Lock()
 
@@ -52,11 +51,7 @@ class FakeTelegram:
         self.paths.append(path)
         method = path.rsplit("/", 1)[-1]
         payload = json.loads(body)
-        if method == "getUpdates":
-            if self.updates is None:
-                return self._json(409, {"ok": False, "error_code": 409, "description": "Conflict: webhook is active"})
-            return self._json(200, {"ok": True, "result": self.updates})
-        assert method == "sendMessage"
+        assert method == "sendMessage"  # getUpdates не вызывается никогда (решение 54)
         with self.lock:
             self.payloads.append(payload)
             self.calls.append((payload["chat_id"], payload["text"]))
@@ -104,12 +99,6 @@ class FakeTelegram:
             message_id = 100 + len(self.posts)
             self.posts.append((message_id, payload["chat_id"], payload["text"]))
             return message_id
-
-    def channel_updates(self):
-        return [
-            {"update_id": i, "channel_post": {"message_id": m, "chat": {"id": int(CHAT), "type": "channel"}, "text": t}}
-            for i, (m, c, t) in enumerate(self.posts)
-        ]
 
 
 class Clock:

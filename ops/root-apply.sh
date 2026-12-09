@@ -11,7 +11,8 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 fail() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 log() { printf '%s\n' "$*"; }
-trap 'printf "Остановлено на строке %s. Прежние файлы лежат в копии (путь выше), можно запустить снова.\n" "$LINENO" >&2' ERR
+bk=''
+trap 'printf "Остановлено на строке %s.%s Можно запустить снова.\n" "$LINENO" "${bk:+ Прежние файлы лежат в $bk.}" >&2' ERR
 
 dry=0
 case "${1:-}" in
@@ -46,6 +47,7 @@ if (( dry )); then
 - /opt/echo/bin/echo-ctl, unit-файлы echo-notify и echo-token-health в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
+- echo-token-health.{service,timer} только кладутся, таймер НЕ включается (включение отдельным решением владельца).
 PLAN
   for f in echo-ctl; do cmp -s "$src/$f" "/opt/echo/bin/$f" && log "без изменений: $f" || log "изменится: $f"; done
   for f in "${units[@]}"; do cmp -s "$src/systemd/$f" "/etc/systemd/system/$f" 2>/dev/null && log "без изменений: $f" || log "изменится: $f"; done
@@ -76,8 +78,11 @@ put() {  # put ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
 
 log "1/4. echo-ctl"
 put "$src/echo-ctl" /opt/echo/bin/echo-ctl 0755
-runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1 || fail "echo-deploy не может запускать echo-ctl через sudo"
-if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl nonsense >/dev/null 2>&1; then fail "echo-ctl принял неизвестную команду"; fi
+restore_ctl() { if [[ -f "$bk/echo-ctl" ]]; then install -T -m 0755 -o root -g root "$bk/echo-ctl" /opt/echo/bin/echo-ctl; log "Прежний echo-ctl возвращен"; fi; }
+if ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1; then
+  restore_ctl; fail "новый echo-ctl не отвечает на status для echo-deploy (правило sudo или сам скрипт); прежний возвращен"
+fi
+if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl nonsense >/dev/null 2>&1; then restore_ctl; fail "echo-ctl принял неизвестную команду; прежний возвращен"; fi
 
 log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
@@ -99,6 +104,7 @@ fi
 
 log "4/4. Таймер echo-notify"
 systemctl enable --now echo-notify.timer
+(( changed )) && systemctl restart echo-notify.timer || true
 systemctl is-active --quiet echo-notify.timer || fail "echo-notify.timer не запущен"
 systemctl is-active --quiet caddy.service || fail "caddy не работает"
 systemctl is-active --quiet echo-api.service || log "ВНИМАНИЕ: echo-api не active (если его останавливали вручную, это ожидаемо)"

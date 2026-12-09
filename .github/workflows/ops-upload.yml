@@ -22,7 +22,7 @@ jobs:
           bash -n ops/bootstrap.sh ops/deploy-switch ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/root-apply.sh
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf echo-ops.tar ops/bootstrap.sh ops/deploy-switch ops/Caddyfile ops/sudoers-echo-deploy ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/echo-api.service ops/echo-backup.service ops/echo-backup.timer ops/root-apply.sh ops/systemd/echo-notify.service ops/systemd/echo-notify.timer ops/systemd/echo-token-health.service ops/systemd/echo-token-health.timer
           echo "hash=$(sha256sum echo-ops.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "hash16=$(sha256sum echo-ops.tar | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "hash24=$(sha256sum echo-ops.tar | cut -c1-24)" >> "$GITHUB_OUTPUT"
       - name: Загрузить на сервер (проверка ключа сервера обязательна)
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -53,9 +53,9 @@ jobs:
             echo '```'
             echo "Сначала можно добавить --dry-run в конец: покажет план без изменений."
             echo "### Обновление root-частей после запуска кабинета (echo-ctl, таймеры бота, Caddyfile): КОРОТКАЯ команда, ее можно набрать руками"
-            echo "Проверка: первые 16 знаков sha256 архива сверяются до запуска (весь хэш выше). Без вопросов, без ключей. Сначала можно добавить --dry-run."
+            echo "Проверка: первые 24 знака sha256 архива сверяются до запуска (весь хэш выше). Без вопросов, без ключей. Сначала можно добавить --dry-run."
             echo '```'
-            echo "cd \$(mktemp -d)&&cp /home/echo-deploy/echo-ops.tar .&&sha256sum echo-ops.tar|grep -q ^${{ steps.pack.outputs.hash16 }}&&tar xf echo-ops.tar&&bash ops/root-apply.sh"
+            echo "cd \$(mktemp -d)&&cp /home/echo-deploy/echo-ops.tar .&&sha256sum echo-ops.tar|grep -q ^${{ steps.pack.outputs.hash24 }}&&tar xf echo-ops.tar&&bash ops/root-apply.sh"
             echo '```'
             echo "### Если bootstrap уже выполнялся: НЕ повторять его, а запустить только исправление sudoers (одна строка)"
             echo '```'

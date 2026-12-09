@@ -1,5 +1,6 @@
 """Адаптер Telegram: поддельный Telegram (функция-транспорт), без сети и без настоящего токена."""
 
+import hashlib
 import json
 import logging
 import threading
@@ -15,19 +16,21 @@ from echo_api.telegram_publisher import (
     PUBLISHING,
     UNKNOWN,
     InMemoryStore,
-    Post,
     TelegramApi,
     TelegramConfig,
     TelegramPublisher,
 )
 
 TOKEN = "123456789:" + "Ab_-" * 9  # 36 символов после двоеточия
+SECRET = "server-secret-for-idempotency-0123456789"  # отдельный секрет сервера, не токен бота
 CHAT = "-1001234567890"
 KEY = "echo-7-42-tg"
-POST = Post(
-    "Как выбрать кухню: таблица размеров",
-    "Размеры модулей, зазоры и проходы в одной таблице.",
-    "https://example.ru/kuhni/razmery",
+URL = "https://example.ru/kuhni/razmery"
+TEMPLATE = (
+    "**Как выбрать кухню: таблица размеров**\n\n"
+    "Размеры модулей, зазоры и проходы собраны в одной таблице: сверьте свою планировку до замера. "
+    "Внутри расчет глубины столешницы и ширины прохода между рядами, чтобы кухня не мешала двигаться.\n\n"
+    "- таблица размеров модулей\n- расчет прохода\n\n{{article_url}}"
 )
 
 
@@ -116,12 +119,25 @@ class Clock:
         return self.now
 
 
-def make(script=(), store=None, notify=None, clock=None, fake=None):
+def text_for(key=KEY, template=TEMPLATE, url=URL):
+    return tp.render_variant(template, url, key, SECRET)
+
+
+TEXT = text_for()
+
+
+def make(script=(), store=None, notify=None, clock=None, fake=None, keys=(KEY,), chat=CHAT):
     fake = fake or FakeTelegram(script)
     api = TelegramApi(TelegramConfig(TOKEN), fake.transport)
     store = store or InMemoryStore()
+    for key in keys:
+        store.add(key)  # строки создает импорт, адаптер их не создает
     clock = clock or Clock()
-    return fake, store, clock, TelegramPublisher(api, store, CHAT, notify=notify, clock=clock)
+    return fake, store, clock, TelegramPublisher(api, store, chat, SECRET, notify=notify, clock=clock)
+
+
+def send(pub, key=KEY, text=None):
+    return pub.claim_and_send(key, text if text is not None else text_for(key))
 
 
 # ---------- инварианты (ARCHITECTURE.md, «Тесты на инварианты») ----------
@@ -130,11 +146,11 @@ def make(script=(), store=None, notify=None, clock=None, fake=None):
 def test_invariant1_timeout_after_accept_one_post_and_no_auto_retry():
     alerts = []
     fake, store, clock, pub = make(["accept_then_timeout"], notify=alerts.append)
-    first = pub.publish(KEY, POST)
+    first = send(pub)
     assert first.status == UNKNOWN and first.sent
     assert len(fake.posts) == 1
     for _ in range(3):  # сколько ни вызывай, повторной отправки нет
-        again = pub.publish(KEY, POST)
+        again = send(pub)
         assert again.skipped and not again.sent and again.status == UNKNOWN
     assert len(fake.calls) == 1 and len(fake.posts) == 1
     assert len(alerts) == 1 and KEY in alerts[0] and "unknown" in alerts[0]
@@ -143,16 +159,16 @@ def test_invariant1_timeout_after_accept_one_post_and_no_auto_retry():
     hint = pub.reconcile(KEY)
     assert hint.state == "found" and hint.message_ids == (100,)
     assert store.get(KEY).status == UNKNOWN
-    assert pub.publish(KEY, POST).skipped and len(fake.posts) == 1
+    assert send(pub).skipped and len(fake.posts) == 1
     # решает человек: «вышло»
     assert store.resolve(KEY, PUBLISHED, "owner", clock(), external_id="100")
     assert store.get(KEY).status == PUBLISHED and store.get(KEY).decided_by == "owner"
-    assert pub.publish(KEY, POST).skipped and len(fake.posts) == 1
+    assert send(pub).skipped and len(fake.posts) == 1
 
 
 def test_invariant1b_502_after_send_is_unknown_not_failed():
     fake, store, _, pub = make(["accept_then_502"])
-    assert pub.publish(KEY, POST).status == UNKNOWN
+    assert send(pub).status == UNKNOWN
     assert len(fake.posts) == 1 and store.get(KEY).status == UNKNOWN
 
 
@@ -168,18 +184,19 @@ def test_invariant2_crash_between_telegram_call_and_record_never_resends():
     store = CrashingStore()
     fake, _, clock, pub = make(store=store)
     with pytest.raises(RuntimeError):
-        pub.publish(KEY, POST)
+        send(pub)
     assert len(fake.posts) == 1 and store.get(KEY).status == PUBLISHING
     # перезапуск: публикатор не публикует, пока строка в publishing
-    assert pub.publish(KEY, POST).skipped and len(fake.calls) == 1
+    assert send(pub).skipped and len(fake.calls) == 1
     clock.now += 601  # heartbeat устарел
     assert pub.recover_stale() == [KEY]
     assert store.get(KEY).status == UNKNOWN
-    assert pub.publish(KEY, POST).skipped and len(fake.calls) == 1 and len(fake.posts) == 1
+    assert send(pub).skipped and len(fake.calls) == 1 and len(fake.posts) == 1
 
 
 def test_invariant3_two_publishers_at_once_one_post():
     store = InMemoryStore()
+    store.add(KEY)
     fake = FakeTelegram()
     fake.delay = 0.05
     pubs = [make(store=store, fake=fake)[3] for _ in range(8)]
@@ -187,7 +204,7 @@ def test_invariant3_two_publishers_at_once_one_post():
 
     def run(p):
         barrier.wait()
-        results.append(p.publish(KEY, POST))
+        results.append(send(p))
 
     threads = [threading.Thread(target=run, args=(p,)) for p in pubs]
     [t.start() for t in threads]
@@ -200,126 +217,281 @@ def test_invariant3_two_publishers_at_once_one_post():
 def test_invariant4_failed_is_not_retried_by_itself_manual_retry_one_post():
     alerts = []
     fake, store, _, pub = make(["400"], notify=alerts.append)
-    assert pub.publish(KEY, POST).status == FAILED
-    assert pub.publish(KEY, POST).skipped and len(fake.calls) == 1
+    assert send(pub).status == FAILED
+    assert send(pub).skipped and len(fake.calls) == 1
     assert len(alerts) == 1 and "failed" in alerts[0]
     assert store.retry_failed(KEY, "owner")
-    assert pub.publish(KEY, POST).status == PUBLISHED
+    assert send(pub).status == PUBLISHED
     assert len(fake.posts) == 1
-    assert pub.publish(KEY, POST).skipped and len(fake.posts) == 1
+    assert send(pub).skipped and len(fake.posts) == 1
 
 
 def test_invariant5_unknown_resolved_as_not_published_allows_exactly_one_new_post():
     fake, store, clock, pub = make(["500_before_accept"])
-    assert pub.publish(KEY, POST).status == UNKNOWN and len(fake.posts) == 0  # 5xx без приема: всё равно unknown
-    assert pub.publish(KEY, POST).skipped
+    assert send(pub).status == UNKNOWN and len(fake.posts) == 0  # 5xx без приема: всё равно unknown
+    assert send(pub).skipped
     assert store.resolve(KEY, PENDING, "owner", clock())
-    assert pub.publish(KEY, POST).status == PUBLISHED and len(fake.posts) == 1
-    assert pub.publish(KEY, POST).skipped and len(fake.posts) == 1
+    assert send(pub).status == PUBLISHED and len(fake.posts) == 1
+    assert send(pub).skipped and len(fake.posts) == 1
 
 
 def test_invariant8_429_at_most_three_tries_then_failed():
     alerts = []
     fake, store, clock, pub = make(["429", "429", "429", "ok"], notify=alerts.append)
-    r1 = pub.publish(KEY, POST)
+    r1 = send(pub)
     assert r1.status == PENDING and store.get(KEY).next_attempt_at == clock.now + 7  # пауза из retry_after
-    assert pub.publish(KEY, POST).skipped and len(fake.calls) == 1  # раньше срока не вызывает
+    assert send(pub).skipped and len(fake.calls) == 1  # раньше срока не вызывает
     clock.now += 8
-    assert pub.publish(KEY, POST).status == PENDING
+    assert send(pub).status == PENDING
     clock.now += 8
-    r3 = pub.publish(KEY, POST)
+    r3 = send(pub)
     assert r3.status == FAILED and len(fake.calls) == 3 and len(fake.posts) == 0
     clock.now += 100
-    assert pub.publish(KEY, POST).skipped and len(fake.calls) == 3
+    assert send(pub).skipped and len(fake.calls) == 3
     assert len(alerts) == 1
 
 
 def test_connection_not_established_is_retried_like_429():
     fake, store, clock, pub = make(["connect_error", "ok"])
-    assert pub.publish(KEY, POST).status == PENDING and len(fake.posts) == 0
+    assert send(pub).status == PENDING and len(fake.posts) == 0
     clock.now += 61
-    assert pub.publish(KEY, POST).status == PUBLISHED and len(fake.posts) == 1
+    assert send(pub).status == PUBLISHED and len(fake.posts) == 1
 
 
 @pytest.mark.parametrize("mode", ["html_502", "redirect", "ok_no_id", "500_before_accept", "accept_then_timeout"])
 def test_unclear_answers_are_unknown(mode):
     fake, store, _, pub = make([mode])
-    assert pub.publish(KEY, POST).status == UNKNOWN
-    assert pub.publish(KEY, POST).skipped and len(fake.calls) == 1
+    assert send(pub).status == UNKNOWN
+    assert send(pub).skipped and len(fake.calls) == 1
 
 
-# ---------- длина и формат ----------
+def test_connection_failure_reports_sent_false_but_429_reports_sent_true():
+    fake, store, clock, pub = make(["connect_error", "429"])
+    assert send(pub).sent is False
+    clock.now += 61
+    assert send(pub).sent is True  # запрос дошел до Telegram, отказ по лимиту
 
 
-def test_long_text_becomes_short_post_with_link():
-    long_summary = ("Очень длинное описание статьи. " * 400) + "конец"
+# ---------- что уходит в канал: ровно согласованный вариант (раздел 14) ----------
+
+
+def test_sent_text_is_the_approved_variant_unchanged_and_sha_is_reported():
     fake, store, _, pub = make()
-    assert pub.publish(KEY, Post("З" * 300, long_summary, POST.url)).status == PUBLISHED
-    text = fake.posts[0][2]
-    assert tp.tg_len(text) <= tp.POST_LIMIT <= tp.TEXT_LIMIT == 4096
-    assert text.endswith("#t=" + tp.idempotency_token(KEY, TOKEN)) and POST.url in text
-    assert "конец" not in text  # полный текст не уходит, только короткий пост
-
-
-def test_length_counted_in_utf16_units_for_emoji():
-    text = tp.build_text(Post("Заголовок", "😀" * 2000, POST.url), KEY, TOKEN)
-    assert tp.tg_len(text) <= tp.POST_LIMIT
-    text.encode("utf-8")  # пара символов не порвана: нет одиночных суррогатов
-
-
-def test_short_post_kept_whole():
-    text = tp.build_text(POST, KEY, TOKEN)
-    assert text.startswith(POST.title) and POST.summary in text and POST.url in text
-
-
-def test_link_and_token_are_never_cut():
-    long_url = "https://example.ru/" + "a" * 300
-    text = tp.build_text(Post("Т" * 2000, "С" * 2000, long_url), KEY, TOKEN)
-    assert text.endswith(long_url + "#t=" + tp.idempotency_token(KEY, TOKEN)) and tp.tg_len(text) <= tp.POST_LIMIT
-
-
-@pytest.mark.parametrize(
-    "post",
-    [
-        Post("", "x", POST.url),
-        Post("Т", "x", "http://example.ru/a"),
-        Post("Т", "x", "https://user:pw@example.ru/a"),
-        Post("Т", "x", "https://example.ru/a#frag"),
-        Post("Т", "x", "https://example.ru/a b"),
-        Post("Т", "x", "https://example.ru/" + "a" * 500),
-    ],
-)
-def test_bad_post_is_failed_without_sending(post):
-    alerts = []
-    fake, store, _, pub = make(notify=alerts.append)
-    result = pub.publish(KEY, post)
-    assert result.status == FAILED and not result.sent and fake.calls == []
-    assert len(alerts) == 1
-
-
-def test_idempotency_token_is_stable_opaque_and_has_no_client_id():
-    token = tp.idempotency_token("echo-7-42-tg", TOKEN)
-    assert token == tp.idempotency_token("echo-7-42-tg", TOKEN) != tp.idempotency_token("echo-7-43-tg", TOKEN)
-    assert len(token) == 16 and all(c in "0123456789abcdef" for c in token)
-    assert "echo" not in token and "-" not in token
-
-
-def test_request_has_only_chat_and_text_and_goes_to_bot_path():
-    fake, *_, pub = make()
-    pub.publish(KEY, POST)
-    assert fake.payloads == [{"chat_id": CHAT, "text": fake.posts[0][2]}]  # без parse_mode: разметка не разбирается
+    result = send(pub)
+    plain, entities = tp.prepare_text(TEXT)
+    assert result.status == PUBLISHED and result.text_sha256 == hashlib.sha256(TEXT.encode()).hexdigest()
+    sent = fake.payloads[0]
+    assert sent["text"] == plain and "**" not in sent["text"]  # звездочки разметки в канал не выходят
+    assert "Как выбрать кухню: таблица размеров" in sent["text"] and "- расчет прохода" in sent["text"]
+    assert sent["entities"] == entities == [{"type": "bold", "offset": 0, "length": 35}]
+    assert set(sent) == {"chat_id", "text", "entities", "link_preview_options"}  # parse_mode не задается
     assert fake.paths == ["/bot%s/sendMessage" % TOKEN]
 
 
-# ---------- токен не попадает в журналы, ошибки и повторы ----------
+def test_link_preview_is_pinned_to_the_article_not_to_a_domain_in_the_text():
+    template = TEMPLATE.replace("Размеры модулей", "Сравните с konkurent.ru и размеры модулей")
+    text = text_for(template=template)
+    assert text.index("konkurent.ru") < text.index("example.ru")  # чужой домен стоит в тексте раньше ссылки
+    fake, *_, pub = make()
+    send(pub, text=text)
+    link = tp.article_link(URL, tp.idempotency_token(KEY, SECRET))
+    assert fake.payloads[0]["link_preview_options"] == {"url": link}
+
+
+def test_bold_offsets_count_utf16_units():
+    template = "😀 **жирный** " + "и обычный текст " * 14 + "{{article_url}}"
+    plain, entities = tp.prepare_text(text_for(template=template))
+    assert plain.startswith("😀 жирный") and entities == [{"type": "bold", "offset": 3, "length": 6}]
+
+
+def test_too_long_variant_is_failed_without_call_and_never_truncated():
+    template = TEMPLATE.replace("Размеры модулей", "Размеры модулей " + "и еще слова " * 80)
+    text = text_for(template=template)
+    assert tp.tg_len(text) > tp.MAX_TEXT
+    alerts = []
+    fake, store, _, pub = make(notify=alerts.append)
+    result = send(pub, text=text)
+    assert result.status == FAILED and not result.sent and fake.calls == [] and len(alerts) == 1
+    assert "вне предела" in result.reason and result.text_sha256 == hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_limits_are_measured_without_markup_in_utf16_units():
+    body = "а" * 700  # ссылка с метками тоже входит в длину (14.1)
+    ok = "**" + "б" * 20 + "**" + body + " {{article_url}}"
+    plain, _ = tp.prepare_text(text_for(template=ok))
+    assert tp.tg_len(plain) <= tp.MAX_TEXT  # звездочки разметки не считаются
+    emoji = "😀" * 480 + " {{article_url}}"  # 960 единиц UTF-16 и ссылка
+    with pytest.raises(tp.PostError):
+        tp.prepare_text(text_for(template=emoji))
+
+
+def test_too_short_variant_is_failed_without_call():
+    fake, store, _, pub = make()
+    result = send(pub, text=text_for(template="Коротко: {{article_url}}"))
+    assert result.status == FAILED and fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "**не закрыто " + "слова " * 40 + "{{article_url}}",
+        "**" + "\n" + "**" + "слова " * 40 + "{{article_url}}",
+        "текст\u202eперевернуть " + "слова " * 40 + "{{article_url}}",
+        "текст\u2028разделитель " + "слова " * 40 + "{{article_url}}",
+        "текст\x07звонок " + "слова " * 40 + "{{article_url}}",
+    ],
+)
+def test_bad_markup_or_control_characters_are_failed_without_call(template):
+    fake, store, _, pub = make()
+    assert send(pub, text=text_for(template=template)).status == FAILED and fake.calls == []
+
+
+def test_zwj_emoji_sequences_are_allowed():
+    template = "👨\u200d👩\u200d👧 " + "слова " * 40 + "{{article_url}}"
+    assert tp.prepare_text(text_for(template=template))[0].startswith("👨\u200d👩\u200d👧")
+
+
+def test_text_without_our_token_or_with_foreign_token_is_failed_without_call():
+    fake, store, _, pub = make()
+    plain = TEXT.split("?")[0] + " " + "слова " * 5  # ссылка без меток и токена
+    assert send(pub, text=plain).status == FAILED and fake.calls == []
+    store2 = InMemoryStore()
+    fake2, _, _, pub2 = make(store=store2)
+    assert send(pub2, text=text_for(key="echo-7-43-tg")).status == FAILED and fake2.calls == []  # токен другой статьи
+
+
+@pytest.mark.parametrize("key", ["echo-7-42", "echo-7-42-vk", "echo-x-1-tg", "7-42-tg", "echo-7-42-tg\n"])
+def test_bad_channel_key_is_failed_without_call(key):
+    fake, store, _, pub = make(keys=(key,))
+    assert send(pub, key=key, text=TEXT).status == FAILED and fake.calls == []
+
+
+def test_render_variant_needs_exactly_one_mark_and_valid_link():
+    for template in ("нет метки", TEMPLATE + " {{article_url}}"):
+        with pytest.raises(tp.PostError):
+            tp.render_variant(template, URL, KEY, SECRET)
+    for url in ("http://a.ru/x", "https://u:p@a.ru/x", "https://a.ru/x#f", "https://a.ru/x?y=1", "https://[bad/x", ""):
+        with pytest.raises(tp.PostError):
+            tp.render_variant(TEMPLATE, url, KEY, SECRET)
+    token = tp.idempotency_token(KEY, SECRET)
+    assert text_for().endswith("%s?utm_source=tg&utm_medium=social&utm_campaign=echo&utm_content=%s" % (URL, token))
+
+
+def test_idempotency_token_is_12_hex_stable_and_independent_of_bot_token():
+    token = tp.idempotency_token(KEY, SECRET)
+    assert token == tp.idempotency_token(KEY, SECRET) != tp.idempotency_token("echo-7-43-tg", SECRET)
+    assert len(token) == 12 and all(c in "0123456789abcdef" for c in token)
+    assert token != tp.idempotency_token(KEY, SECRET + "x")
+    assert token != hashlib.sha256(("echo-tg:" + KEY).encode()).hexdigest()[:12]  # без секрета ключ не подобрать
+    for bad in ("", "short", None):
+        with pytest.raises(tp.PostError):
+            tp.idempotency_token(KEY, bad)
+    # новый токен бота (после утечки) не меняет токены повтора: сверка старых постов работает
+    other = TelegramApi(TelegramConfig("987654321:" + "Zz9_" * 9), FakeTelegram().transport)
+    assert TelegramPublisher(other, InMemoryStore(), CHAT, SECRET)._key_secret == SECRET
+
+
+def test_key_secret_from_env(monkeypatch):
+    monkeypatch.delenv("ECHO_IDEMPOTENCY_SECRET", raising=False)
+    with pytest.raises(tp.TelegramDisabled):
+        tp.key_secret_from_env()
+    monkeypatch.setenv("ECHO_IDEMPOTENCY_SECRET", "короткий")
+    with pytest.raises(tp.TelegramDisabled):
+        tp.key_secret_from_env()
+    monkeypatch.setenv("ECHO_IDEMPOTENCY_SECRET", SECRET)
+    assert tp.key_secret_from_env() == SECRET
+    with pytest.raises(tp.PostError):
+        TelegramPublisher(TelegramApi(TelegramConfig(TOKEN), FakeTelegram().transport), InMemoryStore(), CHAT, "x")
+
+
+# ---------- условия публикации внутри захвата, канал строки ----------
+
+
+def test_adapter_does_not_create_rows_and_missing_row_is_not_sent():
+    fake, store, _, pub = make(keys=())
+    result = send(pub)
+    assert result.skipped and result.status == "none" and fake.calls == [] and store.get(KEY) is None
+
+
+def test_publish_requires_an_attempt_already_taken_by_the_publisher():
+    fake, store, _, pub = make()
+    with pytest.raises(tp.TelegramError):
+        pub.publish(store.get(KEY), TEXT)  # строка pending, захвата не было
+    assert fake.calls == []
+
+
+def test_pause_set_before_claim_stops_publication_and_other_client_is_not_affected():
+    paused = {"7"}
+    store = InMemoryStore(gate=lambda key, rows: key.split("-")[1] not in paused)
+    fake, _, _, pub = make(store=store, keys=(KEY, "echo-8-1-tg"))
+    assert send(pub).skipped and fake.calls == []
+    assert send(pub, key="echo-8-1-tg").status == PUBLISHED
+    paused.clear()  # снятие паузы: публикация возобновляется
+    assert send(pub).status == PUBLISHED and len(fake.posts) == 2
+
+
+def test_daily_limit_inside_claim_holds_under_concurrent_publishers():
+    keys = ["echo-7-%d-tg" % n for n in range(1, 9)]
+
+    def gate(key, rows):  # предел 1 в сутки на канал клиента 7: считаем строки под тем же замком, что и захват
+        return not any(r.status in (PUBLISHING, PUBLISHED, UNKNOWN) for k, r in rows.items() if k != key)
+
+    store = InMemoryStore(gate=gate)
+    fake = FakeTelegram()
+    fake.delay = 0.03
+    pubs = [make(store=store, fake=fake, keys=keys)[3] for _ in keys]
+    barrier = threading.Barrier(len(keys))
+
+    def run(p, key):
+        barrier.wait()
+        send(p, key=key)
+
+    threads = [threading.Thread(target=run, args=(p, k)) for p, k in zip(pubs, keys)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(fake.posts) == 1  # проверка предела вне захвата выпустила бы несколько постов
+
+
+def test_channel_change_after_unknown_does_not_duplicate_the_post():
+    store = InMemoryStore()
+    fake, _, clock, pub_a = make(["accept_then_timeout"], store=store)
+    assert send(pub_a).status == UNKNOWN and len(fake.posts) == 1
+    _, _, _, pub_b = make(store=store, fake=fake, chat="-1009999999999")
+    assert store.resolve(KEY, PENDING, "owner", clock())  # человек в новом канале поста не увидел: «не вышло»
+    result = send(pub_b)
+    assert result.skipped and len(fake.calls) == 1  # строка привязана к первому каналу
+    assert store.retry_failed(KEY, "owner") is False  # не failed: канал меняется только после failed
+
+
+def test_channel_can_change_after_failed_manual_retry():
+    store = InMemoryStore()
+    fake, _, _, pub_a = make(["400"], store=store)
+    assert send(pub_a).status == FAILED
+    assert store.retry_failed(KEY, "owner")
+    _, _, _, pub_b = make(store=store, fake=fake, chat="-1009999999999")
+    assert send(pub_b).status == PUBLISHED and fake.posts[0][1] == "-1009999999999"
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "@ab", "-100 1", "https://t.me/x", "12345", "-12345", "0", None])
+def test_publisher_chat_must_be_a_channel_id_or_name(bad):
+    with pytest.raises(tp.TelegramError):
+        tp.normalize_chat_id(bad)
+    assert tp.normalize_chat_id("@echo_channel") == "@echo_channel"
+    assert tp.normalize_chat_id(-1001234567890) == "-1001234567890"
+    assert tp.normalize_chat_id("12345", private_ok=True) == "12345"  # чат владельца для оповещений
+
+
+# ---------- токен бота не попадает в журналы, ошибки и повторы ----------
 
 
 def test_token_never_in_logs_alerts_reasons_or_repr(caplog):
     caplog.set_level(logging.DEBUG)
     alerts = []
-    fake, store, _, pub = make(["403_echo_token", "connect_error"], notify=alerts.append)
-    r = pub.publish("k1", POST)
-    r2 = pub.publish("k2", POST)
+    fake, store, _, pub = make(
+        ["403_echo_token", "connect_error"], notify=alerts.append, keys=("echo-1-1-tg", "echo-1-2-tg")
+    )
+    r = send(pub, key="echo-1-1-tg")
+    r2 = send(pub, key="echo-1-2-tg")
     blob = " ".join(
         [
             caplog.text,
@@ -327,8 +499,8 @@ def test_token_never_in_logs_alerts_reasons_or_repr(caplog):
             str(r),
             str(r2),
             " ".join(alerts),
-            str(store.get("k1")),
-            str(store.get("k2")),
+            str(store.get("echo-1-1-tg")),
+            str(store.get("echo-1-2-tg")),
         ]
     )
     assert TOKEN not in blob and TOKEN.split(":")[1] not in blob
@@ -358,20 +530,12 @@ def test_config_from_env(monkeypatch):
         TelegramConfig.from_env()
 
 
-@pytest.mark.parametrize("bad", ["", "abc", "@ab", "-100 1", "https://t.me/x", None])
-def test_chat_id_validation(bad):
-    with pytest.raises(tp.TelegramError):
-        tp.normalize_chat_id(bad)
-    assert tp.normalize_chat_id("@echo_channel") == "@echo_channel"
-    assert tp.normalize_chat_id(-1001234567890) == "-1001234567890"
-
-
 # ---------- сверка и решения человека ----------
 
 
 def test_reconcile_no_data_cases():
     fake, store, _, pub = make(["accept_then_timeout"])
-    pub.publish(KEY, POST)
+    send(pub)
     assert pub.reconcile(KEY).state == "no_data"  # getUpdates: 409, стоит webhook
     fake.updates = []
     hint = pub.reconcile(KEY)
@@ -383,10 +547,9 @@ def test_reconcile_no_data_cases():
 
 
 def test_reconcile_matches_username_entity_and_flags_duplicates():
-    fake, store, _, pub = make()
-    token = tp.idempotency_token(KEY, TOKEN)
-    link = "https://example.ru/a#t=" + token
-    pub_named = TelegramPublisher(TelegramApi(TelegramConfig(TOKEN), fake.transport), store, "@Echo_Channel")
+    fake, store, _, _ = make()
+    link = tp.article_link(URL, tp.idempotency_token(KEY, SECRET))
+    pub_named = TelegramPublisher(TelegramApi(TelegramConfig(TOKEN), fake.transport), store, "@Echo_Channel", SECRET)
     fake.updates = [
         {
             "update_id": 1,
@@ -406,11 +569,45 @@ def test_reconcile_matches_username_entity_and_flags_duplicates():
     assert hint.state == "found" and hint.message_ids == (5, 6) and "дубль" in hint.note
 
 
+def test_reconcile_does_not_match_a_longer_token_with_the_same_prefix():
+    fake, store, _, pub = make()
+    token = tp.idempotency_token(KEY, SECRET)
+    fake.updates = [
+        {
+            "update_id": 1,
+            "channel_post": {"message_id": 5, "chat": {"id": int(CHAT)}, "text": "?utm_content=" + token + "ab"},
+        }
+    ]
+    assert pub.reconcile(KEY).state == "no_data"
+
+
+def test_reconcile_reads_updates_without_offset_and_keeps_my_chat_member():
+    fake, store, _, pub = make()
+    seen = []
+    original = fake.transport
+
+    def spy(path, body):
+        seen.append(json.loads(body))
+        return original(path, body)
+
+    pub._api._transport = spy
+    pub.reconcile(KEY)
+    assert seen == [{"allowed_updates": ["channel_post", "my_chat_member"], "limit": 100, "timeout": 0}]
+
+
+def test_reconcile_full_window_says_absence_means_nothing():
+    fake, store, _, pub = make()
+    fake.updates = [
+        {"update_id": i, "channel_post": {"message_id": i, "chat": {"id": 5}, "text": "x"}} for i in range(100)
+    ]
+    hint = pub.reconcile(KEY)
+    assert hint.state == "no_data" and "ничего не значит" in hint.note
+
+
 def test_resolve_only_from_unknown_and_needs_author():
-    fake, store, clock, pub = make(["500_before_accept"])
-    store.add("fresh")
+    fake, store, clock, pub = make(["500_before_accept"], keys=(KEY, "fresh"))
     assert not store.resolve("fresh", PUBLISHED, "owner", clock())  # pending не решается руками
-    pub.publish(KEY, POST)
+    send(pub)
     with pytest.raises(ValueError):
         store.resolve(KEY, PUBLISHED, "  ", clock())
     with pytest.raises(ValueError):
@@ -418,13 +615,42 @@ def test_resolve_only_from_unknown_and_needs_author():
     assert not store.retry_failed(KEY, "owner")  # unknown не повторяется кнопкой «повторить failed»
 
 
+def test_resolve_to_pending_gives_full_attempt_budget():
+    fake, store, clock, pub = make(["429", "500_before_accept"])
+    assert send(pub).status == PENDING and store.get(KEY).attempts == 1
+    clock.now += 8
+    assert send(pub).status == UNKNOWN
+    assert store.resolve(KEY, PENDING, "owner", clock())
+    assert store.get(KEY).attempts == 0
+
+
 def test_stale_result_of_old_attempt_is_not_recorded():
     store = InMemoryStore()
     store.add(KEY)
-    old = store.claim(KEY, 1000.0)
+    old = store.claim(KEY, 1000.0, CHAT)
     store.expire_stale(1000.0 + 601)
     assert not store.finish(KEY, old.attempt_id, PUBLISHED, 2000.0, external_id="1")
     assert store.get(KEY).status == UNKNOWN
+
+
+def test_result_of_stale_attempt_is_not_reported_as_published():
+    """unknown по таймауту пришел, пока вызов шел: итог не записан, человек предупрежден, успех не объявлен."""
+    alerts = []
+    fake, store, clock, pub = make(notify=alerts.append)
+    real_send = pub._api.send_message
+
+    def send_and_expire(*args):
+        reply = real_send(*args)
+        clock.now += 601
+        assert pub.recover_stale() == [KEY]  # другой процесс перевел строку в unknown во время вызова
+        return reply
+
+    pub._api.send_message = send_and_expire
+    result = send(pub)
+    assert len(fake.posts) == 1
+    assert result.status == UNKNOWN and "не записан" in result.reason and "100" in result.reason
+    assert store.get(KEY).status == UNKNOWN
+    assert len(alerts) == 2  # от recover_stale и о потерянном итоге
 
 
 def test_alert_failure_does_not_change_state():
@@ -432,23 +658,23 @@ def test_alert_failure_does_not_change_state():
         raise RuntimeError("alert down " + TOKEN)
 
     fake, store, _, pub = make(["400"], notify=broken)
-    assert pub.publish(KEY, POST).status == FAILED and store.get(KEY).status == FAILED
+    assert send(pub).status == FAILED and store.get(KEY).status == FAILED
 
 
 def test_alert_sender_uses_same_api_and_raises_on_refusal():
     fake = FakeTelegram(["400"])
     api = TelegramApi(TelegramConfig(TOKEN), fake.transport)
-    send = tp.alert_sender(api, "555")
+    sender = tp.alert_sender(api, "555")
     with pytest.raises(tp.TelegramError) as e:
-        send("текст")
+        sender("текст")
     assert TOKEN not in str(e.value)
-    send("текст")
+    sender("текст")
     assert fake.calls[-1] == ("555", "текст")
 
 
-def test_second_add_does_not_create_second_row_or_reset_state():
+def test_second_add_does_not_reset_state():
     fake, store, _, pub = make()
-    pub.publish(KEY, POST)
+    send(pub)
     assert store.add(KEY).status == PUBLISHED and len(fake.posts) == 1
 
 
@@ -468,7 +694,9 @@ def test_check_posts_one_test_post_to_test_channel_only(monkeypatch, capsys, tmp
     from echo_api import telegram_check
 
     secrets = tmp_path / "secrets.env"
-    secrets.write_text("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_TEST_CHAT_ID=-100777\nOTHER=1\n" % TOKEN, encoding="utf-8")
+    secrets.write_text(
+        "TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_TEST_CHAT_ID=-1001234567777\nOTHER=1\n" % TOKEN, encoding="utf-8"
+    )
     for name in telegram_check.NAMES:
         monkeypatch.delenv(name, raising=False)
     for name in telegram_check.NAMES:
@@ -481,7 +709,7 @@ def test_check_posts_one_test_post_to_test_channel_only(monkeypatch, capsys, tmp
     api = TelegramApi(TelegramConfig(TOKEN), fake.transport)
     assert telegram_check.main(["--yes"], api) == 0
     out = capsys.readouterr().out
-    assert len(fake.posts) == 1 and fake.posts[0][1] == "-100777"
+    assert len(fake.posts) == 1 and fake.posts[0][1] == "-1001234567777"
     assert TOKEN not in out and "published" in out and "no_data" in out
 
 
@@ -493,73 +721,6 @@ def test_check_without_token_does_not_send(monkeypatch, capsys):
     monkeypatch.setattr(telegram_check, "load_secrets", lambda path=None: None)
     assert telegram_check.main(["--yes"], None) == 1
     assert "Не отправлено" in capsys.readouterr().out
-
-
-# ---------- замечания проверки кода ----------
-
-
-def test_malformed_url_is_failed_not_exception():
-    alerts = []
-    fake, store, _, pub = make(notify=alerts.append)
-    result = pub.publish(KEY, Post("Т", "x", "https://[bad/x"))
-    assert result.status == FAILED and not result.sent and fake.calls == [] and len(alerts) == 1
-    assert pub.publish(KEY, POST).skipped  # строка не зависла в pending: падения по кругу нет
-
-
-def test_trailing_hash_in_url_is_rejected():
-    with pytest.raises(tp.PostError):
-        tp.build_text(Post("Т", "x", "https://a.ru/x#"), KEY, TOKEN)
-
-
-def test_result_of_stale_attempt_is_not_reported_as_published():
-    """unknown по таймауту пришел, пока вызов шел: итог не записан, человек предупрежден, успех не объявлен."""
-    alerts = []
-    store = InMemoryStore()
-    fake, _, clock, pub = make(store=store, notify=alerts.append)
-    real_send = pub._api.send_message
-
-    def send_and_expire(chat, text):
-        reply = real_send(chat, text)
-        clock.now += 601
-        assert pub.recover_stale() == [KEY]  # другой процесс перевел строку в unknown во время вызова
-        return reply
-
-    pub._api.send_message = send_and_expire
-    result = pub.publish(KEY, POST)
-    assert len(fake.posts) == 1
-    assert result.status == UNKNOWN and "не записан" in result.reason and "100" in result.reason
-    assert store.get(KEY).status == UNKNOWN
-    assert len(alerts) == 2  # от recover_stale и о потерянном итоге
-
-
-def test_resolve_to_pending_gives_full_attempt_budget():
-    fake, store, clock, pub = make(["429", "500_before_accept"])
-    assert pub.publish(KEY, POST).status == PENDING and store.get(KEY).attempts == 1
-    clock.now += 8
-    assert pub.publish(KEY, POST).status == UNKNOWN
-    assert store.resolve(KEY, PENDING, "owner", clock())
-    assert store.get(KEY).attempts == 0
-
-
-def test_token_depends_on_secret_and_hides_ids():
-    other = tp.idempotency_token(KEY, "987654321:" + "Zz9_" * 9)
-    assert other != tp.idempotency_token(KEY, TOKEN)
-    # без секрета ключ по хешу не подобрать
-    import hashlib
-
-    assert tp.idempotency_token(KEY, TOKEN) != hashlib.sha256(("echo-tg:" + KEY).encode()).hexdigest()[:16]
-    with pytest.raises(tp.PostError):
-        tp.idempotency_token(KEY, "")
-
-
-def test_reconcile_full_window_says_absence_means_nothing():
-    fake, store, _, pub = make(["accept_then_timeout"])
-    pub.publish(KEY, POST)
-    fake.updates = [
-        {"update_id": i, "channel_post": {"message_id": i, "chat": {"id": 5}, "text": "x"}} for i in range(100)
-    ]
-    hint = pub.reconcile(KEY)
-    assert hint.state == "no_data" and "ничего не значит" in hint.note
 
 
 # ---------- настоящий транспорт против локального сервера ----------
@@ -630,13 +791,6 @@ def test_real_transport_closed_port_is_not_sent_and_read_timeout_is_unknown(loca
     api = TelegramApi(TelegramConfig(TOKEN), tp.make_transport("127.0.0.1", port, tls=False))
     reply = api.send_message(CHAT, "x")
     assert reply.kind == tp.UNKNOWN_REPLY and len(seen) == 1  # запрос дошел, ответа нет: unknown
-
-
-def test_connection_failure_reports_sent_false_but_429_reports_sent_true():
-    fake, store, clock, pub = make(["connect_error", "429"])
-    assert pub.publish(KEY, POST).sent is False
-    clock.now += 61
-    assert pub.publish(KEY, POST).sent is True  # запрос дошел до Telegram, отказ по лимиту
 
 
 def test_real_transport_total_deadline_stops_a_dripping_server(monkeypatch):

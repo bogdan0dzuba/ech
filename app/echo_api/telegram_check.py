@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from echo_api import telegram_publisher as tp
@@ -16,11 +17,12 @@ from echo_api import telegram_publisher as tp
 SECRETS = Path("~/.config/echo-ai/secrets.env").expanduser()
 NAMES = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALERT_CHAT_ID", "TELEGRAM_TEST_CHAT_ID")
 LINE = re.compile(r"^(TELEGRAM_BOT_TOKEN|TELEGRAM_ALERT_CHAT_ID|TELEGRAM_TEST_CHAT_ID)=([A-Za-z0-9._~+/:=@-]{1,8192})$")
-TEST_POST = tp.Post(
-    "Проверка связи Echo AI",
-    "Это тестовый пост проверки публикации. Его можно удалить.",
-    "https://echo-ai.tech/",
+TEST_TEMPLATE = (
+    "**Проверка связи Echo AI**\n\n"
+    "Это тестовый пост проверки публикации в Telegram-канал. Он нужен только затем, чтобы убедиться, что бот "
+    "администратор канала и текст доходит без искажений. Его можно удалить.\n\n{{article_url}}"
 )
+TEST_URL = "https://echo-ai.tech/"
 
 
 def load_secrets(path: Path = SECRETS) -> None:
@@ -48,8 +50,11 @@ def main(argv: list[str], api=None) -> int:
         return 1
     api = api or tp.TelegramApi(config)
     key = "echo-check-%d-tg" % int(time.time())
-    publisher = tp.TelegramPublisher(api, tp.InMemoryStore(), chat)
-    result = publisher.publish(key, TEST_POST)
+    secret = uuid.uuid4().hex + uuid.uuid4().hex  # разовый секрет: проверка не трогает секрет сервера
+    store = tp.InMemoryStore()
+    store.add(key)
+    publisher = tp.TelegramPublisher(api, store, chat, secret)
+    result = publisher.claim_and_send(key, tp.render_variant(TEST_TEMPLATE, TEST_URL, key, secret))
     print("Публикация: %s%s" % (result.status, " (message_id %s)" % result.message_id if result.message_id else ""))
     if result.reason:
         print("Причина: %s" % tp.redact(result.reason, config.token))

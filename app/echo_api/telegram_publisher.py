@@ -1,13 +1,16 @@
-"""Адаптер публикации в Telegram-канал клиента (Issue #109, Refs #17, #95; спецификация docs/TELEGRAM.md).
+"""Адаптер публикации в Telegram-канал клиента (Issue #109, Refs #17, #95, #106; спецификация docs/TELEGRAM.md).
 
-Бот Echo AI администратор канала клиента. Адаптер отправляет ОДИН короткий пост со ссылкой на статью.
-Правила docs/ARCHITECTURE.md, «Публикация без дублей»:
+Бот Echo AI администратор канала клиента. Адаптер отправляет ровно тот вариант, который согласовал клиент
+(docs/CONTENT-QUALITY.md, раздел 14): текст уже собран публикатором, адаптер его не меняет и не обрезает, а только
+проверяет пределы 14.1 и токен повтора. Правила docs/ARCHITECTURE.md, «Публикация без дублей»:
 - у Bot API нет ключа повтора, поэтому после любой неопределенности (таймаут, обрыв, 5xx) состояние `unknown`,
   и из него автоповтора нет: решает человек (`store.resolve`); сверка по channel_post только подсказка;
-- автоповтор допустим лишь когда пост точно не принят: ответ 429 или соединение не установлено, до 3 раз;
-- токен бота живет только в окружении сервера (secrets.env, 0600), не пишется ни в базу, ни в журнал, ни в ошибки.
+- автоповтор допустим лишь когда пост точно не принят: ответ 429 или соединение не установлено, не более 3 попыток;
+- токен бота живет только в окружении сервера (secrets.env, 0600), не пишется ни в базу, ни в журнал, ни в ошибки;
+- условия публикации (согласование, пауза, суточный предел) проверяются публикатором внутри захвата попытки
+  `pending -> publishing` (контракт в `PublicationStore`); адаптер получает уже взятую попытку.
 
-Модуль сам ничего не вызывает по расписанию: его вызывает публикатор этапа 3 (#95) после согласования клиента.
+Модуль сам ничего не вызывает по расписанию: его вызывает публикатор этапа 3 (#95).
 Хранилище состояний здесь интерфейс `PublicationStore` и проверочная реализация в памяти; таблица publication
 в PostgreSQL появится в миграции #95 после копии базы (#18), поэтому миграций в этом коде нет.
 """
@@ -31,9 +34,16 @@ from urllib.parse import urlsplit
 
 API_HOST = "api.telegram.org"
 TEXT_LIMIT = 4096  # sendMessage: text 1-4096 символов после разбора разметки (core.telegram.org/bots/api, sendMessage)
-CAPTION_LIMIT = 1024  # подпись к медиа; адаптер шлет только текст, предел держим как свой потолок короткого поста
-POST_LIMIT = CAPTION_LIMIT  # короткий пост: заголовок, 1-2 фразы и ссылка; полный текст статьи в Telegram не уходит
+CAPTION_LIMIT = 1024  # подпись к медиа (sendPhoto)
+MIN_TEXT = (
+    200  # наши пределы варианта для Telegram: docs/CONTENT-QUALITY.md, раздел 14.1 (после снятия разметки, UTF-16)
+)
+MAX_TEXT = 1000  # ниже обоих пределов площадки: так вариант помещается и в подпись к картинке
 URL_LIMIT = 400
+TOKEN_LEN = 12  # знаков hex в токене повтора (решение 39, 14.7)
+MIN_SECRET = 32
+UTM = "utm_source=tg&utm_medium=social&utm_campaign=echo"
+ARTICLE_URL_MARK = "{{article_url}}"
 MAX_ATTEMPTS = 3  # автоповторов до приема: не более 3, затем failed (ARCHITECTURE.md, правило 4)
 STALE_SECONDS = 600  # publishing без heartbeat дольше 10 минут -> unknown
 RETRY_PAUSE = 30
@@ -48,6 +58,9 @@ TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 _TOKEN_IN_TEXT = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
 _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 _CHAT_NUMERIC = re.compile(r"^-?\d{1,20}$")
+_CHANNEL_NUMERIC = re.compile(r"^-100\d{6,15}$")  # числовой идентификатор канала или супергруппы
+# ключ канала решения 39 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
+KEY_RE = re.compile(r"^echo-(\d{1,18}-\d{1,18}|check-\d{1,12})-tg$")
 
 log = logging.getLogger("echo.telegram")
 
@@ -92,30 +105,45 @@ class TelegramConfig:
             raise TelegramDisabled("TELEGRAM_BOT_TOKEN: неверный формат")
         alert = os.getenv("TELEGRAM_ALERT_CHAT_ID", "").strip() or None
         if alert is not None:
-            alert = normalize_chat_id(alert)
+            alert = normalize_chat_id(alert, private_ok=True)
         return cls(token, alert)
 
 
-def normalize_chat_id(value) -> str:
-    """Идентификатор канала: число (-100...) или @имя. Всё остальное отклоняется до отправки."""
+def normalize_chat_id(value, private_ok: bool = False) -> str:
+    """Идентификатор канала: `-100...` или @имя. Личные чаты и группы отклоняются (private_ok только для оповещений).
+
+    В базе (#110) хранится числовой `-100...` из getChat: имя канала может перейти к другому владельцу.
+    """
     text = str(value).strip()
-    if _CHAT_NUMERIC.fullmatch(text) or _CHAT_USERNAME.fullmatch(text):
+    if (
+        _CHANNEL_NUMERIC.fullmatch(text)
+        or _CHAT_USERNAME.fullmatch(text)
+        or (private_ok and _CHAT_NUMERIC.fullmatch(text))
+    ):
         return text
     raise TelegramError("Неверный идентификатор канала: нужно число вида -100... или @имя")
 
 
-# ---------- ключ повтора и текст поста ----------
+# ---------- ключ повтора и текст варианта ----------
+
+
+def key_secret_from_env() -> str:
+    """Секрет HMAC токена повтора: отдельный секрет сервера, не токен бота и не в базе (решение 39, 14.7)."""
+    secret = os.getenv("ECHO_IDEMPOTENCY_SECRET", "").strip()
+    if len(secret) < MIN_SECRET:
+        raise TelegramDisabled("нет ECHO_IDEMPOTENCY_SECRET (не короче %d знаков)" % MIN_SECRET)
+    return secret
 
 
 def idempotency_token(key: str, secret: str) -> str:
-    """Непрозрачный токен из ключа `echo-<client_id>-<article_id>-<канал>`, стабилен между попытками.
+    """Токен из ключа канала `echo-<client_id>-<article_id>-tg`: 12 знаков hex от HMAC-SHA256, стабилен между попытками.
 
-    HMAC с секретом сервера (токеном бота): читатель канала не может перебором восстановить client_id и article_id.
-    После смены токена бота сверка старых постов токен не найдет: `unknown` решает человек, как и без сверки.
+    Секрет отдельный: перебором малых id читатель канала не восстановит client_id и article_id, а перевыпуск токена
+    бота не лишает сверку старых постов.
     """
-    if not isinstance(key, str) or not key or not secret:
-        raise PostError("Нужны ключ повтора и секрет")
-    return hmac.new(secret.encode("utf-8"), ("echo-tg:" + key).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    if not isinstance(key, str) or not key or not isinstance(secret, str) or len(secret) < MIN_SECRET:
+        raise PostError("Нужны ключ повтора и секрет не короче %d знаков" % MIN_SECRET)
+    return hmac.new(secret.encode("utf-8"), ("echo-tg:" + key).encode("utf-8"), hashlib.sha256).hexdigest()[:TOKEN_LEN]
 
 
 def tg_len(text: str) -> int:
@@ -123,30 +151,8 @@ def tg_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _clean(text: str, one_line: bool) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = "".join(c for c in text if c == "\n" or unicodedata.category(c) != "Cc")
-    if one_line:
-        return " ".join(text.split())
-    return "\n".join(line.rstrip() for line in text.strip().split("\n"))
-
-
-def _truncate(text: str, limit: int) -> str:
-    """Обрезать по границе слова до limit (UTF-16) с многоточием; пары символов не рвутся."""
-    if tg_len(text) <= limit:
-        return text
-    if limit < 2:
-        return ""
-    out = ""
-    for ch in text:
-        if tg_len(out + ch) > limit - 1:
-            break
-        out += ch
-    cut = out.rsplit(" ", 1)[0] if " " in out and len(out) > 20 else out
-    return cut.rstrip(" ,.;:-") + "…"
-
-
-def _valid_url(url) -> str:
+def article_link(url: str, token: str) -> str:
+    """Адрес статьи с метками для Метрики и токеном повтора (решение 39, 14.6): utm_content=<токен>."""
     if not isinstance(url, str) or not url or len(url) > URL_LIMIT or re.search(r"[\s\x00-\x1f\x7f]", url):
         raise PostError("Неверная ссылка на статью")
     try:
@@ -154,40 +160,53 @@ def _valid_url(url) -> str:
         host = parts.hostname
     except ValueError:
         raise PostError("Неверная ссылка на статью") from None
-    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url:
-        raise PostError("Ссылка на статью: нужен https-адрес без логина и без #")
-    return url
+    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url or parts.query:
+        raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #")
+    if not re.fullmatch(r"[0-9a-f]{%d}" % TOKEN_LEN, token):
+        raise PostError("Неверный токен повтора")
+    return "%s?%s&utm_content=%s" % (url, UTM, token)
 
 
-@dataclass(frozen=True)
-class Post:
-    """Вариант для Telegram: заголовок, краткое содержание и ссылка на полную статью (для людей и роботов одинаково)."""
+def render_variant(template: str, article_url: str, key: str, secret: str) -> str:
+    """Подстановка `{{article_url}}` в согласованный вариант (его делает публикатор #95 и предпросмотр кабинета).
 
-    title: str
-    summary: str
-    url: str
-
-
-def build_text(post: Post, key: str, secret: str) -> str:
-    """Короткий пост: заголовок, краткое содержание, ссылка с токеном повтора. Ссылка и токен никогда не обрезаются.
-
-    Длинный текст = короткий пост со ссылкой: summary обрезается, потом заголовок; текст статьи не отправляется.
+    Детерминирована: метка заменяется один раз, остальной текст не меняется. Результат и есть текст, который уходит
+    на площадку (`published_sha256`).
     """
-    title = _clean(post.title or "", one_line=True)
-    summary = _clean(post.summary or "", one_line=False)
-    if not title:
-        raise PostError("Пустой заголовок")
-    link = _valid_url(post.url) + "#t=" + idempotency_token(key, secret)
-    budget = POST_LIMIT - tg_len(link) - 2  # пустая строка перед ссылкой
-    if budget < 20:
-        raise PostError("Ссылка слишком длинная для короткого поста")
-    title = _truncate(title, budget)
-    rest = budget - tg_len(title) - 2
-    summary = _truncate(summary, rest) if summary and rest >= 20 else ""
-    text = "\n\n".join(part for part in (title, summary, link) if part)
-    if not 1 <= tg_len(text) <= min(POST_LIMIT, TEXT_LIMIT):  # страховка: предел проверен на готовом тексте
-        raise PostError("Пост не влезает в предел длины")
-    return text
+    if not isinstance(template, str) or template.count(ARTICLE_URL_MARK) != 1:
+        raise PostError("В варианте должна быть ровно одна метка %s" % ARTICLE_URL_MARK)
+    return template.replace(ARTICLE_URL_MARK, article_link(article_url, idempotency_token(key, secret)))
+
+
+def prepare_text(text: str) -> "tuple[str, list]":
+    """Согласованный текст -> (текст для Telegram, entities). Содержимое не меняется и не обрезается.
+
+    Единственное преобразование: `**жирный**` становится entity bold (без parse_mode звездочки вышли бы в канал как
+    есть). Пределы 14.1 считаются по тексту без разметки в единицах UTF-16; нарушение это PostError, а не обрезка.
+    """
+    if not isinstance(text, str):
+        raise PostError("Нет текста варианта")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    for c in text:
+        kind = unicodedata.category(c)
+        # управляющие, смена направления текста (Cf: U+202E и др.) и разделители строк/абзацев; ZWJ/ZWNJ нужны эмодзи
+        if (c != "\n" and kind == "Cc") or kind in ("Zl", "Zp") or (kind == "Cf" and c not in "\u200c\u200d"):
+            raise PostError("В тексте управляющие символы или символы смены направления")
+    parts = text.split("**")
+    if len(parts) % 2 == 0:
+        raise PostError("Непарная разметка ** в тексте")
+    plain, entities = "", []
+    for index, part in enumerate(parts):
+        if index % 2 == 1:
+            if not part.strip() or "\n" in part:
+                raise PostError("Пустое или многострочное выделение ** в тексте")
+            entities.append({"type": "bold", "offset": tg_len(plain), "length": tg_len(part)})
+        plain += part
+    if not MIN_TEXT <= tg_len(plain) <= MAX_TEXT:
+        raise PostError("Длина текста %d вне предела %d-%d" % (tg_len(plain), MIN_TEXT, MAX_TEXT))
+    if MAX_TEXT > TEXT_LIMIT:  # страховка от неверной правки константы
+        raise PostError("Предел варианта выше предела Telegram")
+    return plain, entities
 
 
 # ---------- вызов Bot API: исход по правилам повтора ----------
@@ -262,11 +281,6 @@ class TelegramApi:
         self._config = config
         self._transport = transport or make_transport()
 
-    @property
-    def secret(self) -> str:
-        """Секрет для HMAC токена повтора. Только внутри модуля: в журналы и тексты не идет."""
-        return self._config.token
-
     def call(self, method: str, payload: dict) -> Reply:
         token = self._config.token
         try:
@@ -293,12 +307,24 @@ class TelegramApi:
             return Reply(REJECTED, code=status, reason="Telegram отказал (%d): %s" % (status, description))
         return Reply(UNKNOWN_REPLY, code=status, reason="неясный ответ, HTTP %d" % status)
 
-    def send_message(self, chat_id: str, text: str) -> Reply:
-        return self.call("sendMessage", {"chat_id": chat_id, "text": text})
+    def send_message(
+        self, chat_id: str, text: str, entities: Optional[list] = None, preview_url: Optional[str] = None
+    ) -> Reply:
+        payload = {"chat_id": chat_id, "text": text}
+        if entities:
+            payload["entities"] = entities
+        if preview_url:  # без этого карточка берется у первой ссылки в тексте, даже если это чужой домен
+            payload["link_preview_options"] = {"url": preview_url}
+        return self.call("sendMessage", payload)
 
     def get_channel_posts(self) -> Reply:
-        """Чтение без offset: обновления не подтверждаются и остаются на сервере Telegram (до 24 часов)."""
-        return self.call("getUpdates", {"allowed_updates": ["channel_post"], "limit": 100, "timeout": 0})
+        """Чтение без offset: обновления не подтверждаются и остаются на сервере Telegram (до 24 часов).
+
+        allowed_updates запоминается ботом для всех следующих вызовов getUpdates, поэтому передаем и my_chat_member:
+        мастер подключения (#110) узнает по нему, что бота добавили в канал.
+        """
+        updates = ["channel_post", "my_chat_member"]
+        return self.call("getUpdates", {"allowed_updates": updates, "limit": 100, "timeout": 0})
 
 
 # ---------- состояния публикации ----------
@@ -315,14 +341,28 @@ class Publication:
     external_id: Optional[str] = None
     reason: Optional[str] = None
     decided_by: Optional[str] = None
+    chat_id: Optional[str] = None  # канал первой попытки: другой канал в той же строке отвергается (дубль при смене)
 
 
 class PublicationStore(Protocol):
-    """Что адаптеру нужно от таблицы publication. Переходы условные (UPDATE ... WHERE status=...), ARCHITECTURE.md."""
+    """Что нужно от таблицы publication. Переходы условные (UPDATE ... WHERE status=...), ARCHITECTURE.md.
+
+    Строки создает импорт (#95), адаптер их не создает: строка канала, удаленная кнопкой «Не публиковать в этом
+    канале», не должна появиться снова.
+
+    Контракт `claim` для SQL-хранилища (решения 35, 39, раздел 14.6): `pending -> publishing` только если в той же
+    транзакции под `pg_advisory_xact_lock(client_id)` верны все условия: `approved_sha256 = content_sha256` варианта,
+    статья на сайте `published`, у клиента нет паузы, суточный предел канала (1, не выше 2) не исчерпан. Любое условие
+    не выполнено: вернуть None и ничего не менять. Проверять условия отдельно от `claim` нельзя: два публикатора пройдут
+    проверку предела одновременно, а пауза между проверкой и захватом не сработает. Адаптер получает уже взятую попытку.
+    Канал: `claim` записывает `chat_id` при первой попытке и отказывает (None) при другом `chat_id`: иначе после
+    `unknown` смена канала в кабинете дала бы пост в двух каналах. Канал строки меняет только ручной повтор `failed`
+    (поста точно нет), он сбрасывает `chat_id`.
+    """
 
     def add(self, key: str) -> Publication: ...
     def get(self, key: str) -> Optional[Publication]: ...
-    def claim(self, key: str, now: float) -> Optional[Publication]: ...  # pending -> publishing, один победитель
+    def claim(self, key: str, now: float, chat_id: str) -> Optional[Publication]: ...  # pending -> publishing
     def finish(self, key: str, attempt_id: str, status: str, now: float, **fields) -> bool: ...
     def expire_stale(self, now: float, max_age: float = STALE_SECONDS) -> list: ...
     def resolve(
@@ -335,11 +375,16 @@ class PublicationStore(Protocol):
 
 
 class InMemoryStore:
-    """Реализация для тестов и ручной проверки; SQL-версию пишет #95 с теми же условными переходами."""
+    """Реализация для тестов и ручной проверки; SQL-версию пишет #95 с теми же условными переходами.
 
-    def __init__(self):
+    gate(key, rows) -> bool моделирует условия захвата (пауза, согласование, суточный предел): вызывается под тем же
+    замком, что и переход pending -> publishing, как проверки под pg_advisory_xact_lock в одной транзакции.
+    """
+
+    def __init__(self, gate: Optional[Callable[[str, dict], bool]] = None):
         self._lock = threading.Lock()
         self._rows: dict = {}
+        self._gate = gate
 
     def add(self, key: str) -> Publication:
         with self._lock:
@@ -349,12 +394,18 @@ class InMemoryStore:
         with self._lock:
             return self._rows.get(key)
 
-    def claim(self, key: str, now: float) -> Optional[Publication]:
+    def claim(self, key: str, now: float, chat_id: str) -> Optional[Publication]:
         with self._lock:
             row = self._rows.get(key)
             if row is None or row.status != PENDING or (row.next_attempt_at and now < row.next_attempt_at):
                 return None
-            row = replace(row, status=PUBLISHING, attempt_id=uuid.uuid4().hex, heartbeat=now, reason=None)
+            if row.chat_id is not None and row.chat_id != chat_id:
+                return None
+            if self._gate is not None and not self._gate(key, dict(self._rows)):
+                return None
+            row = replace(
+                row, status=PUBLISHING, attempt_id=uuid.uuid4().hex, heartbeat=now, reason=None, chat_id=chat_id
+            )
             self._rows[key] = row
             return row
 
@@ -403,7 +454,9 @@ class InMemoryStore:
             row = self._rows.get(key)
             if row is None or row.status != FAILED:
                 return False
-            self._rows[key] = replace(row, status=PENDING, attempts=0, next_attempt_at=None, decided_by=decided_by)
+            self._rows[key] = replace(
+                row, status=PENDING, attempts=0, next_attempt_at=None, decided_by=decided_by, chat_id=None
+            )
             return True
 
 
@@ -414,6 +467,7 @@ class PublishResult:
     skipped: bool = False
     message_id: Optional[int] = None
     reason: Optional[str] = None
+    text_sha256: Optional[str] = None  # sha256 текста варианта, как он передан адаптеру: для `published_sha256` (14.6)
 
 
 @dataclass(frozen=True)
@@ -431,39 +485,60 @@ class TelegramPublisher:
         api: TelegramApi,
         store: PublicationStore,
         chat_id,
+        key_secret: str,
         notify: Optional[Callable[[str], None]] = None,
         clock: Callable[[], float] = time.time,
     ):
         self._api, self._store, self._clock, self._notify = api, store, clock, notify
         self._chat_id = normalize_chat_id(chat_id)
+        idempotency_token("echo-0-0-tg", key_secret)  # секрет проверяется при создании, а не при первой публикации
+        self._key_secret = key_secret
 
-    def publish(self, key: str, post: Post) -> PublishResult:
-        """Одна попытка публикации. Вызывать только для статьи, согласованной клиентом (#95)."""
-        self._store.add(key)
+    def publish(self, attempt: Publication, text: str) -> PublishResult:
+        """Отправить согласованный вариант по УЖЕ ВЗЯТОЙ публикатором попытке (status publishing, #95).
+
+        `text` это вариант после подстановки ссылки (`render_variant`). Адаптер его не меняет и не обрезает: вне
+        пределов 14.1, без токена повтора или с неверным ключом это `failed` без вызова Telegram.
+        """
+        if attempt.status != PUBLISHING or not attempt.attempt_id:
+            raise TelegramError("Попытка не взята: нужна строка в состоянии publishing")
+        key = attempt.key
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest() if isinstance(text, str) else None
         try:
-            text = build_text(post, key, self._api.secret)
+            if not KEY_RE.fullmatch(key):
+                raise PostError("неверный ключ канала")
+            plain, entities = prepare_text(text)
+            found = re.search(
+                r"https://\S*utm_content=%s(?![0-9A-Za-z])\S*" % idempotency_token(key, self._key_secret), plain
+            )
+            if found is None:
+                raise PostError("в тексте нет ссылки с токеном повтора этой статьи (подстановка не render_variant)")
+            preview = found.group(0)
+            if attempt.chat_id != self._chat_id:
+                raise PostError("канал попытки не совпал с каналом адаптера")
         except PostError as e:
-            attempt = self._store.claim(key, self._clock())
-            if attempt is None:
-                return self._skipped(key)
-            reason = "пост не собран: %s" % e
-            return self._record(key, attempt, Reply(REJECTED, reason=reason), sent=False)
-        attempt = self._store.claim(key, self._clock())
-        if attempt is None:  # не pending, или еще рано после 429, или другой публикатор уже взял
-            return self._skipped(key)
+            return self._record(
+                key, attempt, Reply(REJECTED, reason="пост не принят к отправке: %s" % e), False, digest
+            )
         try:
-            reply = self._api.send_message(self._chat_id, text)
+            reply = self._api.send_message(self._chat_id, plain, entities, preview)
         except Exception as e:  # noqa: BLE001 - адаптер не должен падать после того, как запрос мог уйти
             reply = Reply(UNKNOWN_REPLY, reason="сбой после отправки: %s" % type(e).__name__)
-        return self._record(key, attempt, reply, sent=True)
+        return self._record(key, attempt, reply, True, digest)
 
-    def _skipped(self, key: str) -> PublishResult:
-        row = self._store.get(key)
-        return PublishResult(
-            row.status if row else PENDING, sent=False, skipped=True, reason=row.reason if row else None
-        )
+    def claim_and_send(self, key: str, text: str) -> PublishResult:
+        """Захват без условий 35/14.6 и отправка: только для telegram_check и тестов (публикатор #95 берет сам)."""
+        attempt = self._store.claim(key, self._clock(), self._chat_id)
+        if attempt is None:
+            row = self._store.get(key)
+            return PublishResult(
+                row.status if row else "none", sent=False, skipped=True, reason=row.reason if row else None
+            )
+        return self.publish(attempt, text)
 
-    def _record(self, key: str, attempt: Publication, reply: Reply, sent: bool) -> PublishResult:
+    def _record(
+        self, key: str, attempt: Publication, reply: Reply, sent: bool, digest: Optional[str] = None
+    ) -> PublishResult:
         now = self._clock()
         message_id = None
         sent = sent and reply.sent
@@ -495,10 +570,12 @@ class TelegramPublisher:
             )
             log.warning("telegram: итог не записан key=%s message_id=%s", key, message_id)
             self._alert(UNKNOWN, key, note)
-            return PublishResult(row.status if row else UNKNOWN, sent=sent, message_id=message_id, reason=note)
+            return PublishResult(
+                row.status if row else UNKNOWN, sent=sent, message_id=message_id, reason=note, text_sha256=digest
+            )
         if status in (FAILED, UNKNOWN):
             self._alert(status, key, reason)
-        return PublishResult(status, sent=sent, message_id=message_id, reason=reason)
+        return PublishResult(status, sent=sent, message_id=message_id, reason=reason, text_sha256=digest)
 
     def recover_stale(self) -> list:
         """При старте публикатора: publishing без heartbeat дольше 10 минут -> unknown (вызова повторять нельзя)."""
@@ -509,7 +586,7 @@ class TelegramPublisher:
 
     def reconcile(self, key: str) -> Reconciliation:
         """Подсказка для `unknown`: ищет в обновлениях канала пост с токеном повтора. Состояние НЕ меняет."""
-        token = idempotency_token(key, self._api.secret)
+        token = idempotency_token(key, self._key_secret)
         reply = self._api.get_channel_posts()
         if reply.kind != OK or not isinstance(reply.result, list):
             return Reconciliation("no_data", note="обновления недоступны: %s" % (reply.reason or "ответ неясен"))
@@ -551,7 +628,8 @@ def _match_post(update, chat_id: str, token: str) -> Optional[int]:
         return None
     haystack = [str(post.get("text", ""))]
     haystack += [str(e.get("url", "")) for e in post.get("entities", []) if isinstance(e, dict)]
-    if any(("#t=" + token) in h for h in haystack):
+    mark = re.compile("utm_content=%s(?![0-9A-Za-z])" % re.escape(token))
+    if any(mark.search(h) for h in haystack):
         message_id = post.get("message_id")
         return message_id if isinstance(message_id, int) else None
     return None
@@ -559,7 +637,7 @@ def _match_post(update, chat_id: str, token: str) -> Optional[int]:
 
 def alert_sender(api: TelegramApi, chat_id: str) -> Callable[[str], None]:
     """Оповещение владельцу тем же ботом. Ошибка отправки не скрывается от вызывающего, он ее перехватывает."""
-    chat_id = normalize_chat_id(chat_id)
+    chat_id = normalize_chat_id(chat_id, private_ok=True)
 
     def send(text: str) -> None:
         reply = api.send_message(chat_id, text[:TEXT_LIMIT])

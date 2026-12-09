@@ -59,7 +59,10 @@ def normalize_base_url(raw: str) -> str:
         raise InputError("bad_base_url") from None
     if scheme != "https":
         raise InputError("bad_base_url")
-    return "https://%s%s" % (host, path.rstrip("/"))
+    result = "https://%s%s" % (host, path.rstrip("/"))
+    if len(result) > 300:  # имя в IDNA и путь в %-кодировке длиннее ввода; столбец String(300)
+        raise InputError("bad_base_url")
+    return result
 
 
 def check_key(raw: str) -> str:
@@ -178,8 +181,7 @@ def change(db: Session, actor, row: PlatformSecret, *, name=None, base_url=None,
         _make_primary(db, row)
         changed.append("is_primary")
     elif is_primary is False and row.is_primary:
-        row.is_primary = False
-        changed.append("is_primary")
+        raise InputError("primary_required")  # снять «основной» можно, только назначив основным другой ключ
     if {"base_url", "key", "model"} & set(changed):
         _reset_check(row)
     if changed:
@@ -189,8 +191,17 @@ def change(db: Session, actor, row: PlatformSecret, *, name=None, base_url=None,
 
 
 def remove(db: Session, actor, row: PlatformSecret) -> None:
+    """Удалили основной: основным становится самый старый из оставшихся (ключ есть, а основного нет не бывает)."""
     audit(db, actor, "ai_key.delete", row, was_primary=row.is_primary)
+    was_primary = row.is_primary
     db.delete(row)
+    db.flush()
+    if was_primary:
+        heir = db.scalar(select(PlatformSecret).where(PlatformSecret.kind == KIND)
+                         .order_by(PlatformSecret.created_at, PlatformSecret.id).limit(1).with_for_update())
+        if heir is not None:
+            heir.is_primary = True
+            audit(db, actor, "ai_key.primary", heir, reason="previous_deleted")
 
 
 # ---------------------------------------------------------------- проверка ключа запросом /models
@@ -222,7 +233,7 @@ def fetch_models(base_url: str, key: str, fetcher=None) -> CheckResult:
     """GET {base_url}/models с ключом. Тело ответа и заголовки не сохраняются и не печатаются."""
     fetcher = fetcher or sp.Fetcher()
     try:
-        response = fetcher.get(base_url + "/models", MODELS_LIMIT, follow=False, headers={
+        response = fetcher.get(base_url + "/models", MODELS_LIMIT, follow=False, request_headers={
             "Authorization": "Bearer " + key, "Accept": "application/json"})
     except sp.ProbeError as error:
         return CheckResult("failed", _PROBE_ERRORS.get(error.code, "unreachable"), [], None)
@@ -239,7 +250,7 @@ def fetch_models(base_url: str, key: str, fetcher=None) -> CheckResult:
     # Тот же запрос без ключа: отказ 401/403 значит, что ключ проверен; иначе честно «не проверен».
     try:
         anonymous = fetcher.get(base_url + "/models", MODELS_LIMIT, follow=False,
-                                headers={"Accept": "application/json"})
+                                request_headers={"Accept": "application/json"})
     except sp.ProbeError:
         return CheckResult("unverified", "models_public", ids, len(ids))
     if anonymous.status in (401, 403):
@@ -253,8 +264,8 @@ def claim_check(db: Session, row: PlatformSecret) -> bool:
     done = db.execute(
         update(PlatformSecret)
         .where(PlatformSecret.id == row.id,
-               (PlatformSecret.checked_at.is_(None)) | (PlatformSecret.checked_at < moment - CHECK_INTERVAL))
-        .values(checked_at=moment)
+               PlatformSecret.check_claimed_at.is_(None) | (PlatformSecret.check_claimed_at < moment - CHECK_INTERVAL))
+        .values(check_claimed_at=moment)
     ).rowcount
     db.commit()
     return done == 1

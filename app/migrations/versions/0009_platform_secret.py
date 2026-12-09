@@ -46,6 +46,7 @@ def upgrade() -> None:
     sa.Column('status', sa.String(length=16), nullable=False),
     sa.Column('check_error', sa.String(length=32), nullable=True),
     sa.Column('checked_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('check_claimed_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('models_count', sa.Integer(), nullable=True),
     sa.Column('model_found', sa.Boolean(), nullable=True),
     sa.Column('created_by', sa.Uuid(), nullable=True),

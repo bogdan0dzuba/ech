@@ -64,7 +64,7 @@ function KeyForm({
     <form className="stack" onSubmit={submit} noValidate aria-label={original ? `Изменить ключ «${original.name}»` : "Добавить ключ"}>
       <div className="field">
         <label htmlFor={`k-name-${uid}`}>Название</label>
-        <input id={`k-name-${uid}`} className={`input ${errors.name ? "invalid" : ""}`} value={v.name} onChange={(e) => set("name", e.target.value)} maxLength={80} autoComplete="off" />
+        <input id={`k-name-${uid}`} className={`input ${errors.name ? "invalid" : ""}`} value={v.name} onChange={(e) => set("name", e.target.value)} maxLength={64} autoComplete="off" />
         {errors.name && <span className="error-text">{errors.name}</span>}
       </div>
       <div className="field">
@@ -131,8 +131,13 @@ function KeyForm({
         {errors.key && <span className="error-text">{errors.key}</span>}
       </div>
       <label className="check-row">
-        <input type="checkbox" checked={v.is_primary} onChange={(e) => set("is_primary", e.target.checked)} />
-        <span>Основной</span>
+        <input
+          type="checkbox"
+          checked={v.is_primary}
+          disabled={!!original?.is_primary}
+          onChange={(e) => set("is_primary", e.target.checked)}
+        />
+        <span>{original?.is_primary ? "Основной (чтобы снять, отметьте основным другой ключ)" : "Основной"}</span>
       </label>
       {errors.form && <span className="error-text">{errors.form}</span>}
       {error && <Banner kind="crit">{error}</Banner>}

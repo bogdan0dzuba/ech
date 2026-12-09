@@ -126,3 +126,15 @@ describe("статус unverified", () => {
     expect(normalizeAiKey({ ...base, status: "weird" }).status).toBe("unchecked");
   });
 });
+
+describe("сверка с сервером после /code-review", () => {
+  it("модель необязательна, как на сервере", () => {
+    const v = { ...emptyForm(true), name: "Роутер ИИ", base_url: "https://routerai.ru/api/v1", model: "", key: "sk-test-0123456789abcdef" };
+    expect(validateForm(v, null).model).toBeUndefined();
+  });
+  it("коды ввода сервера объясняются по-русски", () => {
+    for (const code of ["bad_key", "bad_name", "bad_model", "primary_required", "conflict"]) {
+      expect(aiKeyErrorText(new ApiRequestError(code, code === "conflict" ? 409 : 400))).not.toContain("код:");
+    }
+  });
+});

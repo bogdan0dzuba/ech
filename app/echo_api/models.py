@@ -366,6 +366,7 @@ class PlatformSecret(Base):
     status: Mapped[str] = mapped_column(String(16), default="unchecked")
     check_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    check_claimed_at: Mapped[datetime | None] = _ts(nullable=True)  # предел «раз в 10 секунд», не дата итога
     models_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_found: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),

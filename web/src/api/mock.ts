@@ -85,7 +85,7 @@ const goodBaseUrl = (u: string) => {
     return false;
   }
 };
-const hintOf = (key: string) => (key.length >= 8 ? `…${key.slice(-4)}` : "");
+const hintOf = (key: string) => (key.length >= 20 ? `…${key.slice(-4)}` : ""); // как HINT_MIN_LEN на сервере
 
 const NOW = "2026-12-08T12:00:00Z";
 const scopes = ["login:info", "metrika:read", "webmaster:hostinfo"];
@@ -363,7 +363,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (patch.base_url !== undefined && patch.base_url !== k.base_url && !patch.key) throw new ApiRequestError("key_required", 400);
       if (patch.base_url !== undefined && !goodBaseUrl(patch.base_url)) throw new ApiRequestError("bad_base_url", 400);
       if (patch.name !== undefined && state.aiKeys.some((x) => x.id !== id && x.name === patch.name)) throw new ApiRequestError("name_taken", 409);
-      if (patch.name === "" || patch.model === "") throw new ApiRequestError("invalid_request", 422);
+      if (patch.name === "") throw new ApiRequestError("bad_name", 400);
+      if (patch.is_primary === false && k.is_primary) throw new ApiRequestError("primary_required", 400);
       if (patch.name !== undefined) k.name = patch.name;
       if (patch.base_url !== undefined) k.base_url = patch.base_url;
       if (patch.model !== undefined) k.model = patch.model;

@@ -37,9 +37,9 @@ class FakeFetcher:
         self.on_call = None
         self.anonymous = FakeResponse(401)  # без ключа шлюз отказывает: значит, ключ проверен
 
-    def get(self, url, limit, follow=True, headers=None):
-        self.calls.append({"url": url, "follow": follow, "headers": dict(headers or {})})
-        if "Authorization" not in (headers or {}):
+    def get(self, url, limit, follow=True, request_headers=None):
+        self.calls.append({"url": url, "follow": follow, "headers": dict(request_headers or {})})
+        if "Authorization" not in (request_headers or {}):
             return self.anonymous
         if self.on_call:
             self.on_call()
@@ -267,8 +267,11 @@ def test_primary_moves_between_keys(admin, db):
     items = {i["name"]: i["is_primary"] for i in admin.get("/api/admin/ai-keys").json()["items"]}
     assert items == {"A": False, "B": True}
     assert ai_keys.primary(db)[0] == ROUTER and ai_keys.primary(db)[2] == KEY2
+    r = admin.patch(f"/api/admin/ai-keys/{b['id']}", json={"is_primary": False}, headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "primary_required"})  # снять можно, только выбрав другой
     admin.delete(f"/api/admin/ai-keys/{b['id']}", headers=H)
-    assert ai_keys.primary(db) is None  # основного нет, пока админ не выберет: без молчаливой подмены
+    assert ai_keys.primary(db)[2] == KEY  # удалили основной: основным стал оставшийся
+    assert admin.get("/api/admin/ai-keys").json()["items"][0]["is_primary"] is True
 
 
 def test_delete_and_not_found(admin, db):
@@ -382,6 +385,45 @@ def test_check_result_dropped_if_key_replaced_meanwhile(admin, db, fetcher):
     fetcher.on_call = replace
     item = admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H).json()["item"]
     assert item["status"] == "unchecked" and item["models_count"] is None
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "ai_key.check")) is None
+
+
+def test_rate_limit_survives_edit(admin, fetcher):
+    kid = create(admin).json()["id"]
+    admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H)
+    admin.patch(f"/api/admin/ai-keys/{kid}", json={"model": "anthropic/claude-sonnet-5.5"}, headers=H)
+    assert admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H).status_code == 429
+
+
+def test_aborted_check_keeps_old_result_and_date(admin, db, fetcher, monkeypatch):
+    """Проверка сорвалась (нет ключа шифрования): прежний итог не получает свежую дату («ок, сейчас»)."""
+    kid = create(admin).json()["id"]
+    first = admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H).json()["item"]
+    db.execute(text("UPDATE platform_secret SET check_claimed_at = now() - interval '1 minute'"))
+    db.commit()
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    assert admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H).status_code == 503
+    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)
+    item = admin.get("/api/admin/ai-keys").json()["items"][0]
+    assert (item["status"], item["checked_at"]) == ("ok", first["checked_at"])
+
+
+def test_base_url_too_long_after_normalization(admin):
+    r = create(admin, base_url="https://шлюз-ии.рф/" + "путь" * 60 + "/v1")
+    assert (r.status_code, r.json()) == (400, {"error": "bad_base_url"})
+
+
+def test_conflict_codes():
+    class Orig(Exception):
+        pass
+
+    from fastapi import Response
+
+    def code(constraint):
+        return admin_routes._conflict(Response(), IntegrityError("x", {}, Orig(constraint)))["error"]
+
+    assert code('duplicate key "uq_platform_secret_kind_name"') == "name_taken"
+    assert code('duplicate key "uq_platform_secret_primary"') == "conflict"
 
 
 def test_check_without_encryption_key_is_503(admin, fetcher, monkeypatch):
@@ -410,7 +452,7 @@ def test_fetch_models_refuses_private_address():
 
 def test_fetcher_headers_only_without_redirects():
     with pytest.raises(ValueError):
-        sp.Fetcher().get(ROUTER + "/models", 1000, follow=True, headers={"Authorization": "Bearer x"})
+        sp.Fetcher().get(ROUTER + "/models", 1000, follow=True, request_headers={"Authorization": "Bearer x"})
 
 
 # ---- смена ключа шифрования -------------------------------------------------------------------

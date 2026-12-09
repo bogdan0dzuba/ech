@@ -264,10 +264,10 @@ class Fetcher:
                 raise ProbeError('blocked_address', 'Адрес сайта внутренний или служебный: проверка запрещена')
         return ips
 
-    def get(self, url, limit, follow=True, headers=None):
-        """headers: дополнительные заголовки (например Authorization). С ними follow должен быть False: заголовок
-        с ключом не уходит на адрес из редиректа."""
-        if headers and follow:
+    def get(self, url, limit, follow=True, request_headers=None):
+        """request_headers: дополнительные заголовки запроса (например Authorization). С ними follow должен быть
+        False: заголовок с ключом не уходит на адрес из редиректа."""
+        if request_headers and follow:
             raise ValueError('заголовки только без перехода по редиректам')
         started = self.clock()
         chain = []
@@ -284,7 +284,7 @@ class Fetcher:
                 if hop and error.code == 'blocked_address':
                     raise ProbeError('blocked_address', 'Редирект на внутренний или служебный адрес') from None
                 raise
-            response = self._once(scheme, host, port, path, ips, limit, headers)
+            response = self._once(scheme, host, port, path, ips, limit, request_headers)
             status, headers, body, truncated = response
             current = '%s://%s%s' % (scheme, host, path)
             if follow and status in REDIRECT_CODES:

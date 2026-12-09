@@ -47,7 +47,7 @@ export function validateForm(v: FormValues, original: AiKey | null): FormErrors 
   if (!v.name.trim()) e.name = "Укажите название.";
   if (!v.base_url.trim()) e.base_url = "Укажите адрес API.";
   else if (!isGoodBaseUrl(v.base_url)) e.base_url = BAD_URL_TEXT;
-  if (!v.model.trim()) e.model = "Укажите модель.";
+  // Модель необязательна (как на сервере): ее можно выбрать после проверки из списка шлюза.
   if (!original) {
     if (!v.key.trim()) e.key = "Вставьте ключ.";
   } else if (!sameBaseUrl(v.base_url, original.base_url) && !v.key.trim()) {
@@ -105,6 +105,16 @@ export function aiKeyErrorText(e: unknown): string {
         return KEY_FOR_NEW_URL_TEXT;
       case "name_taken":
         return "Ключ с таким названием уже есть. Выберите другое название.";
+      case "conflict":
+        return "Другой администратор только что изменил ключи. Обновите страницу и повторите.";
+      case "primary_required":
+        return "Нельзя просто снять отметку «Основной»: отметьте основным другой ключ.";
+      case "bad_key":
+        return "Ключ не подходит: нужны латинские буквы, цифры и знаки без пробелов, от 8 до 500 символов.";
+      case "bad_name":
+        return "Название: от 1 до 64 символов.";
+      case "bad_model":
+        return "Модель: латинские буквы, цифры и знаки . _ : / @ + -, до 200 символов, без пробелов.";
       case "not_found":
         return "Такого ключа уже нет. Обновите страницу.";
       case "rate_limited":

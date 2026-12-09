@@ -8,7 +8,6 @@ import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -119,17 +118,30 @@ def _row(db: Session, key_id: str, lock=False) -> PlatformSecret:
     return row
 
 
-def _error(code: str, status: int = 400):
-    return JSONResponse({"error": code}, status_code=status)
+def _error(response: Response, code: str, status: int = 400) -> dict:
+    """Ошибка через внедренный Response: так продленная сессия (Set-Cookie из require_admin) доходит до браузера."""
+    response.status_code = status
+    return {"error": code}
 
 
-def _commit(db: Session):
-    """Конфликт имени или основного ключа (два админа одновременно): 409, а не 500."""
+def _conflict(response: Response, error: IntegrityError) -> dict:
+    """Дубль названия: name_taken. Два основных одновременно (гонка двух админов): conflict, повторить."""
+    text = str(getattr(error, "orig", error))
+    return _error(response, "name_taken" if "uq_platform_secret_kind_name" in text else "conflict", 409)
+
+
+def _save(db: Session, response: Response, action) -> dict | None:
+    """Выполнить изменение и зафиксировать. Ошибка ввода или конфликт: откат и ответ с кодом."""
     try:
+        action()
+        db.flush()
         db.commit()
-    except IntegrityError:
+    except ai_keys.InputError as e:
         db.rollback()
-        return _error("name_taken", 409)
+        return _error(response, e.code)
+    except IntegrityError as e:
+        db.rollback()
+        return _conflict(response, e)
     return None
 
 
@@ -142,47 +154,41 @@ def list_keys(admin: Admin = Depends(require_admin), db: Session = Depends(get_d
 
 
 @router.post("/ai-keys", status_code=201)
-def create_key(body: KeyIn, admin: Admin = Depends(require_fresh), db: Session = Depends(get_db)):
-    try:
-        row = ai_keys.create(db, admin.user, body.name, body.base_url, body.model, body.key.get_secret_value(),
-                             body.is_primary)
-    except ai_keys.InputError as e:
-        db.rollback()
-        return _error(e.code)
-    except IntegrityError:
-        db.rollback()
-        return _error("name_taken", 409)
-    failed = _commit(db)
+def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_fresh),
+               db: Session = Depends(get_db)):
+    made = []
+
+    def action():
+        made.append(ai_keys.create(db, admin.user, body.name, body.base_url, body.model,
+                                   body.key.get_secret_value(), body.is_primary))
+
+    failed = _save(db, response, action)
     if failed:
         return failed
-    return JSONResponse(ai_keys.view(row, _names(db, [row])), status_code=201)
+    return ai_keys.view(made[0], _names(db, made))
 
 
 @router.patch("/ai-keys/{key_id}")
-def change_key(key_id: str, body: KeyPatch, admin: Admin = Depends(require_fresh), db: Session = Depends(get_db)):
+def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_fresh),
+               db: Session = Depends(get_db)):
     row = _row(db, key_id, lock=True)
-    try:
+
+    def action():
         ai_keys.change(db, admin.user, row, name=body.name, base_url=body.base_url, model=body.model,
                        key=None if body.key is None else body.key.get_secret_value(), is_primary=body.is_primary)
-        db.flush()
-    except ai_keys.InputError as e:
-        db.rollback()
-        return _error(e.code)
-    except IntegrityError:
-        db.rollback()
-        return _error("name_taken", 409)
-    failed = _commit(db)
+
+    failed = _save(db, response, action)
     if failed:
         return failed
     return ai_keys.view(row, _names(db, [row]))
 
 
 @router.delete("/ai-keys/{key_id}", status_code=204)
-def delete_key(key_id: str, admin: Admin = Depends(require_fresh), db: Session = Depends(get_db)):
+def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_fresh),
+               db: Session = Depends(get_db)):
     row = _row(db, key_id, lock=True)
-    ai_keys.remove(db, admin.user, row)
-    db.commit()
-    return Response(status_code=204)
+    failed = _save(db, response, lambda: ai_keys.remove(db, admin.user, row))
+    return failed
 
 
 def get_fetcher():
@@ -191,12 +197,13 @@ def get_fetcher():
 
 
 @router.post("/ai-keys/{key_id}/check")
-def run_check(key_id: str, admin: Admin = Depends(require_admin), db: Session = Depends(get_db),
-              fetcher=Depends(get_fetcher)):
+def run_check(key_id: str, response: Response, admin: Admin = Depends(require_admin),
+              db: Session = Depends(get_db), fetcher=Depends(get_fetcher)):
     """Проверить ключ запросом GET {base_url}/models. Не чаще раза в 10 секунд на ключ."""
     row = _row(db, key_id)
     if not ai_keys.claim_check(db, row):
-        return JSONResponse({"error": "rate_limited"}, status_code=429, headers={"Retry-After": "10"})
+        response.headers["Retry-After"] = "10"
+        return _error(response, "rate_limited", 429)
     db.refresh(row)
     used_blob, used_url = row.key_enc, row.base_url
     try:
@@ -208,8 +215,8 @@ def run_check(key_id: str, admin: Admin = Depends(require_admin), db: Session = 
     else:
         result = ai_keys.fetch_models(used_url, key, fetcher)
         del key
-    ai_keys.store_check(db, row, used_blob, used_url, result)
-    ai_keys.audit(db, admin.user, "ai_key.check", row, status=result.status, error=result.error)
-    db.commit()
+    if ai_keys.store_check(db, row, used_blob, used_url, result):
+        ai_keys.audit(db, admin.user, "ai_key.check", row, status=result.status, error=result.error)
+    db.commit()  # итог про замененный за время проверки ключ не пишется ни в строку, ни в журнал
     db.refresh(row)
     return {"item": ai_keys.view(row, _names(db, [row])), "models": result.models[: ai_keys.MODELS_SHOWN]}

@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check]
+        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check, telegram-check]
       mail_to:
         description: 'mail-check: адрес получателя тестового письма (одно письмо, решение владельца)'
         type: string
@@ -65,10 +65,13 @@ jobs:
           POSTBOX_KEY_ID: ${{ secrets.POSTBOX_KEY_ID }}
           POSTBOX_KEY_SECRET: ${{ secrets.POSTBOX_KEY_SECRET }}
           POSTBOX_FROM: ${{ secrets.POSTBOX_FROM }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+          TELEGRAM_TEST_CHAT_ID: ${{ secrets.TELEGRAM_TEST_CHAT_ID }}
         run: |
           set +x
           done_count=0
-          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM; do
+          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_BOT_TOKEN TELEGRAM_ALERT_CHAT_ID TELEGRAM_TEST_CHAT_ID; do
             value=${!name}
             if [ -z "$value" ]; then echo "$name: в GitHub Secrets нет, пропущено"; continue; fi
             printf '%s' "$value" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/set_secret.py --stdin $name"
@@ -85,8 +88,13 @@ jobs:
           set +x
           printf '%s' "$MAIL_TO" | grep -Eq '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$' || { echo "::error::Укажите один адрес в поле mail_to"; exit 1; }
           ssh $SSH_OPTS echo "cd \$HOME/echo-tools/$GITHUB_SHA/app && python3 -m echo_api.mail_check '$MAIL_TO' --yes"
+      - name: Тестовый пост в ТЕСТОВЫЙ канал Telegram (один, канал из TELEGRAM_TEST_CHAT_ID на сервере)
+        if: ${{ inputs.action == 'telegram-check' }}
+        run: |
+          set +x
+          ssh $SSH_OPTS echo "cd \$HOME/echo-tools/$GITHUB_SHA/app && python3 -m echo_api.telegram_check --yes"
       - name: Проверка
-        if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' && inputs.action != 'mail-check' }}
+        if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' && inputs.action != 'mail-check' && inputs.action != 'telegram-check' }}
         run: ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py $ACTION"
       - name: Забрать сохраненные ответы Вордстата (в артефакт, не в журнал)
         if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot' || inputs.action == 'wordstat-batch2') }}

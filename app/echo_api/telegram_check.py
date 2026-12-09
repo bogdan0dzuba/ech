@@ -1,0 +1,63 @@
+"""Ручная проверка Telegram: `python -m echo_api.telegram_check --yes` шлет ОДИН тестовый пост в ТЕСТОВЫЙ канал.
+
+Канал берется из TELEGRAM_TEST_CHAT_ID (свой тестовый канал владельца, бот в нем администратор). В канал клиента эта
+проверка не пишет никогда. Без --yes ничего не отправляется. После поста читает обновления канала и печатает,
+увидел ли бот свой пост (так проверяется сверка из docs/TELEGRAM.md). Токен нигде не печатается.
+"""
+
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+from echo_api import telegram_publisher as tp
+
+SECRETS = Path("~/.config/echo-ai/secrets.env").expanduser()
+NAMES = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALERT_CHAT_ID", "TELEGRAM_TEST_CHAT_ID")
+LINE = re.compile(r"^(TELEGRAM_BOT_TOKEN|TELEGRAM_ALERT_CHAT_ID|TELEGRAM_TEST_CHAT_ID)=([A-Za-z0-9._~+/:=@-]{1,8192})$")
+TEST_POST = tp.Post(
+    "Проверка связи Echo AI",
+    "Это тестовый пост проверки публикации. Его можно удалить.",
+    "https://echo-ai.tech/",
+)
+
+
+def load_secrets(path: Path = SECRETS) -> None:
+    """secrets.env не исполняется через shell (docs/set-secret.md): читаются только строки NAME=value из NAMES."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        found = LINE.match(line)
+        if found and not os.getenv(found.group(1)):
+            os.environ[found.group(1)] = found.group(2)
+
+
+def main(argv: list[str], api=None) -> int:
+    if argv != ["--yes"]:
+        print("Использование: python -m echo_api.telegram_check --yes (один тестовый пост в тестовый канал)")
+        return 2
+    load_secrets()
+    try:
+        config = tp.TelegramConfig.from_env()
+        chat = tp.normalize_chat_id(os.getenv("TELEGRAM_TEST_CHAT_ID", ""))
+    except tp.TelegramError as e:
+        print("Не отправлено: %s (нужны TELEGRAM_BOT_TOKEN и TELEGRAM_TEST_CHAT_ID)" % tp.redact(e))
+        return 1
+    api = api or tp.TelegramApi(config)
+    key = "echo-check-%d-tg" % int(time.time())
+    publisher = tp.TelegramPublisher(api, tp.InMemoryStore(), chat)
+    result = publisher.publish(key, TEST_POST)
+    print("Публикация: %s%s" % (result.status, " (message_id %s)" % result.message_id if result.message_id else ""))
+    if result.reason:
+        print("Причина: %s" % tp.redact(result.reason, config.token))
+    if result.status != tp.PUBLISHED:
+        return 1
+    hint = publisher.reconcile(key)
+    print("Сверка по обновлениям канала: %s. %s" % (hint.state, hint.note))
+    print("Удалите тестовый пост в канале вручную, если он не нужен.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

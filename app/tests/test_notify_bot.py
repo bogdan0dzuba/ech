@@ -67,7 +67,8 @@ def test_put_saves_encrypted_sets_webhook_and_hides_token(admin, db, tg, caplog,
     out = capsys.readouterr()
     assert_no_token(r.text, shown.text, listed.text, audit, dump, caplog.text, out.out, out.err)
     assert listed.json()["items"] == []  # токен бота не виден среди ключей ИИ
-    actions = [a.action for a in db.scalars(select(PlatformAuditLog).order_by(PlatformAuditLog.id))]
+    actions = [a.action for a in db.scalars(select(PlatformAuditLog).order_by(PlatformAuditLog.id))
+               if a.action.startswith("notify_bot.")]  # выдача super_admin при входе тоже пишется в журнал
     assert actions == ["notify_bot.set", "notify_bot.webhook"]
 
 

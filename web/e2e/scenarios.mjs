@@ -279,7 +279,8 @@ export const scenarios = {
 
   async brief({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/brief");
-    await page.getByRole("heading", { name: "Бриф о компании" }).waitFor();
+    // Заголовок одинаковый у загрузки и готового экрана: ждем само поле формы.
+    await page.locator("#f-company").waitFor();
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор").count()) >= 8, "облачные поля помечены");
     await noOverflow("бриф");
@@ -294,7 +295,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Сохранить раздел" }).first().click();
     await page.getByText("Сохранено: О компании").waitFor();
     await page.reload();
-    await page.getByRole("heading", { name: "Бриф о компании" }).waitFor();
+    await page.locator("#f-company").waitFor();
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
     check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");

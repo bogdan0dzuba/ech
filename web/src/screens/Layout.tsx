@@ -83,7 +83,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
         </NavLink>
       ))}
       {SOON_NAV.map((it) => (
-        <div key={it.label} className="nav-soon" aria-disabled="true">
+        <div key={it.label} className="nav-soon">
           {it.icon}
           {it.label}
           <span className="soon">скоро</span>
@@ -135,6 +135,7 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const popId = useId();
+  const onSettings = useLocation().pathname.startsWith("/settings");
   const name = me.user.display_name;
   const ident = me.user.email ?? me.user.yandex_login;
   const role = ROLE_LABEL[me.platform_role];
@@ -188,7 +189,7 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
           <div className="pop-head">
             <b>{name}</b>
             {ident && <span>{ident}</span>}
-            <span>{me.user.yandex_linked ? "Вход через Яндекс ID" : "Вход по почте"}</span>
+            <span>{me.user.yandex_linked ? `Яндекс ID привязан${me.user.yandex_login && me.user.email ? `: ${me.user.yandex_login}` : ""}` : "Яндекс ID не привязан"}</span>
           </div>
           <Link to="/settings" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
             {ICONS.user}
@@ -201,7 +202,7 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
           </button>
         </div>
       )}
-      <button ref={button} type="button" className="acct" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? popId : undefined} onClick={() => setOpen((v) => !v)}>
+      <button ref={button} type="button" className={`acct${onSettings ? " active" : ""}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? popId : undefined} onClick={() => setOpen((v) => !v)}>
         <span className="ava" aria-hidden="true">{letter}</span>
         <span className="t">
           <b>{name}</b>
@@ -229,6 +230,14 @@ export default function Layout() {
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    if (!menu) return;
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(false);
+    };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [menu]);
   useEffect(() => {
     window.scrollTo(0, 0);
     setMenu(false);

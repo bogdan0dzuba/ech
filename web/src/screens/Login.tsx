@@ -71,7 +71,7 @@ export default function Login() {
           {BRAND}
         </div>
         <div>
-          <h2 className="login-lead">Кабинет вашего сайта: статьи, бриф и подключения в одном месте</h2>
+          <p className="login-lead">Кабинет вашего сайта: статьи, бриф и подключения в одном месте</p>
           <ul className="login-points">
             <li>Статьи по вашему брифу, вы утверждаете каждую</li>
             <li>Метрика и Вебмастер через Яндекс ID, только чтение</li>

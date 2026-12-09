@@ -99,8 +99,8 @@ export default function Brief() {
   const q = useAsync(() => api.getBrief(), [api]);
   const [override, setOverride] = useState<BriefDto | null>(null);
 
-  if (q.status === "loading") return (<><PageHead title="Бриф" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
-  if (q.status === "error") return (<><PageHead title="Бриф" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
+  if (q.status === "loading") return (<><PageHead title="Бриф о компании" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
+  if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
 
   const brief = override ?? q.data;
   const filled = briefFilled(brief.data);

@@ -146,18 +146,18 @@ describe("кнопка аккаунта и меню аккаунта", () => {
     expect(account().getAttribute("aria-expanded")).toBe("true");
     const menu = within(screen.getByRole("menu"));
     expect(menu.getByText("Иван Петров")).toBeTruthy();
-    expect(menu.getByText("Вход через Яндекс ID")).toBeTruthy();
+    expect(menu.getByText(/^Яндекс ID привязан/)).toBeTruthy();
     expect(menu.getByRole("menuitem", { name: "Настройки аккаунта" })).toBeTruthy();
     expect(menu.getByRole("menuitem", { name: "Выйти" })).toBeTruthy();
     // фокус сразу на первом пункте: меню доступно с клавиатуры
     expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Настройки аккаунта" }));
   });
 
-  it("вход по почте: в шапке «Вход по почте»", async () => {
+  it("вход по почте: в шапке «Яндекс ID не привязан»", async () => {
     const user = userEvent.setup();
     await show("client", undefined, emailMe);
     await user.click(account());
-    expect(within(screen.getByRole("menu")).getByText("Вход по почте")).toBeTruthy();
+    expect(within(screen.getByRole("menu")).getByText("Яндекс ID не привязан")).toBeTruthy();
   });
 
   it("«Настройки аккаунта» ведет на /settings и закрывает меню", async () => {
@@ -228,15 +228,15 @@ describe("меню клиента: подписи и пункты", () => {
     expect(sideLinks().queryByRole("link", { name: /Настройки/ })).toBeNull();
   });
 
-  it("«Аналитика», «Диагностика», «Нейросети» с пометкой «скоро»: не ссылки, aria-disabled", async () => {
+  it("«Аналитика», «Диагностика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки", async () => {
     await show("client");
     const nav = sideLinks();
     for (const label of ["Аналитика", "Диагностика", "Нейросети"]) {
       expect(nav.queryByRole("link", { name: new RegExp(label) })).toBeNull();
-      const item = nav.getByText(label).closest("[aria-disabled]");
+      const item = nav.getByText(label).closest(".nav-soon");
       expect(item).toBeTruthy();
-      expect(item?.getAttribute("aria-disabled")).toBe("true");
       expect(item?.tagName).not.toBe("A");
+      expect(item?.querySelector("a, button")).toBeNull();
       expect(item?.textContent).toContain("скоро");
     }
   });

@@ -279,7 +279,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 /* Кнопка аккаунта и всплывающее меню */
 .acct-wrap { position: relative; }
 .acct { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 12px; border: 0; background: none; width: 100%; text-align: left; cursor: pointer; }
-.acct:hover, .acct[aria-expanded="true"] { background: var(--hover-2); }
+.acct:hover, .acct[aria-expanded="true"], .acct.active { background: var(--hover-2); }
 .ava { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 14px; background: var(--accent); color: var(--accent-ink); flex: none; text-transform: uppercase; }
 .acct .t { display: grid; line-height: 1.3; min-width: 0; flex: 1; }
 .acct .t b { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -39,12 +39,19 @@ def _fail(e: ApiError, db: Session, conn):
         raise HTTPException(409, "reconnect_needed") from None
     if e.code in _ERRORS:
         status, code = _ERRORS[e.code]
-        headers = {"Retry-After": "60"} if status == 429 else None
+        headers = {"Retry-After": str(e.retry_after or 60)} if status == 429 else None
         raise HTTPException(status, code, headers=headers) from None
     if e.code == "bad_response":  # формат ответа Яндекса не тот, что в документации: видно в журнале, без значений
         logging.getLogger("echo_api").warning("Вебмастер: ответ Яндекса не разобран")
         raise HTTPException(503, "yandex_bad_reply") from None
     raise HTTPException(503, "yandex_unavailable") from None
+
+
+def _alive(db: Session, conn):
+    """«Отключить» могли нажать, пока шел вызов Яндекса: следующий вызов и ответ по отозванному токену не идут."""
+    db.refresh(conn)
+    if conn.status == "revoked":
+        raise HTTPException(409, "not_connected")
 
 
 def _site_or_409(db: Session, cur: Current) -> Site:
@@ -71,7 +78,7 @@ def _token(db: Session, cur: Current, gateway: YandexGateway):
 
 def _slot(db: Session, site: Site):
     if not wm.allow_call(db, site):  # слот занимает только запрос, дошедший до Яндекса
-        raise HTTPException(429, "rate_limited", headers={"Retry-After": str(wm.WEBMASTER_INTERVAL)})
+        raise HTTPException(429, "webmaster_rate_limited", headers={"Retry-After": str(wm.WEBMASTER_INTERVAL)})
 
 
 def _save(db: Session, site: Site, url: str, expected_host: str | None, host_id: str, result: dict | None):
@@ -102,11 +109,13 @@ def add_site(
         host_id = api.webmaster_add_host(token, url)["host_id"]
     except ApiError as e:
         _fail(e, db, conn)
+    _alive(db, conn)
     _save(db, site, url, before, host_id, None)  # сайт добавлен: запоминаем сразу, даже если чтение кода не удастся
     try:
         result = api.webmaster_verification(token, host_id)
     except ApiError as e:
         _fail(e, db, conn)
+    _alive(db, conn)
     return _save(db, site, url, host_id, host_id, result)
 
 
@@ -121,6 +130,8 @@ def check(
     site = _site_or_409(db, cur)
     if not site.webmaster_host_id:
         raise HTTPException(409, "no_host")
+    if not wm.host_matches(site):
+        raise HTTPException(409, "host_mismatch")
     url, host_id = site.url, site.webmaster_host_id
     conn, token = _token(db, cur, gateway)
     _slot(db, site)
@@ -128,6 +139,7 @@ def check(
         result = api.webmaster_verification(token, host_id)
     except ApiError as e:
         _fail(e, db, conn)
+    _alive(db, conn)
     return _save(db, site, url, host_id, host_id, result)
 
 
@@ -150,6 +162,8 @@ def verify(
     site = _site_or_409(db, cur)
     if not site.webmaster_host_id:
         raise HTTPException(409, "no_host")
+    if not wm.host_matches(site):
+        raise HTTPException(409, "host_mismatch")
     url, host_id = site.url, site.webmaster_host_id
     conn, token = _token(db, cur, gateway)
     _slot(db, site)
@@ -160,15 +174,19 @@ def verify(
         elif current_state["uin"] is None:
             raise HTTPException(409, "verification_not_ready")  # Яндекс не выдал код: проверять нечего
         else:
+            _alive(db, conn)
             if placer is not None and body.method in placer.methods:
                 if not placer.place(body.method, current_state["uin"], site):
                     raise HTTPException(409, "placement_failed")
+            _alive(db, conn)
             try:
                 result = api.webmaster_start_verification(token, host_id, body.method)
             except ApiError as e:
                 if e.code != "already_in_progress":
                     raise
+                _alive(db, conn)
                 result = api.webmaster_verification(token, host_id)  # уже идет: показываем, что есть
     except ApiError as e:
         _fail(e, db, conn)
+    _alive(db, conn)
     return _save(db, site, url, host_id, host_id, result)

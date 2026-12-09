@@ -82,8 +82,12 @@ def test_add_host_already_added_is_not_an_error():
         ((403, {"error_code": "HOSTS_LIMIT_EXCEEDED"}), "hosts_limit"),
         ((403, {"error_code": "INVALID_USER_ID"}), "unavailable"),
         ((403, {"error_code": "FORBIDDEN"}), "forbidden"),
+        ((403, {"error_code": "ACCESS_FORBIDDEN"}), "forbidden"),
+        ((403, {"error_code": "INVALID_OAUTH_TOKEN"}), "token_rejected"),
         ((403, {}), "forbidden"),
         ((401, {}), "token_rejected"),
+        ((400, {"error_code": "INVALID_URL"}), "bad_url"),
+        ((400, {"error_code": "ENTITY_VALIDATION_ERROR"}), "bad_url"),
         ((201, {}), "bad_response"),
         ((201, {"host_id": "../../x"}), "bad_response"),
         ((201, {"host_id": "https:ex.ru:443/evil"}), "bad_response"),
@@ -210,6 +214,7 @@ def test_host_id_must_be_strict_before_it_reaches_the_url(host_id):
         ((409, {"error_code": "VERIFICATION_ALREADY_IN_PROGRESS"}), "already_in_progress"),
         ((422, {"error_code": "NO_VERIFICATION_RECORD"}), "no_verification_record"),
         ((403, {"error_code": "FORBIDDEN"}), "forbidden"),
+        ((403, {"error_code": "INVALID_OAUTH_TOKEN"}), "token_rejected"),
         ((401, {}), "token_rejected"),
         ((418, {}), "unavailable"),
     ],
@@ -222,6 +227,12 @@ def test_verification_error_mapping(reply, code):
 
 
 # ---- настоящий HTTP-вызов на локальном сервере ------------------------------------------------------------------
+
+
+def _until_body():
+    from datetime import UTC, datetime, timedelta
+
+    return json.dumps({"exceeded_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}).encode()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -243,6 +254,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/conflict": (409, b'{"error_code": "HOST_ALREADY_ADDED"}'),
             "/boom": (500, b"oops"),
             "/limit": (429, b"{}"),
+            "/limit-until": (429, _until_body()),
             "/text": (200, b"not json"),
             "/list": (200, b"[1, 2]"),
         }.get(self.path, (404, b"{}"))
@@ -334,7 +346,8 @@ class FakeWebmaster:
         self.calls.append(name)
         self.tokens.append(token)
         if name in self.error:
-            raise ApiError(self.error[name])
+            err = self.error[name]
+            raise err if isinstance(err, ApiError) else ApiError(err)
 
     def webmaster_add_host(self, token, site_url):
         self._go("add", token)
@@ -426,7 +439,7 @@ def test_webmaster_calls_are_rate_limited_per_client(web, db, gw, fake):
         r = web.post("/api/site/webmaster/" + path, headers=H, json=body)
         assert (
             r.status_code == 429
-            and r.json() == {"error": "rate_limited"}
+            and r.json() == {"error": "webmaster_rate_limited"}
             and r.headers["retry-after"] == str(wm.WEBMASTER_INTERVAL)
         )
     assert len(fake.calls) == n  # до Яндекса не дошли
@@ -765,3 +778,145 @@ def test_put_site_without_host_field_keeps_host_and_state(web, db, gw, fake):
     r = web.put("/api/site", json={"url": "example.ru", "webmaster_host_id": None}, headers=H)  # явная очистка
     assert r.json()["webmaster_host_id"] is None
     assert web.get("/api/site/webmaster").json()["state"] is None
+
+
+# ---- привязка подтверждения к адресу сайта клиента (проверка 1, B1) ---------------------------------------------
+
+
+def test_cannot_pick_webmaster_site_of_another_domain(web, db, gw, fake):
+    sign_in(web)
+    r = web.put("/api/site", json={"url": "victim.ru", "webmaster_host_id": "https:mine.ru:443"}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "host_mismatch"}
+    assert db.scalar(select(Site)) is None
+    for ok in ("https:victim.ru:443", "https:www.victim.ru:443", "http:victim.ru:80"):
+        assert web.put("/api/site", json={"url": "victim.ru", "webmaster_host_id": ok}, headers=H).status_code == 200
+    blog = {"url": "victim.ru", "webmaster_host_id": "https:blog.victim.ru:443"}
+    assert web.put("/api/site", json=blog, headers=H).status_code == 422
+
+
+def test_mismatched_host_never_shows_verified_for_the_clients_site(web, db, gw, fake):
+    ready(web, "victim.ru")
+    # значение из базы, как у старой записи или после правки в обход PUT
+    db.execute(
+        text("UPDATE site SET webmaster_host_id = 'https:mine.ru:443', wm_state = 'VERIFIED', wm_checked_at = now()")
+    )
+    db.commit()
+    body = web.get("/api/site/webmaster").json()
+    assert body["site"] == "https://victim.ru" and body["host_mismatch"] is True
+    assert body["state"] is None and body["instructions"] is None  # «подтвержден» про чужой домен не отдаем
+    for path, payload in (("check", None), ("verify", {"method": "DNS"})):
+        r = web.post("/api/site/webmaster/" + path, headers=H, json=payload)
+        assert r.status_code == 409 and r.json() == {"error": "host_mismatch"}
+    assert fake.calls == []
+
+
+def test_url_change_with_stale_host_from_old_form_clears_host(web, db, gw, fake):
+    ready(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    stale = {"url": "other.ru", "webmaster_host_id": HOST}  # форма шлет старое значение
+    r = web.put("/api/site", json=stale, headers=H)
+    assert r.status_code == 200 and r.json()["webmaster_host_id"] is None
+    assert web.get("/api/site/webmaster").json()["state"] is None
+
+
+def test_host_of_same_domain_survives_url_change_to_www(web, db, gw, fake):
+    ready(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    r = web.put("/api/site", json={"url": "www.example.ru", "webmaster_host_id": HOST}, headers=H)
+    assert r.json()["webmaster_host_id"] == HOST  # то же имя без www: сайт Вебмастера подходит
+    assert web.get("/api/site/webmaster").json()["state"] is None  # но адрес сменился: состояние прочитать заново
+
+
+# ---- мелкие пункты проверок ---------------------------------------------------------------------------------------
+
+
+def test_reconnecting_other_yandex_account_drops_old_webmaster_state(web, db, gw, fake):
+    ready(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    gw.info = y.YandexUser("9009", "other-account", "Другой")
+    url = web.post("/api/connections/yandex/start", headers=H).json()["url"]
+    from helpers import state_of
+
+    web.get("/auth/yandex/callback", params={"code": "c2", "state": state_of(url)})
+    assert db.scalar(select(Connection)).provider_uid == "9009"
+    site = db.scalar(select(Site))
+    db.refresh(site)
+    assert site.webmaster_host_id is None and site.wm_state is None and site.wm_uin is None
+    assert site.url == "https://example.ru"
+
+
+def test_disconnect_during_add_does_not_store_result(web, db, gw, fake):
+    ready(web)
+
+    def disconnect():
+        db.execute(text("UPDATE connection SET status = 'revoked'"))
+        db.commit()
+
+    fake.on_add = disconnect
+    r = web.post("/api/site/webmaster/add", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "not_connected"}
+    site = db.scalar(select(Site))
+    db.refresh(site)
+    assert site.webmaster_host_id is None and site.wm_state is None
+    assert fake.calls == ["add"]  # следующий вызов с записью по отозванному токену не пошел
+
+
+def test_yandex_429_wait_is_passed_to_the_client(web, db, gw, fake):
+    ready(web)
+    fake.error["add"] = ApiError("rate_limited", 3600)
+    r = web.post("/api/site/webmaster/add", headers=H)
+    assert r.status_code == 429 and r.json() == {"error": "yandex_rate_limited"} and r.headers["retry-after"] == "3600"
+    reset_limit(db)
+    fake.error["add"] = ApiError("rate_limited")
+    assert web.post("/api/site/webmaster/add", headers=H).headers["retry-after"] == "60"
+
+
+def test_retry_after_from_exceeded_until():
+    from datetime import UTC, datetime, timedelta
+
+    from echo_api.yandex_api import _retry_after
+
+    later = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    assert 7100 <= _retry_after(json.dumps({"exceeded_until": later}).encode()) <= 7200
+    past = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    assert _retry_after(json.dumps({"exceeded_until": past}).encode()) == 1
+    far = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+    assert _retry_after(json.dumps({"exceeded_until": far}).encode()) == 86400
+    for junk in (b"", b"[]", b"{}", b'{"exceeded_until": 5}', b'{"exceeded_until": "tomorrow"}', b"not json"):
+        assert _retry_after(junk) is None
+
+
+def test_real_429_carries_wait_from_response_body(local_server):
+    with pytest.raises(ApiError) as e:
+        _http_call("GET", local_server + "/limit-until", {})
+    assert e.value.code == "rate_limited" and 3500 <= e.value.retry_after <= 3600
+
+
+def test_pdd_verification_type_is_known_but_not_a_chosen_method():
+    api, _, _ = api_with((200, {"verification_state": "VERIFIED", "verification_type": "PDD"}))
+    assert api.webmaster_verification("T", HOST)["method"] == "PDD"
+
+
+def test_trailing_newline_is_not_accepted_in_code_or_host_id():
+    api, _, _ = api_with((200, {"verification_state": "NONE", "verification_uin": UIN + "\n"}))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_verification("T", HOST)
+    assert e.value.code == "bad_response"
+    api, rec, _ = api_with()
+    with pytest.raises(ApiError) as e:
+        api.webmaster_verification("T", HOST + "\n")
+    assert e.value.code == "bad_host_id" and rec.calls == []
+    assert wm.origin_of(HOST + "\n") is None
+    with pytest.raises(ValueError):
+        wm.instructions(UIN + "\n", "https://example.ru")
+
+
+@pytest.mark.parametrize("status", [200, 201, 202])
+def test_any_2xx_with_verification_body_is_success(status):
+    api, _, _ = api_with((status, {"verification_state": "IN_PROGRESS", "verification_uin": UIN}))
+    assert api.webmaster_start_verification("T", HOST, "DNS")["state"] == "IN_PROGRESS"
+
+
+def test_dns_instruction_uses_host_name_without_port():
+    got = wm.instructions(UIN, "https://example.ru:8443")
+    assert "example.ru" in got["DNS"]["where"] and "8443" not in got["DNS"]["where"]

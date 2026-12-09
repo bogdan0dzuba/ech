@@ -219,7 +219,10 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     except ValueError:
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
-    site = _site(db, cur.client.id)
+    # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
+    site = db.scalar(
+        select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
+    )
     if site is None:
         site = Site(client_id=cur.client.id, url=url)
         db.add(site)
@@ -227,6 +230,12 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     new_host = site.webmaster_host_id
     if "webmaster_host_id" in body.model_fields_set:
         new_host = body.webmaster_host_id or None
+    if new_host:
+        target = wm.origin_of(new_host)
+        if target is None or host_of(target) != host_of(url):
+            if new_host != site.webmaster_host_id:
+                raise HTTPException(422, "host_mismatch")  # сайт Вебмастера = сайт клиента (имя без www то же)
+            new_host = None  # адрес сменили, старое значение пришло из формы: прежний сайт Вебмастера не подходит
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine

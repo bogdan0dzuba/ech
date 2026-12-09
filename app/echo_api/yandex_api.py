@@ -13,6 +13,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
 
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
@@ -22,21 +23,23 @@ MAX_ITEMS = 100
 
 VERIFY_METHODS = ("META_TAG", "HTML_FILE", "DNS")  # явные способы (ApiExplicitVerificationType)
 VERIFY_STATES = ("NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED", "INTERNAL_ERROR")
-VERIFY_TYPES = ("AUTO", "DELEGATED", "DNS", "HTML_FILE", "META_TAG", "TXT_FILE")
+VERIFY_TYPES = ("AUTO", "DELEGATED", "DNS", "HTML_FILE", "META_TAG", "TXT_FILE", "PDD")
 # идентификатор сайта по примеру документации ("http:example.com:80"); строгая форма: он попадает в путь запроса
-HOST_ID_RE = re.compile(r"^https?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{1,5}$")
+HOST_ID_RE = re.compile(r"https?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{1,5}")
 # формат кода подтверждения документация не называет: допускаем безопасные для HTML, имени файла и TXT-записи символы
-UIN_RE = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
-_ERROR_CODE_RE = re.compile(r"^[A-Z_]{1,60}$")
-_REASON_RE = re.compile(r"^[A-Z_ ]{1,60}$")
+UIN_RE = re.compile(r"[A-Za-z0-9_-]{6,128}")
+_ERROR_CODE_RE = re.compile(r"[A-Z_]{1,60}")
+_REASON_RE = re.compile(r"[A-Z_ ]{1,60}")
 
 
 class ApiError(RuntimeError):
-    """code: token_rejected (401, 403: токен отозван или нет прав), unavailable (остальное). Без тел ответов."""
+    """code: token_rejected (401, 403: токен отозван или нет прав), unavailable (остальное). Без тел ответов.
+    retry_after: секунд до повтора, только у rate_limited."""
 
-    def __init__(self, code):
+    def __init__(self, code, retry_after=None):
         super().__init__(code)
         self.code = code
+        self.retry_after = retry_after
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -63,6 +66,18 @@ def _http_get(url, headers):
         raise ApiError("unavailable") from None
 
 
+def _retry_after(raw):
+    """Секунд до конца блокировки по полю exceeded_until ответа 429 (формат не проверен: ISO-время); иначе None."""
+    try:
+        until = json.loads(raw).get("exceeded_until")
+        moment = datetime.fromisoformat(until.replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return max(1, min(86400, int((moment - datetime.now(UTC)).total_seconds())))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _http_call(method, url, headers, body=None):
     """Вызов с записью: (HTTP-статус, разобранный JSON или {}). Ответы 2xx-4xx отдаются вызывающему (у Яндекса в 403,
     409 и 422 есть содержательные коды), сеть и 5xx дают ApiError('unavailable'). Тело запроса: JSON-объект или None."""
@@ -85,7 +100,7 @@ def _http_call(method, url, headers, body=None):
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
     if status == 429:
-        raise ApiError("rate_limited")
+        raise ApiError("rate_limited", _retry_after(raw))
     if status >= 500:
         raise ApiError("unavailable")
     try:
@@ -98,7 +113,19 @@ def _http_call(method, url, headers, body=None):
 def _error_code(data):
     """Короткий код ошибки Вебмастера (HOST_ALREADY_ADDED и т. п.), только из белого списка символов."""
     raw = data.get("error_code") if isinstance(data, dict) else None
-    return raw if isinstance(raw, str) and _ERROR_CODE_RE.match(raw) else None
+    return raw if isinstance(raw, str) and _ERROR_CODE_RE.fullmatch(raw) else None
+
+
+def _write_error(status, code):
+    """Общие ошибки записи по справке Вебмастера (errors): 403 ACCESS_FORBIDDEN (нет права) и INVALID_OAUTH_TOKEN
+    (токен неверный), 400 INVALID_URL и ENTITY_VALIDATION_ERROR (адрес не принят). Прочее решает вызывающий."""
+    if status == 403 and code == "INVALID_OAUTH_TOKEN":
+        return "token_rejected"
+    if status == 403 and code not in ("INVALID_USER_ID", "HOSTS_LIMIT_EXCEEDED"):
+        return "forbidden"  # ACCESS_FORBIDDEN и любой другой 403 без известного кода
+    if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
+        return "bad_url"
+    return None
 
 
 def host_of(url):
@@ -178,14 +205,12 @@ class YandexApi:
         code = _error_code(data)
         if status in (200, 201) or (status == 409 and code == "HOST_ALREADY_ADDED"):
             host_id = data.get("host_id")
-            if not isinstance(host_id, str) or not HOST_ID_RE.match(host_id):
+            if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
                 raise ApiError("bad_response")
             return {"host_id": host_id, "already_added": status == 409}
         if status == 403 and code == "HOSTS_LIMIT_EXCEEDED":
             raise ApiError("hosts_limit")
-        if status == 403 and code != "INVALID_USER_ID":
-            raise ApiError("forbidden")  # нет права (webmaster:verify?) или аккаунт; точный код Яндекса не подтвержден
-        raise ApiError("unavailable")
+        raise ApiError(_write_error(status, code) or "unavailable")
 
     def webmaster_verification(self, token, host_id):
         """GET .../verification: состояние и код подтверждения (verification_uin). Код создается этим вызовом."""
@@ -201,14 +226,14 @@ class YandexApi:
         return self._verification_result(status, data)
 
     def _verification_url(self, token, host_id):
-        if not isinstance(host_id, str) or not HOST_ID_RE.match(host_id):
+        if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
             raise ApiError("bad_host_id")
         return WEBMASTER_VERIFICATION % (self._user_id(token), urllib.parse.quote(host_id, safe=":"))
 
     @staticmethod
     def _verification_result(status, data):
         code = _error_code(data)
-        if status == 200:
+        if 200 <= status < 300:  # проверка уже запущена у Яндекса, даже если ответ не 200
             return _normalize_verification(data)
         if status == 404 and code == "HOST_NOT_FOUND":
             raise ApiError("host_not_found")
@@ -216,9 +241,7 @@ class YandexApi:
             raise ApiError("already_in_progress")
         if status == 422 and code == "NO_VERIFICATION_RECORD":
             raise ApiError("no_verification_record")
-        if status == 403 and code != "INVALID_USER_ID":
-            raise ApiError("forbidden")
-        raise ApiError("unavailable")
+        raise ApiError(_write_error(status, code) or "unavailable")
 
 
 def _normalize_verification(data):
@@ -227,7 +250,7 @@ def _normalize_verification(data):
     if state not in VERIFY_STATES:
         raise ApiError("bad_response")
     uin = data.get("verification_uin")
-    if uin is not None and not (isinstance(uin, str) and UIN_RE.match(uin)):
+    if uin is not None and not (isinstance(uin, str) and UIN_RE.fullmatch(uin)):
         raise ApiError("bad_response")
     vtype = data.get("verification_type")
     info = data.get("fail_info")
@@ -237,7 +260,7 @@ def _normalize_verification(data):
         "state": state,
         "uin": uin,
         "method": vtype if vtype in VERIFY_TYPES else None,
-        "fail_reason": reason.replace(" ", "_") if isinstance(reason, str) and _REASON_RE.match(reason) else None,
+        "fail_reason": reason.replace(" ", "_") if isinstance(reason, str) and _REASON_RE.fullmatch(reason) else None,
         "checked_at": checked[:40] if isinstance(checked, str) else None,
     }
 

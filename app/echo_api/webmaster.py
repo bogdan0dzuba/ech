@@ -8,18 +8,20 @@
 
 Код на сайт кладет клиент по инструкции. Автоматически код кладется только через `Placer` (доступ к сайту): сейчас
 доступа нет ни у одного адаптера (пароль приложения WordPress не дает править шаблон или корень сайта, блог на
-поддомене еще не слит), поэтому `get_placer()` возвращает None. Вызовы Яндекса ограничены по частоте (одна запись в
-WEBMASTER_INTERVAL секунд на клиента, счетчик в базе). Данных нет = NULL = «нет данных», не «не подтвержден».
+поддомене еще не слит), поэтому `get_placer()` возвращает None. Нажатия ограничены по частоте (одно в
+WEBMASTER_INTERVAL секунд на клиента, счетчик в базе; одно нажатие делает до четырех вызовов Яндекса).
+Данных нет = NULL = «нет данных», не «не подтвержден».
 """
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, text, update
 from sqlalchemy.orm import Session
 
 from echo_api.models import Site, now
-from echo_api.yandex_api import HOST_ID_RE, UIN_RE
+from echo_api.yandex_api import HOST_ID_RE, UIN_RE, host_of
 
-WEBMASTER_INTERVAL = 10  # секунд между вызовами Вебмастера у одного клиента (квоты Яндекса неизвестны)
+WEBMASTER_INTERVAL = 10  # секунд между нажатиями у одного клиента (квоты Яндекса неизвестны)
 
 # имена состояний кабинета; сырое значение Яндекса хранится в site.wm_state
 STATE_VIEW = {
@@ -53,9 +55,9 @@ def get_placer() -> Placer | None:
 
 def instructions(uin: str, site_url: str) -> dict:
     """Готовый код для клиента, если автоматически положить нельзя. UIN проверен по UIN_RE: для HTML безопасен."""
-    if not UIN_RE.match(uin):
+    if not UIN_RE.fullmatch(uin):
         raise ValueError("uin")
-    host = site_url.split("//", 1)[-1].rstrip("/")
+    host = urlsplit(site_url).hostname or ""
     name = "yandex_%s.html" % uin
     return {
         "META_TAG": {
@@ -83,25 +85,34 @@ def instructions(uin: str, site_url: str) -> dict:
 def origin_of(host_id: str | None) -> str | None:
     """Адрес сайта по идентификатору Вебмастера ("https:www.example.ru:443" -> "https://www.example.ru"). Код надо
     разместить именно там, где его проверяет Яндекс: сайт с www, http или поддомен отличается от адреса клиента."""
-    if not host_id or not HOST_ID_RE.match(host_id):
+    if not host_id or not HOST_ID_RE.fullmatch(host_id):
         return None
     scheme, host, port = host_id.split(":")
     default = {"http": "80", "https": "443"}[scheme]
     return "%s://%s%s" % (scheme, host, "" if port == default else ":" + port)
 
 
+def host_matches(site: Site) -> bool:
+    """Сайт Вебмастера относится к адресу клиента (имя без www то же). Состояние чужого сайта за состояние сайта клиента
+    выдавать нельзя: «подтвержден» про другой домен было бы ложным доказательством владения."""
+    target = origin_of(site.webmaster_host_id)
+    return target is not None and host_of(target) == host_of(site.url)
+
+
 def view(site: Site | None) -> dict:
-    """Что показывает кабинет. Нет проверки (wm_checked_at пуст): state None, то есть «нет данных»."""
+    """Что показывает кабинет. Состояния нет (wm_state пуст): state None, то есть «нет данных»."""
     if site is None:
-        return {"site": None, "host_id": None, "host_url": None, "state": None, "method": None, "fail_reason": None,
-                "fail_text": None, "checked_at": None, "instructions": None}
+        return {"site": None, "host_id": None, "host_url": None, "host_mismatch": False, "state": None,
+                "method": None, "fail_reason": None, "fail_text": None, "checked_at": None, "instructions": None}
     target = origin_of(site.webmaster_host_id) or site.url
-    state = STATE_VIEW.get(site.wm_state) if site.wm_state else None
-    show = bool(site.wm_uin) and site.wm_state != "VERIFIED"
+    mismatch = bool(site.webmaster_host_id) and not host_matches(site)
+    state = STATE_VIEW.get(site.wm_state) if site.wm_state and not mismatch else None
+    show = bool(site.wm_uin) and site.wm_state != "VERIFIED" and not mismatch
     return {
         "site": site.url,
         "host_id": site.webmaster_host_id,
         "host_url": origin_of(site.webmaster_host_id),
+        "host_mismatch": mismatch,  # выбран сайт Вебмастера с другим именем: его состояние не показываем
         "state": state,
         "method": site.wm_method,
         "fail_reason": site.wm_fail_reason,
@@ -112,7 +123,7 @@ def view(site: Site | None) -> dict:
 
 
 def allow_call(db: Session, site: Site) -> bool:
-    """Один вызов Вебмастера в WEBMASTER_INTERVAL секунд на клиента (условный UPDATE, верно для нескольких процессов)"""
+    """Одно нажатие в WEBMASTER_INTERVAL секунд на клиента (условный UPDATE, верно для нескольких процессов)."""
     result = db.execute(
         update(Site)
         .where(

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import crypto
 from echo_api import yandex_oauth as y
-from echo_api.models import Connection, now
+from echo_api.models import Connection, Site, now
 
 PROVIDER = "yandex"
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем
@@ -30,6 +30,13 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> C
         db.add(conn)
     if conn.provider_uid is not None and conn.provider_uid != provider_uid:
         conn.refresh_token_enc = None  # другой Яндекс-аккаунт: прежний refresh-токен чужой
+        # и сайт Вебмастера прежнего аккаунта: «подтвержден» относился к нему, в списке нового его может не быть
+        db.execute(
+            update(Site)
+            .where(Site.client_id == client_id)
+            .values(webmaster_host_id=None, wm_state=None, wm_method=None, wm_uin=None, wm_fail_reason=None,
+                    wm_checked_at=None)
+        )
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(y.SCOPES)
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, PROVIDER, "access")

@@ -82,7 +82,7 @@ export function layout(page) {
 <meta property="og:type" content="${page.ogType || 'website'}">
 <meta property="og:site_name" content="${esc(SITE.name)}">
 <meta property="og:locale" content="ru_RU">
-<meta property="og:title" content="${esc(page.title)}">
+<meta property="og:title" content="${esc(page.ogTitle || page.title)}">
 <meta property="og:description" content="${esc(page.description)}">
 <meta property="og:url" content="${esc(canonical)}">
 <meta property="og:image" content="${abs('/og.png?v=2')}">

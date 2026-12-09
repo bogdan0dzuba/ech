@@ -59,6 +59,12 @@ jobs:
           echo "адрес сервера аудита в форме: ${ep:-пусто (проверка на странице пока выключена)}"
           grep -q 'class="todo"' <<< "$page" && echo "заглушка юриста видна: да" || echo "заглушка юриста видна: нет"
           if grep -qiE '[0-9][0-9 ]{2,}[ ]?(₽|руб)' <<< "$page"; then echo "ВНИМАНИЕ: на главной есть цена в рублях"; else echo "цен в рублях на главной нет"; fi
+          echo "== кабинет: значок и манифест (только чтение)"
+          for u in /favicon.svg /manifest.webmanifest; do
+            c=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "https://app.echo-ai.tech$u" 2>&1)
+            echo "app $u: $c"
+            [[ "$c" == 200 ]] || bad "app $u: ожидался 200, получено $c"
+          done
           echo "== version.txt"
           curl -sS -m 20 -w '\ncode=%{http_code}\n' https://echo-ai.tech/version.txt
           exit $fail

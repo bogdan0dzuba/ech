@@ -481,7 +481,7 @@ def test_render_variant_needs_exactly_one_mark_and_valid_link():
         with pytest.raises(tp.PostError):
             tp.render_variant(TEMPLATE, url, KEY, SECRET)
     token = tp.idempotency_token(KEY, SECRET)
-    # адрес без ЧПУ (WordPress ?p=123): метки через & (решение 45)
+    # адрес без ЧПУ (WordPress ?p=123): метки через & (решение 47)
     assert tp.article_link("https://a.ru/?p=12", token).startswith("https://a.ru/?p=12&utm_source=tg&")
     assert text_for().endswith("%s?utm_source=tg&utm_medium=social&utm_campaign=echo&utm_content=%s" % (URL, token))
 

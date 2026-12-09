@@ -32,11 +32,25 @@ _ERRORS = {
 }
 
 
-def _fail(e: ApiError, db: Session, conn):
-    """Ошибка Яндекса в ответ кабинета. Отвергнутый токен переводит подключение в «нужно действие»."""
+def _fail(e: ApiError, db: Session, conn, used: bytes, gateway: YandexGateway):
+    """Ошибка Яндекса в ответ кабинета.
+
+    Отвергнутый токен (решение 45): одно обновление, если в строке все еще этот токен. Отказ в обновлении переводит
+    подключение в «нужно действие» (это делает connections.refresh). Обновилось или токен уже сменил другой процесс:
+    просим повторить (запись в Вебмастер повторно сама не отправляется). Подтвердившийся отказ API со свежим токеном
+    ставит ежедневная проверка (token_health), с той же защитой от массового сбоя.
+    """
     if e.code == "token_rejected":
-        connections.mark_needs_action(db, conn)
-        raise HTTPException(409, "reconnect_needed") from None
+        try:
+            connections.refresh(db, conn, gateway, lambda c, r=used: c.access_token_enc == r)
+        except crypto.KeyUnavailable:
+            raise
+        except y.OAuthRejected:
+            raise HTTPException(409, "reconnect_needed") from None
+        except (connections.TemporaryError, y.OAuthError, crypto.CryptoError):
+            pass  # временный сбой или «Отключить» посреди вызова: статус не меняем
+        _alive(db, conn)
+        raise HTTPException(503, "yandex_unavailable", headers={"Retry-After": "15"}) from None
     if e.code in _ERRORS:
         status, code = _ERRORS[e.code]
         headers = {"Retry-After": str(e.retry_after or 60)} if status == 429 else None
@@ -62,12 +76,13 @@ def _site_or_409(db: Session, cur: Current) -> Site:
 
 
 def _token(db: Session, cur: Current, gateway: YandexGateway):
-    """(подключение, действующий access-токен). Те же правила и ошибки, что у поиска счетчиков."""
+    """(подключение, действующий access-токен, его шифртекст). Те же правила и ошибки, что у поиска счетчиков."""
     conn = connections.get(db, cur.client.id)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
     try:
-        return conn, connections.access_token(db, conn, gateway)
+        token, used = connections.access(db, conn, gateway)
+        return conn, token, used
     except connections.TemporaryError:
         raise HTTPException(503, "yandex_unavailable") from None
     except crypto.KeyUnavailable:
@@ -103,18 +118,18 @@ def add_site(
     """Добавить сайт клиента в его Вебмастер (повтор безопасен: «уже добавлен» не ошибка) и получить код."""
     site = _site_or_409(db, cur)
     url, before = site.url, site.webmaster_host_id
-    conn, token = _token(db, cur, gateway)
+    conn, token, used = _token(db, cur, gateway)
     _slot(db, site)
     try:
         host_id = api.webmaster_add_host(token, url)["host_id"]
     except ApiError as e:
-        _fail(e, db, conn)
+        _fail(e, db, conn, used, gateway)
     _alive(db, conn)
     _save(db, site, url, before, host_id, None)  # сайт добавлен: запоминаем сразу, даже если чтение кода не удастся
     try:
         result = api.webmaster_verification(token, host_id)
     except ApiError as e:
-        _fail(e, db, conn)
+        _fail(e, db, conn, used, gateway)
     _alive(db, conn)
     return _save(db, site, url, host_id, host_id, result)
 
@@ -133,12 +148,12 @@ def check(
     if not wm.host_matches(site):
         raise HTTPException(409, "host_mismatch")
     url, host_id = site.url, site.webmaster_host_id
-    conn, token = _token(db, cur, gateway)
+    conn, token, used = _token(db, cur, gateway)
     _slot(db, site)
     try:
         result = api.webmaster_verification(token, host_id)
     except ApiError as e:
-        _fail(e, db, conn)
+        _fail(e, db, conn, used, gateway)
     _alive(db, conn)
     return _save(db, site, url, host_id, host_id, result)
 
@@ -165,7 +180,7 @@ def verify(
     if not wm.host_matches(site):
         raise HTTPException(409, "host_mismatch")
     url, host_id = site.url, site.webmaster_host_id
-    conn, token = _token(db, cur, gateway)
+    conn, token, used = _token(db, cur, gateway)
     _slot(db, site)
     try:
         current_state = api.webmaster_verification(token, host_id)  # создает код, если его не было
@@ -187,6 +202,6 @@ def verify(
                 _alive(db, conn)
                 result = api.webmaster_verification(token, host_id)  # уже идет: показываем, что есть
     except ApiError as e:
-        _fail(e, db, conn)
+        _fail(e, db, conn, used, gateway)
     _alive(db, conn)
     return _save(db, site, url, host_id, host_id, result)

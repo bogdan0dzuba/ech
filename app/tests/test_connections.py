@@ -617,7 +617,7 @@ def test_mark_needs_action_does_not_touch_revoked_row(web, db, gw):
     with other_session() as second:
         conn_svc.revoke(second, c.client_id)
     assert c.status == "active"
-    assert conn_svc.mark_needs_action(db, c) is False
+    assert conn_svc.mark_needs_action(db, c, used=c.access_token_enc) is False
     assert c.status == "revoked"  # объект перечитан, строка не изменена
 
 
@@ -626,7 +626,7 @@ def test_login_heal_rereads_row_under_lock(web, db, gw):
 
     sign_in(web)
     c = db.scalar(select(Connection))
-    conn_svc.mark_needs_action(db, c)
+    conn_svc.mark_needs_action(db, c, used=c.access_token_enc)
     user = db.scalar(select(AppUser))
     assert c.status == "needs_action"  # устаревший объект, как у входа, проверившего «лечение»
     with other_session() as second:

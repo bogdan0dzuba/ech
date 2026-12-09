@@ -59,7 +59,7 @@ _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 _CHAT_NUMERIC = re.compile(r"^-?\d{1,20}$")
 _CHANNEL_NUMERIC = re.compile(r"^-100\d{6,15}$")  # числовой идентификатор канала или супергруппы
 # ключ канала решения 42 (14.7); echo-check-<время>-tg только у ручной проверки telegram_check
-# id клиента и статьи в базе UUID (решение 45); числовая форма оставлена для старых тестов
+# id клиента и статьи в базе UUID (решение 47); числовая форма оставлена для старых тестов
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 KEY_RE = re.compile(r"^echo-(%s-%s|\d{1,18}-\d{1,18}|check-\d{1,12})-tg$" % (_UUID, _UUID))
 
@@ -129,7 +129,7 @@ def normalize_chat_id(value, private_ok: bool = False) -> str:
 
 
 def key_secret_from_env() -> bytes:
-    """Секрет токена повтора: `ECHO_MARKER_SECRET` (32 байта base64url), как у маркера WordPress (решения 39, 45)."""
+    """Секрет токена повтора: `ECHO_MARKER_SECRET` (32 байта base64url), как у маркера WordPress (решения 39, 47)."""
     from echo_api.publishing.marker import MarkerSecretMissing, marker_secret_from_env
 
     try:
@@ -141,7 +141,7 @@ def key_secret_from_env() -> bytes:
 def idempotency_token(key: str, secret) -> str:
     """Токен из ключа канала `echo-<client_id>-<article_id>-tg`: 24 знака hex от HMAC-SHA256(секрет, ключ).
 
-    Та же функция, что у маркера WordPress и у публикатора (publishing/marker.py, решение 45): публикатор подставляет
+    Та же функция, что у маркера WordPress и у публикатора (publishing/marker.py, решение 47): публикатор подставляет
     ссылку сам, адаптер сверяет, что в тексте ровно она. Секрет bytes (из окружения) или str (тесты, ручная проверка).
     """
     from echo_api.publishing.marker import token
@@ -173,7 +173,7 @@ def article_link(url: str, token: str) -> str:
     from echo_api.publishing.marker import VariantError
     from echo_api.publishing.marker import article_link as common_link
 
-    try:  # та же сборка ссылки, что у публикатора (решение 45): адрес без ЧПУ `?p=123` получает метки через `&`
+    try:  # та же сборка ссылки, что у публикатора (решение 47): адрес без ЧПУ `?p=123` получает метки через `&`
         return common_link(url, "tg", token)
     except VariantError:
         raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #") from None

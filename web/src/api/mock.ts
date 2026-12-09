@@ -1,6 +1,7 @@
 // Демо-API: выдуманная компания «ВентПром» (ventprom.example). Не боевой код: в боевой сборке не попадает в бандл.
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin | member (не владелец)
+//   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
 import {
   ApiRequestError,
   type Api,
@@ -15,8 +16,8 @@ import {
   type SiteInput,
 } from "./types";
 
-export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member";
-const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "member"];
+export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "member" | "expired";
+const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,11 +61,14 @@ function articles(): ArticleDetail[] {
 }
 
 function initial(scenario: MockScenario): State {
-  const connected = scenario === "connected" || scenario === "admin" || scenario === "member";
+  const connected = scenario === "connected" || scenario === "admin" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
     scenario,
-    connection: { provider: "yandex", status: "connected", scopes, updated_at: NOW },
+    connection:
+      scenario === "expired"
+        ? { provider: "yandex", status: "action_required", scopes, updated_at: NOW, reason: "refresh_rejected", checked_at: NOW }
+        : { provider: "yandex", status: "connected", scopes, updated_at: NOW },
     site: connected ? { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "10000001", webmaster_host_id: "https:ventprom.example:443" } : null,
     brief: connected
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
@@ -108,7 +112,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (params.get("mock_login") === "1") {
     // Новый вход через Яндекс выдает права заново, но только если входили не мы в этой же сессии.
-    if (!state.signedIn) state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
+    // Сценарий expired показывает плашку и после входа (на сервере вход того же аккаунта подключение лечит).
+    if (!state.signedIn && state.scenario !== "expired") state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
     state.signedIn = true;
   }
   if (params.get("mock_login") === "0") state.signedIn = false;

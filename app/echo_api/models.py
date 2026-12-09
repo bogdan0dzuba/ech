@@ -67,7 +67,7 @@ class AppUser(Base):
         # super_admin ровно один (docs/ADMIN.md, раздел 2, правило 1); миграция 0009
         Index("uq_app_user_one_super_admin", "platform_role", unique=True,
               postgresql_where="platform_role = 'super_admin'"),
-        # вход через Яндекс ID или по почте (решение 50, миграция 0010): у человека есть хотя бы один способ
+        # вход через Яндекс ID или по почте (решение 50, миграция 0011): у человека есть хотя бы один способ
         CheckConstraint("yandex_uid IS NOT NULL OR email IS NOT NULL", name="ck_app_user_identity"),
         CheckConstraint("email = lower(email)", name="ck_app_user_email_lower"),
         CheckConstraint("(yandex_uid IS NULL) = (yandex_login IS NULL)", name="ck_app_user_yandex_pair"),
@@ -449,3 +449,41 @@ class PlatformAuditLog(Base):
     object_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     created_at: Mapped[datetime] = _ts(default=now)
+
+
+class AccessGrant(Base):
+    """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
+
+    kind: signup (можно зарегистрироваться при режиме «по списку») или admin_invite (при первом входе человек
+    получает роль admin; срок 7 дней). identity: нормализованный ключ «ya:<логин>» или «email:<адрес>»
+    (access.identity_of), почта на домене Яндекса сводится к логину. Клиент эту таблицу не видит.
+    """
+
+    __tablename__ = "access_grant"
+    __table_args__ = (
+        UniqueConstraint("kind", "identity", name="uq_access_grant_kind_identity"),
+        CheckConstraint("kind IN ('signup', 'admin_invite')", name="ck_access_grant_kind"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    kind: Mapped[str] = mapped_column(String(16))
+    identity: Mapped[str] = mapped_column(String(330))
+    label: Mapped[str] = mapped_column(String(320), default="")  # как ввел суперадмин: для показа, не для сравнения
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                      nullable=True)
+
+
+class PlatformSetting(Base):
+    """Настройки платформы, которые суперадмин меняет в кабинете (сейчас только signup_mode). Нет строки: действует
+    значение из окружения сервера (ECHO_SIGNUP)."""
+
+    __tablename__ = "platform_setting"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(64))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)

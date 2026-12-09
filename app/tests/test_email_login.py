@@ -557,3 +557,30 @@ def test_yandex_login_does_not_guess_email_account(web, box, db, gw):
     web.cookies.clear()
     sign_in(web)
     assert count(db, AppUser) == 2
+
+
+# --- общий допуск регистрации (решение 52, echo_api/access.py) -------------------------------------------------
+
+def test_signup_grant_and_admin_invite_by_email(web, box, db, monkeypatch):
+    from echo_api.models import AccessGrant
+
+    monkeypatch.setenv("ECHO_SIGNUP", "allowlist")
+    db.add_all([AccessGrant(kind="signup", identity="email:shop@mail.ru"),
+                AccessGrant(kind="admin_invite", identity="email:boss@mail.ru",
+                            expires_at=svc.now() + timedelta(days=7))])
+    db.commit()
+    email_login(web, box, "shop@mail.ru")
+    assert db.scalar(select(AccessGrant.used_at).where(AccessGrant.kind == "signup")) is not None
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "boss@mail.ru")  # приглашение в админы допускает регистрацию и дает роль
+    assert db.scalar(select(AppUser.platform_role).where(AppUser.email == "boss@mail.ru")) == "admin"
+    third = TestClient(app, follow_redirects=False)
+    start(third, "nobody@mail.ru")
+    assert box.sent[-1][0] != "nobody@mail.ru"  # не в списке: письма нет
+
+
+def test_owner_yandex_mailbox_registers_even_when_closed_but_gets_no_super_admin(web, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan.petrov")
+    email_login(web, box, "ivan-petrov@yandex.ru")
+    assert db.scalar(select(AppUser.platform_role)) == "client"  # роль только входом через Яндекс ID

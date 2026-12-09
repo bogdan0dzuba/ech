@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import access
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings, normalize_login
 from echo_api.models import (
@@ -77,24 +78,16 @@ def hash_token(raw: str) -> bytes:
     return hashlib.sha256(raw.encode()).digest()
 
 
-def _signup_allowed(settings: Settings, login: str) -> bool:
-    """login: Яндекс-логин или адрес почты (в списке ECHO_SIGNUP_ALLOWLIST адреса пишутся с @)."""
-    if settings.signup == "open":
-        return True
-    if settings.signup == "allowlist":
-        return login.lower() in settings.allowlist
-    return False
-
-
 def email_signup_allowed(db: Session, settings: Settings, email: str) -> bool:
-    """Отправлять ли код входа: аккаунт с адресом есть и не отключен, или регистрация открыта для адреса.
+    """Отправлять ли код входа: аккаунт с адресом есть и не отключен, или регистрация допускает адрес (access,
+    решение 52: режим, список, приглашение; почта на домене Яндекса считается логином Яндекса).
 
     Ответ клиенту от этого не зависит (одинаковый для всех адресов), меняется только то, уйдет ли письмо.
     """
     user = db.scalar(select(AppUser).where(AppUser.email == email))
     if user is not None:
         return user.disabled_at is None
-    return _signup_allowed(settings, email)
+    return access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None})
 
 
 OWN_NAME, OWN_SLUG, OWN_SITE = "Echo AI", "echo-ai", "https://echo-ai.tech"
@@ -170,8 +163,9 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
-        if user is None:
-            if not _signup_allowed(settings, info.login):
+        created = user is None
+        if created:
+            if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             own = _is_owner(settings, info.login)
@@ -193,6 +187,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user)
+        access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
@@ -217,7 +212,7 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.email == email))
         if user is None:
-            if not _signup_allowed(settings, email):
+            if not access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None}):
                 raise AuthError("signup_closed")
             name = _name_from_email(email)
             user = AppUser(email=email, email_verified_at=now(), display_name=name)
@@ -225,9 +220,13 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+            created = True
         elif user.disabled_at is not None:
             raise AuthError("disabled")
+        else:
+            created = False
         user.last_login_at = now()
+        access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()

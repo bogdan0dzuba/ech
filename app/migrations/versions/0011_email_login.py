@@ -4,8 +4,8 @@
 и таблица. Старый код на новой схеме работает, пока нет пользователей только с почтой (их создает только новый код,
 и только при ECHO_EMAIL_LOGIN=on). На проде не применять до копии вне сервера и проверки восстановления (#18).
 
-Revision ID: 0010
-Revises: 0009
+Revision ID: 0011
+Revises: 0010
 Create Date: 2026-12-09
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0010'
-down_revision: Union[str, Sequence[str], None] = '0009'
+revision: str = '0011'
+down_revision: Union[str, Sequence[str], None] = '0010'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -69,7 +69,7 @@ def downgrade() -> None:
     bind = op.get_bind()
     if bind.execute(sa.text('SELECT count(*) FROM app_user WHERE yandex_uid IS NULL')).scalar():
         # люди, вошедшие только по почте, потеряли бы вход и данные: откат схемы только вручную
-        raise RuntimeError('Есть пользователи без Яндекс ID: откат 0010 удалил бы их вход. Откатите релиз, не схему.')
+        raise RuntimeError('Есть пользователи без Яндекс ID: откат 0011 удалил бы их вход. Откатите релиз, не схему.')
     op.drop_index('ix_password_failure_ip_at', table_name='password_failure')
     op.drop_index('ix_password_failure_email_at', table_name='password_failure')
     op.drop_table('password_failure')

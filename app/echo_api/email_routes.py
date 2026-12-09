@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
+from echo_api import access, mail
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
-from echo_api import mail
 from echo_api import passwords as pw
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current
@@ -265,6 +265,7 @@ def password_login(
         db.rollback()
         return JSONResponse({"error": "disabled"}, status_code=403)
     user.last_login_at = svc.now()
+    access.apply_on_login(db, user, False)  # приглашение в админы по почте (решение 52)
     svc._record_consents(db, user, settings.consent_version)
     db.commit()
     raw = svc.create_session(db, user, settings)

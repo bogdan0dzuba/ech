@@ -1,0 +1,370 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type AdminInvite, type AdminUser, type Api, type Me, type SignupSettings } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import AdminApp from "./AdminApp";
+import Team from "./Team";
+import { serverAllowlistText, teamErrorText } from "./team";
+
+const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
+
+const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true };
+const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false };
+const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false };
+const invite: AdminInvite = { id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" };
+const signup: SignupSettings = {
+  mode: "allowlist",
+  mode_source: "interface",
+  server_allowlist_count: 0,
+  allowlist: [
+    { id: "s1", login: "vent.client", created_at: "2026-12-05T10:00:00Z", used_at: "2026-12-06T11:20:00Z" },
+    { id: "s2", login: "stroy.partner", created_at: "2026-12-08T10:00:00Z", used_at: null },
+  ],
+  fresh_until: FUTURE(),
+};
+
+type Mocked = Record<"listAdmins" | "grantAdmin" | "revokeAdmin" | "cancelAdminInvite" | "getSignup" | "setSignupMode" | "addSignupLogin" | "removeSignupLogin" | "startLogin" | "me", Mock>;
+function makeApi(over: Record<string, unknown> = {}, fresh: string | null = FUTURE(), sg: Partial<SignupSettings> = {}): Api & Mocked {
+  return {
+    listAdmins: vi.fn().mockResolvedValue({ items: [boss, anna, maksim], invites: [invite], fresh_until: fresh }),
+    grantAdmin: vi.fn(),
+    revokeAdmin: vi.fn().mockResolvedValue(undefined),
+    cancelAdminInvite: vi.fn().mockResolvedValue(undefined),
+    getSignup: vi.fn().mockResolvedValue({ ...signup, ...sg, fresh_until: fresh }),
+    setSignupMode: vi.fn(),
+    addSignupLogin: vi.fn(),
+    removeSignupLogin: vi.fn().mockResolvedValue(undefined),
+    startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1"),
+    ...over,
+  } as unknown as Api & Mocked;
+}
+
+async function show(api: Api) {
+  render(
+    <ApiProvider api={api}>
+      <MemoryRouter>
+        <Team />
+      </MemoryRouter>
+    </ApiProvider>,
+  );
+  await screen.findByRole("heading", { name: "Команда" });
+  await waitFor(() => expect(screen.queryByRole("status", { name: /Загружаем/ })).toBeNull());
+}
+
+const assign = vi.fn();
+beforeEach(() => {
+  assign.mockReset();
+  Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("экран «Команда»: админы", () => {
+  it("список: логин, имя, роль, последний вход или «не входил», пометка «это вы»", async () => {
+    await show(makeApi());
+    const list = within(screen.getByRole("list", { name: "Админы" }));
+    const items = list.getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+    expect(within(items[0]).getByText("ivan.petrov")).toBeTruthy();
+    expect(within(items[0]).getByText("Суперадмин")).toBeTruthy();
+    expect(within(items[0]).getByText("это вы")).toBeTruthy();
+    expect(within(items[1]).getByText("Админ")).toBeTruthy();
+    expect(within(items[1]).getByText(/Последний вход: 07\.12\.2026/)).toBeTruthy();
+    expect(within(items[2]).getByText("Последний вход: не входил")).toBeTruthy();
+    // «Снять права» только у обычных админов: не у суперадмина и не у себя
+    expect(screen.queryByRole("button", { name: "Снять права у «ivan.petrov»" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Снять права у «maksim.kuznetsov»" })).toBeTruthy();
+  });
+
+  it("логин существующего пользователя: «Права выданы, действуют сразу», админ появляется в списке", async () => {
+    const api = makeApi();
+    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false };
+    api.grantAdmin.mockResolvedValue({ result: "granted", item });
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "  Existing.User@yandex.ru  ");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    // интерфейс только обрезает пробелы, остальное нормализует сервер
+    await waitFor(() => expect(api.grantAdmin).toHaveBeenCalledWith("Existing.User@yandex.ru"));
+    await screen.findByText("Права выданы, действуют сразу.");
+    expect(within(screen.getByRole("list", { name: "Админы" })).getByText("existing.user")).toBeTruthy();
+    expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe("");
+  });
+
+  it("логина нет в системе: «Приглашение на 7 дней», приглашение появляется в списке", async () => {
+    const api = makeApi();
+    const inv: AdminInvite = { id: "i9", login: "new.person", created_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-16T10:00:00Z" };
+    api.grantAdmin.mockResolvedValue({ result: "invited", invite: inv });
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    await screen.findByText(/Приглашение на 7 дней: права появятся при первом входе/);
+    expect(within(screen.getByRole("list", { name: "Приглашения админов" })).getByText("new.person")).toBeTruthy();
+  });
+
+  it("пустой логин не уходит на сервер, ошибка сервера показана по-русски", async () => {
+    const api = makeApi();
+    api.grantAdmin.mockRejectedValue(new ApiRequestError("invalid_login", 400));
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    expect(api.grantAdmin).not.toHaveBeenCalled();
+    expect(screen.getByText("Введите логин Яндекса или e-mail.")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "???");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    await screen.findByText("Похоже, это не логин Яндекса и не e-mail.");
+    expect(document.body.textContent).not.toMatch(/invalid_login/);
+  });
+
+  for (const [code, text] of [
+    ["already_admin", "Этот пользователь уже админ."],
+    ["already_invited", "Приглашение на этот логин уже есть."],
+    ["user_disabled", "Учетная запись отключена."],
+    ["cannot_change_super_admin", "Права суперадмина так не меняются."],
+  ] as const) {
+    it(`ошибка ${code} при выдаче прав`, async () => {
+      const api = makeApi();
+      api.grantAdmin.mockRejectedValue(new ApiRequestError(code, 409));
+      await show(api);
+      await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "someone");
+      await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+      await screen.findByText(text);
+    });
+  }
+
+  it("снятие прав просит подтверждение в интерфейсе, без window.confirm; «Не снимать» ничего не делает", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const alert = vi.spyOn(window, "alert");
+    const api = makeApi();
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
+    expect(api.revokeAdmin).not.toHaveBeenCalled();
+    expect(screen.getByText(/Снять права админа у «anna.sidorova»\?/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Не снимать" }));
+    expect(screen.queryByText(/Снять права админа у/)).toBeNull();
+    expect(api.revokeAdmin).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, снять права" }));
+    await waitFor(() => expect(api.revokeAdmin).toHaveBeenCalledWith("u2"));
+    await waitFor(() => expect(screen.queryByText("anna.sidorova")).toBeNull());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("снятие прав не удалось (cannot_change_self): текст ошибки, админ остается в списке", async () => {
+    const api = makeApi();
+    api.revokeAdmin.mockRejectedValue(new ApiRequestError("cannot_change_self", 409));
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, снять права" }));
+    await screen.findByText("Свои права менять нельзя.");
+    expect(screen.getByText("anna.sidorova")).toBeTruthy();
+  });
+
+  it("приглашения: список и «Отменить»", async () => {
+    const api = makeApi();
+    await show(api);
+    const list = within(screen.getByRole("list", { name: "Приглашения админов" }));
+    expect(list.getByText("olga.novikova")).toBeTruthy();
+    expect(list.getByText(/действует до 15\.12\.2026/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Отменить приглашение «olga.novikova»" }));
+    await waitFor(() => expect(api.cancelAdminInvite).toHaveBeenCalledWith("i1"));
+    await screen.findByText("Приглашений нет.");
+  });
+
+  it("устаревшая запись (not_found): текст и повторная загрузка списков", async () => {
+    const api = makeApi();
+    api.cancelAdminInvite.mockRejectedValue(new ApiRequestError("not_found", 404));
+    await show(api);
+    expect(api.listAdmins).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Отменить приглашение «olga.novikova»" }));
+    await screen.findByText("Такой записи уже нет. Обновите страницу.");
+    await waitFor(() => expect(api.listAdmins).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("экран «Команда»: регистрация", () => {
+  it("три режима, текущий отмечен; без пометок про сервер", async () => {
+    await show(makeApi());
+    expect((screen.getByRole("radio", { name: "По списку" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: "Закрыта" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("radio", { name: "Открыта всем" }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByText(/задан на сервере/)).toBeNull();
+    expect(screen.queryByText(/настройках сервера/)).toBeNull();
+    // предупреждение у «Открыта всем» видно всегда
+    expect(screen.getByText(/Открывайте, когда готовы тексты согласия и оферты/)).toBeTruthy();
+  });
+
+  it("выбор режима отправляет его и показывает ответ сервера", async () => {
+    const api = makeApi();
+    api.setSignupMode.mockResolvedValue({ ...signup, mode: "closed" });
+    await show(api);
+    await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
+    await waitFor(() => expect(api.setSignupMode).toHaveBeenCalledWith("closed"));
+    await waitFor(() => expect((screen.getByRole("radio", { name: "Закрыта" }) as HTMLInputElement).checked).toBe(true));
+  });
+
+  it("режим задан на сервере: подпись и число логинов из настроек сервера", async () => {
+    await show(makeApi({}, FUTURE(), { mode_source: "server", server_allowlist_count: 3 }));
+    expect(screen.getByText("Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.")).toBeTruthy();
+    expect(screen.getByText("Еще 3 логина разрешены в настройках сервера.")).toBeTruthy();
+  });
+
+  it("логины из настроек сервера не упоминаются, когда режим не «по списку»", async () => {
+    await show(makeApi({}, FUTURE(), { mode: "closed", mode_source: "server", server_allowlist_count: 3 }));
+    expect(screen.queryByText(/настройках сервера/)).toBeNull();
+  });
+
+  it("список разрешенных логинов: «зарегистрировался» только у использованных", async () => {
+    await show(makeApi());
+    const items = within(screen.getByRole("list", { name: "Разрешенные логины" })).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(within(items[0]).getByText("зарегистрировался")).toBeTruthy();
+    expect(within(items[1]).queryByText("зарегистрировался")).toBeNull();
+  });
+
+  it("добавление и удаление логина", async () => {
+    const api = makeApi();
+    api.addSignupLogin.mockResolvedValue({ id: "s9", login: "new.client", created_at: "2026-12-09T10:00:00Z", used_at: null });
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail для списка"), " new.client ");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить в список" }));
+    await waitFor(() => expect(api.addSignupLogin).toHaveBeenCalledWith("new.client"));
+    const list = within(screen.getByRole("list", { name: "Разрешенные логины" }));
+    await list.findByText("new.client");
+    await userEvent.click(screen.getByRole("button", { name: "Удалить «stroy.partner» из списка" }));
+    await waitFor(() => expect(api.removeSignupLogin).toHaveBeenCalledWith("s2"));
+    await waitFor(() => expect(screen.queryByText("stroy.partner")).toBeNull());
+  });
+
+  it("already_listed показан по-русски", async () => {
+    const api = makeApi();
+    api.addSignupLogin.mockRejectedValue(new ApiRequestError("already_listed", 409));
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail для списка"), "vent.client");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить в список" }));
+    await screen.findByText("Логин уже в списке.");
+  });
+
+  it("invalid_mode и conflict: понятные тексты", async () => {
+    const api = makeApi();
+    api.setSignupMode.mockRejectedValue(new ApiRequestError("conflict", 409));
+    await show(api);
+    await userEvent.click(screen.getByRole("radio", { name: "Открыта всем" }));
+    await screen.findByText("Кто-то изменил данные одновременно, обновите.");
+    expect(teamErrorText(new ApiRequestError("invalid_mode", 400))).toBe("Такого режима регистрации нет.");
+  });
+});
+
+describe("свежий вход", () => {
+  it("fresh_until пуст: плашка «Чтобы менять, войдите заново» с кнопкой входа", async () => {
+    await show(makeApi({}, null));
+    expect(screen.getByText("Чтобы менять, войдите заново.")).toBeTruthy();
+    expect(screen.getByText(/доступны 10 минут после входа/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?x=1"));
+  });
+
+  it("свежий вход есть: плашки нет", async () => {
+    await show(makeApi());
+    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+  });
+
+  it("reauth_required на действии показывает плашку, а не код", async () => {
+    const api = makeApi();
+    api.setSignupMode.mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    await show(api);
+    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
+    await screen.findByText("Чтобы менять, войдите заново.");
+    expect(screen.getByRole("button", { name: "Войти заново" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/reauth_required/);
+  });
+});
+
+describe("403 и сбои загрузки", () => {
+  it("super_admin_only от сервера: «Раздел только для суперадмина»", async () => {
+    const api = makeApi({ listAdmins: vi.fn().mockRejectedValue(new ApiRequestError("super_admin_only", 403)) });
+    render(
+      <ApiProvider api={api}>
+        <Team />
+      </ApiProvider>,
+    );
+    await screen.findByText("Раздел только для суперадмина");
+  });
+
+  it("сбой сети: ошибка с кнопкой «Повторить»", async () => {
+    const api = makeApi({ listAdmins: vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue({ items: [boss], invites: [], fresh_until: FUTURE() }) });
+    render(
+      <ApiProvider api={api}>
+        <Team />
+      </ApiProvider>,
+    );
+    await screen.findByText("Не удалось загрузить раздел");
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await screen.findByText("ivan.petrov");
+  });
+});
+
+describe("тексты", () => {
+  it("число логинов сервера склоняется", () => {
+    expect(serverAllowlistText(0)).toBeNull();
+    expect(serverAllowlistText(1)).toBe("Еще 1 логин разрешен в настройках сервера.");
+    expect(serverAllowlistText(2)).toBe("Еще 2 логина разрешены в настройках сервера.");
+    expect(serverAllowlistText(5)).toBe("Еще 5 логинов разрешены в настройках сервера.");
+    expect(serverAllowlistText(11)).toBe("Еще 11 логинов разрешены в настройках сервера.");
+    expect(serverAllowlistText(21)).toBe("Еще 21 логин разрешен в настройках сервера.");
+  });
+
+  it("коды ошибок: ни один не показывается голым", () => {
+    const codes = ["invalid_login", "already_admin", "already_invited", "already_listed", "user_disabled", "cannot_change_self", "cannot_change_super_admin", "ambiguous_login", "not_admin", "super_admin_only", "reauth_required", "not_found", "invalid_mode", "conflict", "network"];
+    for (const c of codes) expect(teamErrorText(new ApiRequestError(c, 400))).not.toContain(c);
+    expect(teamErrorText(new ApiRequestError("strange", 418))).toBe("Не получилось (код: strange).");
+    expect(teamErrorText(new Error("x"))).toBe("Не получилось. Повторите чуть позже.");
+    expect(teamErrorText(new ApiRequestError("http_500", 500))).toMatch(/Сервер не смог/);
+  });
+});
+
+describe("маршрут /admin/team", () => {
+  const me = (role: Me["platform_role"]): Me => ({
+    user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true, has_password: false },
+    client: { id: "c", name: "К", slug: "k" },
+    platform_role: role,
+    membership_role: "owner",
+    connections: [],
+    site: null,
+  });
+  function Gate() {
+    const { state } = useSession();
+    return state.status === "ready" ? <AdminApp /> : null;
+  }
+  async function route(role: Me["platform_role"]) {
+    const api = makeApi({ me: vi.fn().mockResolvedValue(me(role)) });
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/team"]}>
+            <Gate />
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    return api;
+  }
+  for (const [role, text] of [["admin", "Раздел только для суперадмина"]] as const) {
+    it(`${role} получает «${text}» и список не грузится`, async () => {
+      const api = await route(role);
+      await screen.findByText(text);
+      expect(api.listAdmins).not.toHaveBeenCalled();
+      expect(api.getSignup).not.toHaveBeenCalled();
+    });
+  }
+  it("суперадмин видит экран", async () => {
+    const api = await route("super_admin");
+    await screen.findByText("anna.sidorova");
+    expect(api.listAdmins).toHaveBeenCalled();
+  });
+});

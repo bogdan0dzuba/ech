@@ -485,6 +485,112 @@ export const scenarios = {
     check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
   },
 
+  async adminTeam({ page, check, go, noOverflow, noYo, shot }) {
+    // «Команда»: только суперадмин. Выдача, приглашение, снятие с подтверждением, режим регистрации, список логинов.
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await nav.getByRole("link", { name: "Команда" }).click();
+    await page.getByRole("heading", { name: "Команда" }).waitFor();
+    check(page.url().endsWith("/admin/team"), "пункт меню ведет на /admin/team");
+    await page.getByText("anna.sidorova").waitFor();
+    check(await page.getByText("это вы").isVisible(), "у текущего пользователя есть пометка «это вы»");
+    check(await page.getByText("Последний вход: не входил").isVisible(), "«не входил» вместо пустой даты");
+    check((await page.getByRole("button", { name: "Снять права у «ivan.petrov»" }).count()) === 0, "у себя «Снять права» нет");
+    check(await page.getByText("Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.").isVisible(), "подпись про режим с сервера");
+    await noOverflow("админы и регистрация");
+    await noYo("админы и регистрация");
+    await shot("23-admin-team");
+    // права существующему пользователю
+    await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("Existing.User@yandex.ru");
+    await page.getByRole("button", { name: "Добавить админа" }).click();
+    await page.getByText("Права выданы, действуют сразу.").waitFor();
+    // приглашение
+    await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
+    await page.getByRole("button", { name: "Добавить админа" }).click();
+    await page.getByText(/Приглашение на 7 дней/).waitFor();
+    await page.getByRole("list", { name: "Приглашения админов" }).getByText("new.person").waitFor();
+    // ошибки по-русски
+    await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
+    await page.getByRole("button", { name: "Добавить админа" }).click();
+    await page.getByText("Приглашение на этот логин уже есть.").waitFor();
+    await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("???");
+    await page.getByRole("button", { name: "Добавить админа" }).click();
+    await page.getByText("Похоже, это не логин Яндекса и не e-mail.").waitFor();
+    await noYo("после выдачи прав");
+    await shot("24-admin-team-granted");
+    // отмена приглашения
+    await page.getByRole("button", { name: "Отменить приглашение «olga.novikova»" }).click();
+    await page.getByRole("list", { name: "Приглашения админов" }).getByText("olga.novikova").waitFor({ state: "detached" });
+    // снятие прав с подтверждением в интерфейсе
+    await page.getByRole("button", { name: "Снять права у «anna.sidorova»" }).click();
+    await page.getByText(/Снять права админа у «anna.sidorova»\?/).waitFor();
+    await page.getByRole("button", { name: "Да, снять права" }).click();
+    await page.getByRole("list", { name: "Админы" }).getByText("anna.sidorova", { exact: true }).waitFor({ state: "detached" });
+    // регистрация: режим и список логинов
+    await page.getByRole("radio", { name: "Открыта всем" }).click();
+    await page.locator('input[name="signup-mode"][value="open"]:checked').waitFor();
+    await page.getByText(/Открывайте, когда готовы тексты согласия и оферты/).waitFor();
+    check(await page.getByRole("radio", { name: "Открыта всем" }).isChecked(), "режим «Открыта всем» выбран");
+    check((await page.getByText("Сейчас режим задан на сервере").count()) === 0, "после выбора подписи про сервер нет");
+    await page.getByRole("radio", { name: "По списку" }).click();
+    await page.locator('input[name="signup-mode"][value="allowlist"]:checked').waitFor();
+    await page.getByLabel("Логин Яндекса или e-mail для списка", { exact: true }).fill("new.client");
+    await page.getByRole("button", { name: "Добавить в список" }).click();
+    await page.getByRole("list", { name: "Разрешенные логины" }).getByText("new.client").waitFor();
+    check(await page.getByText("зарегистрировался").isVisible(), "у использованного логина пометка «зарегистрировался»");
+    await page.getByRole("button", { name: "Удалить «new.client» из списка" }).click();
+    await page.getByRole("list", { name: "Разрешенные логины" }).getByText("new.client").waitFor({ state: "detached" });
+    await noOverflow("регистрация");
+    await noYo("регистрация");
+    await shot("25-admin-team-signup");
+  },
+
+  async adminTeamReauth({ page, check, go, noYo, shot }) {
+    // Без свежего входа: плашка, а изменения дают reauth_required
+    await go("/?mock=admin&mock_login=1&mock_reauth=1");
+    await go("/admin/team");
+    await page.getByText("Чтобы менять, войдите заново.").first().waitFor();
+    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
+    await noYo("повторный вход в команде");
+    await shot("26-admin-team-reauth");
+    await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
+    await page.getByRole("button", { name: "Добавить админа" }).click();
+    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа плашка остается");
+    await page.getByRole("button", { name: "Войти заново" }).click();
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/team");
+    await page.getByText("anna.sidorova").waitFor();
+    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+  },
+
+  async adminStaff({ page, check, go, noOverflow, noYo, shot }) {
+    // Обычный админ: ключи только смотрит и проверяет, раздела «Команда» нет
+    await go("/?mock=staff&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    check(await nav.getByRole("link", { name: "Ключи ИИ" }).isVisible(), "админ видит «Ключи ИИ»");
+    check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "админ не видит «Команда»");
+    await go("/admin/team");
+    await page.getByText("Раздел только для суперадмина").waitFor();
+    check((await page.getByText("anna.sidorova").count()) === 0, "список админов админу не показан");
+    await go("/admin/ai-keys");
+    await page.getByText("…a1b2").waitFor();
+    check(await page.getByText("Менять ключи может только суперадмин.").isVisible(), "подпись про суперадмина");
+    check((await page.getByRole("button", { name: "Добавить ключ" }).count()) === 0, "нет «Добавить ключ»");
+    check((await page.getByRole("button", { name: "Изменить «Шлюз ИИ»" }).count()) === 0, "нет «Изменить»");
+    check((await page.getByRole("button", { name: "Удалить «Шлюз ИИ»" }).count()) === 0, "нет «Удалить»");
+    await page.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).click();
+    await page.getByText(/Проверка прошла/).waitFor();
+    await noOverflow("ключи ИИ для админа");
+    await noYo("ключи ИИ для админа");
+    await shot("27-admin-staff-keys");
+  },
+
   async adminForbidden({ page, check, go, noYo }) {
     // Клиент без роли: пункта нет, прямой заход уводит на главную (RequireAdmin)
     await go("/?mock=connected&mock_login=1");
@@ -494,10 +600,14 @@ export const scenarios = {
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
     check((await nav.getByRole("link", { name: "Ключи ИИ" }).count()) === 0, "клиент не видит пункт «Ключи ИИ»");
     check((await nav.getByRole("group", { name: "Админка" }).count()) === 0, "клиент не видит блок «Админка»");
+    check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "клиент не видит «Команда»");
     await go("/admin/ai-keys");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check(!page.url().includes("/admin"), "прямой заход клиента в /admin/ai-keys уводит на главную");
     check((await page.getByText("…a1b2").count()) === 0, "ключей клиенту не показано");
+    await go("/admin/team");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(!page.url().includes("/admin"), "прямой заход клиента в /admin/team уводит на главную");
     await noYo("доступ запрещен");
   },
 
@@ -562,7 +672,7 @@ export const scenarios = {
     const color = await page.locator(".admin-page").evaluate((el) => getComputedStyle(el).borderTopColor);
     check(color === "rgb(180, 83, 9)", `янтарный цвет админки #B45309, а сейчас ${color}`);
     await go("/admin/users");
-    await page.getByRole("heading", { name: "Пользователи" }).waitFor();
+    await page.getByRole("heading", { name: "Команда" }).waitFor();
     await go("/admin/neizvestno");
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
   },

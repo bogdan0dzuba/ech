@@ -21,7 +21,7 @@ from echo_api.database import get_db
 from echo_api.models import AppUser, PlatformSecret, now
 
 ADMIN_ROLES = ("admin", "super_admin")
-FRESH_LOGIN = timedelta(minutes=10)  # изменения ключей только в первые 10 минут после входа (ADMIN.md, правило 5)
+FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
 
 
 class Admin:
@@ -52,8 +52,16 @@ def fresh_until(sess):
     return until if until > now() else None
 
 
-def require_fresh(admin: Admin = Depends(require_admin)) -> Admin:
-    """Повторный вход вместо пароля (вход через Яндекс ID, решение 29): менять ключи можно только со свежей сессией."""
+def require_super(admin: Admin = Depends(require_admin)) -> Admin:
+    """Только super_admin: роли, допуск регистрации, изменение ключей ИИ (решение 52). Проверка после require_admin,
+    поэтому клиент получает admin_only, а admin получает super_admin_only."""
+    if admin.user.platform_role != "super_admin":
+        raise HTTPException(403, "super_admin_only")
+    return admin
+
+
+def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
+    """Повторный вход вместо пароля (вход через Яндекс ID, решение 29): изменения только со свежей сессией."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin
@@ -154,7 +162,7 @@ def list_keys(admin: Admin = Depends(require_admin), db: Session = Depends(get_d
 
 
 @router.post("/ai-keys", status_code=201)
-def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_fresh),
+def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_super_fresh),
                db: Session = Depends(get_db)):
     made = []
     ai_keys.lock_kind(db)
@@ -170,7 +178,7 @@ def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_f
 
 
 @router.patch("/ai-keys/{key_id}")
-def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_fresh),
+def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_super_fresh),
                db: Session = Depends(get_db)):
     ai_keys.lock_kind(db)
     row = _row(db, key_id, lock=True)
@@ -186,7 +194,7 @@ def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = D
 
 
 @router.delete("/ai-keys/{key_id}", status_code=204)
-def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_fresh),
+def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
                db: Session = Depends(get_db)):
     ai_keys.lock_kind(db)
     row = _row(db, key_id, lock=True)

@@ -32,6 +32,8 @@ export interface NavItem {
   icon: ReactElement;
   end?: boolean;
   short?: string;
+  /** Пункт только для суперадмина: админ его не видит. */
+  superOnly?: boolean;
 }
 
 /** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
@@ -46,13 +48,14 @@ export const CLIENT_NAV: NavItem[] = [
 /** Раздел админки: другой цвет и значок «Админ». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money },
-  { to: "/admin/users", label: "Пользователи", icon: ICONS.users },
+  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log },
   { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key },
 ];
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
+  const adminItems = ADMIN_NAV.filter((it) => !it.superOnly || me.platform_role === "super_admin");
   return (
     <nav className="nav" aria-label="Разделы кабинета">
       {CLIENT_NAV.map((it) => (
@@ -61,13 +64,13 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           {it.label}
         </NavLink>
       ))}
-      {isAdmin(me.platform_role) && ADMIN_NAV.length > 0 && (
+      {isAdmin(me.platform_role) && adminItems.length > 0 && (
         <div className="nav-admin" role="group" aria-label="Админка">
           <div className="nav-title">
             <span>Админка</span>
             <AdminBadge />
           </div>
-          {ADMIN_NAV.map((it) => (
+          {adminItems.map((it) => (
             <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => `admin ${isActive ? "active" : ""}`}>
               {it.icon}
               {it.label}

@@ -62,6 +62,32 @@ describe("пункт «Ключи ИИ» в меню", () => {
   }
 });
 
+describe("пункт «Команда» в меню", () => {
+  beforeEach(() => {
+    window.scrollTo = vi.fn();
+  });
+
+  it("суперадмин видит его в блоке «Админка»", async () => {
+    await show("super_admin");
+    const group = screen.getByRole("group", { name: "Админка" });
+    const link = screen.getByRole("link", { name: /Команда/ });
+    expect(group.contains(link)).toBe(true);
+    expect(link.getAttribute("href")).toBe("/admin/team");
+  });
+
+  it("админ его не видит, но «Ключи ИИ» остаются", async () => {
+    await show("admin");
+    expect(screen.queryByRole("link", { name: /Команда/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /Ключи ИИ/ })).toBeTruthy();
+  });
+
+  it("клиент не видит ни пункта, ни блока «Админка»", async () => {
+    await show("client");
+    expect(screen.queryByRole("link", { name: /Команда/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+  });
+});
+
 describe("подпись пользователя в меню", () => {
   beforeEach(() => {
     window.scrollTo = vi.fn();

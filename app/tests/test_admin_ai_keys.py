@@ -476,3 +476,89 @@ def test_view_has_no_ciphertext():
                          key_enc=b"\x01" + b"0" * 40, key_hint="", is_primary=False, status="unchecked",
                          updated_at=now())
     assert "key_enc" not in ai_keys.view(row) and b"0" * 40 not in json.dumps(ai_keys.view(row)).encode()
+
+
+# ---- ревью ChatGPT к PR 144: отражение ключа, гонки проверки и основного ключа -----------------------
+
+@pytest.mark.parametrize("reflected", [KEY, "gpt-" + KEY[3:20] + "-x", "Bearer " + KEY])
+def test_key_reflected_in_model_ids_is_never_returned(admin, db, fetcher, caplog, reflected):
+    """Шлюз вернул ключ (или кусок) как id модели: ответ отвергается, список не отдается и не сохраняется."""
+    caplog.set_level(logging.DEBUG)
+    fetcher.reply = FakeResponse(200, json.dumps({"data": [{"id": "google/gemini-3.8-flash"},
+                                                            {"id": reflected}]}).encode())
+    kid = create(admin).json()["id"]
+    r = admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H)
+    body = r.json()
+    assert (body["item"]["status"], body["item"]["check_error"], body["models"]) == ("failed", "bad_response", [])
+    audit = db.execute(text("SELECT string_agg(a::text, ' ') FROM platform_audit_log a")).scalar_one()
+    assert_no_key(r.text, audit, caplog.text)
+    assert KEY[3:20] not in r.text
+
+
+def test_reflects_key_windows():
+    assert ai_keys.reflects_key("x" + KEY[5:17] + "y", KEY)
+    assert not ai_keys.reflects_key("google/gemini-3.8-flash", KEY)
+    assert not ai_keys.reflects_key("abc", "short")
+
+
+def test_model_changed_during_check_is_not_stored(admin, db, fetcher):
+    kid = create(admin, model="no/such-model").json()["id"]
+
+    def change_model():
+        db.execute(text("UPDATE platform_secret SET model = 'google/gemini-3.8-flash'"))
+        db.commit()
+
+    fetcher.on_call = change_model
+    body = admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H).json()
+    assert body["item"]["status"] == "unchecked" and body["item"]["model_found"] is None and body["models"] == []
+    assert body["item"]["model"] == "google/gemini-3.8-flash"
+
+
+def test_key_deleted_during_check(admin, db, fetcher):
+    kid = create(admin).json()["id"]
+
+    def drop():
+        db.execute(text("DELETE FROM platform_secret"))
+        db.commit()
+
+    fetcher.on_call = drop
+    r = admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H)
+    assert (r.status_code, r.json()) == (404, {"error": "not_found"})
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "ai_key.check")) is None
+
+
+def test_concurrent_create_and_delete_primary_keep_one_primary(admin, db):
+    """Создание неосновного и удаление основного в разных транзакциях: после обоих основной есть."""
+    import threading
+
+    from echo_api.database import session_factory
+
+    old_id = create(admin, name="Старый").json()["id"]
+    actor = db.scalar(select(AppUser))
+    s1, s2 = session_factory()(), session_factory()()
+    try:
+        ai_keys.lock_kind(s1)
+        ai_keys.create(s1, actor, "Новый", BEGET, "", KEY2, False)
+        s1.flush()  # s1 держит блокировку, новая строка еще не видна другим
+
+        done = threading.Event()
+
+        def delete_primary():
+            ai_keys.lock_kind(s2)  # ждет s1
+            row = s2.get(PlatformSecret, uuid.UUID(old_id), with_for_update=True)
+            ai_keys.remove(s2, actor, row)
+            s2.commit()
+            done.set()
+
+        t = threading.Thread(target=delete_primary)
+        t.start()
+        assert not done.wait(0.5), "удаление должно ждать создания"
+        s1.commit()
+        t.join(10)
+        assert done.is_set()
+    finally:
+        s1.close()
+        s2.close()
+    db.expire_all()
+    rows = db.execute(select(PlatformSecret.name, PlatformSecret.is_primary)).all()
+    assert rows == [("Новый", True)]

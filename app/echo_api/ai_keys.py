@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
@@ -131,6 +131,12 @@ def audit(db: Session, actor, action: str, row: PlatformSecret, **extra) -> None
                             object_id=str(row.id), detail=detail))
 
 
+def lock_kind(db: Session) -> None:
+    """Сериализовать создание, изменение и удаление ключей (до блокировки строк): иначе одновременные создание
+    и удаление основного оставят ключи без основного (уникальный индекс держит максимум один, не минимум)."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "platform_secret:" + KIND})
+
+
 def listing(db: Session) -> list[PlatformSecret]:
     return list(db.scalars(select(PlatformSecret).where(PlatformSecret.kind == KIND)
                            .order_by(PlatformSecret.is_primary.desc(), PlatformSecret.created_at)))
@@ -214,6 +220,19 @@ class CheckResult:
     models_count: int | None
 
 
+ECHO_WINDOW = 12  # столько подряд идущих символов ключа в ответе шлюза считаются отражением ключа
+
+
+def reflects_key(text: str, key: str) -> bool:
+    """True, если в строке есть ключ или его кусок от ECHO_WINDOW символов (шлюз мог отразить ключ в ответе)."""
+    if key in text:
+        return True
+    if len(key) < ECHO_WINDOW or len(text) < ECHO_WINDOW:
+        return False
+    windows = {key[i:i + ECHO_WINDOW] for i in range(len(key) - ECHO_WINDOW + 1)}
+    return any(text[i:i + ECHO_WINDOW] in windows for i in range(len(text) - ECHO_WINDOW + 1))
+
+
 def _parse_models(body: bytes):
     try:
         data = json.loads(body.decode("utf-8"))
@@ -246,6 +265,9 @@ def fetch_models(base_url: str, key: str, fetcher=None) -> CheckResult:
     ids = _parse_models(response.body)
     if ids is None:
         return CheckResult("failed", "bad_response", [], None)
+    if any(reflects_key(i, key) for i in ids):
+        # Шлюз вернул ключ (или его кусок) в списке моделей: ответ не отдаем и не сохраняем (решение 48)
+        return CheckResult("failed", "bad_response", [], None)
     # У части шлюзов (так у OpenRouter) список моделей открыт без ключа: 200 еще не доказывает, что ключ верный.
     # Тот же запрос без ключа: отказ 401/403 значит, что ключ проверен; иначе честно «не проверен».
     try:
@@ -271,12 +293,14 @@ def claim_check(db: Session, row: PlatformSecret) -> bool:
     return done == 1
 
 
-def store_check(db: Session, row: PlatformSecret, used_blob: bytes, used_url: str, result: CheckResult) -> bool:
-    """Записать итог, только если за время проверки ключ и адрес не сменили (иначе итог про старый ключ)."""
-    found = (row.model in result.models) if (row.model and result.models_count is not None) else None
+def store_check(db: Session, row_id, used_blob: bytes, used_url: str, used_model: str, result: CheckResult) -> bool:
+    """Записать итог, только если за время проверки ключ, адрес и модель не сменили и строка жива: иначе итог
+    про прежние настройки не пишется (и список моделей наружу не отдается)."""
+    found = (used_model in result.models) if (used_model and result.models_count is not None) else None
     done = db.execute(
         update(PlatformSecret)
-        .where(PlatformSecret.id == row.id, PlatformSecret.key_enc == used_blob, PlatformSecret.base_url == used_url)
+        .where(PlatformSecret.id == row_id, PlatformSecret.key_enc == used_blob, PlatformSecret.base_url == used_url,
+               PlatformSecret.model == used_model)
         .values(status=result.status, check_error=result.error, checked_at=now(),
                 models_count=result.models_count, model_found=found)
     ).rowcount

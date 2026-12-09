@@ -157,6 +157,7 @@ def list_keys(admin: Admin = Depends(require_admin), db: Session = Depends(get_d
 def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_fresh),
                db: Session = Depends(get_db)):
     made = []
+    ai_keys.lock_kind(db)
 
     def action():
         made.append(ai_keys.create(db, admin.user, body.name, body.base_url, body.model,
@@ -171,6 +172,7 @@ def create_key(body: KeyIn, response: Response, admin: Admin = Depends(require_f
 @router.patch("/ai-keys/{key_id}")
 def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = Depends(require_fresh),
                db: Session = Depends(get_db)):
+    ai_keys.lock_kind(db)
     row = _row(db, key_id, lock=True)
 
     def action():
@@ -186,6 +188,7 @@ def change_key(key_id: str, body: KeyPatch, response: Response, admin: Admin = D
 @router.delete("/ai-keys/{key_id}", status_code=204)
 def delete_key(key_id: str, response: Response, admin: Admin = Depends(require_fresh),
                db: Session = Depends(get_db)):
+    ai_keys.lock_kind(db)
     row = _row(db, key_id, lock=True)
     failed = _save(db, response, lambda: ai_keys.remove(db, admin.user, row))
     return failed
@@ -205,7 +208,8 @@ def run_check(key_id: str, response: Response, admin: Admin = Depends(require_ad
         response.headers["Retry-After"] = "10"
         return _error(response, "rate_limited", 429)
     db.refresh(row)
-    used_blob, used_url = row.key_enc, row.base_url
+    rid, used_blob, used_url, used_model = row.id, row.key_enc, row.base_url, row.model
+    db.commit()  # без открытой транзакции на время сетевого запроса
     try:
         key = ai_keys.open_key(row)
     except crypto.KeyUnavailable:
@@ -215,8 +219,13 @@ def run_check(key_id: str, response: Response, admin: Admin = Depends(require_ad
     else:
         result = ai_keys.fetch_models(used_url, key, fetcher)
         del key
-    if ai_keys.store_check(db, row, used_blob, used_url, result):
+    stored = ai_keys.store_check(db, rid, used_blob, used_url, used_model, result)
+    if stored:
         ai_keys.audit(db, admin.user, "ai_key.check", row, status=result.status, error=result.error)
-    db.commit()  # итог про замененный за время проверки ключ не пишется ни в строку, ни в журнал
-    db.refresh(row)
-    return {"item": ai_keys.view(row, _names(db, [row])), "models": result.models[: ai_keys.MODELS_SHOWN]}
+    db.commit()  # итог про замененные за время проверки настройки не пишется ни в строку, ни в журнал
+    db.expire_all()
+    fresh = db.get(PlatformSecret, rid)
+    if fresh is None:  # ключ удалили, пока шла проверка
+        return _error(response, "not_found", 404)
+    return {"item": ai_keys.view(fresh, _names(db, [fresh])),
+            "models": result.models[: ai_keys.MODELS_SHOWN] if stored else []}

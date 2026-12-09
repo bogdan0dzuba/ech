@@ -10,6 +10,7 @@ export const GUIDE = {
   wordpress: "wordpress",
   tilda: "tilda",
   bitrix: "bitrix",
+  blogSubdomain: "blog-subdomain",
   neverShare: "never-share",
 } as const;
 
@@ -23,7 +24,7 @@ export const ENGINE_LABEL: Record<Engine, string> = {
   unknown: "Не знаю",
 };
 
-/** Инструкция доступа под движок сайта. Для «другого» и «не знаю» инструкции нет: клиент пишет нам. */
+/** Инструкция доступа под движок сайта. Для «другого» это общий блог на поддомене (Issue #105); для «не знаю» инструкции нет: клиент пишет нам. */
 export function accessGuideFor(engine: Engine): string | null {
   switch (engine) {
     case "wordpress":
@@ -32,6 +33,8 @@ export function accessGuideFor(engine: Engine): string | null {
       return GUIDE.tilda;
     case "bitrix":
       return GUIDE.bitrix;
+    case "other":
+      return GUIDE.blogSubdomain;
     default:
       return null;
   }

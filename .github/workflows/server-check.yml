@@ -36,4 +36,4 @@ jobs:
           ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
-            'uname -sr; cat /etc/os-release; nproc; free -h; df -h /; command -v docker || true'
+            'uname -sr; cat /etc/os-release; nproc; free -h; df -h /; command -v docker || true; date -u; timedatectl 2>&1 || true'

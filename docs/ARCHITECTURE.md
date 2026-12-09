@@ -22,7 +22,7 @@ PostgreSQL только 127.0.0.1
 Генерация и публикация независимы. Публикация не вызывает нейросеть. Поле source у статьи (import сейчас, api позже) оставляет место для подключения API генерации без переделки.
 
 ## Данные
-client, user, invite, brief, connection (зашифрованные доступы к площадкам), article, article_comment, publication, import_batch, experiment (заполняется позже), audit_log; данные компании вне клиентов: platform_secret (зашифрованные ключи шлюза ИИ из админки, решение 48) и platform_audit_log.
+client, user, invite, brief, connection (зашифрованные доступы к площадкам), article, article_comment, publication, import_batch, experiment (заполняется позже), audit_log; данные компании вне клиентов: platform_secret (зашифрованные ключи шлюза ИИ из админки, решение 48) и platform_audit_log; бесплатный аудит с лендинга (решение 56): audit_report (отчет и заявка посетителя без аккаунта, ключ только хешем, контакт зашифрован) и audit_hit (счетчики лимитов). Открытый адрес без входа `/public/audit` на api.echo-ai.tech, CORS только echo-ai.tech (docs/AUDIT-PUBLIC.md).
 Статусы статьи: draft -> in_review -> approved -> scheduled -> published, а также revision_requested, rejected, failed.
 Статья хранит `content_sha256`, `approved_sha256`, `brief_sha`, номер PR и sha слияния; у клиента `publishing_paused_at`, причина и автор паузы (решения 33, 35).
 Доступы клиентов шифруются ключом, который лежит вне базы и репозитория; в журналах не печатаются; клиент может отозвать.

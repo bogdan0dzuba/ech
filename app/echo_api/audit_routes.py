@@ -1,4 +1,4 @@
-"""Открытый адрес бесплатного аудита для лендинга echo-ai.tech (решение 55): /public/audit. Без входа и без cookie.
+"""Открытый адрес бесплатного аудита для лендинга echo-ai.tech (решение 56): /public/audit. Без входа и без cookie.
 
 Защита: CORS только страницы лендинга (main.SplitCORS); запрос с чужим Origin отклоняется до работы; лимиты по
 посетителю, по сайту и общий потолок (audit_service); ключ отчета 256 бит, неверный ключ = 404 без подробностей;
@@ -116,7 +116,7 @@ def pdf(key: str, request: Request, db: Session = Depends(get_db)):
         return error(exc)
     unlocked = row.lead_at is not None
     data = audit_service.audit_checks.full(row.result) if unlocked else audit_service.audit_checks.preview(row.result)
-    content = audit_pdf.render(row.host, audit_service._iso(row.checked_at), row.site_status, data, unlocked)
+    content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status, data, unlocked)
     name = "echo-ai-audit-%s.pdf" % row.host
     return Response(content, media_type="application/pdf",
                     headers={**HEADERS, "Content-Disposition": 'attachment; filename="%s"' % name})

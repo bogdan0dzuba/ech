@@ -60,7 +60,7 @@ async def invalid_request(request: Request, exc: RequestValidationError):
 
 class SplitCORS:
     """CORS по пути: кабинет (/api, /auth) отвечает только своему адресу и с cookie; открытый /public/ (аудит с
-    лендинга, решение 55) только страницам лендинга и без cookie. Один слой на оба случая нельзя: предзапрос с адреса
+    лендинга, решение 56) только страницам лендинга и без cookie. Один слой на оба случая нельзя: предзапрос с адреса
     лендинга к /public/ иначе получил бы отказ слоя кабинета."""
 
     def __init__(self, app, cabinet_origin: str, public_origins: list[str]):

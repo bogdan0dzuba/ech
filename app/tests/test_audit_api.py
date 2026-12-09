@@ -1,4 +1,4 @@
-"""Открытый адрес бесплатного аудита /public/audit (решение 55): ключ, лимиты, SSRF, CORS, заявка, PDF."""
+"""Открытый адрес бесплатного аудита /public/audit (решение 56): ключ, лимиты, SSRF, CORS, заявка, PDF."""
 import json
 import logging
 
@@ -539,3 +539,27 @@ def test_full_report_has_pending_ai_mentions_placeholder(pub, db, leads_on):
     full = lead(pub, key).json()["full"]
     assert full["pending"] == [{"id": "ai_mentions", "group": "geo", "title": "Упоминают ли ваш сайт нейросети", "status": "preparing"}]
     assert full["totals"]["checks"] == 8  # «готовится» в итоги не входит
+
+
+def test_cyrillic_domain_is_shown_decoded(pub, prober):
+    body = start(pub, "пример.рф").json()
+    assert body["domain"] == "xn--e1afmkfd.xn--p1ai" and body["domain_display"] == "пример.рф"
+    assert start(pub, "example.ru").json()["domain_display"] == "example.ru"
+    assert audit_service.display_domain("xn--") == "xn--"  # неразбираемое не роняет ответ
+
+
+def test_rewrap_main_covers_lead_contacts(pub, db, leads_on, monkeypatch, capsys):
+    import base64
+    import os
+
+    from echo_api import crypto, rewrap
+    key = start(pub).json()["key"]
+    assert lead(pub, key).status_code == 200
+    old = os.environ["TOKEN_ENC_KEY"]
+    monkeypatch.setenv("TOKEN_ENC_KEY", base64.urlsafe_b64encode(b"\x07" * 32).decode().rstrip("="))
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", old)
+    assert rewrap.main() == 0 and "перешифровано полей: 1" in capsys.readouterr().out
+    monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
+    db.expire_all()
+    row = db.scalar(select(AuditReport))
+    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "@ivan_seo"

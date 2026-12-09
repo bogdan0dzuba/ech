@@ -9,7 +9,7 @@ def main() -> int:
         done, unreadable = connections.rewrap_all(db)
         keys_done, keys_unreadable = ai_keys.rewrap_all(db)  # ключи шлюза ИИ из админки (решение 48)
         bot_done, bot_unreadable = notify_bot.rewrap_all(db)  # токен бота уведомлений Telegram (решение 51)
-    lead_done, lead_unreadable = audit_service.rewrap_all(db)  # контакты заявок бесплатного аудита (решение 55)
+        lead_done, lead_unreadable = audit_service.rewrap_all(db)  # контакты заявок бесплатного аудита (решение 56)
     done = done + keys_done + bot_done + lead_done
     unreadable = unreadable + keys_unreadable + bot_unreadable + lead_unreadable
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются

@@ -1,4 +1,4 @@
-"""Бесплатный аудит по адресу сайта: создание отчета, очередь проверок, лимиты, заявка (решение 55).
+"""Бесплатный аудит по адресу сайта: создание отчета, очередь проверок, лимиты, заявка (решение 56).
 
 Один случайный ключ = один отчет: в базе только sha256 ключа, сам ключ знает посетитель. Проверку сайта делает
 echo_api.site_probe (защита от SSRF там: только http/https, порты 80/443, публичные адреса, проверка на каждом
@@ -325,7 +325,7 @@ def view(row: AuditReport, db: Session, settings: Settings) -> dict:
     version = consent_version(db, settings)
     unlocked = row.lead_at is not None
     out = {
-        "key": row.key, "status": row.status, "domain": row.host,
+        "key": row.key, "status": row.status, "domain": row.host, "domain_display": display_domain(row.host),
         "created_at": _iso(row.created_at), "checked_at": _iso(row.checked_at),
         "site_status": row.site_status, "preview": None, "full": None, "locked": not unlocked,
         "lead": {"open": bool(version), "consent_version": version or None},
@@ -343,6 +343,14 @@ def view(row: AuditReport, db: Session, settings: Settings) -> dict:
     if row.status in ("queued", "running"):
         out["poll_after_ms"] = 1500
     return out
+
+
+def display_domain(host: str) -> str:
+    """Имя сайта для показа: xn--e1afmkfd.xn--p1ai -> пример.рф. Неразбираемое остается как есть."""
+    try:
+        return host.encode("ascii").decode("idna")
+    except UnicodeError:
+        return host
 
 
 def _iso(value: datetime | None) -> str | None:

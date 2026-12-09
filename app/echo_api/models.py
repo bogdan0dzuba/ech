@@ -580,7 +580,7 @@ class NotifyTgUpdate(Base):
     received_at: Mapped[datetime] = _ts(default=now)
 
 
-# ---------- бесплатный аудит по адресу сайта на лендинге (решение 55) ----------
+# ---------- бесплатный аудит по адресу сайта на лендинге (решение 56) ----------
 
 AUDIT_STATUSES = "('queued', 'running', 'done', 'failed')"
 AUDIT_CONTACT_KINDS = "('telegram', 'phone')"

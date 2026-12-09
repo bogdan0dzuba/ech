@@ -6,9 +6,9 @@ import {
   rmSync, rmdirSync, readlinkSync, symlinkSync, unlinkSync,
 } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { join, dirname, relative, resolve, sep } from 'node:path';
+import { join, dirname, relative, resolve, sep, basename } from 'node:path';
 import { esc, html, raw } from './html.mjs';
-import { parsePostFile, sortPosts } from './blog.mjs';
+import { parsePostFile, parseFrontMatter, sortPosts } from './blog.mjs';
 
 const OWN_DOMAIN = 'echo-ai.tech';
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -40,8 +40,12 @@ export function parseClientConfig(cfg) {
   const name = typeof cfg.name === 'string' ? cfg.name.trim() : '';
   if (!name || name.length > 80 || /[\u0000-\u001f<>]/.test(name)) throw new Error('name: от 1 до 80 знаков, без управляющих знаков и угловых скобок');
   const host = validateHost(cfg.host);
-  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null, requireApproval: true };
-  if (cfg.site_url) out.siteUrl = originOf(cfg.site_url, 'site_url');
+  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null };
+  if (!cfg.site_url) throw new Error('site_url: нужен адрес сайта клиента, например https://example.ru');
+  out.siteUrl = originOf(cfg.site_url, 'site_url');
+  // Поддомен блога должен принадлежать домену сайта клиента: чужой домен, корень и домены вида example.msk.ru не проходят.
+  const siteHost = new URL(out.siteUrl).hostname.replace(/^www\./, '');
+  if (!host.endsWith('.' + siteHost)) throw new Error(`host: поддомен должен принадлежать сайту клиента (оканчиваться на .${siteHost})`);
   if (cfg.description != null) {
     if (typeof cfg.description !== 'string' || cfg.description.length > 160) throw new Error('description: строка до 160 знаков');
     out.description = cfg.description.trim();
@@ -59,10 +63,6 @@ export function parseClientConfig(cfg) {
     if (typeof cfg.accent !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(cfg.accent)) throw new Error('accent: цвет вида #2146e0');
     out.accent = cfg.accent.toLowerCase();
   }
-  if (cfg.require_approval != null) {
-    if (typeof cfg.require_approval !== 'boolean') throw new Error('require_approval: true или false');
-    out.requireApproval = cfg.require_approval;
-  }
   if (cfg.approved != null) {
     if (typeof cfg.approved !== 'object' || Array.isArray(cfg.approved)) throw new Error('approved: объект «slug: sha256»');
     for (const [k, v] of Object.entries(cfg.approved)) {
@@ -71,7 +71,7 @@ export function parseClientConfig(cfg) {
     out.approved = cfg.approved;
   }
   // Без согласования клиента ничего не публикуем: нет поля approved = ошибка, а не «все статьи согласованы».
-  if (out.requireApproval && !out.approved) throw new Error('approved: нужна карта «slug: sha256» согласованных статей (пустая {} = ничего не согласовано)');
+  if (!out.approved) throw new Error('approved: нужна карта «slug: sha256» согласованных статей (пустая {} = ничего не согласовано)');
   return out;
 }
 
@@ -92,15 +92,15 @@ export function loadClientPosts(articlesDir, cfg, today) {
   const slugs = new Map();
   for (const f of listMarkdown(articlesDir)) {
     const text = readFileSync(f.path, 'utf8');
-    const { slug, post } = parsePostFile(f.name, text, today);
+    // Согласование проверяется до разбора: чужая или неодобренная статья с ошибкой формата не останавливает выгрузку согласованных.
+    let slug = basename(f.name, '.md').replace(/^\d+-/, '');
+    try { slug = parseFrontMatter(text, f.name).meta.slug || slug; } catch { /* неразобранный файл не согласован */ }
+    const sha = createHash('sha256').update(text).digest('hex');
+    if (cfg.approved[slug] !== sha) { skipped.push({ slug, reason: 'не согласована клиентом или текст изменен после согласования' }); continue; }
+    const { post } = parsePostFile(f.name, text, today);
     if (slugs.has(slug)) throw new Error(`${f.name}: slug «${slug}» уже занят файлом ${slugs.get(slug)}`);
     slugs.set(slug, f.name);
-    if (!post) continue;
-    if (cfg.approved) {
-      const sha = createHash('sha256').update(text).digest('hex');
-      if (cfg.approved[slug] !== sha) { skipped.push({ slug, reason: 'не согласована клиентом или текст изменен после согласования' }); continue; }
-    }
-    posts.push(post);
+    if (post) posts.push(post);
   }
   return { posts: sortPosts(posts), skipped };
 }
@@ -209,11 +209,11 @@ function css(cfg, base) {
 export function renderClientBlog(cfg, posts, { today, cssBase }) {
   const year = today.slice(0, 4);
   const files = new Map();
-  files.set('index.html', layout(cfg, indexPage(cfg, posts, year)));
+  // Порядок записи важен: сначала страницы статей и стили, список и sitemap последними (ссылки не ведут в пустоту).
   for (const p of posts) files.set(`${p.slug}/index.html`, layout(cfg, postPage(cfg, p, year)));
-  const nf = notFoundPage(cfg, year);
-  files.set('404.html', layout(cfg, nf));
   files.set('styles.css', css(cfg, cssBase));
+  files.set('404.html', layout(cfg, notFoundPage(cfg, year)));
+  files.set('index.html', layout(cfg, indexPage(cfg, posts, year)));
   const lastIndex = posts.map((x) => x.updated).sort().pop();
   const urls = [`  <url><loc>${url(cfg, '/')}</loc>${lastIndex ? `<lastmod>${lastIndex}</lastmod>` : ''}</url>`,
     ...posts.map((p) => `  <url><loc>${url(cfg, `/${p.slug}/`)}</loc><lastmod>${p.updated}</lastmod></url>`)];
@@ -231,6 +231,15 @@ function assertPlainDir(p) {
 function safeRel(rel) {
   if (!rel || rel.startsWith('/') || rel.split('/').some((x) => x === '..' || x === '' || x === '.')) throw new Error(`небезопасный путь «${rel}»`);
   return rel;
+}
+
+// Ни один уровень пути внутри каталога клиента не должен быть ссылкой: иначе запись или удаление уйдут за его пределы.
+function assertNoLinksInside(siteDir, rel) {
+  let cur = siteDir;
+  for (const part of rel.split('/')) {
+    cur = join(cur, part);
+    if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) throw new Error(`${cur}: символическая ссылка внутри каталога клиента, остановились`);
+  }
 }
 
 // Атомарная запись: временный файл рядом, затем rename. Тот же текст не перезаписывается (повтор безопасен).
@@ -284,6 +293,7 @@ export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
   mkdirSync(siteDir, { recursive: true, mode: 0o755 });
   for (const [rel, content] of files) {
     safeRel(rel);
+    assertNoLinksInside(siteDir, rel);
     (writeFileAtomic(join(siteDir, rel), content) ? written++ : unchanged++);
   }
   mkdirSync(hosts, { recursive: true, mode: 0o755 });
@@ -300,6 +310,7 @@ export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
   for (const rel of prev) {
     try { safeRel(rel); } catch { continue; }
     if (keep.has(rel)) continue;
+    assertNoLinksInside(siteDir, rel);
     const p = join(siteDir, rel);
     if (existsSync(p)) { rmSync(p, { force: true }); removed++; }
     const dir = dirname(p);

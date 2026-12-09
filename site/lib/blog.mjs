@@ -27,8 +27,8 @@ export function parseFrontMatter(text, file = '') {
   return { meta, body: m[2] };
 }
 
-function safeUrl(u) {
-  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/\//.test(u.trim());
+export function safeUrl(u) {
+  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/[\/\\]/.test(u.trim());
 }
 
 export function validDate(iso) {

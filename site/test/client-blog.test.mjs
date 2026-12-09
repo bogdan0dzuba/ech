@@ -1,28 +1,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, lstatSync, readlinkSync, writeFileSync, mkdirSync, cpSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, lstatSync, readlinkSync, writeFileSync, mkdirSync, cpSync, rmSync, symlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic } from '../lib/client-blog.mjs';
+import { parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic, renderClientBlog } from '../lib/client-blog.mjs';
+import { renderMarkdown } from '../lib/blog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const articles = join(root, 'test', 'fixtures', 'client-articles');
 const cssBase = readFileSync(join(root, 'client-assets', 'blog.css'), 'utf8');
 const TODAY = '2026-12-09';
 
-const cfgA = { require_approval: false, client_id: 'c-aaaa1111', name: 'Кухни Тест', host: 'blog.kuhni-test.ru', site_url: 'https://kuhni-test.ru', metrika_id: '12345678', description: 'Статьи о выборе кухни.' };
-const cfgB = { require_approval: false, client_id: 'c-bbbb2222', name: 'Окна Тест', host: 'blog.okna-test.ru', site_url: 'https://okna-test.ru' };
+const cfgA = { client_id: 'c-aaaa1111', name: 'Кухни Тест', host: 'blog.kuhni-test.ru', site_url: 'https://kuhni-test.ru', metrika_id: '12345678', description: 'Статьи о выборе кухни.' };
+const cfgB = { client_id: 'c-bbbb2222', name: 'Окна Тест', host: 'blog.okna-test.ru', site_url: 'https://okna-test.ru' };
 const tmp = () => mkdtempSync(join(tmpdir(), 'echo-cblog-'));
 const read = (...p) => readFileSync(join(...p), 'utf8');
 function walk(dir, acc = []) {
   for (const f of readdirSync(dir)) { const p = join(dir, f); statSync(p).isDirectory() ? walk(p, acc) : acc.push(p); }
   return acc;
 }
+// Карта согласования для тестов: хеши всех файлов каталога (в рабочем пути карту дает кабинет, не файл настроек).
+function approveAll(dir, acc = {}) {
+  for (const f of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, f.name);
+    if (f.isDirectory()) approveAll(p, acc);
+    else if (f.name.endsWith('.md')) acc[f.name.replace(/\.md$/, '').replace(/^\d+-/, '')] = createHash('sha256').update(readFileSync(p, 'utf8')).digest('hex');
+  }
+  return acc;
+}
 function run(rawCfg, dir = articles, out = tmp(), today = TODAY) {
-  const cfg = parseClientConfig(rawCfg);
+  const cfg = parseClientConfig({ approved: approveAll(dir), ...rawCfg });
   const { posts, skipped } = loadClientPosts(dir, cfg, today);
   const res = publishClientBlog(cfg, posts, { root: out, today, cssBase });
   return { cfg, posts, skipped, res, out, site: join(out, 'sites', cfg.clientId) };
@@ -123,7 +133,7 @@ test('изоляция: у клиентов свои каталоги, свои 
   assert.equal(readlinkSync(join(out, 'hosts', 'blog.okna-test.ru')), '../sites/c-bbbb2222');
   // клиент B пытается занять host клиента A: отказ, ничего нового не записано
   const before = walk(out).sort();
-  assert.throws(() => run({ ...cfgB, host: 'blog.kuhni-test.ru' }, emptyDir, out), /другому клиенту|занят/);
+  assert.throws(() => run({ ...cfgB, host: 'blog.kuhni-test.ru', site_url: 'https://kuhni-test.ru' }, emptyDir, out), /другому клиенту|занят/);
   assert.deepEqual(walk(out).sort(), before);
   assert.equal(readlinkSync(join(out, 'hosts', 'blog.kuhni-test.ru')), '../sites/c-aaaa1111');
   // изменение блога A не трогает файлы B
@@ -157,27 +167,60 @@ test('снятая статья удаляется при следующей в�
   assert.doesNotMatch(read(second.site, 'sitemap.xml'), /materialy-fasadov/);
 });
 
-test('нет карты согласованных статей: выгрузка не стартует (ничего не публикуется молча)', () => {
-  const { require_approval, ...noFlag } = cfgA;
-  assert.throws(() => parseClientConfig(noFlag), /approved: нужна карта/);
-  const none = run({ ...noFlag, approved: {} });
+test('нет карты согласованных статей: настройки отклоняются, обойти флагом в JSON нельзя', () => {
+  assert.throws(() => parseClientConfig(cfgA), /approved: нужна карта/);
+  assert.throws(() => parseClientConfig({ ...cfgA, require_approval: false }), /approved: нужна карта/);
+  const none = run({ ...cfgA, approved: {} });
   assert.equal(none.posts.length, 0);
-  assert.equal(none.skipped.length, 2);
   assert.doesNotMatch(read(none.site, 'index.html'), /kak-vybrat-kuhnyu/);
 });
 
-test('согласованные статьи: публикуется только текст с совпавшим sha256', () => {
+test('согласованные статьи: публикуется только текст с совпавшим sha256, остальные пропускаются без разбора', () => {
   const file = join(articles, '2026-12', '01-kak-vybrat-kuhnyu.md');
   const sha = createHash('sha256').update(readFileSync(file, 'utf8')).digest('hex');
   const ok = run({ ...cfgA, approved: { 'kak-vybrat-kuhnyu': sha } });
   assert.deepEqual(ok.posts.map((p) => p.slug), ['kak-vybrat-kuhnyu']);
-  assert.deepEqual(ok.skipped.map((s) => s.slug), ['materialy-fasadov']);
+  assert.ok(ok.skipped.some((s) => s.slug === 'materialy-fasadov'));
   const changed = run({ ...cfgA, approved: { 'kak-vybrat-kuhnyu': 'a'.repeat(64) } });
   assert.equal(changed.posts.length, 0);
 });
 
+test('неодобренная статья с ошибкой формата не останавливает выгрузку одобренных', () => {
+  const dir = tmp();
+  mkdirSync(join(dir, '2026-12'));
+  cpSync(join(articles, '2026-12', '01-kak-vybrat-kuhnyu.md'), join(dir, '2026-12', '01-kak-vybrat-kuhnyu.md'));
+  writeFileSync(join(dir, '2026-12', '02-plohaya.md'), '---\ntitle: "Коротко"\ndescription: "x"\ndate: 2026-12-01\nstatus: published\n---\nТекст');
+  const ok = run({ ...cfgA, approved: { 'kak-vybrat-kuhnyu': approveAll(dir)['kak-vybrat-kuhnyu'] } }, dir);
+  assert.deepEqual(ok.posts.map((p) => p.slug), ['kak-vybrat-kuhnyu']);
+  assert.deepEqual(ok.skipped.map((x) => x.slug), ['plohaya']);
+});
+
+test('порядок записи: страницы статей раньше списка и sitemap', () => {
+  const cfg = parseClientConfig({ ...cfgA, approved: approveAll(articles) });
+  const { posts } = loadClientPosts(articles, cfg, TODAY);
+  const keys = [...renderClientBlog(cfg, posts, { today: TODAY, cssBase }).keys()];
+  assert.ok(keys.indexOf('kak-vybrat-kuhnyu/index.html') < keys.indexOf('index.html'));
+  assert.ok(keys.indexOf('index.html') < keys.indexOf('sitemap.xml'));
+});
+
+test('ссылка внутри каталога клиента: запись и удаление за его пределы не идут', () => {
+  const out = tmp();
+  const first = run(cfgA, articles, out);
+  const victim = tmp();
+  rmSync(join(first.site, 'kak-vybrat-kuhnyu'), { recursive: true });
+  symlinkSync(victim, join(first.site, 'kak-vybrat-kuhnyu'));
+  assert.throws(() => run(cfgA, articles, out), /символическая ссылка/);
+  assert.deepEqual(readdirSync(victim), []);
+});
+
+test('ссылка вида /\\evil.ru в статье не становится ссылкой', () => {
+  const h = renderMarkdown('[x](/\\evil.ru) и [y](//evil.ru) и [z](/ok/)');
+  assert.doesNotMatch(h, /evil\.ru"/);
+  assert.match(h, /href="\/ok\/"/);
+});
+
 test('настройки: проверка host, client_id, счетчика, цвета', () => {
-  const bad = (patch, re) => assert.throws(() => parseClientConfig({ ...cfgA, ...patch }), re);
+  const bad = (patch, re) => assert.throws(() => parseClientConfig({ ...cfgA, approved: {}, ...patch }), re);
   bad({ host: 'kuhni-test.ru' }, /поддомен/);               // корень сайта клиента не занимаем
   bad({ host: 'Blog.Kuhni-Test.ru' }, /маленькими/);
   bad({ host: '10.0.0.1' }, /поддомен|IP/);
@@ -185,6 +228,9 @@ test('настройки: проверка host, client_id, счетчика, ц
   bad({ host: 'echo-ai.tech' }, /поддомен|заняты/);
   bad({ host: 'blog..ru' }, /поддомен/);
   bad({ host: 'www.kuhni-test.ru' }, /www/);
+  bad({ host: 'blog.sberbank.ru' }, /принадлежать сайту клиента/);   // чужой домен
+  bad({ host: 'kuhni-test.msk.ru' }, /принадлежать сайту клиента/);  // корень в зоне третьего уровня
+  bad({ site_url: undefined }, /site_url/);
   bad({ client_id: '../etc' }, /client_id/);
   bad({ client_id: 'A/B' }, /client_id/);
   bad({ client_id: '' }, /client_id/);
@@ -193,7 +239,7 @@ test('настройки: проверка host, client_id, счетчика, ц
   bad({ site_url: 'javascript:alert(1)' }, /site_url/);
   bad({ name: '<b>x</b>' }, /name/);
   bad({ approved: { 'a b': 'x' } }, /approved/);
-  assert.equal(parseClientConfig({ ...cfgA, metrika_id: 12345678 }).metrikaId, '12345678');
+  assert.equal(parseClientConfig({ ...cfgA, approved: {}, metrika_id: 12345678 }).metrikaId, '12345678');
 });
 
 test('экранирование: имя клиента с кавычками и & не ломает страницу', () => {
@@ -223,7 +269,7 @@ test('дубль slug в разных месяцах останавливает 
 test('права: каталоги 0755 и файлы 0644 даже при umask 077 запускающего', () => {
   const out = tmp();
   const cfgFile = join(tmp(), 'client.json');
-  writeFileSync(cfgFile, JSON.stringify(cfgA));
+  writeFileSync(cfgFile, JSON.stringify({ ...cfgA, approved: approveAll(articles) }));
   execFileSync('sh', ['-c', 'umask 077; exec node "$0" --config "$1" --articles "$2" --out "$3" --today "$4"', join(root, 'client-blog.mjs'), cfgFile, articles, out, TODAY]);
   const site = join(out, 'sites', 'c-aaaa1111');
   for (const d of [join(out, 'sites'), site, join(site, 'kak-vybrat-kuhnyu'), join(out, 'hosts')]) assert.equal(statSync(d).mode & 0o777, 0o755, d);
@@ -233,7 +279,7 @@ test('права: каталоги 0755 и файлы 0644 даже при umask
 test('CLI: полный проход и повтор; ошибки дают код 1', () => {
   const out = tmp();
   const cfgFile = join(tmp(), 'client.json');
-  writeFileSync(cfgFile, JSON.stringify(cfgA));
+  writeFileSync(cfgFile, JSON.stringify({ ...cfgA, approved: approveAll(articles) }));
   const args = ['--config', cfgFile, '--articles', articles, '--out', out, '--today', TODAY];
   const r1 = execFileSync('node', [join(root, 'client-blog.mjs'), ...args], { encoding: 'utf8' });
   assert.match(r1, /статей 2, записано файлов 7/);

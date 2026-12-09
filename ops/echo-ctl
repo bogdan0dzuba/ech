@@ -1,0 +1,210 @@
+#!/bin/bash
+# Управление службой API Echo AI с правами root. Запускается через sudo пользователем echo-deploy (workflow «Запуск API»).
+# Правило sudo без аргументов (sudo-rs не понимает шаблоны, решение 27): команды и аргументы строго проверяет этот скрипт.
+# Команды:
+#   status                   состояние: служба, копии, миграции, имена переменных (значения секретов не печатаются)
+#   api-install SHA          виртуальное окружение из wheelhouse релиза, только wheel с проверкой хэшей, без сети
+#   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
+#   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
+#   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
+#   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
+#   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
+#   backup-run | backup-verify
+set +x
+set -Eeuo pipefail
+umask 027
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+ROOT=/opt/echo
+ETC=/etc/echo
+VENVS=$ROOT/venvs
+BACKUP=$ROOT/bin/echo-backup
+BKDIR=/var/backups/echo
+FLAG=/var/lib/echo/api-enabled
+SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
+LOGDIR=/var/log/echo
+LOG=$LOGDIR/ctl.log
+
+install -d -m 0750 -o root -g root "$LOGDIR"
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
+die() { log "ОШИБКА: $*"; exit 1; }
+[[ $(id -u) -eq 0 ]] || die "нужен root"
+install -d -m 0700 -o root -g root /run/echo   # каталог только root: чужой пользователь не подложит файл блокировки
+exec 8>/run/echo/echo-ctl.lock
+flock -w 900 8 || die "другая команда echo-ctl еще выполняется"
+
+check_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || die "неверный идентификатор релиза"; }
+release_api() {  # печатает каталог api релиза после проверок
+  local id=$1 dir=$ROOT/releases/$1
+  check_sha "$id"
+  [[ -d "$dir" && ! -L "$dir" && "$(realpath -e -- "$dir")" == "$ROOT/releases/$id" ]] || die "релиз $id не найден"
+  [[ -d "$dir/api/echo_api" && -d "$dir/api/migrations" && -f "$dir/api/alembic.ini" && -f "$dir/api/requirements.lock" && -d "$dir/api/wheelhouse" ]] \
+    || die "в релизе нет api (echo_api, migrations, alembic.ini, requirements.lock, wheelhouse)"
+  [[ -z "$(find "$dir/api" -type l -print -quit)" ]] || die "в api релиза есть симлинки"
+  printf '%s' "$dir/api"
+}
+# B1: каталог релиза пишет echo-deploy, а pip работал бы от root. Поэтому: снимок api релиза в каталог root, проверка снимка
+# (только обычные файлы, wheelhouse только *.whl, в requirements.lock только закрепленные пакеты с хэшами, без опций pip),
+# сборка окружения от пользователя nobody, root только переносит готовый каталог.
+snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
+  local api=$1 dest=$2 line n=0
+  mkdir -p "$dest"
+  # Быстрый отказ по исходному каталогу; обязательной остается проверка снимка ниже (источник пишет echo-deploy, возможна гонка).
+  [[ -z "$(find "$api/echo_api" "$api/migrations" "$api/wheelhouse" "$api/alembic.ini" "$api/requirements.lock" ! -type f ! -type d -print -quit)" ]] || die "в api релиза есть не обычные файлы (ссылки или устройства)"
+  tar -C "$api" -cf - echo_api migrations alembic.ini requirements.lock wheelhouse | tar -C "$dest" --no-same-owner --no-same-permissions -xf -
+  chown -R root:root "$dest"; chmod -R u+rwX,go+rX,go-w "$dest"
+  [[ -z "$(find "$dest" ! -type f ! -type d -print -quit)" ]] || die "в api релиза есть не обычные файлы (ссылки или устройства)"
+  [[ -z "$(find "$dest/wheelhouse" -mindepth 1 \( -type d -o ! -name '*.whl' \) -print -quit)" ]] || die "в wheelhouse допустимы только файлы *.whl"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n+1))
+    [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" =~ ^[A-Za-z0-9._-]+(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.!+_-]+\ \\$ ]] && continue
+    [[ "$line" =~ ^[[:space:]]+--hash=sha256:[0-9a-f]{64}(\ \\)?$ ]] && continue
+    die "requirements.lock, строка $n: допустимы только name==версия и --hash=sha256 (опции pip запрещены)"
+  done < "$dest/requirements.lock"
+  [[ "$(<"$dest/requirements.lock")" == *'--hash=sha256:'* ]] || die "в requirements.lock нет хэшей"
+}
+lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
+  sha256sum "$1/requirements.lock" | cut -c1-40
+}
+db_url() {
+  local line
+  [[ -f $ETC/database.env && ! -L $ETC/database.env ]] || die "нет $ETC/database.env"
+  IFS= read -r line < "$ETC/database.env"
+  [[ "$line" =~ ^DATABASE_URL=postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || die "неожиданный формат database.env"
+  printf '%s' "${line#DATABASE_URL=}"
+}
+run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от пользователя echo, пароль базы только в окружении процесса
+  local vid=$1 apidir=$2 url; shift 2
+  url=$(db_url)   # отдельной строкой: ошибка формата останавливает скрипт, а не уходит в пустую переменную
+  DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
+    runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
+}
+
+cmd=${1:-}
+case "$cmd" in
+  status)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    echo "== служба"
+    echo "echo-api: active=$(systemctl is-active echo-api.service 2>&1 || true) enabled=$(systemctl is-enabled echo-api.service 2>&1 || true) флаг-запуска=$([[ -f $FLAG ]] && echo есть || echo нет)"
+    echo "== окружение (только имена)"
+    for f in api.env api-public.env token.env database.env backup.env; do
+      if [[ -f $ETC/$f ]]; then printf '%s %s: %s\n' "$(stat -c '%U:%G %a' "$ETC/$f")" "$f" "$(cut -d= -f1 "$ETC/$f" | grep -v '^#' | tr '\n' ' ')"; else echo "нет $f"; fi
+    done
+    echo "== несекретные настройки (значения)"
+    [[ -f $ETC/api-public.env ]] && cat "$ETC/api-public.env" || echo "нет"
+    echo "== копии"
+    for f in last-ok remote-ok restore-verified key-confirmed; do
+      if [[ -f $BKDIR/$f ]]; then printf '%s: %s\n' "$f" "$(sed 's/ db_sha256=.*//' "$BKDIR/$f")"; else echo "$f: нет"; fi
+    done
+    echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
+    echo "== релиз и окружение python"
+    sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
+    echo "текущий релиз: ${sha:-нет}"
+    vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
+    if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
+      echo "== миграции (alembic current)"
+      run_py_as_echo "$vid" "$ROOT/releases/$sha/api" -m alembic current 2>&1 | grep -E '^[0-9a-f]+' || echo "нет данных"
+    fi ;;
+  api-install)
+    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    sha=$2; api=$(release_api "$sha")
+    umask 022   # окружение должна читать служба (пользователь echo)
+    install -d -m 0755 -o root -g root "$VENVS"
+    work=$(mktemp -d "$VENVS/.work.XXXXXX"); trap 'rm -rf -- "$work"' EXIT
+    chmod 755 "$work"
+    snapshot_api "$api" "$work/src"
+    vid=$(lock_id "$work/src")
+    if [[ ! -x $VENVS/$vid/bin/python ]]; then
+      nb=$(id -gn nobody)
+      install -d -m 0755 -o nobody -g "$nb" "$work/build"
+      runuser -u nobody -- python3 -m venv "$work/build/venv"
+      # Только готовые wheel из снимка и проверка хэшей; сеть не используется; от непривилегированного пользователя.
+      runuser -u nobody -- env -i HOME=/nonexistent PATH=/usr/bin:/bin "$work/build/venv/bin/python" -I -m pip install \
+        --no-index --only-binary=:all: --require-hashes --no-input --no-cache-dir --disable-pip-version-check \
+        --find-links "$work/src/wheelhouse" -r "$work/src/requirements.lock" >/dev/null
+      chown -R root:root "$work/build/venv"
+      rm -rf -- "${VENVS:?}/${vid:?}"; mv -T "$work/build/venv" "$VENVS/$vid"
+    fi
+    # Проверка: приложение импортируется. Код релиза выполняется только от пользователя echo и без секретов, не от root.
+    imp=$(runuser -u echo -- env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 "$VENVS/$vid/bin/python" -I -c "import sys; sys.path.insert(0, '$api'); import echo_api.main" 2>&1) \
+      || { printf '%s\n' "$imp" | tail -5 >&2; die "приложение релиза не импортируется"; }
+    # Служба сама выбирает окружение по requirements.lock текущего релиза (echo-api.service). Не удаляем окружения
+    # текущего и предыдущего релиза и только что собранное; остальные старше четырех штук.
+    keep=" $vid "
+    for r in "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" "$(cat "$ROOT/previous" 2>/dev/null || true)"; do
+      if [[ "$r" =~ ^[0-9a-f]{40}$ && -f $ROOT/releases/$r/api/requirements.lock ]]; then keep+="$(lock_id "$ROOT/releases/$r/api") "; fi
+    done
+    ls -1dt "$VENVS"/*/ 2>/dev/null | tail -n +5 | while read -r d; do
+      d=${d%/}; b=$(basename "$d")
+      if [[ "$b" =~ ^[0-9a-f]{40}$ && "$keep" != *" $b "* ]]; then rm -rf -- "$d"; fi
+    done
+    log "api-install $sha: окружение $vid готово" ;;
+  api-start)
+    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
+    [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "запускать можно только текущий релиз (deploy-switch status)"
+    [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
+    "$BACKUP" gate || die "условия копий не выполнены: запуск запрещен (решение 21)"
+    run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -q '(head)' || die "миграции не на head: сначала migrate $sha"
+    install -m 0644 -o root -g root /dev/null "$FLAG"
+    systemctl restart echo-api.service
+    log "api-start $sha: разрешение выдано, служба перезапущена" ;;
+  api-stop)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    rm -f -- "$FLAG"
+    systemctl stop echo-api.service
+    log "api-stop: служба остановлена, разрешение на запуск снято (обратно: api-start после проверки причины)" ;;
+  migrate)
+    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
+    [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
+    [[ -x $BACKUP && -f $ETC/backup.env ]] || die "резервное копирование не настроено: миграции запрещены (решение 21)"
+    "$BACKUP" gate || die "нет отметки проверенного восстановления для текущего ключа age: миграции запрещены (решение 21)"
+    log "migrate $sha: свежая копия перед миграцией"
+    "$BACKUP" run
+    "$BACKUP" verify-remote
+    before=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -oE '^[0-9a-f]+' | tail -1 || true)
+    log "migrate $sha: ревизия до: ${before:-нет}"
+    run_py_as_echo "$vid" "$api" -m alembic upgrade head 2>&1 | sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' | tee -a "$LOG" >&2
+    after=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -oE '^[0-9a-f]+' | tail -1 || true)
+    [[ -n "$after" ]] || die "после миграции ревизия не определена"
+    run_py_as_echo "$vid" "$api" -m alembic check >/dev/null 2>&1 || log "ПРЕДУПРЕЖДЕНИЕ: alembic check нашел расхождение модели и схемы"
+    log "migrate $sha: ревизия после: $after"
+    install -m 0644 -o root -g root /dev/null "$FLAG"   # службе API разрешен запуск только после миграций
+    echo "ревизия=$after" ;;
+  sync-env)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
+    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM "
+    tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
+    declare -A seen=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+      n=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+      [[ "$allowed" == *" $n "* ]] || continue   # Вордстат, PageSpeed и прочее службе не передаются (решение 30)
+      [[ "$v" =~ ^[A-Za-z0-9._@:+/=~-]{1,300}$ ]] || die "значение $n содержит недопустимые символы"
+      [[ -z "${seen[$n]:-}" ]] || die "имя $n повторяется в secrets.env"
+      seen[$n]=1; printf '%s=%s\n' "$n" "$v" >> "$tmp"
+    done < "$SECRETS_SRC"
+    for n in YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY; do [[ -n "${seen[$n]:-}" ]] || die "в secrets.env нет обязательного $n (api.env не изменен)"; done
+    install -T -m 0640 -o root -g echo "$tmp" "$ETC/api.env"
+    log "sync-env: api.env записан, имена: ${!seen[*]}" ;;
+  set-public)
+    [[ $# -eq 2 ]] || die "нужно имя настройки"
+    name=$2
+    IFS= read -r value || true
+    case "$name" in
+      ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
+      ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую" ;;
+      ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): до роли super_admin (#65) по нему нельзя давать права через CI" ;;
+      *) die "имя не из белого списка" ;;
+    esac
+    tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
+    { [[ -f $ETC/api-public.env ]] && grep -v "^$name=" "$ETC/api-public.env" || true; printf '%s=%s\n' "$name" "$value"; } > "$tmp"
+    install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
+    log "set-public: $name=$value" ;;
+  backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
+  backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify" ;;
+esac

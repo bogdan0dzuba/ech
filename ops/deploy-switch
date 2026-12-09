@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Переключение релиза Echo AI. Запускается через sudo пользователем echo-deploy.
 # Команды: switch <40 hex sha> | rollback | status. Код релиза не выполняется.
 set -Eeuo pipefail
@@ -7,13 +7,15 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 ROOT=/opt/echo
 LOGDIR=/var/log/echo
+LOCKDIR=/run/echo
 LOG=$LOGDIR/switch.log
 install -d -m 0750 -o root -g root "$LOGDIR"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
 
-exec 9>/run/lock/echo-deploy-switch.lock
+install -d -m 0700 -o root -g root "$LOCKDIR"   # каталог только root: чужой пользователь не подложит файл блокировки
+exec 9>"$LOCKDIR/deploy-switch.lock"
 flock -w 60 9 || die "другое переключение еще выполняется"
 
 current_id() {

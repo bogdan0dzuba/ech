@@ -6,7 +6,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/releases" "$T/run"
 sed -e "s#^ROOT=/opt/echo#ROOT=$T#" -e "s#^LOGDIR=/var/log/echo#LOGDIR=$T/log#" \
     -e "s#install -d -m 0750 -o root -g root#install -d -m 0750#" \
-    -e "s#/run/lock/echo-deploy-switch.lock#$T/run/lock#" "$here/deploy-switch" > "$T/ds"
+    -e "s#^LOCKDIR=.*#LOCKDIR=$T/run#" -e "s#install -d -m 0700 -o root -g root#install -d -m 0700#" "$here/deploy-switch" > "$T/ds"
 chmod +x "$T/ds"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40}); C=$(printf 'c%.0s' {1..40})
 for id in $A $B $C; do mkdir -p "$T/releases/$id/site"; echo "$id" > "$T/releases/$id/site/index.html"; done

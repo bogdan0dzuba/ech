@@ -44,7 +44,8 @@ export async function walk(label, contextOpts, scenarios) {
         // давали гонку: второй переход мог начаться раньше, чем демо-API сохранил состояние (ломалось под нагрузкой).
         start: async (scenario, path = "/") => {
           await page.goto(`${BASE}${path}${path.includes("?") ? "&" : "?"}mock=${scenario}&mock_login=1`);
-          await page.locator(".app, .login").first().waitFor();
+          // Демо-вход выполняется при создании API, поэтому ждем кабинет, а не экран входа.
+          await page.locator(".app").waitFor();
         },
       };
       try {
@@ -65,9 +66,22 @@ import { scenarios as all } from "./scenarios.mjs";
 
 // Отладка: ONLY=revoke,member (через запятую) и DEVICE=desktop|iphone13 запускают часть сценариев, REPEAT=N повторяет.
 const only = process.env.ONLY?.split(",").filter(Boolean);
+const unknown = (only ?? []).filter((n) => !(n in all));
+if (unknown.length) {
+  console.error(`e2e: нет сценариев: ${unknown.join(", ")}. Есть: ${Object.keys(all).join(", ")}`);
+  process.exit(2);
+}
 const scenarios = only ? Object.fromEntries(Object.entries(all).filter(([n]) => only.includes(n))) : all;
 const device = process.env.DEVICE;
-const repeat = Number(process.env.REPEAT ?? 1);
+if (device && !["desktop", "iphone13"].includes(device)) {
+  console.error(`e2e: DEVICE должен быть desktop или iphone13, а не «${device}»`);
+  process.exit(2);
+}
+const repeat = process.env.REPEAT === undefined ? 1 : Number(process.env.REPEAT);
+if (!Number.isInteger(repeat) || repeat < 1) {
+  console.error(`e2e: REPEAT должен быть целым числом от 1, а не «${process.env.REPEAT}»`);
+  process.exit(2);
+}
 
 for (let i = 0; i < repeat; i++) {
   if (!device || device === "desktop") await walk("desktop", { viewport: { width: 1360, height: 900 } }, scenarios);

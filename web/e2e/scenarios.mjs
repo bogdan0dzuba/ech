@@ -43,6 +43,7 @@ export const scenarios = {
   async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/connect");
     await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
+    check(await page.getByRole("link", { name: "Подключение" }).first().isVisible(), "в меню есть «Подключение»");
     await noOverflow("шаг сайт");
     await noYo("шаг сайт");
     await shot("5-connect-site");

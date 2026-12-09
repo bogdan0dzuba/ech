@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access
 from echo_api import yandex_oauth as y
-from echo_api.config import CONSENT_KINDS, Settings, normalize_login
+from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.models import (
     AppUser,
     Client,
@@ -83,11 +83,12 @@ log = logging.getLogger("echo_api.auth")
 
 
 def _is_owner(settings: Settings, login: str) -> bool:
-    return bool(settings.owner_login) and normalize_login(login) == settings.owner_login
+    return access.is_owner_login(settings, login)
 
 
-def _ensure_super_admin(db: Session, user: AppUser):
-    """Владелец (логин из ECHO_SUPERADMIN_YANDEX_LOGIN, решение 29) получает роль super_admin, если ее ни у кого нет.
+def _ensure_super_admin(db: Session, user: AppUser, source: str):
+    """Владелец (логин из ECHO_SUPERADMIN_YANDEX_LOGIN, решение 29, без нее хэш OWNER_YANDEX_LOGIN_SHA256, решение 53)
+    получает роль super_admin, если ее ни у кого нет.
 
     Роль привязывается к человеку (yandex_uid), а не к логину: смена переменной не передает роль другому. Передать
     роль можно только правкой базы на сервере (команды echo-admin пока нет, Issue #65). Выдача пишется в журнал.
@@ -99,10 +100,12 @@ def _ensure_super_admin(db: Session, user: AppUser):
     if other is not None:
         log.warning("Роль super_admin уже у другого пользователя: владелец не повышен")
         return
+    previous = user.platform_role
     user.platform_role = "super_admin"
     db.flush()
     db.add(PlatformAuditLog(actor_user_id=user.id, actor_role="system", action="role.grant_super_admin",
-                            object_id=str(user.id), detail={"reason": "owner_login", "previous": "client"}))
+                            object_id=str(user.id),
+                            detail={"reason": "owner_login", "source": source, "previous": previous}))
     log.info("Владелец получил роль super_admin")
 
 
@@ -174,7 +177,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             _adopt_owner_client(db, user)
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
-            _ensure_super_admin(db, user)
+            _ensure_super_admin(db, user, settings.owner_login_source)
         access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:

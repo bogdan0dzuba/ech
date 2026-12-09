@@ -497,3 +497,20 @@ def test_too_long_login_from_yandex_is_refused_not_500(boss, db, gw):
     boss.put("/api/admin/signup", json={"mode": "open"}, headers=H)
     _, resp = login_as(gw, "9009", "x" * 300)
     assert errors(resp) == ["oauth_failed"]
+
+
+def test_owner_by_code_hash_gets_super_admin_on_existing_account_with_closed_signup(db, gw, web, monkeypatch):
+    """Решение 53 поверх 52: владелец без переменной (по хэшу из кода) уже зарегистрирован; при закрытой регистрации
+    он входит и получает super_admin. Новую регистрацию хэш не открывает (это проверяет test_owner_from_code)."""
+    from echo_api import config
+
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+    monkeypatch.delenv("ECHO_SUPERADMIN_YANDEX_LOGIN", raising=False)
+    monkeypatch.setattr(config, "OWNER_YANDEX_LOGIN_SHA256", "")
+    gw.info = y.YandexUser("7001", "Owner.Test", "Владелец")
+    assert errors(sign_in(web)) is None  # аккаунт создан, пока владелец не был известен
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    monkeypatch.setattr(config, "OWNER_YANDEX_LOGIN_SHA256", config.login_sha256("owner-test"))
+    c = TestClient(app, follow_redirects=False)
+    assert errors(sign_in(c)) is None
+    assert c.get("/api/me").json()["platform_role"] == "super_admin"

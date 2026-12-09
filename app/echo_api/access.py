@@ -11,13 +11,14 @@
 3. по режиму: open всем; allowlist тем, кто в списке кабинета или в ECHO_SIGNUP_ALLOWLIST; closed никому.
 Режим из кабинета (platform_setting.signup_mode) важнее ECHO_SIGNUP; пока его не меняли, действует окружение.
 """
+import hmac
 import re
 from datetime import timedelta
 
 from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
-from echo_api.config import Settings, normalize_login
+from echo_api.config import Settings, login_sha256, normalize_login
 from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformAuditLog, PlatformSetting, now
 
 MODES = ("closed", "allowlist", "open")
@@ -140,7 +141,18 @@ def active_invites(db: Session, keys, lock=False) -> list[AccessGrant]:
     return list(db.scalars(query.with_for_update() if lock else query))
 
 
+def is_owner_login(settings: Settings, login: str) -> bool:
+    """Владелец: логин из ECHO_SUPERADMIN_YANDEX_LOGIN, а без переменной хэш из кода (решение 53). Одна проверка
+    для входа (auth_service) и для допуска регистрации."""
+    if settings.owner_login:
+        return normalize_login(login) == settings.owner_login
+    return bool(settings.owner_login_sha256) and hmac.compare_digest(login_sha256(login), settings.owner_login_sha256)
+
+
 def is_owner(settings: Settings, keys) -> bool:
+    """Для допуска регистрации владелец только по переменной сервера ECHO_SUPERADMIN_YANDEX_LOGIN: хэш из кода
+    регистрацию не открывает (решение 53, test_code_login_does_not_open_signup). Аккаунт владельца уже есть, так что
+    вход ему это не закрывает; новый владелец без переменной проходит обычный режим регистрации."""
     return bool(settings.owner_login) and ("ya:" + settings.owner_login) in keys
 
 

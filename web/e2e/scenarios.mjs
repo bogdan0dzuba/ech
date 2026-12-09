@@ -84,12 +84,17 @@ export const scenarios = {
     await start("connected");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) {
-      await page.getByRole("button", { name: "Открыть меню" }).click();
-      await page.getByRole("dialog").getByRole("button", { name: "Выйти" }).click();
-    } else {
-      await page.locator(".side").getByRole("button", { name: "Выйти" }).click();
-    }
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    // «Выйти» теперь в меню аккаунта: кнопка с именем, пункты «Настройки аккаунта» и «Выйти»
+    const acct = nav.getByRole("button", { name: /Иван/ });
+    await acct.click();
+    check((await acct.getAttribute("aria-expanded")) === "true", "меню аккаунта открыто (aria-expanded)");
+    await page.getByRole("menuitem", { name: "Настройки аккаунта" }).waitFor();
+    await page.keyboard.press("Escape");
+    check((await page.getByRole("menu").count()) === 0, "Escape закрывает меню аккаунта");
+    await acct.click();
+    await page.getByRole("menuitem", { name: "Выйти" }).click();
     await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
     check(page.url().endsWith("/login"), "после выхода экран входа");
   },
@@ -97,7 +102,7 @@ export const scenarios = {
   async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/connect");
     await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
-    check(await page.getByRole("link", { name: "Подключение" }).first().isVisible(), "в меню есть «Подключение»");
+    check(await page.getByRole("link", { name: "Интеграции" }).first().isVisible(), "в меню есть «Интеграции»");
     await noOverflow("шаг сайт");
     await noYo("шаг сайт");
     await shot("5-connect-site");
@@ -274,7 +279,8 @@ export const scenarios = {
 
   async brief({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/brief");
-    await page.getByRole("heading", { name: "Бриф о компании" }).waitFor();
+    // Заголовок одинаковый у загрузки и готового экрана: ждем само поле формы.
+    await page.locator("#f-company").waitFor();
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор").count()) >= 8, "облачные поля помечены");
     await noOverflow("бриф");
@@ -289,7 +295,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Сохранить раздел" }).first().click();
     await page.getByText("Сохранено: О компании").waitFor();
     await page.reload();
-    await page.getByRole("heading", { name: "Бриф о компании" }).waitFor();
+    await page.locator("#f-company").waitFor();
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
     check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");
@@ -341,8 +347,8 @@ export const scenarios = {
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    check(await nav.getByRole("group", { name: "Админка" }).isVisible(), "админ видит блок «Админка»");
-    check(await nav.getByRole("group", { name: "Админка" }).getByText("Админ", { exact: true }).isVisible(), "у блока есть значок «Админ»");
+    check(await nav.getByRole("group", { name: "Управление · для админов" }).isVisible(), "админ видит блок «Управление · для админов»");
+    check((await nav.getByText("Админка").count()) === 0, "слова «Админка» в меню нет");
     await nav.getByRole("link", { name: "Ключи ИИ" }).click();
     await page.getByRole("heading", { name: "Ключи ИИ" }).waitFor();
     check(page.url().endsWith("/admin/ai-keys"), "пункт меню ведет на /admin/ai-keys");
@@ -553,7 +559,7 @@ export const scenarios = {
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
     check((await nav.getByRole("link", { name: "Ключи ИИ" }).count()) === 0, "клиент не видит пункт «Ключи ИИ»");
-    check((await nav.getByRole("group", { name: "Админка" }).count()) === 0, "клиент не видит блок «Админка»");
+    check((await nav.getByRole("group", { name: "Управление · для админов" }).count()) === 0, "клиент не видит админский блок");
     check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "клиент не видит «Команда»");
     await go("/admin/ai-keys");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
@@ -567,7 +573,7 @@ export const scenarios = {
 
   async articles({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/articles");
-    await page.getByRole("heading", { name: "Блог" }).waitFor();
+    await page.getByRole("heading", { name: "Статьи", exact: true }).waitFor();
     await page.getByText("2 статьи ждут вашего решения").waitFor();
     check(true, "счетчик статей на утверждение");
     await noOverflow("блог");
@@ -602,7 +608,7 @@ export const scenarios = {
     page.on("response", (r) => { if (r.url().endsWith(".js") || r.url().includes(".tsx") || r.url().includes(".ts?")) scripts.push(r.url()); });
     await start("connected");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check((await page.getByText("Админка").count()) === 0, "клиент не видит пункты админки");
+    check((await page.getByText("Управление · для админов").count()) === 0, "клиент не видит пункты админки");
     await go("/admin/finance");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check(!page.url().includes("/admin"), "клиент с адреса админки уходит на обзор");
@@ -614,17 +620,18 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const mobile = await page.locator(".burger").isVisible();
     if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const group = page.getByRole("group", { name: "Админка" });
+    const group = page.getByRole("group", { name: "Управление · для админов" });
     await group.waitFor();
-    check(await group.getByText("Админ", { exact: true }).isVisible(), "у админки есть значок «Админ», не только цвет");
+    check(await group.getByText("Управление · для админов").isVisible(), "у админского блока есть подпись, не только цвет");
+    const bg = await group.evaluate((el) => getComputedStyle(el).backgroundColor);
+    check(bg === "rgb(233, 236, 243)", `админский блок нейтрально-серый #e9ecf3, а сейчас ${bg}`);
     await group.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
     check(await page.getByText("Нет данных").first().isVisible(), "раздел честно пишет «нет данных»");
     await noOverflow("админка");
     await noYo("админка");
     await shot("14-admin");
-    const color = await page.locator(".admin-page").evaluate((el) => getComputedStyle(el).borderTopColor);
-    check(color === "rgb(180, 83, 9)", `янтарный цвет админки #B45309, а сейчас ${color}`);
+    check((await page.locator(".admin-page, .admin-badge").count()) === 0, "янтарной полосы и значка «Админ» на экране админки нет");
     await go("/admin/users");
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     await go("/admin/neizvestno");
@@ -638,9 +645,11 @@ export const scenarios = {
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await nav.getByRole("link", { name: "Уведомления", exact: true }).click();
+    // «Уведомления» в меню аккаунта внизу слева, рядом с «Настройки аккаунта»
+    await nav.locator(".acct").click();
+    await page.getByRole("menuitem", { name: "Уведомления" }).click();
     await page.getByRole("heading", { name: "Уведомления" }).waitFor();
-    check(page.url().endsWith("/notifications"), "пункт меню ведет на /notifications");
+    check(page.url().endsWith("/notifications"), "пункт меню аккаунта ведет на /notifications");
     const card = page.getByRole("article", { name: /ВентПром: маркетинг/ });
     await card.waitFor();
     check(await card.getByText("Работает").isVisible(), "чат работает");
@@ -701,7 +710,7 @@ export const scenarios = {
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await nav.getByRole("group", { name: "Админка" }).getByRole("link", { name: "Telegram-бот" }).click();
+    await nav.getByRole("group", { name: "Управление · для админов" }).getByRole("link", { name: "Telegram-бот" }).click();
     await page.getByRole("heading", { name: "Telegram-бот" }).waitFor();
     check(page.url().endsWith("/admin/telegram-bot"), "пункт меню ведет на /admin/telegram-bot");
     const bot = page.getByRole("article");

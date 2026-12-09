@@ -1,13 +1,14 @@
-import { useEffect, useState, type ReactElement } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
 import { beginConnect } from "../auth/login";
 import { hasSection } from "../roles";
 import { useApi } from "../api/context";
+import type { Me } from "../api/types";
 import { errorText } from "../errors";
 import { reconnectNotice } from "../setup";
-import { AdminBadge, Banner, DemoTag, Logo, toast } from "../ui/kit";
+import { Banner, DemoTag, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -26,6 +27,12 @@ export const ICONS = {
   log: I("M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"),
   bell: I("M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"),
   key: I("M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"),
+  lock: I("M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3"),
+  chart: I("M4 20V10M10 20V4M16 20v-7M22 20H2"),
+  diag: I("M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3zM9 12l2 2 4-4"),
+  ai: I("M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"),
+  user: I("M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"),
+  out: I("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"),
 };
 
 export interface NavItem {
@@ -40,17 +47,22 @@ export interface NavItem {
   section?: string;
 }
 
-/** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
+/** Разделы клиента. «Настройки» (/settings) в меню нет: вход в них из меню аккаунта. */
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
-  { to: "/articles", label: "Блог", icon: ICONS.blog },
-  { to: "/connect", label: "Подключение", icon: ICONS.plug },
-  { to: "/brief", label: "Бриф", icon: ICONS.brief },
-  { to: "/notifications", label: "Уведомления", icon: ICONS.bell },
-  { to: "/settings", label: "Настройки", icon: ICONS.set, short: "Еще" },
+  { to: "/articles", label: "Статьи", icon: ICONS.blog },
+  { to: "/connect", label: "Интеграции", icon: ICONS.plug },
+  { to: "/brief", label: "О компании", icon: ICONS.brief },
 ];
 
-/** Раздел админки: другой цвет и значок «Админ». Добавляется только для admin и super_admin. */
+/** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */
+const SOON_NAV: { label: string; icon: ReactElement }[] = [
+  { label: "Аналитика", icon: ICONS.chart },
+  { label: "Диагностика", icon: ICONS.diag },
+  { label: "Нейросети", icon: ICONS.ai },
+];
+
+/** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
@@ -58,6 +70,8 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key, section: "ai_keys" },
   { to: "/admin/telegram-bot", label: "Telegram-бот", icon: ICONS.bell, section: "ai_keys" },
 ];
+
+const ADMIN_TITLE = "Управление · для админов";
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
@@ -70,14 +84,21 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           {it.label}
         </NavLink>
       ))}
+      {SOON_NAV.map((it) => (
+        <div key={it.label} className="nav-soon">
+          {it.icon}
+          {it.label}
+          <span className="soon">скоро</span>
+        </div>
+      ))}
       {isAdmin(me.platform_role) && adminItems.length > 0 && (
-        <div className="nav-admin" role="group" aria-label="Админка">
-          <div className="nav-title">
-            <span>Админка</span>
-            <AdminBadge />
+        <div className="adm" role="group" aria-label={ADMIN_TITLE}>
+          <div className="nav-head">
+            {ICONS.lock}
+            {ADMIN_TITLE}
           </div>
           {adminItems.map((it) => (
-            <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => `admin ${isActive ? "active" : ""}`}>
+            <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
               {it.icon}
               {it.label}
             </NavLink>
@@ -107,12 +128,123 @@ export function ReconnectBanner() {
   );
 }
 
+const ROLE_LABEL: Partial<Record<Me["platform_role"], string>> = { admin: "Админ", super_admin: "Суперадмин" };
+
+/** Кнопка аккаунта внизу меню и всплывающее меню над ней: «Настройки аккаунта» и «Выйти». */
+function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSignOut: () => void }) {
+  const me = useMe();
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const popId = useId();
+  const path = useLocation().pathname;
+  const onSettings = path.startsWith("/settings") || path.startsWith("/notifications");
+  const name = me.user.display_name;
+  const ident = me.user.email ?? me.user.yandex_login;
+  const role = ROLE_LABEL[me.platform_role];
+  const letter = (name || ident || "?").trim().charAt(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: Event) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", down);
+    document.addEventListener("touchstart", down);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("touchstart", down);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open) wrap.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [open]);
+
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) button.current?.focus();
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close(true);
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      const items = Array.from(wrap.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+      if (!items.length) return;
+      e.preventDefault();
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+      items[next].focus();
+    }
+  };
+  const onBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
+  };
+
+  return (
+    <div className="acct-wrap" ref={wrap} onKeyDown={onKeyDown} onBlur={onBlur}>
+      {open && (
+        <div className="pop" id={popId} role="menu" aria-label="Меню аккаунта">
+          <div className="pop-head">
+            <b>{name}</b>
+            {ident && <span>{ident}</span>}
+            <span>{me.user.yandex_linked ? `Яндекс ID привязан${me.user.yandex_login && me.user.email ? `: ${me.user.yandex_login}` : ""}` : "Яндекс ID не привязан"}</span>
+          </div>
+          <Link to="/settings" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+            {ICONS.user}
+            Настройки аккаунта
+          </Link>
+          <Link to="/notifications" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+            {ICONS.bell}
+            Уведомления
+          </Link>
+          <hr />
+          <button type="button" role="menuitem" className="it" onClick={() => { setOpen(false); onSignOut(); }}>
+            {ICONS.out}
+            Выйти
+          </button>
+        </div>
+      )}
+      <button ref={button} type="button" className={`acct${onSettings ? " active" : ""}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? popId : undefined} onClick={() => setOpen((v) => !v)}>
+        <span className="ava" aria-hidden="true">{letter}</span>
+        <span className="t">
+          <b>{name}</b>
+          {ident && <span>{ident}</span>}
+          {role && <span>{role}</span>}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function SiteCard() {
+  const me = useMe();
+  return (
+    <div className="site-card">
+      <b>{me.client.name}</b>
+      <span>{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</span>
+    </div>
+  );
+}
+
 export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    if (!menu) return;
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(false);
+    };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [menu]);
   useEffect(() => {
     window.scrollTo(0, 0);
     setMenu(false);
@@ -124,17 +256,11 @@ export default function Layout() {
     <div className="app">
       <aside className="side">
         <Logo to="/" />
-        <div className="project-pill">
-          <b>{project}</b>
-          <span className="mono xs muted">{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</span>
-        </div>
+        <SiteCard />
         <Nav />
-        <div style={{ marginTop: "auto" }} className="stack" >
+        <div className="side-foot">
           {IS_MOCK && <DemoTag label="Демо-режим" />}
-          <span className="xs muted">{[me.user.display_name, me.user.yandex_login ?? me.user.email].filter(Boolean).join(" · ")}</span>
-          <button className="btn sm" onClick={() => void signOut()}>
-            Выйти
-          </button>
+          <AccountMenu onSignOut={() => void signOut()} />
         </div>
       </aside>
       <div className="main">
@@ -161,28 +287,31 @@ export default function Layout() {
             {it.short ?? it.label}
           </NavLink>
         ))}
-        <a
-          href="#menu"
-          onClick={(e) => {
-            e.preventDefault();
-            setMenu(true);
-          }}
-        >
+        <button type="button" onClick={() => setMenu(true)} aria-haspopup="dialog">
           {ICONS.more}Меню
-        </a>
+        </button>
       </nav>
       {menu && (
-        <div className="sheet" role="dialog" aria-modal="true" aria-label="Меню кабинета">
+        <div
+          className="sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Меню кабинета"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setMenu(false);
+          }}
+        >
           <div className="row-between">
             <Logo to="/" />
-            <button className="btn sm" onClick={() => setMenu(false)}>
+            <button className="btn sm" onClick={() => setMenu(false)} autoFocus>
               Закрыть
             </button>
           </div>
+          <SiteCard />
           <Nav onNavigate={() => setMenu(false)} />
-          <button className="btn" onClick={() => void signOut()}>
-            Выйти
-          </button>
+          <div className="side-foot">
+            <AccountMenu onNavigate={() => setMenu(false)} onSignOut={() => void signOut()} />
+          </div>
         </div>
       )}
     </div>

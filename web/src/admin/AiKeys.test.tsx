@@ -77,6 +77,12 @@ describe("экран «Ключи ИИ»", () => {
     expect(key.getAttribute("spellcheck")).toBe("false");
   });
 
+  it("заголовок страницы просто название раздела: значка «Админ» и янтарной полосы нет", async () => {
+    await show(makeApi());
+    expect(screen.getByRole("heading", { name: "Ключи ИИ" }).closest(".page-head")?.textContent).not.toContain("Админ");
+    expect(document.querySelector(".admin-badge, .admin-page")).toBeNull();
+  });
+
   it("карточка короткая: только известное, статус одним словом", async () => {
     await show(makeApi({}, [k1, { ...k1, id: "k2", name: "Запасной", is_primary: false, status: "unchecked", checked_at: null, models_count: null, model_found: null, key_hint: "" }]));
     const a = within(screen.getByRole("article", { name: "Шлюз ИИ" }));

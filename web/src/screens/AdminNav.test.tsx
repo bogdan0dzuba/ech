@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Me } from "../api/types";
@@ -18,8 +19,14 @@ const me = (role: Me["platform_role"], sections: string[] = []): Me => ({
 
 const emailMe: Me = { ...me("client"), user: { id: "u", display_name: "Иван Петров", yandex_login: null, email: "ivan@example.ru", yandex_linked: false } };
 
+function Where() {
+  return <span data-testid="where">{useLocation().pathname}</span>;
+}
+const ADMIN_GROUP = "Управление · для админов";
+
 async function show(role: Me["platform_role"], sections: string[] = ["finance", "audit", "ai_keys"], who: Me = me(role, sections)) {
-  const api = { me: vi.fn().mockResolvedValue(who) } as unknown as Api;
+  const logout = vi.fn().mockResolvedValue(undefined);
+  const api = { me: vi.fn().mockResolvedValue(who), logout } as unknown as Api;
   render(
     <ApiProvider api={api}>
       <SessionProvider>
@@ -28,6 +35,7 @@ async function show(role: Me["platform_role"], sections: string[] = ["finance", 
             <Route element={<RequireAuth />}>
               <Route element={<Layout />}>
                 <Route index element={<span>экран</span>} />
+                <Route path="settings" element={<Where />} />
               </Route>
             </Route>
           </Routes>
@@ -36,6 +44,7 @@ async function show(role: Me["platform_role"], sections: string[] = ["finance", 
     </ApiProvider>,
   );
   await screen.findByText("экран");
+  return { logout };
 }
 
 describe("пункт «Ключи ИИ» в меню", () => {
@@ -43,18 +52,21 @@ describe("пункт «Ключи ИИ» в меню", () => {
     window.scrollTo = vi.fn();
   });
 
-  it("клиент без роли его не видит и блока «Админка» нет", async () => {
+  it("клиент без роли его не видит и админского блока нет", async () => {
     await show("client");
     expect(screen.queryByRole("link", { name: /Ключи ИИ/ })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
-    expect(screen.getAllByRole("link", { name: /Бриф/ }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
+    expect(screen.getAllByRole("link", { name: /О компании/ }).length).toBeGreaterThan(0);
   });
 
   for (const role of ["admin", "super_admin"] as const) {
-    it(`${role} видит его в отдельном блоке «Админка» со значком «Админ»`, async () => {
+    it(`${role} видит его в сером блоке «${ADMIN_GROUP}» с замком, без слова «Админка»`, async () => {
       await show(role);
-      const group = screen.getByRole("group", { name: "Админка" });
-      expect(group.textContent).toContain("Админ");
+      const group = screen.getByRole("group", { name: ADMIN_GROUP });
+      expect(group.textContent).toContain(ADMIN_GROUP);
+      expect(group.querySelector("svg.ico")).toBeTruthy();
+      expect(document.body.textContent).not.toContain("Админка");
+      expect(document.querySelector(".admin-badge")).toBeNull();
       const link = screen.getByRole("link", { name: /Ключи ИИ/ });
       expect(group.contains(link)).toBe(true);
       expect(link.getAttribute("href")).toBe("/admin/ai-keys");
@@ -67,9 +79,9 @@ describe("пункт «Команда» в меню", () => {
     window.scrollTo = vi.fn();
   });
 
-  it("суперадмин видит его в блоке «Админка»", async () => {
+  it("суперадмин видит его в админском блоке", async () => {
     await show("super_admin");
-    const group = screen.getByRole("group", { name: "Админка" });
+    const group = screen.getByRole("group", { name: ADMIN_GROUP });
     const link = screen.getByRole("link", { name: /Команда/ });
     expect(group.contains(link)).toBe(true);
     expect(link.getAttribute("href")).toBe("/admin/team");
@@ -81,27 +93,187 @@ describe("пункт «Команда» в меню", () => {
     expect(screen.getByRole("link", { name: /Ключи ИИ/ })).toBeTruthy();
   });
 
-  it("клиент не видит ни пункта, ни блока «Админка»", async () => {
+  it("клиент не видит ни пункта, ни админского блока", async () => {
     await show("client");
     expect(screen.queryByRole("link", { name: /Команда/ })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
   });
 });
 
-describe("подпись пользователя в меню", () => {
+describe("кнопка аккаунта и меню аккаунта", () => {
   beforeEach(() => {
     window.scrollTo = vi.fn();
   });
+  const account = () => screen.getByRole("button", { name: /Иван Петров/ });
 
-  it("вошел через Яндекс: имя и логин", async () => {
+  it("вошел через Яндекс: имя и логин на разных строках", async () => {
     await show("client");
-    expect(screen.getByText("Иван Петров · ivan")).toBeTruthy();
+    const btn = within(account());
+    expect(btn.getByText("Иван Петров")).toBeTruthy();
+    expect(btn.getByText("ivan")).toBeTruthy();
+    expect(btn.getByText("И")).toBeTruthy();
   });
 
   it("вошел по почте (логин Яндекса null): имя и почта, без «null»", async () => {
     await show("client", undefined, emailMe);
-    expect(screen.getByText("Иван Петров · ivan@example.ru")).toBeTruthy();
+    const btn = within(account());
+    expect(btn.getByText("ivan@example.ru")).toBeTruthy();
     expect(document.body.textContent).not.toContain("null");
+  });
+
+  it("клиент: роли в кнопке нет, пакета и тарифа нигде нет", async () => {
+    await show("client");
+    expect(within(account()).queryByText(/Админ|Суперадмин/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Пакет|Тариф/);
+  });
+
+  it("admin и super_admin: третьей строкой роль", async () => {
+    await show("admin");
+    expect(within(account()).getByText("Админ")).toBeTruthy();
+  });
+
+  it("super_admin: третьей строкой «Суперадмин»", async () => {
+    await show("super_admin");
+    expect(within(account()).getByText("Суперадмин")).toBeTruthy();
+  });
+
+  it("меню закрыто по умолчанию, по клику открывается: шапка, «Настройки аккаунта», «Выйти»", async () => {
+    const user = userEvent.setup();
+    await show("client");
+    expect(account().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("menu")).toBeNull();
+    await user.click(account());
+    expect(account().getAttribute("aria-expanded")).toBe("true");
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByText("Иван Петров")).toBeTruthy();
+    expect(menu.getByText(/^Яндекс ID привязан/)).toBeTruthy();
+    expect(menu.getByRole("menuitem", { name: "Настройки аккаунта" })).toBeTruthy();
+    expect(menu.getByRole("menuitem", { name: "Выйти" })).toBeTruthy();
+    // фокус сразу на первом пункте: меню доступно с клавиатуры
+    expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Настройки аккаунта" }));
+  });
+
+  it("вход по почте: в шапке «Яндекс ID не привязан»", async () => {
+    const user = userEvent.setup();
+    await show("client", undefined, emailMe);
+    await user.click(account());
+    expect(within(screen.getByRole("menu")).getByText("Яндекс ID не привязан")).toBeTruthy();
+  });
+
+  it("«Настройки аккаунта» ведет на /settings и закрывает меню", async () => {
+    const user = userEvent.setup();
+    await show("client");
+    await user.click(account());
+    const link = screen.getByRole("menuitem", { name: "Настройки аккаунта" });
+    expect(link.getAttribute("href")).toBe("/settings");
+    await user.click(link);
+    expect(screen.getByTestId("where").textContent).toBe("/settings");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("«Выйти» вызывает выход", async () => {
+    const user = userEvent.setup();
+    const { logout } = await show("client");
+    await user.click(account());
+    await user.click(screen.getByRole("menuitem", { name: "Выйти" }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("закрывается по Escape и возвращает фокус на кнопку", async () => {
+    const user = userEvent.setup();
+    await show("client");
+    await user.click(account());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(account());
+  });
+
+  it("закрывается по клику вне меню", async () => {
+    const user = userEvent.setup();
+    await show("client");
+    await user.click(account());
+    await user.click(screen.getByText("экран"));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("стрелки вниз и вверх двигают фокус по пунктам", async () => {
+    const user = userEvent.setup();
+    await show("client");
+    await user.click(account());
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Уведомления" }));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Выйти" }));
+    await user.keyboard("{ArrowUp}{ArrowUp}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Настройки аккаунта" }));
+  });
+
+  it("«Уведомления» в меню аккаунта, а не в списке разделов", async () => {
+    await show("client");
+    expect(within(screen.getByRole("navigation", { name: "Разделы кабинета" })).queryByRole("link", { name: "Уведомления" })).toBeNull();
+    await userEvent.setup().click(account());
+    expect(screen.getByRole("menuitem", { name: "Уведомления" }).getAttribute("href")).toBe("/notifications");
+  });
+});
+
+describe("меню клиента: подписи и пункты", () => {
+  beforeEach(() => {
+    window.scrollTo = vi.fn();
+  });
+  const sideLinks = () => within(screen.getByRole("navigation", { name: "Разделы кабинета" }));
+
+  it("Обзор, Статьи, Интеграции, О компании ведут на свои адреса; старых подписей нет", async () => {
+    await show("client");
+    const nav = sideLinks();
+    expect(nav.getByRole("link", { name: "Обзор" }).getAttribute("href")).toBe("/");
+    expect(nav.getByRole("link", { name: "Статьи" }).getAttribute("href")).toBe("/articles");
+    expect(nav.getByRole("link", { name: "Интеграции" }).getAttribute("href")).toBe("/connect");
+    expect(nav.getByRole("link", { name: "О компании" }).getAttribute("href")).toBe("/brief");
+    for (const old of ["Блог", "Подключение", "Бриф"]) expect(nav.queryByRole("link", { name: old })).toBeNull();
+  });
+
+  it("«Настройки» из меню убраны: вход только из меню аккаунта", async () => {
+    await show("client");
+    expect(sideLinks().queryByRole("link", { name: /Настройки/ })).toBeNull();
+  });
+
+  it("«Аналитика», «Диагностика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки", async () => {
+    await show("client");
+    const nav = sideLinks();
+    for (const label of ["Аналитика", "Диагностика", "Нейросети"]) {
+      expect(nav.queryByRole("link", { name: new RegExp(label) })).toBeNull();
+      const item = nav.getByText(label).closest(".nav-soon");
+      expect(item).toBeTruthy();
+      expect(item?.tagName).not.toBe("A");
+      expect(item?.querySelector("a, button")).toBeNull();
+      expect(item?.textContent).toContain("скоро");
+    }
+  });
+
+  it("карточка сайта: имя клиента и адрес (сайт не указан)", async () => {
+    await show("client");
+    const side = within(document.querySelector(".side") as HTMLElement);
+    expect(side.getByText("ВентПром")).toBeTruthy();
+    expect(side.getByText("сайт не указан")).toBeTruthy();
+  });
+
+  it("мобильная панель: Обзор, Статьи, Интеграции, Меню", async () => {
+    await show("client");
+    const bar = within(screen.getByRole("navigation", { name: "Быстрые разделы" }));
+    expect(bar.getAllByRole("link").map((a) => a.textContent)).toEqual(["Обзор", "Статьи", "Интеграции"]);
+    expect(bar.getByRole("button", { name: "Меню" })).toBeTruthy();
+  });
+
+  it("«Меню» открывает лист с тем же содержимым и кнопкой аккаунта", async () => {
+    const user = userEvent.setup();
+    await show("admin");
+    await user.click(within(screen.getByRole("navigation", { name: "Быстрые разделы" })).getByRole("button", { name: "Меню" }));
+    const sheet = within(screen.getByRole("dialog", { name: "Меню кабинета" }));
+    expect(sheet.getByRole("link", { name: "Статьи" })).toBeTruthy();
+    expect(sheet.getByRole("group", { name: ADMIN_GROUP })).toBeTruthy();
+    expect(sheet.getByRole("button", { name: /Иван Петров/ })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
@@ -122,15 +294,15 @@ describe("пункты меню по открытым разделам", () => {
     expect(visible()).toEqual(["Финансы", "Журнал"]);
   });
 
-  it("админ без разделов: блока «Админка» нет", async () => {
+  it("админ без разделов: админского блока нет", async () => {
     await show("admin", []);
-    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
     expect(visible()).toEqual([]);
   });
 
-  it("админ с разделами без экранов админки (клиенты, статьи): блока «Админка» нет", async () => {
+  it("админ с разделами без экранов админки (клиенты, статьи): админского блока нет", async () => {
     await show("admin", ["clients", "articles"]);
-    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
   });
 
   it("суперадмин видит все пункты, даже если admin_sections пуст", async () => {
@@ -141,6 +313,6 @@ describe("пункты меню по открытым разделам", () => {
   it("клиент с admin_sections в ответе пунктов не видит", async () => {
     await show("client", ["finance"]);
     expect(visible()).toEqual([]);
-    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
   });
 });

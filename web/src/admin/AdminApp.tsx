@@ -3,7 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
-import { AdminBadge, Banner, EmptyState, PageHead } from "../ui/kit";
+import { Banner, EmptyState, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
 import NotifyBot from "./NotifyBot";
@@ -44,10 +44,8 @@ export const ADMIN_SCREENS: Plan[] = [
 
 function Stub({ plan }: { plan: Plan }) {
   return (
-    <div className="admin-page stack-lg">
-      <PageHead title={plan.title} sub={plan.sub}>
-        <AdminBadge />
-      </PageHead>
+    <div className="stack-lg">
+      <PageHead title={plan.title} sub={plan.sub} />
       <Banner kind="admin">Раздел администратора. Данных пока нет: экран появится вместе с серверной частью.</Banner>
       <EmptyState title="Нет данных">
         <span>

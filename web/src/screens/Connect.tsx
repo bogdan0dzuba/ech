@@ -125,7 +125,7 @@ export default function Connect() {
   if (!isOwner(me)) {
     return (
       <>
-        <PageHead title="Подключение" />
+        <PageHead title="Интеграции" />
         <Banner kind="info">Подключение Яндекса и сайта настраивает владелец вашего клиента. Вам доступны остальные разделы.</Banner>
         <section className="card stack">
           <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
@@ -259,7 +259,7 @@ function ConnectWizard() {
 
   return (
     <>
-      <PageHead title="Подключение" sub="Пять коротких шагов. Пароли в кабинет не вводятся, доступ к Яндексу только на чтение." />
+      <PageHead title="Интеграции" sub="Пять коротких шагов. Пароли в кабинет не вводятся, доступ к Яндексу только на чтение." />
       <div className="wizard">
         <Stepper current={step} done={done} />
 

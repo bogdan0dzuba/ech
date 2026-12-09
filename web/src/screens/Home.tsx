@@ -86,7 +86,7 @@ export default function Home() {
       </section>
       <section className="card stack" aria-labelledby="art-h">
         <div className="panel-title">
-          <h2 id="art-h">Блог</h2>
+          <h2 id="art-h">Статьи</h2>
         </div>
         <div className="row-between">
           <p className="small muted">
@@ -99,7 +99,7 @@ export default function Home() {
                 : "Статей, которые ждут вашего решения, нет."}
           </p>
           <Link className="btn sm" to="/articles">
-            Открыть блог
+            Открыть статьи
           </Link>
         </div>
       </section>

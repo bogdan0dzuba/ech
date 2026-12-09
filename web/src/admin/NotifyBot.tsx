@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useApi } from "../api/context";
 import { beginLogin } from "../auth/login";
 import type { NotifyBot as Bot } from "../api/types";
-import { AdminBadge, Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeys";
 import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBot";
@@ -156,14 +156,12 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   };
 
   const head = (
-    <PageHead title="Telegram-бот" sub="Бот присылает клиентам сводки в чаты, которые клиент сам привязал. Токен хранится на сервере зашифрованным и после сохранения не показывается.">
-      <AdminBadge />
-    </PageHead>
+    <PageHead title="Telegram-бот" sub="Бот присылает клиентам сводки в чаты, которые клиент сам привязал. Токен хранится на сервере зашифрованным и после сохранения не показывается." />
   );
 
   if (load.status === "loading")
     return (
-      <div className="admin-page stack-lg">
+      <div className="stack-lg">
         {head}
         <LoadingBlock rows={3} label="Загружаем бота" />
       </div>
@@ -172,7 +170,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
     if (isAdminOnly(load.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(load.error)) return <SectionClosedNotice />;
     return (
-      <div className="admin-page stack-lg">
+      <div className="stack-lg">
         {head}
         <ErrorState title="Не удалось загрузить бота" hint={notifyBotErrorText(load.error)} onRetry={reload} />
       </div>
@@ -185,7 +183,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   const w = b.webhook;
   const showForm = canEdit && (editing || !b.configured);
   return (
-    <div className="admin-page stack-lg">
+    <div className="stack-lg">
       {head}
       {!canEdit && <Banner kind="info">Менять токен бота может только суперадмин. Вы видите состояние и можете нажать «Проверить».</Banner>}
       {canEdit && reauth && (

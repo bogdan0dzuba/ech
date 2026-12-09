@@ -5,7 +5,7 @@ import { useApi } from "../api/context";
 import type { AuthMethods } from "../api/types";
 import { EmailCodeForm } from "../auth/EmailCodeForm";
 import { useSession } from "../auth/session";
-import { BRAND } from "../brand";
+import { BRAND, SITE_URL } from "../brand";
 import { LEGAL } from "../config";
 import { beginLogin } from "../auth/login";
 import { authErrorText, errorText } from "../errors";
@@ -64,87 +64,105 @@ export default function Login() {
   };
 
   return (
-    <main className="login">
-      <div className="card login-card">
-        <div className="row" style={{ gap: 10 }}>
+    <main className="login-split">
+      <section className="login-brand" aria-label={`О кабинете ${BRAND}`}>
+        <div className="logo">
           <LogoMark />
-          <b style={{ fontSize: 18 }}>{BRAND}</b>
-          {IS_MOCK && <DemoTag label="Демо-режим" />}
+          {BRAND}
         </div>
-        <div className="stack" style={{ gap: 8 }}>
-          <h1>Вход в кабинет</h1>
-          {emailOn ? (
-            <p className="muted">Войдите через Яндекс ID или по коду из письма. Пароль не нужен.</p>
-          ) : (
-            <p className="muted">Один вход через Яндекс ID. Пароль не нужен. Тот же вход дает нам доступ на чтение к вашим Метрике и Вебмастеру.</p>
-          )}
+        <div>
+          <p className="login-lead">Кабинет вашего сайта: статьи, бриф и подключения в одном месте</p>
+          <ul className="login-points">
+            <li>Статьи по вашему брифу, вы утверждаете каждую</li>
+            <li>Метрика и Вебмастер через Яндекс ID, только чтение</li>
+            <li>Видно, что опубликовано и что ждет решения</li>
+          </ul>
         </div>
-        {error && <Banner kind="crit">{error}</Banner>}
-        {startError && <Banner kind="crit">{startError}</Banner>}
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={consent}
-            onChange={(e) => setConsent(e.target.checked)}
-            aria-describedby={touched && !consent ? "consent-err" : undefined}
-          />
-          <span>
-            Согласен на обработку персональных данных по{" "}
-            <a href={LEGAL.policyUrl} target="_blank" rel="noopener noreferrer">
-              политике конфиденциальности
-            </a>
-            {LEGAL.offerUrl ? (
-              <>
-                {" "}
-                и принимаю{" "}
-                <a href={LEGAL.offerUrl} target="_blank" rel="noopener noreferrer">
-                  оферту
-                </a>
-              </>
-            ) : null}
-            .
-          </span>
-        </label>
-        {touched && !consent && (
-          <p id="consent-err" className="error-text" role="alert">
-            Без согласия войти нельзя.
-          </p>
-        )}
-        <button className="btn yandex lg" onClick={() => void go()} disabled={busy}>
-          {busy ? "Переходим в Яндекс…" : "Войти через Яндекс ID"}
-        </button>
-        {emailOn && (
-          <>
-            <div className="row" style={{ gap: 12 }} role="separator" aria-label="или по почте">
-              <hr style={{ flex: 1, border: 0, borderTop: "1px solid var(--line)" }} />
-              <span className="small muted">или по почте</span>
-              <hr style={{ flex: 1, border: 0, borderTop: "1px solid var(--line)" }} />
+        <span className="login-foot">{SITE_URL.replace(/^https?:\/\//, "")}</span>
+      </section>
+      <section className="login-form">
+        <div className="login-card">
+          {IS_MOCK && (
+            <div>
+              <DemoTag label="Демо-режим" />
             </div>
-            <EmailCodeForm
-              idp="login"
-              startLabel="Получить код"
-              submitLabel="Войти"
-              beforeStart={needConsent}
-              maybeSent
-              onStart={(email) => api.startEmailLogin(email)}
-              onVerify={async (code) => {
-                await api.verifyEmailLogin(code);
-                // Сервер поставил cookie сессии: перечитываем сессию, дальше экран сам уводит на главную.
-                await refresh();
-              }}
-            >
-              <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
-            </EmailCodeForm>
-            <p className="xs muted">
-              Метрику и Вебмастер подключают через Яндекс ID: если у вас есть Яндекс, удобнее войти через него. Если войдете по почте, Яндекс подключите позже в кабинете.
+          )}
+          <div className="stack" style={{ gap: 8 }}>
+            <h1>Вход в кабинет</h1>
+            {emailOn ? (
+              <p className="muted">Войдите через Яндекс ID или по коду из письма. Пароль не нужен.</p>
+            ) : (
+              <p className="muted">Один вход через Яндекс ID. Пароль не нужен. Тот же вход дает нам доступ на чтение к вашим Метрике и Вебмастеру.</p>
+            )}
+          </div>
+          {error && <Banner kind="crit">{error}</Banner>}
+          {startError && <Banner kind="crit">{startError}</Banner>}
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+              aria-describedby={touched && !consent ? "consent-err" : undefined}
+            />
+            <span>
+              Согласен на обработку персональных данных по{" "}
+              <a href={LEGAL.policyUrl} target="_blank" rel="noopener noreferrer">
+                политике конфиденциальности
+              </a>
+              {LEGAL.offerUrl ? (
+                <>
+                  {" "}
+                  и принимаю{" "}
+                  <a href={LEGAL.offerUrl} target="_blank" rel="noopener noreferrer">
+                    оферту
+                  </a>
+                </>
+              ) : null}
+              .
+            </span>
+          </label>
+          {touched && !consent && (
+            <p id="consent-err" className="error-text" role="alert">
+              Без согласия войти нельзя.
             </p>
-            <p className="xs muted">Уже регистрировались? Входите тем же способом, иначе получится второй аккаунт. Привязать Яндекс ID к аккаунту можно в настройках.</p>
-          </>
-        )}
-        <p className="xs faint">
-          Через Яндекс мы просим логин, имя и права на чтение Метрики и Вебмастера.{emailOn ? " По почте просим только адрес." : ""}
-        </p>
-      </div>
+          )}
+          <button className="btn yandex lg" onClick={() => void go()} disabled={busy}>
+            <span className="ya" aria-hidden="true">Я</span>
+            {busy ? "Переходим в Яндекс…" : "Войти через Яндекс ID"}
+          </button>
+          {emailOn && (
+            <>
+              <div className="or-line" role="separator" aria-label="или по почте">
+                <hr />
+                <span className="small muted">или по почте</span>
+                <hr />
+              </div>
+              <EmailCodeForm
+                idp="login"
+                startLabel="Получить код"
+                submitLabel="Войти"
+                beforeStart={needConsent}
+                maybeSent
+                onStart={(email) => api.startEmailLogin(email)}
+                onVerify={async (code) => {
+                  await api.verifyEmailLogin(code);
+                  // Сервер поставил cookie сессии: перечитываем сессию, дальше экран сам уводит на главную.
+                  await refresh();
+                }}
+              >
+                <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
+              </EmailCodeForm>
+              <p className="xs muted">
+                Метрику и Вебмастер подключают через Яндекс ID: если у вас есть Яндекс, удобнее войти через него. Если войдете по почте, Яндекс подключите позже в кабинете.
+              </p>
+              <p className="xs muted">Уже регистрировались? Входите тем же способом, иначе получится второй аккаунт. Привязать Яндекс ID к аккаунту можно в настройках.</p>
+            </>
+          )}
+          <p className="xs faint">
+            Через Яндекс мы просим логин, имя и права на чтение Метрики и Вебмастера.{emailOn ? " По почте просим только адрес." : ""}
+          </p>
+        </div>
+      </section>
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +59,20 @@ describe("экран входа", () => {
   beforeEach(() => {
     assign.mockReset();
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+  });
+
+  it("сплит: слева блок бренда с текстом и тремя пунктами, справа форма", async () => {
+    await setup();
+    const brand = within(screen.getByRole("region", { name: /О кабинете/ }));
+    expect(brand.getByText("Кабинет вашего сайта: статьи, бриф и подключения в одном месте")).toBeTruthy();
+    expect(brand.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Статьи по вашему брифу, вы утверждаете каждую",
+      "Метрика и Вебмастер через Яндекс ID, только чтение",
+      "Видно, что опубликовано и что ждет решения",
+    ]);
+    // кнопка Яндекс ID с красным кружком «Я», кружок скрыт от чтения с экрана
+    const ya = screen.getByRole("button", { name: "Войти через Яндекс ID" });
+    expect(ya.querySelector(".ya")?.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("без согласия на вход не переходит и говорит почему", async () => {

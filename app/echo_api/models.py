@@ -391,3 +391,53 @@ class PlatformAuditLog(Base):
     object_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     created_at: Mapped[datetime] = _ts(default=now)
+
+
+class AccessGrant(Base):
+    """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
+
+    kind: signup (можно зарегистрироваться при режиме «по списку») или admin_invite (при первом входе человек
+    получает роль admin; срок 7 дней). identity: нормализованный ключ «ya:<логин>» или «email:<адрес>»
+    (access.identity_of), почта на домене Яндекса сводится к логину. Клиент эту таблицу не видит.
+    """
+
+    __tablename__ = "access_grant"
+    __table_args__ = (
+        UniqueConstraint("kind", "identity", name="uq_access_grant_kind_identity"),
+        CheckConstraint("kind IN ('signup', 'admin_invite')", name="ck_access_grant_kind"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    kind: Mapped[str] = mapped_column(String(16))
+    identity: Mapped[str] = mapped_column(String(330))
+    label: Mapped[str] = mapped_column(String(320), default="")  # как ввел суперадмин: для показа, не для сравнения
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                      nullable=True)
+
+
+class PlatformSetting(Base):
+    """Настройки платформы, которые суперадмин меняет в кабинете (сейчас только signup_mode). Нет строки: действует
+    значение из окружения сервера (ECHO_SIGNUP)."""
+
+    __tablename__ = "platform_setting"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(64))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class AdminAccess(Base):
+    """Открытый админу раздел админки (решение 52). Строка = доступ. super_admin видит все без строк; у client строк
+    нет (снятие роли admin удаляет все). Ключи разделов: access.SECTIONS."""
+
+    __tablename__ = "admin_access"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    section: Mapped[str] = mapped_column(String(32), primary_key=True)
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    granted_at: Mapped[datetime] = _ts(default=now)

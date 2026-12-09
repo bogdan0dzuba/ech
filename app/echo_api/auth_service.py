@@ -1,6 +1,5 @@
 """Вход, регистрация и серверные сессии. Токен сессии в базе только в виде sha256."""
 import hashlib
-import hmac
 import logging
 import secrets
 from datetime import datetime, timedelta
@@ -9,8 +8,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import access
 from echo_api import yandex_oauth as y
-from echo_api.config import CONSENT_KINDS, Settings, login_sha256, normalize_login
+from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.models import (
     AppUser,
     Client,
@@ -76,14 +76,6 @@ def hash_token(raw: str) -> bytes:
     return hashlib.sha256(raw.encode()).digest()
 
 
-def _signup_allowed(settings: Settings, login: str) -> bool:
-    if settings.signup == "open":
-        return True
-    if settings.signup == "allowlist":
-        return login.lower() in settings.allowlist
-    return False
-
-
 OWN_NAME, OWN_SLUG, OWN_SITE = "Echo AI", "echo-ai", "https://echo-ai.tech"
 
 
@@ -91,9 +83,7 @@ log = logging.getLogger("echo_api.auth")
 
 
 def _is_owner(settings: Settings, login: str) -> bool:
-    if settings.owner_login:
-        return normalize_login(login) == settings.owner_login
-    return bool(settings.owner_login_sha256) and hmac.compare_digest(login_sha256(login), settings.owner_login_sha256)
+    return access.is_owner_login(settings, login)
 
 
 def _ensure_super_admin(db: Session, user: AppUser, source: str):
@@ -160,10 +150,13 @@ def _record_consents(db: Session, user: AppUser, version: str):
 
 def sign_in(db: Session, info, settings: Settings) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
+    if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
+        raise AuthError("oauth_failed")
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
-        if user is None:
-            if not _signup_allowed(settings, info.login):
+        created = user is None
+        if created:
+            if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             own = _is_owner(settings, info.login)
@@ -185,6 +178,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
+        access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()

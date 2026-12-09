@@ -89,6 +89,7 @@ export function checkErrorText(code: string | null): string {
   return CHECK_ERRORS[code] ?? `Проверка не прошла (код: ${code.slice(0, 40)}).`;
 }
 
+export const SECTION_CLOSED_TEXT = "Суперадмин не открыл вам этот раздел.";
 export const REAUTH_TEXT = "Для изменения ключей войдите заново.";
 
 /** Ошибка запроса к админке ключей по-русски. Тело ответа и сам ключ не показываем. */
@@ -97,6 +98,10 @@ export function aiKeyErrorText(e: unknown): string {
     switch (e.code) {
       case "admin_only":
         return "Раздел только для администраторов.";
+      case "super_admin_only":
+        return "Менять ключи может только суперадмин.";
+      case "section_closed":
+        return SECTION_CLOSED_TEXT;
       case "reauth_required":
         return REAUTH_TEXT;
       case "bad_base_url":
@@ -137,6 +142,7 @@ export function aiKeyErrorText(e: unknown): string {
 }
 
 export const isReauth = (e: unknown) => e instanceof ApiRequestError && e.code === "reauth_required";
+export const isSectionClosed = (e: unknown) => e instanceof ApiRequestError && e.code === "section_closed";
 export const isAdminOnly = (e: unknown) => e instanceof ApiRequestError && e.code === "admin_only";
 
 /** Дата и время ISO в вид «08.12.2026, 15:00 МСК». Нет данных = «нет данных». */

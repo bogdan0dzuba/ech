@@ -1,5 +1,10 @@
 import {
   ApiRequestError,
+  type AdminGrantResult,
+  type AdminInvite,
+  type AdminTeam,
+  type AdminSection,
+  type AdminUser,
   type Api,
   type ArticleDecision,
   type AiKey,
@@ -16,6 +21,9 @@ import {
   type Site,
   type SiteInput,
   type SiteProbe,
+  type SignupAllowItem,
+  type SignupMode,
+  type SignupSettings,
 } from "./types";
 import { emitUnauthorized } from "./events";
 
@@ -44,11 +52,14 @@ export function normalizeMe(raw: unknown): Me {
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
+    // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
+    admin_sections: stringList(r.admin_sections),
   };
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /**
  * Приводит запись ключа ИИ к типу AiKey. Копирует только известные поля: даже если сервер по ошибке пришлет
@@ -87,6 +98,70 @@ export function normalizeAiKeyCheck(raw: unknown): AiKeyCheck {
   if (!r || typeof r !== "object") throw new ApiRequestError("bad_response", 502);
   const models = Array.isArray(r.models) ? r.models.filter((m): m is string => typeof m === "string" && m !== "").slice(0, 300) : [];
   return { item: normalizeAiKey(r.item), models };
+}
+
+const asObj = (raw: unknown): Record<string, unknown> => {
+  if (!raw || typeof raw !== "object") throw new ApiRequestError("bad_response", 502);
+  return raw as Record<string, unknown>;
+};
+const reqId = (v: unknown): string => {
+  if (typeof v !== "string" && typeof v !== "number") throw new ApiRequestError("bad_response", 502);
+  return String(v);
+};
+
+export function normalizeAdminUser(raw: unknown): AdminUser {
+  const r = asObj(raw);
+  return {
+    id: reqId(r.id),
+    login: str(r.login),
+    display_name: str(r.display_name),
+    platform_role: r.platform_role === "super_admin" ? "super_admin" : "admin",
+    last_login_at: strOrNull(r.last_login_at),
+    is_me: r.is_me === true,
+    sections: stringList(r.sections),
+  };
+}
+export function normalizeAdminSection(raw: unknown): AdminSection | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.key !== "string" || !r.key) return null;
+  return { key: r.key, label: str(r.label, r.key), hint: str(r.hint), default_for_admin: r.default_for_admin === true, grantable: r.grantable === true };
+}
+export function normalizeAdminInvite(raw: unknown): AdminInvite {
+  const r = asObj(raw);
+  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at) };
+}
+export function normalizeAdminTeam(raw: unknown): AdminTeam {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return {
+    items: r.items.map(normalizeAdminUser),
+    invites: Array.isArray(r.invites) ? r.invites.map(normalizeAdminInvite) : [],
+    catalog: Array.isArray(r.catalog) ? r.catalog.map(normalizeAdminSection).filter((x): x is AdminSection => x !== null) : [],
+    fresh_until: strOrNull(r.fresh_until),
+  };
+}
+export function normalizeAdminGrant(raw: unknown): AdminGrantResult {
+  const r = asObj(raw);
+  if (r.result === "granted") return { result: "granted", item: normalizeAdminUser(r.item) };
+  if (r.result === "invited") return { result: "invited", invite: normalizeAdminInvite(r.invite) };
+  throw new ApiRequestError("bad_response", 502);
+}
+export function normalizeSignupItem(raw: unknown): SignupAllowItem {
+  const r = asObj(raw);
+  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), used_at: strOrNull(r.used_at) };
+}
+export function normalizeSignup(raw: unknown): SignupSettings {
+  const r = asObj(raw);
+  if (r.mode !== "closed" && r.mode !== "allowlist" && r.mode !== "open") throw new ApiRequestError("bad_response", 502);
+  const count = typeof r.server_allowlist_count === "number" && Number.isFinite(r.server_allowlist_count) && r.server_allowlist_count > 0 ? Math.floor(r.server_allowlist_count) : 0;
+  return {
+    mode: r.mode as SignupMode,
+    mode_source: r.mode_source === "server" ? "server" : "interface",
+    server_allowlist_count: count,
+    allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
+    fresh_until: strOrNull(r.fresh_until),
+  };
 }
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
@@ -159,5 +234,20 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
+    grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
+    setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
+    revokeAdmin: async (userId: string) => {
+      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
+    },
+    cancelAdminInvite: async (inviteId: string) => {
+      await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
+    },
+    getSignup: async () => normalizeSignup(await must<unknown>("GET", "/api/admin/signup")),
+    setSignupMode: async (mode: SignupMode) => normalizeSignup(await must<unknown>("PUT", "/api/admin/signup", { mode })),
+    addSignupLogin: async (login: string) => normalizeSignupItem(await must<unknown>("POST", "/api/admin/signup/allowlist", { login: login })),
+    removeSignupLogin: async (id: string) => {
+      await call("DELETE", `/api/admin/signup/allowlist/${encodeURIComponent(id)}`);
+    },
   };
 }

@@ -1,0 +1,119 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import type { Api, Me } from "../api/types";
+import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
+import AdminApp from "./AdminApp";
+
+const me = (role: Me["platform_role"], sections: string[]): Me => ({
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan" },
+  client: { id: "c", name: "К", slug: "k" },
+  platform_role: role,
+  membership_role: "owner",
+  admin_sections: sections,
+  connections: [],
+  site: null,
+});
+
+function Where() {
+  return <span data-testid="where">{useLocation().pathname}</span>;
+}
+
+async function open(path: string, role: Me["platform_role"], sections: string[]) {
+  const api = {
+    me: vi.fn().mockResolvedValue(me(role, sections)),
+    listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),
+    listAdmins: vi.fn().mockResolvedValue({ items: [], invites: [], catalog: [], fresh_until: null }),
+    getSignup: vi.fn().mockResolvedValue({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: null }),
+  } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
+  render(
+    <ApiProvider api={api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Where />
+          <Routes>
+            <Route element={<RequireAuth />}>
+              <Route path="admin/*" element={<RequireAdmin />}>
+                <Route path="*" element={<AdminApp />} />
+              </Route>
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  return api;
+}
+
+const CLOSED = "Суперадмин не открыл вам этот раздел. Попросите доступ у владельца.";
+const where = () => screen.getByTestId("where").textContent;
+
+describe("закрытые разделы админки", () => {
+  it("прямой заход админа в закрытый раздел: «Раздел закрыт», запросов к API раздела нет", async () => {
+    const api = await open("/admin/ai-keys", "admin", ["finance"]);
+    await screen.findByText("Раздел закрыт");
+    expect(screen.getByText(CLOSED)).toBeTruthy();
+    expect(api.listAiKeys).not.toHaveBeenCalled();
+  });
+
+  it("заглушка финансов закрыта админу без finance, открыта с finance", async () => {
+    await open("/admin/finance", "admin", ["audit"]);
+    await screen.findByText("Раздел закрыт");
+  });
+
+  it("открытый раздел показывается", async () => {
+    await open("/admin/finance", "admin", ["finance"]);
+    await screen.findByRole("heading", { name: "Финансы" });
+    expect(screen.queryByText("Раздел закрыт")).toBeNull();
+  });
+
+  it("ключи ИИ открыты админу с ai_keys", async () => {
+    const api = await open("/admin/ai-keys", "admin", ["ai_keys"]);
+    await screen.findByRole("heading", { name: "Ключи ИИ" });
+    expect(api.listAiKeys).toHaveBeenCalled();
+  });
+
+  it("индекс /admin ведет на первый доступный раздел в порядке меню", async () => {
+    await open("/admin", "admin", ["ai_keys", "audit"]);
+    await waitFor(() => expect(where()).toBe("/admin/audit"));
+    await screen.findByRole("heading", { name: "Журнал действий" });
+  });
+
+  it("индекс для админа без разделов: «Раздел закрыт», без перехода", async () => {
+    await open("/admin", "admin", []);
+    await screen.findByText("Раздел закрыт");
+    expect(where()).toBe("/admin");
+  });
+
+  it("суперадмин открыл раздел, пока экран был открыт: уведомление перечитывает доступы и пускает в раздел", async () => {
+    const api = await open("/admin/ai-keys", "admin", []);
+    (api.me as ReturnType<typeof vi.fn>).mockResolvedValue(me("admin", ["ai_keys"]));
+    await waitFor(() => expect(api.listAiKeys).toHaveBeenCalled());
+    expect(screen.queryByText("Раздел закрыт")).toBeNull();
+  });
+
+  it("разделы открыты, но экранов у них нет (Клиенты, Статьи): «Экраны разделов готовятся», а не «Раздел закрыт»", async () => {
+    await open("/admin", "admin", ["clients", "articles"]);
+    await screen.findByText("Экраны разделов готовятся");
+    expect(screen.queryByText("Раздел закрыт")).toBeNull();
+    expect(where()).toBe("/admin");
+  });
+
+  it("индекс для суперадмина ведет на финансы, даже если admin_sections пуст", async () => {
+    await open("/admin", "super_admin", []);
+    await waitFor(() => expect(where()).toBe("/admin/finance"));
+    await screen.findByRole("heading", { name: "Финансы" });
+  });
+
+  it("неизвестный адрес ведет через индекс на первый доступный раздел", async () => {
+    await open("/admin/neizvestno", "admin", ["audit"]);
+    await waitFor(() => expect(where()).toBe("/admin/audit"));
+  });
+
+  it("«Команда» для админа: «Раздел только для суперадмина» даже при ключе team, список не грузится", async () => {
+    const api = await open("/admin/team", "admin", ["team"]);
+    await screen.findByText("Раздел только для суперадмина");
+    expect(api.listAdmins).not.toHaveBeenCalled();
+  });
+});

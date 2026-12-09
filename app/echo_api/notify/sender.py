@@ -46,6 +46,12 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def is_topic_error(description: str) -> bool:
+    """Telegram отказал из-за темы группы: «message thread not found», TOPIC_CLOSED, TOPIC_DELETED."""
+    low = (description or "").lower()
+    return "thread not found" in low or "topic_closed" in low or "topic_deleted" in low
+
+
 def blocked_reason(code: Optional[int], description: str, chat_type: str = "") -> Optional[str]:
     """403 и «чат не найден» -> причина блокировки чата; прочие отказы None."""
     low = (description or "").lower()
@@ -57,8 +63,8 @@ def blocked_reason(code: Optional[int], description: str, chat_type: str = "") -
         if "kicked" in low or "not a member" in low or "deleted" in low or "removed" in low:
             return "bot_removed"
         return "user_blocked" if chat_type == "private" else "bot_removed"
-    if code == 400 and ("chat not found" in low or "message thread not found" in low):
-        return "chat_not_found"  # тема удалена или закрыта для бота: привязку надо сделать заново
+    if code == 400 and ("chat not found" in low or is_topic_error(description)):
+        return "chat_not_found"  # тема удалена или закрыта: привязку надо сделать заново
     return None
 
 
@@ -289,8 +295,10 @@ class Runner:
         reason = blocked_reason(reply.code, reply.description, chat_type)
         if reason is not None:
             with self._sessions() as db, db.begin():
-                if thread is not None and "thread not found" in (reply.description or "").lower():
-                    block_binding(db, chat_id, reason)  # пропала только тема: другие привязки чата не трогаем
+                if is_topic_error(reply.description):
+                    # пропала только тема: другие привязки чата не трогаем, а привязку, которую успели перенести
+                    # в другую тему, не блокируем (сравниваем тему из запроса)
+                    block_binding(db, chat_id, reason, thread)
                 else:
                     block(db, tg_chat_id, reason)  # чат blocked, его сводки cancelled; это сообщение еще sending
                 self._finish_in(db, message_id, "cancelled", reason)

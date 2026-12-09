@@ -1,4 +1,4 @@
-"""Тема форум-группы (message_thread_id): привязка, отправка, пропажа темы (решение 54, миграция 0013)."""
+"""Тема форум-группы (message_thread_id): привязка, отправка, пропажа темы (решение 55, миграция 0013)."""
 import json
 from datetime import timedelta
 
@@ -109,3 +109,41 @@ def test_topic_thread_column_is_nullable_and_queryable(db):
     client, _ = make_client(db)
     chat = make_chat(db, client, -5, chat_type="group")
     assert db.scalar(select(NotifyChat.tg_thread_id).where(NotifyChat.id == chat.id)) is None
+
+
+def test_stop_in_topic_stops_only_that_topic(web, db, bot):
+    first, _ = make_client(db, "Первый", "a")
+    second, _ = make_client(db, "Второй", "b")
+    a = make_chat(db, first, -1001111, chat_type="supergroup", tg_thread_id=10)
+    b = make_chat(db, second, -1001111, chat_type="supergroup", tg_thread_id=20)
+    body = say(post_update(web, topic_msg(1, "/stop@%s" % BOT, thread=10)))
+    assert body["message_thread_id"] == 10
+    assert (reload(db, a).status, reload(db, b).status) == ("stopped", "active")
+
+
+def test_stop_in_general_stops_every_binding_of_the_chat(web, db, bot):
+    first, _ = make_client(db, "Первый", "a")
+    second, _ = make_client(db, "Второй", "b")
+    a = make_chat(db, first, -1001111, chat_type="supergroup", tg_thread_id=10)
+    b = make_chat(db, second, -1001111, chat_type="supergroup")
+    say(post_update(web, group_msg(1, "/stop@%s" % BOT, chat_id=-1001111, kind="supergroup")))
+    assert (reload(db, a).status, reload(db, b).status) == ("stopped", "stopped")
+
+
+@pytest.mark.parametrize("description", ["Bad Request: TOPIC_CLOSED", "Bad Request: TOPIC_DELETED"])
+def test_closed_or_deleted_topic_blocks_binding(db, bot, tg, description):
+    client, _ = make_client(db)
+    chat = make_chat(db, client, -1001111, chat_type="supergroup", tg_thread_id=42)
+    make_published(db, client, "Как выбрать кухню", NOW - timedelta(hours=3))
+    tg.on("sendMessage", fail(400, description))
+    run(tg)
+    assert (reload(db, chat).status, reload(db, chat).status_reason) == ("blocked", "chat_not_found")
+
+
+def test_relinked_binding_is_not_blocked_by_error_of_old_topic(db):
+    from echo_api.notify.webhook import block_binding
+    client, _ = make_client(db)
+    chat = make_chat(db, client, -1001111, chat_type="supergroup", tg_thread_id=77)
+    assert block_binding(db, chat.id, "chat_not_found", 42) == 0  # отправляли в тему 42, привязку уже перенесли в 77
+    db.commit()
+    assert reload(db, chat).status == "active"

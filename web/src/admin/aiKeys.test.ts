@@ -138,3 +138,16 @@ describe("сверка с сервером после /code-review", () => {
     }
   });
 });
+
+describe("короткие тексты карточки", () => {
+  it("каждый код проверки дает короткую фразу без кода, незнакомый показан кодом", async () => {
+    const { checkShortText, statusLabel } = await import("./aiKeys");
+    for (const code of ["unauthorized", "not_found", "unreachable", "tls", "timeout", "blocked_address", "bad_response", "key_unreadable", "models_public"]) {
+      const t = checkShortText(code);
+      expect(t.length).toBeLessThanOrEqual(55);
+      expect(t).not.toContain(code);
+    }
+    expect(checkShortText("strange")).toContain("strange");
+    expect(["ok", "unverified", "failed", "unchecked"].map((s) => statusLabel(s).label)).toEqual(["Ключ работает", "Не подтвержден", "Ошибка", "Не проверен"]);
+  });
+});

@@ -84,8 +84,34 @@ const CHECK_ERRORS: Record<string, string> = {
   models_public:
     "Адрес верный, список моделей получен, но шлюз отдает его и без ключа, поэтому сам ключ так не проверить. Он проверится при первом запросе к модели.",
 };
+/** Та же причина одной короткой фразой для карточки; полный текст в «Подробнее». */
+const CHECK_SHORT: Record<string, string> = {
+  unauthorized: "Шлюз отклонил ключ",
+  not_found: "По адресу нет списка моделей",
+  unreachable: "Шлюз недоступен",
+  tls: "Ошибка защищенного соединения",
+  timeout: "Шлюз не ответил вовремя",
+  blocked_address: "Адрес внутренний, запрос запрещен",
+  bad_response: "Ответ не похож на OpenAI-совместимый",
+  key_unreadable: "Ключ не расшифровался, вставьте заново",
+  models_public: "Адрес работает, ключ проверится при первом запросе",
+  no_models: "шлюз вернул пустой список",
+};
+export function checkShortText(code: string | null): string {
+  if (!code) return "Причина не указана";
+  return CHECK_SHORT[code] ?? `Незнакомый ответ проверки (код: ${code.slice(0, 40)})`;
+}
+
+/** Статус ключа одним словом для значка карточки. */
+export function statusLabel(status: string): { tone: "ok" | "warn" | "crit" | undefined; label: string } {
+  if (status === "ok") return { tone: "ok", label: "Ключ работает" };
+  if (status === "failed") return { tone: "crit", label: "Ошибка" };
+  if (status === "unverified") return { tone: "warn", label: "Не подтвержден" };
+  return { tone: undefined, label: "Не проверен" };
+}
+
 export function checkErrorText(code: string | null): string {
-  if (!code) return "причина не указана";
+  if (!code) return "Причина не указана.";
   return CHECK_ERRORS[code] ?? `Проверка не прошла (код: ${code.slice(0, 40)}).`;
 }
 

@@ -9,6 +9,7 @@ import {
   buildCreate,
   buildPatch,
   checkErrorText,
+  checkShortText,
   emptyForm,
   fmtDateTime,
   formFrom,
@@ -16,8 +17,8 @@ import {
   isSectionClosed,
   isReauth,
   REAUTH_TEXT,
+  statusLabel,
   validateForm,
-  yesNo,
   type FormErrors,
   type FormValues,
 } from "./aiKeys";
@@ -29,6 +30,8 @@ type Notice = { kind: "info" | "warn" | "crit"; text: string };
 function KeyForm({
   original,
   models,
+  onLoadModels,
+  loadingModels,
   first,
   busy,
   error,
@@ -37,6 +40,8 @@ function KeyForm({
 }: {
   original: AiKey | null;
   models: string[];
+  onLoadModels?: () => void;
+  loadingModels?: boolean;
   first: boolean;
   busy: boolean;
   error: string | null;
@@ -106,8 +111,19 @@ function KeyForm({
           </datalist>
         )}
         <span id={`k-model-h-${uid}`} className="hint">
-          {models.length > 0 ? `Начните вводить: подскажем из списка шлюза (моделей: ${models.length}).` : "Список моделей шлюза появится после проверки ключа."}
+          {models.length > 0
+            ? `Начните вводить название, например gemini, и выберите из списка шлюза (моделей: ${models.length}).`
+            : original
+              ? "Список моделей берется у шлюза."
+              : "Список моделей шлюза появится после сохранения и проверки ключа."}
         </span>
+        {models.length === 0 && onLoadModels && (
+          <span className="row">
+            <button type="button" className="btn sm" onClick={onLoadModels} disabled={loadingModels}>
+              {loadingModels ? "Загружаем список…" : "Показать модели шлюза"}
+            </button>
+          </span>
+        )}
         {errors.model && <span className="error-text">{errors.model}</span>}
       </div>
       <div className="field">
@@ -154,13 +170,6 @@ function KeyForm({
       </div>
     </form>
   );
-}
-
-function statusView(k: AiKey): { tone: "ok" | "warn" | "crit" | undefined; label: string } {
-  if (k.status === "ok") return { tone: "ok", label: "Ок" };
-  if (k.status === "failed") return { tone: "crit", label: "Ошибка" };
-  if (k.status === "unverified") return { tone: "warn", label: "Ключ не подтвержден" };
-  return { tone: undefined, label: "Не проверен" };
 }
 
 /** canEdit: менять ключи может только суперадмин. Админ видит список и может нажать «Проверить» (сервер на изменения отвечает 403 super_admin_only). */
@@ -214,7 +223,9 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
     return aiKeyErrorText(e);
   };
 
-  async function runCheck(id: string, afterSave: boolean) {
+  /** quiet: только загрузить список моделей для выбора (без тоста); сбой все равно показывается. */
+  async function runCheck(id: string, afterSave: boolean, quiet = false) {
+    if (checking !== null) return; // одна проверка за раз: общий признак «идет проверка»
     setChecking(id);
     try {
       const r = await api.checkAiKey(id);
@@ -222,16 +233,13 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
       setItems((xs) => xs.map((x) => (x.id === id ? r.item : x)));
       setModels((m) => ({ ...m, [id]: r.models }));
       const name = `«${r.item.name}»`;
-      if (r.item.status === "ok") {
-        setNotice(
-          r.item.model_found === false
-            ? { kind: "warn", text: `Шлюз ответил (${name}), но модели «${r.item.model}» в его списке нет. Нажмите «Изменить» и выберите модель из списка.` }
-            : { kind: "info", text: `Проверка прошла (${name}). Модель в списке шлюза: ${yesNo(r.item.model_found)}.` },
-        );
-      } else if (r.item.status === "failed") {
-        setNotice({ kind: "crit", text: `Проверка ${name} не прошла. ${checkErrorText(r.item.check_error)}` });
+      if (quiet) {
+        if (r.models.length === 0) setNotice({ kind: "crit", text: `Список моделей ${name} не получен: ${checkShortText(r.item.check_error ?? "no_models")}.` });
       } else {
-        setNotice({ kind: "warn", text: `Проверка ${name} не дала результата: нет данных.` });
+        // итог виден в статусе карточки: отдельной плашки нет, только короткое уведомление
+        setNotice(null);
+        const missing = r.item.model && r.item.model_found === false ? `, но модели «${r.item.model}» нет у шлюза` : "";
+        toast(`${name}: ${statusLabel(r.item.status).label.toLowerCase()}${missing}`);
       }
     } catch (e) {
       if (!alive.current) return;
@@ -299,7 +307,8 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
     }
   };
 
-  const openEdit = (id: string) => {
+  const openEdit = (id: string, loadModels = false) => {
+    if (loadModels && !models[id]) void runCheck(id, false, true);
     setEditId(id);
     setAdding(false);
     setFormError(null);
@@ -322,7 +331,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
   const head = (
     <PageHead
       title="Ключи ИИ"
-      sub="Ключ OpenAI-совместимого шлюза ИИ хранится на сервере зашифрованным. После сохранения его не видно никому, даже администратору: чтобы заменить ключ, вставьте новый."
+      sub="Ключ хранится на сервере зашифрованным и после сохранения не показывается. Чтобы заменить, вставьте новый."
     >
       <AdminBadge />
     </PageHead>
@@ -370,7 +379,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
       ) : (
         <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Ключи ИИ">
           {items.map((k) => {
-            const st = statusView(k);
+            const st = statusLabel(k.status);
             const editing = editId === k.id;
             return (
               <li key={k.id}>
@@ -386,25 +395,39 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
                     <dt>Адрес API</dt>
                     <dd className="mono">{k.base_url || "нет данных"}</dd>
                     <dt>Модель</dt>
-                    <dd className="mono">{k.model || "нет данных"}</dd>
-                    <dt>Ключ</dt>
-                    <dd>{k.key_hint ? <span className="mono">{k.key_hint}</span> : "скрыт (ключ короткий, маски нет)"}</dd>
-                    <dt>Проверка</dt>
                     <dd>
-                      {k.status === "ok" && `ок, ${fmtDateTime(k.checked_at)}`}
-                      {k.status === "failed" && `ошибка, ${fmtDateTime(k.checked_at)}: ${checkErrorText(k.check_error)}`}
-                      {k.status === "unverified" && `адрес отвечает, ${fmtDateTime(k.checked_at)}: ${checkErrorText(k.check_error)}`}
-                      {k.status === "unchecked" && "не проверен"}
+                      {k.model ? (
+                        <span className="mono">{k.model}</span>
+                      ) : !canEdit || editing || adding ? (
+                        "не выбрана"
+                      ) : (
+                        <button className="btn sm" onClick={() => openEdit(k.id, true)} aria-label={`Выбрать модель для «${k.name}»`}>
+                          Выбрать модель
+                        </button>
+                      )}
+                      {k.model && k.model_found === false && <span className="error-text"> нет в списке шлюза</span>}
                     </dd>
-                    <dt>Модель есть в списке шлюза</dt>
-                    <dd>{yesNo(k.model_found)}</dd>
-                    <dt>Моделей у шлюза</dt>
-                    <dd>{k.models_count === null ? "нет данных" : k.models_count}</dd>
+                    {k.key_hint && (
+                      <>
+                        <dt>Ключ</dt>
+                        <dd className="mono">{k.key_hint}</dd>
+                      </>
+                    )}
+                    {(k.status === "failed" || k.status === "unverified") && (
+                      <>
+                        <dt>Проверка</dt>
+                        <dd>
+                          <details>
+                            <summary>{checkShortText(k.check_error)}</summary>
+                            <span className="small">
+                              {checkErrorText(k.check_error)} Проверено {fmtDateTime(k.checked_at)}.
+                            </span>
+                          </details>
+                        </dd>
+                      </>
+                    )}
                     <dt>Изменен</dt>
-                    <dd>
-                      {fmtDateTime(k.updated_at)}
-                      {k.updated_by ? `, ${k.updated_by}` : ""}
-                    </dd>
+                    <dd>{fmtDateTime(k.updated_at)}</dd>
                   </dl>
                   {canEdit && confirmId === k.id ? (
                     <Banner kind="warn">
@@ -438,7 +461,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
                     )
                   )}
                   {canEdit && editing && (
-                    <KeyForm key={`${k.id}-${formNonce}`} original={k} models={models[k.id] ?? []} first={false} busy={saving} error={formError} onSubmit={(v) => void save(v, k)} onCancel={closeForm} />
+                    <KeyForm key={`${k.id}-${formNonce}`} original={k} models={models[k.id] ?? []} onLoadModels={() => void runCheck(k.id, false, true)} loadingModels={checking === k.id} first={false} busy={saving} error={formError} onSubmit={(v) => void save(v, k)} onCancel={closeForm} />
                   )}
                 </article>
               </li>

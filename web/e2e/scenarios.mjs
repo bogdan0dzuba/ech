@@ -360,8 +360,11 @@ export const scenarios = {
     await page.getByText("Вставьте ключ.").waitFor();
     await page.getByLabel("Ключ", { exact: true }).fill(SECRET);
     await page.getByRole("button", { name: "Добавить и проверить" }).click();
-    await page.getByText(/Проверка «Запасной шлюз» не прошла/).waitFor();
-    check(await page.getByText(/нет списка моделей/).first().isVisible(), "ошибка проверки показана по-русски");
+    const spare = page.getByRole("article", { name: "Запасной шлюз" });
+    await spare.getByText("По адресу нет списка моделей").waitFor();
+    check(await spare.getByText("Ошибка", { exact: true }).isVisible(), "статус ошибки одним словом");
+    check((await page.getByText(/не прошла/).count()) === 0, "нет плашки, повторяющей статус");
+    check((await page.getByText(/нет данных|Моделей у шлюза|Модель есть в списке/).count()) === 0, "в карточках нет лишних строк");
     check(!(await page.content()).includes(SECRET), "ключа нет в DOM после сохранения");
     check(!(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes(SECRET), "ключа нет в localStorage и sessionStorage");
     check(!page.url().includes("SECRET"), "ключа нет в адресе");
@@ -376,7 +379,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Отмена" }).click();
     // проверка основного ключа: есть список моделей, модель найдена
     await page.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).click();
-    await page.getByText(/Проверка прошла/).waitFor();
+    await page.getByText("«Шлюз ИИ»: ключ работает").waitFor();
     // удаление с подтверждением в интерфейсе
     await page.getByRole("button", { name: "Удалить «Запасной шлюз»" }).click();
     await page.getByText(/Удалить ключ «Запасной шлюз»\?/).waitFor();
@@ -522,7 +525,7 @@ export const scenarios = {
     check((await page.getByRole("button", { name: "Изменить «Шлюз ИИ»" }).count()) === 0, "нет «Изменить»");
     check((await page.getByRole("button", { name: "Удалить «Шлюз ИИ»" }).count()) === 0, "нет «Удалить»");
     await page.getByRole("button", { name: "Проверить «Шлюз ИИ»" }).click();
-    await page.getByText(/Проверка прошла/).waitFor();
+    await page.getByText("«Шлюз ИИ»: ключ работает").waitFor();
     await noOverflow("ключи ИИ для админа");
     await noYo("ключи ИИ для админа");
     await shot("27-admin-staff-keys");

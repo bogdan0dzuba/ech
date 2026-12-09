@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import crypto
 from echo_api import yandex_oauth as y
-from echo_api.models import Connection, now
+from echo_api.models import Connection, Site, now
 
 PROVIDER = "yandex"
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем
@@ -30,6 +30,13 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> C
         db.add(conn)
     if conn.provider_uid is not None and conn.provider_uid != provider_uid:
         conn.refresh_token_enc = None  # другой Яндекс-аккаунт: прежний refresh-токен чужой
+        # и сайт Вебмастера прежнего аккаунта: «подтвержден» относился к нему, в списке нового его может не быть
+        db.execute(
+            update(Site)
+            .where(Site.client_id == client_id)
+            .values(webmaster_host_id=None, wm_state=None, wm_method=None, wm_uin=None, wm_fail_reason=None,
+                    wm_checked_at=None)
+        )
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(y.SCOPES)
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, PROVIDER, "access")
@@ -85,12 +92,14 @@ def access(db: Session, conn: Connection, gateway) -> tuple[str, bytes]:
     return refresh(db, conn, gateway, lambda c: _expiring(c))
 
 
-def refresh(db: Session, conn: Connection, gateway, needed) -> tuple[str, bytes]:
+def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool = True) -> tuple[str, bytes]:
     """Обновить токены, если needed(строка) истинно для строки, перечитанной под блокировкой.
     Вернуть (токен, шифртекст).
 
     Блокировка: параллельный вызов не использует уже обновленный (ротированный) refresh-токен второй раз, а условие
     проверяется по свежей строке: если другой процесс уже обновил токен, второй берет его, а не тратит refresh.
+    mark_rejected=False: отказ в обновлении только бросает OAuthRejected, статус решает вызывающий (плановое
+    обновление еще рабочего токена: прошлый ответ Яндекса мог потеряться, а access-токен жив).
     """
     cid = conn.client_id
     db.refresh(conn, with_for_update=True)
@@ -104,7 +113,10 @@ def refresh(db: Session, conn: Connection, gateway, needed) -> tuple[str, bytes]
             db.rollback()
             return token, current
         if conn.refresh_token_enc is None:
-            mark_needs_action(db, conn, "no_refresh_token", used=current)
+            if mark_rejected:
+                mark_needs_action(db, conn, "no_refresh_token", used=current)
+            else:
+                db.rollback()
             raise y.OAuthRejected("Нет refresh-токена")
         old_refresh = crypto.decrypt(conn.refresh_token_enc, cid, PROVIDER, "refresh")
     except crypto.CryptoError:
@@ -112,11 +124,13 @@ def refresh(db: Session, conn: Connection, gateway, needed) -> tuple[str, bytes]
         raise
     try:
         tokens = gateway.refresh(old_refresh)
-    except y.ScopesMissing:
-        mark_needs_action(db, conn, "scopes_missing", used=current)
-        raise
-    except y.OAuthRejected:
-        mark_needs_action(db, conn, "refresh_rejected", used=current)
+    except y.OAuthRejected as e:
+        if not mark_rejected:
+            db.rollback()
+        elif isinstance(e, y.ScopesMissing):
+            mark_needs_action(db, conn, "scopes_missing", used=current)
+        else:
+            mark_needs_action(db, conn, "refresh_rejected", used=current)
         raise
     except y.AppRejected:
         db.rollback()

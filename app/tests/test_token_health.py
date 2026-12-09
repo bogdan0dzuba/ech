@@ -140,7 +140,7 @@ def test_expiry_not_extended_alerts_us_once(web, db, gw, api):
 
 def test_refresh_rejected_marks_needs_action_and_shows_banner(web, db, gw, api):
     sign_in(web)
-    set_row(db, expires_at=now() + timedelta(days=5))
+    set_row(db, expires_at=now() - timedelta(minutes=1))  # срок вышел: отказ в обновлении сразу «нужно действие»
     refresh_with(gw, fail(y.OAuthRejected("Яндекс OAuth HTTP 400 invalid_grant")))
     notes = Notes()
     assert run(gw, api, notes)["needs_action"] == 1
@@ -722,3 +722,115 @@ def test_single_api_rejection_among_many_is_marked(web, db, gw, api):
     counts = run(gw, api)
     assert counts["needs_action"] == 1 and counts["ok"] == 3
     assert db.scalar(text("SELECT count(*) FROM connection WHERE status = 'needs_action'")) == 1
+
+
+# ---- проверка 1 и 2 PR 135 ----------------------------------------------------------------------------
+
+def test_reconnect_inside_notify_does_not_hide_next_failure(web, db, gw, api):
+    """Отметка старого сбоя не ложится на новое подключение, сделанное, пока уходило сообщение."""
+    sign_in(web)
+    set_row(db, status="needs_action", reason="refresh_rejected")
+    c = conn_row(db)
+
+    class ReconnectWhileSending(Notes):
+        def __call__(self, message):
+            if not self.sent:
+                with other_session() as second:
+                    conn_svc.save_tokens(second, c.client_id, c.created_by, c.provider_uid,
+                                         y.Tokens("A2", "R2", 9999999999, None))
+            return super().__call__(message)
+
+    notes = ReconnectWhileSending()
+    run(gw, api, notes)
+    c = conn_row(db)
+    assert c.status == "active" and c.alert_kind is None
+    set_row(db, status="needs_action", reason="refresh_rejected")  # новое подключение отвалилось
+    run(gw, api, notes)
+    assert len(notes.sent) == 2
+
+
+def test_revoke_inside_notify_leaves_no_mark(web, db, gw, api):
+    sign_in(web)
+    set_row(db, status="needs_action", reason="refresh_rejected")
+    client_id = db.scalar(select(Connection.client_id))
+
+    class RevokeWhileSending(Notes):
+        def __call__(self, message):
+            with other_session() as second:
+                conn_svc.revoke(second, client_id)
+            return super().__call__(message)
+
+    run(gw, api, RevokeWhileSending())
+    c = conn_row(db)
+    assert c.status == "revoked" and c.alert_kind is None
+
+
+def test_planned_refresh_rejected_but_token_works_keeps_status(web, db, gw, api):
+    """Ответ прошлого обновления мог потеряться: токен жив, клиента не трогаем, нам «Яндекс отклонил»."""
+    sign_in(web)
+    set_row(db, refreshed_at=now() - timedelta(days=91), expires_at=now() + timedelta(days=200))
+    refresh_with(gw, fail(y.OAuthRejected("Яндекс OAuth HTTP 400 invalid_grant")))
+    notes = Notes()
+    assert run(gw, api, notes)["refresh_lost"] == 1
+    c = conn_row(db)
+    assert c.status == "active" and c.reason is None and "токен пока работает" in notes.sent[0]
+    assert "осталось 199 дн." in notes.sent[0] or "осталось 200 дн." in notes.sent[0]
+
+
+def test_planned_refresh_rejected_and_token_dead_is_needs_action(web, db, gw, api):
+    sign_in(web)
+    set_row(db, refreshed_at=now() - timedelta(days=91))
+    refresh_with(gw, fail(y.OAuthRejected("Яндекс OAuth HTTP 400 invalid_grant")))
+    api.answer = lambda token: "token_rejected"
+    assert run(gw, api)["needs_action"] == 1
+    c = conn_row(db)
+    assert c.status == "needs_action" and c.reason == "refresh_rejected"
+
+
+def test_expired_token_refresh_rejected_is_needs_action_directly(web, db, gw, api):
+    sign_in(web)
+    set_row(db, expires_at=now() - timedelta(minutes=5))
+    refresh_with(gw, fail(y.OAuthRejected("x")))
+    assert run(gw, api)["needs_action"] == 1 and api.seen == []
+
+
+def test_run_deadline_stops_and_reports(web, db, gw, api, monkeypatch):
+    sign_in(web)
+    _extra_active_clients(db, 2, prefix="c-slow")
+    monkeypatch.setattr(token_health, "RUN_DEADLINE", -1)  # срок уже вышел: ни одного вызова Яндекса
+    notes = Notes()
+    counts = run(gw, api, notes)
+    assert counts["not_checked"] == 3 and api.seen == [] and "остановлен по сроку" in notes.sent[0]
+
+
+def test_least_recently_checked_go_first(web, db, gw, api):
+    sign_in(web)
+    _extra_active_clients(db, 1, prefix="c-never")
+    set_row(db, checked_at=now())  # обе строки проверены сейчас
+    db.execute(text("UPDATE connection SET checked_at = NULL WHERE client_id = "
+                    "(SELECT id FROM client WHERE slug = 'c-never0')"))
+    db.commit()
+    run(gw, api)
+    assert api.seen[0] == "TOK0"
+
+
+def test_crash_is_reported(monkeypatch):
+    sent = []
+    monkeypatch.setattr(token_health.alerts, "send", lambda text: sent.append(text) or True)
+
+    def boom(*a, **k):
+        raise OSError("база недоступна")
+
+    monkeypatch.setattr(token_health, "run", boom)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://nobody@127.0.0.1:1/none")
+    assert token_health.main() == 1 and "упала (OSError)" in sent[0]
+
+
+def test_webmaster_calls_use_new_mark_contract():
+    """PR 128 + PR 135: вызов без шифртекста отвергнутого токена ловится тестом, а не ошибкой 500 на проде."""
+    import inspect
+
+    from echo_api import webmaster_routes
+
+    src = inspect.getsource(webmaster_routes)
+    assert "mark_needs_action(db, conn)" not in src and "access_token(" not in src

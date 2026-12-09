@@ -37,6 +37,7 @@ from echo_api.models import Client, Connection, now
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
 REFRESH_EVERY = 90 * 86400  # обновлять, если Яндекс не выдавал токены столько времени
 FAILS_TO_ALERT = 3  # прогонов подряд с недоступным Яндексом до оповещения
+RUN_DEADLINE = 20 * 60  # секунд на прогон (TimeoutStartSec 30 мин): остальное в следующий прогон, сообщение уходит
 MASS_MIN = 3  # предохранитель: от стольких отказов API за прогон и больше половины проверенных статусы не меняем
 LOCK_KEY = 111_000_111  # pg_advisory_lock: один прогон за раз
 MAX_LINES = 40
@@ -55,7 +56,8 @@ REASON_TEXT = {
 @dataclass
 class Result:
     """kind: ok, expiring, needs_action, api_rejected (отказ API после обновления, статус ставит прогон),
-    unavailable, app_rejected, unreadable, error, revoked, skipped. used: шифртекст отвергнутого токена."""
+    refresh_lost (плановое обновление отклонено, а токен еще работает), unavailable, app_rejected, unreadable,
+    error, revoked, skipped. used: шифртекст отвергнутого токена."""
 
     kind: str
     days_left: int | None = None
@@ -89,7 +91,13 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         return Result("needs_action")
     try:
         if _due(conn):
-            token, used = conns.refresh(db, conn, gateway, _due)
+            planned = not conns._expiring(conn)  # токен еще действует: отказ в обновлении сначала проверяем
+            try:
+                token, used = conns.refresh(db, conn, gateway, _due, mark_rejected=not planned)
+            except y.OAuthRejected:
+                if not planned:
+                    raise
+                return _refresh_lost(db, conn_id, api)
         else:
             token, used = conns.access(db, conn, gateway)
         db.rollback()  # между запросами к Яндексу строка не держится (объект после этого перечитывается из базы)
@@ -128,6 +136,28 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
     return Result("ok")
 
 
+def _refresh_lost(db: Session, conn_id, api) -> Result:
+    """Плановое обновление отклонено, а срок токена не вышел (прошлый ответ Яндекса мог потеряться после того, как
+    Яндекс сменил refresh-токен). Текущий access-токен работает: статус не меняем, сообщаем нам. Не работает:
+    «нужно действие» (refresh_rejected), если в строке все еще этот токен."""
+    db.rollback()
+    conn = db.get(Connection, conn_id, populate_existing=True)
+    if conn is None or conn.status != "active" or conn.access_token_enc is None:
+        return Result("revoked" if conn is None or conn.status == "revoked" else "needs_action")
+    used = conn.access_token_enc
+    token = crypto.decrypt(used, conn.client_id, conns.PROVIDER, "access")
+    db.rollback()
+    state = api.check(token)
+    if state == "ok":
+        left = conns._aware(conn.expires_at).timestamp() - time.time() if conn.expires_at else None
+        return Result("refresh_lost", None if left is None else max(0, int(left // 86400)))
+    if state == "token_rejected":
+        if conns.mark_needs_action(db, conn, "refresh_rejected", used=used):
+            return Result("needs_action")
+        return Result("revoked" if _status_now(db, conn_id) == "revoked" else "skipped")
+    return Result("unavailable")
+
+
 def record(db: Session, conn_id, result: Result):
     """Записать итог проверки. Только служебные поля и только у неотозванной строки: статус и токены не трогаются."""
     if result.kind in ("revoked", "skipped"):
@@ -147,20 +177,21 @@ def record(db: Session, conn_id, result: Result):
 
 
 def decide(db: Session, conn_id, result: Result):
-    """Что сообщить нам по этому подключению: (строка или None, прежний alert_kind, новый alert_kind)."""
+    """Что сообщить нам: (строка или None, прежний alert_kind, новый alert_kind, checked_at как поколение строки)."""
     row = db.execute(
-        select(Connection.status, Connection.reason, Connection.check_failures, Connection.alert_kind, Client.slug)
+        select(Connection.status, Connection.reason, Connection.check_failures, Connection.alert_kind, Client.slug,
+               Connection.checked_at)
         .join(Client, Client.id == Connection.client_id)
         .where(Connection.id == conn_id)
     ).one_or_none()
     if row is None:
-        return None, None, None
-    status, reason, failures, old, slug = row
+        return None, None, None, None
+    status, reason, failures, old, slug, gen = row
     if status == "revoked":
         new = None
     elif status == "needs_action":
         new = "needs_action"
-    elif result.kind in ("expiring", "unreadable", "error"):
+    elif result.kind in ("expiring", "unreadable", "error", "refresh_lost"):
         new = result.kind
     elif result.kind == "unavailable":
         new = "unavailable" if failures >= FAILS_TO_ALERT else old
@@ -169,20 +200,23 @@ def decide(db: Session, conn_id, result: Result):
     else:  # app_rejected, api_rejected (массовый), skipped: о сбое у нас общее сообщение, по клиенту ничего не меняем
         new = old
     if new == old:
-        return None, old, new
+        return None, old, new, gen
     if status == "revoked":  # клиент сам отключил: сообщать не о чем, только снять отметку
-        return "", old, new
+        return "", old, new, gen
     line = {
         None: "снова в порядке",
         "needs_action": "нужно действие: %s. Клиент видит плашку «Подключить заново»" % REASON_TEXT.get(reason, reason),
         "expiring": "токен истекает (%s), продлить не удалось: нет refresh-токена или Яндекс не продлил срок"
         % ("срок: нет данных" if result.days_left is None else "через %d дн." % result.days_left),
+        "refresh_lost": "Яндекс отклонил плановое обновление, но токен пока работает (%s): статус не меняли, "
+        "до конца срока клиенту нужно подключиться заново"
+        % ("срок: нет данных" if result.days_left is None else "осталось %d дн." % result.days_left),
         "unreadable": "токен не расшифровывается (ключ шифрования?), статус не меняли",
         "error": "ошибка в нашем коде проверки, смотрите журнал echo-token-health; статус не меняли",
         "unavailable": "проверка не проходит %d раз подряд (Яндекс недоступен или непонятный ответ), статус не меняли"
         % failures,
     }[new]
-    return "- %s: %s" % (slug, line), old, new
+    return "- %s: %s" % (slug, line), old, new, gen
 
 
 def _settle(db: Session, conn_id, result: Result) -> Result:
@@ -194,20 +228,23 @@ def _settle(db: Session, conn_id, result: Result) -> Result:
     return Result("revoked" if status == "revoked" else "skipped")  # отозвано или подключено заново
 
 
-def _set_alert(db: Session, conn_id, old, new):
-    db.execute(
-        update(Connection)
-        .where(Connection.id == conn_id, Connection.alert_kind.is_not_distinct_from(old))
-        .values(alert_kind=new)
-    )
+def _set_alert(db: Session, conn_id, old, new, gen):
+    """Отметка ставится только той же «версии» строки, что видел decide(): повторное подключение обнуляет checked_at
+    (save_tokens), и отметка старого сбоя не ляжет на новое подключение, скрыв его следующий сбой. На отозванную
+    строку ставится только снятие отметки."""
+    cond = [Connection.id == conn_id, Connection.alert_kind.is_not_distinct_from(old),
+            Connection.checked_at.is_not_distinct_from(gen)]
+    if new is not None:
+        cond.append(Connection.status != "revoked")
+    db.execute(update(Connection).where(*cond).values(alert_kind=new))
     db.commit()
 
 
 def _note(db: Session, conn_id, result: Result, items: list):
     record(db, conn_id, result)
-    line, old, new = decide(db, conn_id, result)
+    line, old, new, gen = decide(db, conn_id, result)
     if line is not None:
-        items.append((line, (conn_id, old, new)))
+        items.append((line, (conn_id, old, new, gen)))
 
 
 def run(factory, gateway, api, notify=alerts.send) -> Counter:
@@ -228,11 +265,17 @@ def run(factory, gateway, api, notify=alerts.send) -> Counter:
 def _run(factory, gateway, api, notify) -> Counter:
     counts = Counter()
     with factory() as db:
-        query = select(Connection.id).where(Connection.status != "revoked").order_by(Connection.created_at)
+        # давно не проверенные первыми: если прогон упрется в срок, остальные будут первыми в следующий раз
+        query = (select(Connection.id).where(Connection.status != "revoked")
+                 .order_by(Connection.checked_at.asc().nulls_first(), Connection.created_at))
         ids = db.scalars(query).all()
     items = []  # (строка или "" для тихой отметки, (id, прежний, новый))
     pending = []  # отказы API: статус ставится после прогона, если отказ не массовый
-    for conn_id in ids:
+    started = time.monotonic()
+    for n, conn_id in enumerate(ids):
+        if time.monotonic() - started > RUN_DEADLINE:
+            counts["not_checked"] = len(ids) - n
+            break
         with factory() as db:
             try:
                 result = check_one(db, conn_id, gateway, api)
@@ -261,6 +304,9 @@ def _run(factory, gateway, api, notify) -> Counter:
                 counts[result.kind] += 1
             _note(db, conn_id, result, items)
     head = ["Echo AI, подключения Яндекса:"]
+    if counts["not_checked"]:
+        head.append("- прогон остановлен по сроку (%d мин.), не проверено %d подключений: Яндекс отвечает медленно? "
+                    "Они первые в следующем прогоне." % (RUN_DEADLINE // 60, counts["not_checked"]))
     if mass:
         head.append("- Метрика или Вебмастер отклоняют токены у %d из %d проверенных подключений: похоже на сбой у нас "
                     "или у Яндекса, статусы клиентов не меняли. Проверьте приложение на oauth.yandex.ru."
@@ -269,7 +315,7 @@ def _run(factory, gateway, api, notify) -> Counter:
         head.append("- Яндекс отклоняет наше приложение у %d подключений (invalid_client или unauthorized_client): "
                     "проверьте YANDEX_CLIENT_SECRET и приложение на oauth.yandex.ru. Статусы клиентов не меняли."
                     % counts["app_rejected"])
-    body, marks, left = list(head), [], 0  # строки сбоев у нас повторяются каждый прогон, пока сбой есть (решение 44)
+    body, marks, left = list(head), [], 0  # строки сбоев у нас повторяются каждый прогон, пока сбой есть (решение 45)
     for line, mark in items:
         if not line:
             marks.append(mark)  # отметка без сообщения (клиент сам отключил)
@@ -286,8 +332,8 @@ def _run(factory, gateway, api, notify) -> Counter:
         counts["alerts"] = len(body) - 1
     if sent:  # не принято Telegram: отметки не ставим, сбои попадут в следующий прогон
         with factory() as db:
-            for conn_id, old, new in marks:
-                _set_alert(db, conn_id, old, new)
+            for mark in marks:
+                _set_alert(db, *mark)
     else:
         counts["alert_failed"] = 1
     return counts
@@ -299,10 +345,16 @@ def main() -> int:
     from echo_api.gateway import YandexGateway
     from echo_api.yandex_api import YandexApi
 
-    counts = run(session_factory(), YandexGateway(), YandexApi())
+    try:
+        counts = run(session_factory(), YandexGateway(), YandexApi())
+    except Exception as e:  # база недоступна и т. п.: без этого прогон падал бы молча
+        log.error("Проверка подключений упала: %s", type(e).__name__)
+        alerts.send("Echo AI, проверка подключений Яндекса упала (%s): смотрите журнал echo-token-health. "
+                    "Статусы клиентов не меняли." % type(e).__name__)
+        return 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "подключений нет"))
     # busy (идет другой прогон) не ошибка
-    return 1 if counts["key_unavailable"] or counts["error"] or counts["alert_failed"] else 0
+    return 1 if counts["key_unavailable"] or counts["error"] or counts["alert_failed"] or counts["not_checked"] else 0
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ if (( dry )); then
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - echo-token-health.{service,timer} только кладутся, таймер НЕ включается (включение отдельным решением владельца).
 PLAN
-  for f in echo-ctl; do cmp -s "$src/$f" "/opt/echo/bin/$f" && log "без изменений: $f" || log "изменится: $f"; done
+  if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
   for f in "${units[@]}"; do cmp -s "$src/systemd/$f" "/etc/systemd/system/$f" 2>/dev/null && log "без изменений: $f" || log "изменится: $f"; done
   cmp -s "$src/Caddyfile" "$caddyfile" && log "без изменений: Caddyfile" || log "изменится: Caddyfile"
   exit 0

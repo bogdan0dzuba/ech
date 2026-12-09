@@ -166,11 +166,17 @@ def article_link(url: str, token: str) -> str:
         host = parts.hostname
     except ValueError:
         raise PostError("Неверная ссылка на статью") from None
-    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url or "?" in url:
+    if parts.scheme != "https" or not host or "@" in parts.netloc or "#" in url:
         raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #")
     if not re.fullmatch(r"[0-9a-f]{%d}" % TOKEN_LEN, token):
         raise PostError("Неверный токен повтора")
-    return "%s?%s&utm_content=%s" % (url, UTM, token)
+    from echo_api.publishing.marker import VariantError
+    from echo_api.publishing.marker import article_link as common_link
+
+    try:  # та же сборка ссылки, что у публикатора (решение 45): адрес без ЧПУ `?p=123` получает метки через `&`
+        return common_link(url, "tg", token)
+    except VariantError:
+        raise PostError("Ссылка на статью: нужен https-адрес без логина, меток и #") from None
 
 
 def render_variant(template: str, article_url: str, key: str, secret: str) -> str:

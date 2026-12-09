@@ -271,7 +271,7 @@ def test_published_version_hash_is_recorded(db):
     aid = new_article(db, cid)
     publisher(Source(site=FakeChannel(Platform())), FakeClock()).run_once()
     p = pub(db, aid)
-    assert p.status == "published" and p.published_sha256 == db.get(Article, aid).content_sha256
+    assert p.status == "published" and p.published_sha256 == sha("<p>v1</p>")
     assert p.idempotency_key == "echo-%s-%s" % (cid, aid)
 
 
@@ -507,10 +507,13 @@ def test_inv2_crash_between_call_and_write_is_not_repeated_without_reconcile(db)
     publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()  # heartbeat еще свежий: не трогаем
     assert pub(db, aid).status == "publishing" and plat.calls == 1
     clock.advance(minutes=8)
-    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()  # 11 минут: unknown, сразу сверка (10 минут)
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()  # 11 минут: unknown, сверка через 10 минут
+    assert pub(db, aid).status == "unknown" and plat.calls == 1
+    clock.advance(minutes=10)
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
     p = pub(db, aid)
     assert p.status == "published" and plat.count() == 1 and plat.calls == 1
-    assert len(alerts) == 1 and "сверка нашла пост" in alerts[0]
+    assert len(alerts) == 1 and "stale_publishing" in alerts[0]
 
 
 def test_inv3_two_publishers_one_post_per_article(db):
@@ -553,7 +556,7 @@ def test_inv5_human_channel_unknown_is_never_retried_without_human(db):
                              url="https://t.me/kuhni/12")
     db.commit()
     p = pub(db, aid)
-    assert p.status == "published" and p.published_sha256 == db.get(Article, aid).content_sha256
+    assert p.status == "published" and p.published_sha256 == db.get(Article, aid).html_sha256
 
 
 def test_inv6_ambiguous_slug_stays_unknown_for_human(db):
@@ -813,8 +816,8 @@ def test_blog_channel_and_export_map(db):
     from echo_api.publishing.channels import BlogChannel
 
     cid = make_client(db)
-    aid = new_article(db, cid)
-    new_article(db, cid, slug="drugaya", body="x")  # пока не вышла: в выгрузку не попадает
+    aid = new_article(db, cid, publish_after=T0 - timedelta(days=1))
+    new_article(db, cid, slug="drugaya", body="x", publish_after=T0 - timedelta(minutes=1))  # не вышла: не в карте
     db.get(Client, cid).site_daily_limit = 1
     db.commit()
     publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock()).run_once()
@@ -1040,3 +1043,202 @@ def test_telegram_rejects_text_without_our_token_link(db):
         ch.publish(Outgoing(key=key, channel="tg", slug="a", title="t", body=text_, published_on="2026-12-10",
                             article_url="https://kuhni.ru/kak-vybrat/"))
     assert fake.calls == []
+
+
+# ---------- проверки PR 133: сценарии ревьюеров ----------
+
+class SlowChannel(FakeChannel):
+    """Вызов площадки висит, пока его не отпустят; пост появляется в момент ответа площадки."""
+
+    def __init__(self, plat, gate, started, **kw):
+        super().__init__(plat, **kw)
+        self.gate, self.started = gate, started
+
+    def publish(self, item):
+        self.started.set()
+        self.gate.wait(20)
+        return super().publish(item)
+
+
+@pytest.mark.parametrize("single_run", [True, False])
+def test_call_longer_than_10_min_and_second_run_is_one_post(db, single_run):
+    """Проверка 1, B1: вызов дольше 10 минут и второй запуск. Держат две защиты, каждая отдельно:
+    один запуск за раз (single_run) и отметка живости во время вызова (heartbeat)."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(), FakeClock()
+    gate, started = threading.Event(), threading.Event()
+    slow = SlowChannel(plat, gate, started)
+    first = publisher(Source(site=slow), clock, single_run=single_run, heartbeat_every=0.02)
+    t = threading.Thread(target=first.run_once)
+    t.start()
+    assert started.wait(5)
+    clock.advance(minutes=11)
+    time.sleep(0.2)  # отметка живости успевает обновиться по новым часам
+    report = publisher(Source(site=FakeChannel(plat)), clock, single_run=single_run).run_once()
+    gate.set()
+    t.join(10)
+    assert plat.count() == 1 and pub(db, aid).status == "published"
+    if single_run:
+        assert report.counts["busy"] == 1
+    else:
+        assert report.counts["stale_to_unknown"] == 0
+
+
+def test_run_lock_is_released_after_run_and_after_crash(db):
+    cid = make_client(db)
+    new_article(db, cid)
+    plat, clock = Platform(["crash_after_accept"]), FakeClock()
+    with pytest.raises(SystemExit):
+        publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert "busy" not in publisher(Source(site=FakeChannel(plat)), clock).run_once().counts
+
+
+def test_html_changed_in_db_without_import_is_not_published(db):
+    """Проверка 1, тест C: текст в базе изменен мимо импорта, хеш согласования тот же: не уходит."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE article SET html = '<p>НЕ СОГЛАСОВАНО</p>' WHERE id = :id"), {"id": aid})
+    db.commit()
+    plat, alerts = Platform(), Alerts()
+    publisher(Source(site=FakeChannel(plat)), FakeClock(), alerts).run_once()
+    p = pub(db, aid)
+    assert plat.calls == 0 and p.status == "failed" and p.last_reason == "html_hash_mismatch" and len(alerts) == 1
+
+
+def test_human_not_published_on_auto_platform_reconciles_before_repost(db):
+    """Проверка 1, тест E: человек подтвердил «не вышло», а пост есть: сверка перед повтором, второго поста нет."""
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["timeout_after_accept"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    clock.advance(minutes=3)
+    assert c.resolve_unknown(db, cid, pub(db, aid).id, "not_published", user_id=u, role="admin", now=clock(),
+                             confirmed=True)
+    db.commit()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()  # сверка раньше 10 минут: ждет
+    assert plat.calls == 1 and pub(db, aid).status == "pending"
+    clock.advance(minutes=10)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    p = pub(db, aid)
+    assert plat.count() == 1 and plat.calls == 1 and p.status == "published" and p.last_reason == "reconciled_found"
+
+
+def test_human_not_published_when_really_absent_posts_once(db):
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["late"]), FakeClock()  # пост так и не появится
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    clock.advance(minutes=20)
+    p = pub(db, aid)
+    p.needs_human = True  # человек решает раньше сверки
+    db.commit()
+    c.resolve_unknown(db, cid, p.id, "not_published", user_id=u, role="admin", now=clock(), confirmed=True)
+    db.commit()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.count() == 1 and plat.calls == 2 and pub(db, aid).status == "published"
+
+
+def test_limit_counts_unknown_resolved_as_failed(db):
+    """Проверка 1, тест F: человек отметил «ошибка» по unknown, а пост вышел: предел его все равно считает."""
+    cid = make_client(db)
+    u = make_user(db)
+    ids = [new_article(db, cid, slug="s-%d" % i, publish_after=T0 - timedelta(minutes=10 - i)) for i in range(4)]
+    plat, clock = Platform(["timeout_after_accept", "timeout_after_accept"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat, auto=False)), clock).run_once()
+    for a in ids[:2]:
+        assert c.resolve_unknown(db, cid, pub(db, a).id, "failed", user_id=u, role="admin", now=clock())
+        db.commit()
+    clock.advance(minutes=30)
+    publisher(Source(site=FakeChannel(plat, auto=False)), clock).run_once()
+    assert plat.count() == 2
+
+
+def test_auto_retry_after_not_found_is_announced(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock, alerts = Platform(["late"]), FakeClock(), Alerts()
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    clock.advance(minutes=11)
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert pub(db, aid).status == "published" and len(alerts) == 2
+    assert "повтор" in alerts[1] and "не нашла" in alerts[1]
+
+
+def test_site_url_with_query_gets_marks_with_ampersand(db):
+    """Проверка 1, тест G: WordPress без ЧПУ отдает https://сайт/?p=123."""
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/?p=123", T0 - timedelta(days=2)
+    db.commit()
+    tg = FakeChannel(Platform(), channel="tg", auto=False)
+    publisher(Source(tg=tg), FakeClock(), page_ok=lambda u: True).run_once()
+    assert pub(db, aid, "tg").status == "published"
+    assert "https://kuhni.ru/?p=123&utm_source=tg&utm_medium=social" in tg.items[0].body
+
+
+def test_manual_channel_is_not_claimed_and_marked_by_human(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("dzen")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "dzen", var.content_sha256, user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/kak-vybrat/", T0 - timedelta(days=2)
+    db.commit()
+    pd = pub(db, aid, "dzen")
+    assert pd.mode == "manual"
+    dz = FakeChannel(Platform(), channel="dzen")
+    publisher(Source(dzen=dz), FakeClock(), page_ok=lambda u: True).run_once()
+    assert dz.items == [] and pub(db, aid, "dzen").status == "pending"
+    shown = c.manual_text(db, cid, pd.id, secret=SECRET)
+    assert "utm_source=dzen" in shown and token(SECRET, channel_key(cid, aid, "dzen")) in shown
+    assert c.mark_manual_published(db, cid, pd.id, url="https://dzen.ru/a/xyz", user_id=None, role="client", now=T0,
+                                   secret=SECRET)
+    db.commit()
+    pd = pub(db, aid, "dzen")
+    assert pd.status == "published" and pd.published_sha256 == sha(shown)
+
+
+def test_article_with_publication_cannot_be_deleted(db):
+    from sqlalchemy.exc import IntegrityError
+
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE publication SET status = 'published' WHERE article_id = :a"), {"a": aid})
+    db.commit()
+    with pytest.raises(IntegrityError):
+        db.execute(text("DELETE FROM article WHERE id = :a"), {"a": aid})
+        db.flush()
+    db.rollback()
+
+
+def test_unexpected_exception_text_is_not_stored(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+
+    class Leaky(FakeChannel):
+        def publish(self, item):
+            raise RuntimeError("Authorization: Basic c2VjcmV0")
+
+    alerts = Alerts()
+    publisher(Source(site=Leaky(Platform(), auto=False)), FakeClock(), alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.last_reason == "RuntimeError" and "Basic" not in alerts[0]
+
+
+@pytest.mark.parametrize("prefix", ["👉", "Подробнее: ", "→ ", "("])
+def test_telegram_link_after_emoji_or_colon_is_accepted(db, prefix):
+    from test_telegram_publisher import TEMPLATE
+
+    tmpl = TEMPLATE.replace("{{article_url}}", prefix + "{{article_url}}")
+    cid, aid, fake, ch = _tg_setup(db)
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    var.body, var.body_sha256 = tmpl, sha(tmpl)
+    db.commit()
+    publisher(Source(tg=ch), FakeClock(), page_ok=lambda u: True).run_once()
+    assert pub(db, aid, "tg").status == "published" and len(fake.posts) == 1

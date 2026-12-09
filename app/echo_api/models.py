@@ -193,6 +193,7 @@ class Article(Base):
     slug: Mapped[str] = mapped_column(String(150))
     title: Mapped[str] = mapped_column(String(300))
     html: Mapped[str] = mapped_column(Text)
+    html_sha256: Mapped[str] = mapped_column(String(64))  # хеш html при импорте: публикатор сверяет перед отправкой
     content_sha256: Mapped[str] = mapped_column(String(64))
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -220,6 +221,7 @@ class ArticleVariant(Base):
     article_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("article.id", ondelete="CASCADE"))
     channel: Mapped[str] = mapped_column(String(8))
     body: Mapped[str] = mapped_column(Text)
+    body_sha256: Mapped[str] = mapped_column(String(64))  # хеш body при импорте: публикатор сверяет перед отправкой
     content_sha256: Mapped[str] = mapped_column(String(64))
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -238,26 +240,29 @@ class Publication(Base):
         CheckConstraint("status IN %s" % PUB_STATUSES, name="ck_publication_status"),
         CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
         CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),
+        CheckConstraint("mode IN ('auto', 'manual')", name="ck_publication_mode"),
         CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
                         " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
         Index("ix_publication_client_status", "client_id", "status"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
-    article_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("article.id", ondelete="CASCADE"))
-    variant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("article_variant.id", ondelete="CASCADE"),
-                                                          nullable=True)
+    # без каскада: удалить статью или вариант с начатой публикацией нельзя (иначе повторный импорт дал бы дубль)
+    article_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("article.id"))
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("article_variant.id"), nullable=True)
     channel: Mapped[str] = mapped_column(String(8))
+    mode: Mapped[str] = mapped_column(String(8), default="auto")  # manual: публикует человек (раздел 14.1)
     idempotency_key: Mapped[str] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(16), default="pending")
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0)
     auto_retries_from_unknown: Mapped[int] = mapped_column(SmallInteger, default=0)
     page_checks: Mapped[int] = mapped_column(SmallInteger, default=0)  # неудачных проверок страницы статьи
+    reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
     not_before: Mapped[datetime | None] = _ts(nullable=True)  # пауза после 429 или ошибки проверки страницы
     attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     attempt_started_at: Mapped[datetime | None] = _ts(nullable=True)
     heartbeat_at: Mapped[datetime | None] = _ts(nullable=True)
-    attempt_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # хеш того, что ушло в попытке
+    attempt_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # sha256 текста, отданного адаптеру
     target: Mapped[str | None] = mapped_column(String(255), nullable=True)  # площадка первой попытки (хост, канал)
     external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     url: Mapped[str | None] = mapped_column(String(1000), nullable=True)

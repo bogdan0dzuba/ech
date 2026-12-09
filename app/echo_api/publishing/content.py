@@ -13,15 +13,17 @@ from datetime import datetime
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication
+from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
 
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
-from .marker import ARTICLE_URL_MARK, channel_key
+from .marker import ARTICLE_URL_MARK, channel_key, render_variant, sha256_text
 
 LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 STARTED = ("publishing", "unknown", "published")  # пост мог выйти или вышел: новый текст не принимается
+# каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
+MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
 ROLES = ("client", "admin", "system")
 
 
@@ -99,12 +101,12 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
     if art is None:
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
-                      content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
+                      html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
                       pr_number=item.pr_number, merge_sha=item.merge_sha, source="import", created_at=now,
                       updated_at=now)
         db.add(art)
         db.flush()
-        db.add(Publication(client_id=client_id, article_id=art.id, channel="site",
+        db.add(Publication(client_id=client_id, article_id=art.id, channel="site", mode="auto",
                            idempotency_key=channel_key(client_id, art.id, "site"), status="pending",
                            attempts=0, auto_retries_from_unknown=0, last_reason="", needs_human=False,
                            alert_pending=False, created_at=now, updated_at=now))
@@ -121,6 +123,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None)
         art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.status, art.updated_at = "in_review", now
@@ -151,7 +154,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
             if started:
                 refused.append(channel)
                 continue
-            var.body, var.content_sha256 = new.body, new.content_sha256
+            var.body, var.body_sha256, var.content_sha256 = new.body, sha256_text(new.body), new.content_sha256
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
             audit(db, client_id, "variant_content_changed", role="system", object_id=var.id, now=now, channel=channel)
         elif article_changed and var.approved_sha256 is not None and not started:
@@ -161,11 +164,12 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
         if channel in current:
             continue
         var = ArticleVariant(id=uuid.uuid4(), client_id=client_id, article_id=art.id, channel=channel, body=new.body,
-                             content_sha256=new.content_sha256, created_at=now, updated_at=now)
+                             body_sha256=sha256_text(new.body), content_sha256=new.content_sha256, created_at=now,
+                             updated_at=now)
         db.add(var)
         db.flush()
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
-                           idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
+                           mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
@@ -266,8 +270,9 @@ def resolve_unknown(db: Session, client_id, publication_id, outcome: str, *, use
         raise ContentError("«не вышло» требует подтверждения: повтор создаст пост")
     values = {
         "published": dict(status="published", url=url, published_sha256=Publication.attempt_sha256, published_at=now),
+        # перед повтором публикатор сверит площадку с автоматической сверкой: человек мог смотреть не туда
         "not_published": dict(status="pending", attempt_id=None, attempts=0, not_before=None,
-                              auto_retries_from_unknown=0, page_checks=0),
+                              auto_retries_from_unknown=0, page_checks=0, reconcile_first=True),
         "failed": dict(status="failed"),
     }.get(outcome)
     if values is None:
@@ -294,9 +299,46 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
                                   Publication.status == "failed")
         .values(status="pending", attempts=0, attempt_id=None, not_before=None, target=None,
                 auto_retries_from_unknown=0, page_checks=0, needs_human=False, alert_pending=False,
-                last_reason="human:retry",
+                last_reason="human:retry", reconcile_first=Publication.attempt_sha256.is_not(None),
                 updated_at=now)
     ).rowcount
     if done:
         audit(db, client_id, "publication_retry", role=role, user_id=user_id, object_id=publication_id, now=now)
+    return bool(done)
+
+
+def manual_text(db: Session, client_id, publication_id, *, secret: bytes) -> str:
+    """Текст для кнопки «Скопировать текст» ручного канала: тот же, что ушел бы автоматически (раздел 14.6)."""
+    pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                              Publication.mode == "manual"))
+    if pub is None:
+        raise ContentError("нет ручной строки канала")
+    var = db.get(ArticleVariant, pub.variant_id)
+    site = db.scalar(select(Publication).where(Publication.article_id == pub.article_id, Publication.channel == "site"))
+    site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
+    if var is None or var.approved_sha256 is None or var.approved_sha256 != var.content_sha256:
+        raise ContentError("вариант не согласован")
+    if site is None or site.status != "published" or not site.url:
+        raise ContentError("статья на сайте еще не вышла")
+    return render_variant(var.body, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
+                          channel=pub.channel, secret=secret)
+
+
+def mark_manual_published(db: Session, client_id, publication_id, *, url: str, user_id, role: str, now: datetime,
+                          secret: bytes) -> bool:
+    """«Вышло» в ручном канале: человек сам опубликовал скопированный текст и вставил адрес поста."""
+    if role not in ("client", "admin"):
+        raise ContentError("отмечает человек")
+    if not re.fullmatch(r"https://[^\s]{4,990}", url or ""):
+        raise ContentError("нужен https-адрес поста")
+    lock_client(db, client_id)
+    text_ = manual_text(db, client_id, publication_id, secret=secret)
+    done = db.execute(
+        update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                  Publication.mode == "manual", Publication.status == "pending")
+        .values(status="published", url=url, published_sha256=sha256_text(text_), published_at=now,
+                attempt_started_at=now, last_reason="human:manual", updated_at=now)
+    ).rowcount
+    if done:
+        audit(db, client_id, "manual_published", role=role, user_id=user_id, object_id=publication_id, now=now)
     return bool(done)

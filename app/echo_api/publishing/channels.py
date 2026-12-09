@@ -116,6 +116,8 @@ class TelegramChannel:
         """api: telegram_publisher.TelegramApi; chat_id: -100... или @имя из подключения клиента (мастер #110)."""
         from echo_api import telegram_publisher as tp
 
+        if not isinstance(secret, bytes):
+            raise ValueError("секрет: bytes из ECHO_MARKER_SECRET (marker_secret_from_env)")
         self._tp, self._api, self._secret = tp, api, secret
         self._chat = tp.normalize_chat_id(chat_id)
         tp.idempotency_token("echo-0-0-tg", secret)  # секрет проверяется сразу, а не при первой публикации
@@ -135,7 +137,8 @@ class TelegramChannel:
             preview = tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret))
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
-        boundary = r"(?<![^\s(«\"'])" + re.escape(preview) + r"(?![0-9A-Za-z])"  # ссылка не вложена в чужой адрес
+        # ссылка не вложена в чужой адрес: перед ней не символ адреса (эмодзи, «:», «→», скобка допустимы)
+        boundary = r"(?<![0-9A-Za-z/._~%?&=-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         try:

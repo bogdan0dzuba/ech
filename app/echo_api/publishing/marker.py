@@ -76,13 +76,15 @@ def host_belongs(url: str, site_url: str) -> bool:
 
 
 def article_link(article_url: str, channel: str, tok: str) -> str:
+    """Адрес статьи с метками. Адрес без ЧПУ (WordPress `?p=123`) допустим: метки добавляются через `&`."""
     if (not isinstance(article_url, str) or len(article_url) > 400 or _URL_BAD.search(article_url)
-            or "?" in article_url or "#" in article_url):
+            or "#" in article_url or "utm_" in article_url):
         raise VariantError("article_url_invalid")
     parts = urlsplit(article_url)
-    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc:
+    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or article_url.endswith(("?", "&")):
         raise VariantError("article_url_invalid")
-    return "%s?utm_source=%s&utm_medium=social&utm_campaign=echo&utm_content=%s" % (article_url, channel, tok)
+    sep = "&" if parts.query else "?"
+    return "%s%sutm_source=%s&utm_medium=social&utm_campaign=echo&utm_content=%s" % (article_url, sep, channel, tok)
 
 
 def render_variant(body: str, *, article_url: str, site_url: str, key: str, channel: str, secret: bytes) -> str:

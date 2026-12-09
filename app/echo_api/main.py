@@ -1,3 +1,4 @@
+import logging
 import os
 
 from fastapi import FastAPI, Request
@@ -6,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from echo_api import api_routes, auth_routes
+from echo_api import api_routes, auth_routes, crypto
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
 
@@ -56,6 +57,21 @@ app.add_middleware(
 )
 app.include_router(auth_routes.router)
 app.include_router(api_routes.router)
+
+
+def _check_token_key():
+    """Без ключа служба стартует (вход работает), но токены аналитики не сохранятся: сбой должен быть виден сразу."""
+    try:
+        crypto.encrypt("x", "start-check", "yandex", "access")
+    except crypto.CryptoError as e:
+        logging.getLogger("echo_api").error("Шифрование токенов недоступно: %s", e)
+    try:
+        crypto._previous_key()
+    except crypto.CryptoError as e:
+        logging.getLogger("echo_api").error("Прежний ключ шифрования задан неверно: %s", e)
+
+
+_check_token_key()
 
 
 @app.get("/health")

@@ -136,10 +136,17 @@ def discover(
         raise
     except (y.OAuthError, crypto.CryptoError):
         return JSONResponse({"error": "reconnect_needed"}, status_code=409)
+    if not connections.allow_discover(db, cur.client.id):  # слот занимает только запрос, дошедший до Яндекса
+        return JSONResponse(
+            {"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(connections.DISCOVER_INTERVAL)}
+        )
     metrika = _discover_part(api.metrika_counters, token, _counter)
     webmaster = _discover_part(api.webmaster_hosts, token, _host)
     if "token_rejected" in (metrika.get("error"), webmaster.get("error")):
         connections.mark_needs_action(db, conn)
+    db.refresh(conn)
+    if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
+        return JSONResponse({"error": "not_connected"}, status_code=409)
     site = _site(db, cur.client.id)
     wanted = host_of(site.url) if site else ""
     for c in metrika["items"]:

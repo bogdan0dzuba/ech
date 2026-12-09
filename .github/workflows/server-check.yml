@@ -47,6 +47,11 @@ jobs:
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
             'for t in /opt/echo/releases/*.tmp; do [ -d "$t" ] || continue; echo "$t: файлов $(find "$t" -type f | wc -l), байт $(du -sb "$t" | cut -f1)"; find "$t" -type f -printf "%TT %s %P\n" | sort | tail -4; done; for r in /opt/echo/current/ ; do echo "полный релиз $r: файлов $(find "$r" -type f | wc -l), байт $(du -sLb "$r" | cut -f1)"; done'
+          echo "== скорость записи на диск сервера: временный файл 32 МБ в /var/tmp, удаляется, не больше 90 с (только временные данные)"
+          ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
+            'f=$(mktemp /var/tmp/echo-probe.XXXXXX) && trap "rm -f $f" EXIT; timeout 90 dd if=/dev/urandom of=$f bs=1M count=32 conv=fdatasync 2>&1 | tail -1; echo "код $?"; cat /proc/pressure/io 2>/dev/null || true; iostat -x 1 2 2>/dev/null | tail -6 || true' || echo "запись не завершилась"
           echo "== скорость отдачи на сервер: 32 МБ случайных данных в /dev/null, не больше 120 с, отметки каждые 2 с"
           start=$(date +%s)
           dd if=/dev/urandom bs=1M count=32 status=progress 2> "$dir/dd.log" | timeout 120 ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \

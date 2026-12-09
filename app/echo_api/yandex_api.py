@@ -16,6 +16,7 @@ import urllib.request
 from datetime import UTC, datetime
 
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
+METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
@@ -246,6 +247,24 @@ class YandexApi:
         if status == 422 and code == "NO_VERIFICATION_RECORD":
             raise ApiError("no_verification_record")
         raise ApiError(_write_error(status, code) or "unavailable")
+
+    def check(self, token):
+        """Жив ли токен для обоих сервисов: самые дешевые запросы чтения (один счетчик Метрики, id в Вебмастере).
+
+        Возвращает "ok", "token_rejected" (хотя бы один сервис ответил 401 или 403) или "unavailable".
+        Ответы не разбираются и наружу не отдаются.
+        """
+        results = []
+        for url in (METRIKA_PING, WEBMASTER_USER):
+            try:
+                self.get(url, self._auth(token))
+                results.append("ok")
+            except ApiError as e:
+                results.append(e.code)
+        for worst in ("token_rejected", "unavailable"):
+            if worst in results:
+                return worst
+        return "ok"
 
 
 def _normalize_verification(data):

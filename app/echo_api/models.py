@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     String,
     UniqueConstraint,
@@ -110,6 +111,10 @@ class Connection(Base):
     __table_args__ = (
         UniqueConstraint("client_id", "provider", name="uq_connection_client_provider"),
         CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_connection_status"),
+        CheckConstraint(
+            "reason IS NULL OR reason IN ('scopes_missing', 'refresh_rejected', 'no_refresh_token', 'api_rejected')",
+            name="ck_connection_reason",
+        ),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -125,6 +130,13 @@ class Connection(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
     last_discover_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты поиска счетчиков
+    # живость (Issue #111, миграция 0005): почему нужно действие, последняя проверка, о чем уже сообщили нам
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    refreshed_at: Mapped[datetime | None] = _ts(nullable=True)  # когда Яндекс последний раз выдал токены
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    check_result: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    check_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # временных сбоев подряд
+    alert_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)  # одно оповещение на один сбой
 
 
 class Site(Base):

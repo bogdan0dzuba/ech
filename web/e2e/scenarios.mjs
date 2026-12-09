@@ -27,6 +27,19 @@ export const scenarios = {
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
+  async expired({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #111: доступ к Яндексу перестал работать, плашка на всех экранах, кнопка ведет к подключению
+    await go("/?mock=expired&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(await page.getByText(/Доступ к Яндексу перестал работать/).isVisible(), "плашка с причиной на обзоре");
+    check(await page.getByRole("button", { name: "Подключить заново" }).isVisible(), "кнопка у владельца");
+    await noOverflow("плашка");
+    await noYo("плашка");
+    await shot("5-expired-banner");
+    await go("/brief");
+    await page.getByRole("heading", { name: /Бриф/ }).first().waitFor();
+    check(await page.getByText(/Доступ к Яндексу перестал работать/).isVisible(), "плашка и на других экранах");
+  },
   async logout({ page, check, go }) {
     await go("/?mock=connected&mock_login=1");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();

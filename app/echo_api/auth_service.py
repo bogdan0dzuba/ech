@@ -1,5 +1,6 @@
 """Вход, регистрация и серверные сессии. Токен сессии в базе только в виде sha256."""
 import hashlib
+import logging
 import secrets
 from datetime import datetime, timedelta
 
@@ -8,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import yandex_oauth as y
-from echo_api.config import CONSENT_KINDS, Settings
+from echo_api.config import CONSENT_KINDS, Settings, normalize_login
 from echo_api.models import (
     AppUser,
     Client,
@@ -84,6 +85,34 @@ def _signup_allowed(settings: Settings, login: str) -> bool:
 OWN_NAME, OWN_SLUG, OWN_SITE = "Echo AI", "echo-ai", "https://echo-ai.tech"
 
 
+log = logging.getLogger("echo_api.auth")
+
+
+def _is_owner(settings: Settings, login: str) -> bool:
+    return bool(settings.owner_login) and normalize_login(login) == settings.owner_login
+
+
+def _slug_free(db: Session, slug: str) -> bool:
+    return db.scalar(select(Client.id).where(Client.slug == slug)) is None
+
+
+def _adopt_owner_client(db: Session, user: AppUser):
+    """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз)."""
+    found = db.execute(
+        select(Client)
+        .join(Membership, Membership.client_id == Client.id)
+        .where(Membership.user_id == user.id, Membership.role == "owner")
+        .order_by(Client.created_at)
+    ).first()
+    if found is None or db.scalar(select(Client.id).where(Client.slug == OWN_SLUG)) is not None:
+        return
+    client = found[0]
+    if db.scalar(select(Site.id).where(Site.client_id == client.id)) is not None:
+        return  # у клиента уже есть сайт: не трогаем
+    client.name, client.slug = OWN_NAME, OWN_SLUG
+    db.add(Site(client_id=client.id, url=OWN_SITE, engine="other"))
+
+
 def _new_slug(db: Session) -> str:
     while True:
         slug = "c-" + secrets.token_hex(4)
@@ -110,10 +139,12 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             if not _signup_allowed(settings, info.login):
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
-            own = bool(settings.owner_login) and info.login.lower() == settings.owner_login
-            if own and db.scalar(select(Client.id).where(Client.slug == OWN_SLUG)) is None:
+            own = _is_owner(settings, info.login)
+            if own and _slug_free(db, OWN_SLUG):
                 client = Client(name=OWN_NAME, slug=OWN_SLUG)  # наш сайт подключается как обычный клиент (ADMIN.md)
             else:
+                if own:
+                    log.warning("Клиент Echo AI не создан: slug %s занят", OWN_SLUG)
                 client = Client(name=info.display_name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
@@ -122,6 +153,8 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
                 db.add(Site(client_id=client.id, url=OWN_SITE, engine="other"))
         elif user.disabled_at is not None:
             raise AuthError("disabled")
+        elif _is_owner(settings, info.login):
+            _adopt_owner_client(db, user)
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         _record_consents(db, user, settings.consent_version)
         try:

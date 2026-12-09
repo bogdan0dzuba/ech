@@ -5,6 +5,11 @@ from dataclasses import dataclass
 CONSENT_KINDS = ("pd", "offer")
 
 
+def normalize_login(value: str) -> str:
+    """Яндекс считает логины без учета регистра и точку равной дефису."""
+    return value.strip().lower().replace(".", "-")
+
+
 @dataclass(frozen=True)
 class Settings:
     app_origin: str
@@ -33,5 +38,5 @@ def get_settings() -> Settings:
         allowlist=allowlist,
         consent_version=version,
         session_days=30,
-        owner_login=os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "").strip().lower(),
+        owner_login=normalize_login(os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "")),
     )

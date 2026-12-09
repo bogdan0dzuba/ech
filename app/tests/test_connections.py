@@ -589,15 +589,13 @@ def test_owner_login_gets_echo_ai_client_with_site(web, db, gw, api, monkeypatch
     assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
 
 
-def test_other_user_is_not_echo_ai_and_second_login_changes_nothing(web, db, gw, monkeypatch):
+def test_other_user_is_not_echo_ai(web, db, gw, monkeypatch):
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "somebody-else")
+    sign_in(web)
+    web.post("/auth/logout", headers=H)
     sign_in(web)
     me = web.get("/api/me").json()
     assert me["client"]["name"] == "Иван" and me["client"]["slug"] != "echo-ai" and me["site"] is None
-    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
-    web.post("/auth/logout", headers=H)
-    sign_in(web)  # уже существующий пользователь: клиент не переименовывается
-    assert web.get("/api/me").json()["client"]["name"] == "Иван"
 
 
 def test_echo_ai_slug_taken_falls_back_to_random(web, db, gw, monkeypatch):
@@ -609,3 +607,31 @@ def test_echo_ai_slug_taken_falls_back_to_random(web, db, gw, monkeypatch):
     sign_in(web)
     me = web.get("/api/me").json()
     assert me["client"]["slug"].startswith("c-") and me["site"] is None
+
+
+def test_owner_who_logged_in_earlier_is_renamed_once(web, db, gw, monkeypatch):
+    sign_in(web)  # логин владельца еще не задан: обычный клиент
+    assert web.get("/api/me").json()["client"]["name"] == "Иван"
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    web.post("/auth/logout", headers=H)
+    sign_in(web)
+    me = web.get("/api/me").json()
+    assert me["client"]["name"] == "Echo AI" and me["client"]["slug"] == "echo-ai"
+    assert me["site"]["url"] == "https://echo-ai.tech"
+
+
+def test_owner_with_own_site_is_not_renamed(web, db, gw, monkeypatch):
+    sign_in(web)
+    web.put("/api/site", json={"url": "client.ru"}, headers=H)
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    web.post("/auth/logout", headers=H)
+    sign_in(web)
+    me = web.get("/api/me").json()
+    assert me["client"]["name"] == "Иван" and me["site"]["url"] == "https://client.ru"
+
+
+def test_owner_login_dot_and_dash_are_equal(web, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan.petrov")
+    gw.info = y.YandexUser("1001", "Ivan-Petrov", "Иван")
+    sign_in(web)
+    assert web.get("/api/me").json()["client"]["slug"] == "echo-ai"

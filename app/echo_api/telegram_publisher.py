@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -38,7 +39,8 @@ STALE_SECONDS = 600  # publishing без heartbeat дольше 10 минут ->
 RETRY_PAUSE = 30
 RETRY_CAP = 3600
 CONNECT_TIMEOUT = 10.0
-READ_TIMEOUT = 30.0  # весь вызов заметно меньше 2 минут
+READ_TIMEOUT = 30.0  # один шаг (прием ответа, TLS); DNS системным резолвером этим не ограничен
+TOTAL_TIMEOUT = 60.0  # весь вызов после соединения: ответ, пришедший по байту, не продлевает ожидание (< 2 минут)
 
 PENDING, PUBLISHING, PUBLISHED, FAILED, UNKNOWN = "pending", "publishing", "published", "failed", "unknown"
 
@@ -201,6 +203,7 @@ class Reply:
     code: Optional[int] = None
     reason: str = ""
     retry_after: Optional[int] = None
+    sent: bool = True  # ушел ли запрос с нашего сервера; False только если соединение не установлено
 
 
 class NotSent(Exception):
@@ -225,10 +228,29 @@ def make_transport(host: str = API_HOST, port: int = 443, tls: bool = True) -> T
                 conn.connect()
             except (OSError, ssl.SSLError) as e:  # отказ, DNS, таймаут и сбой TLS до отправки
                 raise NotSent(type(e).__name__) from None
-            conn.sock.settimeout(READ_TIMEOUT)
-            conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
-            resp = conn.getresponse()
-            return resp.status, resp.read(1_000_000)
+            sock = conn.sock
+            sock.settimeout(READ_TIMEOUT)  # каждый шаг: отправка, заголовки, кусок тела
+            expired = threading.Event()
+
+            def abort() -> None:  # общий срок: обрыв соединения будит зависшее чтение (ответ по байту его не продлит)
+                expired.set()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            timer = threading.Timer(TOTAL_TIMEOUT, abort)
+            timer.daemon = True
+            timer.start()
+            try:
+                conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                data = resp.read(1_000_000)  # ответ Telegram невелик
+            finally:
+                timer.cancel()
+            if expired.is_set():
+                raise TimeoutError("общий срок вызова истек")
+            return resp.status, data
         finally:
             conn.close()
 
@@ -250,7 +272,7 @@ class TelegramApi:
         try:
             status, raw = self._transport("/bot%s/%s" % (token, method), json.dumps(payload).encode("utf-8"))
         except NotSent as e:
-            return Reply(RETRY, reason="нет соединения: %s" % e)
+            return Reply(RETRY, reason="нет соединения: %s" % e, sent=False)
         except Exception as e:  # noqa: BLE001 - таймаут чтения, обрыв, любая неожиданность: пост мог выйти
             return Reply(UNKNOWN_REPLY, reason="сбой после отправки: %s" % type(e).__name__)
         try:
@@ -307,6 +329,9 @@ class PublicationStore(Protocol):
         self, key: str, decision: str, decided_by: str, now: float, external_id: Optional[str] = None
     ) -> bool: ...
     def retry_failed(self, key: str, decided_by: str) -> bool: ...
+
+    # Контракт для SQL-хранилища (#95): resolve(PENDING) и retry_failed обнуляют attempts; resolve допустим только
+    # из unknown (условный UPDATE ... WHERE status='unknown'), retry_failed только из failed; оба пишут audit_log.
 
 
 class InMemoryStore:
@@ -441,6 +466,7 @@ class TelegramPublisher:
     def _record(self, key: str, attempt: Publication, reply: Reply, sent: bool) -> PublishResult:
         now = self._clock()
         message_id = None
+        sent = sent and reply.sent
         if reply.kind == OK:
             message_id = reply.result.get("message_id") if isinstance(reply.result, dict) else None
             if not isinstance(message_id, int) or isinstance(message_id, bool):
@@ -467,6 +493,7 @@ class TelegramPublisher:
                 status,
                 ", message_id %s" % message_id if message_id else "",
             )
+            log.warning("telegram: итог не записан key=%s message_id=%s", key, message_id)
             self._alert(UNKNOWN, key, note)
             return PublishResult(row.status if row else UNKNOWN, sent=sent, message_id=message_id, reason=note)
         if status in (FAILED, UNKNOWN):

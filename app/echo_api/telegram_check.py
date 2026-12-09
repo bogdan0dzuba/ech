@@ -40,7 +40,9 @@ def main(argv: list[str], api=None) -> int:
     load_secrets()
     try:
         config = tp.TelegramConfig.from_env()
-        chat = tp.normalize_chat_id(os.getenv("TELEGRAM_TEST_CHAT_ID", ""))  # нет значения: «Неверный идентификатор»
+        if not os.getenv("TELEGRAM_TEST_CHAT_ID", "").strip():
+            raise tp.TelegramError("нет TELEGRAM_TEST_CHAT_ID (свой тестовый канал)")
+        chat = tp.normalize_chat_id(os.getenv("TELEGRAM_TEST_CHAT_ID"))
     except tp.TelegramError as e:
         print("Не отправлено: %s" % tp.redact(e))
         return 1

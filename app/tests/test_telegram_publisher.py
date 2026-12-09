@@ -630,3 +630,40 @@ def test_real_transport_closed_port_is_not_sent_and_read_timeout_is_unknown(loca
     api = TelegramApi(TelegramConfig(TOKEN), tp.make_transport("127.0.0.1", port, tls=False))
     reply = api.send_message(CHAT, "x")
     assert reply.kind == tp.UNKNOWN_REPLY and len(seen) == 1  # запрос дошел, ответа нет: unknown
+
+
+def test_connection_failure_reports_sent_false_but_429_reports_sent_true():
+    fake, store, clock, pub = make(["connect_error", "429"])
+    assert pub.publish(KEY, POST).sent is False
+    clock.now += 61
+    assert pub.publish(KEY, POST).sent is True  # запрос дошел до Telegram, отказ по лимиту
+
+
+def test_real_transport_total_deadline_stops_a_dripping_server(monkeypatch):
+    import http.server
+
+    class Drip(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                for _ in range(100):  # по байту каждые 0.1 с: каждый кусок короче READ_TIMEOUT
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(tp, "TOTAL_TIMEOUT", 0.5)
+    api = TelegramApi(TelegramConfig(TOKEN), tp.make_transport("127.0.0.1", server.server_address[1], tls=False))
+    started = time.monotonic()
+    reply = api.send_message(CHAT, "x")
+    server.shutdown()
+    assert reply.kind == tp.UNKNOWN_REPLY and time.monotonic() - started < 3

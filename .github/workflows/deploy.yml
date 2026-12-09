@@ -51,7 +51,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: site/package-lock.json
+          cache-dependency-path: |
+            site/package-lock.json
+            web/package-lock.json
       - name: Тесты и сборка сайта
         working-directory: site
         # Открытие индексации и контакты задает владелец переменными репозитория (Settings > Variables), без правки workflow.
@@ -66,11 +68,24 @@ jobs:
           npm ci
           npm test
           npm run build
+      - name: Тесты и сборка кабинета (web/, боевой клиент без демо-API)
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npm run check:bundle
       - name: Версия релиза (по ней проверка здоровья узнает, что отдается именно он)
         run: |
           echo "${{ steps.rev.outputs.sha }}" > site/dist/version.txt
           test -s site/dist/index.html
-      - run: tar -czf release.tgz -C site/dist .
+          test -s web/dist/index.html
+      - name: Собрать релиз (site/ для echo-ai.tech, web/ для app.echo-ai.tech)
+        run: |
+          mkdir release
+          cp -r site/dist release/site
+          cp -r web/dist release/web
+          tar -czf release.tgz -C release site web
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -118,7 +133,7 @@ jobs:
           if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
             echo "релиз $SHA уже на сервере, загрузка пропущена"
           else
-            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp \$d.tmp/site; tar -xzf - -C \$d.tmp/site; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
+            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
           fi
       - name: Переключить релиз
         run: |

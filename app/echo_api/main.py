@@ -72,7 +72,7 @@ app.include_router(team_routes.router)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)
-    raise RuntimeError("маршруты /api/admin без require_admin: %s" % _unguarded)
+    raise RuntimeError("маршруты /api/admin без require_admin и без раздела или require_super: %s" % _unguarded)
 
 
 def _check_token_key():

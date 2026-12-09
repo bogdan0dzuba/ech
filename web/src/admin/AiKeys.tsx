@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { beginLogin } from "../auth/login";
 import type { AiKey } from "../api/types";
 import { AdminBadge, Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
-import { AdminOnlyNotice } from "./AdminOnly";
+import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import {
   aiKeyErrorText,
   buildCreate,
@@ -13,6 +13,7 @@ import {
   fmtDateTime,
   formFrom,
   isAdminOnly,
+  isSectionClosed,
   isReauth,
   REAUTH_TEXT,
   validateForm,
@@ -337,6 +338,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
   }
   if (load.status === "error") {
     if (isAdminOnly(load.error)) return <AdminOnlyNotice />;
+    if (isSectionClosed(load.error)) return <SectionClosedNotice />;
     return (
       <div className="admin-page stack-lg">
         {head}

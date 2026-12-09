@@ -104,6 +104,14 @@ describe("форма /api/me", () => {
     expect(me.membership_role).toBe("member");
     expect(me.site).toBeNull();
   });
+  it("admin_sections: список строк берется как есть, нет поля или не список = пусто", () => {
+    const raw = { ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" } };
+    expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: ["finance", "ai_keys"] }).admin_sections).toEqual(["finance", "ai_keys"]);
+    expect(normalizeMe({ ...raw, platform_role: "super_admin", admin_sections: [] }).admin_sections).toEqual([]);
+    expect(normalizeMe({ ...raw, platform_role: "admin" }).admin_sections).toEqual([]);
+    expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: "finance" }).admin_sections).toEqual([]);
+    expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: ["audit", 5, null] }).admin_sections).toEqual(["audit"]);
+  });
   it("создание подключения тоже ведет только на адрес Яндекса", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://evil.example/" }));
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startConnect()).rejects.toMatchObject({ code: "bad_login_url" });
@@ -153,6 +161,33 @@ describe("вход по почте: запросы", () => {
 
 describe("боевой клиент: админы и регистрация", () => {
   const admin = { id: "u2", login: "anna", display_name: "Анна", platform_role: "admin", last_login_at: null, is_me: false };
+  it("разделы: каталог и sections в списке, PUT /sections с полным набором", async () => {
+    const cat = { key: "finance", label: "ДДС и финансы", hint: "Остатки", default_for_admin: false, grantable: true };
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ items: [{ ...admin, sections: ["clients"] }, { ...admin, id: "u3" }], invites: [], catalog: [cat, { key: "team", label: "Команда", hint: "", grantable: false }, { label: "без ключа" }, "мусор"], fresh_until: null }))
+      .mockResolvedValueOnce(json({ ...admin, sections: ["clients", "finance"] }))
+      .mockResolvedValueOnce(json({ error: "unknown_section" }, 400));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const call = (n: number) => f.mock.calls[n] as [string, RequestInit];
+    const t = await api.listAdmins();
+    expect(t.items[0].sections).toEqual(["clients"]);
+    expect(t.items[1].sections).toEqual([]);
+    expect(t.catalog).toEqual([cat, { key: "team", label: "Команда", hint: "", default_for_admin: false, grantable: false }]);
+    const saved = await api.setAdminSections("u 2", ["clients", "finance"]);
+    expect(saved.sections).toEqual(["clients", "finance"]);
+    expect(call(1)[0]).toBe("https://api.test/api/admin/admins/u%202/sections");
+    expect(call(1)[1].method).toBe("PUT");
+    expect(JSON.parse(call(1)[1].body as string)).toEqual({ sections: ["clients", "finance"] });
+    await expect(api.setAdminSections("u2", ["zzz"])).rejects.toMatchObject({ code: "unknown_section", status: 400 });
+  });
+
+  it("список без каталога: catalog пуст, а не ошибка", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ items: [admin], invites: [], fresh_until: null }));
+    const t = await createHttpApi("https://api.test", f as unknown as typeof fetch).listAdmins();
+    expect(t.catalog).toEqual([]);
+  });
+
   it("маршруты и тела запросов", async () => {
     const f = vi
       .fn()

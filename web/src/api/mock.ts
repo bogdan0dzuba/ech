@@ -15,6 +15,7 @@ import {
   type AdminGrantResult,
   type AdminInvite,
   type AdminTeam,
+  type AdminSection,
   type AdminUser,
   type AiKey,
   type AiKeyCheck,
@@ -80,10 +81,24 @@ const aiKeysInitial = (): AiKey[] => [
     updated_by: "Иван Петров",
   },
 ];
+/** Каталог разделов админки, как отдает сервер (тексты label и hint приходят с сервера). Порядок важен. */
+const SECTION_CATALOG: AdminSection[] = [
+  { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
+  { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
+  { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
+  { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
+  { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
+  { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
+  { key: "settings", label: "Настройки платформы", hint: "Общие настройки кабинета", default_for_admin: false, grantable: true },
+  { key: "team", label: "Команда", hint: "Люди, роли, доступы и регистрация: только суперадмин", default_for_admin: false, grantable: false },
+];
+const ALL_SECTIONS = SECTION_CATALOG.map((x) => x.key);
+/** Открытые разделы сценария staff (админ без прав суперадмина). */
+const STAFF_SECTIONS = ["clients", "articles", "ai_keys"];
 const adminsInitial = (): AdminUser[] => [
-  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true },
-  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false },
-  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false },
+  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, sections: [...ALL_SECTIONS] },
+  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, sections: ["clients", "articles"] },
+  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, sections: ["clients", "articles", "ai_keys", "finance"] },
 ];
 const invitesInitial = (): AdminInvite[] => [{ id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" }];
 const signupInitial = (): State["signup"] => ({
@@ -236,6 +251,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   state.aiKeys ??= state.scenario === "admin" || state.scenario === "staff" ? aiKeysInitial() : [];
   state.admins ??= adminsInitial();
+  // Состояние из старой сессии без разделов: берем набор по умолчанию.
+  for (const u of state.admins) u.sections ??= u.platform_role === "super_admin" ? [...ALL_SECTIONS] : SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key);
   state.invites ??= invitesInitial();
   state.signup ??= signupInitial();
   state.account ??= { email: null, yandexLinked: true };
@@ -355,6 +372,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: [state.connection],
         site: state.site,
+        admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
       };
     },
     async logout() {
@@ -514,7 +532,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listAdmins(): Promise<AdminTeam> {
       needSuper();
       await delay(150);
-      return { items: state.admins.map((u) => ({ ...u })), invites: state.invites.map((i) => ({ ...i })), fresh_until: freshUntil() };
+      return {
+        items: state.admins.map((u) => ({ ...u, sections: [...u.sections] })),
+        invites: state.invites.map((i) => ({ ...i })),
+        catalog: SECTION_CATALOG.map((x) => ({ ...x })),
+        fresh_until: freshUntil(),
+      };
     },
     async grantAdmin(raw: string): Promise<AdminGrantResult> {
       needFresh();
@@ -526,16 +549,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.invites.some((i) => canon(i.login) === key)) throw new ApiRequestError("already_invited", 409);
       if (key === "ya:disabled-user") throw new ApiRequestError("user_disabled", 409);
       if (key === "ya:existing-user") {
-        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false };
+        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key) };
         state.admins.push(item);
         save();
-        return { result: "granted", item: { ...item } };
+        return { result: "granted", item: { ...item, sections: [...item.sections] } };
       }
       const now = Date.now();
       const invite: AdminInvite = { id: `i${now}`, login: login, created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 24 * 3600_000).toISOString() };
       state.invites.push(invite);
       save();
       return { result: "invited", invite: { ...invite } };
+    },
+    async setAdminSections(userId: string, sections: string[]): Promise<AdminUser> {
+      needSuper();
+      needFresh();
+      await delay();
+      const u = state.admins.find((x) => x.id === userId);
+      if (!u) throw new ApiRequestError("not_found", 404);
+      if (u.is_me) throw new ApiRequestError("cannot_change_self", 409);
+      if (u.platform_role === "super_admin") throw new ApiRequestError("cannot_change_super_admin", 409);
+      const grantable = SECTION_CATALOG.filter((x) => x.grantable).map((x) => x.key);
+      if (!Array.isArray(sections) || sections.some((k) => !grantable.includes(k))) throw new ApiRequestError("unknown_section", 400);
+      u.sections = grantable.filter((k) => sections.includes(k));
+      save();
+      return { ...u, sections: [...u.sections] };
     },
     async revokeAdmin(userId: string) {
       needFresh();

@@ -53,6 +53,8 @@ export interface Me {
   connections: Connection[];
   /** null = сайт еще не указан. */
   site: Site | null;
+  /** Ключи разделов админки, открытые пользователю (GET /api/me). super_admin: все, admin: открытые ему, client: пусто. */
+  admin_sections: string[];
 }
 
 export interface MetrikaCounter {
@@ -231,6 +233,18 @@ export interface AdminUser {
   last_login_at: string | null;
   /** Это текущий пользователь: себе права менять нельзя. */
   is_me: boolean;
+  /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
+  sections: string[];
+}
+/** Раздел админки из каталога сервера: тексты label и hint приходят с сервера. */
+export interface AdminSection {
+  key: string;
+  label: string;
+  hint: string;
+  /** Открыт новому админу по умолчанию. */
+  default_for_admin: boolean;
+  /** false: раздел только у суперадмина, выдать его нельзя. */
+  grantable: boolean;
 }
 /** Приглашение админа: права появятся при первом входе. Действует до expires_at (7 дней). */
 export interface AdminInvite {
@@ -243,6 +257,8 @@ export interface AdminInvite {
 export interface AdminTeam {
   items: AdminUser[];
   invites: AdminInvite[];
+  /** Каталог разделов в порядке показа. */
+  catalog: AdminSection[];
   fresh_until: string | null;
 }
 /** POST /api/admin/admins: 200 granted (пользователь уже есть) или 201 invited (пользователя еще нет). */
@@ -313,6 +329,8 @@ export interface Api {
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */
   grantAdmin(login: string): Promise<AdminGrantResult>;
+  /** PUT /api/admin/admins/{user_id}/sections: весь набор открытых разделов админа. Возвращает админа с новым набором. */
+  setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
   /** DELETE /api/admin/admins/{user_id}: снять права админа. */
   revokeAdmin(userId: string): Promise<void>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */

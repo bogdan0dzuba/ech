@@ -3,6 +3,7 @@
 Инварианты (тесты в test_admin_team.py):
 - super_admin один, этим API не создается, не снимается и не меняется (передача только на сервере);
 - себе роль не меняют; admin не может ничего здесь, даже читать;
+- раздел «Команда» не выдается: admin не управляет доступами; снятие роли удаляет все его разделы;
 - снятие прав удаляет все сессии человека: он выходит сразу везде;
 - изменения только в первые 10 минут после входа (reauth_required);
 - каждое изменение пишется в platform_audit_log без логинов и адресов.
@@ -20,13 +21,17 @@ from echo_api import access
 from echo_api.admin_routes import Admin, fresh_until, require_super, require_super_fresh
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import AccessGrant, AppUser, PlatformSetting, UserSession, now
+from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, now
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
 
 
 class LoginIn(BaseModel):
     login: StrictStr = Field(max_length=320)  # логин Яндекса или e-mail
+
+
+class SectionsIn(BaseModel):
+    sections: list[StrictStr] = Field(max_length=32)
 
 
 class ModeIn(BaseModel):
@@ -53,11 +58,12 @@ def _uuid(value: str) -> uuid.UUID:
         raise HTTPException(404, "not_found") from None
 
 
-def _admin_view(user: AppUser, me: AppUser) -> dict:
+def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None) -> dict:
     login = getattr(user, "yandex_login", None) or getattr(user, "email", None) or ""
     return {"id": str(user.id), "login": login,
             "display_name": user.display_name, "platform_role": user.platform_role,
-            "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id}
+            "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id,
+            "sections": access.sections_of(db, user) if sections is None else sections}
 
 
 def _grant_view(grant: AccessGrant) -> dict:
@@ -73,8 +79,20 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
                        .order_by(AppUser.platform_role.desc(), AppUser.created_at))
     invites = db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))
                          .order_by(AccessGrant.created_at))
-    return {"items": [_admin_view(u, admin.user) for u in users],
-            "invites": [_grant_view(g) for g in invites], "fresh_until": _fresh(admin)}
+    users = list(users)
+    granted: dict = {}
+    for uid, key in db.execute(select(AdminAccess.user_id, AdminAccess.section)
+                               .where(AdminAccess.user_id.in_([u.id for u in users]))):
+        granted.setdefault(uid, set()).add(key)
+
+    def sections(u):  # одним запросом на всех, порядок и фильтр как в access.sections_of
+        if u.platform_role == "super_admin":
+            return list(access.SECTION_KEYS)
+        return [k for k in access.SECTION_KEYS if k in granted.get(u.id, ()) and k in access.GRANTABLE]
+
+    return {"items": [_admin_view(db, u, admin.user, sections(u)) for u in users],
+            "invites": [_grant_view(g) for g in invites], "catalog": list(access.SECTIONS),
+            "fresh_until": _fresh(admin)}
 
 
 @router.post("/admins")
@@ -96,9 +114,11 @@ def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_
         if user.platform_role == "admin":
             return _error(response, "already_admin", 409)
         user.platform_role = "admin"
-        access.audit(db, admin.user, "admin.grant", user.id)
+        access.drop_invites(db, user, admin.user)
+        access.set_sections(db, user, access.ADMIN_DEFAULT, admin.user)
+        access.audit(db, admin.user, "admin.grant", user.id, sections=sorted(access.ADMIN_DEFAULT))
         db.commit()
-        return {"result": "granted", "item": _admin_view(user, admin.user)}
+        return {"result": "granted", "item": _admin_view(db, user, admin.user)}
     old = db.scalar(select(AccessGrant).where(AccessGrant.kind == "admin_invite", AccessGrant.identity == identity)
                     .with_for_update())
     if old is not None:
@@ -135,10 +155,35 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     if user.platform_role != "admin":
         return _error(response, "not_admin", 409)
     user.platform_role = "client"
+    access.drop_invites(db, user, admin.user)  # иначе висящее приглашение вернет роль при следующем входе
+    db.execute(delete(AdminAccess).where(AdminAccess.user_id == uid))  # повторная выдача начнется с умолчаний
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
     access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended)
     db.commit()
     return None
+
+
+@router.put("/admins/{user_id}/sections")
+def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                 db: Session = Depends(get_db)):
+    """Набор открытых админу разделов целиком. «Команда» не выдается (grantable=False)."""
+    uid = _uuid(user_id)
+    if any(key not in access.GRANTABLE for key in body.sections):
+        return _error(response, "unknown_section", 400)
+    if uid == admin.user.id:
+        return _error(response, "cannot_change_self", 409)
+    user = db.scalar(select(AppUser).where(AppUser.id == uid).with_for_update())
+    if user is None:
+        raise HTTPException(404, "not_found")
+    if user.platform_role == "super_admin":
+        return _error(response, "cannot_change_super_admin", 409)
+    if user.platform_role != "admin":
+        return _error(response, "not_admin", 409)
+    added, removed = access.set_sections(db, user, body.sections, admin.user)
+    if added or removed:
+        access.audit(db, admin.user, "admin.sections", uid, added=added, removed=removed)
+    db.commit()
+    return _admin_view(db, user, admin.user)
 
 
 @router.delete("/admin-invites/{invite_id}", status_code=204)

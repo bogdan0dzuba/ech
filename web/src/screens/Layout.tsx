@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
 import { beginConnect } from "../auth/login";
+import { hasSection } from "../roles";
 import { useApi } from "../api/context";
 import { errorText } from "../errors";
 import { reconnectNotice } from "../setup";
@@ -34,6 +35,8 @@ export interface NavItem {
   short?: string;
   /** Пункт только для суперадмина: админ его не видит. */
   superOnly?: boolean;
+  /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
+  section?: string;
 }
 
 /** Разделы клиента. Каждый следующий PR добавляет сюда свои пункты. */
@@ -47,15 +50,15 @@ export const CLIENT_NAV: NavItem[] = [
 
 /** Раздел админки: другой цвет и значок «Админ». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
-  { to: "/admin/finance", label: "Финансы", icon: ICONS.money },
-  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true },
-  { to: "/admin/audit", label: "Журнал", icon: ICONS.log },
-  { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key },
+  { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
+  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
+  { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
+  { to: "/admin/ai-keys", label: "Ключи ИИ", icon: ICONS.key, section: "ai_keys" },
 ];
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
-  const adminItems = ADMIN_NAV.filter((it) => !it.superOnly || me.platform_role === "super_admin");
+  const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
   return (
     <nav className="nav" aria-label="Разделы кабинета">
       {CLIENT_NAV.map((it) => (

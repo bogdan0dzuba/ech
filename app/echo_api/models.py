@@ -468,3 +468,15 @@ class PlatformSetting(Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                          nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class AdminAccess(Base):
+    """Открытый админу раздел админки (решение 52). Строка = доступ. super_admin видит все без строк; у client строк
+    нет (снятие роли admin удаляет все). Ключи разделов: access.SECTIONS."""
+
+    __tablename__ = "admin_access"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    section: Mapped[str] = mapped_column(String(32), primary_key=True)
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    granted_at: Mapped[datetime] = _ts(default=now)

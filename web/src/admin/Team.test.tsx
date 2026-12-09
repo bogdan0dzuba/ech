@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type AdminInvite, type AdminUser, type Api, type Me, type SignupSettings } from "../api/types";
+import { ApiRequestError, type AdminInvite, type AdminSection, type AdminUser, type Api, type Me, type SignupSettings } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import AdminApp from "./AdminApp";
 import Team from "./Team";
@@ -11,9 +11,16 @@ import { serverAllowlistText, teamErrorText } from "./team";
 
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
 
-const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true };
-const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false };
-const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false };
+const catalog: AdminSection[] = [
+  { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов", default_for_admin: true, grantable: true },
+  { key: "articles", label: "Статьи", hint: "Очередь и проверка статей", default_for_admin: true, grantable: true },
+  { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка", default_for_admin: false, grantable: true },
+  { key: "finance", label: "ДДС и финансы", hint: "Остатки и выписки", default_for_admin: false, grantable: true },
+  { key: "team", label: "Команда", hint: "Только суперадмин", default_for_admin: false, grantable: false },
+];
+const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, sections: ["clients", "articles", "ai_keys", "finance", "team"] };
+const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, sections: ["clients", "articles"] };
+const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, sections: [] };
 const invite: AdminInvite = { id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" };
 const signup: SignupSettings = {
   mode: "allowlist",
@@ -26,10 +33,11 @@ const signup: SignupSettings = {
   fresh_until: FUTURE(),
 };
 
-type Mocked = Record<"listAdmins" | "grantAdmin" | "revokeAdmin" | "cancelAdminInvite" | "getSignup" | "setSignupMode" | "addSignupLogin" | "removeSignupLogin" | "startLogin" | "me", Mock>;
+type Mocked = Record<"listAdmins" | "setAdminSections" | "grantAdmin" | "revokeAdmin" | "cancelAdminInvite" | "getSignup" | "setSignupMode" | "addSignupLogin" | "removeSignupLogin" | "startLogin" | "me", Mock>;
 function makeApi(over: Record<string, unknown> = {}, fresh: string | null = FUTURE(), sg: Partial<SignupSettings> = {}): Api & Mocked {
   return {
-    listAdmins: vi.fn().mockResolvedValue({ items: [boss, anna, maksim], invites: [invite], fresh_until: fresh }),
+    listAdmins: vi.fn().mockResolvedValue({ items: [boss, anna, maksim], invites: [invite], catalog, fresh_until: fresh }),
+    setAdminSections: vi.fn(),
     grantAdmin: vi.fn(),
     revokeAdmin: vi.fn().mockResolvedValue(undefined),
     cancelAdminInvite: vi.fn().mockResolvedValue(undefined),
@@ -83,7 +91,7 @@ describe("экран «Команда»: админы", () => {
 
   it("логин существующего пользователя: «Права выданы, действуют сразу», админ появляется в списке", async () => {
     const api = makeApi();
-    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false };
+    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, sections: [] };
     api.grantAdmin.mockResolvedValue({ result: "granted", item });
     await show(api);
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "  Existing.User@yandex.ru  ");
@@ -183,6 +191,113 @@ describe("экран «Команда»: админы", () => {
     await userEvent.click(screen.getByRole("button", { name: "Отменить приглашение «olga.novikova»" }));
     await screen.findByText("Такой записи уже нет. Обновите страницу.");
     await waitFor(() => expect(api.listAdmins).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("экран «Команда»: доступы", () => {
+  const bar = (login: string) => within(screen.getByRole("group", { name: `Доступы: ${login}` }));
+
+  it("у админа полоса «Доступы» со всеми разделами каталога, кроме «только суперадмин»; открытые отмечены", async () => {
+    await show(makeApi());
+    const b = bar("anna.sidorova");
+    expect(b.getAllByRole("checkbox")).toHaveLength(4);
+    expect((b.getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(true);
+    expect((b.getByRole("checkbox", { name: "Статьи" }) as HTMLInputElement).checked).toBe(true);
+    expect((b.getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
+    expect((b.getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(false);
+    expect(b.queryByRole("checkbox", { name: "Команда" })).toBeNull();
+    expect(b.getByText("Только просмотр и проверка")).toBeTruthy();
+    // у админа без разделов все выключено
+    expect(within(screen.getByRole("group", { name: "Доступы: maksim.kuznetsov" })).getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).checked)).toBe(true);
+  });
+
+  it("у суперадмина вместо полосы подпись «Все разделы», переключателей нет", async () => {
+    await show(makeApi());
+    const items = within(screen.getByRole("list", { name: "Админы" })).getAllByRole("listitem");
+    expect(within(items[0]).getByText("Все разделы")).toBeTruthy();
+    expect(within(items[0]).queryByRole("checkbox")).toBeNull();
+  });
+
+  it("«Команда» не переключатель, а пометка в легенде под списком", async () => {
+    await show(makeApi());
+    expect(screen.getByText("Только у суперадмина, не выдается: «Команда».")).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Команда" })).toBeNull();
+  });
+
+  it("включение раздела отправляет весь набор в порядке каталога и показывает ответ сервера", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["clients", "articles", "finance"] });
+    await show(api);
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }));
+    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "articles", "finance"]));
+    await waitFor(() => expect((bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(true));
+    // у другого админа ничего не изменилось
+    expect((within(screen.getByRole("group", { name: "Доступы: maksim.kuznetsov" })).getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("выключение раздела отправляет набор без него", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["articles"] });
+    await show(api);
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }));
+    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["articles"]));
+    await waitFor(() => expect((bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(false));
+  });
+
+  it("на время запроса полоса заблокирована", async () => {
+    const api = makeApi();
+    let done: (u: AdminUser) => void = () => {};
+    api.setAdminSections.mockReturnValue(new Promise<AdminUser>((r) => (done = r)));
+    await show(api);
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }));
+    await waitFor(() => expect(bar("anna.sidorova").getByRole("checkbox", { name: "Статьи" }).matches(":disabled")).toBe(true));
+    done({ ...anna, sections: ["clients", "articles", "ai_keys"] });
+    await waitFor(() => expect(bar("anna.sidorova").getByRole("checkbox", { name: "Статьи" }).matches(":disabled")).toBe(false));
+    expect((bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("ошибка: набор остается прежним, текст ошибки по-русски без кода", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockRejectedValue(new ApiRequestError("unknown_section", 400));
+    await show(api);
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }));
+    await screen.findByText("Такого раздела нет. Обновите страницу.");
+    expect((bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(false);
+    expect((bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(true);
+    expect(document.body.textContent).not.toMatch(/unknown_section/);
+    // после ошибки полоса снова доступна
+    expect(bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }).matches(":disabled")).toBe(false);
+  });
+
+  it("устаревший админ (not_admin): текст и повторная загрузка списка", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockRejectedValue(new ApiRequestError("not_admin", 409));
+    await show(api);
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }));
+    await screen.findByText("Этот пользователь не админ. Обновите страницу.");
+    await waitFor(() => expect(api.listAdmins).toHaveBeenCalledTimes(2));
+  });
+
+  it("reauth_required: плашка «Войти заново», набор прежний, кода на экране нет", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    await show(api);
+    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }));
+    await screen.findByText("Чтобы менять, войдите заново.");
+    expect(screen.getByRole("button", { name: "Войти заново" })).toBeTruthy();
+    expect((bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
+    expect(document.body.textContent).not.toMatch(/reauth_required/);
+  });
+
+  it("каталог пуст: полос нет, список админов работает", async () => {
+    await show(makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, anna], invites: [], catalog: [], fresh_until: FUTURE() }) }));
+    expect(screen.queryByRole("group", { name: /Доступы/ })).toBeNull();
+    expect(screen.getByText("anna.sidorova")).toBeTruthy();
+  });
+
+  it("section_closed в тексте ошибки команды", () => {
+    expect(teamErrorText(new ApiRequestError("section_closed", 403))).toBe("Суперадмин не открыл вам этот раздел.");
   });
 });
 
@@ -297,7 +412,7 @@ describe("403 и сбои загрузки", () => {
   });
 
   it("сбой сети: ошибка с кнопкой «Повторить»", async () => {
-    const api = makeApi({ listAdmins: vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue({ items: [boss], invites: [], fresh_until: FUTURE() }) });
+    const api = makeApi({ listAdmins: vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue({ items: [boss], invites: [], catalog: [], fresh_until: FUTURE() }) });
     render(
       <ApiProvider api={api}>
         <Team />
@@ -320,7 +435,7 @@ describe("тексты", () => {
   });
 
   it("коды ошибок: ни один не показывается голым", () => {
-    const codes = ["invalid_login", "already_admin", "already_invited", "already_listed", "user_disabled", "cannot_change_self", "cannot_change_super_admin", "ambiguous_login", "not_admin", "super_admin_only", "reauth_required", "not_found", "invalid_mode", "conflict", "network"];
+    const codes = ["invalid_login", "already_admin", "already_invited", "already_listed", "user_disabled", "cannot_change_self", "cannot_change_super_admin", "ambiguous_login", "not_admin", "super_admin_only", "reauth_required", "not_found", "invalid_mode", "conflict", "network", "section_closed", "unknown_section"];
     for (const c of codes) expect(teamErrorText(new ApiRequestError(c, 400))).not.toContain(c);
     expect(teamErrorText(new ApiRequestError("strange", 418))).toBe("Не получилось (код: strange).");
     expect(teamErrorText(new Error("x"))).toBe("Не получилось. Повторите чуть позже.");
@@ -334,6 +449,7 @@ describe("маршрут /admin/team", () => {
     client: { id: "c", name: "К", slug: "k" },
     platform_role: role,
     membership_role: "owner",
+    admin_sections: role === "super_admin" ? ["finance", "team"] : [],
     connections: [],
     site: null,
   });

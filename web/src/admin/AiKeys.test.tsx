@@ -291,7 +291,7 @@ describe("экран «Ключи ИИ» для обычного админа", 
       ["admin", false],
       ["super_admin", true],
     ] as const) {
-      const api = makeApi({ me: vi.fn().mockResolvedValue({ user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, platform_role: role, membership_role: "owner", connections: [], site: null }) });
+      const api = makeApi({ me: vi.fn().mockResolvedValue({ user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, platform_role: role, membership_role: "owner", admin_sections: role === "admin" ? ["ai_keys"] : [], connections: [], site: null }) });
       const { unmount } = render(
         <ApiProvider api={api}>
           <SessionProvider>
@@ -316,6 +316,17 @@ describe("экран «Ключи ИИ» для обычного админа", 
   it("super_admin_only на сохранении объяснен по-русски", () => {
     expect(aiKeyErrorText(new ApiRequestError("super_admin_only", 403))).toBe("Менять ключи может только суперадмин.");
   });
+
+  it("section_closed от сервера: «Суперадмин не открыл вам этот раздел.» в тексте и экран «Раздел закрыт»", async () => {
+    expect(aiKeyErrorText(new ApiRequestError("section_closed", 403))).toBe("Суперадмин не открыл вам этот раздел.");
+    const api = makeApi({ listAiKeys: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    render(
+      <ApiProvider api={api}>
+        <AiKeys canEdit={false} />
+      </ApiProvider>,
+    );
+    await screen.findByText("Раздел закрыт");
+  });
 });
 
 describe("маршрут админки", () => {
@@ -324,6 +335,7 @@ describe("маршрут админки", () => {
     client: { id: "c", name: "К", slug: "k" },
     platform_role: role,
     membership_role: "owner",
+    admin_sections: [],
     connections: [],
     site: null,
   });

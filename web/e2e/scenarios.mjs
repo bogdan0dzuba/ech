@@ -418,6 +418,23 @@ export const scenarios = {
     await noOverflow("админы и регистрация");
     await noYo("админы и регистрация");
     await shot("23-admin-team");
+    // доступы: у суперадмина «Все разделы» без переключателей, у админа полоса; раздел включается и выключается
+    const items = page.getByRole("list", { name: "Админы" }).getByRole("listitem");
+    check(await items.first().getByText("Все разделы").isVisible(), "у суперадмина подпись «Все разделы»");
+    check((await items.first().getByRole("checkbox").count()) === 0, "у суперадмина переключателей нет");
+    const bar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
+    check(await bar.isVisible(), "у админа есть полоса «Доступы»");
+    check((await bar.getByRole("checkbox", { name: "Команда" }).count()) === 0, "«Команда» не переключатель");
+    check(await page.getByText("Только у суперадмина, не выдается: «Команда».").isVisible(), "«Команда» отмечена в легенде");
+    check(!(await bar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "финансы у Анны закрыты");
+    await bar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
+    await bar.getByRole("checkbox", { name: "ДДС и финансы", checked: true }).waitFor();
+    await noOverflow("доступы админа");
+    await noYo("доступы админа");
+    await shot("28-admin-team-access");
+    await bar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
+    await bar.getByRole("checkbox", { name: "ДДС и финансы", checked: false }).waitFor();
+    check(await bar.getByRole("checkbox", { name: "Клиенты", checked: true }).isVisible(), "остальные разделы Анны не изменились");
     // права существующему пользователю
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("Existing.User@yandex.ru");
     await page.getByRole("button", { name: "Добавить админа" }).click();
@@ -474,6 +491,11 @@ export const scenarios = {
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
     check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа плашка остается");
+    const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
+    await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
+    await page.waitForTimeout(400);
+    check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего входа раздел не включился");
+    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа в доступах плашка остается");
     await page.getByRole("button", { name: "Войти заново" }).click();
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     await go("/admin/team");
@@ -504,6 +526,20 @@ export const scenarios = {
     await noOverflow("ключи ИИ для админа");
     await noYo("ключи ИИ для админа");
     await shot("27-admin-staff-keys");
+    // разделы, которые суперадмин не открыл: нет пункта «Финансы», прямой заход показывает «Раздел закрыт»
+    await go("/admin");
+    await page.getByRole("heading", { name: "Ключи ИИ" }).waitFor();
+    check(page.url().endsWith("/admin/ai-keys"), "индекс /admin ведет на первый открытый раздел");
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const menu = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    check((await menu.getByRole("link", { name: "Финансы" }).count()) === 0, "админ не видит «Финансы»");
+    check((await menu.getByRole("link", { name: "Журнал" }).count()) === 0, "админ не видит «Журнал»");
+    await go("/admin/finance");
+    await page.getByText("Раздел закрыт").waitFor();
+    check(await page.getByText("Суперадмин не открыл вам этот раздел. Попросите доступ у владельца.").isVisible(), "объяснено, у кого просить доступ");
+    check((await page.getByText("Нет данных").count()) === 0, "данных закрытого раздела нет");
+    await noYo("закрытый раздел");
+    await shot("29-admin-staff-closed");
   },
 
   async adminForbidden({ page, check, go, noYo }) {

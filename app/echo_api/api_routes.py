@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import access, connections, crypto, site_check
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
-from echo_api import connections, crypto, site_check
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
@@ -85,6 +85,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
         "platform_role": cur.user.platform_role,
+        "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
         "membership_role": cur.role,
         "connections": connections.summary(connections.get(db, cur.client.id)),
         "site": _site_view(_site(db, cur.client.id)),

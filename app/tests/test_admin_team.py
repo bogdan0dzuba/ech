@@ -75,8 +75,10 @@ def test_grant_existing_user_admin_at_once(boss, db, gw, monkeypatch):
     r = boss.post("/api/admin/admins", json={"login": "olga-k@yandex.ru"}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["result"] == "granted" and r.json()["item"]["platform_role"] == "admin"
-    assert olga.get("/api/admin/ai-keys").status_code == 200  # роль читается на каждый запрос
-    assert olga.get("/api/me").json()["platform_role"] == "admin"
+    me = olga.get("/api/me").json()  # роль и разделы читаются на каждый запрос
+    assert (me["platform_role"], me["admin_sections"]) == ("admin", ["clients", "articles"])
+    # ключи ИИ по умолчанию закрыты: раздел открывает суперадмин
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
     # admin не правит ключи и не управляет админами, даже собой
     assert olga.post("/api/admin/ai-keys", json={"base_url": "https://routerai.ru/api/v1", "key": "k" * 30},
                      headers=H).json() == {"error": "super_admin_only"}
@@ -357,3 +359,158 @@ def test_domain_account_login_is_found_as_existing_user(boss, db, gw, monkeypatc
     r = boss.post("/api/admin/admins", json={"login": "ivan@company.ru"}, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "user_disabled"})
     assert db.scalar(select(AccessGrant.id).limit(1)) is None
+
+
+# ---- доступы админа по разделам (решение 52) --------------------------------------------------------
+
+def _staff(boss, db, gw, monkeypatch, uid="3003", login="olga"):
+    open_signup(db, monkeypatch)
+    c, _ = login_as(gw, uid, login)
+    boss.post("/api/admin/admins", json={"login": login}, headers=H)
+    return c, user(db, login).id
+
+
+def test_sections_catalog_and_defaults(boss, db, gw, monkeypatch):
+    _staff(boss, db, gw, monkeypatch)
+    listed = boss.get("/api/admin/admins").json()
+    keys = [c["key"] for c in listed["catalog"]]
+    assert keys == list(access.SECTION_KEYS) and "team" in keys
+    assert [c["key"] for c in listed["catalog"] if not c["grantable"]] == ["team"]
+    by_role = {i["platform_role"]: i["sections"] for i in listed["items"]}
+    assert by_role == {"super_admin": list(access.SECTION_KEYS), "admin": ["clients", "articles"]}
+    assert boss.get("/api/me").json()["admin_sections"] == list(access.SECTION_KEYS)
+
+
+def test_open_and_close_section_takes_effect_at_once(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["ai_keys", "finance"]}, headers=H)
+    assert r.status_code == 200 and r.json()["sections"] == ["ai_keys", "finance"]
+    assert olga.get("/api/admin/ai-keys").status_code == 200
+    assert olga.get("/api/me").json()["admin_sections"] == ["ai_keys", "finance"]
+    # открытый раздел ключей не дает права их менять
+    assert olga.post("/api/admin/ai-keys", json={"base_url": "https://routerai.ru/api/v1", "key": "k" * 30},
+                     headers=H).json() == {"error": "super_admin_only"}
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": []}, headers=H)
+    assert olga.get("/api/admin/ai-keys").json() == {"error": "section_closed"}
+    q = select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.sections").order_by(PlatformAuditLog.id)
+    details = [d for (d,) in db.execute(q)]
+    assert details == [{"added": ["ai_keys", "finance"], "removed": ["articles", "clients"]},
+                       {"added": [], "removed": ["ai_keys", "finance"]}]
+
+
+def test_team_section_is_never_granted(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    for bad in (["team"], ["clients", "team"], ["nope"]):
+        r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "unknown_section"}), bad
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) VALUES (:u, 'team', now())"), {"u": oid})
+    db.commit()
+    assert "team" not in olga.get("/api/me").json()["admin_sections"]  # даже строкой в базе
+    assert olga.get("/api/admin/admins").json() == {"error": "super_admin_only"}
+
+
+def test_sections_only_for_admins_by_super(boss, db, gw, monkeypatch):
+    olga, oid = _staff(boss, db, gw, monkeypatch)
+    me = user(db, "ivan").id
+    r = boss.put(f"/api/admin/admins/{me}/sections", json={"sections": []}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})
+    r = olga.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})  # себе админ разделы не открывает
+    petr, _ = login_as(gw, "4004", "petr")
+    pid = user(db, "petr").id
+    r = boss.put(f"/api/admin/admins/{pid}/sections", json={"sections": ["clients"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_admin"})
+    assert petr.get("/api/me").json()["admin_sections"] == []
+    age(db)
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+
+
+def test_revoke_clears_sections_and_regrant_starts_from_defaults(boss, db, gw, monkeypatch):
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance", "api"]}, headers=H)
+    boss.delete(f"/api/admin/admins/{oid}", headers=H)
+    assert db.execute(text("SELECT count(*) FROM admin_access WHERE user_id = :u"), {"u": oid}).scalar() == 0
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert [i["sections"] for i in boss.get("/api/admin/admins").json()["items"] if i["id"] == str(oid)] == [
+        ["clients", "articles"]]
+
+
+def test_invited_admin_gets_default_sections(boss, db, gw):
+    boss.post("/api/admin/admins", json={"login": "petr"}, headers=H)
+    petr, _ = login_as(gw, "4004", "petr")
+    assert petr.get("/api/me").json()["admin_sections"] == ["clients", "articles"]
+
+
+@pytest.mark.parametrize("email,login", [
+    ("Ivan.Petrov@Yandex.ru", "ivan-petrov"), ("ivan.petrov+shop@ya.ru", "ivan-petrov"),
+    ("anna@mail.ru", None), ("ivan@yandex.ru.evil.com", None),
+])
+def test_ya_login_of_email_sql_matches_identity_of(db, email, login):
+    """Пользователь только с почтой на yandex.ru находится по ключу ya:логин (для регистрации по e-mail, PR 148)."""
+    from sqlalchemy import literal
+
+    assert db.scalar(select(access.ya_login_of_email_sql(literal(email)))) == login
+    key = access.identity_of(email)
+    assert (key == "ya:" + login) if login else not key.startswith("ya:")
+
+
+# ---- находки проверки 1 PR 151 ---------------------------------------------------------------------------
+
+def _leftover_invite(db, login="olga"):
+    db.add(AccessGrant(kind="admin_invite", identity="ya:" + login, label=login,
+                       expires_at=access.now() + access.INVITE_TTL))
+    db.commit()
+
+
+def _active_invites(db):
+    db.expire_all()
+    return list(db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))))
+
+
+def test_revoked_role_does_not_come_back_from_leftover_invite(boss, db, gw, monkeypatch):
+    """Приглашение осталось от гонки с первым входом. Прямая выдача и снятие гасят его: роль не возвращается."""
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    _leftover_invite(db)
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).json()["result"] == "granted"
+    assert _active_invites(db) == []  # прямая выдача гасит приглашение
+    _leftover_invite(db)  # и если приглашение снова появилось (гонка), снятие гасит его тоже
+    oid = user(db, "olga").id
+    assert boss.delete(f"/api/admin/admins/{oid}", headers=H).status_code == 204
+    assert _active_invites(db) == []
+    olga, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None
+    assert olga.get("/api/me").json()["platform_role"] == "client"
+    assert actions(db).count("admin.invite_cancel") == 2
+
+
+@pytest.mark.parametrize("bad", ["a\x00b@gmail.com", "x\x00@corp.ru", "ivan\x01", "ivan\x7f"])
+def test_control_characters_in_login_are_400(boss, bad):
+    for path in ("/api/admin/admins", "/api/admin/signup/allowlist"):
+        r = boss.post(path, json={"login": bad}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "invalid_login"}), path
+
+
+def test_too_long_login_from_yandex_is_refused_not_500(boss, db, gw):
+    boss.put("/api/admin/signup", json={"mode": "open"}, headers=H)
+    _, resp = login_as(gw, "9009", "x" * 300)
+    assert errors(resp) == ["oauth_failed"]
+
+
+def test_owner_by_code_hash_gets_super_admin_on_existing_account_with_closed_signup(db, gw, web, monkeypatch):
+    """Решение 53 поверх 52: владелец без переменной (по хэшу из кода) уже зарегистрирован; при закрытой регистрации
+    он входит и получает super_admin. Новую регистрацию хэш не открывает (это проверяет test_owner_from_code)."""
+    from echo_api import config
+
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+    monkeypatch.delenv("ECHO_SUPERADMIN_YANDEX_LOGIN", raising=False)
+    monkeypatch.setattr(config, "OWNER_YANDEX_LOGIN_SHA256", "")
+    gw.info = y.YandexUser("7001", "Owner.Test", "Владелец")
+    assert errors(sign_in(web)) is None  # аккаунт создан, пока владелец не был известен
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    monkeypatch.setattr(config, "OWNER_YANDEX_LOGIN_SHA256", config.login_sha256("owner-test"))
+    c = TestClient(app, follow_redirects=False)
+    assert errors(sign_in(c)) is None
+    assert c.get("/api/me").json()["platform_role"] == "super_admin"

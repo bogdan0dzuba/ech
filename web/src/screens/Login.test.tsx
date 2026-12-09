@@ -12,6 +12,7 @@ const emailMe: Me = {
   client: { id: "c", name: "К", slug: "k" },
   platform_role: "client",
   membership_role: "owner",
+  admin_sections: [],
   connections: [],
   site: null,
 };

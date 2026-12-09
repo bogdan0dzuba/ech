@@ -6,19 +6,19 @@ import type { Api, Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
 import Layout from "./Layout";
 
-
-const me = (role: Me["platform_role"]): Me => ({
+const me = (role: Me["platform_role"], sections: string[] = []): Me => ({
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "ВентПром", slug: "v" },
   platform_role: role,
   membership_role: "owner",
+  admin_sections: sections,
   connections: [],
   site: null,
 });
 
 const emailMe: Me = { ...me("client"), user: { id: "u", display_name: "Иван Петров", yandex_login: null, email: "ivan@example.ru", yandex_linked: false } };
 
-async function show(role: Me["platform_role"], who: Me = me(role)) {
+async function show(role: Me["platform_role"], sections: string[] = ["finance", "audit", "ai_keys"], who: Me = me(role, sections)) {
   const api = { me: vi.fn().mockResolvedValue(who) } as unknown as Api;
   render(
     <ApiProvider api={api}>
@@ -99,8 +99,48 @@ describe("подпись пользователя в меню", () => {
   });
 
   it("вошел по почте (логин Яндекса null): имя и почта, без «null»", async () => {
-    await show("client", emailMe);
+    await show("client", undefined, emailMe);
     expect(screen.getByText("Иван Петров · ivan@example.ru")).toBeTruthy();
     expect(document.body.textContent).not.toContain("null");
+  });
+});
+
+describe("пункты меню по открытым разделам", () => {
+  beforeEach(() => {
+    window.scrollTo = vi.fn();
+  });
+  const names = ["Финансы", "Журнал", "Ключи ИИ", "Команда"];
+  const visible = () => names.filter((n) => screen.queryByRole("link", { name: new RegExp(n) }));
+
+  it("админ видит только открытые ему разделы", async () => {
+    await show("admin", ["ai_keys"]);
+    expect(visible()).toEqual(["Ключи ИИ"]);
+  });
+
+  it("админ с finance и audit: два пункта, «Команда» не видна даже при ключе team", async () => {
+    await show("admin", ["finance", "audit", "team"]);
+    expect(visible()).toEqual(["Финансы", "Журнал"]);
+  });
+
+  it("админ без разделов: блока «Админка» нет", async () => {
+    await show("admin", []);
+    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+    expect(visible()).toEqual([]);
+  });
+
+  it("админ с разделами без экранов админки (клиенты, статьи): блока «Админка» нет", async () => {
+    await show("admin", ["clients", "articles"]);
+    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
+  });
+
+  it("суперадмин видит все пункты, даже если admin_sections пуст", async () => {
+    await show("super_admin", []);
+    expect(visible()).toEqual(names);
+  });
+
+  it("клиент с admin_sections в ответе пунктов не видит", async () => {
+    await show("client", ["finance"]);
+    expect(visible()).toEqual([]);
+    expect(screen.queryByRole("group", { name: "Админка" })).toBeNull();
   });
 });

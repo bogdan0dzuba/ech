@@ -1,6 +1,5 @@
 """Вход, регистрация и серверные сессии. Токен сессии в базе только в виде sha256."""
 import hashlib
-import hmac
 import logging
 import secrets
 from datetime import datetime, timedelta
@@ -11,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access
 from echo_api import yandex_oauth as y
-from echo_api.config import CONSENT_KINDS, Settings, login_sha256, normalize_login
+from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.models import (
     AppUser,
     Article,
@@ -98,9 +97,7 @@ log = logging.getLogger("echo_api.auth")
 
 
 def _is_owner(settings: Settings, login: str) -> bool:
-    if settings.owner_login:
-        return normalize_login(login) == settings.owner_login
-    return bool(settings.owner_login_sha256) and hmac.compare_digest(login_sha256(login), settings.owner_login_sha256)
+    return access.is_owner_login(settings, login)
 
 
 def _ensure_super_admin(db: Session, user: AppUser, source: str):
@@ -167,6 +164,8 @@ def _record_consents(db: Session, user: AppUser, version: str):
 
 def sign_in(db: Session, info, settings: Settings) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
+    if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
+        raise AuthError("oauth_failed")
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
         created = user is None

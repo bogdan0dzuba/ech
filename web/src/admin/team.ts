@@ -10,13 +10,26 @@ export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или
 export const SIGNUP_MODES: { mode: SignupMode; label: string; hint: string }[] = [
   { mode: "closed", label: "Закрыта", hint: "Новые пользователи не регистрируются." },
   { mode: "allowlist", label: "По списку", hint: "Регистрируются только логины из списка ниже." },
-  { mode: "open", label: "Открыта всем", hint: "Зарегистрироваться может любой человек с Яндекс ID." },
+  { mode: "open", label: "Открыта всем", hint: "Зарегистрироваться может любой человек с Яндекс ID или e-mail." },
 ];
 export const OPEN_WARNING = "Открывайте, когда готовы тексты согласия и оферты.";
 export const SERVER_SOURCE_TEXT = "Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.";
 
 export const GRANTED_TEXT = "Права выданы, действуют сразу.";
 export const INVITED_TEXT = "Пользователя еще нет. Приглашение на 7 дней: права появятся при первом входе.";
+
+export const ACCESS_TITLE = "Доступы";
+export const ALL_SECTIONS_TEXT = "Все разделы";
+
+/** Набор разделов после переключения одного: порядок по каталогу, чужие (не из каталога) ключи остаются в конце. */
+export function toggleSection(current: string[], key: string, on: boolean, catalog: { key: string }[]): string[] {
+  const next = new Set(current);
+  if (on) next.add(key);
+  else next.delete(key);
+  const known = catalog.map((c) => c.key).filter((k) => next.has(k));
+  const rest = [...next].filter((k) => !catalog.some((c) => c.key === k));
+  return [...known, ...rest];
+}
 
 /** Нормализует сервер, интерфейс только обрезает пробелы. */
 export const cleanLogin = (v: string) => v.trim();
@@ -52,6 +65,10 @@ export function teamErrorText(e: unknown): string {
         return "Этот пользователь не админ. Обновите страницу.";
       case "super_admin_only":
         return "Только для суперадмина.";
+      case "section_closed":
+        return "Суперадмин не открыл вам этот раздел.";
+      case "unknown_section":
+        return "Такого раздела нет. Обновите страницу.";
       case "reauth_required":
         return TEAM_REAUTH_TEXT;
       case "not_found":

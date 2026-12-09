@@ -135,6 +135,7 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
     row.updated_by, row.updated_at = actor.id, now()
     row.status, row.check_error, row.checked_at = "unchecked", None, None
     _seal(row, token)
+    sealed = row.key_enc
     db.flush()
     _audit(db, actor, "notify_bot.set", row.id, bot=row.model)
     db.commit()  # токен сохранен до сетевого вызова: сбой setWebhook его не откатывает
@@ -144,6 +145,8 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
     row = db.get(PlatformSecret, row.id)
     if row is None:  # токен удалили, пока шел вызов
         raise BotError("not_configured")
+    if bytes(row.key_enc) != bytes(sealed):  # пока шел вызов, другой админ записал другой токен: его итог не трогаем
+        raise BotError("changed_concurrently")
     ok = reply.kind == OK
     row.status, row.check_error, row.checked_at = ("ok", None, now()) if ok else ("failed", "webhook_failed", now())
     _audit(db, actor, "notify_bot.webhook", row.id, bot=row.model, ok=ok)

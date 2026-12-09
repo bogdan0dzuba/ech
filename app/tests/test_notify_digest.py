@@ -76,10 +76,11 @@ def test_digest_lines_for_all_kinds(world, db, tg):
     (row,) = messages(db, chat)
     assert row.status == "sent"
     lines = tg.sent()[0]["text"].split("\n")
-    assert lines[0] == "Echo AI: сводка за 08.12 10:05 - 10.12 10:00 (МСК)"
+    assert lines[0] == "Echo AI: сводка на 10.12 10:00 (МСК)"
+    pub1, pub2 = (msk(NOW - timedelta(hours=3)), msk(NOW - timedelta(hours=2)))
     assert lines[1:] == [
-        "Опубликована: Как выбрать кухню — https://example.ru/kuhni",
-        "Опубликована (Telegram): Пост в канал — https://t.me/c/1/2",
+        "Опубликована %s: Как выбрать кухню — https://example.ru/kuhni" % pub1,
+        "Опубликована (Telegram) %s: Пост в канал — https://t.me/c/1/2" % pub2,
         "Ждут согласования: 2 статьи", "- Ждет первая", "- Ждет вторая",
         "Подключение Яндекса требует действия: войдите заново в кабинете",
     ]
@@ -142,8 +143,9 @@ def test_slot_older_than_3_hours_is_not_created_and_content_goes_to_next_digest(
 
 def test_new_subscription_window_starts_at_consent(world, db, tg):
     chat = make_chat(db, world.client, 1001, kinds=("published",), consent_at=NOW - timedelta(hours=2))
-    make_published(db, world.client, "До согласия", NOW - timedelta(hours=3))
-    make_published(db, world.client, "После согласия", NOW - timedelta(hours=1))
+    # опубликованные берутся из окна, сдвинутого на час (PUBLISHED_LAG): от согласия минус час до слота минус час
+    make_published(db, world.client, "До согласия", NOW - timedelta(hours=3, minutes=30))
+    make_published(db, world.client, "После согласия", NOW - timedelta(hours=2, minutes=30))
     run(tg, NOW)
     (row,) = messages(db, chat)
     assert row.window_from == NOW - timedelta(hours=2)
@@ -196,7 +198,22 @@ def test_long_digest_is_cut_to_4096_with_and_more_line(world, db, tg):
 
 def test_text_has_no_line_injection_from_titles(world, db, tg):
     make_chat(db, world.client, 1001, kinds=("published",))
-    make_published(db, world.client, "Строка\nвторая третья\x07", NOW - timedelta(hours=1))
+    make_published(db, world.client, "Строка\nвторая третья\x07", NOW - timedelta(hours=2))
     run(tg, NOW)
     lines = tg.sent()[0]["text"].split("\n")
-    assert len(lines) == 2 and lines[1].startswith("Опубликована: Строка вторая третья")
+    assert len(lines) == 2
+    assert lines[1].startswith("Опубликована %s: Строка вторая третья" % msk(NOW - timedelta(hours=2)))
+
+
+def msk(moment):
+    return moment.astimezone(digest.MSK).strftime("%d.%m %H:%M")
+
+
+def test_published_late_commit_is_not_lost(world, db, tg):
+    """Публикатор записал published_at = 09:58, а зафиксировал строку после того, как слот 10:00 уже создан:
+    статья все равно попадает в следующую сводку (окно опубликованных сдвинуто на час), и только в одну."""
+    make_chat(db, world.client, 1001, kinds=("published",), frequency="daily2", consent_at=SLOT_10 - timedelta(days=1))
+    run(tg, SLOT_10 + timedelta(minutes=1))  # слот 10:00 создан, статьи еще нет
+    make_published(db, world.client, "Поздняя фиксация", SLOT_10 - timedelta(minutes=2))
+    run(tg, SLOT_10 + timedelta(hours=8, minutes=1))  # слот 18:00
+    assert sum("Поздняя фиксация" in m["text"] for m in tg.sent()) == 1

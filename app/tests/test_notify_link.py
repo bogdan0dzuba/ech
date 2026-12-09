@@ -363,3 +363,29 @@ def test_old_update_ids_are_cleaned_by_runner(db, bot):
     Runner(session_factory(), transport=FakeTelegram().transport).run_once()
     assert [u.update_id for u in db.scalars(select(NotifyTgUpdate))] == [2]
 
+
+
+def test_blocked_chat_can_be_relinked_when_client_has_five_chats(web, db, bot):
+    """Предел 5 считает только активные чаты: заблокированный пятый чат привязывается заново."""
+    client, user = make_client(db)
+    for i in range(link.MAX_CHATS - 1):
+        make_chat(db, client, 100 + i)
+    make_chat(db, client, 555, status="blocked", kinds=("published",))
+    code = issue(db, client, user)  # 4 активных: код выдается
+    assert "привязан" in say(post_update(web, private_msg(1, "/start " + code, chat_id=555)))["text"]
+    blocked = [c for c in chats(db) if c.tg_chat_id == 555][0]
+    assert blocked.status == "active" and blocked.kinds == ["published"] and blocked.consent_at is not None
+    with pytest.raises(link.LinkError):  # теперь 5 активных
+        link.issue(db, client.id, user, "private", "@" + BOT)
+    db.rollback()
+
+
+def test_relink_after_unlink_requires_new_consent(web, db, bot):
+    """Отвязанный в кабинете чат после новой привязки без сохранения выбора ничего не получает."""
+    client, user = make_client(db)
+    make_chat(db, client, 555, status="unlinked", kinds=("published", "awaiting"), paused=True)
+    code = issue(db, client, user)
+    assert "привязан" in say(post_update(web, private_msg(1, "/start " + code, chat_id=555)))["text"]
+    (chat,) = chats(db)
+    assert (chat.status, chat.kinds, chat.consent_at, chat.consent_by, chat.paused_at) == ("active", [], None, None,
+                                                                                          None)

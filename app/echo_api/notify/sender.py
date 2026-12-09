@@ -48,11 +48,11 @@ def utcnow() -> datetime:
 def blocked_reason(code: Optional[int], description: str, chat_type: str = "") -> Optional[str]:
     """403 и «чат не найден» -> причина блокировки чата; прочие отказы None."""
     low = (description or "").lower()
+    if code in (400, 403) and ("rights" in low or "administrator" in low or "write_forbidden" in low):
+        return "no_rights"  # бот потерял право писать (в канале это 400 «need administrator rights»)
     if code == 403:
         if "blocked" in low or "deactivated" in low:
             return "user_blocked"
-        if "rights" in low or "administrator" in low:
-            return "no_rights"
         if "kicked" in low or "not a member" in low or "deleted" in low or "removed" in low:
             return "bot_removed"
         return "user_blocked" if chat_type == "private" else "bot_removed"
@@ -96,7 +96,13 @@ class Runner:
         self.cleanup()
         with self._sessions() as db:
             row = bot_mod.get_row(db)
-            token = bot_mod.open_token(row) if row is not None else None
+            try:
+                token = bot_mod.open_token(row) if row is not None else None
+            except crypto.KeyUnavailable:
+                raise
+            except crypto.CryptoError:  # строка не расшифровывается (смена ключа без rewrap): как «бот не настроен»
+                self.counts["token_unreadable"] += 1
+                return self.counts
         if token is None:
             self.counts["no_bot"] += 1  # бот не настроен: сводки стоят
             return self.counts
@@ -242,7 +248,8 @@ class Runner:
                                   .values(status="sent", error=None,
                                           tg_message_id=mid if isinstance(mid, int) and not isinstance(mid, bool)
                                           else None)).rowcount
-                db.execute(update(NotifyChat).where(NotifyChat.id == chat_id).values(last_sent_at=moment))
+                if done:  # строку успел забрать кто-то другой: отправку не записываем и в чат
+                    db.execute(update(NotifyChat).where(NotifyChat.id == chat_id).values(last_sent_at=moment))
             self.counts["sent" if done else "settle_lost"] += 1
             return False
         if reply.kind == RETRY:  # точно не принято: 429 или соединение не установлено

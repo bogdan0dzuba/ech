@@ -258,7 +258,7 @@ def bot_set(body: BotIn, response: Response, admin: Admin = Depends(require_fres
         return notify_bot.set_token(db, admin.user, body.token.get_secret_value(), settings.api_origin, transport)
     except notify_bot.BotError as e:
         db.rollback()
-        return _error(response, e.code, 502 if e.code == "telegram_unavailable" else 400)
+        return _error(response, e.code, {"telegram_unavailable": 502, "changed_concurrently": 409}.get(e.code, 400))
 
 
 @router.delete("/telegram-bot")

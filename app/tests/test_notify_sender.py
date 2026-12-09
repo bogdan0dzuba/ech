@@ -230,6 +230,8 @@ def test_inv3_429_pauses_message_and_stops_the_whole_run(world, db, tg):
     (fail(403, "Forbidden: bot is not a member of the channel chat"), "bot_removed"),
     (fail(403, "Forbidden: need administrator rights in the channel chat"), "no_rights"),
     (fail(400, "Bad Request: chat not found"), "chat_not_found"),
+    (fail(400, "Bad Request: need administrator rights in the channel chat"), "no_rights"),
+    (fail(400, "Bad Request: not enough rights to send text messages to the chat"), "no_rights"),
 ])
 def test_inv4_blocked_chat_cancels_its_messages_and_stays_silent(world, db, tg, outcome, reason):
     extra = pending_row(db, world.chat)  # еще одна неотправленная сводка этого чата
@@ -383,3 +385,25 @@ def test_cli_db_failure_prints_only_exception_type(monkeypatch, capsys):
     assert sender.main() == 1
     err = capsys.readouterr().err
     assert err.strip() == "ошибка: RuntimeError" and TOKEN not in err
+
+
+def test_unreadable_token_counts_as_not_configured(world, db, tg):
+    """Строка токена не расшифровывается (смена ключа без rewrap): прогон не падает каждые 5 минут, ничего не шлет."""
+    db.execute(text("UPDATE platform_secret SET key_enc = '\\x0100' WHERE kind = 'telegram_notify'"))
+    db.commit()
+    counts, _ = run(tg)
+    assert counts["token_unreadable"] == 1 and tg.sent() == []
+
+
+def test_lost_settle_does_not_touch_last_sent_at(world, db, tg, monkeypatch):
+    """Строку успели перевести из sending (например, в unknown): итог ok не пишет отправку и время в чат."""
+    real = Runner._settle
+
+    def steal(self, message_id, *args):
+        with session_factory()() as s, s.begin():
+            s.execute(text("UPDATE notify_message SET status = 'unknown' WHERE id = :id"), {"id": message_id})
+        return real(self, message_id, *args)
+
+    monkeypatch.setattr(Runner, "_settle", steal)
+    counts, _ = run(tg)
+    assert counts["settle_lost"] == 1 and reload(db, world.chat).last_sent_at is None

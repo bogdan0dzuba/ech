@@ -19,6 +19,10 @@ from echo_api.telegram_publisher import tg_len
 MSK = ZoneInfo("Europe/Moscow")
 SLOT_MAX_AGE = timedelta(hours=3)  # слот старше не создается: его содержимое войдет в следующую сводку
 MAX_WINDOW = timedelta(days=8)
+# Публикатор пишет published_at = время начала шага, а фиксирует строку позже (сверка, сеть). Без запаса статья,
+# зафиксированная после создания слота с published_at до слота, не попала бы ни в одну сводку. Поэтому опубликованные
+# берутся из окна, сдвинутого на час назад; у каждой строки свое время, заголовок сводки без диапазона.
+PUBLISHED_LAG = timedelta(hours=1)
 TEXT_LIMIT = 4096
 SLOTS = {  # частота -> часы по Москве
     "daily1": (10,),
@@ -82,14 +86,14 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
     lines: list[str] = []
     if "published" in kinds:
         rows = db.execute(
-            select(Publication.channel, Publication.url, Article.title)
+            select(Publication.channel, Publication.url, Article.title, Publication.published_at)
             .join(Article, Article.id == Publication.article_id)
             .where(Publication.client_id == client_id, Article.client_id == client_id,
-                   Publication.status == "published", Publication.published_at > window_from,
-                   Publication.published_at <= window_to)
+                   Publication.status == "published", Publication.published_at > window_from - PUBLISHED_LAG,
+                   Publication.published_at <= window_to - PUBLISHED_LAG)
             .order_by(Publication.published_at, Publication.id)).all()
-        for channel, url, title in rows:
-            line = "Опубликована%s: %s" % (CHANNEL_LABELS.get(channel, ""), _clean(title))
+        for channel, url, title, at in rows:
+            line = "Опубликована%s %s: %s" % (CHANNEL_LABELS.get(channel, ""), _local(at), _clean(title))
             lines.append(line + (" — " + _clean(url, 1000) if url else ""))
     if "awaiting" in kinds:
         published = select(Publication.article_id).where(Publication.client_id == client_id,
@@ -118,7 +122,7 @@ def render(lines: list[str], window_from: datetime, window_to: datetime) -> Opti
     """Текст сводки или None, если сказать нечего (пустая сводка не отправляется)."""
     if not lines:
         return None
-    head = "Echo AI: сводка за %s - %s (МСК)" % (_local(window_from), _local(window_to))
+    head = "Echo AI: сводка на %s (МСК)" % _local(window_to)
     out = [head]
     used = tg_len(head)
     for index, line in enumerate(lines):

@@ -46,8 +46,10 @@ def lock_client(db: Session, client_id) -> None:
 
 
 def active_chat_count(db: Session, client_id, except_id=None) -> int:
+    """Предел 5 считает только активные чаты: остановленный или заблокированный чат можно привязать заново новым
+    кодом, даже если у клиента уже 5 чатов (иначе пришлось бы отвязать его и потерять настройки)."""
     query = select(func.count()).select_from(NotifyChat).where(NotifyChat.client_id == client_id,
-                                                                NotifyChat.status != "unlinked")
+                                                                NotifyChat.status == "active")
     if except_id is not None:
         query = query.where(NotifyChat.id != except_id)
     return db.scalar(query)
@@ -105,8 +107,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     """Погасить код и привязать чат. Все действия в транзакции вызывающего (вместе с отметкой update_id).
 
     Параллельные погашения одного кода сериализует блокировка клиента, а решает условный UPDATE: код гасится один раз.
-    Повторная привязка уже известного чата (client, tg_chat_id) возвращает его в `active` и сбрасывает причину;
-    настройки, согласие и пауза сохраняются."""
+    Повторная привязка остановленного или заблокированного чата (client, tg_chat_id) возвращает его в `active` и
+    сбрасывает причину; настройки, согласие и пауза сохраняются. У отвязанного в кабинете чата согласие и выбор
+    сбрасываются: без нового сохранения в кабинете сводок нет."""
     purpose = PURPOSE_OF_CHAT.get(chat_type)
     if purpose is None or not CODE_RE.fullmatch(code or ""):
         return Redeemed("bad_code")
@@ -118,7 +121,7 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     lock_client(db, found.client_id)
     existing = db.scalar(select(NotifyChat).where(NotifyChat.client_id == found.client_id,
                                                   NotifyChat.tg_chat_id == tg_chat_id))
-    if (existing is None or existing.status == "unlinked") and active_chat_count(db, found.client_id) >= MAX_CHATS:
+    if active_chat_count(db, found.client_id, except_id=existing.id if existing is not None else None) >= MAX_CHATS:
         return Redeemed("chat_limit")
     used = db.execute(
         update(NotifyLinkCode)
@@ -141,6 +144,11 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
                   "linked_by": used.created_by, "linked_at": moment})
         .returning(NotifyChat.id)
     ).scalar_one()
+    if existing is not None and existing.status == "unlinked":
+        # отвязанный в кабинете чат начинает с чистого листа: прежнее согласие не действует, выбор «что присылать»
+        # нужно сохранить заново (инвариант 1). Остановленный и заблокированный чат настройки сохраняет.
+        db.execute(update(NotifyChat).where(NotifyChat.id == chat_id)
+                   .values(kinds=[], consent_at=None, consent_by=None, paused_at=None))
     db.execute(update(NotifyLinkCode).where(NotifyLinkCode.id == found.id).values(used_chat=chat_id))
     client_audit(db, found.client_id, "notify.link", role="client", user_id=used.created_by, object_id=chat_id,
                  now=moment, chat_type=chat_type)

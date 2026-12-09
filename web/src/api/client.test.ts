@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi } from "./client";
+import { createHttpApi, normalizeMe } from "./client";
 import { onUnauthorized } from "./events";
 import { ApiRequestError } from "./types";
 
@@ -44,8 +44,18 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(init.body as string)).toEqual({ data: { company: "A" } });
   });
 
-  it("ссылка входа несет согласие consent=1", () => {
-    expect(createHttpApi("https://api.test").loginUrl()).toBe("https://api.test/auth/yandex/start?consent=1");
+  it("вход: POST с согласием, переходим только на https-адрес Яндекса", async () => {
+    const f = vi.fn().mockResolvedValue(json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
+    expect(await createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).toBe("https://oauth.yandex.ru/authorize?x=1");
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/auth/yandex/start");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ consent: true });
+  });
+
+  it.each(["https://evil.example/yandex.ru", "http://oauth.yandex.ru/a", "javascript:alert(1)", "https://notyandex.ru/a"])("чужой адрес входа %s не открываем", async (u) => {
+    const f = vi.fn().mockResolvedValue(json({ url: u }));
+    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).rejects.toMatchObject({ code: "bad_login_url" });
   });
 
   it("401 на любом запросе кроме проверки входа сообщает «сессия закончилась»", async () => {
@@ -55,5 +65,33 @@ describe("боевой клиент API", () => {
     await createHttpApi("https://api.test", f as unknown as typeof fetch).getBrief().catch(() => {});
     off();
     expect(cb).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("форма /api/me", () => {
+  const base = { connections: [], site: null };
+  it("принимает форму PR 82 (роли сверху)", () => {
+    const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner" });
+    expect(me.platform_role).toBe("admin");
+    expect(me.membership_role).toBe("owner");
+  });
+  it("принимает форму PR 77 (роли внутри user и client)", () => {
+    const me = normalizeMe({ ...base, user: { id: "1", display_name: "И", yandex_login: "i", platform_role: "super_admin" }, client: { id: "c", name: "К", slug: "k", role: "member" } });
+    expect(me.platform_role).toBe("super_admin");
+    expect(me.membership_role).toBe("member");
+    expect(me.client).toEqual({ id: "c", name: "К", slug: "k" });
+  });
+  it("нет клиента в ответе: ошибка no_client, а не пустой клиент", () => {
+    expect(() => normalizeMe({ user: {}, client: null, connections: [] })).toThrowError(expect.objectContaining({ code: "no_client" }));
+  });
+  it("нет сведений о роли: клиент и не владелец, нет site: null", () => {
+    const me = normalizeMe({ user: {}, client: {}, connections: [] });
+    expect(me.platform_role).toBe("client");
+    expect(me.membership_role).toBe("member");
+    expect(me.site).toBeNull();
+  });
+  it("создание подключения тоже ведет только на адрес Яндекса", async () => {
+    const f = vi.fn().mockResolvedValue(json({ url: "https://evil.example/" }));
+    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startConnect()).rejects.toMatchObject({ code: "bad_login_url" });
   });
 });

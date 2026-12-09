@@ -176,6 +176,21 @@ def pilot():
     run_wordstat(phrases)
 
 
+BATCH2 = 'docs/research/wordstat-2026-12-09/batch2-phrases.txt'
+
+
+def batch2():
+    path = Path(__file__).resolve().parents[2] / BATCH2
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise CheckError('Нет списка фраз') from None
+    phrases = [line.strip() for line in lines if line.strip()]
+    if len(phrases) != 62 or len(set(phrases)) != 62:  # число платных запросов не должно меняться молча
+        raise CheckError(f'В списке ожидалось 62 разные фразы, найдено {len(phrases)}')
+    run_wordstat(phrases)
+
+
 def run_wordstat(phrases):
     key = secret('WORDSTAT_API_KEY')
     ledger = open_ledger(state_dir() / 'wordstat.sqlite')
@@ -285,6 +300,7 @@ def main(argv=None):
         'wordstat-export': export,
         'wordstat-smoke': lambda: run_wordstat(['SEO для малого бизнеса']),
         'wordstat-pilot': pilot,
+        'wordstat-batch2': batch2,
         'psi': psi,
         'yandex-app': yandex_app,
         'yandex-live': yandex_live,

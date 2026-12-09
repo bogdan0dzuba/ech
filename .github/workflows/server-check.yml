@@ -42,6 +42,11 @@ jobs:
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
             'uptime; ps -eo pid,etime,user,stat,cmd | grep -E "tar |sshd" | grep -v grep || true; ls -la /opt/echo/releases | tail -12; df -i / | tail -1'
+          echo "== недокачанные релизы (*.tmp): сколько файлов, последние записанные (только чтение)"
+          ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
+            'for t in /opt/echo/releases/*.tmp; do [ -d "$t" ] || continue; echo "$t: файлов $(find "$t" -type f | wc -l), байт $(du -sb "$t" | cut -f1)"; find "$t" -type f -printf "%TT %s %P\n" | sort | tail -4; done; for r in /opt/echo/current/ ; do echo "полный релиз $r: файлов $(find "$r" -type f | wc -l), байт $(du -sLb "$r" | cut -f1)"; done'
           echo "== скорость отдачи на сервер: 32 МБ случайных данных в /dev/null, не больше 120 с, отметки каждые 2 с"
           start=$(date +%s)
           dd if=/dev/urandom bs=1M count=32 status=progress 2> "$dir/dd.log" | timeout 120 ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \

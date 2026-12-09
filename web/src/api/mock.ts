@@ -485,6 +485,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return { result: "invited", invite: { ...invite } };
     },
     async setAdminSections(userId: string, sections: string[]): Promise<AdminUser> {
+      needSuper();
       needFresh();
       await delay();
       const u = state.admins.find((x) => x.id === userId);

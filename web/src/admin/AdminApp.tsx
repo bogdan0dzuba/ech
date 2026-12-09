@@ -4,7 +4,7 @@ import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
 import { AdminBadge, Banner, EmptyState, PageHead } from "../ui/kit";
-import { SectionClosedNotice, SuperAdminOnlyNotice } from "./AdminOnly";
+import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
 import Team from "./Team";
 
@@ -78,7 +78,8 @@ function AiKeysRoute() {
 function AdminIndex() {
   const me = useMe();
   const first = ADMIN_NAV.find((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
-  return first ? <Navigate to={first.to} replace /> : <SectionClosedNotice />;
+  if (first) return <Navigate to={first.to} replace />;
+  return me.admin_sections.length ? <SectionsPendingNotice /> : <SectionClosedNotice />;
 }
 
 export default function AdminApp() {

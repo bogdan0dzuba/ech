@@ -191,8 +191,10 @@ export default function Team() {
     }
   }
 
-  /** Переключатель раздела: сохраняем весь набор сразу. Без оптимизма: на время запроса полоса заблокирована, при ошибке набор остается прежним. */
+  /** Переключатель раздела: сохраняем весь набор сразу. Без оптимизма: на время запроса все полосы заблокированы, при ошибке набор остается прежним. */
   async function changeSection(u: AdminUser, key: string, on: boolean) {
+    // Один запрос за раз на весь экран: набор уходит целиком, и параллельный запрос мог бы затереть соседнее изменение.
+    if (busySections !== null) return;
     setBusySections(u.id);
     setSectionError(null);
     setAdminNotice(null);
@@ -359,7 +361,7 @@ export default function Team() {
                   </div>
                 ) : (
                   grantable.length > 0 && (
-                    <fieldset className="access" disabled={busySections === u.id} aria-busy={busySections === u.id} aria-label={`${ACCESS_TITLE}: ${u.login}`}>
+                    <fieldset className="access" disabled={busySections !== null} aria-busy={busySections === u.id} aria-label={`${ACCESS_TITLE}: ${u.login}`}>
                       <legend className="access-title">{ACCESS_TITLE}</legend>
                       {grantable.map((sec) => (
                         <label key={sec.key} className="check-row">

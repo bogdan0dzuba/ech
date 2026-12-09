@@ -81,8 +81,22 @@ describe("закрытые разделы админки", () => {
   });
 
   it("индекс для админа без разделов: «Раздел закрыт», без перехода", async () => {
-    await open("/admin", "admin", ["clients"]);
+    await open("/admin", "admin", []);
     await screen.findByText("Раздел закрыт");
+    expect(where()).toBe("/admin");
+  });
+
+  it("суперадмин открыл раздел, пока экран был открыт: уведомление перечитывает доступы и пускает в раздел", async () => {
+    const api = await open("/admin/ai-keys", "admin", []);
+    (api.me as ReturnType<typeof vi.fn>).mockResolvedValue(me("admin", ["ai_keys"]));
+    await waitFor(() => expect(api.listAiKeys).toHaveBeenCalled());
+    expect(screen.queryByText("Раздел закрыт")).toBeNull();
+  });
+
+  it("разделы открыты, но экранов у них нет (Клиенты, Статьи): «Экраны разделов готовятся», а не «Раздел закрыт»", async () => {
+    await open("/admin", "admin", ["clients", "articles"]);
+    await screen.findByText("Экраны разделов готовятся");
+    expect(screen.queryByText("Раздел закрыт")).toBeNull();
     expect(where()).toBe("/admin");
   });
 

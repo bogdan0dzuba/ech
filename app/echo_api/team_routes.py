@@ -58,12 +58,12 @@ def _uuid(value: str) -> uuid.UUID:
         raise HTTPException(404, "not_found") from None
 
 
-def _admin_view(db: Session, user: AppUser, me: AppUser) -> dict:
+def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None) -> dict:
     login = getattr(user, "yandex_login", None) or getattr(user, "email", None) or ""
     return {"id": str(user.id), "login": login,
             "display_name": user.display_name, "platform_role": user.platform_role,
             "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id,
-            "sections": access.sections_of(db, user)}
+            "sections": access.sections_of(db, user) if sections is None else sections}
 
 
 def _grant_view(grant: AccessGrant) -> dict:
@@ -79,7 +79,18 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
                        .order_by(AppUser.platform_role.desc(), AppUser.created_at))
     invites = db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))
                          .order_by(AccessGrant.created_at))
-    return {"items": [_admin_view(db, u, admin.user) for u in users],
+    users = list(users)
+    granted: dict = {}
+    for uid, key in db.execute(select(AdminAccess.user_id, AdminAccess.section)
+                               .where(AdminAccess.user_id.in_([u.id for u in users]))):
+        granted.setdefault(uid, set()).add(key)
+
+    def sections(u):  # одним запросом на всех, порядок и фильтр как в access.sections_of
+        if u.platform_role == "super_admin":
+            return list(access.SECTION_KEYS)
+        return [k for k in access.SECTION_KEYS if k in granted.get(u.id, ()) and k in access.GRANTABLE]
+
+    return {"items": [_admin_view(db, u, admin.user, sections(u)) for u in users],
             "invites": [_grant_view(g) for g in invites], "catalog": list(access.SECTIONS),
             "fresh_until": _fresh(admin)}
 

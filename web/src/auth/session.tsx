@@ -15,6 +15,8 @@ type SessionState =
 interface Ctx {
   state: SessionState;
   refresh: () => Promise<void>;
+  /** Перечитать /api/me без смены экрана: сбой и пустой ответ ничего не меняют (выход заметит следующий запрос). */
+  refreshQuiet: () => Promise<void>;
   /** Бросает ошибку, если сервер не закрыл сессию. */
   logout: () => Promise<void>;
 }
@@ -37,6 +39,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  const refreshQuiet = useCallback(async () => {
+    try {
+      const me = await api.me();
+      if (me) setState({ status: "ready", me });
+    } catch {
+      // экран остается прежним
+    }
+  }, [api]);
+
   // Выход считается выполненным, только когда сервер закрыл сессию. Иначе cookie жива, а экран врет.
   const logout = useCallback(async () => {
     await api.logout();
@@ -45,8 +56,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => onUnauthorized(() => setState({ status: "anon" })), []);
 
-  const value = useMemo(() => ({ state, refresh, logout }), [state, refresh, logout]);
+  const value = useMemo(() => ({ state, refresh, refreshQuiet, logout }), [state, refresh, refreshQuiet, logout]);
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
+}
+
+/** Как useSession, но без ошибки вне SessionProvider (уведомления, которые рисуются и в отдельных тестах). */
+export function useSessionOptional(): Ctx | null {
+  return useContext(SessionCtx);
 }
 
 export function useSession(): Ctx {

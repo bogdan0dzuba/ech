@@ -349,9 +349,13 @@ export const scenarios = {
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
     check(await nav.getByRole("group", { name: "Управление · для админов" }).isVisible(), "админ видит блок «Управление · для админов»");
     check((await nav.getByText("Админка").count()) === 0, "слова «Админка» в меню нет");
-    await nav.getByRole("link", { name: "Ключи ИИ" }).click();
-    await page.getByRole("heading", { name: "Ключи ИИ" }).waitFor();
+    check((await nav.getByRole("link", { name: "Telegram-бот" }).count()) === 0, "«Telegram-бот» не отдельным пунктом меню");
+    await nav.getByRole("link", { name: "Ключи и боты" }).click();
+    await page.getByRole("heading", { name: "Ключи и боты", level: 1 }).waitFor();
     check(page.url().endsWith("/admin/ai-keys"), "пункт меню ведет на /admin/ai-keys");
+    const tabs = page.getByRole("navigation", { name: "Ключи и боты" });
+    check((await tabs.getByRole("link", { name: "Ключи ИИ" }).getAttribute("aria-current")) === "page", "открыта вкладка «Ключи ИИ»");
+    check((await page.getByRole("heading", { level: 1 }).count()) === 1, "один крупный заголовок, название вкладки не повторено");
     await page.getByText("…a1b2").waitFor();
     check(await page.getByText(/хранится на сервере зашифрованным/).isVisible(), "объяснено, что ключ хранится зашифрованным");
     await noOverflow("ключи ИИ");
@@ -519,7 +523,7 @@ export const scenarios = {
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    check(await nav.getByRole("link", { name: "Ключи ИИ" }).isVisible(), "админ видит «Ключи ИИ»");
+    check(await nav.getByRole("link", { name: "Ключи и боты" }).isVisible(), "админ видит «Ключи и боты»");
     check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "админ не видит «Команда»");
     await go("/admin/team");
     await page.getByText("Раздел только для суперадмина").waitFor();
@@ -558,7 +562,7 @@ export const scenarios = {
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    check((await nav.getByRole("link", { name: "Ключи ИИ" }).count()) === 0, "клиент не видит пункт «Ключи ИИ»");
+    check((await nav.getByRole("link", { name: "Ключи и боты" }).count()) === 0, "клиент не видит пункт «Ключи и боты»");
     check((await nav.getByRole("group", { name: "Управление · для админов" }).count()) === 0, "клиент не видит админский блок");
     check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "клиент не видит «Команда»");
     await go("/admin/ai-keys");
@@ -710,9 +714,11 @@ export const scenarios = {
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await nav.getByRole("group", { name: "Управление · для админов" }).getByRole("link", { name: "Telegram-бот" }).click();
+    await nav.getByRole("group", { name: "Управление · для админов" }).getByRole("link", { name: "Ключи и боты" }).click();
+    await page.getByRole("navigation", { name: "Ключи и боты" }).getByRole("link", { name: "Telegram-бот" }).click();
     await page.getByRole("heading", { name: "Telegram-бот" }).waitFor();
-    check(page.url().endsWith("/admin/telegram-bot"), "пункт меню ведет на /admin/telegram-bot");
+    check(page.url().endsWith("/admin/telegram-bot"), "вкладка ведет на /admin/telegram-bot");
+    if (!isMobile) check((await page.locator(".side .adm a.active").count()) === 1, "пункт «Ключи и боты» подсвечен на вкладке бота");
     const bot = page.getByRole("article");
     await bot.getByText("Бот работает").waitFor();
     check(await bot.getByText("…a1b2").isVisible(), "видна маска токена");

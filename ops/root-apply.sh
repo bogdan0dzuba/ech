@@ -52,7 +52,7 @@ if (( dry )); then
 - /opt/echo/bin/echo-ctl, unit-файлы echo-notify и echo-token-health в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
-- echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 55).
+- echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
 PLAN
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi

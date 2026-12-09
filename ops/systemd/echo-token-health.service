@@ -1,6 +1,6 @@
 # Проверка живости подключений Яндекса (Issue #111, app/echo_api/token_health.py). Запускает таймер echo-token-health.timer.
 # Окружение и пути те же, что у echo-notify.service: база и ключ шифрования читаются из /etc/echo (DATABASE_URL, TOKEN_ENC_KEY).
-# Ставит root-шаг ops/root-apply.sh (unit-файлы принадлежат root); таймер включается параметром --enable-token-health (решение 55).
+# Ставит root-шаг ops/root-apply.sh (unit-файлы принадлежат root); таймер включается параметром --enable-token-health (решение 57).
 [Unit]
 Description=Echo AI: проверка токенов Яндекса клиентов
 After=postgresql.service network-online.target

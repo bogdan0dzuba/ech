@@ -13,8 +13,12 @@ NAMES = frozenset({
     "PSI_API_KEY", "YANDEX_CLIENT_ID", "YANDEX_CLIENT_SECRET",
     "OAUTH_STATE_KEY", "WORDSTAT_TOKEN", "WORDSTAT_API_KEY",
     "WORDSTAT_FOLDER_ID", "POSTBOX_KEY_ID", "POSTBOX_KEY_SECRET", "POSTBOX_FROM",
-    "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALERT_CHAT_ID", "TELEGRAM_TEST_CHAT_ID",
+    "TELEGRAM_ALERT_CHAT_ID",
 })
+# Снятые имена (решение 54: токен бота Telegram один, вводится в кабинете): строки из старого файла читаются и при
+# следующей записи не переносятся; значение не проверяется и не печатается. Если такой токен лежал в файле,
+# перевыпустить его через @BotFather (/revoke).
+RETIRED = frozenset({"TELEGRAM_BOT_TOKEN", "TELEGRAM_TEST_CHAT_ID"})
 # Ключ шифрования токенов клиентов (#48) сюда не входит: этот файл читает ключ CI (echo-deploy),
 # ключ шифрования должен лежать отдельно, например в /etc/echo (root:echo, 0640).
 TOKEN = re.compile(r"[A-Za-z0-9._~+/:=@-]{1,8192}")
@@ -68,6 +72,8 @@ def load(directory):
         name, sep, value = line.partition("=")
         if not sep or name in values:
             raise SecretError("Неизвестный формат файла")
+        if name in RETIRED:
+            continue
         validate(name, value)
         values[name] = value
     return values

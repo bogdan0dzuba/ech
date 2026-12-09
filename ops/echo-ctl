@@ -176,7 +176,7 @@ case "$cmd" in
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
-    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM "
+    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID "
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
     declare -A seen=()
     while IFS= read -r line || [[ -n "$line" ]]; do

@@ -1,30 +1,54 @@
 """Оповещения нам (команде Echo AI) в Telegram. Клиентам отсюда ничего не уходит.
 
-Тот же бот и чат владельца, что у оповещений публикатора (docs/TELEGRAM.md): TELEGRAM_BOT_TOKEN и
-TELEGRAM_ALERT_CHAT_ID в окружении службы. Отправка через TelegramApi: адрес с токеном бота не журналируется,
-причины отказа проходят redact.
+Бот один на уведомления и публикацию (решение 54): токен берется из кабинета (platform_secret, kind `telegram_notify`,
+зашифрован; модуль echo_api.notify.bot), а не из окружения. Чат владельца, куда идут оповещения, это настройка
+`TELEGRAM_ALERT_CHAT_ID` в окружении службы (api.env), не секрет. Нет токена в кабинете или нет чата: запись в журнал
+и False, повтор в следующий раз. Отправка через TelegramApi: адрес с токеном бота не журналируется, причины отказа
+проходят redact.
 В текст не кладутся токены, логины, имена и адреса людей: только slug клиента (c-<hex> или echo-ai) и код причины,
 потому что Telegram зарубежный сервис (152-ФЗ).
 """
 import logging
+import os
+from typing import Callable, Optional
 
-from echo_api.telegram_publisher import OK, TelegramApi, TelegramConfig, TelegramError
+from echo_api.telegram_publisher import OK, TelegramApi, TelegramError, normalize_chat_id, redact
 
 MAX_TEXT = 3500  # предел Telegram 4096 символов
 log = logging.getLogger("echo_api.alerts")
 
 
-def send(text: str, api_factory=TelegramApi) -> bool:
+def cabinet_api(transport=None) -> Optional[TelegramApi]:
+    """Бот из кабинета или None, если токен не введен. Сбой базы и ключа шифрования идет наружу как исключение."""
+    from echo_api.database import session_factory
+    from echo_api.notify import bot
+
+    with session_factory()() as db:
+        row = bot.get_row(db)
+        return bot.api_for(row, transport) if row is not None else None
+
+
+def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
     try:
-        config = TelegramConfig.from_env()
-    except TelegramError as e:  # текст ошибки без токена
-        log.warning("Оповещение не отправлено: %s. Текст: %s", e, text)
+        chat = (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
+        chat = normalize_chat_id(chat, private_ok=True) if chat else ""
+    except TelegramError as e:
+        log.warning("Оповещение не отправлено: TELEGRAM_ALERT_CHAT_ID: %s. Текст: %s", e, text)
         return False
-    if not config.alert_chat_id:
+    if not chat:
         log.warning("Оповещение не отправлено: не задан TELEGRAM_ALERT_CHAT_ID. Текст: %s", text)
         return False
-    reply = api_factory(config).send_message(config.alert_chat_id, text[:MAX_TEXT])
+    try:
+        api = api_provider()
+    except Exception as e:  # noqa: BLE001 - база или ключ шифрования недоступны; в журнал только тип и текст без токена
+        log.warning("Оповещение не отправлено: токен бота недоступен (%s: %s). Текст: %s",
+                    type(e).__name__, redact(str(e))[:200], text)
+        return False
+    if api is None:
+        log.warning("Оповещение не отправлено: токен бота не введен в кабинете (админка, Telegram). Текст: %s", text)
+        return False
+    reply = api.send_message(chat, text[:MAX_TEXT])
     if reply.kind != OK:
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False

@@ -16,8 +16,7 @@ WorkingDirectory=/opt/echo/current/app
 EnvironmentFile=/opt/echo/shared/api.env
 # TOKEN_ENC_KEY (и TOKEN_ENC_KEY_PREV при смене ключа): отдельный файл root:echo 0640, docs/CABINET.md
 EnvironmentFile=/etc/echo/token.env
-# TELEGRAM_BOT_TOKEN боевого бота: пишет во все каналы клиентов, поэтому отдельный файл root:echo 0640 (docs/TELEGRAM.md, п. 4)
-EnvironmentFile=/etc/echo/telegram.env
+# Токен бота Telegram берется из кабинета (platform_secret, расшифровка по TOKEN_ENC_KEY выше), не из файла: решение 54
 ExecStart=/opt/echo/shared/venv/bin/python -m echo_api.token_health
 TimeoutStartSec=30min
 NoNewPrivileges=yes

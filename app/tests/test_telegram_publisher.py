@@ -155,10 +155,8 @@ def test_invariant1_timeout_after_accept_one_post_and_no_auto_retry():
         assert again.skipped and not again.sent and again.status == UNKNOWN
     assert len(fake.calls) == 1 and len(fake.posts) == 1
     assert len(alerts) == 1 and KEY in alerts[0] and "unknown" in alerts[0]
-    # сверка подсказывает, но состояние не меняет
-    fake.updates = fake.channel_updates()
-    hint = pub.reconcile(KEY)
-    assert hint.state == "found" and hint.message_ids == (100,)
+    # сверки нет (решение 54), состояние не меняет
+    assert pub.reconcile(KEY).state == "no_data"
     assert store.get(KEY).status == UNKNOWN
     assert send(pub).skipped and len(fake.posts) == 1
     # решает человек: «вышло»
@@ -355,15 +353,6 @@ def test_foreign_link_with_our_token_does_not_hijack_the_preview():
     fake, *_, pub = make()
     send(pub, text=text_for(template=template))
     assert fake.payloads[0]["link_preview_options"] == {"url": tp.article_link(URL, token)}
-
-
-def test_check_keys_are_refused_by_the_production_adapter():
-    key = "echo-check-1-tg"
-    fake, store, _, pub = make(keys=(key,))
-    assert send(pub, key=key).status == FAILED and fake.calls == []
-    fake2, store2, _, pub2 = make(keys=(key,))
-    pub2._allow_check_keys = True  # как в подклассе ручной проверки
-    assert send(pub2, key=key).status == PUBLISHED
 
 
 def test_bold_offsets_count_utf16_units():
@@ -625,95 +614,24 @@ def test_redact_hides_exact_and_token_like_strings():
     assert tp.redact("обычный текст 12:34") == "обычный текст 12:34"
 
 
-def test_config_from_env(monkeypatch):
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.delenv("TELEGRAM_ALERT_CHAT_ID", raising=False)
-    with pytest.raises(tp.TelegramDisabled):
-        TelegramConfig.from_env()
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "не-токен")
-    with pytest.raises(tp.TelegramDisabled) as e:
-        TelegramConfig.from_env()
-    assert "не-токен" not in str(e.value)
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
-    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "12345")
-    assert TelegramConfig.from_env().alert_chat_id == "12345"
-    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "12 45; drop")
-    with pytest.raises(tp.TelegramError):
-        TelegramConfig.from_env()
-
-
 # ---------- сверка и решения человека ----------
 
 
-def test_reconcile_no_data_cases():
+def test_reconcile_is_always_no_data_and_never_calls_telegram():
+    """Решение 54: на боте стоит webhook уведомлений, getUpdates дал бы 409. Сверки нет, решает человек."""
     fake, store, _, pub = make(["accept_then_timeout"])
     send(pub)
-    assert pub.reconcile(KEY).state == "no_data"  # getUpdates: 409, стоит webhook
-    fake.updates = []
-    hint = pub.reconcile(KEY)
-    assert hint.state == "no_data" and "не доказывает" in hint.note
-    fake.updates = [
-        {"update_id": 1, "channel_post": {"message_id": 5, "chat": {"id": -100999}, "text": fake.posts[0][2]}}
-    ]
-    assert pub.reconcile(KEY).state == "no_data"  # токен в чужом канале не считается
-
-
-def test_reconcile_matches_username_entity_and_flags_duplicates():
-    fake, store, _, _ = make()
-    link = tp.article_link(URL, tp.idempotency_token(KEY, SECRET))
-    pub_named = TelegramPublisher(TelegramApi(TelegramConfig(TOKEN), fake.transport), store, "@Echo_Channel", SECRET)
-    fake.updates = [
-        {
-            "update_id": 1,
-            "channel_post": {
-                "message_id": 5,
-                "chat": {"id": 1, "username": "echo_channel"},
-                "text": "x",
-                "entities": [{"type": "text_link", "url": link}],
-            },
-        },
-        {
-            "update_id": 2,
-            "channel_post": {"message_id": 6, "chat": {"id": 1, "username": "echo_channel"}, "text": link},
-        },
-    ]
-    hint = pub_named.reconcile(KEY)
-    assert hint.state == "found" and hint.message_ids == (5, 6) and "дубль" in hint.note
-
-
-def test_reconcile_does_not_match_a_longer_token_with_the_same_prefix():
-    fake, store, _, pub = make()
-    token = tp.idempotency_token(KEY, SECRET)
-    fake.updates = [
-        {
-            "update_id": 1,
-            "channel_post": {"message_id": 5, "chat": {"id": int(CHAT)}, "text": "?utm_content=" + token + "ab"},
-        }
-    ]
-    assert pub.reconcile(KEY).state == "no_data"
-
-
-def test_reconcile_reads_updates_without_offset_and_keeps_my_chat_member():
-    fake, store, _, pub = make()
     seen = []
     original = fake.transport
 
     def spy(path, body):
-        seen.append(json.loads(body))
+        seen.append(path)
         return original(path, body)
 
     pub._api._transport = spy
-    pub.reconcile(KEY)
-    assert seen == [{"allowed_updates": ["channel_post", "my_chat_member"], "limit": 100, "timeout": 0}]
-
-
-def test_reconcile_full_window_says_absence_means_nothing():
-    fake, store, _, pub = make()
-    fake.updates = [
-        {"update_id": i, "channel_post": {"message_id": i, "chat": {"id": 5}, "text": "x"}} for i in range(100)
-    ]
     hint = pub.reconcile(KEY)
-    assert hint.state == "no_data" and "ничего не значит" in hint.note
+    assert hint.state == "no_data" and hint.message_ids == () and "webhook" in hint.note
+    assert seen == [] and store.get(KEY).status == UNKNOWN  # запросов нет, состояние не тронуто
 
 
 def test_resolve_only_from_unknown_and_needs_author():
@@ -796,51 +714,6 @@ def test_second_add_does_not_reset_state():
     fake, store, _, pub = make()
     send(pub)
     assert store.add(KEY).status == PUBLISHED and len(fake.posts) == 1
-
-
-# ---------- ручная проверка telegram_check ----------
-
-
-def test_check_requires_yes_and_does_not_touch_network(monkeypatch, capsys):
-    from echo_api import telegram_check
-
-    fake = FakeTelegram()
-    api = TelegramApi(TelegramConfig(TOKEN), fake.transport)
-    assert telegram_check.main([], api) == 2 and telegram_check.main(["--no"], api) == 2
-    assert fake.calls == []
-
-
-def test_check_posts_one_test_post_to_test_channel_only(monkeypatch, capsys, tmp_path):
-    from echo_api import telegram_check
-
-    secrets = tmp_path / "secrets.env"
-    secrets.write_text(
-        "TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_TEST_CHAT_ID=-1001234567777\nOTHER=1\n" % TOKEN, encoding="utf-8"
-    )
-    for name in telegram_check.NAMES:
-        monkeypatch.delenv(name, raising=False)
-    for name in telegram_check.NAMES:
-        monkeypatch.setenv(name, "")  # после теста окружение вернется как было
-        monkeypatch.delenv(name)
-    telegram_check.load_secrets(secrets)  # читает только строки из NAMES, остальное игнорирует
-    assert "OTHER" not in __import__("os").environ
-    fake = FakeTelegram()
-    fake.updates = []
-    api = TelegramApi(TelegramConfig(TOKEN), fake.transport)
-    assert telegram_check.main(["--yes"], api) == 0
-    out = capsys.readouterr().out
-    assert len(fake.posts) == 1 and fake.posts[0][1] == "-1001234567777"
-    assert TOKEN not in out and "published" in out and "no_data" in out
-
-
-def test_check_without_token_does_not_send(monkeypatch, capsys):
-    from echo_api import telegram_check
-
-    for name in telegram_check.NAMES:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(telegram_check, "load_secrets", lambda path=None: None)
-    assert telegram_check.main(["--yes"], None) == 1
-    assert "Не отправлено" in capsys.readouterr().out
 
 
 # ---------- настоящий транспорт против локального сервера ----------

@@ -10,7 +10,11 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-export, psi, yandex-app, yandex-live]
+        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check]
+      mail_to:
+        description: 'mail-check: адрес получателя тестового письма (одно письмо, решение владельца)'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -48,7 +52,7 @@ jobs:
       - name: Доставить код проверки (каталог по sha)
         run: |
           set -o pipefail
-          tar -czf - api/seo docs/CONTENT-PLAN-echo-ai.md | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
+          tar -czf - api/seo app/echo_api docs/CONTENT-PLAN-echo-ai.md docs/research/wordstat-2026-12-09/batch2-phrases.txt | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
       - name: Записать ключи на сервер
         if: ${{ inputs.action == 'install-secrets' }}
         env:
@@ -58,10 +62,13 @@ jobs:
           YANDEX_CLIENT_ID: ${{ secrets.YANDEX_CLIENT_ID }}
           YANDEX_CLIENT_SECRET: ${{ secrets.YANDEX_CLIENT_SECRET }}
           OAUTH_STATE_KEY: ${{ secrets.OAUTH_STATE_KEY }}
+          POSTBOX_KEY_ID: ${{ secrets.POSTBOX_KEY_ID }}
+          POSTBOX_KEY_SECRET: ${{ secrets.POSTBOX_KEY_SECRET }}
+          POSTBOX_FROM: ${{ secrets.POSTBOX_FROM }}
         run: |
           set +x
           done_count=0
-          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY; do
+          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM; do
             value=${!name}
             if [ -z "$value" ]; then echo "$name: в GitHub Secrets нет, пропущено"; continue; fi
             printf '%s' "$value" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/set_secret.py --stdin $name"
@@ -70,14 +77,22 @@ jobs:
           done
           [ "$done_count" -gt 0 ] || { echo "::error::Нечего записывать"; exit 1; }
           ssh $SSH_OPTS echo 'stat -c "%U %a %n" ~/.config/echo-ai ~/.config/echo-ai/secrets.env; cut -d= -f1 ~/.config/echo-ai/secrets.env'
+      - name: Тестовое письмо через Postbox (одно, адрес указал владелец)
+        if: ${{ inputs.action == 'mail-check' }}
+        env:
+          MAIL_TO: ${{ inputs.mail_to }}
+        run: |
+          set +x
+          printf '%s' "$MAIL_TO" | grep -Eq '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$' || { echo "::error::Укажите один адрес в поле mail_to"; exit 1; }
+          ssh $SSH_OPTS echo "cd \$HOME/echo-tools/$GITHUB_SHA/app && python3 -m echo_api.mail_check '$MAIL_TO' --yes"
       - name: Проверка
-        if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' }}
+        if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' && inputs.action != 'mail-check' }}
         run: ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py $ACTION"
       - name: Забрать сохраненные ответы Вордстата (в артефакт, не в журнал)
-        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot') }}
+        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot' || inputs.action == 'wordstat-batch2') }}
         run: ssh $SSH_OPTS echo "python3 -I \$HOME/echo-tools/$GITHUB_SHA/api/seo/integrations_check.py wordstat-export" > wordstat.json
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot') }}
+        if: ${{ !cancelled() && (inputs.action == 'wordstat-export' || inputs.action == 'wordstat-pilot' || inputs.action == 'wordstat-batch2') }}
         with:
           name: wordstat
           path: wordstat.json

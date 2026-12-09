@@ -5,9 +5,11 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, StrictBool
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
+from echo_api import connections, crypto
 from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -56,13 +58,30 @@ def start(body: StartBody, settings: Settings = Depends(get_settings)):
     flow_id = secrets.token_urlsafe(24)
     try:
         url, nonce = y.start(
-            y.state_key(), client_ref(settings), flow_id, svc.NoNonceStore(), scopes=y.LOGIN_SCOPES
+            y.state_key(), client_ref(settings), flow_id, svc.NoNonceStore(), scopes=y.SCOPES
         )
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)  # ключи приложения не заданы
     response = JSONResponse({"url": url})
     put_cookie(response, FLOW_COOKIE, flow_id, settings, OAUTH_PATH, y.STATE_TTL)
     put_cookie(response, NONCE_COOKIE, nonce, settings, OAUTH_PATH, y.STATE_TTL)
+    return response
+
+
+def _peek_ref(state: str):
+    """client_ref из state до проверки подписи: только чтобы выбрать ветку. Проверку делает check_state."""
+    import json
+
+    try:
+        return str(json.loads(y._unb64(state.split(".", 1)[0]))["c"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _back_connect(settings: Settings, error: str | None = None) -> RedirectResponse:
+    url = settings.app_origin + "/?" + urlencode({"connect_error": error} if error else {"connected": "1"})
+    response = RedirectResponse(url, status_code=302)
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -74,14 +93,17 @@ def callback(
     gateway: YandexGateway = Depends(get_gateway),
 ):
     query = dict(request.query_params)
-    flow_id = request.cookies.get(FLOW_COOKIE, "")
     nonce = request.cookies.get(NONCE_COOKIE, "")
-    result = _finish(query, flow_id, nonce, db, settings, gateway)
+    ref = _peek_ref(query.get("state", ""))
+    if ref is not None and not ref.startswith("login|"):
+        result = _finish_connect(request, query, nonce, db, settings, gateway)
+    else:
+        result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway)
     _clear_flow(result)
     return result
 
 
-def _finish(query, flow_id, nonce, db, settings, gateway) -> Response:
+def _finish_login(query, flow_id, nonce, db, settings, gateway) -> Response:
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     try:
@@ -99,9 +121,72 @@ def _finish(query, flow_id, nonce, db, settings, gateway) -> Response:
     except y.OAuthError:
         return _back(settings, "oauth_failed")
     raw = svc.create_session(db, user, settings)
-    response = _back(settings)
+    stored = _store_login_tokens(db, user, info, tokens)
+    response = _back(settings) if stored else _back_connect(settings, "storage")
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     return response
+
+
+def _store_login_tokens(db, user, info, tokens) -> bool:
+    """Токены аналитики, выданные при входе, сохраняются в подключение клиента только если подключения еще нет.
+
+    Вход не перезаписывает существующее подключение: иначе «Отключить» отменялось бы следующим входом,
+    а подключение другого Яндекс-аккаунта заменялось бы аккаунтом входа. Токены владельца пишет только
+    владелец клиента. Вход от сбоя хранилища не зависит.
+    """
+    granted = set((tokens.scope or "").split())
+    if tokens.scope is not None and not granted & {"metrika:read", "webmaster:hostinfo"}:
+        return True  # аналитика не выдана: хранить нечего
+    try:
+        found = svc.client_for_user(db, user)
+        if found is None:
+            return False
+        client, role = found
+        if role != "owner":
+            return True
+        # строка блокируется и перечитывается: «Отключить» между проверкой и записью не должно оживать
+        existing = connections.get(db, client.id, lock=True)
+        healing = existing is not None and existing.status == "needs_action" and existing.provider_uid == info.uid
+        if existing is not None and not healing:
+            db.rollback()
+            return True  # отозванное и чужого аккаунта подключение вход не трогает
+        connections.save_tokens(db, client.id, user.id, info.uid, tokens)
+        return True
+    except IntegrityError:  # параллельный вход мог уже создать подключение
+        db.rollback()
+        return connections.get(db, client.id) is not None
+    except crypto.CryptoError:
+        db.rollback()
+        return False
+
+
+def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
+    """Подключение аналитики вошедшим клиентом (может быть другой Яндекс-аккаунт, чем при входе)."""
+    if query.get("error") == "access_denied":
+        return _back_connect(settings, "denied")
+    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    if found is None:
+        return _back_connect(settings, "session_expired")
+    user, sess, _ = found
+    membership = svc.client_for_user(db, user)
+    if membership is None or membership[1] != "owner":
+        return _back_connect(settings, "oauth_failed")
+    client = membership[0]
+    try:
+        ref = y.check_state(y.state_key(), query.get("state", ""), nonce, str(sess.id), svc.DbNonceStore(db))
+        if query.get("error") or not query.get("code") or ref != str(client.id):
+            raise y.OAuthError("неверный ответ")
+        tokens = gateway.exchange_code(query["code"], required=y.SCOPES)
+        info = gateway.user_info(tokens.access_token)
+        connections.save_tokens(db, client.id, user.id, info.uid, tokens)
+    except y.ScopesMissing:
+        return _back_connect(settings, "scopes_missing")
+    except crypto.CryptoError:
+        db.rollback()
+        return _back_connect(settings, "storage")
+    except y.OAuthError:
+        return _back_connect(settings, "oauth_failed")
+    return _back_connect(settings)
 
 
 @router.post("/auth/logout", status_code=204)

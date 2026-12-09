@@ -1,11 +1,15 @@
+import logging
 import os
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from echo_api import api_routes, auth_routes
+from echo_api import api_routes, auth_routes, crypto
 from echo_api.config import get_settings
+from echo_api.crypto import KeyUnavailable
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
 app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -26,6 +30,23 @@ async def guard(request: Request, call_next):
     return response
 
 
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException):
+    """Ошибки одной формы {"error": код}: ее читает кабинет (web/src/api/client.ts)."""
+    return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code)
+
+
+@app.exception_handler(KeyUnavailable)
+async def storage_unavailable(request: Request, exc: KeyUnavailable):
+    """Ключа шифрования токенов нет или он неверный: это сбой сервера, а не вина клиента."""
+    return JSONResponse({"error": "storage_unavailable"}, status_code=503)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError):
+    return JSONResponse({"error": "invalid_request"}, status_code=422)  # без разбора полей и значений
+
+
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     CORSMiddleware,
@@ -36,6 +57,21 @@ app.add_middleware(
 )
 app.include_router(auth_routes.router)
 app.include_router(api_routes.router)
+
+
+def _check_token_key():
+    """Без ключа служба стартует (вход работает), но токены аналитики не сохранятся: сбой должен быть виден сразу."""
+    try:
+        crypto.encrypt("x", "start-check", "yandex", "access")
+    except crypto.CryptoError as e:
+        logging.getLogger("echo_api").error("Шифрование токенов недоступно: %s", e)
+    try:
+        crypto._previous_key()
+    except crypto.CryptoError as e:
+        logging.getLogger("echo_api").error("Прежний ключ шифрования задан неверно: %s", e)
+
+
+_check_token_key()
 
 
 @app.get("/health")

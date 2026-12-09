@@ -1,8 +1,8 @@
 """Вход и регистрация по коду из письма, привязка почты и Яндекс ID к аккаунту (решение 50).
 
-Переключатель: ECHO_EMAIL_LOGIN=on и настроенный Postbox (POSTBOX_*). Иначе маршруты почты отвечают 404
-email_login_disabled, а GET /auth/methods говорит кабинету не показывать форму. Регистрацию новых людей дополнительно
-ограничивает ECHO_SIGNUP (closed, allowlist с адресами, open), как и для Яндекс ID.
+Включается настроенным Postbox (POSTBOX_*) и OAUTH_STATE_KEY; ECHO_EMAIL_LOGIN=off выключает. Иначе маршруты
+почты отвечают 404 email_login_disabled, а GET /auth/methods говорит кабинету не показывать форму. Регистрацию новых
+людей решает общий допуск (access.signup_allowed, решение 52), как и для Яндекс ID.
 """
 import logging
 

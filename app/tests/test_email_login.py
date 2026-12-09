@@ -85,8 +85,12 @@ def test_email_login_is_off_by_default_and_needs_postbox(web, monkeypatch):
     assert verify(web, "123456").status_code == 404
 
 
-def test_methods_on(web, box):
+def test_methods_on(web, box, monkeypatch):
     assert web.get("/auth/methods").json() == {"yandex": True, "email": True}
+    monkeypatch.delenv("ECHO_EMAIL_LOGIN")  # по умолчанию включено, если настроен Postbox
+    assert web.get("/auth/methods").json()["email"] is True
+    monkeypatch.setenv("ECHO_EMAIL_LOGIN", "off")
+    assert web.get("/auth/methods").json()["email"] is False and start(web).status_code == 404
 
 
 # --- запрос кода ------------------------------------------------------------------------------------------------

@@ -19,7 +19,7 @@ class Settings:
     consent_version: str
     session_days: int
     owner_login: str = ""  # Яндекс-логин владельца: его клиент называется «Echo AI» (решение 28, Issue #70)
-    email_login: bool = False  # вход и регистрация по коду из письма (решение 50); по умолчанию выключено
+    email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
 
 
 def get_settings() -> Settings:
@@ -41,5 +41,5 @@ def get_settings() -> Settings:
         consent_version=version,
         session_days=30,
         owner_login=normalize_login(os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "")),
-        email_login=os.getenv("ECHO_EMAIL_LOGIN", "off").strip().lower() == "on",
+        email_login=os.getenv("ECHO_EMAIL_LOGIN", "on").strip().lower() != "off",
     )

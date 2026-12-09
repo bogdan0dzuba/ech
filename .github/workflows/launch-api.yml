@@ -16,11 +16,11 @@ on:
         type: string
         required: false
       public_name:
-        description: 'set-public: ECHO_SIGNUP | ECHO_SIGNUP_ALLOWLIST | ECHO_EMAIL_LOGIN (логин владельца и клиент Echo AI задаются только в консоли root)'
+        description: 'set-public: ECHO_SIGNUP | ECHO_SIGNUP_ALLOWLIST (логин владельца и клиент Echo AI задаются только в консоли root)'
         type: string
         required: false
       public_value:
-        description: 'set-public: значение (логины Яндекса через запятую, без адресов почты; on/off для ECHO_EMAIL_LOGIN; open для ECHO_SIGNUP запрещен)'
+        description: 'set-public: значение (логин Яндекса не секрет; open для ECHO_SIGNUP запрещен)'
         type: string
         required: false
 
@@ -86,7 +86,7 @@ jobs:
             install-api)   ssh $SSH_OPTS echo "$ctl api-install $REL" ;;
             sync-env)      ssh $SSH_OPTS echo "$ctl sync-env" ;;
             set-public)
-              [[ "$PUBLIC_NAME" =~ ^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_EMAIL_LOGIN)$ ]] || { echo "::error::имя не из списка"; exit 1; }
+              [[ "$PUBLIC_NAME" =~ ^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST)$ ]] || { echo "::error::имя не из списка"; exit 1; }
               [[ "$PUBLIC_VALUE" =~ ^[A-Za-z0-9.,-]{1,400}$ ]] || { echo "::error::значение: только буквы, цифры, точка, дефис, запятая"; exit 1; }
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;

@@ -3,7 +3,10 @@ from echo_api import models  # noqa: F401
 from echo_api.database import Base
 
 # Платформенные таблицы: люди, сессии, согласия, служебное. Новая таблица сюда попадает только решением в PR.
-PLATFORM_TABLES = {"client", "app_user", "user_session", "oauth_nonce", "consent"}
+PLATFORM_TABLES = {
+    "client", "app_user", "user_session", "oauth_nonce", "consent",
+    "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
+}
 
 
 def test_every_table_is_client_scoped_or_explicitly_platform():

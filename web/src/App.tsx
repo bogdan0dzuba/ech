@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import AdminAiKeysRoute from "./admin/AdminRoute";
 import { RequireAuth } from "./auth/session";
 import Brief from "./screens/Brief";
 import Connect from "./screens/Connect";
@@ -21,6 +22,7 @@ export default function App() {
             <Route path="brief" element={<Brief />} />
             <Route path="guides/:id" element={<Guide />} />
             <Route path="settings" element={<Settings />} />
+            <Route path="admin/ai-keys" element={<AdminAiKeysRoute />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

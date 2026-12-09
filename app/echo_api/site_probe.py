@@ -264,7 +264,11 @@ class Fetcher:
                 raise ProbeError('blocked_address', 'Адрес сайта внутренний или служебный: проверка запрещена')
         return ips
 
-    def get(self, url, limit, follow=True):
+    def get(self, url, limit, follow=True, headers=None):
+        """headers: дополнительные заголовки (например Authorization). С ними follow должен быть False: заголовок
+        с ключом не уходит на адрес из редиректа."""
+        if headers and follow:
+            raise ValueError('заголовки только без перехода по редиректам')
         started = self.clock()
         chain = []
         for hop in range(MAX_REDIRECTS + 1):
@@ -280,7 +284,7 @@ class Fetcher:
                 if hop and error.code == 'blocked_address':
                     raise ProbeError('blocked_address', 'Редирект на внутренний или служебный адрес') from None
                 raise
-            response = self._once(scheme, host, port, path, ips, limit)
+            response = self._once(scheme, host, port, path, ips, limit, headers)
             status, headers, body, truncated = response
             current = '%s://%s%s' % (scheme, host, path)
             if follow and status in REDIRECT_CODES:
@@ -298,13 +302,14 @@ class Fetcher:
                             int((self.clock() - started) * 1000))
         raise ProbeError('too_many_redirects', 'Слишком много редиректов')
 
-    def _once(self, scheme, host, port, path, ips, limit):
+    def _once(self, scheme, host, port, path, ips, limit, extra=None):
         self.left()
         connection = _Pinned(host, port, scheme, ips, self.connector, self.context, self.left)
+        sent = {'Host': host, 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xml,*/*;q=0.5',
+                'Accept-Encoding': 'identity', 'Connection': 'close'}
+        sent.update(extra or {})
         try:
-            connection.request('GET', path, headers={
-                'Host': host, 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xml,*/*;q=0.5',
-                'Accept-Encoding': 'identity', 'Connection': 'close'})
+            connection.request('GET', path, headers=sent)
             response = connection.getresponse()
             body = bytearray()
             truncated = False

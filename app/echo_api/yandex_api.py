@@ -1,11 +1,15 @@
-"""Чтение Метрики и Вебмастера клиента: только списки счетчиков и сайтов для подключения (права на чтение).
+"""Чтение Метрики и Вебмастера клиента: списки счетчиков и сайтов для подключения (права на чтение),
+добавление сайта в Вебмастер и подтверждение прав (Issue #113).
 
 Форматы ответов взяты из документации Яндекса (api-metrika.yandex.net/management/v1/counters,
-api.webmaster.yandex.net/v4/user и /v4/user/{id}/hosts) и НЕ проверены на живом аккаунте.
-Наружу отдаются только нужные поля, без логинов владельцев и прочих данных.
+api.webmaster.yandex.net/v4/user, /v4/user/{id}/hosts, POST /v4/user/{id}/hosts,
+GET и POST /v4/user/{id}/hosts/{host-id}/verification) и НЕ проверены на живом аккаунте: из облачной среды Яндекс
+недоступен. Какое право нужно для добавления и подтверждения (`webmaster:verify` или хватает `webmaster:hostinfo`),
+документация не говорит. Наружу отдаются только нужные поля, без логинов владельцев и прочих данных.
 """
 import http.client
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,7 +17,18 @@ import urllib.request
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
+WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
 MAX_ITEMS = 100
+
+VERIFY_METHODS = ("META_TAG", "HTML_FILE", "DNS")  # явные способы (ApiExplicitVerificationType)
+VERIFY_STATES = ("NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED", "INTERNAL_ERROR")
+VERIFY_TYPES = ("AUTO", "DELEGATED", "DNS", "HTML_FILE", "META_TAG", "TXT_FILE")
+# идентификатор сайта по примеру документации ("http:example.com:80"); строгая форма: он попадает в путь запроса
+HOST_ID_RE = re.compile(r"^https?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{1,5}$")
+# формат кода подтверждения документация не называет: допускаем безопасные для HTML, имени файла и TXT-записи символы
+UIN_RE = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+_ERROR_CODE_RE = re.compile(r"^[A-Z_]{1,60}$")
+_REASON_RE = re.compile(r"^[A-Z_ ]{1,60}$")
 
 
 class ApiError(RuntimeError):
@@ -24,17 +39,66 @@ class ApiError(RuntimeError):
         self.code = code
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Токен в заголовке не должен уйти на другой адрес: перенаправления не выполняем."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+MAX_BODY = 1024 * 1024  # байт ответа Яндекса, который мы готовы читать
+
+
 def _http_get(url, headers):
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.load(r)
+        with _OPENER.open(req, timeout=20) as r:
+            return json.loads(r.read(MAX_BODY))
     except urllib.error.HTTPError as e:
         code = e.code
         e.close()
         raise ApiError("token_rejected" if code in (401, 403) else "unavailable") from None
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
+
+
+def _http_call(method, url, headers, body=None):
+    """Вызов с записью: (HTTP-статус, разобранный JSON или {}). Ответы 2xx-4xx отдаются вызывающему (у Яндекса в 403,
+    409 и 422 есть содержательные коды), сеть и 5xx дают ApiError('unavailable'). Тело запроса: JSON-объект или None."""
+    data = None
+    hdrs = dict(headers)
+    if body is not None:
+        data = json.dumps(body).encode()
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with _OPENER.open(req, timeout=20) as r:
+            status, raw = r.status, r.read(MAX_BODY)
+    except urllib.error.HTTPError as e:
+        status = e.code
+        try:
+            raw = e.read(MAX_BODY)
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        e.close()
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ApiError("unavailable") from None
+    if status == 429:
+        raise ApiError("rate_limited")
+    if status >= 500:
+        raise ApiError("unavailable")
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except ValueError:
+        parsed = {}
+    return status, parsed if isinstance(parsed, dict) else {}
+
+
+def _error_code(data):
+    """Короткий код ошибки Вебмастера (HOST_ALREADY_ADDED и т. п.), только из белого списка символов."""
+    raw = data.get("error_code") if isinstance(data, dict) else None
+    return raw if isinstance(raw, str) and _ERROR_CODE_RE.match(raw) else None
 
 
 def host_of(url):
@@ -47,8 +111,10 @@ def host_of(url):
 
 
 class YandexApi:
-    def __init__(self, get=_http_get):
+    def __init__(self, get=_http_get, request=_http_call):
         self.get = get
+        self.request = request
+        self._uids = {}  # номер пользователя Вебмастера по токену; объект живет один запрос кабинета
 
     def _auth(self, token):
         return {"Authorization": "OAuth " + token}
@@ -81,6 +147,99 @@ class YandexApi:
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("unavailable") from None
         return out
+
+    # ---- Вебмастер: добавить сайт и подтвердить права (Issue #113); форматы по документации, живьем не проверены ----
+
+    def _user_id(self, token):
+        if token not in self._uids:
+            try:
+                self._uids[token] = int(self.get(WEBMASTER_USER, self._auth(token))["user_id"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise ApiError("bad_response") from None
+        return self._uids[token]
+
+    def _write_call(self, method, url, token, body=None):
+        """(статус, данные); 401 = токен отвергнут. Остальные статусы разбирает вызывающий."""
+        status, data = self.request(method, url, self._auth(token), body)
+        if status == 401:
+            raise ApiError("token_rejected")
+        return status, data
+
+    def webmaster_add_host(self, token, site_url):
+        """POST /v4/user/{id}/hosts, тело {"host_url": ...}. Уже добавленный сайт (409 HOST_ALREADY_ADDED) не ошибка.
+
+        Возвращает {"host_id", "already_added"}. Адрес только вида https://имя (его нормализует кабинет, раздел сайта).
+        """
+        parts = urllib.parse.urlsplit(site_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/") or parts.query:
+            raise ApiError("bad_url")
+        url = "%s://%s" % (parts.scheme, parts.hostname)
+        status, data = self._write_call("POST", WEBMASTER_HOSTS % self._user_id(token), token, {"host_url": url})
+        code = _error_code(data)
+        if status in (200, 201) or (status == 409 and code == "HOST_ALREADY_ADDED"):
+            host_id = data.get("host_id")
+            if not isinstance(host_id, str) or not HOST_ID_RE.match(host_id):
+                raise ApiError("bad_response")
+            return {"host_id": host_id, "already_added": status == 409}
+        if status == 403 and code == "HOSTS_LIMIT_EXCEEDED":
+            raise ApiError("hosts_limit")
+        if status == 403 and code != "INVALID_USER_ID":
+            raise ApiError("forbidden")  # нет права (webmaster:verify?) или аккаунт; точный код Яндекса не подтвержден
+        raise ApiError("unavailable")
+
+    def webmaster_verification(self, token, host_id):
+        """GET .../verification: состояние и код подтверждения (verification_uin). Код создается этим вызовом."""
+        status, data = self._write_call("GET", self._verification_url(token, host_id), token)
+        return self._verification_result(status, data)
+
+    def webmaster_start_verification(self, token, host_id, method):
+        """POST .../verification?verification_type=...: Яндекс проверяет сайт; код размещают до вызова."""
+        if method not in VERIFY_METHODS:
+            raise ApiError("bad_method")
+        url = self._verification_url(token, host_id) + "?" + urllib.parse.urlencode({"verification_type": method})
+        status, data = self._write_call("POST", url, token)
+        return self._verification_result(status, data)
+
+    def _verification_url(self, token, host_id):
+        if not isinstance(host_id, str) or not HOST_ID_RE.match(host_id):
+            raise ApiError("bad_host_id")
+        return WEBMASTER_VERIFICATION % (self._user_id(token), urllib.parse.quote(host_id, safe=":"))
+
+    @staticmethod
+    def _verification_result(status, data):
+        code = _error_code(data)
+        if status == 200:
+            return _normalize_verification(data)
+        if status == 404 and code == "HOST_NOT_FOUND":
+            raise ApiError("host_not_found")
+        if status == 409 and code == "VERIFICATION_ALREADY_IN_PROGRESS":
+            raise ApiError("already_in_progress")
+        if status == 422 and code == "NO_VERIFICATION_RECORD":
+            raise ApiError("no_verification_record")
+        if status == 403 and code != "INVALID_USER_ID":
+            raise ApiError("forbidden")
+        raise ApiError("unavailable")
+
+
+def _normalize_verification(data):
+    """Только нужные поля и только разрешенные значения; неизвестное состояние не выдумываем (bad_response)."""
+    state = data.get("verification_state")
+    if state not in VERIFY_STATES:
+        raise ApiError("bad_response")
+    uin = data.get("verification_uin")
+    if uin is not None and not (isinstance(uin, str) and UIN_RE.match(uin)):
+        raise ApiError("bad_response")
+    vtype = data.get("verification_type")
+    info = data.get("fail_info")
+    reason = info.get("reason") if isinstance(info, dict) else None
+    checked = data.get("latest_verification_time")
+    return {
+        "state": state,
+        "uin": uin,
+        "method": vtype if vtype in VERIFY_TYPES else None,
+        "fail_reason": reason.replace(" ", "_") if isinstance(reason, str) and _REASON_RE.match(reason) else None,
+        "checked_at": checked[:40] if isinstance(checked, str) else None,
+    }
 
 
 def get_api() -> YandexApi:

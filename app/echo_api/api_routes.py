@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import connections, crypto
+from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
@@ -222,8 +223,14 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     if site is None:
         site = Site(client_id=cur.client.id, url=url)
         db.add(site)
+    # поле не передано: сохраненный сайт Вебмастера остается (старая форма не стирает добавленное в /api/site/webmaster)
+    new_host = site.webmaster_host_id
+    if "webmaster_host_id" in body.model_fields_set:
+        new_host = body.webmaster_host_id or None
+    if site.url != url or site.webmaster_host_id != new_host:
+        wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine
-    site.metrika_counter_id, site.webmaster_host_id = counter, body.webmaster_host_id or None
+    site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
     db.commit()
     return _site_view(site)

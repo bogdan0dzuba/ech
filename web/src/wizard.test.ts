@@ -107,6 +107,12 @@ describe("мастер: движок и привязка пробы к сайт�
     expect(engineFromProbe(probe({ status: "no_data", engine: "wordpress" }))).toBeNull();
     expect(engineFromProbe(null)).toBeNull();
   });
+  it("кириллический домен из Яндекса и punycode адрес клиента это один сайт", () => {
+    expect(hostOf("https://окна.рф")).toBe(hostOf("xn--80atjc.xn--p1ai"));
+    const r: SourceResult<WebmasterHost> = { status: "ok", items: [{ id: "h", url: "https://окна.рф", verified: true }] };
+    expect(webmasterVerdict(r, hostOf("https://xn--80atjc.xn--p1ai"))).toEqual({ kind: "verified", hostId: "h" });
+    expect(hostOf("")).toBe("");
+  });
   it("проба другого сайта не используется", () => {
     expect(probeIsFor(probe(), "https://www.company.ru/")).toBe(true);
     expect(probeIsFor(probe(), "https://other.ru")).toBe(false);

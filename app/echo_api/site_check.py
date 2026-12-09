@@ -16,6 +16,7 @@ from echo_api import site_probe
 from echo_api.models import SiteProbe
 
 PROBE_INTERVAL = 30  # секунд: один запуск на клиента и один на домен (проба делает до ~48 запросов к сайту)
+LOCK_KEY = 110_001  # первый ключ advisory-блокировки: не пересекается с блокировками других модулей
 PROBE_CONCURRENCY = 6  # одновременных проб на процесс: проба держит поток сервера до ~25 секунд
 _slots = threading.BoundedSemaphore(PROBE_CONCURRENCY)
 ENGINES = ("wordpress", "tilda", "bitrix", "unknown")
@@ -54,8 +55,11 @@ def view_of(result: dict, url: str) -> dict:
     not_determined (тег-менеджер или страница прочитана не полностью), no_data."""
     checked_at = result.get("checked_at")
     if result.get("status") != "ok":
-        reason = result.get("reason")
-        return _no_data(url, checked_at, reason if isinstance(reason, str) and reason else "Сайт не удалось проверить")
+        # у ответа с ошибкой и у стены от ботов причина лежит во вложенном блоке (metrika), а не наверху
+        nested = (result.get("metrika") or {}).get("reason") if isinstance(result.get("metrika"), dict) else None
+        found = (result.get("reason"), nested)
+        reason = next((r for r in found if isinstance(r, str) and r), "Сайт не удалось проверить")
+        return _no_data(url, checked_at, reason)
     engine = (result.get("engine") or {}).get("value")
     counters = result.get("metrika") or {}
     status = counters.get("status")
@@ -93,24 +97,34 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     чужие запуски не закрывают клиенту проверку собственного сайта, а сайт не получает лишней нагрузки. Если
     чужая проба этого домена идет прямо сейчас, ответ limited. Слот занимается до запроса к сайту."""
     interval = text("interval '%d seconds'" % PROBE_INTERVAL)
-    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(host))))
+    db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(host))))
     others = (SiteProbe.host == host, SiteProbe.client_id != client_id)
-    shared = db.scalar(
-        select(SiteProbe.result)
-        .where(*others, SiteProbe.result.is_not(None), SiteProbe.result_at > func.now() - interval)
+    # Отдаем только законченный результат (не строку, где идет проба другого адреса) и со временем исходной пробы:
+    # копия не продлевает свежесть, поэтому сайт проверяется заново не реже раза в интервал.
+    shared = db.execute(
+        select(SiteProbe.result, SiteProbe.result_at)
+        .where(
+            *others,
+            SiteProbe.running.is_(False),
+            SiteProbe.result.is_not(None),
+            SiteProbe.result_at > func.now() - interval,
+        )
         .order_by(SiteProbe.result_at.desc())
         .limit(1)
+    ).first()
+    running = select(SiteProbe.client_id).where(
+        *others, SiteProbe.running.is_(True), SiteProbe.probed_at > func.now() - interval
     )
-    running = select(SiteProbe.client_id).where(*others, SiteProbe.probed_at > func.now() - interval)
     if shared is None and db.scalar(running):
         db.rollback()
         return Claim("limited")
-    view = None if shared is None else dict(shared, url=url)
-    values = {"client_id": client_id, "host": host, "probed_at": func.now()}
-    update_set = {"host": host, "probed_at": func.now()}  # прежний result остается, пока идет новая проба
+    view = None if shared is None else dict(shared.result, url=url)
+    values = {"client_id": client_id, "host": host, "probed_at": func.now(), "running": shared is None}
+    # прежний result остается до конца пробы
+    update_set = {"host": host, "probed_at": func.now(), "running": shared is None}
     if view is not None:
-        values |= {"result": view, "result_at": func.now()}
-        update_set |= {"result": view, "result_at": func.now()}
+        values |= {"result": view, "result_at": shared.result_at}
+        update_set |= {"result": view, "result_at": shared.result_at}
     claimed = db.scalar(
         insert(SiteProbe)
         .values(**values)
@@ -131,7 +145,7 @@ def store(db: Session, client_id, claimed_at: datetime, view: dict) -> None:
     db.execute(
         update(SiteProbe)
         .where(SiteProbe.client_id == client_id, SiteProbe.probed_at == claimed_at)
-        .values(result=view, result_at=func.now(), probed_at=func.now())
+        .values(result=view, result_at=func.now(), probed_at=func.now(), running=False)
     )
     db.commit()
 

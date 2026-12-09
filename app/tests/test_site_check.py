@@ -329,3 +329,61 @@ def test_claim_is_atomic_for_one_client_in_two_sessions(web, db, gw, prober):
 
 def test_probe_table_is_client_scoped(db):
     assert SiteProbe.__table__.c.client_id.nullable is False
+
+
+# ---- замечания независимой проверки PR 134 -------------------------------------------------------
+
+def test_copy_keeps_source_time_so_shared_result_cannot_be_frozen(web, db, gw, prober):
+    """N1: копия чужого результата не продлевает его свежесть: время копии = время исходной пробы."""
+    sign_in(web)
+    web.post("/api/site/probe", json={"url": "example.ru"}, headers=H)
+    db.execute(text("UPDATE site_probe SET result_at = now() - interval '20 seconds'"))
+    db.commit()
+    other = second_client(gw)
+    assert other.post("/api/site/probe", json={"url": "example.ru"}, headers=H).status_code == 200
+    rows = db.execute(text("SELECT result_at, probed_at FROM site_probe ORDER BY probed_at")).all()
+    assert rows[0].result_at == rows[1].result_at and rows[1].probed_at > rows[1].result_at
+    assert len(prober.calls) == 1
+    # исходному результату больше 30 секунд: ни одна копия его уже не отдаст, сайт проверяется заново
+    old = "now() - interval '40 seconds'"
+    db.execute(text("UPDATE site_probe SET result_at = %s, probed_at = %s" % (old, old)))
+    db.commit()
+    third = second_client(gw, uid="3003", login="olga")
+    assert third.post("/api/site/probe", json={"url": "example.ru"}, headers=H).status_code == 200
+    assert len(prober.calls) == 2
+
+
+def test_result_of_previous_site_is_never_shared_while_probe_of_new_site_runs(web, db, gw, prober):
+    """N2: у клиента идет проба нового адреса, его прежний результат другому клиенту под видом нового не уходит."""
+    from echo_api.database import session_factory
+
+    sign_in(web)
+    web.post("/api/site/probe", json={"url": "old.example.ru"}, headers=H)
+    client_id = db.scalar(select(Membership.client_id))
+    expire(db)
+    with session_factory()() as s:
+        assert site_check.claim(s, client_id, "new.example.ru", "https://new.example.ru").kind == "run"
+    other = second_client(gw)
+    assert other.post("/api/site/probe", json={"url": "new.example.ru"}, headers=H).status_code == 429
+    assert len(prober.calls) == 1  # старый результат под видом нового не выдан, второй обход не начат
+
+
+def test_unicode_and_punycode_domain_are_one_site():
+    """N3: окна.рф из Яндекса и xn-- адрес клиента сравниваются как один сайт."""
+    from echo_api.yandex_api import host_of
+
+    assert host_of("https://окна.рф") == host_of("xn--80atjc.xn--p1ai") == "xn--80atjc.xn--p1ai"
+    assert host_of("https://www.Example.RU/path") == "example.ru"
+    assert host_of("") == ""
+
+
+def test_no_data_reason_survives_for_error_pages_and_bot_walls():
+    """N4: причина из вложенного блока (ошибка 503, стена от ботов) доходит до клиента."""
+    code = {"status": "no_data", "reason": "Главная ответила кодом 503"}
+    nested = {"checked_at": CHECKED, "status": "bad_response", "metrika": code}
+    assert site_check.view_of(nested, "u")["reason"] == "Главная ответила кодом 503"
+    bots = {"status": "no_data", "reason": "Сайт закрыт проверкой от ботов"}
+    wall = {"checked_at": CHECKED, "status": "bot_check", "metrika": bots}
+    view = site_check.view_of(wall, "u")
+    assert view["reason"] == "Сайт закрыт проверкой от ботов" and view["engine"] is None
+    assert site_check.view_of({"status": "unavailable"}, "u")["reason"] == "Сайт не удалось проверить"

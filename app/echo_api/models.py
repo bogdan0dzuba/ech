@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -177,5 +178,7 @@ class SiteProbe(Base):
     host: Mapped[str] = mapped_column(String(255))
     probed_at: Mapped[datetime] = _ts(default=now)  # занят слот (до запроса к сайту); после результата обновляется
     result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
-    # когда записан result; раньше probed_at = проба идет сейчас
+    # когда проба, давшая result, закончилась (у копии чужого результата время исходной пробы)
     result_at: Mapped[datetime | None] = _ts(nullable=True)
+    # проба идет сейчас: result в строке относится к прежнему адресу и чужим клиентам не отдается
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

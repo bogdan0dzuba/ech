@@ -25,6 +25,7 @@ def upgrade() -> None:
     sa.Column('probed_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('result', sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), 'postgresql'), nullable=True),
     sa.Column('result_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('running', sa.Boolean(), server_default='false', nullable=False),
     sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('client_id')
     )

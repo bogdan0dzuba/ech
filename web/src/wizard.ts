@@ -4,7 +4,15 @@
 import type { DiscoverResponse, Engine, MetrikaCounter, SiteProbe, SourceResult, WebmasterHost } from "./api/types";
 import { GUIDE } from "./guides";
 
-export const hostOf = (u: string) => u.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "").toLowerCase();
+/** Имя сайта для сравнения: без схемы, www и пути; кириллический домен приводится к punycode (окна.рф = xn--80atjc.xn--p1ai). */
+export const hostOf = (u: string) => {
+  const host = u.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "").toLowerCase();
+  try {
+    return host ? new URL(`https://${host}`).hostname : host;
+  } catch {
+    return host;
+  }
+};
 
 /** Движок, который проба определила уверенно. unknown и «нет данных»: null, тогда вопрос про движок остается. */
 export function engineFromProbe(p: SiteProbe | null): Engine | null {

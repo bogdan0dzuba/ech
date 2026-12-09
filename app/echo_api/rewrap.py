@@ -1,13 +1,15 @@
 """Разовая перешифровка токенов после смены ключа: `python -m echo_api.rewrap` (с теми же переменными, что у службы)."""
 from echo_api import ai_keys, connections
 from echo_api.database import session_factory
+from echo_api.notify import bot as notify_bot
 
 
 def main() -> int:
     with session_factory()() as db:
         done, unreadable = connections.rewrap_all(db)
         keys_done, keys_unreadable = ai_keys.rewrap_all(db)  # ключи шлюза ИИ из админки (решение 48)
-    done, unreadable = done + keys_done, unreadable + keys_unreadable
+        bot_done, bot_unreadable = notify_bot.rewrap_all(db)  # токен бота уведомлений Telegram (решение 51)
+    done, unreadable = done + keys_done + bot_done, unreadable + keys_unreadable + bot_unreadable
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются
     return 1 if unreadable else 0
 

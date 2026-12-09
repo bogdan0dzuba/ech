@@ -318,7 +318,7 @@ def primary(db: Session):
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать ключи новым ключом (как connections.rewrap_all)."""
     done = unreadable = 0
-    for row in db.scalars(select(PlatformSecret).with_for_update()):
+    for row in db.scalars(select(PlatformSecret).where(PlatformSecret.kind == KIND).with_for_update()):
         field = _field(row.id, row.base_url)
         try:
             if crypto.needs_rewrap(row.key_enc, AAD_CLIENT, KIND, field):

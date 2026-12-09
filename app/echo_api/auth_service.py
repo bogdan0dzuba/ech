@@ -18,6 +18,7 @@ from echo_api.models import (
     Client,
     Consent,
     Membership,
+    NotifyChat,
     OAuthNonce,
     PlatformAuditLog,
     Site,
@@ -273,7 +274,7 @@ def _droppable(db: Session, user: AppUser) -> bool:
     members = db.execute(select(Membership.user_id, Membership.role).where(Membership.client_id == cid)).all()
     if len(members) != 1 or members[0].role != "owner":
         return False
-    for model in (Site, Brief, Article):
+    for model in (Site, Brief, Article, NotifyChat):  # привязанный чат Telegram (решение 51) при слиянии не теряем
         if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:
             return False
     return True

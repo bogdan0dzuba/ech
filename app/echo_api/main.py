@@ -13,11 +13,13 @@ from echo_api import (
     auth_routes,
     crypto,
     email_routes,
+    notify_routes,
     team_routes,
     webmaster_routes,
 )
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
+from echo_api.notify import webhook as notify_webhook
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
 app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -67,6 +69,8 @@ app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
 app.include_router(webmaster_routes.router)
+app.include_router(notify_routes.router)
+app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(admin_routes.router)
 app.include_router(team_routes.router)
 

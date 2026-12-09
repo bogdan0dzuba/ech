@@ -18,7 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from echo_api.database import Base
@@ -380,7 +380,8 @@ class AuditLog(Base):
 
 class PlatformSecret(Base):
     """Ключ внешнего сервиса компании (не клиента), который админ вводит в кабинете: сейчас только шлюз ИИ
-    (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009.
+    (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009. С миграции 0012 еще токен бота
+    уведомлений Telegram (kind = 'telegram_notify', одна строка, решение 51).
 
     Ключ только зашифрованным (crypto.py, TOKEN_ENC_KEY вне базы); AAD связывает шифртекст с id строки и base_url:
     смена адреса без нового ключа не расшифруется, поэтому сохраненный ключ нельзя отправить на другой адрес.
@@ -390,7 +391,7 @@ class PlatformSecret(Base):
     __tablename__ = "platform_secret"
     __table_args__ = (
         UniqueConstraint("kind", "name", name="uq_platform_secret_kind_name"),
-        CheckConstraint("kind IN ('ai_gateway')", name="ck_platform_secret_kind"),
+        CheckConstraint("kind IN ('ai_gateway', 'telegram_notify')", name="ck_platform_secret_kind"),
         CheckConstraint("status IN ('unchecked', 'ok', 'unverified', 'failed')", name="ck_platform_secret_status"),
         Index("uq_platform_secret_primary", "kind", unique=True, postgresql_where="is_primary"),
     )
@@ -480,3 +481,100 @@ class AdminAccess(Base):
     granted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                          nullable=True)
     granted_at: Mapped[datetime] = _ts(default=now)
+
+
+# ---------- бот уведомлений в Telegram (решение 51, docs/TELEGRAM-NOTIFY.md, миграция 0012) ----------
+
+NOTIFY_CHAT_TYPES = "('private', 'group', 'supergroup', 'channel')"
+NOTIFY_CHAT_STATUSES = "('active', 'stopped', 'blocked', 'unlinked')"
+NOTIFY_REASONS = "('user_blocked', 'bot_removed', 'chat_not_found', 'no_rights', 'stop_command', 'unlinked')"
+NOTIFY_FREQUENCIES = "('daily1', 'daily2', 'daily3', 'weekly')"
+NOTIFY_KINDS_SQL = "ARRAY['published', 'awaiting', 'connections']::varchar[]"
+NOTIFY_MESSAGE_STATUSES = "('pending', 'sending', 'sent', 'skipped', 'cancelled', 'failed', 'unknown')"
+
+
+class NotifyChat(Base):
+    """Привязанный чат клиента и его настройки: одна подписка на чат."""
+
+    __tablename__ = "notify_chat"
+    __table_args__ = (
+        UniqueConstraint("client_id", "tg_chat_id", name="uq_notify_chat_client_tg"),
+        CheckConstraint("chat_type IN %s" % NOTIFY_CHAT_TYPES, name="ck_notify_chat_type"),
+        CheckConstraint("status IN %s" % NOTIFY_CHAT_STATUSES, name="ck_notify_chat_status"),
+        CheckConstraint("status_reason IS NULL OR status_reason IN %s" % NOTIFY_REASONS, name="ck_notify_chat_reason"),
+        CheckConstraint("frequency IN %s" % NOTIFY_FREQUENCIES, name="ck_notify_chat_frequency"),
+        CheckConstraint("kinds <@ %s" % NOTIFY_KINDS_SQL, name="ck_notify_chat_kinds"),
+        Index("ix_notify_chat_tg", "tg_chat_id"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    tg_chat_id: Mapped[int] = mapped_column(BigInteger)
+    chat_type: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str | None] = mapped_column(String(128), nullable=True)  # личный чат: пусто, имя не храним
+    status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
+    status_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    frequency: Mapped[str] = mapped_column(String(16), default="daily1", server_default="daily1")
+    kinds: Mapped[list[str]] = mapped_column(ARRAY(String(16)), default=list, server_default="{}")
+    consent_at: Mapped[datetime | None] = _ts(nullable=True)
+    consent_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    paused_at: Mapped[datetime | None] = _ts(nullable=True)
+    linked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                        nullable=True)
+    linked_at: Mapped[datetime] = _ts(default=now)
+    last_sent_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class NotifyLinkCode(Base):
+    """Одноразовый код привязки чата. В базе только sha256: сам код показан владельцу один раз."""
+
+    __tablename__ = "notify_link_code"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('private', 'group', 'channel')", name="ck_notify_code_purpose"),
+        Index("ix_notify_link_code_client_at", "client_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    purpose: Mapped[str] = mapped_column(String(8))
+    code_sha256: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    used_at: Mapped[datetime | None] = _ts(nullable=True)
+    used_chat: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("notify_chat.id", ondelete="SET NULL"),
+                                                        nullable=True)
+
+
+class NotifyMessage(Base):
+    """Очередь сводок и защита от дублей: один слот чата это одна строка (UNIQUE chat_id, slot_at)."""
+
+    __tablename__ = "notify_message"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "slot_at", name="uq_notify_message_slot"),
+        CheckConstraint("status IN %s" % NOTIFY_MESSAGE_STATUSES, name="ck_notify_message_status"),
+        Index("ix_notify_message_status", "status"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("notify_chat.id", ondelete="CASCADE"))
+    slot_at: Mapped[datetime] = _ts()
+    window_from: Mapped[datetime] = _ts()
+    window_to: Mapped[datetime] = _ts()
+    text: Mapped[str] = mapped_column(Text)
+    text_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    not_before: Mapped[datetime | None] = _ts(nullable=True)
+    send_started_at: Mapped[datetime | None] = _ts(nullable=True)
+    tg_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class NotifyTgUpdate(Base):
+    """Принятые update_id Telegram: повтор доставки не обрабатывается дважды. Не клиентская таблица."""
+
+    __tablename__ = "notify_tg_update"
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    received_at: Mapped[datetime] = _ts(default=now)

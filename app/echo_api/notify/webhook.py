@@ -1,0 +1,278 @@
+"""Webhook бота уведомлений: POST /tg/notify (вне /api/, проверки Origin кабинета нет). Решение 51, инвариант 8.
+
+- заголовок X-Telegram-Bot-Api-Secret-Token сравнивается за постоянное время с секретом webhook; бот не настроен или
+  секрет неверный: 403, ничего не пишем и не читаем из тела;
+- тело не больше 64 КБ; update_id пишется (ON CONFLICT DO NOTHING) в той же транзакции, что и обработка: сбой
+  обработки откатывает отметку, Telegram повторит доставку; повтор уже принятого update_id ничего не делает;
+- ответ на команду уходит в теле ответа webhook (method sendMessage), исходящих запросов обработчик не делает;
+- остальные сообщения бот игнорирует: в группах он не шумит.
+"""
+import hmac
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from echo_api import crypto
+from echo_api.database import get_db
+from echo_api.models import Client, NotifyChat, NotifyTgUpdate, now
+from echo_api.notify import bot as bot_mod
+from echo_api.notify import digest, link
+from echo_api.publishing.content import audit as client_audit
+
+MAX_BODY = 64 * 1024
+HEADER = "x-telegram-bot-api-secret-token"
+CHAT_TYPES = ("private", "group", "supergroup", "channel")
+
+TEXT_LINKED = ("Чат привязан к кабинету «%s». Что присылать, выберите в кабинете: Уведомления. "
+               "Остановить: /stop")
+TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
+TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
+TEXT_STOPPED = "Сводки в этот чат остановлены. Включить снова можно новым кодом из кабинета"
+TEXT_NOTHING = "К этому чату ничего не привязано."
+FREQUENCY_LABELS = {"daily1": "раз в день", "daily2": "два раза в день", "daily3": "три раза в день",
+                    "weekly": "раз в неделю"}
+STATUS_LABELS = {"active": "активна", "stopped": "остановлена командой /stop",
+                 "blocked": "бот не может писать в чат, привяжите заново"}
+
+_COMMAND = re.compile(r"/([A-Za-z]+)(?:@([A-Za-z0-9_]+))?(?:\s+(.*))?", re.S)
+
+router = APIRouter()
+
+
+def authorize(db: Session, header: str) -> Optional[str]:
+    """Имя бота (@...), если бот настроен и секрет верный; иначе None (403). Токен наружу не уходит."""
+    row = bot_mod.get_row(db)
+    if row is None:
+        return None
+    try:
+        expected = bot_mod.webhook_secret(bot_mod.open_token(row))
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        return None
+    if not hmac.compare_digest(header.encode("utf-8", "replace"), expected.encode("ascii")):
+        return None
+    return row.model
+
+
+async def _read_limited(request: Request) -> Optional[bytes]:
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_BODY:
+        return None
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            return None
+    return body
+
+
+@router.post("/tg/notify")
+async def receive(request: Request, db: Session = Depends(get_db)):
+    bot = await run_in_threadpool(authorize, db, request.headers.get(HEADER, ""))
+    if bot is None:
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    body = await _read_limited(request)
+    if body is None:
+        return JSONResponse({"error": "too_large"}, status_code=413)
+    reply = await run_in_threadpool(process, db, body, bot)
+    return JSONResponse(reply or {"ok": True})
+
+
+def _int(value) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def process(db: Session, body: bytes, bot: str) -> Optional[dict]:
+    """Один update: отметка update_id и обработка в одной транзакции. Возвращает тело ответа webhook или None."""
+    try:
+        update_obj = json.loads(body)
+    except ValueError:
+        return None
+    uid = _int(update_obj.get("update_id")) if isinstance(update_obj, dict) else None
+    if uid is None:
+        return None
+    fresh = db.execute(pg_insert(NotifyTgUpdate).values(update_id=uid, received_at=now())
+                       .on_conflict_do_nothing().returning(NotifyTgUpdate.update_id)).first()
+    if fresh is None:  # повторная доставка: уже обработан
+        db.rollback()
+        return None
+    # Сбой обработки поднимается наружу: сессия откатывается вместе с отметкой update_id, ответ 500, Telegram
+    # повторит доставку (и после разумного числа попыток сам прекратит, core.telegram.org/bots/api, setWebhook).
+    reply = dispatch(db, update_obj, bot)
+    db.commit()
+    return reply
+
+
+def _chat(message) -> Optional[tuple[int, str, Optional[str]]]:
+    chat = message.get("chat") if isinstance(message, dict) else None
+    if not isinstance(chat, dict):
+        return None
+    chat_id, chat_type = _int(chat.get("id")), chat.get("type")
+    if chat_id is None or chat_type not in CHAT_TYPES:
+        return None
+    title = chat.get("title")
+    return chat_id, chat_type, title if isinstance(title, str) else None
+
+
+def _say(chat_id: int, text: str) -> dict:
+    return {"method": "sendMessage", "chat_id": chat_id, "text": text}
+
+
+def dispatch(db: Session, update_obj: dict, bot: str) -> Optional[dict]:
+    if isinstance(update_obj.get("my_chat_member"), dict):
+        on_member(db, update_obj["my_chat_member"])
+        return None
+    if isinstance(update_obj.get("message"), dict):
+        return on_message(db, update_obj["message"], bot, channel=False)
+    if isinstance(update_obj.get("channel_post"), dict):
+        return on_message(db, update_obj["channel_post"], bot, channel=True)
+    return None
+
+
+def on_member(db: Session, member: dict) -> None:
+    """Бот удален из чата или заблокирован пользователем: чат blocked, его сводки cancelled."""
+    chat = _chat(member)
+    status = (member.get("new_chat_member") or {}).get("status") if isinstance(member.get("new_chat_member"), dict) \
+        else None
+    if chat is None or status not in ("kicked", "left"):
+        return
+    chat_id, chat_type, _ = chat
+    since = _date(member)
+    if since is None:  # у настоящего обновления Telegram время есть всегда; без него не знаем, не устарело ли оно
+        return
+    reason = "user_blocked" if chat_type == "private" else "bot_removed"
+    block(db, chat_id, reason, since=since)
+
+
+def _date(obj: dict) -> Optional[datetime]:
+    """Время события по часам Telegram (поле date, секунды Unix) или None."""
+    value = _int(obj.get("date"))
+    return datetime.fromtimestamp(value, UTC) if value is not None and value > 0 else None
+
+
+def _not_newer(since: Optional[datetime]):
+    """Событие из чата касается только привязок, сделанных не позже него: запоздавшее старое «бот удален» или /stop
+    не гасит свежую привязку. Привязка в ту же секунду считается более старой (date с точностью до секунды)."""
+    return True if since is None else NotifyChat.linked_at < since + timedelta(seconds=1)
+
+
+def block(db: Session, tg_chat_id: int, reason: str, since: Optional[datetime] = None) -> int:
+    """Все активные привязки Telegram-чата -> blocked с причиной; сводки cancelled; запись в журнал клиента."""
+    moment = now()
+    rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == tg_chat_id, NotifyChat.status == "active",
+                                               _not_newer(since))
+                      .values(status="blocked", status_reason=reason)
+                      .returning(NotifyChat.id, NotifyChat.client_id)).all()
+    link.cancel_pending(db, [r.id for r in rows], "blocked")
+    for chat_id, client_id in rows:
+        client_audit(db, client_id, "notify.blocked", role="system", object_id=chat_id, now=moment, reason=reason)
+    return len(rows)
+
+
+SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп и каналов Telegram: -100XXXXXXXXXX
+
+
+def migrate(db: Session, old_id: int, new_id: int) -> int:
+    """Группа стала супергруппой: у привязок меняется id чата (настройки сохраняются). Только из обычной группы и только
+    на id супергруппы: иначе поддельное обновление перенаправило бы сводки в чужой чат. Возвращает число привязок."""
+    if not isinstance(new_id, int) or new_id > SUPERGROUP_MAX_ID:
+        return 0
+    rows = db.execute(select(NotifyChat.id, NotifyChat.client_id).where(NotifyChat.tg_chat_id == old_id,
+                                                                        NotifyChat.chat_type == "group")).all()
+    for chat_id, client_id in rows:
+        clash = db.scalar(select(NotifyChat.id).where(NotifyChat.client_id == client_id,
+                                                      NotifyChat.tg_chat_id == new_id))
+        if clash is None:
+            db.execute(update(NotifyChat).where(NotifyChat.id == chat_id).values(tg_chat_id=new_id,
+                                                                                 chat_type="supergroup"))
+        else:  # у клиента уже есть привязка нового id: старая строка не нужна
+            db.execute(update(NotifyChat).where(NotifyChat.id == chat_id)
+                       .values(status="blocked", status_reason="chat_not_found"))
+            link.cancel_pending(db, [chat_id], "blocked")
+    return len(rows)
+
+
+def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[dict]:
+    chat = _chat(message)
+    if chat is None:
+        return None
+    chat_id, chat_type, title = chat
+    if channel != (chat_type == "channel"):
+        return None  # канал приходит только как channel_post, остальное только как message
+    migrate_to = _int(message.get("migrate_to_chat_id"))
+    if migrate_to is not None and chat_type == "group":
+        migrate(db, chat_id, migrate_to)
+        return None
+    text = message.get("text")
+    found = _COMMAND.fullmatch(text.strip()) if isinstance(text, str) else None
+    if found is None:
+        return None
+    name, target, rest = found.group(1).lower(), found.group(2), (found.group(3) or "").strip()
+    if target is not None and target.lower() != bot.lstrip("@").lower():
+        return None  # команда другому боту в той же группе
+    reply = None
+    if name == "start":
+        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "")
+    elif name == "stop":
+        since = _date(message)
+        reply = _stop(db, chat_id, since) if since is not None else None
+    elif name == "status" and not channel:
+        reply = _status(db, chat_id, chat_type)
+    if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики
+        return None
+    return _say(chat_id, reply)
+
+
+def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str) -> str:
+    result = link.redeem(db, code, chat_id, chat_type, title)
+    if result.status == "ok":
+        return TEXT_LINKED % digest.clean(result.client_name, 100)
+    return TEXT_LIMIT if result.status == "chat_limit" else TEXT_BAD_CODE
+
+
+def _stop(db: Session, chat_id: int, since: Optional[datetime] = None) -> Optional[str]:
+    """Останавливает все привязки этого чата (чат могут делить несколько клиентов, инвариант 10)."""
+    moment = now()
+    rows = db.execute(update(NotifyChat).where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status == "active",
+                                               _not_newer(since))
+                      .values(status="stopped", status_reason="stop_command")
+                      .returning(NotifyChat.id, NotifyChat.client_id)).all()
+    if not rows:
+        return None
+    link.cancel_pending(db, [r.id for r in rows], "stopped")
+    for row_id, client_id in rows:
+        client_audit(db, client_id, "notify.stop", role="system", object_id=row_id, now=moment)
+    return TEXT_STOPPED
+
+
+def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
+    rows = db.execute(select(NotifyChat, Client.name).join(Client, Client.id == NotifyChat.client_id)
+                      .where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status != "unlinked")
+                      .order_by(NotifyChat.linked_at)).all()
+    if not rows:
+        return TEXT_NOTHING if chat_type == "private" else None
+    if chat_type != "private":
+        # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем
+        active = sum(1 for chat, _ in rows if chat.status == "active")
+        return "К этому чату привязано кабинетов Echo AI: %d, активных: %d. Подробности в кабинете: Уведомления" % (
+            len(rows), active)
+    lines = ["Кабинеты, привязанные к этому чату:"]
+    for chat, name in rows:
+        state = STATUS_LABELS.get(chat.status, chat.status)
+        if chat.status == "active":
+            if chat.paused_at is not None:
+                state += ", на паузе"
+            if not chat.kinds:
+                state += ", что присылать, не выбрано"
+        frequency = FREQUENCY_LABELS.get(chat.frequency, chat.frequency)
+        lines.append("«%s»: %s, %s" % (digest.clean(name, 100), frequency, state))
+    return "\n".join(lines)

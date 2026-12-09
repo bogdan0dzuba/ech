@@ -235,6 +235,10 @@ class Reply:
     reason: str = ""
     retry_after: Optional[int] = None
     sent: bool = True  # ушел ли запрос с нашего сервера; False только если соединение не установлено
+    # ответ Telegram с ok=false (бот уведомлений, решение 51): описание без токена и id чата, на который группа
+    # перенесена при превращении в супергруппу (parameters.migrate_to_chat_id)
+    description: str = ""
+    migrate_to_chat_id: Optional[int] = None
 
 
 class NotSent(Exception):
@@ -308,16 +312,20 @@ class TelegramApi:
         if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
             return Reply(UNKNOWN_REPLY, code=status, reason="ответ не от Telegram, HTTP %d" % status)
         description = redact(body.get("description", ""), token)[:200]
+        params = body.get("parameters")
+        migrate = params.get("migrate_to_chat_id") if isinstance(params, dict) else None
+        migrate = migrate if isinstance(migrate, int) and not isinstance(migrate, bool) else None
         if body["ok"] is True and status == 200:
             return Reply(OK, result=body.get("result"))
         if body["ok"] is False and status == 429:
-            params = body.get("parameters")
             after = params.get("retry_after") if isinstance(params, dict) else None
             after = after if isinstance(after, int) and not isinstance(after, bool) and after > 0 else RETRY_PAUSE
-            return Reply(RETRY, code=429, reason="лимит Telegram: %s" % description, retry_after=min(after, RETRY_CAP))
+            return Reply(RETRY, code=429, reason="лимит Telegram: %s" % description, retry_after=min(after, RETRY_CAP),
+                         description=description)
         if body["ok"] is False and 400 <= status < 500:
-            return Reply(REJECTED, code=status, reason="Telegram отказал (%d): %s" % (status, description))
-        return Reply(UNKNOWN_REPLY, code=status, reason="неясный ответ, HTTP %d" % status)
+            return Reply(REJECTED, code=status, reason="Telegram отказал (%d): %s" % (status, description),
+                         description=description, migrate_to_chat_id=migrate)
+        return Reply(UNKNOWN_REPLY, code=status, reason="неясный ответ, HTTP %d" % status, description=description)
 
     def send_message(
         self, chat_id: str, text: str, entities: Optional[list] = None, preview_url: Optional[str] = None

@@ -35,6 +35,7 @@ class Settings:
     owner_login_sha256: str = ""  # хэш логина владельца из кода, если переменной нет (решение 53)
     owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
     email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
+    api_origin: str = "https://api.echo-ai.tech"  # адрес API для webhook бота уведомлений Telegram (решение 51)
 
 
 def get_settings() -> Settings:
@@ -60,4 +61,5 @@ def get_settings() -> Settings:
         owner_login_sha256="" if env_owner else OWNER_YANDEX_LOGIN_SHA256,
         owner_login_source="off" if env_owner == OWNER_OFF else "env" if env_owner else "code",
         email_login=os.getenv("ECHO_EMAIL_LOGIN", "on").strip().lower() != "off",
+        api_origin=os.getenv("ECHO_API_ORIGIN", "https://api.echo-ai.tech").strip().rstrip("/"),
     )

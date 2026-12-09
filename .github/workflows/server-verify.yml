@@ -116,7 +116,9 @@ jobs:
             grep -q 'root:echo 640 token.env' <<< "$st" || bad "нет /etc/echo/token.env с правами root:echo 640"
             grep -q 'root:root 600 backup.env' <<< "$st" || bad "нет /etc/echo/backup.env с правами root:root 600"
             grep -q '^restore-verified: [0-9]' <<< "$st" || bad "нет отметки проверенного восстановления"
-            grep -q '^remote-ok: [0-9]' <<< "$st" || bad "нет отметки проверки копии в хранилище"
+            ro=$(sed -n 's/^remote-ok: //p' <<< "$st" | head -1)
+            if [[ "$ro" =~ ^[0-9]{9,}$ ]] && (( $(date +%s) - ro < 129600 )); then echo "копия в хранилище проверена менее 36 ч назад"; else bad "проверка копии в хранилище старше 36 ч или не выполнялась (remote-ok=${ro:-нет})"; fi
+            grep -q '^key-confirmed: [0-9]' <<< "$st" || bad "владелец не подтвердил сохранение ключа age (key-confirmed)"
             grep -q '^timer: active' <<< "$st" || bad "таймер копий не активен"
             ! grep -qE 'WORDSTAT|PSI_API' <<< "$(sed -n '/api.env:/p' <<< "$st")" || bad "в api.env попали ключи Вордстата или PageSpeed (решение 30)"
             if grep -q 'echo-api: active=active' <<< "$st"; then

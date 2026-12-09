@@ -150,8 +150,11 @@ jobs:
           fi
       - name: API до переключения (окружение python; если API включен на сервере, еще и копия с миграциями)
         run: |
-          if ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl'; then
-            # Решение по состоянию сервера, а не по HTTP: упавший API не должен пропускать копию и миграции.
+          set +e
+          ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl'; rc=$?
+          set -e
+          # 0 = echo-ctl есть, 1 = нет; любой другой код (255 и т.п.) это сбой соединения, а не «нет echo-ctl»: падаем, миграции не пропускаем молча.
+          if [ "$rc" = 0 ]; then
             st=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl status")
             ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl api-install $SHA"
             if printf '%s\n' "$st" | grep -q 'флаг-запуска=есть'; then
@@ -160,9 +163,11 @@ jobs:
             else
               echo "API_REQ=0" >> "$GITHUB_ENV"
             fi
-          else
+          elif [ "$rc" = 1 ]; then
             echo "API_REQ=0" >> "$GITHUB_ENV"
             echo "echo-ctl на сервере еще нет (ops/launch-setup.sh не запускался): шаг API пропущен"
+          else
+            echo "::error::Не удалось проверить наличие echo-ctl (ssh код $rc): выкат остановлен"; exit 1
           fi
       - name: Переключить релиз
         run: |

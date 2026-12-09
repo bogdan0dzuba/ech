@@ -1,10 +1,13 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Резервные копии Echo AI (Issue #18, решения 21 и 22). Запускается от root: таймером systemd и через echo-ctl.
 # Команды:
 #   run                 копия базы echo и каталога /var/lib/echo/clients, шифрование age, отправка в Beget S3, ротация
 #   verify-remote       проверка, что свежая копия лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
+#   gate                условие миграций: восстановление проверено для текущего ключа и владелец подтвердил, что сохранил ключ
+#   confirm-key         отметить, что владелец сохранил приватный ключ (вызывает launch-setup.sh после сверки)
 #   restore FILE KEYFILE DBNAME   восстановить копию в НОВУЮ базу (существующую и echo не трогает)
+# Параметр --conf FILE (первым): другой файл настроек, только root:root 0600; нужен launch-setup.sh до подтверждения ключа.
 # Приватный ключ age на сервере не хранится: KEYFILE нужен только владельцу при проверке и восстановлении.
 set +x
 set -Eeuo pipefail
@@ -14,6 +17,7 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 unset AWS_CA_BUNDLE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE RCLONE_CONFIG_PASS
 
 CONF=/etc/echo/backup.env
+LOCKDIR=/run/echo
 DIR=/var/backups/echo
 CLIENTS_ROOT=/var/lib/echo
 MAX_AGE_H=36
@@ -22,7 +26,9 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
 
 [[ $(id -u) -eq 0 ]] || die "нужен root"
-exec 9>/run/lock/echo-backup.lock
+if [[ "${1:-}" == --conf ]]; then [[ $# -ge 3 ]] || die "--conf FILE команда"; CONF=$2; shift 2; fi
+install -d -m 0700 -o root -g root "$LOCKDIR"   # каталог только root: чужой пользователь не подложит файл блокировки
+exec 9>"$LOCKDIR/echo-backup.lock"
 flock -w 600 9 || die "другая копия еще выполняется"
 install -d -m 0700 -o root -g root "$DIR"
 
@@ -64,9 +70,14 @@ upload() {  # локальный файл -> подкаталог хранили
   [[ "$want" == "$got" ]] || die "размер в хранилище ($got) не равен локальному ($want): $name"
 }
 
-dump_db() {  # база -> зашифрованный файл
-  local db=$1 out=$2
-  pg pg_dump --format=custom --no-owner --dbname="$db" | age -r "$RECIPIENT" -o "$out"
+dump_db() {  # база -> зашифрованный файл; открытый дамп живет секунды в каталоге root 0700 и проверяется до шифрования
+  local db=$1 out=$2 plain
+  plain=$(mktemp "$DIR/plain.XXXXXX")
+  if ! pg pg_dump --format=custom --no-owner --dbname="$db" > "$plain" || ! pg_restore --list "$plain" >/dev/null; then
+    shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "дамп базы $db не создан или не читается pg_restore"
+  fi
+  age -r "$RECIPIENT" -o "$out" < "$plain" || { shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "шифрование дампа не удалось"; }
+  shred -u "$plain" 2>/dev/null || rm -f "$plain"
   [[ -s "$out" ]] || die "пустой файл копии базы"
 }
 
@@ -77,12 +88,15 @@ table_digest() {  # сверка содержимого: для каждой т�
   done
 }
 
-restore_into() {  # зашифрованный файл + ключ -> новая база
-  local f=$1 key=$2 db=$3
+restore_into() {  # зашифрованный файл + ключ -> новая база; владелец объектов echo_app (роль приложения), как в боевой базе
+  local f=$1 key=$2 db=$3 owner_opts=() restore_opts=()
   [[ "$db" =~ ^[a-z][a-z0-9_]{2,40}$ && "$db" != echo && "$db" != postgres && "$db" != template* ]] || die "недопустимое имя базы для восстановления"
   [[ -z "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$db'")" ]] || die "база $db уже существует, восстановление поверх запрещено"
-  pg createdb "$db"
-  if ! age -d -i "$key" "$f" | pg pg_restore --no-owner --exit-on-error --dbname="$db"; then
+  if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname='echo_app'")" ]]; then
+    owner_opts=(-O echo_app); restore_opts=(--role=echo_app)
+  fi
+  pg createdb "${owner_opts[@]}" "$db"
+  if ! age -d -i "$key" "$f" | pg pg_restore --no-owner "${restore_opts[@]}" --exit-on-error --dbname="$db"; then
     pg dropdb --if-exists "$db"; die "восстановление не удалось"
   fi
 }
@@ -111,7 +125,8 @@ case "$cmd" in
     ts=$(stamp)
     db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"
     dump_db echo "$db"
-    install -d -m 0750 -o echo -g echo "$CLIENTS_ROOT/clients"
+    # Каталог принадлежит пользователю echo (служба в интернете): root его не создает и не меняет, по симлинку не идет.
+    [[ -d "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT" ]] || die "$CLIENTS_ROOT/clients отсутствует или является симлинком"
     tar -cf - -C "$CLIENTS_ROOT" clients | age -r "$RECIPIENT" -o "$fl"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
     upload "$db" db; upload "$fl" files
@@ -159,18 +174,30 @@ SQL
     [[ "$(cut -d' ' -f1 "$tmp/back.sha256")" == "$(sha_of "$tmp/back.age")" ]] || die "скачанная пробная копия повреждена"
     restore_into "$tmp/back.age" "$key" "$dst"
     table_digest "$dst" > "$tmp/after"
+    if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname='echo_app'")" ]]; then
+      [[ "$(pg psql -X -qAt -d "$dst" -c "SELECT tableowner FROM pg_tables WHERE tablename='canary'")" == echo_app ]] || die "после восстановления таблицы не у роли echo_app"
+    fi
     cmp -s "$tmp/before" "$tmp/after" || { diff "$tmp/before" "$tmp/after" >&2 || true; die "восстановленная база не совпала с исходной"; }
     printf '%s selftest=ok tables=%s rows=%s rcpt=%s\n' "$(date -u +%FT%TZ)" "$(wc -l < "$tmp/after")" "$(awk '{s+=$2} END{print s}' "$tmp/after")" "$(printf '%s' "$RECIPIENT" | sha256sum | cut -c1-16)" > "$DIR/restore-verified.tmp"
     mv -T "$DIR/restore-verified.tmp" "$DIR/restore-verified"
     log "проверка восстановления прошла: $(cat "$DIR/restore-verified")" ;;
-  gate)  # условие миграций: восстановление проверено именно для текущего публичного ключа age
+  gate)  # условие миграций: восстановление проверено для текущего публичного ключа age И ключ сохранен владельцем
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    grep -q "rcpt=$(printf '%s' "$RECIPIENT" | sha256sum | cut -c1-16)\$" "$DIR/restore-verified" 2>/dev/null || die "восстановление для текущего ключа не проверено"
-    log "gate: восстановление проверено ($(cut -d' ' -f1 "$DIR/restore-verified"))" ;;
+    rc=$(printf '%s' "$RECIPIENT" | sha256sum | cut -c1-16)
+    grep -q "rcpt=$rc\$" "$DIR/restore-verified" 2>/dev/null || die "восстановление для текущего ключа не проверено"
+    grep -q "rcpt=$rc\$" "$DIR/key-confirmed" 2>/dev/null || die "владелец не подтвердил, что сохранил приватный ключ age"
+    log "gate: восстановление проверено ($(cut -d' ' -f1 "$DIR/restore-verified")), ключ подтвержден" ;;
+  confirm-key)  # только после того, как launch-setup.sh сверил введенный владельцем ключ с публичным
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    rc=$(printf '%s' "$RECIPIENT" | sha256sum | cut -c1-16)
+    grep -q "rcpt=$rc\$" "$DIR/restore-verified" 2>/dev/null || die "сначала selftest для этого ключа"
+    printf '%s key=confirmed rcpt=%s\n' "$(date -u +%FT%TZ)" "$rc" > "$DIR/key-confirmed.tmp"
+    mv -T "$DIR/key-confirmed.tmp" "$DIR/key-confirmed"
+    log "ключ подтвержден" ;;
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
     restore_into "$2" "$3" "$4"
     table_digest "$4"
     log "восстановлено в базу $4" ;;
-  *) die "команды: run | verify-remote | gate | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
+  *) die "команды: run | verify-remote | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
 esac

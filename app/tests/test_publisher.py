@@ -300,22 +300,29 @@ def test_two_publishers_during_pause_publish_nothing(db):
     assert plat.calls == 0
 
 
-def run_parallel(publishers):
+def run_parallel(publishers, timeout=30, threads_out=None):
+    """Запустить публикаторов одновременно. Любое исключение потока, в том числе SystemExit, и зависший поток
+    валят тест: иначе поток мог бы молча умереть, а тест бы проверял только оставшихся."""
     barrier = threading.Barrier(len(publishers))
     errors = []
 
     def go(p):
         try:
-            barrier.wait()
+            barrier.wait(10)
             p.run_once()
-        except Exception as e:  # noqa: BLE001
+        except BaseException as e:  # noqa: BLE001  (SystemExit в потоке иначе не виден)
             errors.append(e)
 
-    threads = [threading.Thread(target=go, args=(p,)) for p in publishers]
+    threads = [threading.Thread(target=go, args=(p,), daemon=True) for p in publishers]
+    if threads_out is not None:
+        threads_out.extend(threads)
     for t in threads:
         t.start()
     for t in threads:
-        t.join(30)
+        t.join(timeout)
+    hung = [t for t in threads if t.is_alive()]
+    assert not hung or not errors, errors  # настоящая ошибка важнее сообщения о зависании
+    assert not hung, "поток публикатора не завершился за %s с" % timeout
     assert not errors, errors
 
 
@@ -516,11 +523,13 @@ def test_inv2_crash_between_call_and_write_is_not_repeated_without_reconcile(db)
     assert len(alerts) == 1 and "stale_publishing" in alerts[0]
 
 
-def test_inv3_two_publishers_one_post_per_article(db):
+@pytest.mark.parametrize("single_run", [True, False])
+def test_inv3_two_publishers_one_post_per_article(db, single_run):
+    """single_run=False: общей блокировки запуска нет, одну статью не дублирует только захват строки."""
     cid = make_client(db)
     ids = [new_article(db, cid, slug="st-%d" % i) for i in range(2)]
     plat, clock = Platform(delay=0.05), FakeClock()
-    run_parallel([publisher(Source(site=FakeChannel(plat)), clock) for _ in range(4)])
+    run_parallel([publisher(Source(site=FakeChannel(plat)), clock, single_run=single_run) for _ in range(4)])
     assert plat.calls == 2 and all(plat.count(pub(db, a).idempotency_key) == 1 for a in ids)
 
 
@@ -1399,3 +1408,283 @@ def test_telegram_link_inside_foreign_url_is_rejected(db):
     db.commit()
     publisher(Source(tg=ch), FakeClock(), page_ok=lambda u: True).run_once()
     assert pub(db, aid, "tg").status == "failed" and fake.calls == []
+
+
+# ---------- проверка ChatGPT (хаб #137, Refs #95): параллельные операции и несогласованная версия ----------
+
+class GatedReconcile(FakeChannel):
+    """Сверка стоит на воротах (или спит), чтобы другие участники успели вмешаться в середине."""
+
+    def __init__(self, plat, gate=None, started=None, nap=0.0, **kw):
+        super().__init__(plat, **kw)
+        self.gate, self.started, self.nap = gate, started, nap
+
+    def reconcile(self, item, *, attempt_started_at, now):
+        if self.started is not None:
+            self.started.set()
+        if self.gate is not None:
+            self.gate.wait(10)
+        if self.nap:
+            time.sleep(self.nap)
+        return super().reconcile(item, attempt_started_at=attempt_started_at, now=now)
+
+
+def test_run_parallel_reports_systemexit_and_hung_thread(db):
+    """Сам помощник: упавший SystemExit и зависший поток не должны пропадать молча."""
+    cid = make_client(db)
+    new_article(db, cid)
+    with pytest.raises(AssertionError, match="SystemExit"):
+        run_parallel([publisher(Source(site=FakeChannel(Platform(["crash_after_accept"]))), FakeClock())])
+    cid2 = make_client(db, "b", "https://b.ru")
+    new_article(db, cid2)
+    gate, started = threading.Event(), threading.Event()
+    slow = SlowChannel(Platform(), gate, started)
+    threads = []
+    try:
+        with pytest.raises(AssertionError, match="не завершился"):
+            run_parallel([publisher(Source(site=slow), FakeClock())], timeout=0.3, threads_out=threads)
+    finally:
+        gate.set()
+        for t in threads:  # не оставляем поток писать в базу во время очистки следующего теста
+            t.join(15)
+        assert not any(t.is_alive() for t in threads)
+
+
+def test_unlocked_parallel_runs_respect_site_limit(db):
+    """Без общей блокировки запуска предел 2 в сутки держит только захват под блокировкой клиента."""
+    cid = make_client(db)
+    for i in range(6):
+        new_article(db, cid, slug="st-%d" % i)
+    plat, clock = Platform(delay=0.03), FakeClock()
+    run_parallel([publisher(Source(site=FakeChannel(plat)), clock, single_run=False) for _ in range(6)])
+    worst, total = posts_per_window(db, cid)
+    assert plat.calls == 2 and plat.count() == 2 and worst <= 2 and total == 2
+
+
+@pytest.mark.parametrize("script, calls, retries", [(["timeout_after_accept"], 1, 0), (["late"], 2, 1)])
+def test_unlocked_parallel_reconcile_gives_one_post(db, script, calls, retries):
+    """Четыре запуска без общей блокировки сверяют одну строку unknown одновременно: пост найден или ровно один
+    автоповтор, а не по одному на запуск."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(script), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub(db, aid).status == "unknown"
+    clock.advance(minutes=11)
+    run_parallel([publisher(Source(site=GatedReconcile(plat, nap=0.2)), clock, single_run=False) for _ in range(4)])
+    p = pub(db, aid)
+    assert p.status == "published" and plat.count() == 1 and plat.calls == calls
+    assert p.auto_retries_from_unknown == retries
+
+
+def test_import_waits_for_claim_and_is_refused_after_it(db):
+    """Новая версия приходит, пока идет захват: импорт ждет, потом получает отказ, уходит согласованная версия."""
+    cid = make_client(db)
+    aid = new_article(db, cid, body="v1")
+    entered, release = threading.Event(), threading.Event()
+    got = []
+
+    class Slow(FakeChannel):
+        def target(self):  # внутри транзакции захвата под блокировкой клиента
+            entered.set()
+            release.wait(10)
+            return "kuhni.ru"
+
+    plat = Platform()
+    ch = Slow(plat)
+    t = threading.Thread(target=publisher(Source(site=ch), FakeClock()).run_once)
+    t.start()
+    assert entered.wait(10)
+
+    def new_version():
+        with session_factory()() as s:
+            got.append(imp(s, cid, body="v2"))
+
+    t2 = threading.Thread(target=new_version)
+    t2.start()
+    time.sleep(0.3)
+    assert got == []  # импорт ждет блокировку клиента
+    release.set()
+    t.join(10)
+    t2.join(10)
+    assert got[0].status == "refused" and got[0].reason in ("article_publishing", "article_published")
+    assert plat.count() == 1 and ch.items[0].body == "<p>v1</p>"
+    assert db.get(Article, aid, populate_existing=True).html == "<p>v1</p>"
+    assert pub(db, aid).published_sha256 == sha("<p>v1</p>")
+
+
+def test_claim_waits_for_import_and_does_not_send_reset_version(db):
+    """Импорт новой версии начался раньше захвата и держит блокировку: захват после него видит сброс согласования."""
+    cid = make_client(db)
+    aid = new_article(db, cid, body="v1")
+    plat = Platform()
+    with session_factory()() as s:
+        imp_result = c.import_article(s, cid, c.ImportedArticle(
+            slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html="<p>v2</p>",
+            content_sha256=sha("kak-vybrat" + "v2"), merge_sha=MERGE, variants=()), now=T0)
+        t = threading.Thread(target=publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once)
+        t.start()
+        time.sleep(0.4)
+        assert t.is_alive() and plat.calls == 0  # захват ждет коммита импорта
+        s.commit()
+    t.join(10)
+    assert imp_result.status == "updated" and plat.calls == 0
+    art = db.get(Article, aid, populate_existing=True)
+    assert art.status == "in_review" and art.approved_sha256 is None and pub(db, aid).status == "pending"
+
+
+def test_human_not_published_during_reconcile_still_one_post(db):
+    """Человек нажал «не вышло» в середине автоматической сверки, а пост на площадке есть: итог один пост."""
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["timeout_after_accept"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    clock.advance(minutes=11)
+    gate, started = threading.Event(), threading.Event()
+    ch = GatedReconcile(plat, gate, started)
+    t = threading.Thread(target=publisher(Source(site=ch), clock).run_once)
+    t.start()
+    assert started.wait(10)
+    assert c.resolve_unknown(db, cid, pub(db, aid).id, "not_published", user_id=u, role="admin", now=clock(),
+                             confirmed=True)
+    db.commit()
+    gate.set()
+    t.join(15)
+    assert not t.is_alive()
+    p = pub(db, aid)
+    assert p.status == "published" and plat.count() == 1 and plat.calls == 1
+
+
+def test_human_published_during_reconcile_is_not_overwritten_by_not_found(db):
+    """Человек отметил «вышло» с адресом, пока сверка шла и вернула «не найден»: решение человека не затирается,
+    автоповтора и второго вызова нет."""
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["late"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    clock.advance(minutes=11)
+    gate, started = threading.Event(), threading.Event()
+    t = threading.Thread(target=publisher(Source(site=GatedReconcile(plat, gate, started)), clock).run_once)
+    t.start()
+    assert started.wait(10)
+    assert c.resolve_unknown(db, cid, pub(db, aid).id, "published", user_id=u, role="admin", now=clock(),
+                             url="https://kuhni.ru/kak-vybrat/")
+    db.commit()
+    gate.set()
+    t.join(15)
+    assert not t.is_alive()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "published" and p.auto_retries_from_unknown == 0 and plat.calls == 1
+
+
+def test_not_found_while_paused_sends_nothing_until_resume_then_one_post(db):
+    """Сверка вернула «не найден», клиент на паузе: сетевого вызова нет; после снятия паузы выходит ровно один пост."""
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["late"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 1 and pub(db, aid).status == "unknown"
+    c.set_pause(db, cid, user_id=u, role="client", reason="проверяем", now=clock())
+    db.commit()
+    clock.advance(minutes=11)
+    ch = FakeChannel(plat)
+    for _ in range(3):
+        publisher(Source(site=ch), clock).run_once()
+        clock.advance(hours=1)
+    p = pub(db, aid)
+    assert ch.reconciles >= 1 and plat.calls == 1 and p.status == "pending" and plat.count() == 0
+    assert c.clear_pause(db, cid, user_id=u, role="client", now=clock())
+    db.commit()
+    for _ in range(3):
+        publisher(Source(site=ch), clock).run_once()
+    assert plat.calls == 2 and plat.count() == 1 and pub(db, aid).status == "published"
+
+
+def test_found_while_paused_marks_published_without_new_call(db):
+    """Пост нашелся, клиент на паузе: строка published по факту, нового вызова и повтора после паузы нет."""
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["timeout_after_accept"]), FakeClock()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    c.set_pause(db, cid, user_id=u, role="client", reason="пауза", now=clock())
+    db.commit()
+    clock.advance(minutes=11)
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.calls == 1 and plat.count() == 1
+    c.clear_pause(db, cid, user_id=u, role="client", now=clock())
+    db.commit()
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert plat.calls == 1 and plat.count() == 1
+
+
+# ---------- несогласованная версия: заголовок и вариант канала ----------
+
+def test_title_only_change_through_import_resets_approval_and_is_not_published(db):
+    """Заголовок входит в версию файла: смена только заголовка (текст тот же) возвращает статью на согласование."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Другой заголовок статьи про кухни", html="<p>v1</p>",
+        content_sha256=sha("kak-vybrat" + "v1" + "title2"), merge_sha=MERGE, variants=()), now=T0)
+    db.commit()
+    assert r.status == "updated"
+    art = db.get(Article, aid, populate_existing=True)
+    assert art.status == "in_review" and art.approved_sha256 is None and art.title.startswith("Другой")
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert plat.calls == 0 and pub(db, aid).status == "pending"
+
+
+def test_slug_change_is_a_new_article_and_keeps_old_one_untouched(db):
+    """Slug задает идентичность статьи: другой slug это другая статья с другим ключом, старая не меняется."""
+    cid = make_client(db)
+    aid = new_article(db, cid, slug="old-slug")
+    imp(db, cid, slug="new-slug")
+    arts = {a.slug: a for a in db.scalars(select(Article).where(Article.client_id == cid)
+                                          .execution_options(populate_existing=True))}
+    assert set(arts) == {"old-slug", "new-slug"} and arts["old-slug"].id == aid
+    assert arts["old-slug"].status == "approved" and arts["new-slug"].status == "in_review"
+    keys = set(db.scalars(select(Publication.idempotency_key).where(Publication.client_id == cid)))
+    assert len(keys) == 2
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert plat.calls == 1 and pub(db, aid).status == "published" and plat.posts[0][0] == pub(db, aid).idempotency_key
+
+
+def test_variant_body_changed_in_db_without_import_is_not_published(db):
+    """Текст варианта канала изменен в базе мимо импорта (хеш согласования тот же): не уходит, failed с оповещением."""
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    v = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/kak-vybrat/", T0 - timedelta(days=2)
+    db.execute(text("UPDATE article_variant SET body = 'НЕ СОГЛАСОВАНО {{article_url}}' WHERE id = :id"), {"id": v.id})
+    db.commit()
+    plat_tg, alerts = Platform(), Alerts()
+    publisher(Source(tg=FakeChannel(plat_tg, channel="tg", auto=False)), FakeClock(), alerts,
+              page_ok=lambda u: True).run_once()
+    pt = pub(db, aid, "tg")
+    assert plat_tg.calls == 0 and pt.status == "failed" and pt.last_reason == "variant_hash_mismatch"
+    assert len(alerts) == 1
+
+
+def test_variant_body_changed_through_import_needs_new_approval(db):
+    """Тот же случай через импорт: смена только текста варианта сбрасывает согласование варианта, пост не уходит."""
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    v = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=None, role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/kak-vybrat/", T0 - timedelta(days=2)
+    db.commit()
+    imp(db, cid, variants=[variant("tg", "Другой анонс {{article_url}}")])
+    plat_tg = Platform()
+    publisher(Source(tg=FakeChannel(plat_tg, channel="tg", auto=False)), FakeClock(),
+              page_ok=lambda u: True).run_once()
+    assert plat_tg.calls == 0 and pub(db, aid, "tg").status == "pending"

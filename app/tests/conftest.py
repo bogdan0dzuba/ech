@@ -8,7 +8,7 @@ from sqlalchemy import text
 from echo_api.gateway import get_gateway
 from echo_api.main import app
 
-TABLES = "consent, membership, user_session, oauth_nonce, connection, site, app_user, client"
+TABLES = "consent, membership, user_session, oauth_nonce, connection, site, brief, app_user, client"
 
 
 @pytest.fixture

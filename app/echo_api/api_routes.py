@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
+from echo_api import brief as brief_svc
 from echo_api import connections, crypto
 from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
@@ -226,3 +227,22 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     site.updated_at = now()
     db.commit()
     return _site_view(site)
+
+
+class BriefBody(BaseModel):
+    data: dict[str, str]
+
+
+@router.get("/brief")
+def get_brief(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    return brief_svc.view(brief_svc.get(db, cur.client.id))
+
+
+@router.put("/brief")
+def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Сохранение частями: переданные поля заменяются, пустая строка очищает поле."""
+    try:
+        row = brief_svc.save(db, cur.client.id, cur.user.id, body.data)
+    except brief_svc.BriefError as e:
+        raise HTTPException(422, e.code) from None
+    return brief_svc.view(row)

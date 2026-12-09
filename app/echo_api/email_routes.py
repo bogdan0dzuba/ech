@@ -6,10 +6,11 @@ email_login_disabled, а GET /auth/methods говорит кабинету не 
 """
 import logging
 from datetime import timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictBool, StrictStr
+from pydantic import BaseModel, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
 from echo_api import access, mail
@@ -90,7 +91,8 @@ def methods(settings: Settings = Depends(get_settings)):
 class EmailStartBody(BaseModel):
     email: StrictStr
     consent: StrictBool = False
-    password: StrictStr | None = None  # регистрация с паролем или восстановление: задается после верного кода
+    # регистрация с паролем или восстановление: задается после верного кода
+    password: Annotated[StrictStr, Field(max_length=pw.MAX_LEN * 4)] | None = None
 
 
 class CodeBody(BaseModel):
@@ -117,12 +119,12 @@ def login_start(
         return JSONResponse({"error": "bad_email"}, status_code=422)
     if body.password is not None and pw.weak(body.password, email):
         return JSONResponse({"error": "weak_password"}, status_code=422)
-    new_hash = pw.hash_password(body.password) if body.password is not None else None
-    try:
-        started = ea.start(db, "login", email, _ip(request), consent_version=settings.consent_version,
-                           password_hash=new_hash)
+    try:  # лимиты до хеширования пароля: Argon2id (19 МиБ) не должен считаться на каждый запрос без лимита
+        started = ea.start(db, "login", email, _ip(request), consent_version=settings.consent_version)
     except ea.RateLimited as e:
         return _limited(e)
+    if body.password is not None:
+        ea.attach_password(db, started, pw.hash_password(body.password))
     if svc.email_signup_allowed(db, settings, email):
         tasks.add_task(ea.send_code, sender, "login_code", email, started.code, settings.app_origin)
     db.rollback()  # чтение выше не держит транзакцию до фоновой отправки
@@ -150,6 +152,7 @@ def login_verify(
         return JSONResponse({"error": e.code}, status_code=403 if e.code in ("signup_closed", "disabled") else 503)
     if row.password_hash:  # почта подтверждена кодом: пароль задается, прежние сеансы закрываются
         pw.set_password(db, user, row.password_hash)
+        pw.clear_email(db, row.email)  # неудачи по забытому паролю не должны запирать новый
         db.commit()
     raw = svc.create_session(db, user, settings)
     response = JSONResponse({"ok": True, "password_set": bool(row.password_hash)})
@@ -237,8 +240,8 @@ def link_yandex_start(cur: Current = Depends(current), settings: Settings = Depe
 
 
 class PasswordLoginBody(BaseModel):
-    email: StrictStr
-    password: StrictStr
+    email: Annotated[StrictStr, Field(max_length=320)]
+    password: Annotated[StrictStr, Field(max_length=pw.MAX_LEN * 4)]  # длинное в Argon2id не пускаем
     consent: StrictBool = False
 
 
@@ -275,8 +278,8 @@ def password_login(
 
 
 class PasswordChangeBody(BaseModel):
-    new_password: StrictStr
-    current_password: StrictStr | None = None
+    new_password: Annotated[StrictStr, Field(max_length=pw.MAX_LEN * 4)]
+    current_password: Annotated[StrictStr, Field(max_length=pw.MAX_LEN * 4)] | None = None
 
 
 @router.post("/api/account/password")
@@ -309,5 +312,6 @@ def password_change(
     new_hash = pw.hash_password(body.new_password)
     db.refresh(user)
     pw.set_password(db, user, new_hash, keep_session_id=cur.session.id)
+    pw.clear_email(db, user.email)
     db.commit()
     return {"ok": True}

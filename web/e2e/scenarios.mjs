@@ -22,14 +22,13 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
     await noYo("настройки");
     await shot("3-settings");
-    await go("/?mock_login=0");
-    await go("/login?auth_error=denied");
+    await go("/login?auth_error=denied&mock_login=0");
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
-  async expired({ page, check, go, noOverflow, noYo, shot }) {
+  async expired({ page, check, go, noOverflow, noYo, shot, start }) {
     // Issue #111: доступ к Яндексу перестал работать, плашка на всех экранах, кнопка ведет к подключению
-    await go("/?mock=expired&mock_login=1");
+    await start("expired");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     check(await page.getByText(/Доступ к Яндексу перестал работать/).isVisible(), "плашка с причиной на обзоре");
     check(await page.getByRole("button", { name: "Подключить заново" }).isVisible(), "кнопка у владельца");
@@ -40,8 +39,8 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Бриф/ }).first().waitFor();
     check(await page.getByText(/Доступ к Яндексу перестал работать/).isVisible(), "плашка и на других экранах");
   },
-  async logout({ page, check, go }) {
-    await go("/?mock=connected&mock_login=1");
+  async logout({ page, check, go, start }) {
+    await start("connected");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) {
@@ -54,11 +53,10 @@ export const scenarios = {
     check(page.url().endsWith("/login"), "после выхода экран входа");
   },
 
-  async connectFresh({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=fresh&mock_login=1");
-    await page.getByRole("link", { name: "Подключение" }).first().isVisible().catch(() => {});
-    await go("/connect");
+  async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect");
     await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
+    check(await page.getByRole("link", { name: "Подключение" }).first().isVisible(), "в меню есть «Подключение»");
     await noOverflow("шаг сайт");
     await noYo("шаг сайт");
     await shot("5-connect-site");
@@ -114,9 +112,8 @@ export const scenarios = {
     check((await page.getByText("Готово").count()) >= 4, "на обзоре готовы вход, сайт, Метрика, Вебмастер");
   },
 
-  async connectFailing({ page, check, go }) {
-    await go("/?mock=failing&mock_login=1");
-    await go("/connect?step=site");
+  async connectFailing({ page, check, go, start }) {
+    await start("failing", "/connect?step=site");
     await page.locator("#site-url").fill("unknown.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/По коду сайта движок определить не удалось/).waitFor();
@@ -134,9 +131,8 @@ export const scenarios = {
     check(await page.getByRole("link", { name: "Напишите нам" }).isVisible(), "для «не знаю» инструкции нет, предложено написать нам");
   },
 
-  async connectEmpty({ page, check, go }) {
-    await go("/?mock=empty&mock_login=1");
-    await go("/connect");
+  async connectEmpty({ page, check, go, start }) {
+    await start("empty", "/connect");
     await page.locator("#site-url").fill("https://nocounter.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
@@ -155,9 +151,8 @@ export const scenarios = {
     check(true, "незнакомая инструкция: понятный экран");
   },
 
-  async connectForeign({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/connect");
+  async connectForeign({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect");
     await page.locator("#site-url").fill("foreign.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
@@ -180,9 +175,8 @@ export const scenarios = {
     check(await page.getByRole("link", { name: "Как добавить сайт и подтвердить права" }).isVisible(), "Вебмастер: нужная инструкция");
   },
 
-  async connectNoData({ page, check, go, noOverflow, shot }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/connect");
+  async connectNoData({ page, check, go, noOverflow, shot, start }) {
+    await start("fresh", "/connect");
     await page.locator("#site-url").fill("closed.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Сайт проверить не удалось: Сайт не отвечает или закрыт/).waitFor();
@@ -206,9 +200,8 @@ export const scenarios = {
     check(!(await page.locator("body").innerText()).includes("http_500"), "код ошибки сервера клиенту не показан");
   },
 
-  async connectUnverified({ page, check, go, noYo }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/connect");
+  async connectUnverified({ page, check, go, noYo, start }) {
+    await start("fresh", "/connect");
     await page.locator("#site-url").fill("old-ventprom.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Сайт проверить не удалось/).waitFor();
@@ -225,10 +218,9 @@ export const scenarios = {
     await noYo("инструкция Вебмастера");
   },
 
-  async connectReopen({ page, check, go }) {
+  async connectReopen({ page, check, go, start }) {
     // Проверка сайта не повторяется при каждом заходе в мастер: последний результат берется с сервера.
-    await go("/?mock=fresh&mock_login=1");
-    await go("/connect");
+    await start("fresh", "/connect");
     await page.locator("#site-url").fill("foreign.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
@@ -239,9 +231,8 @@ export const scenarios = {
     check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "после перезагрузки результат проверки на месте");
   },
 
-  async brief({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/brief");
+  async brief({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/brief");
     await page.getByRole("heading", { name: "Бриф о компании" }).waitFor();
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор").count()) >= 8, "облачные поля помечены");
@@ -264,9 +255,8 @@ export const scenarios = {
     await page.getByText("Заполнен").waitFor();
   },
 
-  async revoke({ page, check, go, shot }) {
-    await go("/?mock=connected&mock_login=1");
-    await go("/settings");
+  async revoke({ page, check, go, shot, start }) {
+    await start("connected", "/settings");
     await page.getByRole("button", { name: "Отозвать доступ" }).click();
     check(await page.getByText("Отозвать доступ у нас?").isVisible(), "просит подтверждение");
     await shot("11-revoke-confirm");
@@ -277,8 +267,8 @@ export const scenarios = {
     await page.getByText(/Доступ к Яндексу отозван/).first().waitFor();
   },
 
-  async member({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/?mock=member&mock_login=1");
+  async member({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("member");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     await go("/connect");
     await page.getByText(/настраивает владелец вашего клиента/).waitFor();
@@ -292,9 +282,8 @@ export const scenarios = {
     check((await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).count()) === 0, "не владелец не видит «Подключить»");
   },
 
-  async connectReturn({ page, check, go }) {
-    await go("/?mock=fresh&mock_login=1");
-    await go("/?connect_error=scopes_missing");
+  async connectReturn({ page, check, go, start }) {
+    await start("fresh", "/?connect_error=scopes_missing");
     await page.getByText(/Яндекс выдал не все права/).waitFor();
     check(!page.url().includes("connect_error"), "код ошибки убран из адреса");
     await go("/?connect_error=strannyj");
@@ -371,7 +360,7 @@ export const scenarios = {
   },
 
   async adminForbidden({ page, check, go, noYo }) {
-    // Клиент без роли: пункта нет, прямой заход дает «Раздел только для администраторов»
+    // Клиент без роли: пункта нет, прямой заход уводит на главную (RequireAdmin)
     await go("/?mock=connected&mock_login=1");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
@@ -380,8 +369,75 @@ export const scenarios = {
     check((await nav.getByRole("link", { name: "Ключи ИИ" }).count()) === 0, "клиент не видит пункт «Ключи ИИ»");
     check((await nav.getByRole("group", { name: "Админка" }).count()) === 0, "клиент не видит блок «Админка»");
     await go("/admin/ai-keys");
-    await page.getByText("Раздел только для администраторов").waitFor();
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(!page.url().includes("/admin"), "прямой заход клиента в /admin/ai-keys уводит на главную");
     check((await page.getByText("…a1b2").count()) === 0, "ключей клиенту не показано");
     await noYo("доступ запрещен");
+  },
+
+  async articles({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("connected", "/articles");
+    await page.getByRole("heading", { name: "Блог" }).waitFor();
+    await page.getByText("2 статьи ждут вашего решения").waitFor();
+    check(true, "счетчик статей на утверждение");
+    await noOverflow("блог");
+    await noYo("блог");
+    await shot("12-articles");
+    await page.getByRole("tab", { name: /Опубликованные/ }).click();
+    check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованные»");
+    await page.getByRole("tab", { name: /Ждут решения/ }).click();
+    await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
+    await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
+    await noOverflow("статья");
+    await noYo("статья");
+    await shot("13-article");
+    await page.getByRole("button", { name: "Попросить правки" }).click();
+    await page.getByRole("button", { name: "Отправить правки" }).click();
+    check(await page.getByText(/Напишите комментарий/).isVisible(), "правки без комментария не уходят");
+    await page.locator("#dec-comment").fill("Добавьте пример расчета для цеха");
+    await page.getByRole("button", { name: "Отправить правки" }).click();
+    await page.getByText("Отправлена на правки").first().waitFor();
+    check(await page.getByText("Добавьте пример расчета для цеха").isVisible(), "комментарий виден");
+    check((await page.getByRole("button", { name: "Утвердить" }).count()) === 0, "после решения кнопок решения нет");
+    await go("/articles");
+    await page.getByRole("link", { name: /Как выбрать приточную/ }).click();
+    await page.getByRole("button", { name: "Утвердить" }).click();
+    await page.getByText("Утверждена").first().waitFor();
+    await go("/articles/net-takoj");
+    await page.getByText("Такой статьи нет").waitFor();
+  },
+
+  async adminHidden({ page, check, go, start }) {
+    const scripts = [];
+    page.on("response", (r) => { if (r.url().endsWith(".js") || r.url().includes(".tsx") || r.url().includes(".ts?")) scripts.push(r.url()); });
+    await start("connected");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check((await page.getByText("Админка").count()) === 0, "клиент не видит пункты админки");
+    await go("/admin/finance");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(!page.url().includes("/admin"), "клиент с адреса админки уходит на обзор");
+    check(!scripts.some((u) => /admin/i.test(u.replace(/^https?:\/\/[^/]+/, ""))), `клиент не скачивает код админки: ${scripts.filter((u) => /admin/i.test(u)).join(", ")}`);
+  },
+
+  async admin({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("admin");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const mobile = await page.locator(".burger").isVisible();
+    if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const group = page.getByRole("group", { name: "Админка" });
+    await group.waitFor();
+    check(await group.getByText("Админ", { exact: true }).isVisible(), "у админки есть значок «Админ», не только цвет");
+    await group.getByRole("link", { name: "Финансы" }).click();
+    await page.getByRole("heading", { name: "Финансы" }).waitFor();
+    check(await page.getByText("Нет данных").first().isVisible(), "раздел честно пишет «нет данных»");
+    await noOverflow("админка");
+    await noYo("админка");
+    await shot("14-admin");
+    const color = await page.locator(".admin-page").evaluate((el) => getComputedStyle(el).borderTopColor);
+    check(color === "rgb(180, 83, 9)", `янтарный цвет админки #B45309, а сейчас ${color}`);
+    await go("/admin/users");
+    await page.getByRole("heading", { name: "Пользователи" }).waitFor();
+    await go("/admin/neizvestno");
+    await page.getByRole("heading", { name: "Финансы" }).waitFor();
   },
 };

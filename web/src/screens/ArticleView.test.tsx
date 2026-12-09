@@ -1,0 +1,46 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { createMockApi } from "../api/mock";
+import { ApiProvider } from "../api/context";
+import ArticleView from "./ArticleView";
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+
+function setup() {
+  const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+  render(
+    <ApiProvider api={api}>
+      <MemoryRouter initialEntries={["/articles/a1"]}>
+        <Link to="/articles/a2">к второй</Link>
+        <Routes>
+          <Route path="/articles/:id" element={<ArticleView />} />
+        </Routes>
+      </MemoryRouter>
+    </ApiProvider>,
+  );
+}
+
+describe("статья на утверждение", () => {
+  it("утверждение меняет статус, а переход на другую статью показывает ее, а не прежнюю", async () => {
+    setup();
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
+    await screen.findAllByText("Утверждена");
+    await userEvent.click(screen.getByText("к второй"));
+    await screen.findByRole("heading", { name: /Как выбрать приточную/ });
+    expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy();
+  });
+
+  it("правки без комментария не отправляются", async () => {
+    setup();
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Попросить правки" }));
+    await userEvent.click(screen.getByRole("button", { name: "Отправить правки" }));
+    expect(screen.getByRole("alert").textContent).toContain("комментарий");
+  });
+});

@@ -133,10 +133,12 @@ test('файл подтверждения Вебмастера попадает 
   assert.match(read(out, 'yandex_c016710c36711a04.html'), /Verification: c016710c36711a04/);
 });
 
-test('главная: форма аудита, FAQPage, скрипт; адрес приема заявок только https', () => {
+test('главная: форма аудита по адресу сайта, FAQPage, скрипт; сервер только https, контакты только с согласием', () => {
   const h = read(out, 'index.html');
   assert.equal((h.match(/<form class="audit"/g) || []).length, 2);
-  assert.match(h, /data-endpoint=""/); // по умолчанию заявки никуда не уходят
+  assert.match(h, /data-api=""/); // по умолчанию форма никуда не ходит
+  assert.match(h, /data-f="url"/);
+  assert.ok(!h.includes('data-f="email"'));
   assert.match(h, /<script src="\/site\.js" defer><\/script>/);
   assert.ok(existsSync(join(out, 'site.js')));
   const ld = JSON.parse(h.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)[1]);
@@ -144,14 +146,42 @@ test('главная: форма аудита, FAQPage, скрипт; адрес
   assert.ok(faq && faq.mainEntity.length >= 5);
   // Вопросы в разметке совпадают с видимыми на странице (одинаковый текст для роботов и людей)
   for (const q of faq.mainEntity) assert.ok(h.includes(`<summary>${q.name}</summary>`), q.name);
-  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /форма ничего не отправляет/);
-  // Без текстов юриста включить прием заявок нельзя; поля формы без name, чтобы без скрипта ничего не ушло
-  assert.throws(() => build({ AUDIT_ENDPOINT: 'https://api.echo-ai.tech/api/public/audit-request' }), /текстов юриста/);
+  // Без текста согласия нет ни окна контакта, ни страницы /soglasie/; политика честно пишет, что контакты не собираем
+  assert.ok(!h.includes('id="lead"'));
+  assert.ok(!existsSync(join(out, 'soglasie')));
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Контакты \(Telegram или телефон\) форма пока не собирает/);
+  assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
+  // Поля формы без name: без скрипта ничего не уйдет
   assert.ok(!/<input[^>]*\sname=/.test(h));
-  assert.throws(() => build({ AUDIT_ENDPOINT: 'http://api.echo-ai.tech/x' }));
-  assert.throws(() => build({ AUDIT_ENDPOINT: 'https://api.echo-ai.tech/x?a="><script>' }));
+  const ok = build({ AUDIT_API: 'https://api.echo-ai.tech' });
+  assert.match(read(ok.out, 'index.html'), /data-api="https:\/\/api\.echo-ai\.tech"/);
+  assert.throws(() => build({ AUDIT_API: 'http://api.echo-ai.tech' }), /AUDIT_API/);
+  assert.throws(() => build({ AUDIT_API: 'https://api.echo-ai.tech/public' }), /AUDIT_API/);
+  assert.throws(() => build({ AUDIT_API: 'https://api.echo-ai.tech/x?a="><script>' }), /AUDIT_API/);
 });
 
 test('site.js без буквы «ё»', () => {
   assert.ok(!/ё/i.test(readFileSync(join(root, 'assets', 'site.js'), 'utf8')));
+});
+
+test('с текстом согласия: страница /soglasie/ с title 50-60 и окно контакта на главной', async () => {
+  const { SITE, requireForAudit } = await import('../config.mjs');
+  const { consentPage, homePage } = await import('../lib/pages.mjs');
+  const keep = [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy];
+  try {
+    assert.equal(consentPage(), null);
+    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-10', auditPrivacy: 'абзац' });
+    requireForAudit();
+    const p = consentPage();
+    assert.equal(p.path, '/soglasie/');
+    assert.ok(p.title.length >= 50 && p.title.length <= 60, `title ${p.title.length}`);
+    assert.match(String(p.body), /Текст согласия/);
+    const h = String(homePage([]).body);
+    assert.match(h, /<dialog class="lead-dlg" id="lead"/);
+    assert.match(h, /data-consent="2026-12-10"/);
+    SITE.auditPrivacy = '';
+    assert.throws(() => requireForAudit(), /заполнено не полностью/);
+  } finally {
+    [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy] = keep;
+  }
 });

@@ -9,26 +9,41 @@ function blogTeaser(posts) {
   return html`<ul class="cards">${posts.slice(0, 3).map((p) => html`<li class="card"><a class="card-t" href="/blog/${p.slug}/">${p.title}</a><p class="muted small">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`;
 }
 
-// Форма бесплатного аудита. Поля без name: без скрипта браузер ничего не отправит, кнопка ведет в «Контакты».
-// Скрипт /site.js проверяет почту, просит сайт для личной почты и отправляет заявку только на SITE.auditEndpoint.
+// Форма бесплатного аудита по адресу сайта. Поле без name: без скрипта браузер ничего не отправит, кнопка ведет в «Контакты».
+// Скрипт /site.js запускает проверку на SITE.auditApi, показывает треть отчета и PDF; остальное после контакта
+// (окно #lead), и только если на сайте есть согласие (SITE.auditConsentVersion) и сервер принимает заявки.
 function auditForm(id) {
-  const consent = SITE.auditConsent
-    ? html`${SITE.auditConsent}`
-    : html`Согласен на обработку почты для отправки аудита. <mark class="todo">Текст согласия готовит юрист</mark>`;
-  return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-endpoint="${SITE.auditEndpoint}" data-mail="${SITE.contact.email}">
+  return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-api="${SITE.auditApi}" data-consent="${SITE.auditConsentVersion}" data-mail="${SITE.contact.email}">
 <div class="audit-row">
-<label class="sr" for="${id}-email">Корпоративная почта</label>
-<input id="${id}-email" data-f="email" type="email" inputmode="email" autocomplete="email" required placeholder="Корпоративная почта">
-<button class="btn btn-accent btn-lg" type="submit">Получить бесплатный аудит</button>
+<label class="sr" for="${id}-url">Адрес вашего сайта</label>
+<input id="${id}-url" data-f="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required placeholder="Адрес вашего сайта, например vash-sait.ru">
+<button class="btn btn-accent btn-lg" type="submit">Проверить сайт бесплатно</button>
 </div>
-<div class="audit-site" hidden>
-<label for="${id}-site">Это личная почта. Какой сайт проверить?</label>
-<input id="${id}-site" data-f="site" type="text" inputmode="url" autocomplete="url" placeholder="vash-sait.ru">
-</div>
-<label class="audit-consent"><input type="checkbox" data-f="consent" required> <span>${consent} · <a href="/politika-konfidencialnosti/">Политика</a></span></label>
-<p class="audit-note small">Аудит придет на эту почту. Сайт берем из домена почты, поэтому нужна рабочая почта компании.</p>
+<p class="audit-note small">Проверка займет 5-10 секунд, у медленных сайтов дольше. Регистрация не нужна.</p>
 <p class="audit-msg" role="status" aria-live="polite"></p>
+<div class="audit-out" hidden></div>
 </form>`;
+}
+
+// Окно «Полный отчет»: одно на страницу, открывает site.js. Без согласия на сайте не выводится вовсе.
+function leadDialog() {
+  if (!SITE.auditConsentVersion) return '';
+  return html`<dialog class="lead-dlg" id="lead" aria-labelledby="lead-h">
+<form class="lead-form" method="dialog">
+<button class="lead-x" type="button" data-act="close" aria-label="Закрыть">×</button>
+<h3 id="lead-h">Полный отчет</h3>
+<p class="muted">Все найденные проблемы и что исправить в первую очередь. Пришлем туда, где вам удобнее, и откроем полный PDF здесь.</p>
+<div class="seg" role="radiogroup" aria-label="Куда прислать">
+<label><input type="radio" data-f="kind" value="telegram" checked><span>Telegram</span></label>
+<label><input type="radio" data-f="kind" value="phone"><span>Телефон</span></label>
+</div>
+<label class="sr" for="lead-contact">Telegram или телефон</label>
+<input class="fld" id="lead-contact" data-f="contact" type="text" autocomplete="off" placeholder="@username или ссылка на Telegram">
+<label class="audit-consent"><input type="checkbox" data-f="consent"> <span>Даю <a href="/soglasie/" target="_blank" rel="noopener">согласие на обработку персональных данных</a> · <a href="/politika-konfidencialnosti/" target="_blank" rel="noopener">Политика</a></span></label>
+<p class="audit-msg" role="status" aria-live="polite"></p>
+<button class="btn btn-accent btn-lg" type="submit" data-act="send">Получить полный отчет</button>
+</form>
+</dialog>`;
 }
 
 // Значки: простые линии, currentColor.
@@ -223,8 +238,8 @@ ${r.bars !== false ? html`<div class="r-bars" aria-hidden="true"><span style="--
 
 const FAQ = [
   ['Что такое GEO и чем оно отличается от SEO?', 'SEO помогает странице попасть в поисковую выдачу. GEO помогает сайту попасть в ответ нейросети: Алисы, ГигаЧата, ChatGPT, Claude. Нейросети отвечают по страницам, которые могут прочитать и которым доверяют, поэтому основа одна: полезные статьи с фактами, источниками и понятной структурой.'],
-  ['Что входит в бесплатный аудит?', 'Проверка того, что видно снаружи: доступность и HTTPS, robots.txt и метатеги, карта сайта, Яндекс Метрика, движок сайта и способ публикации. Аудит придет на почту, которую вы укажете.'],
-  ['Почему нужна корпоративная почта?', 'По домену почты мы понимаем, какой сайт проверить, и отправляем аудит человеку из компании. С личной почтой форма попросит адрес сайта.'],
+  ['Что входит в бесплатный аудит?', 'Проверка того, что видно снаружи: открывается ли сайт, HTTPS, robots.txt, карта сайта, закрыт ли сайт от роботов, Яндекс Метрика и движок сайта. Часть отчета видна сразу, полный отчет пришлем туда, куда вам удобнее: в Telegram или по телефону.'],
+  ['Нужна ли регистрация?', 'Нет. Достаточно адреса сайта. Контакт нужен только для полного отчета, и только с вашего согласия.'],
   ['Сколько это стоит?', 'Стоимость зависит от сайта и каналов, поэтому называем ее после бесплатного аудита. До этого вы ничего не платите.'],
   ['Сколько статей в месяц?', 'Столько, сколько в вашем тарифе. В план входят только темы, которые прошли проверку: слабую статью ради числа не публикуем.'],
   ['Кто пишет статьи?', 'Черновик готовит нейросеть по вашему брифу, затем статья проходит проверки на пользу, факты, цены и повторы. Факты берем только из брифа, цены только из вашего файла цен. Публикуется только то, что вы согласовали.'],
@@ -278,7 +293,7 @@ ${featureSwitch('kontent', 'Возможности контента', CONTENT, {
 <section id="kak-rabotaet" class="sec"><div class="wrap">
 <header class="sec-head"><p class="eyebrow">Как это работает</p><h2>Проверить, подключить, опубликовать, измерить</h2><p class="muted">Сервис запускается: с первыми клиентами часть подключений делаем вместе, вручную.</p></header>
 <ol class="flow">
-<li><h3>Бесплатный аудит</h3><p>Вы оставляете рабочую почту. Мы проверяем сайт снаружи и присылаем аудит на эту почту.</p></li>
+<li><h3>Бесплатный аудит</h3><p>Вы вводите адрес сайта. Мы проверяем его снаружи, часть отчета показываем сразу, полный присылаем по вашему контакту.</p></li>
 <li><h3>Подключение</h3><p>Вход через Яндекс ID дает чтение Метрики и Вебмастера. Сайт: WordPress напрямую, Тильда и другие через блог на поддомене. Каналы: Telegram сейчас, остальные по готовности или вручную.</p></li>
 <li><h3>Статьи и анонсы</h3><p>План месяца по тарифу, согласование каждой статьи, публикация по календарю и анонсы в ваши каналы.</p></li>
 <li><h3>Отчет</h3><p>Что изменилось и откуда каждое число. Нет данных, значит так и пишем.</p></li>
@@ -328,9 +343,10 @@ ${blogTeaser(posts)}
 
 <section class="sec cta-final"><div class="glow glow-cta" aria-hidden="true"></div><div class="wrap narrow center">
 <h2>Узнайте, видят ли ваш сайт поиск и нейросети</h2>
-<p class="lead">Бесплатный аудит придет на рабочую почту.</p>
+<p class="lead">Введите адрес сайта: часть отчета увидите сразу.</p>
 ${auditForm('audit-2')}
-</div></section>`;
+</div></section>
+${leadDialog()}`;
   return {
     path: '/',
     title: 'Станьте брендом, который видит даже ИИ: SEO и GEO | Echo AI',

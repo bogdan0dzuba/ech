@@ -6,6 +6,7 @@ from echo_api.database import Base
 PLATFORM_TABLES = {
     "client", "app_user", "user_session", "oauth_nonce", "consent",
     "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
+    "notify_tg_update",  # принятые update_id Telegram: ключ идемпотентности webhook, не данные клиента (решение 51)
 }
 
 

@@ -19,6 +19,7 @@ class Settings:
     consent_version: str
     session_days: int
     owner_login: str = ""  # Яндекс-логин владельца: его клиент называется «Echo AI» (решение 28, Issue #70)
+    api_origin: str = "https://api.echo-ai.tech"  # адрес API для webhook бота уведомлений Telegram (решение 51)
 
 
 def get_settings() -> Settings:
@@ -39,4 +40,5 @@ def get_settings() -> Settings:
         consent_version=version,
         session_days=30,
         owner_login=normalize_login(os.getenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "")),
+        api_origin=os.getenv("ECHO_API_ORIGIN", "https://api.echo-ai.tech").strip().rstrip("/"),
     )

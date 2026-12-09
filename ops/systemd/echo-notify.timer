@@ -1,0 +1,12 @@
+# Раз в 5 минут: слоты сводок (09:00, 10:00, 14:00, 18:00, 19:00 по Москве) обрабатываются в ближайший прогон,
+# слот старше 3 часов не создается (docs/TELEGRAM-NOTIFY.md). Persistent не нужен: пропущенный прогон догонит следующий.
+[Unit]
+Description=Echo AI: сводки клиентам в Telegram, раз в 5 минут
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

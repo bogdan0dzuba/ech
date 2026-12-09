@@ -1,0 +1,37 @@
+# Сводки клиентам в Telegram (решение 51, app/echo_api/notify/sender.py). Запускает таймер echo-notify.timer раз в 5 минут.
+# Окружение и окружение python как у echo-api.service: те же файлы, тот же выбор venv по хэшу requirements.lock.
+# Токен бота уведомлений лежит в базе зашифрованным (админка, решение 48), отдельного файла с ним нет.
+# Второй одновременный запуск выходит сразу (pg_try_advisory_lock(97, 0)).
+[Unit]
+Description=Echo AI: сводки клиентам в Telegram
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+ConditionPathExists=/var/lib/echo/api-enabled
+ConditionPathExists=/opt/echo/current/api
+
+[Service]
+Type=oneshot
+User=echo
+Group=echo
+WorkingDirectory=/opt/echo/current/api
+EnvironmentFile=/etc/echo/database.env
+EnvironmentFile=/etc/echo/token.env
+EnvironmentFile=-/etc/echo/api.env
+EnvironmentFile=-/etc/echo/api-public.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/bin/sh -c 'exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.notify run'
+RuntimeMaxSec=10min
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=512M
+TasksMax=100

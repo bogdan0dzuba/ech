@@ -9,6 +9,7 @@ from echo_api.gateway import get_gateway
 from echo_api.main import app
 
 TABLES = (
+    "notify_tg_update, notify_message, notify_link_code, notify_chat, "
     "platform_audit_log, platform_secret, publication, article_variant, article, audit_log, "
     "consent, membership, user_session, oauth_nonce, connection, site, site_probe, brief, app_user, client"
 )
@@ -53,3 +54,19 @@ def gw():
 @pytest.fixture
 def web(db, gw):
     return TestClient(app, follow_redirects=False)
+
+
+@pytest.fixture
+def tg():
+    """Поддельный Telegram для тестов бота уведомлений: настоящих запросов нет."""
+    from notify_support import FakeTelegram
+
+    return FakeTelegram()
+
+
+@pytest.fixture
+def bot(db, tg):
+    """Бот уведомлений настроен (токен в базе зашифрован, webhook установлен поддельным Telegram)."""
+    from notify_support import configure_bot
+
+    return configure_bot(db, tg)

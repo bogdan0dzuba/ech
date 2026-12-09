@@ -125,6 +125,8 @@ def test_route_matrix_anonymous_client_admin(admin, db, gw, fetcher):
     assert set(routes) == {
         ("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"),
         ("/api/admin/ai-keys/{key_id}", "DELETE"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
+        ("/api/admin/telegram-bot", "GET"), ("/api/admin/telegram-bot", "PUT"),  # бот уведомлений (решение 51)
+        ("/api/admin/telegram-bot", "DELETE"),
     }, "новый маршрут админки: добавьте его в матрицу и в тест"
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)

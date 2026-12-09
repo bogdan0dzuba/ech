@@ -1,0 +1,149 @@
+"""API кабинета для бота уведомлений Telegram (/api/notify/*, решение 51, docs/TELEGRAM-NOTIFY.md).
+
+Только владелец клиента (зависимость owner), клиент берется из сессии, не из запроса; чат другого клиента: 404.
+Каждое изменение пишется в audit_log клиента. Токена бота здесь нет: клиент видит только имя бота.
+"""
+import uuid
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, StrictBool, StrictStr
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api.api_routes import Current, owner
+from echo_api.database import get_db
+from echo_api.models import NotifyChat, now
+from echo_api.notify import bot as bot_mod
+from echo_api.notify import link
+from echo_api.notify.digest import KINDS, SLOTS
+from echo_api.publishing.content import audit as client_audit
+
+router = APIRouter(prefix="/api/notify/telegram")
+FREQUENCIES = tuple(SLOTS)
+UNAVAILABLE_KINDS = ("positions",)  # нет сборщика позиций: галочку выбрать нельзя (нет данных, а не ноль)
+BLOCKED_STATES = ("blocked",)
+
+
+class CodeIn(BaseModel):
+    purpose: Literal["private", "group", "channel"]
+
+
+class ChatPatch(BaseModel):
+    frequency: Optional[Literal["daily1", "daily2", "daily3", "weekly"]] = None
+    kinds: Optional[list[StrictStr]] = None
+    paused: Optional[StrictBool] = None
+
+
+def _error(code: str, status: int = 400, **headers) -> JSONResponse:
+    return JSONResponse({"error": code}, status_code=status, headers=headers or None)
+
+
+def chat_view(chat: NotifyChat) -> dict:
+    return {
+        "id": str(chat.id),
+        "chat_type": chat.chat_type,
+        "title": chat.title,
+        "status": chat.status,
+        "status_reason": chat.status_reason,
+        "needs_relink": chat.status in ("blocked", "stopped"),  # вернуть можно только новым кодом
+        "frequency": chat.frequency,
+        "kinds": list(chat.kinds or []),
+        "consent_at": chat.consent_at.isoformat() if chat.consent_at else None,
+        "paused": chat.paused_at is not None,
+        "paused_at": chat.paused_at.isoformat() if chat.paused_at else None,
+        "linked_at": chat.linked_at.isoformat(),
+        "last_sent_at": chat.last_sent_at.isoformat() if chat.last_sent_at else None,
+    }
+
+
+def _chat(db: Session, cur: Current, chat_id: str, lock: bool = False) -> NotifyChat:
+    """Чат только своего клиента и не отвязанный: иначе 404 (чужой чат неотличим от несуществующего)."""
+    try:
+        cid = uuid.UUID(chat_id)
+    except ValueError:
+        raise HTTPException(404, "not_found") from None
+    query = select(NotifyChat).where(NotifyChat.id == cid, NotifyChat.client_id == cur.client.id,
+                                     NotifyChat.status != "unlinked")
+    chat = db.scalar(query.with_for_update() if lock else query)
+    if chat is None:
+        raise HTTPException(404, "not_found")
+    return chat
+
+
+@router.get("")
+def overview(cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == cur.client.id, NotifyChat.status != "unlinked")
+                       .order_by(NotifyChat.linked_at, NotifyChat.id))
+    bot = bot_mod.bot_username(db)
+    return {
+        "configured": bot is not None,
+        "bot": bot,
+        "frequencies": list(FREQUENCIES),
+        "kinds": [{"kind": k, "available": True} for k in KINDS]
+        + [{"kind": k, "available": False} for k in UNAVAILABLE_KINDS],
+        "max_chats": link.MAX_CHATS,
+        "chats": [chat_view(c) for c in chats],
+    }
+
+
+@router.post("/codes", status_code=201)
+def new_code(body: CodeIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    bot = bot_mod.bot_username(db)
+    if bot is None:
+        return _error("bot_not_configured", 409)
+    try:
+        issued = link.issue(db, cur.client.id, cur.user, body.purpose, bot)
+    except link.LinkError as e:
+        db.rollback()
+        if e.code == "rate_limited":
+            return _error("rate_limited", 429, **{"Retry-After": "3600"})
+        return _error(e.code, 409)
+    db.commit()
+    return issued
+
+
+@router.patch("/chats/{chat_id}")
+def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    chat = _chat(db, cur, chat_id, lock=True)
+    moment = now()
+    detail: dict = {}
+    if body.kinds is not None:
+        kinds = list(dict.fromkeys(body.kinds))
+        if any(k in UNAVAILABLE_KINDS for k in kinds):
+            db.rollback()
+            return _error("kind_unavailable")
+        if any(k not in KINDS for k in kinds):
+            db.rollback()
+            return _error("invalid_request")
+        if kinds != list(chat.kinds or []):
+            chat.kinds = kinds
+            detail["kinds"] = kinds
+        if kinds and chat.consent_at is None:  # первое сохранение с непустым выбором = согласие на отправку в чат
+            chat.consent_at, chat.consent_by = moment, cur.user.id
+            detail["consent"] = True
+    if body.frequency is not None and body.frequency != chat.frequency:
+        chat.frequency = body.frequency
+        detail["frequency"] = body.frequency
+    if body.paused is not None and body.paused != (chat.paused_at is not None):
+        chat.paused_at = moment if body.paused else None
+        detail["paused"] = body.paused
+        if body.paused:
+            link.cancel_pending(db, [chat.id], "paused")
+    if detail:
+        client_audit(db, cur.client.id, "notify.settings", role="client", user_id=cur.user.id, object_id=chat.id,
+                     now=moment, **detail)
+    db.commit()
+    return chat_view(chat)
+
+
+@router.delete("/chats/{chat_id}", status_code=204)
+def unlink_chat(chat_id: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Отвязать: unlinked, неотправленные сводки cancelled. В чат ничего не пишется."""
+    chat = _chat(db, cur, chat_id, lock=True)
+    chat.status, chat.status_reason = "unlinked", "unlinked"
+    link.cancel_pending(db, [chat.id], "unlinked")
+    client_audit(db, cur.client.id, "notify.unlink", role="client", user_id=cur.user.id, object_id=chat.id, now=now())
+    db.commit()
+    return Response(status_code=204)

@@ -11,3 +11,9 @@ export async function beginConnect(api: Api): Promise<void> {
   const url = await api.startConnect();
   window.location.assign(url);
 }
+
+/** Привязка Яндекс ID к аккаунту (настройки): сервер отдает адрес Яндекса, возврат на /settings?linked=yandex или ?link_error=. */
+export async function beginLink(api: Api): Promise<void> {
+  const url = await api.linkYandex();
+  window.location.assign(url);
+}

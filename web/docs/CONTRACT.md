@@ -7,8 +7,13 @@
 |---|---|---|---|
 | POST /auth/yandex/start, тело `{"consent": true}` | вход | `{"url": "<адрес Яндекса>"}`, кабинет переходит по нему (только https и домены Яндекса) | описан (PR 77) |
 | GET /auth/yandex/callback | вход | редирект на ECHO_APP_ORIGIN, при ошибке `?auth_error=<код>`: denied, oauth_failed, signup_closed, disabled | описан (PR 77) |
+| GET /auth/methods | вход, настройки | `{"yandex": true, "email": boolean}`; email=false или ошибка сети: форма почты скрыта | решение владельца |
+| POST /auth/email/start, тело `{"email", "consent": true}` | вход | `{"sent": true, "resend_after": 60, "expires_in": 900}`; 400 consent_required, 422 bad_email, 404 email_login_disabled, 429 rate_limited (`retry_after`, секунды) | решение владельца |
+| POST /auth/email/verify, тело `{"code"}` | вход | `{"ok": true}` и cookie сессии; 400 bad_code (`attempts_left`), 400 code_expired, 403 signup_closed, 403 disabled, 403 use_yandex (super_admin входит только через Яндекс ID), 404 email_login_disabled, 429 rate_limited (и при вводе: 20 неверных попыток на адрес в сутки) | решение владельца |
+| POST /api/account/email/start, `/verify` | настройки | то же для привязки почты; verify отдает `{"ok": true, "merged": boolean}`; 409 same_email, 409 merge_needs_support, 403 reauth_required на start (позже 10 минут после входа) | решение владельца |
+| POST /api/account/yandex/link | настройки | `{"url"}` Яндекса; возврат на `/settings?linked=yandex[&merged=1]` или `?link_error=denied\|already_linked\|merge_needs_support\|session_expired\|oauth_failed\|disabled`; 409 already_linked, 403 reauth_required | решение владельца |
 | POST /auth/logout | выход | 204 или JSON | описан |
-| GET /api/me | все | `Me`: `user`, `client`, `platform_role`, `membership_role`, `connections[]` (статусы connected, action_required, revoked), `site`. Клиент принимает и форму PR 77 (роли внутри user и client) | реализован (PR 77, форма из PR 82) |
+| GET /api/me | все | `Me`: `user` (`yandex_login` и `email` могут быть null, `yandex_linked`), `client`, `platform_role`, `membership_role`, `connections[]` (статусы connected, action_required, revoked), `site`. Клиент принимает и форму PR 77 (роли внутри user и client) | реализован (PR 77, форма из PR 82) |
 | POST /api/connections/yandex/start | настройки, мастер | `{"url"}` Яндекса, возврат на `/?connected=1` или `/?connect_error=denied\|scopes_missing\|session_expired\|storage\|oauth_failed`. Только владелец | PR 82 |
 | POST /api/connections/yandex/discover | мастер | `{metrika, webmaster}`, у каждого `status` ok, none, error; `error` это код (token_rejected, unavailable), `items[].suggested` совпадает с сайтом клиента. 409 not_connected, reconnect_needed; 503 yandex_unavailable, storage_unavailable | PR 82 |
 | PUT /api/site | мастер | тело `SiteInput`, ответ `Site` | описан, **поля предложены** |

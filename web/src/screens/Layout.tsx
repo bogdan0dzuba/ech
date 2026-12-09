@@ -128,7 +128,7 @@ export default function Layout() {
         <Nav />
         <div style={{ marginTop: "auto" }} className="stack" >
           {IS_MOCK && <DemoTag label="Демо-режим" />}
-          <span className="xs muted">{me.user.display_name} · {me.user.yandex_login}</span>
+          <span className="xs muted">{[me.user.display_name, me.user.yandex_login ?? me.user.email].filter(Boolean).join(" · ")}</span>
           <button className="btn sm" onClick={() => void signOut()}>
             Выйти
           </button>

@@ -34,12 +34,14 @@ class Settings:
     owner_login: str = ""  # Яндекс-логин владельца: его клиент называется «Echo AI» (решение 28, Issue #70)
     owner_login_sha256: str = ""  # хэш логина владельца из кода, если переменной нет (решение 53)
     owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
+    email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
 
 
 def get_settings() -> Settings:
     signup = os.getenv("ECHO_SIGNUP", "closed").strip().lower()
     if signup not in ("open", "allowlist", "closed"):
         signup = "closed"  # неверное значение не должно открывать регистрацию
+    # логины Яндекса и адреса почты (с @) через запятую
     allowlist = frozenset(
         x.strip().lower() for x in os.getenv("ECHO_SIGNUP_ALLOWLIST", "").split(",") if x.strip()
     )
@@ -57,4 +59,5 @@ def get_settings() -> Settings:
         owner_login="" if env_owner == OWNER_OFF else normalize_login(env_owner),
         owner_login_sha256="" if env_owner else OWNER_YANDEX_LOGIN_SHA256,
         owner_login_source="off" if env_owner == OWNER_OFF else "env" if env_owner else "code",
+        email_login=os.getenv("ECHO_EMAIL_LOGIN", "on").strip().lower() != "off",
     )

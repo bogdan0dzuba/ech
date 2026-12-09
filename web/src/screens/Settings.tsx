@@ -1,12 +1,13 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { beginConnect } from "../auth/login";
+import { EmailCodeForm } from "../auth/EmailCodeForm";
+import { beginConnect, beginLink } from "../auth/login";
 import { isOwner } from "../roles";
 import { useMe, useSession } from "../auth/session";
-import { errorText } from "../errors";
+import { emailErrorText, errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
-import { yandex } from "../setup";
+import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
@@ -20,6 +21,52 @@ export default function Settings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [emailDone, setEmailDone] = useState<string | null>(null);
+  // Почту можно привязать, только если вход по почте включен на сервере (иначе код не придет).
+  const [emailOn, setEmailOn] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void api.authMethods().then((m) => alive && setEmailOn(m.email));
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+  // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
+  const [params, setParams] = useSearchParams();
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    const err = params.get("link_error");
+    if (params.get("linked") === "yandex" && params.get("merged") === "1") {
+      setNotice({
+        ok: true,
+        text: "Этот Яндекс ID уже был в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой аккаунт удален. Если входили по почте, привяжите почту здесь заново.",
+      });
+      void refresh();
+    } else if (params.get("linked") === "yandex") {
+      setNotice({ ok: true, text: "Яндекс ID привязан к аккаунту. Теперь можно входить через него." });
+      void refresh();
+    } else if (err) setNotice({ ok: false, text: linkErrorText(err) ?? "" });
+    else return;
+    const rest = new URLSearchParams(params);
+    rest.delete("linked");
+    rest.delete("link_error");
+    rest.delete("merged");
+    setParams(rest, { replace: true });
+  }, [params, setParams, refresh]);
+
+  async function linkYandex() {
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      await beginLink(api);
+    } catch (e) {
+      setLinkError(emailErrorText(e));
+      setLinkBusy(false);
+    }
+  }
   const active = ya?.status === "connected" || ya?.status === "action_required" || ya?.status === "error";
 
   async function reconnect() {
@@ -49,15 +96,68 @@ export default function Settings() {
   return (
     <>
       <PageHead title="Настройки" sub="Аккаунт и подключения." />
+      {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="acc-h">
         <div className="panel-title">
           <h2 id="acc-h">Аккаунт</h2>
         </div>
         <dl className="stack small" style={{ margin: 0 }}>
           <div><dt className="muted">Имя</dt><dd style={{ margin: 0 }}>{me.user.display_name}</dd></div>
-          <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login}</dd></div>
+          <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
+          <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
           <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client.name}</dd></div>
         </dl>
+      </section>
+      <section className="card stack" aria-labelledby="login-h">
+        <div className="panel-title">
+          <h2 id="login-h">Способы входа</h2>
+        </div>
+        <p className="small muted">Входите тем способом, которым регистрировались: иначе получится второй аккаунт. Привяжите второй способ, и войти можно будет любым.</p>
+        <div className="row-between">
+          <div>
+            <b>Яндекс ID</b>
+            <p className="small muted">{me.user.yandex_linked ? `Привязан${me.user.yandex_login ? `: ${me.user.yandex_login}` : ""}` : "Не привязан"}</p>
+          </div>
+          {!me.user.yandex_linked && (
+            <button className="btn" onClick={() => void linkYandex()} disabled={linkBusy}>
+              {linkBusy ? "Переходим в Яндекс…" : "Привязать Яндекс ID"}
+            </button>
+          )}
+        </div>
+        {linkError && <Banner kind="crit">{linkError}</Banner>}
+        <div className="row-between">
+          <div>
+            <b>Почта</b>
+            <p className="small muted">{me.user.email ? `Привязана: ${me.user.email}` : "Не привязана"}</p>
+          </div>
+          {!emailOpen && emailOn && (
+            <button className="btn" onClick={() => { setEmailOpen(true); setEmailDone(null); }}>
+              {me.user.email ? "Сменить почту" : "Привязать почту"}
+            </button>
+          )}
+        </div>
+        {emailDone && <Banner kind="info">{emailDone}</Banner>}
+        {emailOpen && emailOn && (
+          <EmailCodeForm
+            idp="acc"
+            startLabel="Получить код"
+            submitLabel="Подтвердить почту"
+            onCancel={() => setEmailOpen(false)}
+            onStart={(email) => api.startAccountEmail(email)}
+            onVerify={async (code) => {
+              const r = await api.verifyAccountEmail(code);
+              setEmailOpen(false);
+              setEmailDone(
+                r.merged
+                  ? "Эта почта была в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой удален. Если входили через Яндекс, привяжите его здесь заново."
+                  : "Почта привязана.",
+              );
+              await refresh();
+            }}
+          >
+            <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
+          </EmailCodeForm>
+        )}
       </section>
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">
@@ -68,6 +168,7 @@ export default function Settings() {
           Права: {ya && ya.scopes.length ? ya.scopes.join(", ") : "нет данных"}. Обновлено: {fmtDate(ya?.updated_at)}. Проверка доступа: {fmtDate(ya?.checked_at)}.
         </p>
         {error && <Banner kind="crit">{error}</Banner>}
+        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
         {!owner && <Banner kind="info">Подключение Яндекса меняет только владелец клиента.</Banner>}
         {owner && !confirm && (
           <div className="row">

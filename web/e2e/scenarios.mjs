@@ -26,6 +26,47 @@ export const scenarios = {
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
+  async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
+    // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках
+    await go("/?mock=fresh&mock_login=0");
+    await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
+    await page.getByRole("button", { name: "Получить код" }).waitFor();
+    await noOverflow("вход по почте");
+    await noYo("вход по почте");
+    await shot("1b-login-email");
+    await page.getByLabel("Почта").fill("ivan@example.ru");
+    await page.getByRole("button", { name: "Получить код" }).click();
+    check(await page.getByText("Без согласия войти нельзя.").isVisible(), "без согласия код не запрашивается");
+    await page.getByRole("checkbox").check();
+    await page.getByRole("button", { name: "Получить код" }).click();
+    await page.getByLabel("Код из письма").waitFor();
+    await noOverflow("ввод кода");
+    await noYo("ввод кода");
+    await page.getByLabel("Код из письма").fill("111111");
+    await page.getByRole("button", { name: "Войти", exact: true }).click();
+    await page.getByText(/Осталось 4 попытки/).waitFor();
+    await page.getByLabel("Код из письма").fill("123456");
+    await page.getByRole("button", { name: "Войти", exact: true }).click();
+    await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
+    check(await page.getByText("Вы вошли как ivan@example.ru").isVisible(), "шаг входа: почта");
+    check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
+    await noYo("обзор по почте");
+    await go("/settings");
+    await page.getByRole("heading", { name: "Способы входа" }).waitFor();
+    await noYo("настройки по почте");
+    await shot("3b-settings-email");
+    await page.getByRole("button", { name: "Привязать Яндекс ID" }).click();
+    await page.getByText(/Яндекс ID привязан к аккаунту/).waitFor();
+    check(!page.url().includes("linked="), "параметр linked убран из адреса");
+    check((await page.getByRole("button", { name: "Привязать Яндекс ID" }).count()) === 0, "после привязки кнопки нет");
+  },
+  async loginEmailOff({ page, check, go, noYo }) {
+    await go("/?mock=fresh&mock_login=0&mock_email=0");
+    await page.getByRole("heading", { name: "Вход в кабинет" }).waitFor();
+    await page.getByRole("button", { name: "Войти через Яндекс ID" }).waitFor();
+    check((await page.getByRole("button", { name: "Получить код" }).count()) === 0, "почта выключена: формы нет");
+    await noYo("вход без почты");
+  },
   async expired({ page, check, go, noOverflow, noYo, shot, start }) {
     // Issue #111: доступ к Яндексу перестал работать, плашка на всех экранах, кнопка ведет к подключению
     await start("expired");

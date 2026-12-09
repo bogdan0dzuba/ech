@@ -40,7 +40,12 @@ export interface Site {
  * Клиент (src/api/client.ts) принимает и форму из PR 77 (роли внутри user и client) и приводит ее к этой.
  */
 export interface Me {
-  user: { id: string; display_name: string; yandex_login: string };
+  /**
+   * yandex_login: null у пользователя, который вошел по почте и не привязал Яндекс ID.
+   * email: null у пользователя, который вошел через Яндекс и не привязал почту.
+   * yandex_linked: к аккаунту привязан Яндекс ID для входа.
+   */
+  user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
   platform_role: PlatformRole;
   /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
@@ -208,6 +213,16 @@ export interface AiKeyCheck {
   models: string[];
 }
 
+/** GET /auth/methods: какие способы входа включены на сервере. */
+export interface AuthMethods {
+  yandex: boolean;
+  email: boolean;
+}
+/** Ответ на запрос кода из письма: через сколько секунд можно запросить новый код и сколько секунд код действует. */
+export interface EmailCodeSent {
+  resend_after: number;
+  expires_in: number;
+}
 /** Админка: админы и регистрация (только super_admin). Логин сервер нормализует сам: интерфейс только обрезает пробелы. */
 export interface AdminUser {
   id: string;
@@ -272,6 +287,18 @@ export interface SignupSettings {
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
+  /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */
+  authMethods(): Promise<AuthMethods>;
+  /** POST /auth/email/start с согласием: сервер отправляет код на почту и ставит cookie потока. Ответ одинаковый для нового и существующего адреса. */
+  startEmailLogin(email: string): Promise<EmailCodeSent>;
+  /** POST /auth/email/verify: код из письма, тот же браузер. После успеха сервер ставит cookie сессии. */
+  verifyEmailLogin(code: string): Promise<void>;
+  /** POST /api/account/email/start: код на новую почту вошедшего пользователя. */
+  startAccountEmail(email: string): Promise<EmailCodeSent>;
+  /** POST /api/account/email/verify: merged=true, если аккаунты объединены. */
+  verifyAccountEmail(code: string): Promise<{ merged: boolean }>;
+  /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
+  linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
   logout(): Promise<void>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
@@ -318,10 +345,17 @@ export interface Api {
   removeSignupLogin(id: string): Promise<void>;
 }
 
+/** Дополнительные числа из тела ошибки: bad_code несет attempts_left, rate_limited несет retry_after (секунды). */
+export interface ApiErrorData {
+  attempts_left?: number;
+  retry_after?: number;
+}
+
 export class ApiRequestError extends Error {
   constructor(
     public code: string,
     public status: number,
+    public data: ApiErrorData = {},
   ) {
     super(code);
   }

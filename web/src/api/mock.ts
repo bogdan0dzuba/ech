@@ -2,6 +2,9 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
+// Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
+// Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
+// Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
 // Ключи ИИ (админка): admin и staff читают и проверяют, менять может только admin (staff получает 403 super_admin_only); остальные получают 403 admin_only.
 // «Команда» работает только в сценарии admin; остальные получают 403 super_admin_only.
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
@@ -49,10 +52,16 @@ interface State {
   articles: ArticleDetail[];
   aiKeys: AiKey[];
   reauth: boolean;
+  /** Кто вошел: почта (если привязана) и привязан ли Яндекс ID. */
+  account: { email: string | null; yandexLinked: boolean };
+  /** Адрес, на который «отправлен» код, и сколько попыток осталось. */
+  pendingEmail: { email: string; attempts: number; account: boolean } | null;
   admins: AdminUser[];
   invites: AdminInvite[];
   signup: Omit<SignupSettings, "fresh_until">;
 }
+const DEMO_CODE = "123456";
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MOCK_MODELS = ["gpt-4o-mini", "gpt-4o", "deepseek-chat", "llama-3.3-70b-instruct", "qwen2.5-72b-instruct"];
 const aiKeysInitial = (): AiKey[] => [
@@ -186,6 +195,8 @@ function initial(scenario: MockScenario): State {
     articles: articles(),
     aiKeys: scenario === "admin" || scenario === "staff" ? aiKeysInitial() : [],
     reauth: false,
+    account: { email: null, yandexLinked: true },
+    pendingEmail: null,
     admins: adminsInitial(),
     invites: invitesInitial(),
     signup: signupInitial(),
@@ -244,6 +255,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   for (const u of state.admins) u.sections ??= u.platform_role === "super_admin" ? [...ALL_SECTIONS] : SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key);
   state.invites ??= invitesInitial();
   state.signup ??= signupInitial();
+  state.account ??= { email: null, yandexLinked: true };
+  state.pendingEmail ??= null;
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -251,6 +264,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (params.get("mock_reauth") !== "1") state.reauth = false;
     // Новый вход через Яндекс выдает права заново, но только если входили не мы в этой же сессии.
     // Сценарий expired показывает плашку и после входа (на сервере вход того же аккаунта подключение лечит).
+    if (!state.signedIn) state.account = { email: null, yandexLinked: true };
     if (!state.signedIn && state.scenario !== "expired") state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
     state.signedIn = true;
   }
@@ -284,13 +298,75 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     for (const x of state.aiKeys) x.is_primary = x.id === id;
   };
 
+  const emailMethods = params.get("mock_email") !== "0";
+  const startCode = async (email: string, forAccount: boolean) => {
+    await delay(150);
+    if (!emailMethods) throw new ApiRequestError("email_login_disabled", 404);
+    if (!EMAIL_RE.test(email)) throw new ApiRequestError("bad_email", 422);
+    if (/ratelimited/.test(email)) throw new ApiRequestError("rate_limited", 429, { retry_after: 30 });
+    if (forAccount && email.toLowerCase() === state.account.email) throw new ApiRequestError("same_email", 409);
+    state.pendingEmail = { email: email.toLowerCase(), attempts: 5, account: forAccount };
+    save();
+    return { resend_after: 60, expires_in: 900 };
+  };
+  const checkCode = async (code: string, forAccount: boolean) => {
+    await delay(150);
+    const p = state.pendingEmail;
+    if (!p || p.account !== forAccount) throw new ApiRequestError("code_expired", 400);
+    if (code !== DEMO_CODE) {
+      p.attempts -= 1;
+      if (p.attempts <= 0) {
+        state.pendingEmail = null;
+        save();
+        throw new ApiRequestError("code_expired", 400);
+      }
+      save();
+      throw new ApiRequestError("bad_code", 400, { attempts_left: p.attempts });
+    }
+    state.pendingEmail = null;
+    return p.email;
+  };
+
   return {
     startLogin: async () => `${location.origin}/?mock_login=1`,
+    authMethods: async () => {
+      await delay(80);
+      return { yandex: true, email: emailMethods };
+    },
+    startEmailLogin: (email: string) => startCode(email, false),
+    async verifyEmailLogin(code: string) {
+      const email = await checkCode(code, false);
+      state.signedIn = true;
+      state.account = { email, yandexLinked: false };
+      // Вошли по почте: Метрика и Вебмастер еще не подключены.
+      state.connection = { provider: "yandex", status: "not_connected", scopes: [], updated_at: null };
+      save();
+    },
+    startAccountEmail(email: string) {
+      need();
+      return startCode(email, true);
+    },
+    async verifyAccountEmail(code: string) {
+      need();
+      const email = await checkCode(code, true);
+      if (/^taken@/.test(email)) throw new ApiRequestError("merge_needs_support", 409);
+      state.account.email = email;
+      save();
+      return { merged: /^merge@/.test(email) };
+    },
+    async linkYandex() {
+      need();
+      await delay(100);
+      if (state.account.yandexLinked) throw new ApiRequestError("already_linked", 409);
+      state.account.yandexLinked = true;
+      save();
+      return `${location.origin}/settings?linked=yandex`;
+    },
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
       return {
-        user: { id: "u1", display_name: "Иван Петров", yandex_login: "ivan.petrov" },
+        user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: "c1", name: "ВентПром", slug: "ventprom" },
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",

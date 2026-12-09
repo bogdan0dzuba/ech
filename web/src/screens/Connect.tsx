@@ -11,7 +11,7 @@ import { errorText, sourceErrorText } from "../errors";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
-import { yandex } from "../setup";
+import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 
 const STEPS = [
@@ -269,6 +269,12 @@ function ConnectWizard() {
             <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api).catch((e) => setSaveError(errorText(e)))}>
               Подключить Яндекс
             </button>
+            {needsYandexHint(me) && (
+              <>
+                <br />
+                {EMAIL_USER_YANDEX_HINT}
+              </>
+            )}
           </Banner>
         )}
 

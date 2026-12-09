@@ -1,26 +1,58 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api } from "../api/types";
+import { ApiRequestError, type Api, type Me } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Login from "./Login";
 
-const api = { me: vi.fn().mockResolvedValue(null), startLogin: () => Promise.resolve("https://oauth.yandex.ru/authorize?x=1") } as unknown as Api;
+const emailMe: Me = {
+  user: { id: "u", display_name: "Иван", yandex_login: null, email: "ivan@example.ru", yandex_linked: false },
+  client: { id: "c", name: "К", slug: "k" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [],
+  site: null,
+};
 const assign = vi.fn();
+let api: Record<string, ReturnType<typeof vi.fn>>;
 
-async function setup(path = "/login") {
+function makeApi(over: Record<string, unknown> = {}) {
+  return {
+    me: vi.fn().mockResolvedValue(null),
+    startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1"),
+    authMethods: vi.fn().mockResolvedValue({ yandex: true, email: true }),
+    startEmailLogin: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
+    verifyEmailLogin: vi.fn().mockResolvedValue(undefined),
+    ...over,
+  };
+}
+
+async function setup(path = "/login", over: Record<string, unknown> = {}) {
+  api = makeApi(over);
   render(
-    <ApiProvider api={api}>
+    <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
         <MemoryRouter initialEntries={[path]}>
-          <Login />
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/" element={<span>главная</span>} />
+          </Routes>
         </MemoryRouter>
       </SessionProvider>
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: "Вход в кабинет" });
+}
+
+async function toCodeStep(user: ReturnType<typeof userEvent.setup> = userEvent.setup()) {
+  await screen.findByRole("button", { name: "Получить код" });
+  await user.click(screen.getByRole("checkbox"));
+  await user.type(screen.getByLabelText("Почта"), "ivan@example.ru");
+  await user.click(screen.getByRole("button", { name: "Получить код" }));
+  await screen.findByLabelText("Код из письма");
 }
 
 describe("экран входа", () => {
@@ -52,5 +84,140 @@ describe("экран входа", () => {
   it("незнакомый код показывается как есть", async () => {
     await setup("/login?auth_error=weird_code");
     expect(screen.getByRole("alert").textContent).toContain("weird_code");
+  });
+
+  it("email=false: формы почты нет, остается только Яндекс", async () => {
+    await setup("/login", { authMethods: vi.fn().mockResolvedValue({ yandex: true, email: false }) });
+    await waitFor(() => expect(api.authMethods).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Получить код" })).toBeNull();
+    expect(screen.queryByText("или по почте")).toBeNull();
+    expect(screen.getByRole("button", { name: "Войти через Яндекс ID" })).toBeTruthy();
+    expect(screen.getByText(/Через Яндекс мы просим логин, имя и права/).textContent).not.toContain("По почте");
+  });
+
+  it("ошибка сети при запросе способов: только Яндекс", async () => {
+    await setup("/login", { authMethods: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    await waitFor(() => expect(api.authMethods).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Получить код" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Войти через Яндекс ID" })).toBeTruthy();
+  });
+
+  it("почта включена: видны оба способа, пояснения и точная фраза про данные", async () => {
+    await setup();
+    await screen.findByRole("button", { name: "Получить код" });
+    expect(screen.getByText("или по почте")).toBeTruthy();
+    expect(screen.getByText(/Метрику и Вебмастер подключают через Яндекс ID/)).toBeTruthy();
+    expect(screen.getByText(/Уже регистрировались\? Входите тем же способом/)).toBeTruthy();
+    expect(screen.getByText(/По почте просим только адрес/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Почту и телефон не запрашиваем");
+    expect(document.body.textContent).not.toMatch(/[ёЁ]/);
+  });
+
+  it("получить код без согласия нельзя: запрос не уходит", async () => {
+    await setup();
+    await screen.findByRole("button", { name: "Получить код" });
+    await userEvent.type(screen.getByLabelText("Почта"), "ivan@example.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
+    expect(api.startEmailLogin).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("согласия");
+  });
+
+  it("плохой адрес отсекается до запроса", async () => {
+    await setup();
+    await screen.findByRole("button", { name: "Получить код" });
+    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.type(screen.getByLabelText("Почта"), "не-почта");
+    await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
+    expect(api.startEmailLogin).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("адрес почты");
+  });
+
+  it("шаги: адрес, потом код; «Изменить почту» возвращает к адресу, отсчет блокирует повтор", async () => {
+    await setup();
+    await toCodeStep();
+    // письмо уходит не на любой адрес (закрытая регистрация), поэтому не «отправили», а «если можно войти»
+    expect(screen.getByRole("status").textContent).toMatch(/^Если по адресу ivan@example\.ru можно войти, код придет/);
+    expect(api.startEmailLogin).toHaveBeenCalledWith("ivan@example.ru");
+    const code = screen.getByLabelText("Код из письма") as HTMLInputElement;
+    expect(code.getAttribute("inputmode")).toBe("numeric");
+    expect(code.getAttribute("autocomplete")).toBe("one-time-code");
+    await userEvent.type(code, "12a34b5678");
+    expect(code.value).toBe("123456");
+    const again = screen.getByRole("button", { name: /Отправить код еще раз/ }) as HTMLButtonElement;
+    expect(again.disabled).toBe(true);
+    expect(again.textContent).toContain("60 с");
+    expect(screen.getByText(/проверьте папку «Спам»/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Изменить почту" }));
+    expect((screen.getByLabelText("Почта") as HTMLInputElement).value).toBe("ivan@example.ru");
+    expect(screen.queryByLabelText("Код из письма")).toBeNull();
+  });
+
+  it("обратный отсчет доходит до нуля и открывает повторную отправку", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await setup();
+      await toCodeStep(user);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(61_000);
+      });
+      const again = screen.getByRole("button", { name: "Отправить код еще раз" }) as HTMLButtonElement;
+      expect(again.disabled).toBe(false);
+      await user.click(again);
+      expect(api.startEmailLogin).toHaveBeenCalledTimes(2);
+      expect((screen.getByRole("button", { name: /Отправить код еще раз/ }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bad_code: показывает, сколько попыток осталось, и очищает поле", async () => {
+    await setup("/login", { verifyEmailLogin: vi.fn().mockRejectedValue(new ApiRequestError("bad_code", 400, { attempts_left: 2 })) });
+    await toCodeStep();
+    await userEvent.type(screen.getByLabelText("Код из письма"), "111111");
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Осталось 2 попытки"));
+    expect((screen.getByLabelText("Код из письма") as HTMLInputElement).value).toBe("");
+  });
+
+  it("code_expired: предлагает запросить новый код", async () => {
+    await setup("/login", { verifyEmailLogin: vi.fn().mockRejectedValue(new ApiRequestError("code_expired", 400)) });
+    await toCodeStep();
+    await userEvent.type(screen.getByLabelText("Код из письма"), "111111");
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Запросите новый код"));
+  });
+
+  it("rate_limited при запросе кода: текст с временем и отсчетом", async () => {
+    await setup("/login", { startEmailLogin: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429, { retry_after: 45 })) });
+    await screen.findByRole("button", { name: "Получить код" });
+    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.type(screen.getByLabelText("Почта"), "ivan@example.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("через 45 секунд"));
+    expect(screen.queryByLabelText("Код из письма")).toBeNull();
+  });
+
+  it.each([
+    ["signup_closed", 403, "Регистрация сейчас закрыта"],
+    ["disabled", 403, "аккаунт отключен"],
+    ["email_login_disabled", 404, "Вход по почте сейчас выключен"],
+  ])("ошибка проверки кода %s понятным текстом", async (c, status, text) => {
+    await setup("/login", { verifyEmailLogin: vi.fn().mockRejectedValue(new ApiRequestError(c, status)) });
+    await toCodeStep();
+    await userEvent.type(screen.getByLabelText("Код из письма"), "111111");
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(text));
+  });
+
+  it("верный код: перечитывает сессию и уходит на главную", async () => {
+    await setup();
+    api.me.mockResolvedValue(emailMe);
+    await toCodeStep();
+    await userEvent.type(screen.getByLabelText("Код из письма"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    expect(await screen.findByText("главная")).toBeTruthy();
+    expect(api.verifyEmailLogin).toHaveBeenCalledWith("123456");
+    expect(api.me.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

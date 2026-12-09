@@ -12,6 +12,9 @@ import os
 import stat
 
 
+_LIMIT = 65536  # байт в значении, без завершающего перевода строки
+
+
 class SecretError(RuntimeError):
     pass
 
@@ -39,17 +42,17 @@ class FileSource:
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.geteuid() or info.st_size > 65536:
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.geteuid() or info.st_size > _LIMIT + 2:
                 raise SecretError('Небезопасный файл секрета')
             with os.fdopen(fd, 'rb') as stream:
                 fd = None
-                raw = stream.read(65537)
-            if len(raw) > 65536:
-                raise SecretError('Небезопасный файл секрета')
+                raw = stream.read(_LIMIT + 3)
             if raw.endswith(b'\r\n'):
                 raw = raw[:-2]
             elif raw.endswith(b'\n'):
                 raw = raw[:-1]
+            if len(raw) > _LIMIT:
+                raise SecretError('Небезопасный файл секрета')
             return _value(raw.decode('utf-8'))
         except (OSError, UnicodeError, ValueError):
             raise SecretError('Файл секрета недоступен') from None

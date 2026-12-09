@@ -154,3 +154,7 @@ class MetrikaTests(unittest.TestCase):
             MetrikaClient(lambda: 'fake-token', transport).ensure_goal(1234, 'lead_submit')
         self.assertNotIn('fake-token', str(err.exception))
 
+    def test_non_dict_transport_reply_is_metrika_error(self):
+        for bad in (None, [], 'x'):
+            with self.assertRaises(MetrikaError, msg=repr(bad)):
+                MetrikaClient(lambda: 'fake-token', lambda *a: bad).ensure_goal(1234, 'lead_submit')

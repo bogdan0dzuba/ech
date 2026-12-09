@@ -54,6 +54,10 @@ class SecretTests(unittest.TestCase):
 
     def test_file_size_limit_in_bytes(self):
         self.assertEqual(len(self._read(b'a' * 65536)), 65536)
+        self.assertEqual(len(self._read(b'a' * 65536 + b'\n')), 65536)
+        self.assertEqual(len(self._read(b'a' * 65536 + b'\r\n')), 65536)
+        with self.assertRaises(SecretError):
+            self._read(b'a' * 65536 + b'\n\n')
         with self.assertRaises(SecretError):
             self._read(b'a' * 65537)
         # многобайтные символы считаются байтами

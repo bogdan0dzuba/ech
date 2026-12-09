@@ -58,7 +58,7 @@ def _matches(goal, name):
     if goal.get('type', 'action') != 'action':
         return False
     conditions = goal.get('conditions')
-    if conditions is None:
+    if conditions is None:  # ответ списка может не содержать условий: не считаем это расхождением
         return True
     return isinstance(conditions, list) and any(
         isinstance(c, dict) and c.get('type') == 'exact' and c.get('url') == name for c in conditions)
@@ -104,7 +104,7 @@ class MetrikaClient:
 
     def _find_goal(self, counter, name):
         reply = self.list_goals(counter)
-        goals = reply.get('goals')
+        goals = reply.get('goals') if isinstance(reply, dict) else None
         if not isinstance(goals, list):
             raise MetrikaError('Некорректный ответ')
         found = [g for g in goals if isinstance(g, dict) and g.get('name') == name]
@@ -138,5 +138,5 @@ class MetrikaClient:
                 if goal is None:
                     raise
                 return goal, False  # цель есть, но создали ли ее мы, неизвестно
-            created = reply.get('goal')
+            created = reply.get('goal') if isinstance(reply, dict) else None
             return (created if isinstance(created, dict) else {'name': name}), True

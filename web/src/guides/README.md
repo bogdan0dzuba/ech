@@ -35,4 +35,5 @@
 | wordpress.md | движок WordPress |
 | tilda.md | Тильда |
 | bitrix.md | Битрикс |
+| blog-subdomain.md | движок «другое»: блог на поддомене, который раздает Echo AI |
 | never-share.md | что нельзя передавать (показывается на каждом шаге доступа) |

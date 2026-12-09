@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useApi } from "../api/context";
 import { beginLogin } from "../auth/login";
 import type { AiKey } from "../api/types";
-import { AdminBadge, Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import {
   aiKeyErrorText,
@@ -332,14 +332,12 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
     <PageHead
       title="Ключи ИИ"
       sub="Ключ хранится на сервере зашифрованным и после сохранения не показывается. Чтобы заменить, вставьте новый."
-    >
-      <AdminBadge />
-    </PageHead>
+    />
   );
 
   if (load.status === "loading") {
     return (
-      <div className="admin-page stack-lg">
+      <div className="stack-lg">
         {head}
         <LoadingBlock rows={3} label="Загружаем ключи" />
       </div>
@@ -349,7 +347,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
     if (isAdminOnly(load.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(load.error)) return <SectionClosedNotice />;
     return (
-      <div className="admin-page stack-lg">
+      <div className="stack-lg">
         {head}
         <ErrorState title="Не удалось загрузить ключи" hint={aiKeyErrorText(load.error)} onRetry={reload} />
       </div>
@@ -358,7 +356,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
 
   const showCreate = canEdit && (items.length === 0 || adding);
   return (
-    <div className="admin-page stack-lg">
+    <div className="stack-lg">
       {head}
       {!canEdit && <Banner kind="info">Менять ключи может только суперадмин.</Banner>}
       {canEdit && reauth && (

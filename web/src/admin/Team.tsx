@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useApi } from "../api/context";
 import { beginLogin } from "../auth/login";
 import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
-import { AdminBadge, Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime, isReauth } from "./aiKeys";
 import {
@@ -284,14 +284,12 @@ export default function Team() {
   }
 
   const head = (
-    <PageHead title="Команда" sub="Кто может заходить в админку и кто может регистрироваться в кабинете. Раздел виден только суперадмину.">
-      <AdminBadge />
-    </PageHead>
+    <PageHead title="Команда" sub="Кто может заходить в админку и кто может регистрироваться в кабинете. Раздел виден только суперадмину." />
   );
 
   if (load.status === "loading") {
     return (
-      <div className="admin-page stack-lg">
+      <div className="stack-lg">
         {head}
         <LoadingBlock rows={4} label="Загружаем админов и регистрацию" />
       </div>
@@ -300,7 +298,7 @@ export default function Team() {
   if (load.status === "error") {
     if (isSuperOnly(load.error)) return <SuperAdminOnlyNotice />;
     return (
-      <div className="admin-page stack-lg">
+      <div className="stack-lg">
         {head}
         <ErrorState title="Не удалось загрузить раздел" hint={teamErrorText(load.error)} onRetry={reload} />
       </div>
@@ -311,7 +309,7 @@ export default function Team() {
   const superOnly = catalog.filter((c) => !c.grantable);
   const serverNote = signup ? serverAllowlistText(signup.server_allowlist_count) : null;
   return (
-    <div className="admin-page stack-lg">
+    <div className="stack-lg">
       {head}
       {reauth && (
         <Banner kind="admin">

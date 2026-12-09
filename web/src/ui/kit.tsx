@@ -31,16 +31,12 @@ export function Badge({ tone, children, plain }: { tone?: Tone; children: ReactN
   return <span className={`badge ${tone ?? ""} ${plain ? "plain" : ""}`}>{children}</span>;
 }
 
-export function AdminBadge() {
-  return <span className="admin-badge">Админ</span>;
-}
-
 export function LogoMark() {
   return (
     <svg className="logo-mark" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="5" cy="12" r="2.6" fill="var(--accent)" />
-      <path d="M10 6.5a8 8 0 0 1 0 11" fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />
-      <path d="M15 3.5a12.5 12.5 0 0 1 0 17" fill="none" stroke="var(--fg)" strokeWidth="2.2" strokeLinecap="round" opacity=".55" />
+      <circle cx="5" cy="12" r="2.6" fill="var(--logo-a, var(--accent))" />
+      <path d="M10 6.5a8 8 0 0 1 0 11" fill="none" stroke="var(--logo-a, var(--accent))" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M15 3.5a12.5 12.5 0 0 1 0 17" fill="none" stroke="var(--logo-b, var(--fg))" strokeWidth="2.2" strokeLinecap="round" opacity=".55" />
     </svg>
   );
 }

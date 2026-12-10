@@ -14,10 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, admin_invite_mail, mail
 from echo_api.admin_routes import Admin, fresh_until, require_super, require_super_fresh
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -80,6 +80,8 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
     invites = db.scalars(access._active(select(AccessGrant).where(AccessGrant.kind == "admin_invite"))
                          .order_by(AccessGrant.created_at))
     users = list(users)
+    invites = list(invites)
+    mail_statuses = admin_invite_mail.statuses(db, [str(g.id) for g in invites])
     granted: dict = {}
     for uid, key in db.execute(select(AdminAccess.user_id, AdminAccess.section)
                                .where(AdminAccess.user_id.in_([u.id for u in users]))):
@@ -91,16 +93,19 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
         return [k for k in access.SECTION_KEYS if k in granted.get(u.id, ()) and k in access.GRANTABLE]
 
     return {"items": [_admin_view(db, u, admin.user, sections(u)) for u in users],
-            "invites": [_grant_view(g) for g in invites], "catalog": list(access.SECTIONS),
+            "invites": [dict(_grant_view(g), mail_status=mail_statuses.get(str(g.id), "not_recorded"))
+                        for g in invites], "catalog": list(access.SECTIONS),
             "fresh_until": _fresh(admin)}
 
 
 @router.post("/admins")
 def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_super_fresh),
-              db: Session = Depends(get_db)):
+              db: Session = Depends(get_db), sender=Depends(admin_invite_mail.get_invite_mailer)):
     """Есть такой человек: роль admin сразу. Нет: приглашение на 7 дней, роль при первом входе."""
-    identity = access.identity_of(body.login)
-    if identity is None:
+    raw = body.login.strip()
+    identity = access.identity_of(raw)
+    email = raw.lower() if "@" in raw else None
+    if identity is None or (email is not None and not mail.valid_address(email)):
         return _error(response, "invalid_login", 400)
     users = access.users_by_identity(db, identity, lock=True)
     if len(users) > 1:
@@ -121,23 +126,35 @@ def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_
         return {"result": "granted", "item": _admin_view(db, user, admin.user)}
     old = db.scalar(select(AccessGrant).where(AccessGrant.kind == "admin_invite", AccessGrant.identity == identity)
                     .with_for_update())
-    if old is not None:
-        if old.used_at is None and (old.expires_at is None or old.expires_at > now()):
-            return _error(response, "already_invited", 409)
-        db.delete(old)  # прошлое приглашение истекло или использовано (человек потом лишился прав)
-        db.flush()
-    invite = AccessGrant(kind="admin_invite", identity=identity, label=body.login.strip(), created_by=admin.user.id,
-                         expires_at=now() + access.INVITE_TTL)
-    db.add(invite)
     try:
+        if old is not None:
+            if old.used_at is None and (old.expires_at is None or old.expires_at > now()):
+                return _error(response, "already_invited", 409)
+            db.delete(old)  # прошлое приглашение истекло или использовано
+            db.flush()
+        invite = AccessGrant(kind="admin_invite", identity=identity, label=raw, created_by=admin.user.id,
+                             expires_at=now() + access.INVITE_TTL)
+        db.add(invite)
         db.flush()
     except IntegrityError:
         db.rollback()
         return _error(response, "already_invited", 409)
-    access.audit(db, admin.user, "admin.invite", invite.id)
-    db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        return _error(response, "invite_save_failed", 503)
+    try:
+        status, attempt = admin_invite_mail.reserve(db, email)
+        access.audit(db, admin.user, "admin.invite", invite.id, mail_status=status, mail_attempted=attempt)
+        invite_id = invite.id
+        view = _grant_view(invite)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        return _error(response, "invite_save_failed", 503)
+    if attempt:
+        status = admin_invite_mail.complete(db, invite_id, email, sender)
     response.status_code = 201
-    return {"result": "invited", "invite": _grant_view(invite)}
+    return {"result": "invited", "invite": dict(view, mail_status=status)}
 
 
 @router.delete("/admins/{user_id}", status_code=204)

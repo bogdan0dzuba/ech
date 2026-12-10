@@ -318,12 +318,15 @@ export interface AdminSection {
   /** false: раздел только у суперадмина, выдать его нельзя. */
   grantable: boolean;
 }
+export type AdminInviteMailStatus = "accepted" | "unknown" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
 /** Приглашение админа: права появятся при первом входе. Действует до expires_at (7 дней). */
 export interface AdminInvite {
   id: string;
   login: string;
   created_at: string;
   expires_at: string;
+  /** Прием почтовым сервисом, не подтверждение доставки; старый API может не вернуть поле. */
+  mail_status?: AdminInviteMailStatus;
 }
 /** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа; null = нужен повторный вход. */
 export interface AdminTeam {

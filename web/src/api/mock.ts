@@ -597,7 +597,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         return { result: "granted", item: { ...item, sections: [...item.sections] } };
       }
       const now = Date.now();
-      const invite: AdminInvite = { id: `i${now}`, login: login, created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 24 * 3600_000).toISOString() };
+      const invite: AdminInvite = { id: `i${now}`, login: login, created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 24 * 3600_000).toISOString(), mail_status: login.includes("@") ? "accepted" : "no_email" };
       state.invites.push(invite);
       save();
       return { result: "invited", invite: { ...invite } };

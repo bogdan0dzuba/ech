@@ -12,6 +12,8 @@ import {
   EMPTY_LOGIN_TEXT,
   GRANTED_TEXT,
   INVITED_TEXT,
+  INVITE_CABINET_URL,
+  inviteMailText,
   isSuperOnly,
   isStale,
   needsReauth,
@@ -29,7 +31,7 @@ type Load = { status: "loading" } | { status: "error"; error: unknown } | { stat
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
 
 /** Поле логина с кнопкой. Логин только обрезается по краям: нормализует сервер. */
-function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit }: { label: string; button: string; busyLabel: string; busy: boolean; error: string | null; onSubmit: (login: string) => Promise<boolean>; onEdit: () => void }) {
+function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit, hint }: { label: string; button: string; busyLabel: string; busy: boolean; error: string | null; onSubmit: (login: string) => Promise<boolean>; onEdit: () => void; hint?: string }) {
   const [value, setValue] = useState("");
   const [local, setLocal] = useState<string | null>(null);
   const id = `login-${label.replace(/\s+/g, "-")}`;
@@ -65,7 +67,7 @@ function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit }: 
           aria-invalid={shown ? true : undefined}
         />
         <span id={`${id}-h`} className="hint">
-          Логин Яндекса (с @yandex.ru или без) или любой e-mail.
+          {hint ?? "Логин Яндекса (с @yandex.ru или без) или любой e-mail."}
         </span>
         {shown && <span className="error-text">{shown}</span>}
       </div>
@@ -159,8 +161,16 @@ export default function Team() {
         setAdmins((xs) => [...xs.filter((x) => x.id !== r.item.id), r.item]);
         setAdminNotice({ kind: "info", text: GRANTED_TEXT });
       } else {
-        setInvites((xs) => [...xs.filter((x) => x.id !== r.invite.id), r.invite]);
-        setAdminNotice({ kind: "info", text: INVITED_TEXT });
+        if (r.invite.mail_status === "inactive") {
+          setAdminNotice({ kind: "warn", text: inviteMailText("inactive") });
+          void fetchAll().catch(() => {});
+        } else {
+          setInvites((xs) => [...xs.filter((x) => x.id !== r.invite.id), r.invite]);
+          setAdminNotice({
+            kind: r.invite.mail_status === "accepted" ? "info" : "warn",
+            text: `${INVITED_TEXT} ${inviteMailText(r.invite.mail_status)}`,
+          });
+        }
       }
       return true;
     } catch (e) {
@@ -403,13 +413,14 @@ export default function Team() {
             Только у суперадмина, не выдается: {superOnly.map((c) => `«${c.label}»`).join(", ")}.
           </p>
         )}
-        <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} />
+        <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} hint="Если указан e-mail и пользователя еще нет, при добавлении будет отправлено одно письмо. По логину без адреса создается только приглашение." />
       </section>
 
       <section className="card stack" aria-labelledby="t-invites-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>
           <h2 id="t-invites-h">Приглашения админов</h2>
         </div>
+        <p className="small muted">Адрес кабинета для ручной передачи: <a href={INVITE_CABINET_URL}>{INVITE_CABINET_URL}</a></p>
         {invites.length === 0 ? (
           <p className="muted small">Приглашений нет.</p>
         ) : (
@@ -419,8 +430,9 @@ export default function Team() {
                 <div className="stack" style={{ gap: 2 }}>
                   <b className="mono">{inv.login}</b>
                   <span className="small muted">
-                    Отправлено {fmtDateTime(inv.created_at)}, действует до {fmtDateTime(inv.expires_at)}
+                    Создано {fmtDateTime(inv.created_at)}, действует до {fmtDateTime(inv.expires_at)}
                   </span>
+                  <span className="small muted">{inviteMailText(inv.mail_status)}</span>
                 </div>
                 <button className="btn sm" onClick={() => void cancelInvite(inv)} disabled={busyInvite === inv.id} aria-label={`Отменить приглашение «${inv.login}»`}>
                   {busyInvite === inv.id ? "Отменяем…" : "Отменить"}

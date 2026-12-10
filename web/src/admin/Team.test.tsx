@@ -114,6 +114,28 @@ describe("экран «Команда»: админы", () => {
     expect(within(screen.getByRole("list", { name: "Приглашения админов" })).getByText("new.person")).toBeTruthy();
   });
 
+  for (const [status, message] of [
+    ["accepted", "Письмо принято Яндекс Postbox; доставка в ящик не подтверждена."],
+    ["unknown", "Не удалось подтвердить прием письма."],
+    ["disabled", "Письмо не отправлено: почта не настроена."],
+    ["rate_limited", "Письмо не отправлено: достигнут лимит отправки."],
+    ["no_email", "Письмо не отправлено: указан только логин Яндекса."],
+  ] as const) {
+    it(`приглашение: статус письма ${status}, ручная передача адреса`, async () => {
+      const api = makeApi();
+      const inv: AdminInvite = { id: "i9", login: "new@example.test", created_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-16T10:00:00Z", mail_status: status };
+      api.grantAdmin.mockResolvedValue({ result: "invited", invite: inv });
+      await show(api);
+      await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), inv.login);
+      await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+      const list = within(screen.getByRole("list", { name: "Приглашения админов" }));
+      await waitFor(() => expect(list.getByText(inv.login)).toBeTruthy());
+      expect(list.getByText((v) => v.startsWith(message))).toBeTruthy();
+      expect(screen.getByRole("link", { name: "https://app.echo-ai.tech/" }).getAttribute("href")).toBe("https://app.echo-ai.tech/");
+      expect(list.queryByText(/^Отправлено /)).toBeNull();
+    });
+  }
+
   it("пустой логин не уходит на сервер, ошибка сервера показана по-русски", async () => {
     const api = makeApi();
     api.grantAdmin.mockRejectedValue(new ApiRequestError("invalid_login", 400));

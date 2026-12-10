@@ -5,14 +5,28 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, errors, sign_in
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, admin_invite_mail, mail
 from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AccessGrant, AppUser, PlatformAuditLog, UserSession
 
 H = {"Origin": ORIGIN}
+
+
+@pytest.fixture(autouse=True)
+def invitation_mailbox(monkeypatch):
+    """Ни один тест команды не обращается к настоящему Postbox."""
+    sent = []
+
+    def send(to, subject, body):
+        sent.append((to, subject, body))
+
+    monkeypatch.setattr(mail, "send", send)
+    return sent
 
 
 @pytest.fixture
@@ -514,3 +528,131 @@ def test_owner_by_code_hash_gets_super_admin_on_existing_account_with_closed_sig
     c = TestClient(app, follow_redirects=False)
     assert errors(sign_in(c)) is None
     assert c.get("/api/me").json()["platform_role"] == "super_admin"
+
+
+# ---- почтовое приглашение (Issue #186) ---------------------------------------------------------------
+
+def test_mail_only_after_commit_and_status_survives_reload(boss, db, monkeypatch):
+    sent = []
+
+    def send(to, subject, body):
+        # Другая сессия видит уже зафиксированное приглашение и резерв попытки.
+        with session_factory()() as other:
+            grant = other.scalar(select(AccessGrant).where(AccessGrant.identity == "email:new@example.test"))
+            assert grant is not None
+            audit = other.scalar(select(PlatformAuditLog).where(PlatformAuditLog.object_id == str(grant.id)))
+            assert audit.detail == {"mail_status": "unknown", "mail_attempted": True}
+        sent.append((to, subject, body))
+
+    monkeypatch.setattr(mail, "send", send)
+    r = boss.post("/api/admin/admins", json={"login": " New@Example.test "}, headers=H)
+    assert r.status_code == 201
+    invite = r.json()["invite"]
+    assert invite["mail_status"] == "accepted"
+    assert len(sent) == 1
+    to, subject, body = sent[0]
+    assert to == "new@example.test" and "Echo AI" in subject
+    assert "7 дней" in body and "https://app.echo-ai.tech/" in body
+    assert "подтвержденного входа" in body and "Сама ссылка не дает доступа" in body
+    assert boss.get("/api/admin/admins").json()["invites"][0]["mail_status"] == "accepted"
+    assert boss.post("/api/admin/admins", json={"login": "NEW@example.test"}, headers=H).status_code == 409
+    assert len(sent) == 1
+    db.expire_all()
+    audit = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.object_id == invite["id"]))
+    assert audit.detail == {"mail_attempted": True, "mail_status": "accepted"}
+    assert "example.test" not in json.dumps(audit.detail)
+
+
+def test_mail_not_guessed_and_invalid_address_rejected(boss, invitation_mailbox):
+    r = boss.post("/api/admin/admins", json={"login": "new.person"}, headers=H)
+    assert r.json()["invite"]["mail_status"] == "no_email"
+    assert boss.post("/api/admin/admins", json={"login": "a..b@example.test"}, headers=H).status_code == 400
+    assert invitation_mailbox == []
+
+
+def test_existing_admin_grant_does_not_send(boss, db, gw, monkeypatch, invitation_mailbox):
+    open_signup(db, monkeypatch)
+    login_as(gw, "4004", "new.person")
+    r = boss.post("/api/admin/admins", json={"login": "new.person@yandex.ru"}, headers=H)
+    assert r.json()["result"] == "granted"
+    assert invitation_mailbox == []
+
+
+@pytest.mark.parametrize("error,status", [(mail.MailError, "unknown"), (mail.MailDisabled, "disabled")])
+def test_mail_failure_keeps_invite_and_no_retry(boss, monkeypatch, error, status):
+    calls = []
+
+    def send(*args):
+        calls.append(1)
+        raise error("test failure")
+
+    monkeypatch.setattr(mail, "send", send)
+    r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.status_code == 201 and r.json()["invite"]["mail_status"] == status
+    assert boss.get("/api/admin/admins").json()["invites"][0]["mail_status"] == status
+    assert boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H).status_code == 409
+    assert calls == [1]
+    iid = r.json()["invite"]["id"]
+    assert boss.delete(f"/api/admin/admin-invites/{iid}", headers=H).status_code == 204
+    assert calls == [1]
+
+
+def test_mail_rate_limit_survives_cancel(boss, db, invitation_mailbox):
+    for _ in range(admin_invite_mail.MAX_ATTEMPTS_PER_HOUR):
+        r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+        assert r.json()["invite"]["mail_status"] == "accepted"
+        iid = r.json()["invite"]["id"]
+        assert boss.delete(f"/api/admin/admin-invites/{iid}", headers=H).status_code == 204
+    r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.status_code == 201 and r.json()["invite"]["mail_status"] == "rate_limited"
+    assert len(invitation_mailbox) == admin_invite_mail.MAX_ATTEMPTS_PER_HOUR
+    db.execute(text("UPDATE platform_audit_log SET created_at = now() - interval '2 hours'"))
+    db.execute(text("UPDATE access_grant SET expires_at = now() - interval '1 minute'"))
+    db.commit()
+    r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.json()["invite"]["mail_status"] == "accepted"
+    assert len(invitation_mailbox) == admin_invite_mail.MAX_ATTEMPTS_PER_HOUR + 1
+
+
+def test_mail_not_sent_without_permissions_or_fresh_session(boss, db, gw, monkeypatch, invitation_mailbox):
+    open_signup(db, monkeypatch)
+    other, _ = login_as(gw, "4004", "other")
+    boss.post("/api/admin/admins", json={"login": "other"}, headers=H)
+    body = {"login": "new@example.test"}
+    assert other.post("/api/admin/admins", json=body, headers=H).status_code == 403
+    age(db)
+    assert boss.post("/api/admin/admins", json=body, headers=H).json() == {"error": "reauth_required"}
+    assert invitation_mailbox == []
+
+
+def test_invite_commit_failure_never_calls_sender(boss, db, monkeypatch, invitation_mailbox):
+    def fail(_session):
+        raise SQLAlchemyError("test commit failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(Session, "commit", fail)
+        r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.status_code == 503 and r.json() == {"error": "invite_save_failed"}
+    assert invitation_mailbox == []
+    assert db.scalar(select(AccessGrant.id)) is None
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_no_mail_if_invite_cancelled_or_expired_before_attempt(boss, db, monkeypatch, invitation_mailbox, cancel):
+    original = admin_invite_mail.complete
+
+    def before_attempt(session, invite_id, email, sender):
+        with session_factory()() as other:
+            grant = other.get(AccessGrant, invite_id)
+            if cancel:
+                other.delete(grant)
+            else:
+                grant.expires_at = access.now() - access.INVITE_TTL
+            other.commit()
+        return original(session, invite_id, email, sender)
+
+    monkeypatch.setattr(admin_invite_mail, "complete", before_attempt)
+    r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.status_code == 201 and r.json()["invite"]["mail_status"] == "inactive"
+    assert invitation_mailbox == []
+    assert boss.get("/api/admin/admins").json()["invites"] == []

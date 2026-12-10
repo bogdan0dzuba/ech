@@ -9,9 +9,15 @@ import pytest
 from echo_api.publishers.base import Article, Match, Status
 from echo_api.publishers.tilda import HaltFlag, InterfaceChanged, PostRef, SessionExpired, TildaPublisher, slug_matches
 from echo_api.publishers.tilda_csv import build_csv
+from echo_api.publishers.tilda_session import AccountLock, write_state
 
 ART = Article(key="echo-1-7", slug="kak-vybrat-kuhnyu", title="Как выбрать кухню", html="<p>Текст; с \"кавычками\"</p>",
               published_on="2026-12-10", description="Кратко")
+
+
+@pytest.fixture(autouse=True)
+def _enc_key(monkeypatch):
+    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # только для тестов: 32 нулевых байта
 
 
 class FakeDriver:
@@ -47,7 +53,7 @@ class FakeDriver:
 
 def make(tmp_path, driver):
     notes = []
-    pub = TildaPublisher(lambda: driver, HaltFlag(tmp_path / "halt"), notes.append)
+    pub = TildaPublisher(lambda: driver, HaltFlag(tmp_path / "halt"), notes.append, lambda: AccountLock(tmp_path / "acc.lock"))
     return pub, notes
 
 
@@ -122,7 +128,7 @@ def test_factory_failure_is_failed_result(tmp_path):
         raise ImportError("playwright")
 
     notes = []
-    pub = TildaPublisher(boom, HaltFlag(tmp_path / "halt"), notes.append)
+    pub = TildaPublisher(boom, HaltFlag(tmp_path / "halt"), notes.append, lambda: AccountLock(tmp_path / "acc.lock"))
     assert pub.publish(ART).status is Status.FAILED and len(notes) == 1
 
 
@@ -165,9 +171,13 @@ def _driver_factory(fake, tmp_path):
     from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
 
     state = tmp_path / "state.json"
-    state.write_text('{"cookies": [], "origins": []}')
+    write_state(state, {"cookies": [], "origins": []}, "123")
     exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
     return lambda: PlaywrightTildaDriver(fake.url, "123", state, executable_path=str(exe) if exe else None)
+
+
+def _pub(factory, tmp_path, notify=lambda m: None):
+    return TildaPublisher(factory, HaltFlag(tmp_path / "halt"), notify, lambda: AccountLock(tmp_path / "acc.lock"))
 
 
 @pytest.fixture
@@ -180,7 +190,7 @@ def fake():
 
 
 def test_browser_full_flow_publishes_exactly_one(tmp_path, fake):
-    pub = TildaPublisher(_driver_factory(fake, tmp_path), HaltFlag(tmp_path / "halt"), lambda m: None)
+    pub = _pub(_driver_factory(fake, tmp_path), tmp_path)
     r = pub.publish(ART)
     assert r.status is Status.PUBLISHED and fake.writes == 1 and len(fake.posts) == 1
     # повторный вызов при том же состоянии не дает второй записи
@@ -188,23 +198,36 @@ def test_browser_full_flow_publishes_exactly_one(tmp_path, fake):
     assert r2.status is Status.UNKNOWN and fake.writes == 1 and len(fake.posts) == 1
 
 
+def test_browser_session_file_stays_encrypted_after_run(tmp_path, fake):
+    """Драйвер сохраняет обновленные куки только зашифрованно, права 0600, открытого storage_state на диске нет."""
+    from echo_api.publishers.tilda_session import MAGIC, read_state
+
+    factory = _driver_factory(fake, tmp_path)
+    assert _pub(factory, tmp_path).publish(ART).status is Status.PUBLISHED
+    state = tmp_path / "state.json"
+    raw = state.read_bytes()
+    assert raw.startswith(MAGIC) and b"cookies" not in raw and (state.stat().st_mode & 0o777) == 0o600
+    assert set(read_state(state, "123")) == {"cookies", "origins"}
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []  # ни временных файлов сессии
+
+
 def test_browser_interface_change_stops_before_write(tmp_path, fake):
     fake.hide_start_button = True
     notes = []
-    pub = TildaPublisher(_driver_factory(fake, tmp_path), HaltFlag(tmp_path / "halt"), notes.append)
+    pub = _pub(_driver_factory(fake, tmp_path), tmp_path, notes.append)
     r = pub.publish(ART)
     assert r.status is Status.FAILED and r.reason == "interface_changed" and fake.writes == 0 and len(notes) == 1
 
 
 def test_browser_session_expired(tmp_path, fake):
     fake.logged_in = False
-    pub = TildaPublisher(_driver_factory(fake, tmp_path), HaltFlag(tmp_path / "halt"), lambda m: None)
+    pub = _pub(_driver_factory(fake, tmp_path), tmp_path)
     assert pub.publish(ART).reason == "session_expired" and fake.writes == 0
 
 
 def test_browser_write_dropped_is_unknown(tmp_path, fake):
     fake.drop_write = True
-    pub = TildaPublisher(_driver_factory(fake, tmp_path), HaltFlag(tmp_path / "halt"), lambda m: None)
+    pub = _pub(_driver_factory(fake, tmp_path), tmp_path)
     r = pub.publish(ART)
     assert r.status is Status.UNKNOWN and fake.writes == 1
 
@@ -222,10 +245,10 @@ def test_browser_non_list_page_never_means_absent(tmp_path, fake, setup):
         fake.status = 503
     pid = "999" if setup == "wrong_project" else "123"
     state = tmp_path / "state.json"
-    state.write_text('{"cookies": [], "origins": []}')
+    write_state(state, {"cookies": [], "origins": []}, pid)
     exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
     factory = lambda: PlaywrightTildaDriver(fake.url, pid, state, executable_path=str(exe) if exe else None)  # noqa: E731
-    pub = TildaPublisher(factory, HaltFlag(tmp_path / "halt"), lambda m: None)
+    pub = _pub(factory, tmp_path)
     with pytest.raises(DriverError):
         pub.reconcile(ART)
     r = pub.publish(ART)

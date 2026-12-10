@@ -4,7 +4,7 @@
 
 ## 1. Старт любой сессии (обязательно, по порядку)
 1. Прочитать AGENTS.md, CLAUDE.md, docs/STATUS.md, docs/DECISIONS.md (хвост), свой Issue и его комментарии.
-2. Сверить факты, а не пересказ: `git fetch`, `git log origin/main`, открытые PR (`gh api repos/bogdan0dzuba/echo-ai/pulls`), статус Actions. Состояние сервера только по запускам `server-verify.yml` и `launch-api.yml status` (чтение), с датой и SHA запуска.
+2. Сверить факты, а не пересказ: `git fetch`, `git log origin/main`, открытые PR (`gh api repos/bogdan0dzuba/ech/pulls`), статус Actions. Состояние сервера только по запускам `server-verify.yml` и `launch-api.yml status` (чтение), с датой и SHA запуска.
 3. Найти открытые Issue и ветки по теме. Занятую задачу (есть ветка или PR другого агента) не брать, дубли не создавать.
 4. Взять один Issue, написать в нем комментарий «беру», ветка `claude/<тема>` (или `codex/`, `chatgpt/`), PR только с `Refs #N`.
 

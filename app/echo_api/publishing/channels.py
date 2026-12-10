@@ -60,13 +60,14 @@ class TildaChannel:
     channel = "site"
     auto_reconcile = False
 
-    def __init__(self, driver_factory, halt, project_id: str):
+    def __init__(self, driver_factory, halt, project_id: str, lock):
+        """lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock); занято: publish это NotSent."""
         from echo_api.publishers.tilda import TildaPublisher
 
         self._halt = halt
         self._project = str(project_id)
         # оповещает публикатор: адаптеру отдаем пустую функцию, иначе на один сбой придет два сообщения
-        self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None)
+        self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None, lock)
 
     def target(self) -> str:
         return "tilda:" + self._project
@@ -95,8 +96,12 @@ class TildaChannel:
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         from echo_api.publishers.base import Match
+        from echo_api.publishers.tilda_session import AccountBusy
 
-        found = self._publisher.reconcile(self._article(item))  # подсказка для человека, состояние сам не меняет
+        try:
+            found = self._publisher.reconcile(self._article(item))  # подсказка для человека, состояние сам не меняет
+        except AccountBusy:
+            raise ReconcileError("tilda: учетка занята другим вызовом") from None
         if found.match is Match.FOUND:
             return Reconciled(FOUND, Published(found.external_id or "", found.url or "", "publish"))
         if found.match is Match.ABSENT:

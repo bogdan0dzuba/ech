@@ -1,4 +1,4 @@
-"""Бесплатный аудит по адресу сайта: создание отчета, очередь проверок, лимиты, заявка (решение 56).
+"""Бесплатный аудит по адресу сайта: создание отчета, очередь проверок, лимиты, заявка (решение 59).
 
 Один случайный ключ = один отчет: в базе только sha256 ключа, сам ключ знает посетитель. Проверку сайта делает
 echo_api.site_probe (защита от SSRF там: только http/https, порты 80/443, публичные адреса, проверка на каждом
@@ -117,7 +117,9 @@ _SLD_RU_REGIONS = frozenset((
     "vladimir vologda bryansk ryazan smolensk yaroslavl khv vl sakhalin altai bashkiria dagestan tatarstan").split())
 _SHARED_SUFFIXES = frozenset((
     "github.io gitlab.io netlify.app vercel.app pages.dev tilda.ws wixsite.com wordpress.com blogspot.com "
-    "narod.ru ucoz.ru ucoz.net ucoz.com nethouse.ru 1gb.ru bget.ru beget.tech tb.ru").split())
+    "narod.ru ucoz.ru ucoz.net ucoz.com nethouse.ru 1gb.ru bget.ru beget.tech tb.ru myshopify.com herokuapp.com "
+    "web.app firebaseapp.com appspot.com ukit.me taplink.ws duckdns.org azurewebsites.net pythonanywhere.com glitch.me "
+    "onrender.com fly.dev weebly.com repl.co").split())
 
 
 def registrable_domain(host: str) -> str:
@@ -168,12 +170,15 @@ def _wait_for(db: Session, kind: str, subject: str, limits) -> int | None:
     return None
 
 
-def hit_many(db: Session, items) -> tuple[str, int] | None:
+def hit_many(db: Session, items, guard=None, on_accept=None) -> tuple[str, int] | None:
     """Все лимиты одной транзакцией: items это (имя, вид, субъект, лимиты). Блокировки всех субъектов берутся в
     одном порядке (нет взаимной блокировки), потом проверяются все лимиты, потом записываются все обращения или ни
     одного. None: принято. (имя, секунды): первый исчерпанный лимит, ничего не записано (отказ не тратит чужие лимиты)."""
     for kind, subject in sorted({(k, s) for _n, k, s, _l in items}):
         _lock(db, kind, subject)
+    if guard is not None and guard():  # проверка под теми же блокировками (потолок очереди)
+        db.rollback()
+        return "busy_queue", 20
     for name, kind, subject, limits in items:
         wait = _wait_for(db, kind, subject, limits)
         if wait is not None:
@@ -181,6 +186,8 @@ def hit_many(db: Session, items) -> tuple[str, int] | None:
             return name, wait
     for _name, kind, subject, _limits in items:
         db.add(AuditHit(kind=kind, subject=subject, at=func.now()))
+    if on_accept is not None:
+        on_accept()  # отчет вставляется в той же транзакции: следующий запрос под блокировкой его уже видит
     db.commit()
     return None
 
@@ -336,6 +343,12 @@ def _parse_time(value) -> datetime | None:
         return None
 
 
+def _pending(db: Session) -> int:
+    return db.scalar(select(func.count()).select_from(AuditReport).where(
+        AuditReport.status.in_(("queued", "running")),
+        AuditReport.created_at > func.now() - text("interval '%d seconds'" % STALE_SECONDS)))
+
+
 def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> AuditReport:
     """Принять адрес, проверить лимиты и поставить проверку в очередь (или отдать свежую копию того же сайта)."""
     url, host, explicit = parse_site(raw_url)
@@ -344,9 +357,6 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     if network:
         check_hit(db, "create48", network, LIMIT_CREATE_NET, record=False, scope="visitor")
     maybe_housekeeping(db)
-    pending = db.scalar(select(func.count()).select_from(AuditReport).where(
-        AuditReport.status.in_(("queued", "running")),
-        AuditReport.created_at > func.now() - text("interval '%d seconds'" % STALE_SECONDS)))
     fresh = db.scalar(
         select(AuditReport).where(
             AuditReport.host == host, AuditReport.status == "done",
@@ -359,25 +369,28 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     if network:
         items.append(("network", "create48", network, LIMIT_CREATE_NET))
     if fresh is None:
-        if pending >= MAX_PENDING:
+        if _pending(db) >= MAX_PENDING:  # дешевый отказ; точная проверка ниже под блокировками (guard)
             raise AuditError("busy", 503, retry_after=20)
         # домен как единица лимита: s0.victim.ru и s1.victim.ru это один сервер; subject 64 знака
         items.append(("domain", "host", hashlib.sha256(registrable_domain(host).encode()).hexdigest(), LIMIT_HOST))
         items.append(("global", "all", "probe", LIMIT_GLOBAL))
-    refused = hit_many(db, items)
-    if refused is not None:
-        name, wait = refused
-        if name == "global":
-            raise AuditError("busy", 503, retry_after=min(wait, 600))
-        raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "domain" if name == "domain" else "visitor"})
     key = new_key()
     row = AuditReport(key_sha256=key_hash(key), host=host, url=url[:300])
     if fresh is not None:  # тот же сайт смотрели меньше 15 минут назад: результат тот же, дата проверки прежняя
         row.status, row.site_status, row.result = "done", fresh.site_status, fresh.result
         row.checked_at, row.copied_from = fresh.checked_at, fresh.id
         row.finished_at = func.now()
-    db.add(row)
-    db.commit()
+    # Потолок очереди и вставка отчета в той же транзакции под блокировкой общего потолка: параллельные запросы
+    # не обгоняют друг друга (иначе счетчик читается до вставки и предел не держится).
+    refused = hit_many(db, items, guard=(lambda: _pending(db) >= MAX_PENDING) if fresh is None else None,
+                       on_accept=lambda: db.add(row))
+    if refused is not None:
+        name, wait = refused
+        if name == "busy_queue":
+            raise AuditError("busy", 503, retry_after=wait)
+        if name == "global":
+            raise AuditError("busy", 503, retry_after=min(wait, 600))
+        raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "domain" if name == "domain" else "visitor"})
     db.refresh(row)
     row.key = key  # только в памяти этого ответа: в базе ключа нет
     if fresh is None:

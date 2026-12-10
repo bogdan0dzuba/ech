@@ -1,4 +1,4 @@
-"""Усиление открытого аудита (решение 56): замечания проверки 1 к PR 172: M1 (только этот сайт), M2 (лимит по
+"""Усиление открытого аудита (решение 59): замечания проверки 1 к PR 172: M1 (только этот сайт), M2 (лимит по
 домену), M3 (IPv6 /48), L1-L3 (учет лимитов, опрос без записи). Проверки на точный SHA делают независимые проверяющие."""
 import unittest
 
@@ -183,3 +183,31 @@ def test_poll_does_not_reap_other_reports_or_write(pub, db, prober):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- потолок очереди при параллельных запросах (замечание проверки «сломай»)
+
+def test_pending_ceiling_holds_under_parallel_requests(db, monkeypatch):
+    import threading
+
+    from echo_api.database import session_factory
+
+    monkeypatch.setattr(audit_service, "MAX_PENDING", 2)
+    monkeypatch.setattr(audit_service, "LIMIT_CREATE", ((3600, 100),))
+    queue = Deferred()
+    results, barrier = [], threading.Barrier(8)
+
+    def worker(i):
+        with session_factory()() as s:
+            barrier.wait()
+            try:
+                audit_service.create(s, "par%d.ru" % i, "198.51.100.%d" % (i + 1), lambda u: {}, queue)
+                results.append("ok")
+            except audit_service.AuditError as exc:
+                results.append(exc.code)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    [t.start() for t in threads]
+    [t.join(30) for t in threads]
+    assert results.count("ok") == 2 and results.count("busy") == 6, results
+    assert db.scalar(select(func.count()).select_from(AuditReport)) == 2

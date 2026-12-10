@@ -36,7 +36,7 @@ class Settings:
     owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
     email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
     api_origin: str = "https://api.echo-ai.tech"  # адрес API для webhook бота уведомлений Telegram (решение 51)
-    # бесплатный аудит с лендинга (решение 56): страницы, которым разрешен CORS открытого адреса /public/audit
+    # бесплатный аудит с лендинга (решение 59): страницы, которым разрешен CORS открытого адреса /public/audit
     audit_origins: tuple = ("https://echo-ai.tech", "https://www.echo-ai.tech")
     # версия текста согласия на контакт; пусто = сбор контактов выключен (текст согласия утверждает юрист)
     audit_consent_version: str = ""

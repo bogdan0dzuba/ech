@@ -1,6 +1,6 @@
 """Отправка писем через Яндекс Postbox (SMTP, 587 STARTTLS). Решение владельца 09.12.2026: Postbox, не Resend (152-ФЗ).
 
-Модуль сам ничего не рассылает: его вызывает только код, который знает, что клиент дал согласие на уведомления.
+Модуль сам ничего не рассылает: его вызывает код уведомлений с согласием или транзакционного письма по запросу.
 Без ключей (`POSTBOX_KEY_ID`, `POSTBOX_KEY_SECRET`, `POSTBOX_FROM`) отправка отказывает с MailDisabled.
 Адреса и тексты писем в журналы не пишутся.
 """
@@ -23,7 +23,11 @@ ADDRESS = re.compile(r"^(?=.{1,64}@)%s@(%s\.)+[A-Za-z]{2,63}$" % (_LOCAL, _LABEL
 
 
 class MailError(RuntimeError):
-    """Письмо не отправлено. Текст без адреса и без содержимого."""
+    """Прием письма не подтвержден. Текст без адреса и без содержимого."""
+
+
+class MailRejected(MailError):
+    """Известный отказ Postbox: письмо не принято."""
 
 
 class MailDisabled(MailError):
@@ -89,10 +93,14 @@ def send(to: str, subject: str, text: str, config: MailConfig | None = None, smt
             except (smtplib.SMTPException, OSError):
                 pass  # письмо уже принято или соединение и так оборвано
     except smtplib.SMTPAuthenticationError:
-        raise MailError("Postbox отклонил ключ") from None
+        raise MailRejected("Postbox отклонил ключ") from None
     except smtplib.SMTPSenderRefused:
-        raise MailError("Postbox отклонил адрес отправителя: проверьте адрес и DKIM в Postbox") from None
+        raise MailRejected("Postbox отклонил адрес отправителя: проверьте адрес и DKIM в Postbox") from None
     except smtplib.SMTPRecipientsRefused:
-        raise MailError("Postbox отклонил адрес получателя") from None
+        raise MailRejected("Postbox отклонил адрес получателя") from None
+    except smtplib.SMTPDataError as e:
+        if 400 <= e.smtp_code < 600:
+            raise MailRejected("Postbox отклонил письмо") from None
+        raise MailError("Прием письма не подтвержден") from None
     except (smtplib.SMTPException, OSError) as e:
         raise MailError("Postbox недоступен или отклонил письмо: %s" % type(e).__name__) from None

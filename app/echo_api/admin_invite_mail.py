@@ -4,17 +4,20 @@
 """
 from datetime import timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import mail, mail_templates
+from echo_api import access, mail, mail_templates
 from echo_api.models import AccessGrant, PlatformAuditLog, now
 
 CABINET_URL = "https://app.echo-ai.tech"
 MAX_ATTEMPTS_PER_HOUR = 5
 ACTION = "admin.invite"
-STATUSES = frozenset({"accepted", "unknown", "disabled", "rate_limited", "no_email", "inactive", "not_recorded"})
+RESULT_ACTION = "admin.invite_mail_result"
+STATUSES = frozenset({
+    "accepted", "unknown", "rejected", "disabled", "rate_limited", "no_email", "inactive", "not_recorded",
+})
 
 
 def get_invite_mailer():
@@ -43,8 +46,8 @@ def statuses(db: Session, ids) -> dict[str, str]:
     if not ids:
         return {}
     rows = db.execute(select(PlatformAuditLog.object_id, PlatformAuditLog.detail).where(
-        PlatformAuditLog.action == ACTION, PlatformAuditLog.object_id.in_(ids),
-    ))
+        PlatformAuditLog.action.in_((ACTION, RESULT_ACTION)), PlatformAuditLog.object_id.in_(ids),
+    ).order_by(PlatformAuditLog.id))
     result = {}
     for key, detail in rows:
         status = (detail or {}).get("mail_status")
@@ -66,18 +69,21 @@ def complete(db: Session, invite_id, email: str, sender) -> str:
         ).with_for_update())
         status = "inactive"
         if active is not None:
-            subject, body = mail_templates.render("admin_invite", CABINET_URL)
             try:
+                subject, body = mail_templates.render("admin_invite", CABINET_URL)
                 sender(email, subject, body)
             except mail.MailDisabled:
                 status = "disabled"  # ключей нет, сеть не использовалась
-            except mail.MailError:
-                status = "unknown"  # прием мог состояться; повторять нельзя
+            except mail.MailRejected:
+                status = "rejected"  # известный отказ Postbox
+            except Exception:
+                # На границе отправщика даже неожиданная ошибка не отменяет допуск. Не пишем исключение:
+                # в нем могут быть адреса/секреты. Прием мог состояться, повторять нельзя.
+                status = "unknown"
             else:
                 status = "accepted"  # прием SMTP, не доставка в ящик
-        db.execute(update(PlatformAuditLog).where(
-            PlatformAuditLog.action == ACTION, PlatformAuditLog.object_id == str(invite_id),
-        ).values(detail={"mail_attempted": True, "mail_status": status}))
+        # Журнал дополняем, не переписываем первоначальный резерв.
+        access.audit(db, None, RESULT_ACTION, invite_id, mail_status=status)
         db.commit()
         return status
     except SQLAlchemyError:

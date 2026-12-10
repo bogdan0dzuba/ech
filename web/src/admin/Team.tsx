@@ -11,6 +11,8 @@ import {
   cleanLogin,
   EMPTY_LOGIN_TEXT,
   GRANTED_TEXT,
+  GRANT_RESULT_UNKNOWN_TEXT,
+  grantResultUnknown,
   INVITED_TEXT,
   INVITE_CABINET_URL,
   inviteMailText,
@@ -174,7 +176,14 @@ export default function Team() {
       }
       return true;
     } catch (e) {
-      if (alive.current) setGrantError(failure(e));
+      if (alive.current) {
+        if (grantResultUnknown(e)) {
+          setGrantError(GRANT_RESULT_UNKNOWN_TEXT);
+          void fetchAll().catch(() => {});
+        } else {
+          setGrantError(failure(e));
+        }
+      }
       return false;
     } finally {
       if (alive.current) setGranting(false);

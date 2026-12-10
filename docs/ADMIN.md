@@ -63,7 +63,7 @@
 - Прямая выдача и снятие роли гасят действующие приглашения человека (`admin.invite_cancel`, причина role_changed): иначе старое приглашение вернуло бы снятую роль при следующем входе. Запуск API проверяет, что каждый маршрут `/api/admin/*` проходит `require_admin` и еще `require_section` или `require_super`.
 - Откат кода на версию до решения 52 при живых admin дает им старые права (тогда любой admin менял ключи ИИ): перед таким откатом снять роли admin.
 - Сейчас у разделов «Клиенты» и «Статьи» нет экранов и маршрутов админки: новый admin видит «Экраны разделов готовятся» и с клиентами пока ничего сделать не может (режим «поддержка» 3а не сделан).
-- Изменения только в первые 10 минут после входа (`reauth_required`). Журнал `platform_audit_log`: `admin.grant`, `admin.sections` (добавлено, убрано), `admin.revoke` (число закрытых сессий), `admin.invite`, `admin.invite_cancel`, `admin.invite_used`, `role.grant_super_admin`, `signup.mode`, `signup.allow_add`, `signup.allow_remove`; без логинов и адресов, только id строк.
+- Изменения только в первые 10 минут после входа (`reauth_required`). Журнал `platform_audit_log`: `admin.grant`, `admin.sections` (добавлено, убрано), `admin.revoke` (число закрытых сессий), `admin.invite`, `admin.invite_mail_result`, `admin.invite_cancel`, `admin.invite_used`, `role.grant_super_admin`, `signup.mode`, `signup.allow_add`, `signup.allow_remove`; без логинов и адресов, только id строк.
 
 ## 3. Изоляция и финансовые данные
 - Клиентские таблицы по-прежнему требуют `client_id NOT NULL` и доступны только через ScopedDb (api/seo/scoped_db.py).

@@ -1,5 +1,6 @@
 """Админы и допуск регистрации (решение 52): инварианты ролей, приглашения, режим регистрации, журнал."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -117,7 +118,7 @@ def test_invite_then_first_login_gets_admin_even_with_closed_signup(boss, db, gw
     assert boss.get("/api/admin/admins").json()["invites"] == []
     grant = db.scalar(select(AccessGrant))
     assert grant.used_at is not None and grant.used_by == user(db, "petr.sidorov").id
-    assert actions(db)[-2:] == ["admin.invite", "admin.invite_used"]
+    assert actions(db)[-3:] == ["admin.invite", "admin.invite_mail_result", "admin.invite_used"]
 
 
 def test_expired_invite_neither_grants_nor_opens_signup(boss, db, gw):
@@ -558,9 +559,12 @@ def test_mail_only_after_commit_and_status_survives_reload(boss, db, monkeypatch
     assert boss.post("/api/admin/admins", json={"login": "NEW@example.test"}, headers=H).status_code == 409
     assert len(sent) == 1
     db.expire_all()
-    audit = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.object_id == invite["id"]))
-    assert audit.detail == {"mail_attempted": True, "mail_status": "accepted"}
-    assert "example.test" not in json.dumps(audit.detail)
+    rows = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.object_id == invite["id"])
+                      .order_by(PlatformAuditLog.id)).all()
+    assert [row.action for row in rows] == ["admin.invite", "admin.invite_mail_result"]
+    assert rows[0].detail == {"mail_attempted": True, "mail_status": "unknown"}
+    assert rows[1].detail == {"mail_status": "accepted"}
+    assert "example.test" not in json.dumps([row.detail for row in rows])
 
 
 def test_mail_not_guessed_and_invalid_address_rejected(boss, invitation_mailbox):
@@ -578,7 +582,10 @@ def test_existing_admin_grant_does_not_send(boss, db, gw, monkeypatch, invitatio
     assert invitation_mailbox == []
 
 
-@pytest.mark.parametrize("error,status", [(mail.MailError, "unknown"), (mail.MailDisabled, "disabled")])
+@pytest.mark.parametrize("error,status", [
+    (mail.MailError, "unknown"), (mail.MailDisabled, "disabled"),
+    (mail.MailRejected, "rejected"), (RuntimeError, "unknown"),
+])
 def test_mail_failure_keeps_invite_and_no_retry(boss, monkeypatch, error, status):
     calls = []
 
@@ -656,3 +663,53 @@ def test_no_mail_if_invite_cancelled_or_expired_before_attempt(boss, db, monkeyp
     assert r.status_code == 201 and r.json()["invite"]["mail_status"] == "inactive"
     assert invitation_mailbox == []
     assert boss.get("/api/admin/admins").json()["invites"] == []
+
+
+def test_concurrent_invite_requests_keep_hourly_limit(boss, invitation_mailbox):
+    def invite(i):
+        with TestClient(app, follow_redirects=False, cookies=boss.cookies) as client:
+            return client.post("/api/admin/admins", json={"login": f"test{i}@example.test"}, headers=H)
+
+    n = admin_invite_mail.MAX_ATTEMPTS_PER_HOUR
+    with ThreadPoolExecutor(max_workers=n + 1) as pool:
+        responses = list(pool.map(invite, range(n + 1)))
+    assert all(r.status_code == 201 for r in responses)
+    statuses = [r.json()["invite"]["mail_status"] for r in responses]
+    assert statuses.count("accepted") == n
+    assert statuses.count("rate_limited") == 1
+    assert len(invitation_mailbox) == n
+
+
+def test_concurrent_duplicate_invite_sends_once(boss, invitation_mailbox):
+    def invite(_):
+        with TestClient(app, follow_redirects=False, cookies=boss.cookies) as client:
+            return client.post("/api/admin/admins", json={"login": "same@example.test"}, headers=H)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(invite, range(2)))
+    assert sorted(r.status_code for r in responses) == [201, 409]
+    assert len(invitation_mailbox) == 1
+
+
+def test_mail_result_commit_failure_leaves_unknown_no_retry(boss, db, monkeypatch):
+    calls = []
+    original_commit = Session.commit
+
+    def send(*args):
+        calls.append(1)
+
+    def commit(session):
+        if calls:
+            raise SQLAlchemyError("test result commit failure")
+        return original_commit(session)
+
+    with monkeypatch.context() as m:
+        m.setattr(mail, "send", send)
+        m.setattr(Session, "commit", commit)
+        r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.status_code == 201 and r.json()["invite"]["mail_status"] == "unknown"
+    assert boss.get("/api/admin/admins").json()["invites"][0]["mail_status"] == "unknown"
+    assert boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H).status_code == 409
+    assert calls == [1]
+    db.expire_all()
+    assert "admin.invite_mail_result" not in actions(db)

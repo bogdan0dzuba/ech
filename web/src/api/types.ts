@@ -318,7 +318,7 @@ export interface AdminSection {
   /** false: раздел только у суперадмина, выдать его нельзя. */
   grantable: boolean;
 }
-export type AdminInviteMailStatus = "accepted" | "unknown" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
+export type AdminInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
 /** Приглашение админа: права появятся при первом входе. Действует до expires_at (7 дней). */
 export interface AdminInvite {
   id: string;

@@ -22,6 +22,7 @@ export function inviteMailText(status?: AdminInviteMailStatus): string {
   switch (status) {
     case "accepted": return "Письмо принято Яндекс Postbox; доставка в ящик не подтверждена.";
     case "unknown": return "Не удалось подтвердить прием письма. Не повторяйте отправку; передайте адрес кабинета вручную.";
+    case "rejected": return "Postbox отклонил письмо. Передайте адрес кабинета вручную.";
     case "disabled": return "Письмо не отправлено: почта не настроена. Передайте адрес кабинета вручную.";
     case "rate_limited": return "Письмо не отправлено: достигнут лимит отправки. Передайте адрес кабинета вручную.";
     case "no_email": return "Письмо не отправлено: указан только логин Яндекса. Передайте адрес кабинета вручную.";
@@ -106,7 +107,9 @@ export function teamErrorText(e: unknown): string {
 
 export const isSuperOnly = (e: unknown) => e instanceof ApiRequestError && e.code === "super_admin_only";
 /** Данные на сервере изменились: список на экране устарел и его надо перечитать. */
-export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin");
+export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin" || e.code === "already_invited");
+export const grantResultUnknown = (e: unknown) => !(e instanceof ApiRequestError) || e.code === "network" || e.code === "bad_response" || e.status >= 500;
+export const GRANT_RESULT_UNKNOWN_TEXT = "Не удалось подтвердить результат. Проверьте список админов и приглашений перед повторным действием.";
 
 /** Свежий вход: fresh_until пуст или уже прошел. */
 export const needsReauth = (fresh: string | null) => fresh === null || !(Date.parse(fresh) > Date.now());

@@ -117,6 +117,7 @@ describe("экран «Команда»: админы", () => {
   for (const [status, message] of [
     ["accepted", "Письмо принято Яндекс Postbox; доставка в ящик не подтверждена."],
     ["unknown", "Не удалось подтвердить прием письма."],
+    ["rejected", "Postbox отклонил письмо."],
     ["disabled", "Письмо не отправлено: почта не настроена."],
     ["rate_limited", "Письмо не отправлено: достигнут лимит отправки."],
     ["no_email", "Письмо не отправлено: указан только логин Яндекса."],
@@ -135,6 +136,22 @@ describe("экран «Команда»: админы", () => {
       expect(list.queryByText(/^Отправлено /)).toBeNull();
     });
   }
+
+  it("неизвестный результат добавления: перечитывает список, без повтора отправки", async () => {
+    const api = makeApi();
+    const inv: AdminInvite = { id: "i9", login: "new@example.test", created_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-16T10:00:00Z", mail_status: "unknown" };
+    api.listAdmins.mockResolvedValueOnce({ items: [boss], invites: [], catalog, fresh_until: FUTURE() })
+      .mockResolvedValue({ items: [boss], invites: [inv], catalog, fresh_until: FUTURE() });
+    api.grantAdmin.mockRejectedValue(new ApiRequestError("network", 0));
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), inv.login);
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    await screen.findByText(/Не удалось подтвердить результат. Проверьте список/);
+    const list = within(screen.getByRole("list", { name: "Приглашения админов" }));
+    await waitFor(() => expect(list.getByText(inv.login)).toBeTruthy());
+    expect(api.grantAdmin).toHaveBeenCalledTimes(1);
+    expect(api.listAdmins).toHaveBeenCalledTimes(2);
+  });
 
   it("пустой логин не уходит на сервер, ошибка сервера показана по-русски", async () => {
     const api = makeApi();

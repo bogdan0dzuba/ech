@@ -1,7 +1,7 @@
 name: Запуск API
 
 # Ручные действия по запуску кабинета (docs/LAUNCH-CABINET.md), только из main, только через SSH с проверкой ключа сервера.
-# Все серверные команды идут через /opt/echo/bin/echo-ctl (root-скрипт, ставится ops/launch-setup.sh).
+# Все серверные команды идут через /opt/echo/bin/echo-ctl (root-скрипт, ставится ops/launch-setup.sh, дальше обновляется ops/root-apply.sh).
 # Значения секретов сюда не передаются: ключи Яндекса лежат в secrets.env (workflow «Интеграции»), TOKEN_ENC_KEY создает сервер.
 on:
   workflow_dispatch:

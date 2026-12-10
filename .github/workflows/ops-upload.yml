@@ -60,7 +60,7 @@ jobs:
             echo "### Обновление root-частей после запуска кабинета (echo-ctl, таймеры бота, Caddyfile): КОРОТКАЯ команда, ее можно набрать руками"
             echo "Проверка: первые 24 знака sha256 архива сверяются до запуска (весь хэш выше). Без вопросов, без ключей. Сначала можно добавить --dry-run."
             echo '```'
-            echo "d=\$(mktemp -d)&&cd \$d&&cp ~echo-deploy/echo-ops.tar o&&sha256sum o|cut -c1-24|grep -qx ${{ steps.pack.outputs.hash24 }}&&tar xf o&&bash ops/root-apply.sh"
+            echo "d=\$(mktemp -d)&&cd \$d&&cp ~echo-deploy/echo-ops.tar o&&sha256sum o|cut -c1-24|grep -qx ${{ steps.pack.outputs.hash24 }}&&tar xf o&&bash ops/root-apply.sh||echo СТОП: команда остановилась, смотрите сообщения выше"
             echo '```'
             echo "### Если bootstrap уже выполнялся: НЕ повторять его, а запустить только исправление sudoers (одна строка)"
             echo '```'

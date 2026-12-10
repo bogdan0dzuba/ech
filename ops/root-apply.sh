@@ -45,6 +45,20 @@ caddyfile=/etc/caddy/Caddyfile
 [[ -f "$caddyfile" && ! -L "$caddyfile" ]] || fail "нет $caddyfile или это симлинк"
 grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" || fail "в $caddyfile чужая конфигурация: требуется проверка владельцем"
 
+# Все остановки по состоянию сервера и архива до первого изменения (на полпути скрипт не останавливается по этим причинам).
+for f in /opt/echo/bin/echo-ctl "${units[@]/#/\/etc\/systemd\/system\/}"; do
+  [[ ! -L "$f" ]] || fail "симлинк на заменяемом файле: $f"
+done
+[[ -d "$src/systemd" && ! -L "$src/systemd" && $(stat -c '%u' "$src/systemd") == 0 && $(stat -c '%a' "$src/systemd") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src/systemd должен принадлежать root и быть закрыт для записи другим"
+for f in "$src/echo-ctl" "$src/Caddyfile" "${units[@]/#/$src\/systemd\/}"; do
+  [[ $(stat -c '%u' "$f") == 0 && $(stat -c '%a' "$f") =~ ^[0-7][0-5][0-5]$ ]] || fail "файл $f должен принадлежать root и быть закрыт для записи другим"
+done
+if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
+  [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]] || fail "/var/lib/echo-blogs не каталог или симлинк"
+  blogs_state=$(stat -c '%U:%G %a' /var/lib/echo-blogs)
+  [[ "$blogs_state" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $blogs_state, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
+fi
+
 if (( dry )); then
   cat <<'PLAN'
 План (изменения не выполняются):
@@ -70,8 +84,10 @@ fi
 install -d -m 0700 -o root -g root /run/echo
 exec 9>/run/echo/echo-root-apply.lock
 flock -n 9 || fail "уже выполняется"
-bk=/var/backups/echo-root-apply/$(date -u +%Y%m%dT%H%M%SZ)
-install -d -m 0700 -o root -g root "$bk"
+bkroot=/var/backups/echo-root-apply
+[[ ! -L /var/backups && ! -L "$bkroot" ]] || fail "симлинк в пути копий: /var/backups или $bkroot"
+install -d -m 0700 -o root -g root "$bkroot"
+bk=$(mktemp -d "$bkroot/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX") || fail "не удалось создать каталог копий в $bkroot (место: df -h)"
 log "Копия прежних файлов: $bk"
 # Копия обязательна и сверяется: пустая или обрезанная копия (нет места в /var/backups) не должна стать «прежним» файлом.
 backup() {
@@ -98,24 +114,30 @@ atomic_install() {  # atomic_install ИСТОЧНИК НАЗНАЧЕНИЕ РЕ�
   return 1
 }
 
-changed=0
 put() {  # put ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
   local from=$1 dest=$2 mode=$3
   [[ ! -L "$dest" ]] || fail "симлинк: $dest"
   if [[ -f "$dest" ]] && cmp -s "$from" "$dest"; then
+    got=$(stat -c '%U:%G %a' "$dest")
+    if [[ "$got" != "root:root ${mode#0}" ]]; then log "ПРАВА ИСПРАВЛЕНЫ у $dest: было $got, стало root:root ${mode#0}"; fi
     chown root:root "$dest"; chmod "$mode" "$dest"
     log "без изменений: $dest"; return 0
   fi
   backup "$dest"
   atomic_install "$from" "$dest" "$mode" || fail "не удалось записать $dest (проверьте место: df -h); этот файл остался прежним, копия в $bk"
-  log "обновлен: $dest"; changed=1
+  log "обновлен: $dest"
 }
 
 log "1/4. echo-ctl"
+ctl_changed=0
+cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl || ctl_changed=1
 put "$src/echo-ctl" /opt/echo/bin/echo-ctl 0755
-restore_ctl() {
-  if [[ -s "$bk/echo-ctl" ]]; then atomic_install "$bk/echo-ctl" /opt/echo/bin/echo-ctl 0755 || fail "прежний echo-ctl не возвращен (копия $bk/echo-ctl): нужен агент"; log "Прежний echo-ctl возвращен"
-  else log "echo-ctl в этом запуске не менялся (копии нет): проверьте правило sudo и сам файл"; fi
+restore_ctl() {  # возвращает прежний echo-ctl только если этот запуск его менял (копия своя, каталог уникален)
+  if (( ctl_changed )) && [[ -s "$bk/echo-ctl" ]]; then
+    atomic_install "$bk/echo-ctl" /opt/echo/bin/echo-ctl 0755 || fail "прежний echo-ctl не возвращен (копия $bk/echo-ctl): нужен агент"
+    if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1; then log "Прежний echo-ctl возвращен и отвечает на status"
+    else log "ВНИМАНИЕ: прежний echo-ctl возвращен, но status не проходит: нужен агент (правило sudo)"; fi
+  else log "echo-ctl в этом запуске не менялся: проверьте правило sudo и сам файл"; fi
 }
 if ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1; then
   restore_ctl; fail "новый echo-ctl не отвечает на status для echo-deploy (правило sudo или сам скрипт); смотрите строку выше о возврате прежнего"
@@ -127,17 +149,21 @@ for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; 
 systemctl daemon-reload
 
 log "3/4. Каталог блогов клиентов и Caddyfile (проверка, reload, откат)"
-if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
-  [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]] || fail "/var/lib/echo-blogs не каталог или симлинк"
-  got=$(stat -c '%U:%G %a' /var/lib/echo-blogs)
-  [[ "$got" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $got, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
-  log "без изменений: /var/lib/echo-blogs ($got)"
+if [[ -e /var/lib/echo-blogs ]]; then
+  log "без изменений: /var/lib/echo-blogs ($blogs_state)"
 else
   install -d -m 2755 -o echo-deploy -g echo /var/lib/echo-blogs
   log "создан: /var/lib/echo-blogs (echo-deploy:echo, 2755)"
 fi
+# Окно «новый файл на диске, проверка не закончена»: сигналы игнорируются, иначе прерывание оставило бы непроверенный
+# Caddyfile без отката. Повтор и без изменений файла перезагружает Caddy и проверяет сайты (файл на диске мог не быть загружен).
+trap '' INT HUP TERM
+log "Замена Caddyfile и проверка Caddy занимают до 1 минуты, не прерывайте."
 if cmp -s "$src/Caddyfile" "$caddyfile"; then
-  log "без изменений: $caddyfile"
+  log "Caddyfile без изменений: перезагрузка и проверка Caddy"
+  if ! systemctl reload caddy.service || ! systemctl is-active --quiet caddy.service || ! { sleep 2; live_ok; }; then
+    fail "Caddy не отвечает по HTTPS при неизмененном Caddyfile: нужен агент (журнал: journalctl -u caddy)"
+  fi
 else
   backup "$caddyfile"
   atomic_install "$src/Caddyfile" "$caddyfile" 0644 || fail "не удалось записать $caddyfile (проверьте место: df -h); прежний файл на месте, копия в $bk"
@@ -148,8 +174,9 @@ else
     fi
     fail "Caddy НЕ РАБОТАЕТ или сайты не отвечают по HTTPS после отката: новый Caddyfile отвергнут, прежний возвращен, но проверка не прошла. Нужен агент срочно (копия в $bk)"
   fi
-  log "обновлен: $caddyfile, caddy перезагружен"
+  log "обновлен: $caddyfile, caddy перезагружен и отвечает"
 fi
+trap - INT HUP TERM
 
 log "4/4. Таймер echo-notify"
 check_timer() {  # включен (автозапуск после перезагрузки) и запущен, оба условия отдельно
@@ -157,13 +184,15 @@ check_timer() {  # включен (автозапуск после переза�
   systemctl is-active --quiet "$1" || fail "$1 не запущен"
 }
 systemctl enable --now echo-notify.timer || fail "не удалось включить echo-notify.timer"
-if (( changed )); then systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"; fi
+systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"  # всегда: повтор после сбоя применяет текущие unit-файлы
 check_timer echo-notify.timer
 if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer
 fi
 systemctl is-active --quiet caddy.service || fail "caddy не работает"
+live_ok || fail "сайты не отвечают по HTTPS в конце запуска: нужен агент"
+rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi
 log "Готово. Службы: caddy active, $apimsg, таймер echo-notify включен, $thmsg. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

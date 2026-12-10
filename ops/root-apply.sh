@@ -55,6 +55,7 @@ if (( dry )); then
 - echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
 PLAN
+  if [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]]; then log "каталог блогов: $(stat -c '%U:%G %a' /var/lib/echo-blogs) (нужно echo-deploy:echo 2755; иное остановит запуск, права молча не меняются)"; elif [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then log "ВНИМАНИЕ: /var/lib/echo-blogs не каталог или симлинк: запуск остановится"; else log "каталог блогов будет создан"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
   for f in "${units[@]}"; do cmp -s "$src/systemd/$f" "/etc/systemd/system/$f" 2>/dev/null && log "без изменений: $f" || log "изменится: $f"; done
   if cmp -s "$src/Caddyfile" "$caddyfile"; then
@@ -87,6 +88,16 @@ live_ok() {  # живая проверка на этом сервере (без 
   done
 }
 
+# Запись файла целиком или никак: временный файл рядом, сверка, затем mv (rename в одной файловой системе).
+# Сбой записи (нет места, ошибка) оставляет прежний файл нетронутым и убирает временный.
+atomic_install() {  # atomic_install ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
+  local from=$1 dest=$2 mode=$3 tmp
+  tmp=$(mktemp "$dest.new.XXXXXX") || return 1
+  if install -T -m "$mode" -o root -g root "$from" "$tmp" && cmp -s "$from" "$tmp" && mv -fT "$tmp" "$dest"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
 changed=0
 put() {  # put ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
   local from=$1 dest=$2 mode=$3
@@ -96,14 +107,14 @@ put() {  # put ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
     log "без изменений: $dest"; return 0
   fi
   backup "$dest"
-  install -T -m "$mode" -o root -g root "$from" "$dest"
+  atomic_install "$from" "$dest" "$mode" || fail "не удалось записать $dest (проверьте место: df -h); этот файл остался прежним, копия в $bk"
   log "обновлен: $dest"; changed=1
 }
 
 log "1/4. echo-ctl"
 put "$src/echo-ctl" /opt/echo/bin/echo-ctl 0755
 restore_ctl() {
-  if [[ -s "$bk/echo-ctl" ]]; then install -T -m 0755 -o root -g root "$bk/echo-ctl" /opt/echo/bin/echo-ctl; log "Прежний echo-ctl возвращен"
+  if [[ -s "$bk/echo-ctl" ]]; then atomic_install "$bk/echo-ctl" /opt/echo/bin/echo-ctl 0755 || fail "прежний echo-ctl не возвращен (копия $bk/echo-ctl): нужен агент"; log "Прежний echo-ctl возвращен"
   else log "echo-ctl в этом запуске не менялся (копии нет): проверьте правило sudo и сам файл"; fi
 }
 if ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1; then
@@ -118,7 +129,9 @@ systemctl daemon-reload
 log "3/4. Каталог блогов клиентов и Caddyfile (проверка, reload, откат)"
 if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
   [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]] || fail "/var/lib/echo-blogs не каталог или симлинк"
-  log "без изменений: /var/lib/echo-blogs"
+  got=$(stat -c '%U:%G %a' /var/lib/echo-blogs)
+  [[ "$got" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $got, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
+  log "без изменений: /var/lib/echo-blogs ($got)"
 else
   install -d -m 2755 -o echo-deploy -g echo /var/lib/echo-blogs
   log "создан: /var/lib/echo-blogs (echo-deploy:echo, 2755)"
@@ -127,22 +140,29 @@ if cmp -s "$src/Caddyfile" "$caddyfile"; then
   log "без изменений: $caddyfile"
 else
   backup "$caddyfile"
-  install -T -m 0644 -o root -g root "$src/Caddyfile" "$caddyfile"
+  atomic_install "$src/Caddyfile" "$caddyfile" 0644 || fail "не удалось записать $caddyfile (проверьте место: df -h); прежний файл на месте, копия в $bk"
   if ! systemctl reload caddy.service || ! systemctl is-active --quiet caddy.service || ! { sleep 2; live_ok; }; then
-    install -T -m 0644 -o root -g root "$bk/Caddyfile" "$caddyfile"
-    if systemctl reload caddy.service || systemctl restart caddy.service; then
+    atomic_install "$bk/Caddyfile" "$caddyfile" 0644 || fail "Caddy: новый Caddyfile отвергнут, а прежний НЕ удалось вернуть (копия $bk/Caddyfile): нужен агент срочно"
+    if { systemctl reload caddy.service || systemctl restart caddy.service; } && systemctl is-active --quiet caddy.service && { sleep 2; live_ok; }; then
       fail "Caddy не принял новый Caddyfile или сайт не ответил после reload, возвращен прежний (копия в $bk). echo-ctl и unit-файлы выше уже обновлены: после устранения причины запустите скрипт снова"
     fi
-    fail "Caddy НЕ РАБОТАЕТ: новый Caddyfile отвергнут, прежний возвращен, но Caddy не поднялся. Нужен агент срочно (копия в $bk)"
+    fail "Caddy НЕ РАБОТАЕТ или сайты не отвечают по HTTPS после отката: новый Caddyfile отвергнут, прежний возвращен, но проверка не прошла. Нужен агент срочно (копия в $bk)"
   fi
   log "обновлен: $caddyfile, caddy перезагружен"
 fi
 
 log "4/4. Таймер echo-notify"
-systemctl enable --now echo-notify.timer
-(( changed )) && systemctl restart echo-notify.timer || true
-systemctl is-active --quiet echo-notify.timer || fail "echo-notify.timer не запущен"
-(( th )) && { systemctl enable --now echo-token-health.timer; systemctl is-active --quiet echo-token-health.timer || fail "echo-token-health.timer не запущен"; } || true
+check_timer() {  # включен (автозапуск после перезагрузки) и запущен, оба условия отдельно
+  systemctl is-enabled --quiet "$1" || fail "$1 не включен (автозапуск после перезагрузки не настроен)"
+  systemctl is-active --quiet "$1" || fail "$1 не запущен"
+}
+systemctl enable --now echo-notify.timer || fail "не удалось включить echo-notify.timer"
+if (( changed )); then systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"; fi
+check_timer echo-notify.timer
+if (( th )); then
+  systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
+  check_timer echo-token-health.timer
+fi
 systemctl is-active --quiet caddy.service || fail "caddy не работает"
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi

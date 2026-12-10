@@ -36,7 +36,8 @@ CONSENT_SETTING = "audit_consent_version"
 
 # (окно в секундах, максимум): создание отчета с одного адреса посетителя
 LIMIT_CREATE = ((3600, 6), (86400, 20))
-LIMIT_HOST = ((3600, 3),)  # настоящих обходов одного сайта в час (повтор свежей проверки не считается)
+LIMIT_CREATE_NET = ((3600, 30), (86400, 100))  # то же с сети IPv6 /48 (65 536 сетей /64 одного абонента или провайдера)
+LIMIT_HOST = ((3600, 3),)  # настоящих обходов одного домена (регистрируемого, с поддоменами) в час (повтор свежей проверки не считается)
 LIMIT_GLOBAL = ((3600, 600),)  # настоящих обходов всего за час: потолок на случай распределенного перебора
 LIMIT_LEAD = ((3600, 10),)
 LIMIT_PDF = ((3600, 30),)
@@ -70,21 +71,66 @@ def key_hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def visitor_subject(ip: str | None) -> str:
-    """HMAC адреса посетителя. IPv6 считаем по сети /64 (одному абоненту выдают целую сеть). Нет адреса: общая корзина."""
-    try:
-        addr = ipaddress.ip_address((ip or "").strip())
-        addr = getattr(addr, "ipv4_mapped", None) or addr  # ::ffff:1.2.3.4 это IPv4-адрес, а не сеть /64
-        if addr.version == 6:
-            addr = ipaddress.ip_network("%s/64" % addr, strict=False).network_address
-        value = str(addr)
-    except ValueError:
-        value = "unknown"
+def _visitor_hmac(value: str) -> str:
     try:
         key = crypto.derive("audit-visitor-v1")
     except crypto.KeyUnavailable:
         key = _FALLBACK_KEY  # без TOKEN_ENC_KEY открытый адрес не падает: лимиты работают до перезапуска службы
     return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+
+
+def _address(ip: str | None):
+    addr = ipaddress.ip_address((ip or "").strip())
+    return getattr(addr, "ipv4_mapped", None) or addr  # ::ffff:1.2.3.4 это IPv4-адрес, а не сеть
+
+
+def visitor_subject(ip: str | None) -> str:
+    """HMAC адреса посетителя. IPv6 считаем по сети /64 (одному абоненту выдают целую сеть). Нет адреса: общая корзина."""
+    try:
+        addr = _address(ip)
+        if addr.version == 6:
+            addr = ipaddress.ip_network("%s/64" % addr, strict=False).network_address
+        value = str(addr)
+    except ValueError:
+        value = "unknown"
+    return _visitor_hmac(value)
+
+
+def network_subject(ip: str | None) -> str | None:
+    """HMAC сети IPv6 /48 для второго уровня лимита (одна /48 это 65 536 сетей /64, то есть «посетителей»). IPv4 и
+    неразобранный адрес: None (у них посетитель и есть единица лимита)."""
+    try:
+        addr = _address(ip)
+    except ValueError:
+        return None
+    if addr.version != 6:
+        return None
+    return _visitor_hmac("net48|%s" % ipaddress.ip_network("%s/48" % addr, strict=False).network_address)
+
+
+# Вторые уровни, под которыми регистрируют отдельные сайты: домен считается по трем меткам (com.ru, msk.ru, tilda.ws).
+# Список приближенный (полного списка публичных суффиксов в коде нет): неполнота делает лимит строже для чужих
+# сайтов того же суффикса, а не мягче для одного сайта.
+_SLD_COMMON = frozenset("com co org net gov edu ac biz info pp mil int".split())
+_SLD_RU_REGIONS = frozenset((
+    "msk spb nov nnov kuban chel krsk kazan samara ekat yar vrn dp tula tver tom perm omsk nsk nsk irkutsk "
+    "vladimir vologda bryansk ryazan smolensk yaroslavl khv vl sakhalin altai bashkiria dagestan tatarstan").split())
+_SHARED_SUFFIXES = frozenset((
+    "github.io gitlab.io netlify.app vercel.app pages.dev tilda.ws wixsite.com wordpress.com blogspot.com "
+    "narod.ru ucoz.ru ucoz.net ucoz.com nethouse.ru 1gb.ru bget.ru beget.tech tb.ru").split())
+
+
+def registrable_domain(host: str) -> str:
+    """Домен, который считается одним сайтом для лимита: s0.victim.ru и s1.victim.ru это victim.ru."""
+    labels = [x for x in host.lower().rstrip(".").split(".") if x]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    tail2 = ".".join(labels[-2:])
+    if tail2 in _SHARED_SUFFIXES:
+        return ".".join(labels[-3:])
+    if len(labels[-1]) == 2 and (labels[-2] in _SLD_COMMON or (labels[-1] == "ru" and labels[-2] in _SLD_RU_REGIONS)):
+        return ".".join(labels[-3:])
+    return tail2
 
 
 def parse_site(raw) -> tuple[str, str, bool]:
@@ -103,10 +149,12 @@ def parse_site(raw) -> tuple[str, str, bool]:
 
 # ---------------------------------------------------------------- лимиты
 
-def hit(db: Session, kind: str, subject: str, limits, record: bool = True) -> int | None:
-    """Записать обращение, если лимиты позволяют. None: можно. Число: через сколько секунд повторить (обращение не записано).
-    Проверка и запись под advisory-блокировкой субъекта: параллельные запросы не обходят лимит."""
+def _lock(db: Session, kind: str, subject: str) -> None:
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext("%s|%s" % (kind, subject)))))
+
+
+def _wait_for(db: Session, kind: str, subject: str, limits) -> int | None:
+    """Через сколько секунд лимит снимется (None: лимит не исчерпан). Вызывать под блокировкой субъекта."""
     for window, maximum in limits:
         rows = db.execute(
             select(AuditHit.at, func.now())
@@ -116,8 +164,35 @@ def hit(db: Session, kind: str, subject: str, limits, record: bool = True) -> in
         ).all()
         if len(rows) >= maximum:
             oldest, current = rows[-1]
-            db.rollback()
             return max(1, math.ceil(window - (current - oldest).total_seconds()))
+    return None
+
+
+def hit_many(db: Session, items) -> tuple[str, int] | None:
+    """Все лимиты одной транзакцией: items это (имя, вид, субъект, лимиты). Блокировки всех субъектов берутся в
+    одном порядке (нет взаимной блокировки), потом проверяются все лимиты, потом записываются все обращения или ни
+    одного. None: принято. (имя, секунды): первый исчерпанный лимит, ничего не записано (отказ не тратит чужие лимиты)."""
+    for kind, subject in sorted({(k, s) for _n, k, s, _l in items}):
+        _lock(db, kind, subject)
+    for name, kind, subject, limits in items:
+        wait = _wait_for(db, kind, subject, limits)
+        if wait is not None:
+            db.rollback()
+            return name, wait
+    for _name, kind, subject, _limits in items:
+        db.add(AuditHit(kind=kind, subject=subject, at=func.now()))
+    db.commit()
+    return None
+
+
+def hit(db: Session, kind: str, subject: str, limits, record: bool = True) -> int | None:
+    """Записать обращение, если лимиты позволяют. None: можно. Число: через сколько секунд повторить (обращение не записано).
+    Проверка и запись под advisory-блокировкой субъекта: параллельные запросы не обходят лимит."""
+    _lock(db, kind, subject)
+    wait = _wait_for(db, kind, subject, limits)
+    if wait is not None:
+        db.rollback()
+        return wait
     if record:
         db.add(AuditHit(kind=kind, subject=subject, at=func.now()))
         db.commit()
@@ -187,7 +262,8 @@ def get_runner():
 
 
 def run_probe(url: str) -> dict:
-    return site_probe.probe(url)
+    # открытая проба без входа: только введенный сайт (с www и без), не усилитель запросов на чужие сайты
+    return site_probe.probe(url, same_site_only=True)
 
 
 def get_prober() -> Prober:
@@ -263,8 +339,10 @@ def _parse_time(value) -> datetime | None:
 def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> AuditReport:
     """Принять адрес, проверить лимиты и поставить проверку в очередь (или отдать свежую копию того же сайта)."""
     url, host, explicit = parse_site(raw_url)
-    visitor = visitor_subject(ip)
-    check_hit(db, "create", visitor, LIMIT_CREATE, record=False, scope="visitor")  # учет только принятого запроса
+    visitor, network = visitor_subject(ip), network_subject(ip)
+    check_hit(db, "create", visitor, LIMIT_CREATE, record=False, scope="visitor")  # дешевый отказ до работы с базой
+    if network:
+        check_hit(db, "create48", network, LIMIT_CREATE_NET, record=False, scope="visitor")
     maybe_housekeeping(db)
     pending = db.scalar(select(func.count()).select_from(AuditReport).where(
         AuditReport.status.in_(("queued", "running")),
@@ -275,14 +353,23 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
             AuditReport.site_status != "unavailable",  # сбой мог быть временным: недоступный сайт проверяем заново
             AuditReport.finished_at > func.now() - text("interval '%d seconds'" % FRESH_SECONDS))
         .order_by(AuditReport.finished_at.desc()).limit(1))
+    # Учет одной транзакцией: все лимиты принятого запроса записываются вместе, отказ по любому не записывает ничего
+    # (отказ «занято» не тратит лимит чужого домена, залп запросов не списывает общий потолок сверх принятых отчетов).
+    items = [("visitor", "create", visitor, LIMIT_CREATE)]
+    if network:
+        items.append(("network", "create48", network, LIMIT_CREATE_NET))
     if fresh is None:
         if pending >= MAX_PENDING:
             raise AuditError("busy", 503, retry_after=20)
-        check_hit(db, "host", hashlib.sha256(host.encode()).hexdigest(), LIMIT_HOST, scope="domain")  # имя до 253 знаков, subject 64
-        wait = hit(db, "all", "probe", LIMIT_GLOBAL)
-        if wait is not None:
+        # домен как единица лимита: s0.victim.ru и s1.victim.ru это один сервер; subject 64 знака
+        items.append(("domain", "host", hashlib.sha256(registrable_domain(host).encode()).hexdigest(), LIMIT_HOST))
+        items.append(("global", "all", "probe", LIMIT_GLOBAL))
+    refused = hit_many(db, items)
+    if refused is not None:
+        name, wait = refused
+        if name == "global":
             raise AuditError("busy", 503, retry_after=min(wait, 600))
-    check_hit(db, "create", visitor, LIMIT_CREATE, scope="visitor")
+        raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "domain" if name == "domain" else "visitor"})
     key = new_key()
     row = AuditReport(key_sha256=key_hash(key), host=host, url=url[:300])
     if fresh is not None:  # тот же сайт смотрели меньше 15 минут назад: результат тот же, дата проверки прежняя
@@ -303,11 +390,25 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
 def find(db: Session, key: str) -> AuditReport | None:
     if not isinstance(key, str) or not KEY_RE.match(key):
         return None
-    reap(db)
     row = db.scalar(select(AuditReport).where(AuditReport.key_sha256 == key_hash(key)))
     if row is not None:
+        if row.status in ("queued", "running"):
+            _reap_one(db, row)  # оборвать только эту проверку, если зависла; общая очистка идет из create (раз в минуту)
         row.key = key
     return row
+
+
+def _reap_one(db: Session, row: AuditReport) -> None:
+    done = db.execute(
+        update(AuditReport)
+        .where(AuditReport.id == row.id, AuditReport.status.in_(("queued", "running")),
+               AuditReport.created_at < func.now() - text("interval '%d seconds'" % STALE_SECONDS))
+        .values(status="failed", error_code="timeout", finished_at=func.now())).rowcount
+    if done:
+        db.commit()
+        db.refresh(row)
+    else:
+        db.rollback()
 
 
 # ---------------------------------------------------------------- вид отчета для посетителя

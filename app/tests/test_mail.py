@@ -166,3 +166,16 @@ def test_secrets_file_read_without_shell(tmp_path, monkeypatch):
     assert mail.MailConfig.from_env() == mail.MailConfig("abc", "s3cr3t", "noreply@echo-ai.tech")
     import os
     assert "PSI_API_KEY" not in os.environ or os.environ["PSI_API_KEY"] != "zzz"
+
+
+@pytest.mark.parametrize("error", [
+    smtplib.SMTPAuthenticationError(535, b"bad credentials"),
+    smtplib.SMTPSenderRefused(550, b"rejected", "sender@example.test"),
+    smtplib.SMTPRecipientsRefused({"recipient@example.test": (550, b"rejected")}),
+    smtplib.SMTPDataError(554, b"rejected"),
+])
+def test_known_rejections_have_distinct_type_and_safe_text(error):
+    FakeSmtp.fail = error
+    with pytest.raises(mail.MailRejected) as exc:
+        mail.send("recipient@example.test", "t", "x", CFG, FakeSmtp)
+    assert "example.test" not in str(exc.value)

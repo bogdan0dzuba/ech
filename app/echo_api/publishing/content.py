@@ -200,6 +200,40 @@ def approve_article(db: Session, client_id, article_id, expected_sha256: str, *,
     return bool(done)
 
 
+def _decline_article(db: Session, client_id, article_id, expected_sha256, status: str, action: str, comment: str, *,
+                     user_id, role: str, now: datetime) -> bool:
+    """Просьба о правках или отказ: только пока публикация сайта не начата. Согласование сбрасывается."""
+    lock_client(db, client_id)
+    site = _pub(db, article_id, "site")
+    if _started(site):
+        return False
+    conds = [Article.id == article_id, Article.client_id == client_id,
+             Article.status.in_(("in_review", "approved", "revision_requested"))]
+    if expected_sha256 is not None:
+        conds.append(Article.content_sha256 == expected_sha256)
+    done = db.execute(
+        update(Article).where(*conds)
+        .values(approved_sha256=None, approved_at=None, approved_by=None, status=status,
+                client_comment=comment.strip()[:2000], updated_at=now)
+    ).rowcount
+    if done:  # текст комментария в журнал не пишем (без текстов): только длина
+        audit(db, client_id, action, role=role, user_id=user_id, object_id=article_id, now=now,
+              comment_len=len(comment.strip()[:2000]))
+    return bool(done)
+
+
+def request_revision(db: Session, client_id, article_id, comment: str, *, user_id, role: str, now: datetime,
+                     expected_sha256: str | None = None) -> bool:
+    return _decline_article(db, client_id, article_id, expected_sha256, "revision_requested",
+                            "article_revision_requested", comment, user_id=user_id, role=role, now=now)
+
+
+def reject_article(db: Session, client_id, article_id, comment: str, *, user_id, role: str, now: datetime,
+                   expected_sha256: str | None = None) -> bool:
+    return _decline_article(db, client_id, article_id, expected_sha256, "rejected", "article_rejected", comment,
+                            user_id=user_id, role=role, now=now)
+
+
 def approve_variant(db: Session, client_id, article_id, channel: str, expected_sha256: str, *, user_id, role: str,
                     now: datetime) -> bool:
     lock_client(db, client_id)

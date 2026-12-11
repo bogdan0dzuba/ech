@@ -18,19 +18,29 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from echo_api.database import Base
 from echo_api.models import _id, _ts, now
 
 SCHEMA = "finance"
 _T = {"schema": SCHEMA}
+CURRENCY_CHECK = "currency ~ '^[A-Z]{3}$'"  # код валюты ISO 4217: три заглавные буквы
+MONEY_FIELDS = ("opening_balance_minor", "amount_minor", "statement_balance_minor", "computed_minor", "diff_minor")
+
+
+def _whole_minor(value):
+    """Деньги только целым числом минимальных единиц: 10.5 не округляется молча, bool и строки не принимаются."""
+    if value is not None and (type(value) is not int):
+        raise ValueError("сумма в минимальных единицах должна быть целым числом")
+    return value
 
 
 class FinAccount(Base):
     __tablename__ = "fin_account"
     __table_args__ = (
         CheckConstraint("kind IN ('bank', 'cash', 'payment_system')", name="ck_fin_account_kind"),
+        CheckConstraint(CURRENCY_CHECK, name="ck_fin_account_currency"),
         _T,
     )
     id: Mapped[uuid.UUID] = _id()
@@ -40,6 +50,10 @@ class FinAccount(Base):
     opening_balance_minor: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     opening_date: Mapped[date | None] = mapped_column(Date, nullable=True)  # нет даты = «нет данных»
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+    @validates("opening_balance_minor")
+    def _money(self, key, value):
+        return _whole_minor(value)
 
 
 class FinCategory(Base):
@@ -92,6 +106,7 @@ class FinTransaction(Base):
         UniqueConstraint("account_id", "dedup_key", name="uq_fin_transaction_dedup"),
         CheckConstraint("direction IN ('in', 'out')", name="ck_fin_transaction_direction"),
         CheckConstraint("amount_minor > 0", name="ck_fin_transaction_amount"),
+        CheckConstraint(CURRENCY_CHECK, name="ck_fin_transaction_currency"),
         CheckConstraint("status IN ('new', 'categorized', 'confirmed')", name="ck_fin_transaction_status"),
         Index("ix_fin_transaction_account_date", "account_id", "occurred_on"),
         Index("ix_fin_transaction_client", "client_id"),
@@ -118,6 +133,11 @@ class FinTransaction(Base):
     dedup_key: Mapped[str] = mapped_column(String(64))
     deleted_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
+    # валюта операции может отличаться от валюты счета: показывается отдельной строкой, пересчета нет (раздел 4)
+
+    @validates("amount_minor")
+    def _money(self, key, value):
+        return _whole_minor(value)
 
 
 class FinCounterpartyRule(Base):
@@ -139,13 +159,20 @@ class FinBalanceCheck(Base):
     """Сверка остатка выписки с расчетом. Расхождение показывается красным и не скрывается."""
 
     __tablename__ = "fin_balance_check"
-    __table_args__ = _T
+    __table_args__ = (
+        CheckConstraint("diff_minor = statement_balance_minor - computed_minor", name="ck_fin_balance_check_diff"),
+        _T,
+    )
     id: Mapped[uuid.UUID] = _id()
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("finance.fin_account.id"))
     as_of: Mapped[date] = mapped_column(Date)
     statement_balance_minor: Mapped[int] = mapped_column(BigInteger)
     computed_minor: Mapped[int] = mapped_column(BigInteger)
     diff_minor: Mapped[int] = mapped_column(BigInteger)
+
+    @validates("statement_balance_minor", "computed_minor", "diff_minor")
+    def _money(self, key, value):
+        return _whole_minor(value)
 
 
 FINANCE_TABLES = ("fin_account", "fin_balance_check", "fin_category", "fin_counterparty_rule", "fin_import",

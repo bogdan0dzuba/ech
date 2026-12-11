@@ -3,10 +3,10 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 
 from echo_api import yandex_oauth as y
-from echo_api.finance.models import FINANCE_TABLES, FinAccount, FinImport, FinTransaction
+from echo_api.finance.models import FINANCE_TABLES, FinAccount, FinBalanceCheck, FinImport, FinTransaction
 from echo_api.main import app
 
 H = {"Origin": ORIGIN}
@@ -95,3 +95,68 @@ def test_overview_has_no_invented_numbers(db, web, gw, monkeypatch):
     item = admin.get("/api/admin/finance").json()["accounts"][0]
     assert item["name"] == "Касса" and item["opening_date"] is None and item["opening_balance_minor"] is None
     assert db.scalar(select(FinAccount.opening_balance_minor)) == 500
+
+
+def test_fractional_money_is_rejected_not_rounded(db):
+    a = account(db)
+    base = dict(account_id=a.id, occurred_on="2026-12-01", direction="in", dedup_key="k")
+    for bad in (10.5, 10.4, "10.5", True, "10"):
+        with pytest.raises(ValueError):
+            FinTransaction(**base, amount_minor=bad)
+    with pytest.raises(ValueError):
+        FinAccount(name="x", kind="bank", opening_balance_minor=1.5)
+    with pytest.raises(ValueError):
+        FinBalanceCheck(account_id=a.id, as_of="2026-12-01", statement_balance_minor=100, computed_minor=90.5,
+                        diff_minor=10)
+    db.add(FinTransaction(**base, amount_minor=1050))  # целые копейки принимаются
+    db.commit()
+
+
+@pytest.mark.parametrize("bad", ["rub", "", "12", "R B", "RUBL", "рубль"])
+def test_currency_must_be_three_capital_letters(db, bad):
+    db.add(FinAccount(name="x", kind="bank", currency=bad))
+    with pytest.raises((IntegrityError, DataError)):
+        db.commit()
+    db.rollback()
+    a = account(db)
+    db.add(FinTransaction(account_id=a.id, occurred_on="2026-12-01", direction="in", amount_minor=1,
+                          currency=bad, dedup_key="c"))
+    with pytest.raises((IntegrityError, DataError)):
+        db.commit()
+    db.rollback()
+    ok = FinTransaction(account_id=a.id, occurred_on="2026-12-01", direction="in", amount_minor=1,
+                        currency="USD", dedup_key="c2")  # валюта операции может отличаться от валюты счета
+    db.add(ok)
+    db.commit()
+
+
+def test_balance_check_diff_must_match(db):
+    a = account(db)
+    db.add(FinBalanceCheck(account_id=a.id, as_of="2026-12-01", statement_balance_minor=100, computed_minor=90,
+                           diff_minor=999))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+    db.add(FinBalanceCheck(account_id=a.id, as_of="2026-12-01", statement_balance_minor=100, computed_minor=90,
+                           diff_minor=10))
+    db.commit()
+
+
+def test_only_finance_package_touches_finance_tables():
+    """Страховка соглашения «доступ только через finance_db»: прочие модули не импортируют finance и не знают fin_*."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "echo_api"
+    allowed = {"finance_routes.py", "main.py"}  # маршрут (через finance_db) и регистрация схемы
+    for path in root.rglob("*.py"):
+        if "finance" in path.relative_to(root).parts[:1] or path.name in allowed or path.parent.name == "finance":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""] + [a.name for a in node.names]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            assert not [n for n in names if "finance" in n or n.startswith("Fin")], (path.name, names)

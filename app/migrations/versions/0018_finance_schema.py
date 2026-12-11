@@ -1,7 +1,8 @@
 """Схема finance: таблицы финансов компании fin_* (docs/ADMIN.md, раздел 4; Issue #67).
 
 Только расширяющая: новая схема и новые таблицы, существующие не меняются. Данные компании, не клиента.
-Выкат только после копии базы вне сервера (Issue #18).
+Выкат только после копии базы вне сервера (Issue #18). Откат (downgrade) удаляет схему и все финансовые данные: после
+появления данных откатывать только код, не миграцию.
 
 Revision ID: 0018
 Revises: 0017
@@ -35,6 +36,7 @@ def upgrade() -> None:
         sa.Column('opening_date', sa.Date(), nullable=True),
         sa.Column('is_active', sa.Boolean(), nullable=False, server_default='true'),
         sa.CheckConstraint("kind IN ('bank', 'cash', 'payment_system')", name='ck_fin_account_kind'),
+        sa.CheckConstraint("currency ~ '^[A-Z]{3}$'", name='ck_fin_account_currency'),
         schema=S,
     )
     op.create_table(
@@ -93,6 +95,7 @@ def upgrade() -> None:
         sa.UniqueConstraint('account_id', 'dedup_key', name='uq_fin_transaction_dedup'),
         sa.CheckConstraint("direction IN ('in', 'out')", name='ck_fin_transaction_direction'),
         sa.CheckConstraint('amount_minor > 0', name='ck_fin_transaction_amount'),
+        sa.CheckConstraint("currency ~ '^[A-Z]{3}$'", name='ck_fin_transaction_currency'),
         sa.CheckConstraint("status IN ('new', 'categorized', 'confirmed')", name='ck_fin_transaction_status'),
         schema=S,
     )
@@ -114,6 +117,7 @@ def upgrade() -> None:
         sa.Column('statement_balance_minor', sa.BigInteger(), nullable=False),
         sa.Column('computed_minor', sa.BigInteger(), nullable=False),
         sa.Column('diff_minor', sa.BigInteger(), nullable=False),
+        sa.CheckConstraint('diff_minor = statement_balance_minor - computed_minor', name='ck_fin_balance_check_diff'),
         schema=S,
     )
 

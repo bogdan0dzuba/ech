@@ -610,24 +610,36 @@ def probe(runner, journal, ops=None, cloud_pw_source="BEGET_API_PASSWORD"):
     want_h = any(OPS_BY_NAME[o].api == "hosting" for o in ops)
     want_c = any(OPS_BY_NAME[o].api == "cloud" for o in ops)
     result = {"secrets": secrets_report(), "hosting_auth": None, "cloud_auth": None}
+    done = set()
     if want_h:
-        # Первые два метода чтения: если не прошли оба, остальные методы хостинга не вызываем
-        # (не плодим неудачные входы; один метод может быть выключен после частичного восстановления API).
+        # Вход в хостинг проверяется на первых методах чтения. Не больше 2 неудачных входов (AUTH_ERROR)
+        # за запуск, чтобы Beget не заблокировал адрес. При AUTH_ERROR та же операция повторяется с
+        # BEGET_LOGIN, если он отличается от BEGET_API_LOGIN; при другой ошибке (метод выключен после
+        # частичного восстановления API) проверяется следующий метод тем же логином.
         first = [o for o in ("hosting.account", "hosting.domains") if o in ops] or [next(o for o in ops if o.startswith("hosting."))]
-        entries = [runner.run(o) for o in first]
-        ok = [e for e in entries if e["outcome"] == "ok"]
-        result["hosting_auth"] = "ok" if ok else (entries[0].get("code") or "ERROR")
-        done = set(first)
-        if result["hosting_auth"] == "AUTH_ERROR" and alt_login():
-            # логины в секретах различаются: одна попытка с BEGET_LOGIN (его использует dns.yml)
-            runner.hosting.login = alt_login()
-            e = runner.run("hosting.domains", login="BEGET_LOGIN")
-            if e["outcome"] == "ok":
-                result["hosting_auth"] = "ok (логин BEGET_LOGIN)"
-            else:
-                runner.hosting.login = _env("BEGET_API_LOGIN")
-    else:
-        done = set()
+        logins = [("основной", runner.hosting.login)] + ([("BEGET_LOGIN", alt_login())] if alt_login() else [])
+        li, auth_failures, codes = 0, 0, []
+        for name in first:
+            while True:
+                src, login = logins[li]
+                runner.hosting.login = login
+                e = runner.run(name, login=src)
+                codes.append(e.get("code"))
+                if e["outcome"] == "ok":
+                    result["hosting_auth"] = "ok" if src == "основной" else f"ok (логин {src})"
+                    break
+                if e.get("code") != "AUTH_ERROR":
+                    break  # метод не прошел, но не из-за входа: следующий метод тем же логином
+                auth_failures += 1
+                if li + 1 < len(logins) and auth_failures < 2:
+                    li += 1  # повтор той же операции с запасным логином
+                    continue
+                break
+            done.add(name)
+            if result["hosting_auth"] or auth_failures >= 2:
+                break
+        if not result["hosting_auth"]:
+            result["hosting_auth"] = next((c for c in codes if c), "ERROR")
     if want_c:
         attempts = [("основной", runner.cloud.login)]
         if alt_login():

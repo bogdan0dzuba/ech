@@ -192,7 +192,7 @@ def auth_answers(fqdn):
         m = re.search(r"status: ([A-Z]+)", r.stdout)
         if r.returncode != 0 or not m:
             raise DnsError(f"dig @{server} {fqdn}: нет ответа (код {r.returncode}); план остановлен")
-        fl = re.search(r"flags:([a-z ]*);", r.stdout)
+        fl = re.search(r"^;; flags:([a-z ]*);", r.stdout, re.M)  # только строка заголовка dig
         if not fl or "aa" not in fl.group(1).split():
             raise DnsError(f"dig @{server} {fqdn}: ответ не авторитетный (нет флага aa); план остановлен")
         if m.group(1) == "NXDOMAIN":

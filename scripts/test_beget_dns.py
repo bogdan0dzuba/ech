@@ -107,6 +107,10 @@ class Dig(unittest.TestCase):
             self._run([self.NOT_AA])
         with self.assertRaises(b.DnsError):
             self._run([self.NX, self.NOT_AA])
+        fake_aa = (0, ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n;; flags: qr rd ra; QUERY: 1\n"
+                      "x.echo-ai.tech. 1 IN TXT \"flags: aa;\"\n")
+        with self.assertRaises(b.DnsError):  # «flags: aa;» в тексте записи не делает ответ авторитетным
+            self._run([fake_aa])
 
     def test_failures_stop(self):
         for outs in ([(9, ";; connection timed out; no servers could be reached\n")],

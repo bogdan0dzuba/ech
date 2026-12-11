@@ -444,8 +444,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
     },
-    startSupport: async (clientId: string) => {
-      await call("POST", "/api/support/start", { client_id: clientId });
+    startSupport: async (clientId: string, reason: string) => {
+      await call("POST", "/api/support/start", { client_id: clientId, reason });
     },
     endSupport: async () => {
       await call("POST", "/api/support/end");

@@ -24,6 +24,7 @@ def upgrade() -> None:
         sa.Column('admin_user_id', sa.Uuid(), sa.ForeignKey('app_user.id', ondelete='CASCADE'), nullable=False),
         sa.Column('client_id', sa.Uuid(), sa.ForeignKey('client.id', ondelete='CASCADE'), nullable=False),
         sa.Column('token_hash', sa.LargeBinary(32), nullable=False, unique=True),
+        sa.Column('reason', sa.String(500), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('ended_at', sa.DateTime(timezone=True), nullable=True),

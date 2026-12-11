@@ -12,6 +12,10 @@ from echo_api.models import AppUser, AuditLog, PlatformAuditLog, SupportSession,
 H = {"Origin": ORIGIN}
 
 
+def go(cid):
+    return {"client_id": cid, "reason": "Проверка заявки"}
+
+
 def setup_two(web, gw, monkeypatch):
     """Суперадмин ivan и клиент petr с сайтом. Возвращает (admin, petr, id клиента petr)."""
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
@@ -25,7 +29,7 @@ def setup_two(web, gw, monkeypatch):
 def test_start_shows_client_cabinet_read_only(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     own = admin.get("/api/me").json()["client"]["id"]
-    r = admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    r = admin.post("/api/support/start", json=go(cid), headers=H)
     assert r.status_code == 200 and r.json()["client"]["id"] == cid
     me = admin.get("/api/me").json()
     assert me["client"]["id"] == cid and me["client"]["id"] != own
@@ -44,7 +48,7 @@ def test_start_shows_client_cabinet_read_only(web, db, gw, monkeypatch):
 def test_admin_routes_closed_in_support_mode_and_end_restores(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     own = admin.get("/api/me").json()["client"]["id"]
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     for path in ("/api/admin/clients", "/api/admin/audit", "/api/admin/admins"):
         assert admin.get(path).json() == {"error": "support_mode"}, path
     assert admin.post("/api/support/end", headers=H).json() == {"ended": True}
@@ -55,12 +59,12 @@ def test_admin_routes_closed_in_support_mode_and_end_restores(web, db, gw, monke
 
 def test_client_cannot_start_and_unknown_client(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
-    assert petr.post("/api/support/start", json={"client_id": cid}, headers=H).json() == {"error": "admin_only"}
+    assert petr.post("/api/support/start", json=go(cid), headers=H).json() == {"error": "admin_only"}
     anon = TestClient(app, follow_redirects=False)
-    assert anon.post("/api/support/start", json={"client_id": cid}, headers=H).status_code == 401
-    assert admin.post("/api/support/start", json={"client_id": "x"}, headers=H).status_code == 404
+    assert anon.post("/api/support/start", json=go(cid), headers=H).status_code == 401
+    assert admin.post("/api/support/start", json={"client_id": "x", "reason": "r"}, headers=H).status_code == 404
     other = "00000000-0000-0000-0000-000000000000"
-    assert admin.post("/api/support/start", json={"client_id": other}, headers=H).status_code == 404
+    assert admin.post("/api/support/start", json={"client_id": other, "reason": "r"}, headers=H).status_code == 404
     assert db.scalar(select(SupportSession.id)) is None
 
 
@@ -72,13 +76,13 @@ def test_closed_clients_section_cannot_start(web, db, gw, monkeypatch):
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     admin.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
-    assert olga.post("/api/support/start", json={"client_id": cid}, headers=H).json() == {"error": "section_closed"}
+    assert olga.post("/api/support/start", json=go(cid), headers=H).json() == {"error": "section_closed"}
 
 
 def test_expired_session_is_rejected(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     own = admin.get("/api/me").json()["client"]["id"]
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     db.execute(text("UPDATE support_session SET expires_at = now() - interval '1 minute'"))
     db.commit()
     assert admin.get("/api/me").json()["client"]["id"] == own  # окончание: обычный кабинет, не клиентский
@@ -87,7 +91,7 @@ def test_expired_session_is_rejected(web, db, gw, monkeypatch):
 
 def test_cookie_of_other_admin_does_not_work(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     token = admin.cookies.get("echo_support")
     assert token
     petr.cookies.set("echo_support", token)
@@ -96,7 +100,7 @@ def test_cookie_of_other_admin_does_not_work(web, db, gw, monkeypatch):
 
 def test_journal_has_start_requests_end_and_client_sees_view(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     admin.get("/api/articles")
     admin.put("/api/brief", json={}, headers=H)  # отказ в журнал запросов не попадает
     admin.post("/api/support/end", headers=H)
@@ -115,7 +119,7 @@ def test_journal_has_start_requests_end_and_client_sees_view(web, db, gw, monkey
 def test_logout_ends_support_cookie(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     own = admin.get("/api/me").json()["client"]["id"]
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     admin.post("/auth/logout", headers=H)
     assert admin.cookies.get("echo_support") is None
     gw.info = y.YandexUser("1001", "ivan", "Иван")
@@ -125,10 +129,10 @@ def test_logout_ends_support_cookie(web, db, gw, monkeypatch):
 
 def test_new_start_closes_previous(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     # повторный вход напрямую закрыт: админский маршрут и /start в режиме поддержки допускаются только после выхода
     admin.post("/api/support/end", headers=H)
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     db.expire_all()
     left = db.scalars(select(SupportSession).where(SupportSession.ended_at.is_(None))).all()
     assert len(left) == 1 and left[0].expires_at - left[0].created_at == timedelta(minutes=30)
@@ -143,7 +147,7 @@ def test_taking_clients_section_stops_support_at_once(web, db, gw, monkeypatch):
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     own = olga.get("/api/me").json()["client"]["id"]
-    assert olga.post("/api/support/start", json={"client_id": cid}, headers=H).status_code == 200
+    assert olga.post("/api/support/start", json=go(cid), headers=H).status_code == 200
     assert olga.get("/api/me").json()["client"]["id"] == cid
     admin.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
     me = olga.get("/api/me").json()  # раздел отнят: кабинет клиента больше не открывается
@@ -153,7 +157,7 @@ def test_taking_clients_section_stops_support_at_once(web, db, gw, monkeypatch):
 
 def test_logout_closes_support_session_on_server_and_journals(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     token = admin.cookies.get("echo_support")
     admin.post("/auth/logout", headers=H)
     db.expire_all()
@@ -169,7 +173,7 @@ def test_logout_closes_support_session_on_server_and_journals(web, db, gw, monke
 
 def test_logout_all_closes_support_session(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
-    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    admin.post("/api/support/start", json=go(cid), headers=H)
     assert admin.post("/auth/logout-all", headers=H).status_code == 200
     db.expire_all()
     assert db.scalar(select(SupportSession.ended_at)) is not None
@@ -183,14 +187,59 @@ def test_parallel_start_gives_409_not_500(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     codes = []
 
-    def go():
+    def run():
         c = TestClient(app, follow_redirects=False)
         c.cookies.update(admin.cookies)
-        codes.append(c.post("/api/support/start", json={"client_id": cid}, headers=H).status_code)
+        codes.append(c.post("/api/support/start", json=go(cid), headers=H).status_code)
 
-    threads = [threading.Thread(target=go) for _ in range(6)]
+    threads = [threading.Thread(target=run) for _ in range(6)]
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert set(codes) <= {200, 409} and 200 in codes, codes
     db.expire_all()
     assert len(db.scalars(select(SupportSession).where(SupportSession.ended_at.is_(None))).all()) == 1
+
+
+def test_reason_is_required_validated_and_stored(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    raw = {"Content-Type": "application/json", **H}
+    cases = ((b'{"client_id":"%s","reason":"   "}' % cid.encode(), "reason_required"),
+             (('{"client_id":"%s","reason":"%s"}' % (cid, "я" * 501)).encode(), "reason_too_long"),
+             (b'{"client_id":"%s","reason":"a\\u0000b"}' % cid.encode(), "invalid_reason"),
+             (b'{"client_id":"%s","reason":"\\ud800"}' % cid.encode(), "invalid_reason"))
+    for body, code in cases:
+        r = admin.post("/api/support/start", content=body, headers=raw)
+        assert (r.status_code, r.json()) == (400, {"error": code})
+    assert admin.post("/api/support/start", json={"client_id": cid}, headers=H).status_code == 422  # поля нет
+    assert db.scalar(select(SupportSession.id)) is None
+    assert admin.post("/api/support/start", json={"client_id": cid, "reason": "  Вопрос   по оплате "},
+                      headers=H).status_code == 200
+    db.expire_all()
+    assert db.scalar(select(SupportSession.reason)) == "Вопрос по оплате"
+    detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "support.start"))
+    assert detail["reason"] == "Вопрос по оплате"
+    assert "Вопрос" not in str(db.scalars(select(AuditLog.detail).where(AuditLog.client_id == cid)).all())
+
+
+def test_start_needs_fresh_login(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    db.execute(text("UPDATE user_session SET created_at = now() - interval '11 minutes'"))
+    db.commit()
+    r = admin.post("/api/support/start", json={"client_id": cid, "reason": "r"}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert db.scalar(select(SupportSession.id)) is None
+
+
+def test_disabling_admin_closes_support_session(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-2")
+    admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    olga.post("/api/support/start", json={"client_id": cid, "reason": "r"}, headers=H)
+    assert admin.post(f"/api/admin/admins/{uid}/disable", headers=H).status_code == 200
+    db.expire_all()
+    assert db.scalar(select(SupportSession.ended_at).where(SupportSession.admin_user_id == uid)) is not None
+    ends = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "support.end")).all()
+    assert len(ends) == 1

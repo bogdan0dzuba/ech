@@ -4,6 +4,7 @@
 Проверки в одном месте: `current` (клиентские маршруты) вызывает `restrict`, `require_admin` отвечает 403
 `support_mode`. Записей в режиме нет, список разрешенных GET явный, каждый запрос идет в журнал (метод, шаблон
 маршрута; код ответа до записи неизвестен), содержимое ответов не пишется."""
+import re
 import secrets
 from datetime import timedelta
 
@@ -23,22 +24,41 @@ ADMIN_ROLES = ("admin", "super_admin")
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/brief", "/api/articles")
 
 
-def start_session(db: Session, admin: AppUser, client: Client) -> str:
+def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:
     """Закрывает прежнюю сессию админа, создает новую. Возвращает токен для cookie; commit делает вызывающий."""
     moment = now()
     db.execute(update(SupportSession).where(SupportSession.admin_user_id == admin.id,
                                             SupportSession.ended_at.is_(None)).values(ended_at=moment))
     raw = secrets.token_urlsafe(32)
-    sess = SupportSession(admin_user_id=admin.id, client_id=client.id, token_hash=svc.hash_token(raw),
+    sess = SupportSession(admin_user_id=admin.id, client_id=client.id, token_hash=svc.hash_token(raw), reason=reason,
                           created_at=moment, expires_at=moment + TTL)
     db.add(sess)
     db.flush()
     db.add(PlatformAuditLog(actor_user_id=admin.id, actor_role=admin.platform_role, action="support.start",
-                            object_id=str(client.id), detail={"support_session_id": str(sess.id)}))
+                            object_id=str(client.id), detail={"support_session_id": str(sess.id), "reason": reason}))
     # клиент видит, что поддержка смотрела кабинет (доступ к данным не должен быть тайным)
     db.add(AuditLog(client_id=client.id, actor_user_id=admin.id, actor_role="admin", action="support.view",
                     object_id=str(sess.id), detail={}, created_at=moment))
     return raw
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_reason(text: str) -> str:
+    """Причина входа: пробелы схлопываются; пусто, длиннее 500, суррогат или управляющие символы дают 400."""
+    reason = " ".join(text.split())
+    if not reason:
+        raise HTTPException(400, "reason_required")
+    if len(reason) > 500:
+        raise HTTPException(400, "reason_too_long")
+    try:
+        reason.encode("utf-8")  # одиночный суррогат дал бы 500 в psycopg
+    except UnicodeEncodeError:
+        raise HTTPException(400, "invalid_reason") from None
+    if _CONTROL.search(reason):
+        raise HTTPException(400, "invalid_reason")
+    return reason
 
 
 def active(db: Session, request: Request, user: AppUser | None) -> SupportSession | None:

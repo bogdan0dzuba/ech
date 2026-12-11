@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { errorText } from "../errors";
 import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "./aiKeys";
+import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 
 const YANDEX: Record<NonNullable<AdminClient["yandex"]>, { label: string; tone?: "ok" | "warn" }> = {
   connected: { label: "Подключен", tone: "ok" },
@@ -17,15 +16,17 @@ export default function Clients() {
   const api = useApi();
   const [page, setPage] = useState(0);
   const [opening, setOpening] = useState<string | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   const [openError, setOpenError] = useState<string | null>(null);
   async function openSupport(id: string) {
     setOpening(id);
     setOpenError(null);
     try {
-      await api.startSupport(id);
+      await api.startSupport(id, reason);
       window.location.assign("/"); // кабинет клиента на просмотр: данные подтянутся заново
     } catch (e) {
-      setOpenError(errorText(e));
+      setOpenError(isReauth(e) ? "Для входа в режим поддержки войдите заново: нужен вход не позже 10 минут назад." : aiKeyErrorText(e));
       setOpening(null);
     }
   }
@@ -72,9 +73,22 @@ export default function Clients() {
                     <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
                     <td>{ya ? <Badge tone={ya.tone}>{ya.label}</Badge> : <Badge plain>Нет подключения</Badge>}</td>
                     <td>
-                      <button className="btn sm" disabled={opening !== null} onClick={() => void openSupport(c.id)}>
-                        {opening === c.id ? "Открываем…" : "Войти как поддержка"}
-                      </button>
+                      {asking === c.id ? (
+                        <span className="stack">
+                          <label className="xs" htmlFor={`why-${c.id}`}>Причина входа (обязательно)</label>
+                          <input id={`why-${c.id}`} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+                          <span className="row">
+                            <button className="btn primary sm" disabled={opening !== null || !reason.trim()} onClick={() => void openSupport(c.id)}>
+                              {opening === c.id ? "Открываем…" : "Войти"}
+                            </button>
+                            <button className="btn ghost sm" disabled={opening !== null} onClick={() => setAsking(null)}>Отмена</button>
+                          </span>
+                        </span>
+                      ) : (
+                        <button className="btn sm" disabled={opening !== null} onClick={() => { setAsking(c.id); setReason(""); setOpenError(null); }}>
+                          Войти как поддержка
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

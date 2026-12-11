@@ -120,6 +120,7 @@ class SupportSession(Base):
     admin_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    reason: Mapped[str] = mapped_column(String(500))  # причина входа обязательна (решение 31)
     created_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
     ended_at: Mapped[datetime | None] = _ts(nullable=True)

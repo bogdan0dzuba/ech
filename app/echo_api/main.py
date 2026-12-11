@@ -18,8 +18,8 @@ from echo_api import (
     crypto,
     email_routes,
     notify_routes,
-    support_routes,
     publishing_routes,
+    support_routes,
     team_routes,
     webmaster_routes,
 )

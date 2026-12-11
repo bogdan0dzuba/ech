@@ -44,22 +44,28 @@ describe("Клиенты (админка)", () => {
       </ApiProvider>,
     );
     fireEvent.click(await screen.findByText("Войти как поддержка"));
+    const go = screen.getByRole("button", { name: "Войти" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true); // без причины вход закрыт
+    fireEvent.change(screen.getByLabelText(/Причина входа/), { target: { value: "Вопрос по оплате" } });
+    fireEvent.click(screen.getByRole("button", { name: "Войти" }));
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
-    expect(startSupport).toHaveBeenCalledWith("7");
+    expect(startSupport).toHaveBeenCalledWith("7", "Вопрос по оплате");
     vi.unstubAllGlobals();
   });
 
   it("отказ входа в поддержку показан текстом, переход не выполняется", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
-    const startSupport = vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403));
+    const startSupport = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
     render(
       <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
         <Clients />
       </ApiProvider>,
     );
     fireEvent.click(await screen.findByText("Войти как поддержка"));
-    expect(await screen.findByText(/Нет прав на это действие/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Причина входа/), { target: { value: "причина" } });
+    fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+    expect(await screen.findByText(/нужен вход не позже 10 минут назад/)).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });

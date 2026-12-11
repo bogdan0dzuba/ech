@@ -1,0 +1,37 @@
+name: Проверка статей
+
+# Issue #94, docs/CONTENT-QUALITY.md разделы 4, 8, 14.4. Без моделей и сети (кроме установки зависимости).
+on:
+  pull_request:
+    paths:
+      - 'content/**'
+      - 'scripts/check_articles.py'
+      - 'scripts/test_check_articles.py'
+      - 'scripts/requirements-articles.txt'
+      - '.github/workflows/content-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  articles:
+    name: Карточки и допуск статей
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Установить зависимость
+        run: python -m pip install --require-hashes -r scripts/requirements-articles.txt
+      - name: Тесты проверки
+        working-directory: scripts
+        run: python -m unittest test_check_articles
+      - name: Проверить статьи, измененные в PR
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python -I scripts/check_articles.py --base "origin/${BASE_REF}"

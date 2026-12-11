@@ -302,8 +302,8 @@ describe("пункты меню по открытым разделам", () => {
     expect(visible()).toEqual([]);
   });
 
-  it("админ с разделами без экранов админки (клиенты, статьи): админского блока нет", async () => {
-    await show("admin", ["clients", "articles"]);
+  it("админ с разделом без экрана админки (статьи): админского блока нет", async () => {
+    await show("admin", ["articles"]);
     expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
   });
 

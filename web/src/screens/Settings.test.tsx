@@ -162,3 +162,23 @@ describe("настройки: способы входа", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("уже привязана"));
   });
 });
+
+describe("настройки: выход со всех устройств", () => {
+  it("с подтверждением закрывает все сессии и перечитывает сессию", async () => {
+    const logoutAll = vi.fn().mockResolvedValue(undefined);
+    const api = await show(yandexUser, "/settings", { logoutAll });
+    await userEvent.click(screen.getByRole("button", { name: "Выйти на всех устройствах" }));
+    expect(logoutAll).not.toHaveBeenCalled(); // сначала подтверждение
+    await userEvent.click(screen.getByRole("button", { name: "Да, выйти везде" }));
+    await waitFor(() => expect(logoutAll).toHaveBeenCalledOnce());
+    await waitFor(() => expect(api.me).toHaveBeenCalledTimes(2));
+  });
+
+  it("сбой: понятная ошибка, кнопка снова доступна", async () => {
+    await show(yandexUser, "/settings", { logoutAll: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    await userEvent.click(screen.getByRole("button", { name: "Выйти на всех устройствах" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, выйти везде" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Нет связи"));
+    expect(screen.getByRole("button", { name: "Да, выйти везде" }).hasAttribute("disabled")).toBe(false);
+  });
+});

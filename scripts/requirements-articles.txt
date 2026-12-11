@@ -1,0 +1,3 @@
+# Зависимости scripts/check_articles.py (CI: .github/workflows/content-ci.yml, установка с --require-hashes)
+snowballstemmer==2.2.0 \
+    --hash=sha256:c8e1716e83cc398ae16824e5572ae04e0d9fc2c6b985fb0f900f5f0c96ecba1a

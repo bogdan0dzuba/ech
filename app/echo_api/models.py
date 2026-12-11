@@ -579,3 +579,60 @@ class NotifyTgUpdate(Base):
     __tablename__ = "notify_tg_update"
     update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     received_at: Mapped[datetime] = _ts(default=now)
+
+
+# ---------- бесплатный аудит по адресу сайта на лендинге (решение 59) ----------
+
+AUDIT_STATUSES = "('queued', 'running', 'done', 'failed')"
+AUDIT_CONTACT_KINDS = "('telegram', 'phone')"
+
+
+class AuditReport(Base):
+    """Отчет бесплатного аудита: один случайный ключ = один отчет (в базе только sha256 ключа). Не клиентская
+    таблица: посетитель лендинга аккаунта не имеет; client_id заполняется, когда отчет привязан при регистрации.
+    Заявка (контакт и согласие) лежит в той же строке: один отчет = не больше одной заявки. Контакт хранится
+    зашифрованным и в журнал не попадает."""
+
+    __tablename__ = "audit_report"
+    __table_args__ = (
+        UniqueConstraint("key_sha256", name="uq_audit_report_key"),
+        CheckConstraint("status IN %s" % AUDIT_STATUSES, name="ck_audit_report_status"),
+        CheckConstraint("contact_kind IS NULL OR contact_kind IN %s" % AUDIT_CONTACT_KINDS,
+                        name="ck_audit_report_contact_kind"),
+        CheckConstraint(
+            "(contact_kind IS NULL) = (contact_enc IS NULL) AND (contact_kind IS NULL) = (consent_version IS NULL) "
+            "AND (contact_kind IS NULL) = (lead_at IS NULL)", name="ck_audit_report_lead_whole"),
+        Index("ix_audit_report_host", "host", "finished_at"),
+        Index("ix_audit_report_created", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    key_sha256: Mapped[str] = mapped_column(String(64))
+    host: Mapped[str] = mapped_column(String(255))  # без www, punycode
+    url: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(10), default="queued", server_default="queued")
+    site_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)  # когда сервер реально смотрел сайт
+    error_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    copied_from: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)  # свежий отчет по тому же сайту
+    created_at: Mapped[datetime] = _ts(default=now)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    contact_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    contact_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    lead_at: Mapped[datetime | None] = _ts(nullable=True)
+    lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | done (решает менеджер)
+    client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    claimed_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class AuditHit(Base):
+    """Счетчик обращений для лимитов открытого адреса аудита. subject = HMAC адреса посетителя (не сам адрес) или
+    домен. Строки старше суток удаляются при очередном запросе."""
+
+    __tablename__ = "audit_hit"
+    __table_args__ = (Index("ix_audit_hit_subject", "kind", "subject", "at"), Index("ix_audit_hit_at", "at"))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    subject: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = _ts(default=now)

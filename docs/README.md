@@ -23,6 +23,7 @@
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | SEO-интеграции (Яндекс, Google, IndexNow) | [SEO-INTEGRATIONS.md](SEO-INTEGRATIONS.md) | справка |
+| Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |
 | Бот уведомлений Telegram | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
 | Публикация в Telegram-канал клиента | [TELEGRAM.md](TELEGRAM.md) | справка |

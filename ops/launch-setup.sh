@@ -193,7 +193,7 @@ else
       printf 'ECHO_SUPERADMIN_YANDEX_LOGIN=%s\nECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=%s\n' "$low" "$allow"; } | install -T -m 0640 -o root -g echo /dev/stdin "$pub"
     log "Записано: клиент «Echo AI» для $low, регистрация allowlist (только этот логин)."
   else
-    log "Пропущено: логин потом через консоль root (ECHO_SIGNUP_ALLOWLIST можно задать через «Запуск API»)."
+    log "Пропущено: логин потом через консоль root (ECHO_SIGNUP_ALLOWLIST задается только в консоли root: echo-ctl set-public, не через CI)."
   fi
 fi
 

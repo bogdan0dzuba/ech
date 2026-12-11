@@ -46,11 +46,50 @@ READ, CHANGE, RISKY = "read", "change", "risky"
 ALLOWED_CLASSES = frozenset({READ})  # меняется только PR с решением владельца (docs/BEGET-API.md)
 
 
+CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,39}$")
+
+# Журналы публичные: наружу идут только код (свой или код Beget по CODE_RE) и фиксированное сообщение отсюда.
+# Тексты ошибок Beget и все, что собрано из ответа, остаются внутри исключения и не печатаются.
+MESSAGES = {
+    "NO_CREDENTIALS": "не заданы логин или пароль",
+    "BAD_URL": "адрес вне beget.com",
+    "REDIRECT": "Beget ответил редиректом, переход не выполнялся",
+    "NETWORK": "нет соединения или таймаут",
+    "TOO_LARGE": "ответ больше предела",
+    "NOT_JSON": "ответ не JSON",
+    "CHALLENGE_LOOP": "проверка cookie Beget не пройдена за 3 попытки",
+    "BAD_RESPONSE": "неожиданная форма ответа",
+    "NO_TOKEN": "нет токена облака",
+    "ECHO_VPS_NOT_FOUND": "сервер Echo AI не найден в списке VPS",
+    "NOT_ALLOWED": "операция не из класса read",
+    "UNKNOWN_OP": "неизвестная операция",
+    "NO_AUTH": "пропущено: вход в этот API не прошел",
+    "UNRECOGNIZED": "код ошибки Beget нестандартного вида (не печатается)",
+    "AUTH_ERROR": "логин или пароль API хостинга не приняты",
+    "INCORRECT_CREDENTIALS": "логин или пароль облака не приняты",
+    "IP_BLOCKED": "Beget заблокировал адрес",
+    "CODE_REQUIRED_EMAIL": "нужен код из письма (двухфакторный вход)",
+    "CODE_REQUIRED_SMS": "нужен код из SMS (двухфакторный вход)",
+    "CODE_REQUIRED_TOTP": "нужен код приложения (двухфакторный вход)",
+    "CODE_REQUIRED": "нужен код подтверждения",
+    "EXPIRED_PASSWORD": "срок пароля истек",
+    "METHOD_FAILED": "метод вернул ошибку",
+    "INVALID_DATA": "метод не принял параметры",
+}
+
+
+def safe_code(value, default="UNRECOGNIZED"):
+    """Код ошибки из ответа Beget пропускается, только если похож на код (A-Z, 0-9, _), иначе подменяется."""
+    v = str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    return v if CODE_RE.match(v) else default
+
+
 class BegetError(Exception):
+    """text только для отладки внутри процесса; в журнал и вывод идут code, http и MESSAGES[code]."""
     def __init__(self, text, code="", http=None):
         super().__init__(text)
         self.code = code
-        self.http = http
+        self.http = http if isinstance(http, int) else None
 
 
 class Forbidden(BegetError):
@@ -80,8 +119,10 @@ def remember_sensitive(value):
     if value and value not in _SENSITIVE:
         _SENSITIVE.append(value)
         _SENSITIVE.sort(key=len, reverse=True)
-        if os.environ.get("GITHUB_ACTIONS") == "true" and "\n" not in value:
-            print(f"::add-mask::{value}", flush=True)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            for line in value.splitlines() or [value]:  # ::add-mask:: маскирует одну строку
+                if line.strip():
+                    print(f"::add-mask::{line}", flush=True)
 
 
 def scrub(text):
@@ -195,14 +236,12 @@ class HostingClient:
         if not isinstance(data, dict):
             raise BegetError(f"{method}: HTTP {status}, неожиданный ответ", "BAD_RESPONSE", status)
         if data.get("status") != "success":
-            code = str(data.get("error_code") or "API_ERROR")
-            raise BegetError(scrub(f"{method}: {data.get('error_text') or code}"), code, status)
+            raise BegetError(f"{method}: ошибка конверта", safe_code(data.get("error_code") or "API_ERROR"), status)
         ans = data.get("answer")
         if isinstance(ans, dict) and ans.get("status") == "error":  # ошибка метода внутри success-конверта
             errs = ans.get("errors") or [{}]
             first = errs[0] if isinstance(errs[0], dict) else {}
-            code = str(first.get("error_code") or "METHOD_FAILED")
-            raise BegetError(scrub(f"{method}: {first.get('error_text') or code}"), code, status)
+            raise BegetError(f"{method}: ошибка метода", safe_code(first.get("error_code") or "METHOD_FAILED"), status)
         if isinstance(ans, dict) and "result" in ans:
             return ans["result"]
         return ans
@@ -225,19 +264,17 @@ class CloudClient:
             remember_sensitive(token)
             self.token = token
             return
-        err = str(data.get("error") or data.get("code") or f"HTTP_{status}")
-        raise BegetError(scrub(f"v1/auth: {err}"), re.sub(r"[^A-Z0-9_]", "", err.upper())[:40] or "AUTH_FAILED", status)
+        raise BegetError("v1/auth: вход не прошел", safe_code(data.get("error") or data.get("code") or f"HTTP_{status}"), status)
 
-    def get(self, path, query=None):
+    def get(self, path, label, query=None):
         if not self.token:
             raise BegetError("облако: нет токена (авторизация не прошла)", "NO_TOKEN")
         url = CLOUD_BASE + path + (("?" + urllib.parse.urlencode(query)) if query else "")
-        status, data, _ = self.t.request("GET", url, None, {"Authorization": f"Bearer {self.token}"}, path)
+        # метка: имя операции, не путь (в пути id сервера)
+        status, data, _ = self.t.request("GET", url, None, {"Authorization": f"Bearer {self.token}"}, label)
         if status != 200:
-            code = ""
-            if isinstance(data, dict):
-                code = str(data.get("error") or data.get("code") or "")
-            raise BegetError(scrub(f"{path}: HTTP {status} {code}".strip()), code or f"HTTP_{status}", status)
+            code = safe_code(data.get("error") or data.get("code"), "") if isinstance(data, dict) else ""
+            raise BegetError(f"{label}: HTTP {status}", code or f"HTTP_{status}", status)
         return data
 
     def logout(self):
@@ -271,7 +308,7 @@ def s_count(*keys):
             items = next((v for v in res.values() if isinstance(v, list)), None)
         if items is not None:
             return {"элементов": len(items)}
-        return {"поля": sorted(res.keys())[:10]} if isinstance(res, dict) else {"ответ": type(res).__name__}
+        return shape(res)
     return f
 
 
@@ -279,9 +316,18 @@ def s_ok(res, ctx):
     return {"ответ": "получен"}
 
 
+def shape(res):
+    """Ответ неизвестной формы: только тип и размер. Имена ключей не печатаются: ими могут быть домены и id."""
+    if isinstance(res, dict):
+        return {"тип": "объект", "ключей": len(res)}
+    if isinstance(res, list):
+        return {"тип": "список", "элементов": len(res)}
+    return {"тип": type(res).__name__}
+
+
 def s_keys(res, ctx):
-    """Только имена полей, без значений (сведения аккаунта: баланс, тариф и контакты в журнал не идут)."""
-    return {"поля": sorted(res.keys())[:40]} if isinstance(res, dict) else {"ответ": type(res).__name__}
+    """Только размер ответа, без имен полей и значений (баланс, тариф, контакты в журнал не идут)."""
+    return shape(res)
 
 
 def s_domains(res, ctx):
@@ -337,21 +383,25 @@ def s_cloud_services(res, ctx):
     return {"служб": len(items), "тип:статус": by}
 
 
+SERIES_KEYS = ("value", "ts", "time", "timestamp", "avg", "min", "max", "used", "total", "free", "percent", "in", "out")
+
+
 def s_series(res, ctx):
     """Статистика: форма ответа и последняя точка, если она числовая (структура уточняется живым запуском)."""
-    out = {}
+    out = shape(res)
     if isinstance(res, dict):
-        out["поля"] = sorted(res.keys())[:10]
         for v in res.values():
             pts = _list(v, "points", "values", "data", "series")
             if pts:
                 out["точек"] = len(pts)
                 last = pts[-1]
-                if isinstance(last, dict):
-                    nums = {k: x for k, x in last.items() if isinstance(x, (int, float)) and not isinstance(x, bool)}
-                    out["последняя точка"] = dict(list(nums.items())[:4])
+                if isinstance(last, dict):  # только числа под известными именами
+                    nums = {k: last[k] for k in SERIES_KEYS if isinstance(last.get(k), (int, float))
+                            and not isinstance(last.get(k), bool)}
+                    if nums:
+                        out["последняя точка"] = nums
                 break
-    return out or {"ответ": type(res).__name__}
+    return out
 
 
 # ---------- реестр операций ----------
@@ -369,7 +419,7 @@ class Op:
 
 OPS = [
     # хостинг, чтение
-    Op("hosting.account", "hosting", READ, "user/getAccountInfo", "сведения аккаунта (в журнал только имена полей)", None, s_keys),
+    Op("hosting.account", "hosting", READ, "user/getAccountInfo", "сведения аккаунта (в журнал только размер ответа)", None, s_keys),
     Op("hosting.domains", "hosting", READ, "domain/getList", "домены аккаунта", None, s_domains),
     Op("hosting.subdomains", "hosting", READ, "domain/getSubdomainList", "поддомены", None, s_subdomains),
     Op("hosting.dns", "hosting", READ, "dns/getData", "DNS-записи echo-ai.tech", {"fqdn": ECHO_ZONE}, s_dns),
@@ -461,7 +511,7 @@ class Runner:
     def run(self, name):
         op = OPS_BY_NAME.get(name)
         if op is None:
-            raise Forbidden(f"неизвестная операция {name!r}", "UNKNOWN_OP")
+            raise Forbidden("неизвестная операция", "UNKNOWN_OP")
         if op.cls not in ALLOWED_CLASSES:
             self.journal.write(api=op.api, op=op.name, cls=op.cls, outcome="forbidden", code="NOT_ALLOWED")
             raise Forbidden(f"{op.name}: класс {op.cls} запрещен (разрешено только чтение)", "NOT_ALLOWED")
@@ -475,7 +525,8 @@ class Runner:
             raise
         except BegetError as e:
             return self.journal.write(api=op.api, op=op.name, cls=op.cls, outcome="error", code=e.code,
-                                      http=e.http, ms=int((time.monotonic() - t0) * 1000), error=scrub(str(e)))
+                                      http=e.http, ms=int((time.monotonic() - t0) * 1000),
+                                      message=MESSAGES.get(e.code, ""))
 
     def _exec(self, op):
         if op.api == "hosting":
@@ -489,17 +540,20 @@ class Runner:
         if "{" in path:
             raise Forbidden(f"{op.name}: неизвестный параметр пути", "NOT_ALLOWED")
         self._pace()
-        res = self.cloud.get(path)
+        res = self.cloud.get(path, op.name)
         if op.name == "cloud.vps_list":
-            v = echo_vps(res)
-            self.ctx["vps_id"] = str(v.get("id")) if v and v.get("id") else None
+            self._remember_vps(res)
         return res
+
+    def _remember_vps(self, res):
+        v = echo_vps(res)
+        self.ctx["vps_id"] = str(v.get("id")) if v and v.get("id") else None
+        remember_sensitive(self.ctx["vps_id"])  # id не печатается, маскируется и вырезается
 
     def _echo_vps_id(self):
         if "vps_id" not in self.ctx:
             self._pace()
-            v = echo_vps(self.cloud.get("/v1/vps/server/list"))
-            self.ctx["vps_id"] = str(v.get("id")) if v and v.get("id") else None
+            self._remember_vps(self.cloud.get("/v1/vps/server/list", "cloud.vps_list"))
         if not self.ctx["vps_id"]:
             raise BegetError(f"сервер Echo AI ({ECHO_SERVER_IP}) не найден в списке VPS", "ECHO_VPS_NOT_FOUND")
         return self.ctx["vps_id"]
@@ -540,7 +594,7 @@ def probe(runner, journal, ops=None, cloud_pw_source="BEGET_API_PASSWORD"):
             result["cloud_auth"] = "ok"
         except BegetError as e:
             journal.write(api="cloud", op="cloud.auth", cls=READ, outcome="error", code=e.code, http=e.http,
-                          password=cloud_pw_source, error=scrub(str(e)))
+                          password=cloud_pw_source, message=MESSAGES.get(e.code, ""))
             result["cloud_auth"] = e.code
     try:
         for name in ops:
@@ -564,7 +618,7 @@ def render(journal, result):
              f"Авторизация хостинга: {result['hosting_auth'] or 'не проверялась'}",
              f"Авторизация облака: {result['cloud_auth'] or 'не проверялась'}", ""]
     for e in journal.entries:
-        tail = e.get("summary") or " ".join(str(x) for x in (e.get("code"), e.get("error")) if x)
+        tail = e.get("summary") or " ".join(str(x) for x in (e.get("code"), e.get("message")) if x)
         if isinstance(tail, dict):
             tail = json.dumps(tail, ensure_ascii=False)
         lines.append(f"{e['api']:8} {e['op']:24} {e['outcome']:9} {tail}")
@@ -579,7 +633,7 @@ def render_md(journal, result):
                 f"облака: **{result['cloud_auth'] or 'не проверялась'}**", "",
             "| API | Операция | Итог | Код | HTTP | мс | Сводка |", "|---|---|---|---|---|---|---|"]
     for e in journal.entries:
-        s = e.get("summary") or e.get("error") or ""
+        s = e.get("summary") or e.get("message") or ""
         if isinstance(s, dict):
             s = json.dumps(s, ensure_ascii=False)
         s = str(s).replace("|", "/")

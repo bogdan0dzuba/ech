@@ -270,7 +270,7 @@ class CloudTests(unittest.TestCase):
         self.assertIn("Авторизация облака: ok", out)
         self.assertIn("\"сервер Echo AI найден\": true", out)
         self.assertIn("RUNNING", out)
-        self.assertIn("\"последняя точка\": {\"ts\": 2, \"value\": 7.25}", out)
+        self.assertIn("\"последняя точка\": {\"value\": 7.25, \"ts\": 2}", out)
         self.assertIn("S_3:RUNNING", out)
         for text in (out, journal, md):
             assert_no_secrets(self, text)
@@ -309,6 +309,94 @@ class CloudTests(unittest.TestCase):
 
     def test_token_scrubbed_from_errors(self):
         self.assertNotIn(TOKEN, B.scrub(f"bad {TOKEN} here"))
+
+
+class LeakTests(unittest.TestCase):
+    """Б1, Б2 приемки PR 251: id сервера, ключи и тексты ответов Beget не попадают в публичный журнал."""
+
+    def _probe(self, fake, *argv):
+        with tempfile.TemporaryDirectory() as d:
+            jpath, mdpath = os.path.join(d, "j.jsonl"), os.path.join(d, "s.md")
+            rc, out = run_main((list(argv) or ["--action", "probe"]) + ["--journal", jpath, "--summary-md", mdpath], fake)
+            return out + Path(jpath).read_text() + Path(mdpath).read_text()
+
+    def test_b1_vps_id_not_in_errors(self):
+        class StatFails(FakeBeget):
+            def open(self, req, timeout=None):
+                if "/v1/vps/statistic/" in req.full_url or "/history" in req.full_url:
+                    self.reqs.append({"method": "GET", "url": req.full_url, "body": "", "headers": {}})
+                    raise http_error(req.full_url, 404, {"error": f"server {ECHO_ID} not found"})
+                return super().open(req, timeout)
+        text = self._probe(StatFails())
+        self.assertIn("HTTP_404", text)
+        self.assertNotIn(ECHO_ID, text)
+        self.assertNotIn("not found", text)
+
+    def test_b1_network_error_label_has_no_path(self):
+        class Down(FakeBeget):
+            def open(self, req, timeout=None):
+                if "/v1/vps/statistic/" in req.full_url:
+                    raise urllib.error.URLError(OSError("reset"))
+                return super().open(req, timeout)
+        text = self._probe(Down())
+        self.assertIn("NETWORK", text)
+        self.assertNotIn(ECHO_ID, text)
+
+    def test_b2_unknown_shape_prints_no_keys(self):
+        class DictSites(FakeBeget):
+            def open(self, req, timeout=None):
+                if req.full_url.endswith("/site/getList") or req.full_url.endswith("/v1/cloud/s3/quota"):
+                    self.reqs.append({"method": req.get_method(), "url": req.full_url, "body": "", "headers": {}})
+                    result = {"client-secret-shop.ru": {"id": 1}, "other-client.com": {"id": 2}}
+                    if "cp.beget.com" in req.full_url:
+                        return Resp(200, {"status": "success", "answer": {"status": "success", "result": result}})
+                    return Resp(200, result)
+                return super().open(req, timeout)
+        text = self._probe(DictSites())
+        for leak in ("client-secret-shop", "other-client", "user_balance", "plan_name", "user_email"):
+            self.assertNotIn(leak, text)
+        self.assertIn("\"ключей\": 2", text)
+
+    def test_b2_error_texts_not_printed(self):
+        class Wordy(FakeBeget):
+            def open(self, req, timeout=None):
+                if req.full_url.endswith("/cron/getList"):
+                    return Resp(200, {"status": "success", "answer": {"status": "error", "errors": [
+                        {"error_code": "METHOD_FAILED", "error_text": "client-secret-shop.ru debt 5000 RUB"}]}})
+                if req.full_url.endswith("/ftp/getList"):
+                    return Resp(200, {"status": "error", "error_code": "weird code client-secret-shop.ru",
+                                      "error_text": "client-secret-shop.ru"})
+                if req.full_url.endswith("/v1/vps/snapshot"):
+                    raise http_error(req.full_url, 500, {"error": {"domain": "client-secret-shop.ru"}})
+                return super().open(req, timeout)
+        text = self._probe(Wordy())
+        self.assertNotIn("client-secret-shop", text)
+        self.assertNotIn("5000", text)
+        self.assertIn("METHOD_FAILED", text)
+        self.assertIn("UNRECOGNIZED", text)
+        self.assertIn("HTTP_500", text)
+
+    def test_b2_cloud_auth_error_object(self):
+        class OddAuth(FakeBeget):
+            def open(self, req, timeout=None):
+                if req.full_url.endswith("/v1/auth"):
+                    return Resp(200, {"error": {"msg": "client-secret-shop.ru"}})
+                return super().open(req, timeout)
+        text = self._probe(OddAuth())
+        self.assertNotIn("client-secret-shop", text)
+        self.assertIn("Авторизация облака: UNRECOGNIZED", text)
+
+    def test_multiline_secret_masked_per_line(self):
+        out = io.StringIO()
+        os.environ["GITHUB_ACTIONS"] = "true"
+        try:
+            with contextlib.redirect_stdout(out):
+                B.remember_sensitive("line-one\nline-two")
+        finally:
+            os.environ.pop("GITHUB_ACTIONS", None)
+            B._SENSITIVE.clear()
+        self.assertIn("::add-mask::line-one\n", out.getvalue())
+        self.assertIn("::add-mask::line-two\n", out.getvalue())
 
 
 class SecretsTests(unittest.TestCase):

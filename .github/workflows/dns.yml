@@ -36,6 +36,7 @@ jobs:
   dns:
     name: ${{ inputs.action }} ${{ inputs.names }}
     runs-on: ubuntu-latest
+    environment: beget   # секреты Beget в окружении с правилом «только main» (docs/BEGET-API.md, «Окружение»)
     timeout-minutes: 30
     permissions:
       contents: read

@@ -168,3 +168,160 @@ def test_default_fetch_blocks_internal_address():
     with pytest.raises(ProbeError) as e:
         fetch("https://shop.ru/", 1000)
     assert e.value.code == "blocked_address"
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 273: время разбора чужих файлов
+
+def timed(fn, limit):
+    import time
+    t = time.perf_counter()
+    result = fn()
+    spent = time.perf_counter() - t
+    assert spent < limit, "заняло %.2f с (предел %s с)" % (spent, limit)
+    return result
+
+
+def test_hostile_robots_rule_is_matched_in_linear_time():
+    rule = "/" + "*a" * 30 + "!"
+    rules = ac.Rules("User-agent: *\nDisallow: %s\n" % rule)
+    path = "/" + "a" * 2000
+    assert timed(lambda: rules.allowed(path), 0.1) is True  # правило не совпало: путь разрешен
+    assert timed(lambda: [rules.allowed("/" + "a" * n) for n in range(0, 600, 3)], 0.5)
+    many = ac.Rules("User-agent: *\n" + "".join("Disallow: /%s*a*a*a*a*a*a*a*a*a*a*a*a*!\n" % ("x" * i) for i in range(2000)))
+    assert timed(lambda: [many.allowed("/" + "a" * 500) for _ in range(1000)], 3.0)  # 1000 адресов, правил не больше 500
+
+
+def test_robots_wildcard_semantics_still_google_like():
+    m = ac._match
+    assert m("/a*b", "/axxb") and m("/a*b", "/ab") and not m("/a*b", "/axx") and m("/a*b", "/axxbzz")
+    assert m("/a*b$", "/axxb") and not m("/a*b$", "/axxbz") and m("/a$", "/a") and not m("/a$", "/ab")
+    assert m("/*.pdf$", "/x/y.pdf") and not m("/*.pdf$", "/x/y.pdf?a=1") and m("/*?id=", "/p?id=5")
+    assert m("/", "/anything") and m("/a**b", "/a-b") and m("/*", "/") and m("/a*", "/a")
+    assert not m("/a*b*c", "/abxc".replace("c", "d")) and m("/a*b*c", "/a1b2c") and not m("/a*b*c$", "/a1b2c3")
+    assert not m("/b*", "/a")
+
+
+def test_crawl_with_hostile_robots_finishes_fast():
+    robots = "User-agent: *\nDisallow: /" + "*a" * 14 + "!\nCrawl-delay: nan\nDisallow: /cart\n"
+    pages = {"https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], robots),
+             "https://shop.ru/": (200, [], page(body="".join("<a href='/%s'>x</a>" % ("a" * 40 + str(i)) for i in range(5))))}
+    for i in range(5):
+        pages["https://shop.ru/" + "a" * 40 + str(i)] = (200, [], page())
+    out = timed(lambda: run(FakeSite(pages)), 1.0)
+    assert len(out["pages"]) == 6 and out["stop"] is None
+
+
+def test_hostile_sitemap_is_parsed_in_linear_time():
+    hosts, home = site_probe.site_hosts("shop.ru"), "shop.ru"
+    for body in ("<loc" * 250_000, "<loc " * 200_000, "<a:loc " + "x" * 900_000, "<" + "w" * 500_000, "<loc>" * 200_000,
+                 "<urlset>" + "<loc>https://shop.ru/p</loc>" * 30_000):
+        site = FakeSite({"https://shop.ru/sitemap.xml": (200, [], body)})
+        urls = timed(lambda: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 1.5)
+        assert len(urls) <= ac.MAX_SITEMAP_URLS
+    ok = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<urlset><url><loc>\n https://shop.ru/a </loc></url>"
+                                                          "<url><loc><![CDATA[https://shop.ru/b]]></loc></url>"
+                                                          "<url><image:loc>https://shop.ru/c.jpg</image:loc></url></urlset>")})
+    assert ac._sitemap_urls(ok, "https://shop.ru/sitemap.xml", hosts, home) == ["https://shop.ru/a", "https://shop.ru/b"]
+
+
+def test_crawl_delay_is_honoured_and_slow_sites_get_home_only():
+    def site(delay):
+        return FakeSite({"https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], "User-agent: *\nCrawl-delay: %s\n" % delay),
+                         "https://shop.ru/": (200, [], page(body="<a href='/a'>a</a><a href='/b'>b</a>")),
+                         "https://shop.ru/a": (200, [], page()), "https://shop.ru/b": (200, [], page())})
+
+    sleeps = []
+    out = run(site(8), sleep=sleeps.append)
+    assert len(out["pages"]) == 3 and sleeps == [8.0, 8.0]  # просимая пауза соблюдается, не обрезается до 5 с
+    slow = run(site(60))
+    assert [p["url"] for p in slow["pages"]] == ["https://shop.ru/"] and slow["stop"] == "delay"  # сайт просит редко: только главная
+
+
+# ---------------------------------------------------------------- приемка PR 273, второй круг: B2-B5, B7, B8
+
+def linked(n, **extra):
+    pages = {"https://shop.ru/": (200, [], page(body="".join("<a href='/p%d'>x</a>" % i for i in range(n))))}
+    pages.update(extra)
+    return pages
+
+
+def test_overloaded_site_stops_after_a_series_of_5xx():
+    pages = linked(60, **{"https://shop.ru/p%d" % i: (503, [], "busy") for i in range(60)})
+    site = FakeSite(pages)
+    out = run(site)
+    assert out["stop"] == "errors" and len(site.calls) <= 1 + 1 + ac.MAX_ERRORS_IN_ROW  # главная, robots.txt, пять 503
+    ok_between = linked(12, **{"https://shop.ru/p%d" % i: ((503, [], "x") if i % 2 else (200, [], page())) for i in range(12)})
+    assert run(FakeSite(ok_between))["stop"] is None  # 5xx вперемешку с успехами серией не считается
+
+
+def test_cyrillic_and_encoded_rules_apply():
+    robots = "User-agent: *\nDisallow: /каталог\nDisallow: /%d0%b0%d1%80%d1%85\n"
+    pages = linked(0, **{"https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], robots)})
+    pages["https://shop.ru/"] = (200, [], page(body="<a href='/каталог/1'>a</a><a href='/арх/2'>b</a><a href='/открыто'>c</a>"))
+    pages["https://shop.ru/%D0%BE%D1%82%D0%BA%D1%80%D1%8B%D1%82%D0%BE"] = (200, [], page())
+    site = FakeSite(pages)
+    out = run(site)
+    assert [p["url"] for p in out["pages"]][-1].endswith("%D0%BE%D1%82%D0%BA%D1%80%D1%8B%D1%82%D0%BE") and len(out["pages"]) == 2
+    assert not any("shop.ru/%D0%BA%D0%B0%D1%82" in u or "shop.ru/%D0%B0%D1%80%D1%85" in u for u in site.calls)  # закрытое кириллицей не запрошено
+    assert not ac.Rules("User-agent: *\nDisallow: /каталог\n").allowed("/%D0%BA%D0%B0%D1%82%D0%B0%D0%BB%D0%BE%D0%B3/1")
+
+
+def test_parameter_rules_apply():
+    robots = "User-agent: *\nDisallow: /*?sort=\nDisallow: /list?page=9$\n"
+    pages = linked(0, **{"https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], robots)})
+    pages["https://shop.ru/"] = (200, [], page(body="<a href='/list?sort=asc'>a</a><a href='/list?page=9'>b</a><a href='/list?page=2'>c</a>"))
+    pages["https://shop.ru/list?page=2"] = (200, [], page())
+    site = FakeSite(pages)
+    run(site)
+    assert "https://shop.ru/list?page=2" in site.calls
+    assert "https://shop.ru/list?sort=asc" not in site.calls and "https://shop.ru/list?page=9" not in site.calls
+
+
+def test_unreadable_robots_closes_the_site_per_rfc_9309():
+    for robots in ((503, [], "x"), (500, [], "x"), ProbeError("timeout", "t"), ProbeError("connection", "c")):
+        site = FakeSite(linked(3, **{"https://shop.ru/robots.txt": robots}))
+        out = run(site)
+        assert out["status"] == "no_data" and out["pages"] == [] and out["stop"] == "robots" and "robots.txt" in out["reason"]
+        assert all(u.endswith("/robots.txt") for u in site.calls) and len(site.calls) == 2  # две попытки, страниц не запрашивали
+    flaky = FakeSite(linked(1))
+    seq = iter([ProbeError("timeout", "t")])
+    base = flaky.__call__
+
+    def first_fails(url, limit):
+        if url.endswith("/robots.txt"):
+            err = next(seq, None)
+            if err:
+                raise err
+        return base(url, limit)
+
+    assert run(first_fails)["status"] == "ok"  # одна временная ошибка robots.txt: вторая попытка успешна
+    for code in (404, 410, 401, 403):  # 4xx это «ограничений нет»
+        assert run(FakeSite(linked(1, **{"https://shop.ru/robots.txt": (code, [], "x")})))["status"] == "ok"
+    assert ac.crawl(OK_PROBE, fetch=FakeSite(linked(0)), sleep=lambda s: None)["robots"]["exists"] is False
+
+
+def test_full_user_agent_name_group_is_honoured():
+    for name in ("EchoAI-SiteProbe", "echoai"):
+        assert ac.Rules("User-agent: %s\nDisallow: /\n\nUser-agent: *\nDisallow:\n" % name).allowed("/a") is False
+
+
+def test_internal_redirect_into_disallowed_path_is_dropped():
+    class Redirecting(FakeSite):
+        def __call__(self, url, limit):
+            response = super().__call__(url, limit)
+            if url == "https://shop.ru/go":
+                response.url = "https://shop.ru/cart"
+            return response
+
+    pages = linked(0, **{"https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], "User-agent: *\nDisallow: /cart\n")})
+    pages["https://shop.ru/"] = (200, [], page(body="<a href='/go'>g</a>"))
+    pages["https://shop.ru/go"] = (200, [], page())
+    out = run(Redirecting(pages))
+    assert [p["url"] for p in out["pages"]] == ["https://shop.ru/"]
+
+
+def test_attempts_are_capped_even_when_pages_are_not_html():
+    pages = linked(250, **{"https://shop.ru/p%d" % i: (200, [("content-type", "application/pdf")], "%PDF") for i in range(250)})
+    site = FakeSite(pages)
+    run(site, max_pages=10)
+    assert len(site.calls) <= 10 * ac.MAX_ATTEMPTS_FACTOR + 2 + 1

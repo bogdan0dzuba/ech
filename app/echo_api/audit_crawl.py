@@ -3,7 +3,7 @@
 Защита и нагрузка на чужие сайты (AGENTS.md: не усилитель запросов):
 - запросы идут через site_probe.Fetcher с allowed_hosts = введенное имя и его вариант с www: чужой хост (ссылка, sitemap,
   редирект) не запрашивается и не разрешается через DNS; каждый адрес проверяется на публичность, как в пробе;
-- не больше MAX_PAGES страниц, один запрос за раз, пауза между запросами не меньше PAUSE (и Crawl-delay сайта, до 5 с),
+- не больше MAX_PAGES страниц, один запрос за раз, пауза между запросами не меньше PAUSE (и Crawl-delay сайта; больше 10 с: только главная),
   общий срок BUDGET секунд, страница не больше PAGE_LIMIT байт, ответ не дольше PAGE_TIMEOUT секунд;
 - правила robots.txt сайта (Disallow для нашего робота и для всех) соблюдаются: закрытые страницы не запрашиваются;
 - ограничение со стороны сайта (403, 429 или пять ошибок подряд) останавливает обход: проверено N страниц, остальное
@@ -24,13 +24,19 @@ MAX_PAGES = 100
 PAGE_LIMIT = 512 * 1024
 PAGE_TIMEOUT = 10.0
 PAUSE = 0.4
-MAX_DELAY = 5.0
+MAX_DELAY = 10.0  # Crawl-delay сайта больше: страницы не обходим (только главная), пауза не короче просимой
+MAX_RULE = 600  # длина правила robots.txt и пути (вместе с запросом) при сопоставлении, знаков, после %-кодирования
+MAX_PATH = 1024
+MAX_ATTEMPTS_FACTOR = 2  # запросов страниц не больше чем max_pages * 2 (файлы без расширения тоже считаются)
+ROBOT_AGENTS = ("echoai", "echoai-siteprobe")  # имя в User-Agent EchoAI-SiteProbe/1.0 (RFC 9309, 2.2.1)
+MAX_RULES = 500  # правил robots.txt, дальше игнорируются
 BUDGET = 90.0  # весь обход, секунд; поверх срока пробы главной
 MAX_SITEMAP_URLS = 1000
 MAX_LINKS_PER_PAGE = 300
 MAX_ERRORS_IN_ROW = 5
 LIMIT_SITEMAP = 1024 * 1024
-ROBOT_NAME = "echoai"  # имя в User-Agent (EchoAI-SiteProbe)
+_LOC = re.compile(r"<(?:\w{1,16}:)?loc(?:\s[^<>]{0,100})?>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]{1,2048})", re.I)
+_INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
 SKIP_EXT = frozenset(
     "jpg jpeg png gif webp svg ico bmp avif pdf zip rar 7z gz tar doc docx xls xlsx ppt pptx csv txt xml json rss atom "
     "mp3 mp4 avi mov webm wav woff woff2 ttf eot css js map exe dmg apk".split())
@@ -43,6 +49,13 @@ AI_BOTS = ("gptbot", "oai-searchbot", "chatgpt-user", "claudebot", "claude-searc
 
 # ---------------------------------------------------------------- robots.txt: правила для обхода и факты об ИИ-ботах
 
+def canon(value):
+    """Правило и путь к одному виду (RFC 9309, 2.2.2): знаки вне ASCII в %-кодировании UTF-8, шестнадцатеричные цифры
+    заглавными. Иначе `Disallow: /каталог` не совпадет с адресом `/%D0%BA...`."""
+    value = urllib.parse.quote(value, safe="/*$?=&%:@!,;~+-._()'[]")
+    return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m.group(0).upper(), value)
+
+
 class Rules:
     """Группы robots.txt. allowed(path) для нашего робота (своя группа, иначе `*`), blocked_agents для ИИ-ботов."""
 
@@ -50,7 +63,8 @@ class Rules:
         self.groups = []  # [агенты, [(Allow/Disallow, шаблон)], crawl_delay]
         current = None
         previous_agent = False
-        for raw in (text or "").lstrip("\ufeff").splitlines():
+        rules = 0
+        for raw in (text or "").lstrip("\ufeff").splitlines()[:5000]:
             line = raw.split("#", 1)[0].strip()
             if ":" not in line:
                 continue
@@ -67,19 +81,24 @@ class Rules:
             if current is None:
                 continue
             if key in ("allow", "disallow"):
-                current[1].append((key, value))
+                rules += 1
+                if rules <= MAX_RULES:
+                    current[1].append((key, canon(value)[:MAX_RULE]))
             elif key == "crawl-delay":
                 try:
-                    current[2] = float(value)
+                    delay = float(value)
                 except ValueError:
-                    pass
+                    continue
+                current[2] = delay if 0 <= delay < 86400 else None  # nan, inf и отрицательные значения игнорируются
 
     def _group(self, agent):
-        specific = [g for g in self.groups if any(a == agent for a in g[0])]
+        names = ROBOT_AGENTS if agent == "echoai" else (agent,)
+        specific = [g for g in self.groups if any(a in names for a in g[0])]
         return specific or [g for g in self.groups if "*" in g[0]]
 
-    def allowed(self, path, agent=ROBOT_NAME):
+    def allowed(self, path, agent="echoai"):
         """Longest match как у Google: побеждает самое длинное правило, при равенстве Allow."""
+        path = canon(path)
         best_len, verdict = -1, True
         for g in self._group(agent):
             for kind, pattern in g[1]:
@@ -89,9 +108,9 @@ class Rules:
                     best_len, verdict = len(pattern), kind == "allow"
         return verdict
 
-    def delay(self, agent=ROBOT_NAME):
+    def delay(self, agent="echoai"):
         delays = [g[2] for g in self._group(agent) if g[2] is not None]
-        return min(max(delays), MAX_DELAY) if delays else 0.0
+        return max(delays) if delays else 0.0
 
     def ai_report(self):
         """{blocked: [имена ИИ-роботов, закрытых целиком по имени], star_blocks_all: bool}. Закрытие всех роботов (`*`)
@@ -109,11 +128,29 @@ class Rules:
 
 
 def _match(pattern, path):
-    try:
-        rx = "^" + re.escape(pattern).replace(r"\*", ".*").replace(r"\$", "$")
-        return re.match(rx, path) is not None
-    except re.error:
+    """Правило robots.txt (`*` любые знаки, `$` конец адреса) без регулярных выражений: куски между звездочками ищутся
+    слева направо через str.find. Время ограничено длиной правила и пути (MAX_RULE, MAX_PATH), перебора нет: правило
+    сайта пишет его владелец, то есть любой посетитель бесплатного аудита."""
+    pattern, path = pattern[:MAX_RULE], path[:MAX_PATH]
+    anchored = pattern.endswith("$")
+    if anchored:
+        pattern = pattern[:-1]
+    parts = pattern.split("*")
+    if not path.startswith(parts[0]):
         return False
+    if len(parts) == 1:
+        return path == parts[0] if anchored else True
+    pos = len(parts[0])
+    for mid in parts[1:-1]:
+        if mid:
+            at = path.find(mid, pos)
+            if at < 0:
+                return False
+            pos = at + len(mid)
+    last = parts[-1]
+    if anchored:
+        return path.endswith(last) and len(path) - len(last) >= pos
+    return not last or path.find(last, pos) >= 0
 
 
 # ---------------------------------------------------------------- разбор страницы
@@ -313,8 +350,12 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
         if response.status != 200 or response.body[:2] == b"\x1f\x8b":
             continue
         text = response.text
-        locs = re.findall(r"<(?:\w+:)?loc[^>]*>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)", text, re.I)
-        if re.search(r"<(?:\w+:)?sitemapindex", text, re.I):
+        locs = []
+        for m in _LOC.finditer(text):  # шаблон ограничен по длине: время растет линейно с размером карты
+            locs.append(m.group(1))
+            if len(locs) >= MAX_SITEMAP_URLS * 3:
+                break
+        if _INDEX.search(text):
             for loc in locs[:2]:
                 n = normalize(address, loc, hosts, home_host)
                 if n:
@@ -330,6 +371,12 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
 
 
 # ---------------------------------------------------------------- обход
+
+def _target(url):
+    """Путь с запросом для сверки с правилами robots.txt (`/list?sort=asc`)."""
+    parts = urllib.parse.urlsplit(url)
+    return (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
 
 def _no_data(reason, stop=None):
     return {"status": "no_data", "reason": reason, "pages": [], "found": 0, "stop": stop, "robots": {"status": "no_data"}}
@@ -366,18 +413,28 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
 def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages):
     robots = {"status": "no_data"}
     rules = Rules("")
-    try:
-        r = fetch("%s://%s/robots.txt" % (home.split("://")[0], home_host), site_probe.LIMIT_ROBOTS)
-        if r.status in (404, 410):
-            robots = {"status": "ok", "exists": False, "ai": {"blocked": []}}
-        elif r.status == 200 and "html" not in (r.header("content-type") or [""])[0].lower():
+    unavailable = False
+    for attempt in range(2):  # robots.txt читается дважды при сбое: временная ошибка не должна лишать отчет страниц
+        try:
+            r = fetch("%s://%s/robots.txt" % (home.split("://")[0], home_host), site_probe.LIMIT_ROBOTS)
+        except ProbeError:
+            unavailable = True
+            continue
+        unavailable = r.status >= 500
+        if unavailable:
+            continue
+        if r.status == 200 and "html" not in (r.header("content-type") or [""])[0].lower():
             rules = Rules(r.text)
             robots = {"status": "ok", "exists": True, "ai": rules.ai_report()}
-        elif r.status == 200:
+        elif r.status < 500:  # 404, 410, прочие 4xx и страница-заглушка вместо файла: ограничений нет (RFC 9309, 2.3.1.3)
             robots = {"status": "ok", "exists": False, "ai": {"blocked": []}}
-    except ProbeError:
-        pass
-    pause = max(PAUSE, rules.delay())
+        break
+    if unavailable:
+        # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой соединения): сайт считается закрытым для обхода
+        return _no_data("robots.txt сайта недоступен (ошибка сервера или сбой), по правилам роботов страницы не проверялись", "robots")
+    delay = rules.delay()
+    pause = max(PAUSE, delay)
+    slow_site = delay > MAX_DELAY  # сайт просит редких запросов: обходить страницы нельзя, проверяем только главную
 
     sitemap = probe_result.get("sitemap") if isinstance(probe_result.get("sitemap"), dict) else {}
     known = [home]
@@ -387,19 +444,26 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                 known.append(u)
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     queued = set(known)
-    pages, skipped_robots, errors_in_row, stop = [], 0, 0, None
+    pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
     i = 0
     while i < len(known) and len(pages) < max_pages:
+        if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
+            stop = "cap"
+            break
+        if slow_site and pages:
+            stop = "delay"
+            break
         if clock() - started >= budget:
             stop = "budget"
             break
         url = known[i]
         i += 1
-        if not rules.allowed(urllib.parse.urlsplit(url).path or "/"):
+        if not rules.allowed(_target(url)):
             skipped_robots += 1
             continue
-        if pages:
+        if attempts:
             sleep(pause)
+        attempts += 1
         try:
             response = fetch(url, PAGE_LIMIT)
         except ProbeError as error:
@@ -413,13 +477,22 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             pages.append({"url": url, "status": response.status, "error": "limited"})
             stop = "limited"
             break
-        errors_in_row = 0
+        if response.status >= 500 or response.status == 408:
+            errors_in_row += 1  # перегруженный сайт: серия 5xx останавливает обход, как серия сбоев соединения
+        else:
+            errors_in_row = 0
         kind = (response.header("content-type") or [""])[0].lower()
         if response.status < 400 and kind and "html" not in kind:
             continue  # не страница (файл по адресу без расширения): не считаем
+        if response.url != url and not rules.allowed(_target(response.url)):
+            skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
+            continue
         page = parse_page(response.url, response)
         links = page.pop("links")
         pages.append(page)
+        if errors_in_row >= MAX_ERRORS_IN_ROW:
+            stop = "errors"
+            break
         if len(known) < max(MAX_SITEMAP_URLS, max_pages) and response.status < 400:
             for href in links:
                 n = normalize(response.url, href, hosts, home_host)
@@ -433,6 +506,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     found = max(len(known) - skipped_robots, entries, len(pages))
     if progress is not None:
         progress(len(pages), min(found, max_pages) if stop in (None, "cap") else len(pages))
-    return {"status": "ok" if pages else "no_data", "reason": None if pages else "страницы не открылись",
+    return {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
+                                                  else "страницы не открылись"),
             "pages": pages, "found": found, "stop": stop, "robots": robots,
             "skipped_by_robots": skipped_robots}

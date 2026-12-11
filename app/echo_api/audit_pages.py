@@ -184,7 +184,7 @@ def pages_view(block, full):
     if not isinstance(block, dict):
         return None
     checked, found = block.get("checked", 0), max(block.get("found", 0), block.get("checked", 0))
-    partial = block.get("stop") in ("budget", "errors", "limited")
+    partial = block.get("stop") in ("budget", "errors", "limited", "delay", "robots")
     base = {"status": block.get("status"), "reason": block.get("reason"), "stop": block.get("stop")}
     if full or checked <= PREVIEW_PAGES:
         issues = [dict(i) for i in block.get("issues", [])]

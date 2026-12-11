@@ -57,7 +57,7 @@ export function PublishingCard() {
         <>
           <dl className="stack small" style={{ margin: 0 }}>
             <div><dt className="muted">Сайт</dt><dd style={{ margin: 0 }}>{state.site ? state.site.url : "Нет данных"}</dd></div>
-            <div><dt className="muted">Предел в сутки</dt><dd style={{ margin: 0 }}>на сайт: {state.limits.site_per_day}, в каналы: {state.limits.channel_per_day}</dd></div>
+            <div><dt className="muted">Предел в сутки</dt><dd style={{ margin: 0 }}>на сайт: {state.limits.site_per_day}, в каждый канал: {state.limits.channel_per_day}</dd></div>
             <div>
               <dt className="muted">Статьи по каналам</dt>
               <dd style={{ margin: 0 }}>
@@ -81,7 +81,7 @@ export function PublishingCard() {
           {!owner && <p className="small muted">Паузу ставит и снимает только владелец клиента.</p>}
           {owner && state.paused && state.paused.by !== "admin" && (
             <div className="row">
-              <button className="btn primary" disabled={busy} onClick={() => void act(() => api.resumePublishing(), "Публикации возобновлены")}>
+              <button className="btn primary" disabled={busy} onClick={() => void act(() => api.resumePublishing(), "Пауза снята")}>
                 {busy ? "Снимаем…" : "Снять паузу"}
               </button>
             </div>

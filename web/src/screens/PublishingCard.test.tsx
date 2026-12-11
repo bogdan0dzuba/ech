@@ -38,7 +38,7 @@ describe("PublishingCard", () => {
   it("без публикаций пишет «Нет данных», а не ноль", async () => {
     show("owner", { getPublishing: vi.fn().mockResolvedValue(base) });
     expect(await screen.findByText(/Нет данных: публикаций еще не было/)).toBeTruthy();
-    expect(screen.getByText("на сайт: 2, в каналы: 1")).toBeTruthy();
+    expect(screen.getByText("на сайт: 2, в каждый канал: 1")).toBeTruthy();
   });
 
   it("пауза требует причину и отправляет ее", async () => {

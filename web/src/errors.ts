@@ -31,7 +31,7 @@ export function errorText(e: unknown): string {
     if (e.code === "reason_required") return "Укажите причину паузы.";
     if (e.code === "reason_too_long") return "Причина слишком длинная: до 500 символов.";
     if (e.code === "already_paused") return "Публикации уже на паузе.";
-    if (e.code === "not_paused") return "Публикации уже идут.";
+    if (e.code === "not_paused") return "Пауза уже снята.";
     if (e.code === "paused_by_admin") return "Паузу поставил администратор Echo AI. Снять ее можем только мы: напишите нам.";
     if (e.code === "no_site") return "Сначала сохраните адрес сайта на первом шаге.";
     if (e.code === "no_host") return "Сначала добавьте сайт в Вебмастер или выберите его в списке.";

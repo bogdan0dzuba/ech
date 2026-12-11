@@ -7,6 +7,7 @@
 #   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
+#   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
 #   backup-run | backup-verify
@@ -72,6 +73,27 @@ snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
     die "requirements.lock, строка $n: допустимы только name==версия и --hash=sha256 (опции pip запрещены)"
   done < "$dest/requirements.lock"
   [[ "$(<"$dest/requirements.lock")" == *'--hash=sha256:'* ]] || die "в requirements.lock нет хэшей"
+}
+# Статьи релиза (content/<клиент>/<ГГГГ-ММ>[/channels]/*.md) копируются в каталог root с проверкой состава: только
+# обычные файлы *.md и каталоги нужной формы, без ссылок, не больше 5000 файлов и 1 МБ на файл. Релиз пишет echo-deploy,
+# поэтому импорт читает снимок, а не сам релиз (как snapshot_api).
+snapshot_content() {  # snapshot_content SRC DEST
+  local src=$1 dest=$2 t rel n=0
+  [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
+  while IFS= read -r -d '' t; do
+    rel=${t#* }; t=${t%% *}; n=$((n+1))
+    case "$t" in
+      d) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]] || die "content: недопустимый каталог $rel" ;;
+      f) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]] || die "content: недопустимый файл $rel" ;;
+      *) die "content: ссылка или не обычный файл: $rel" ;;
+    esac
+  done < <(find "$src" -mindepth 1 -printf '%y %P\0')
+  [[ $n -le 5000 ]] || die "content: больше 5000 файлов"
+  [[ -z "$(find "$src" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
+  mkdir -p "$dest"
+  tar -C "$src" -cf - . | tar -C "$dest" --no-same-owner --no-same-permissions -xf -
+  chown -R root:root "$dest"; chmod -R u+rwX,go+rX,go-w "$dest"
+  [[ -z "$(find "$dest" ! -type f ! -type d -print -quit)" ]] || die "content: в снимке не обычные файлы"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
   sha256sum "$1/requirements.lock" | cut -c1-40
@@ -189,6 +211,23 @@ case "$cmd" in
     log "migrate $sha: ревизия после: $after"
     install -m 0644 -o root -g root /dev/null "$FLAG"   # службе API разрешен запуск только после миграций
     echo "ревизия=$after" ;;
+  content-import)
+    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
+    # Только текущий релиз: импорт старого релиза вернул бы в базу прежний текст статей и снял согласование новой версии.
+    [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "импорт возможен только из текущего релиза (deploy-switch status)"
+    [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
+    run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -q '(head)' || die "миграции не на head: сначала migrate $sha"
+    work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
+    chmod 755 "$work"
+    snapshot_content "$ROOT/releases/$sha/content" "$work/content"
+    # Вывод идет в файл, а потом в канал: обрыв SSH (SIGPIPE) не должен убить импорт на середине отчета.
+    trap '' PIPE
+    rc=0
+    run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | tee -a "$LOG" || true
+    log "content-import $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации)"
+    exit "$rc" ;;
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
@@ -223,5 +262,5 @@ case "$cmd" in
     if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | set-public NAME | backup-run | backup-verify | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

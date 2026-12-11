@@ -98,7 +98,11 @@ jobs:
           cp -r site/dist release/site
           cp -r web/dist release/web
           cp -r release-api/api release/api
-          tar -czf release.tgz -C release site web api
+          # статьи клиентов для импорта в базу (echo-ctl content-import, Issue #226): только файлы статей и вариантов
+          mkdir release/content
+          find content -type f \( -path 'content/*/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md' -o -path 'content/*/[0-9][0-9][0-9][0-9]-[0-9][0-9]/channels/*.md' \) -print0 | xargs -0 -r cp --parents -t release
+          test -z "$(find release/content -type l -print -quit)"
+          tar -czf release.tgz -C release site web api content
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -157,7 +161,7 @@ jobs:
                && ssh $SSH_OPTS echo "test -x /opt/echo/venvs/$vid/bin/python"; then
               if rm -rf slim && mkdir slim && tar -xzf release.tgz -C slim \
                 && find slim/api/wheelhouse -type f -delete \
-                && tar -czf release-slim.tgz -C slim site web api \
+                && tar -czf release-slim.tgz -C slim site web api content \
                 && mv release-slim.tgz release.tgz; then
                 echo "wheelhouse не отправляем: окружение $vid уже на сервере"
               else

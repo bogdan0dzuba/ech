@@ -318,3 +318,25 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
         except Exception as e:  # один сбой не останавливает остальные файлы; текст ошибки может нести данные: только тип
             reports.append(FileReport(rel, "error", type(e).__name__, parsed.slug))
     return reports
+
+
+def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False,
+                   now: datetime | None = None) -> dict[str, list[FileReport]]:
+    """Импорт всех клиентов из каталога `content/` релиза (сервер без git: происхождение гарантирует релиз, собранный
+    из коммита main, и вызов только для текущего релиза сервера, см. echo-ctl content-import). Каталог клиента, которого
+    нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо."""
+    content_dir = Path(os.path.abspath(content_dir))
+    if content_dir.name != "content" or content_dir.is_symlink() or not content_dir.is_dir():
+        raise ContentError("нужен каталог content/ релиза")
+    with sessions() as db:
+        known = set(db.scalars(select(Client.slug)))
+    result: dict[str, list[FileReport]] = {}
+    for d in sorted(p for p in content_dir.iterdir() if p.is_dir() and not p.is_symlink()):
+        if d.name not in known:
+            result[d.name] = [FileReport(d.name, "skipped", "client_missing")]
+            continue
+        try:
+            result[d.name] = import_tree(sessions, d.name, d, merge_sha=merge_sha, dry_run=dry_run, now=now)
+        except (ContentError, ImportFileError) as e:
+            result[d.name] = [FileReport(d.name, "error", str(e))]
+    return result

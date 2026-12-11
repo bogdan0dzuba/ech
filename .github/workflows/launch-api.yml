@@ -10,9 +10,9 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, install-api, sync-env, set-public, migrate, start-api, api-stop, verify-api]
+        options: [status, backup-run, backup-verify, install-api, sync-env, set-public, migrate, start-api, api-stop, verify-api, import-content]
       release:
-        description: 'install-api, migrate, start-api: sha релиза (40 hex). Пусто: текущий релиз сервера'
+        description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
         required: false
       public_name:
@@ -68,14 +68,14 @@ jobs:
           cur=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p')
           rel=$RELEASE
           case "$ACTION" in
-            start-api|verify-api)
+            start-api|verify-api|import-content)
               # служба и /health работают на текущем релизе сервера: другой sha здесь бессмыслен
               [[ -z "$rel" || "$rel" == "$cur" ]] || { echo "::error::$ACTION работает только с текущим релизом сервера ($cur)"; exit 1; }
               rel=$cur ;;
             *) [ -n "$rel" ] || rel=$cur ;;
           esac
           if [ -n "$rel" ]; then [[ "$rel" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha релиза должен быть 40 hex"; exit 1; }; fi
-          case "$ACTION" in install-api|migrate|start-api|verify-api) [ -n "$rel" ] || { echo "::error::нужен sha релиза (40 hex), текущего релиза на сервере нет"; exit 1; } ;; esac
+          case "$ACTION" in install-api|migrate|start-api|verify-api|import-content) [ -n "$rel" ] || { echo "::error::нужен sha релиза (40 hex), текущего релиза на сервере нет"; exit 1; } ;; esac
           echo "REL=$rel" >> "$GITHUB_ENV"
       - name: Выполнить действие
         run: |
@@ -95,6 +95,8 @@ jobs:
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;
             start-api)     ssh $SSH_OPTS echo "$ctl api-start $REL" ;;
             api-stop)      ssh $SSH_OPTS echo "$ctl api-stop" ;;
+            # статьи текущего релиза в базу (код 3: статья уже в публикации, а файл изменен: нужен человек); реальных публикаций не делает
+            import-content) ssh $SSH_OPTS echo "$ctl content-import $REL" ;;
             verify-api)    ops/check-api.sh "$REL" 1 ;;
           esac
       - name: Проверка после запуска

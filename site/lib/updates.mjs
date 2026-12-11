@@ -80,6 +80,18 @@ function linkErrors(body, prefixes) {
   return out;
 }
 
+// Вторая линия, закрытая по умолчанию: проверяем адреса в готовом HTML. Ловит то, что разбор исходника не видит:
+// ссылки-сноски «[1]:адрес» без пробела, автоссылки www.… и адреса почты.
+function renderedLinkErrors(htmlText, prefixes) {
+  const out = [];
+  for (const m of htmlText.matchAll(/\s(?:href|src)="([^"]*)"/g)) {
+    const href = m[1].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    if ((href.startsWith('/') && !/^\/[\/\\]/.test(href)) || href.startsWith('#')) continue;
+    if (!prefixAllowed(href, prefixes)) out.push(`ссылка ${href} не на раздел первоисточника из source_prefixes`);
+  }
+  return out;
+}
+
 export function checkTaxonomy(t, file = 'taxonomy.json') {
   const errors = [];
   for (const key of ['groups', 'platforms', 'categories', 'statuses', 'importance', 'scopes']) {
@@ -184,8 +196,10 @@ function loadGuides(dir, prefixes) {
     if (/^#{1,2}\s/m.test(body)) errors.push('заголовки # и ## в тексте руководства не используются (заголовок это title)');
     if (body.trim().length < 100) errors.push('текст короче 100 символов');
     errors.push(...linkErrors(body, prefixes));
+    const rendered = renderMarkdown(body);
+    if (!errors.length) errors.push(...renderedLinkErrors(rendered, prefixes));
     if (errors.length) throw new Error(`guides/${f}: ${errors.join('; ')}`);
-    guides.set(id, { id, title: meta.title, order: Number(meta.order), html: renderMarkdown(body) });
+    guides.set(id, { id, title: meta.title, order: Number(meta.order), html: rendered });
   }
   return guides;
 }
@@ -200,8 +214,10 @@ function loadPage(dir, name, prefixes) {
   if (/ё/i.test(JSON.stringify(meta) + body)) errors.push('буква «ё» не используется');
   if (/^#\s/m.test(body)) errors.push('заголовок первого уровня в тексте не используется');
   errors.push(...linkErrors(body, prefixes));
+  const rendered = body.trim() ? renderMarkdown(body) : '';
+  if (!errors.length) errors.push(...renderedLinkErrors(rendered, prefixes));
   if (errors.length) throw new Error(`${name}: ${errors.join('; ')}`);
-  return { ...meta, html: body.trim() ? renderMarkdown(body) : '' };
+  return { ...meta, html: rendered };
 }
 
 // Загружает и проверяет весь раздел. Любая ошибка формата роняет сборку со списком всех ошибок.

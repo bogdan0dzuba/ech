@@ -179,6 +179,16 @@ test('проверка формата: taxonomy, руководства и те�
   err = buildError(dir);
   assert.match(err, /ссылка https:\/\/seo-blog\.example\.com\/x не на раздел первоисточника/);
   assert.match(err, /ссылка https:\/\/support\.google\.com\/webmasters\/thread\/1 не на раздел/);
+  // Формы ссылок, которых не видно в исходнике: сноска без пробела, автоссылка www, адрес почты (проверка готового HTML).
+  for (const [add, re] of [
+    ['\nСм. [разбор][1].\n\n[1]:https://seo-blog.example.com/x\n', /ссылка https:\/\/seo-blog\.example\.com\/x не на раздел/],
+    ['\nПодробнее на www.seo-blog.example.com сегодня.\n', /ссылка http:\/\/www\.seo-blog\.example\.com не на раздел/],
+    ['\nПишите spam@seo-blog.example.com сегодня.\n', /ссылка mailto:spam@seo-blog\.example\.com не на раздел/],
+  ]) {
+    dir = copyFixtures();
+    writeFileSync(join(dir, 'section.md'), readFileSync(join(dir, 'section.md'), 'utf8') + add);
+    assert.match(buildError(dir), re);
+  }
   dir = copyFixtures();
   const t2 = JSON.parse(readFileSync(join(dir, 'taxonomy.json'), 'utf8'));
   t2.platforms[0].source_prefixes = ['http://status.search.google.com/', 'https://developers.google.com/search/?x=1'];

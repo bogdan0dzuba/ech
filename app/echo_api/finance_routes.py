@@ -63,7 +63,7 @@ def create_account(body: AccountIn, admin: Admin = Depends(require_finance), db:
         raise HTTPException(400, "bad_name")
     if body.kind not in ("bank", "cash", "payment_system"):
         raise HTTPException(400, "bad_kind")
-    if not importer._CURRENCY.match(body.currency):
+    if not importer._CURRENCY.fullmatch(body.currency):
         raise HTTPException(400, "bad_currency")
     if abs(body.opening_balance_minor) >= 2**62:
         raise HTTPException(400, "bad_balance")
@@ -159,6 +159,11 @@ def list_imports(admin: Admin = Depends(require_finance), db: Session = Depends(
     return {"items": [_import_view(i) for i in rows]}
 
 
+def _lock_account(db: Session, account_id) -> None:
+    """Подтверждение и отмена на одном счете идут по очереди: иначе строки могут потеряться."""
+    db.execute(select(FinAccount.id).where(FinAccount.id == account_id).with_for_update())
+
+
 def _load(db: Session, import_id: str) -> FinImport:
     imp = db.scalar(select(FinImport).where(FinImport.id == _uuid(import_id)).with_for_update())
     if imp is None:
@@ -179,6 +184,7 @@ def confirm(import_id: str, admin: Admin = Depends(require_finance), db: Session
         raise HTTPException(409, "file_missing") from None
     if importer.sha256_hex(data) != imp.sha256:
         raise HTTPException(409, "file_changed")
+    _lock_account(db, imp.account_id)
     parsed = importer.parse_csv(data)
     existing = _existing_keys(db, imp.account_id, [r.dedup_key for r in parsed.rows])
     fresh = {r.dedup_key for r in parsed.rows} - existing
@@ -201,12 +207,13 @@ def reject(import_id: str, admin: Admin = Depends(require_finance), db: Session 
     imp = _load(db, import_id)
     if imp.status == "rejected":
         raise HTTPException(409, "already_rejected")
+    _lock_account(db, imp.account_id)
     if imp.status == "confirmed":
-        later = db.scalar(select(FinImport.id).where(
-            FinImport.account_id == imp.account_id, FinImport.status == "confirmed",
-            FinImport.uploaded_at > imp.uploaded_at, FinImport.rows_duplicate > 0).limit(1))
-        if later is not None:  # строки позднего импорта могли быть пропущены как повторы этого: отмена их потеряла бы
-            return JSONResponse({"error": "later_import_overlaps", "import_id": str(later)}, status_code=409)
+        other = db.scalar(select(FinImport.id).where(
+            FinImport.account_id == imp.account_id, FinImport.status == "confirmed", FinImport.id != imp.id,
+            FinImport.rows_duplicate > 0).limit(1))
+        if other is not None:  # строки того импорта могли быть пропущены как повторы этого (порядок не важен)
+            return JSONResponse({"error": "later_import_overlaps", "import_id": str(other)}, status_code=409)
     removed = db.execute(update(FinTransaction).where(
         FinTransaction.import_id == imp.id, FinTransaction.deleted_at.is_(None)).values(
             deleted_at=now(), dedup_key=func.concat("del:", cast(FinTransaction.id, String)))).rowcount

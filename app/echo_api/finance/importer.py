@@ -21,8 +21,8 @@ TEMPLATE_COLUMNS = ("date", "direction", "amount", "currency", "counterparty_nam
                     "bank_ref")
 TEMPLATE_CSV = (",".join(TEMPLATE_COLUMNS)
                 + "\n2026-12-01,in,15000.00,RUB,ООО Ромашка,7700000000,Оплата по счету 12,PP-001\n")
-_CURRENCY = re.compile(r"^[A-Z]{3}$")
-_INN = re.compile(r"^(\d{10}|\d{12})?$")
+_CURRENCY = re.compile(r"[A-Z]{3}")
+_INN = re.compile(r"([0-9]{10}|[0-9]{12})?")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -60,14 +60,14 @@ class Parsed:
         return len(self.rows) + len(self.errors)
 
 
-_AMOUNT = re.compile(r"^\d+(\.\d+)?$")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_AMOUNT = re.compile(r"[0-9]+(\.[0-9]+)?")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def to_minor(text: str) -> int:
     """'1234.56' -> 123456. Запятая как разделитель допустима. Больше двух знаков, ноль, минус, не число: ValueError."""
     raw = (text or "").strip().replace(" ", "").replace(" ", "").replace(",", ".")
-    if not _AMOUNT.match(raw) or len(raw) > 20:
+    if not _AMOUNT.fullmatch(raw) or len(raw) > 20:
         raise ValueError("amount")
     try:
         value = Decimal(raw)
@@ -127,12 +127,12 @@ def parse_csv(data: bytes) -> Parsed:
                 if direction not in ("in", "out"):
                     raise ValueError("direction")
                 currency = r["currency"].strip() or "RUB"
-                if not _CURRENCY.match(currency):
+                if not _CURRENCY.fullmatch(currency):
                     raise ValueError("currency")
                 inn = r["counterparty_inn"].strip()
-                if not _INN.match(inn):
+                if not _INN.fullmatch(inn):
                     raise ValueError("inn")
-                if not _DATE.match(r["date"].strip()):
+                if not _DATE.fullmatch(r["date"].strip()):
                     raise ValueError("date")
                 parsed.rows.append(Row(
                     line=line, occurred_on=date.fromisoformat(r["date"].strip()), direction=direction,

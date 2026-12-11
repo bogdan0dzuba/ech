@@ -212,3 +212,20 @@ def test_account_and_upload_validation_gives_4xx_not_500(boss, acct):
     assert r.status_code == 201
     r = boss.post(f"{URL}?account_id={acct}&filename=a%00b.csv", content=(HEAD + ROW1).encode(), headers=H)
     assert r.status_code == 201 and "\x00" not in r.json()["filename"]
+
+
+def test_reject_blocked_by_confirm_order_not_upload_order(boss, acct, db):
+    a = up(boss, acct, HEAD + ROW1 + ROW2).json()
+    b = up(boss, acct, HEAD + ROW2 + ROW1 + ROW3, name="b.csv").json()  # B загружен позже, но подтвержден раньше
+    boss.post(f"{URL}/{b['id']}/confirm", headers=H)
+    boss.post(f"{URL}/{a['id']}/confirm", headers=H)  # A: все строки повторы
+    assert boss.post(f"{URL}/{b['id']}/reject", headers=H).status_code == 409
+    assert len(txs(db)) == 3
+
+
+def test_currency_and_amount_are_ascii_only_and_no_trailing_newline(boss, acct):
+    r = boss.post("/api/admin/finance/accounts", json={"name": "С", "kind": "bank", "currency": "RUB\n"}, headers=H)
+    assert r.status_code == 400
+    bad = "2026-12-01,in,１２３,RUB,A,,x,\n2026-12-01,in,5,RUB,A,,ok,\n"
+    p = up(boss, acct, HEAD + bad).json()
+    assert (p["rows_new"], p["rows_error"]) == (1, 1)

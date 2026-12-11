@@ -19,7 +19,7 @@ function auditForm(id) {
 <input id="${id}-url" data-f="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required placeholder="Адрес вашего сайта, например vash-sait.ru">
 <button class="btn btn-accent btn-lg" type="submit">Проверить сайт бесплатно</button>
 </div>
-<p class="audit-note small">Проверка займет 5-10 секунд, у медленных сайтов дольше. Регистрация не нужна.</p>
+<p class="audit-note small">Диагностика SEO и GEO: сводка за 5-10 секунд, страницы сайта до полутора минут. Регистрация не нужна.</p>
 <p class="audit-msg" role="status" aria-live="polite"></p>
 <div class="audit-out" hidden></div>
 </form>`;

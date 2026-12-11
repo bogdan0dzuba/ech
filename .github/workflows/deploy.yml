@@ -134,7 +134,7 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
           chmod 600 ~/.ssh/config
-          ssh $SSH_OPTS echo 'echo "подключение есть: $(id -un)"; test -x /opt/echo/bin/deploy-switch || { echo "Сервер не настроен: не выполнен ops/bootstrap.sh"; exit 3; }'
+          ssh $SSH_OPTS echo 'echo "подключение есть"; test -x /opt/echo/bin/deploy-switch || { echo "Сервер не настроен: не выполнен ops/bootstrap.sh"; exit 3; }'
       - name: Состояние до выката
         run: |
           out=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/deploy-switch status')

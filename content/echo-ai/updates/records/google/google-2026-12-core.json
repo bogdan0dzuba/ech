@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-12-core",
+  "platform": "google",
+  "category": "core",
+  "event_date": "2026-11-24",
+  "end_date": null,
+  "status": "announced",
+  "scope": "global",
+  "importance": "major",
+  "title": "Google анонсировал декабрьское обновление ранжирования",
+  "summary": "Объявлены изменения понимания релевантности, сложных запросов и персонализации при включенной настройке. На момент проверки опубликован анонс, не подтвержден запуск.",
+  "echo_advice": "Зафиксировать исходные метрики и не назначать дату окончания заранее. Проверить статус перед публикацией.",
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://status.search.google.com/incidents/AXrqxXXdtSjj3672ux7X",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

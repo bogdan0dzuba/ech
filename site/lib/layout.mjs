@@ -7,6 +7,7 @@ const NAV = [
   { href: '/#ceny', label: 'Цены' },
   { href: '/kejs/lida/', label: 'Кейс' },
   { href: '/blog/', label: 'Блог' },
+  { href: '/obnovleniya/', label: 'Обновления' },
 ];
 
 // Меню «Отрасли» в шапке (как у AthenaHQ). Страниц отраслей пока нет: пункты без ссылок, это план разделов.
@@ -110,7 +111,7 @@ ${page.body}
 </main>
 <footer class="foot"><div class="wrap foot-grid">
 <div><a class="logo" href="/"><span>Echo AI</span></a><p class="muted small">Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение.</p></div>
-<div><h2 class="foot-h">Разделы</h2><ul class="plain"><li><a href="/#kak-rabotaet">Как работает</a></li><li><a href="/#audit">Бесплатный аудит</a></li><li><a href="/kejs/lida/">Кейс lida-ai.ru</a></li><li><a href="/blog/">Блог</a></li><li><a href="/kabinet/">Личный кабинет</a></li><li><a href="/demo/">Демо кабинета</a></li></ul></div>
+<div><h2 class="foot-h">Разделы</h2><ul class="plain"><li><a href="/#kak-rabotaet">Как работает</a></li><li><a href="/#audit">Бесплатный аудит</a></li><li><a href="/kejs/lida/">Кейс lida-ai.ru</a></li><li><a href="/blog/">Блог</a></li><li><a href="/obnovleniya/">Обновления поиска</a></li><li><a href="/kabinet/">Личный кабинет</a></li><li><a href="/demo/">Демо кабинета</a></li></ul></div>
 <div><h2 class="foot-h">Сайт</h2><ul class="plain"><li><a href="/kontakty/">Контакты</a></li><li><a href="/politika-konfidencialnosti/">Политика конфиденциальности</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/sitemap.xml">Карта сайта</a></li></ul></div>
 <p class="small muted foot-note">© 2026 Echo AI. Сервис на стадии запуска, данные кейса на ${esc(SITE.caseDate)}.</p>
 </div></footer>

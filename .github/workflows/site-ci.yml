@@ -5,6 +5,7 @@ on:
     paths:
       - 'site/**'
       - 'content/echo-ai/blog/**'
+      - 'content/echo-ai/updates/**'
       - '.github/workflows/site-ci.yml'
 
 permissions:
@@ -28,5 +29,5 @@ jobs:
       - run: npm ci
       - name: Тесты
         run: npm test
-      - name: Сборка с реальными статьями (проверка формата)
+      - name: Сборка с реальными статьями и справочником обновлений (проверка формата)
         run: npm run build

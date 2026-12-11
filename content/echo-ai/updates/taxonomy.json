@@ -1,0 +1,219 @@
+{
+  "groups": [
+    {
+      "id": "search",
+      "label": "Поисковые системы"
+    },
+    {
+      "id": "ai",
+      "label": "Нейросети и ИИ-ассистенты"
+    },
+    {
+      "id": "social",
+      "label": "Соцсети и мессенджеры"
+    },
+    {
+      "id": "media",
+      "label": "Контентные платформы"
+    }
+  ],
+  "platforms": [
+    {
+      "id": "google",
+      "name": "Google",
+      "group": "search",
+      "order": 10,
+      "title": "Обновления алгоритмов Google: хронология и что проверять",
+      "description": "Основные обновления, антиспам, обзоры и ИИ в поиске Google по официальной панели статуса и документации: даты, статус и что проверить на сайте.",
+      "heading": "Обновления Google",
+      "lead": "События поиска Google по официальной панели статуса и документации для разработчиков. Дата начала по тихоокеанскому времени, как в панели Google.",
+      "source_prefixes": [
+        "https://status.search.google.com/",
+        "https://developers.google.com/search/",
+        "https://blog.google/products-and-platforms/products/search/",
+        "https://blog.google/products/search/"
+      ],
+      "sources": [
+        {
+          "label": "Панель статуса Google Поиска",
+          "url": "https://status.search.google.com/summary"
+        },
+        {
+          "label": "Журнал изменений документации Google",
+          "url": "https://developers.google.com/search/updates?hl=ru"
+        },
+        {
+          "label": "Блог Google Search Central",
+          "url": "https://developers.google.com/search/blog?hl=ru"
+        }
+      ]
+    },
+    {
+      "id": "yandex",
+      "name": "Яндекс",
+      "group": "search",
+      "order": 20,
+      "title": "Обновления Яндекса: поиск, Вебмастер и Алиса, хронология",
+      "description": "Изменения поиска Яндекса, Вебмастера и ответов Алисы по официальным сообщениям: даты, статус, первоисточник и что проверить на сайте.",
+      "heading": "Обновления Яндекса",
+      "lead": "Изменения поиска, Вебмастера и ответов Алисы по официальным сообщениям Яндекса. Полного публичного календаря обновлений ранжирования у Яндекса нет, поэтому закрытые алгоритмы мы не додумываем.",
+      "source_prefixes": [
+        "https://webmaster.yandex.ru/blog/",
+        "https://yandex.ru/company/news/",
+        "https://www.yandex.ru/company/news/",
+        "https://ir.yandex.ru/press-releases",
+        "https://yandex.ru/support/webmaster/"
+      ],
+      "sources": [
+        {
+          "label": "Блог Яндекс Вебмастера",
+          "url": "https://webmaster.yandex.ru/blog/"
+        },
+        {
+          "label": "Новости компании Яндекс",
+          "url": "https://yandex.ru/company/news/"
+        },
+        {
+          "label": "Справка Вебмастера о видимости в ответах Алисы",
+          "url": "https://yandex.ru/support/webmaster/ru/service/alice-answers"
+        }
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "id": "core",
+      "label": "Основное ранжирование"
+    },
+    {
+      "id": "spam",
+      "label": "Спам"
+    },
+    {
+      "id": "link_spam",
+      "label": "Ссылочный спам"
+    },
+    {
+      "id": "helpful_content",
+      "label": "Полезный контент"
+    },
+    {
+      "id": "reviews",
+      "label": "Обзоры"
+    },
+    {
+      "id": "page_experience",
+      "label": "Удобство страниц"
+    },
+    {
+      "id": "ai_search",
+      "label": "ИИ в поиске"
+    },
+    {
+      "id": "search_interface",
+      "label": "Интерфейс выдачи"
+    },
+    {
+      "id": "discover",
+      "label": "Рекомендательная лента"
+    },
+    {
+      "id": "indexing",
+      "label": "Индексирование"
+    },
+    {
+      "id": "documentation",
+      "label": "Документация"
+    },
+    {
+      "id": "policy",
+      "label": "Правила"
+    },
+    {
+      "id": "analytics",
+      "label": "Аналитика и отчеты"
+    },
+    {
+      "id": "metric",
+      "label": "Показатели"
+    },
+    {
+      "id": "service_status",
+      "label": "Работа сервисов"
+    },
+    {
+      "id": "incident",
+      "label": "Сбой"
+    }
+  ],
+  "statuses": [
+    {
+      "id": "announced",
+      "label": "Анонсировано",
+      "final": false
+    },
+    {
+      "id": "rolling_out",
+      "label": "Развертывается",
+      "final": false
+    },
+    {
+      "id": "completed",
+      "label": "Завершено",
+      "final": true
+    },
+    {
+      "id": "published",
+      "label": "Опубликовано",
+      "final": false
+    },
+    {
+      "id": "limited",
+      "label": "Ограниченная доступность",
+      "final": false
+    },
+    {
+      "id": "partial_recovery",
+      "label": "Частичное восстановление",
+      "final": false
+    },
+    {
+      "id": "reported",
+      "label": "Сбой",
+      "final": false
+    },
+    {
+      "id": "resolved",
+      "label": "Устранено",
+      "final": true
+    }
+  ],
+  "importance": [
+    {
+      "id": "major",
+      "label": "Существенное"
+    },
+    {
+      "id": "minor",
+      "label": "Второстепенное"
+    }
+  ],
+  "scopes": [
+    {
+      "id": "global",
+      "label": "все языки и регионы"
+    },
+    {
+      "id": "unspecified",
+      "label": "источник не уточняет"
+    },
+    {
+      "id": "see_source",
+      "label": "см. первоисточник"
+    },
+    {
+      "id": "availability_varies",
+      "label": "доступность различается"
+    }
+  ]
+}

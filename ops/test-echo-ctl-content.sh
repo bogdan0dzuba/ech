@@ -28,7 +28,8 @@ if (snapshot_content "$T/link/content" "$T/out-link") >/dev/null 2>&1; then
     ! cmp -s /etc/hostname "$T/out-link/kuhni/2026-12/02-x.md" || fail "содержимое /etc/hostname попало в снимок по ссылке"
   fi
 else
-  [[ "$(stat -c %a "$T/out-link")" == 700 ]] || fail "после отказа каталог снимка открыт для чтения"
+  [[ ! -e $T/out-link ]] || fail "после отказа появился каталог снимка"
+  [[ "$(stat -c %a "$T/out-link.hold")" == 700 ]] || fail "после отказа рабочий каталог открыт для чтения"
 fi
 mk dlink;  ln -s /etc "$T/dlink/content/kuhni/2026-12/channels2";                      bad dlink "ссылка на каталог принята"
 mk clink;  ln -s /etc "$T/clink/content/drugoy";                                        bad clink "ссылка вместо клиента принята"

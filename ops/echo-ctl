@@ -97,18 +97,21 @@ check_content_tree() {  # check_content_tree DIR
   size=$(du -sb "$d" | cut -f1)
   [[ "$size" =~ ^[0-9]+$ && $size -le 52428800 ]] || die "content: больше 50 МБ"
 }
-snapshot_content() {  # snapshot_content SRC DEST; DEST создается здесь, каталог выше должен быть доступен nobody (режим 711)
-  local src=$1 dest=$2 nb
+snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен nobody (режим 711); до проверки DEST не существует
+  local src=$1 dest=$2 nb hold=$2.hold
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
-  [[ ! -e $dest ]] || die "каталог снимка уже есть"
+  [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"
   nb=$(id -gn nobody)
-  install -d -m 0700 -o nobody -g "$nb" "$dest"
-  runuser -u nobody -- tar -C "$src" -cf - . | runuser -u nobody -- tar -C "$dest" --no-same-owner --no-same-permissions -xf - \
+  install -d -m 0700 -o nobody -g "$nb" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
+  runuser -u nobody -- mkdir "$hold/d"
+  runuser -u nobody -- tar -C "$src" -cf - . | runuser -u nobody -- tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
-  check_content_tree "$dest"
-  chown -R -h root:root "$dest"
-  find "$dest" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
-  check_content_tree "$dest"
+  check_content_tree "$hold/d"
+  chown -R -h root:root "$hold/d"
+  find "$hold/d" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
+  check_content_tree "$hold/d"
+  mv -T "$hold/d" "$dest"                              # открывается для чтения только после проверки
+  rmdir "$hold"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
   sha256sum "$1/requirements.lock" | cut -c1-40

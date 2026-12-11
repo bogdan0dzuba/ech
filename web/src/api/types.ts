@@ -309,6 +309,8 @@ export interface AdminUser {
   last_login_at: string | null;
   /** Это текущий пользователь: себе права менять нельзя. */
   is_me: boolean;
+  /** Вход отключен суперадмином: сессий нет, войти нельзя, роль и доступы сохранены. */
+  disabled: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
 }
@@ -500,6 +502,8 @@ export interface Api {
   setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
   /** DELETE /api/admin/admins/{user_id}: снять права админа. */
   revokeAdmin(userId: string): Promise<void>;
+  /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа (свежий вход). */
+  setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** GET /api/admin/signup. */

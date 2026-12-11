@@ -733,3 +733,49 @@ def test_invite_mail_uses_configured_app_origin(boss, monkeypatch, invitation_ma
     assert r.json()["invite"]["mail_status"] == "accepted"
     body = invitation_mailbox[0][2]
     assert "https://staging.example.test/" in body and "app.echo-ai.tech" not in body
+
+
+# ---- отключение входа админа (Issue #196) -------------------------------------------------------------
+
+def test_disable_admin_closes_sessions_and_blocks_login_until_enabled(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    olga, _ = login_as(gw, "3003", "olga")
+    uid = str(user(db, "olga").id)
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert olga.get("/api/admin/clients").status_code == 200
+    r = boss.post(f"/api/admin/admins/{uid}/disable", headers=H)
+    assert r.status_code == 200 and r.json()["disabled"] is True and r.json()["platform_role"] == "admin"
+    assert olga.get("/api/me").status_code == 401  # сессии закрыты
+    _, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) == ["disabled"]  # войти нельзя
+    listed = [i for i in boss.get("/api/admin/admins").json()["items"] if i["id"] == uid][0]
+    assert listed["disabled"] is True and listed["platform_role"] == "admin"
+    assert boss.post(f"/api/admin/admins/{uid}/disable", headers=H).json() == {"error": "already_disabled"}
+    r = boss.post(f"/api/admin/admins/{uid}/enable", headers=H)
+    assert r.status_code == 200 and r.json()["disabled"] is False
+    assert boss.post(f"/api/admin/admins/{uid}/enable", headers=H).json() == {"error": "not_disabled"}
+    again, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None and again.get("/api/me").json()["platform_role"] == "admin"
+    assert [a for a in actions(db) if a in ("admin.disable", "admin.enable")] == ["admin.disable", "admin.enable"]
+
+
+def test_disable_admin_guards(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    me_id = str(user(db, "ivan").id)
+    assert boss.post(f"/api/admin/admins/{me_id}/disable", headers=H).json() == {"error": "cannot_change_self"}
+    login_as(gw, "3003", "olga")
+    uid = str(user(db, "olga").id)  # обычный клиент, не админ
+    assert boss.post(f"/api/admin/admins/{uid}/disable", headers=H).json() == {"error": "not_admin"}
+    assert boss.post("/api/admin/admins/not-a-uuid/disable", headers=H).status_code == 404
+    db.expire_all()
+    assert user(db, "olga").disabled_at is None
+
+
+def test_disable_needs_fresh_login_and_audit_has_no_login(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    uid = str(user(db, "olga").id)
+    age(db)
+    assert boss.post(f"/api/admin/admins/{uid}/disable", headers=H).json() == {"error": "reauth_required"}
+    assert "olga" not in json.dumps([r.detail for r in db.scalars(select(PlatformAuditLog))])

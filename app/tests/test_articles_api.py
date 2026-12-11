@@ -23,9 +23,11 @@ def sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def add_article(db, client, slug="kak-vybrat", html=HTML, title="Как выбрать кухню: таблица размеров"):
-    r = c.import_article(db, client.id, c.ImportedArticle(slug=slug, title=title, html=html,
-                                                         content_sha256=sha(slug + html), merge_sha=MERGE), now=T0)
+def add_article(db, client, slug="kak-vybrat", html=HTML, title="Как выбрать кухню: таблица размеров",
+                description=""):
+    item = c.ImportedArticle(slug=slug, title=title, html=html, meta_description=description,
+                             content_sha256=sha(slug + html + description), merge_sha=MERGE)
+    r = c.import_article(db, client.id, item, now=T0)
     db.commit()
     return r.article_id
 
@@ -236,6 +238,26 @@ def test_import_between_check_and_write_is_stale(owner, db, monkeypatch):
     assert (r.status_code, r.json()) == (409, {"error": "stale_version"})
     db.expire_all()
     assert db.get(Article, aid).approved_sha256 is None
+
+
+def test_meta_description_from_import_and_reset_on_change(owner, db):
+    web, client = owner
+    aid = add_article(db, client)
+    assert web.get(f"{URL}/{aid}").json()["meta_description"] == ""  # нет данных, не выдумываем
+    add_article(db, client, description="Таблица размеров кухонь и расчет высоты столешницы.")
+    d = web.get(f"{URL}/{aid}").json()
+    assert d["meta_description"].startswith("Таблица размеров")
+    assert decide(web, aid, "approve").json()["status"] == "approved"
+    add_article(db, client, description="Другое описание статьи для поиска.")  # новая версия файла
+    d = web.get(f"{URL}/{aid}").json()
+    assert d["status"] == "in_review" and d["meta_description"].startswith("Другое")
+
+
+def test_meta_description_limit():
+    import pytest as _pytest
+    with _pytest.raises(c.ContentError):
+        c.ImportedArticle(slug="a-b", title="t", html="<p>x</p>", meta_description="я" * 301,
+                          content_sha256=sha("a"), merge_sha=MERGE)
 
 
 def test_decision_needs_origin(owner, db):

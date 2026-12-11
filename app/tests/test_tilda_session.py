@@ -242,4 +242,94 @@ def test_cli_builds_lock_next_to_session(tmp_path, monkeypatch):
 
     state = tmp_path / "s.enc"
     lock = cli._lock(state)()
-    assert isinstance(lock, ts.AccountLock) and lock.path == tmp_path / "s.enc.lock"
+    assert isinstance(lock, ts.AccountLock) and lock.path == tmp_path / ts.LOCK_NAME
+
+
+def test_lock_path_is_one_for_all_projects_regardless_of_session_file(tmp_path, monkeypatch):
+    """Разные файлы сессий двух проектов одной учетки дают один путь блокировки: второй вызов занят."""
+    from echo_api.publishers import cli
+
+    monkeypatch.delenv("TILDA_ACCOUNT_LOCK", raising=False)
+    a, b = tmp_path / "proj-a.enc", tmp_path / "proj-b.enc"
+    la, lb = cli._lock(a)(), cli._lock(b)()
+    assert la.path == lb.path
+    with la:
+        with pytest.raises(AccountBusy):
+            lb.__enter__()
+
+
+def test_lock_path_env_override_must_be_absolute(tmp_path, monkeypatch):
+    monkeypatch.setenv("TILDA_ACCOUNT_LOCK", str(tmp_path / "x.lock"))
+    assert ts.account_lock_path(Path("/a/b/s.enc")) == tmp_path / "x.lock"
+    monkeypatch.setenv("TILDA_ACCOUNT_LOCK", "rel.lock")
+    with pytest.raises(SessionFileError):
+        ts.account_lock_path(Path("/a/b/s.enc"))
+
+
+def test_writable_by_others_directory_is_refused(tmp_path):
+    d = tmp_path / "open"
+    d.mkdir()
+    d.chmod(0o777)
+    with pytest.raises(SessionFileError):
+        AccountLock(d / "l").__enter__()
+    with pytest.raises(SessionFileError):
+        write_state(d / "s", STATE, "1")
+    assert list(d.iterdir()) == []
+
+
+def test_symlinked_directory_is_refused(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(SessionFileError):
+        AccountLock(link / "l").__enter__()
+
+
+def test_unsafe_lock_file_is_refused(tmp_path):
+    lk = tmp_path / "l"
+    lk.write_text("")
+    lk.chmod(0o666)
+    with pytest.raises(SessionFileError):
+        AccountLock(lk).__enter__()
+    lk.unlink()
+    os.mkfifo(lk)
+    with pytest.raises(SessionFileError):
+        AccountLock(lk).__enter__()
+
+
+def test_stale_tmp_file_with_reused_pid_does_not_block_write(tmp_path):
+    p = tmp_path / "s"
+    (tmp_path / f".s.{os.getpid()}.tmp").write_text("junk")  # остаток прежнего процесса с тем же PID
+    write_state(p, STATE, "1")
+    assert read_state(p, "1") == STATE
+
+
+def test_unsafe_lock_dir_gives_needs_human_not_exception(tmp_path):
+    d = tmp_path / "open"
+    d.mkdir()
+    d.chmod(0o777)
+    started = []
+    pub = TildaPublisher(lambda: started.append(1), HaltFlag(tmp_path / "halt"), lambda m: None,
+                         lambda: AccountLock(d / "l"))
+    r = pub.publish(ART)
+    assert r.status is Status.FAILED and r.needs_human and r.reason == "lock_unsafe" and started == []
+
+
+def test_session_save_failure_is_reported_without_exception_text(capsys):
+    from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
+
+    class Ctx:
+        def storage_state(self):
+            raise RuntimeError("SECRET-COOKIE-VALUE /srv/path")
+
+    class Q:
+        def close(self): pass
+        def stop(self): pass
+
+    d = PlaywrightTildaDriver.__new__(PlaywrightTildaDriver)
+    d._ctx, d._browser, d._pw = Ctx(), Q(), Q()
+    d._storage_state, d._project_id = Path("/nonexistent/s"), "1"
+    TildaPublisher._close(d)
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "SECRET" not in err and "/srv" not in err

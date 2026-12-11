@@ -12,6 +12,7 @@
 """
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Protocol
 
 from .base import Article, Match, Notifier, PublishResult, Reconciliation, Status
 from .tilda_csv import build_csv
-from .tilda_session import AccountBusy
+from .tilda_session import AccountBusy, SessionFileError
 
 
 class DriverError(Exception):
@@ -126,6 +127,9 @@ class TildaPublisher:
             driver.close()
         except Exception:  # сбой закрытия браузера не должен терять уже известный итог
             pass
+        err = getattr(driver, "session_save_error", None)
+        if err:  # итог не меняем; только сигнал в stderr без текста исключения
+            print(f"Тильда: сессия не сохранена ({err}); возможен повторный вход (login)", file=sys.stderr)
 
     # --- публикация -------------------------------------------------------------------------------------------
     def _fail(self, article: Article, reason: str, status: Status = Status.FAILED, halt: bool = False) -> PublishResult:
@@ -152,6 +156,8 @@ class TildaPublisher:
                     path.unlink(missing_ok=True)
         except AccountBusy:  # браузер не запускали, запрос не ушел: публикатор повторит позже
             return PublishResult(Status.RETRY, reason="account_busy")
+        except SessionFileError:  # небезопасный каталог или файл блокировки: браузер не запускали, чинит человек
+            return PublishResult(Status.FAILED, reason="lock_unsafe", needs_human=True)
 
     def _publish(self, article: Article, path: Path) -> PublishResult:
         committed = False

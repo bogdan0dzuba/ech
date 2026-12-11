@@ -6,11 +6,14 @@
 по fstat без молчаливого chmod, затем атомарный os.replace. Окна с правами шире 0600 нет.
 Чтение: файл с правами для группы или остальных, символьная ссылка, не наш формат или открытый JSON отвергаются.
 Блокировка: один flock на учетку (одна учетка соавтора на всех клиентов): два вызова не пишут одну сессию и не импортируют
-одновременно. Второй вызов не ждет, а получает AccountBusy.
+одновременно. Второй вызов не ждет, а получает AccountBusy. Путь блокировки общий для всех проектов и не зависит от файла
+сессии проекта (`account_lock_path`: TILDA_ACCOUNT_LOCK или `tilda-account.lock` в каталоге сессий).
+Каталог сессий и файл блокировки проверяются: свой владелец, не символьная ссылка, нет записи для группы и остальных.
 """
 import fcntl
 import json
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -35,6 +38,30 @@ class AccountBusy(Exception):
     """Учетку Тильды уже держит другой вызов."""
 
 
+LOCK_NAME = "tilda-account.lock"
+
+
+def account_lock_path(state: Path) -> Path:
+    """Один путь на учетку: из TILDA_ACCOUNT_LOCK (абсолютный) или рядом с каталогом сессий, не по имени файла проекта."""
+    env = os.environ.get("TILDA_ACCOUNT_LOCK")
+    if env:
+        p = Path(env)
+        if not p.is_absolute():
+            raise SessionFileError("TILDA_ACCOUNT_LOCK должен быть абсолютным путем")
+        return p
+    return state.parent / LOCK_NAME
+
+
+def _check_dir(d: Path) -> None:
+    """Каталог секретов доверенный: наш, настоящий каталог (не ссылка), без записи для группы и остальных."""
+    try:
+        st = os.lstat(d)
+    except OSError:
+        raise SessionFileError("каталог сессии недоступен") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o022:
+        raise SessionFileError(f"каталог сессии небезопасен (владелец, ссылка или права {oct(stat.S_IMODE(st.st_mode))}): нужен свой каталог без записи для других")
+
+
 def _aad_owner(project_id: str) -> str:
     return f"project:{project_id}"  # сессию нельзя подложить под другой проект
 
@@ -45,7 +72,8 @@ def write_state(path: Path, state: dict, project_id: str) -> None:
     except crypto.CryptoError:
         raise SessionFileError("нет ключа TOKEN_ENC_KEY: сессию не зашифровать, открытой записи нет") from None
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    _check_dir(path.parent)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")  # случайное имя: остаток после SIGKILL не мешает
     old = os.umask(0o077)
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -71,6 +99,8 @@ def write_state(path: Path, state: dict, project_id: str) -> None:
 
 
 def read_state(path: Path, project_id: str) -> dict:
+    if path.parent.exists():
+        _check_dir(path.parent)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -101,12 +131,16 @@ class AccountLock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _check_dir(self.path.parent)
         old = os.umask(0o077)
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         finally:
             os.umask(old)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+                raise SessionFileError("файл блокировки учетки небезопасен (не обычный файл, чужой владелец или права шире 0600)")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             os.close(fd)

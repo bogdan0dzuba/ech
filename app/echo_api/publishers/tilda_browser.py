@@ -114,12 +114,14 @@ class PlaywrightTildaDriver:
         p.set_default_timeout(ACTION_TIMEOUT_MS)
         self._need(p.get_by_text(LABELS["done"]), "import_done")
 
+    session_save_error: str | None = None  # тип ошибки сохранения сессии, без текста
+
     def close(self) -> None:
         try:
             try:  # обновленные куки сессии сохраняем (зашифрованно), иначе вход слетает раньше срока
                 write_state(self._storage_state, self._ctx.storage_state(), self._project_id)
-            except Exception:
-                pass
+            except Exception as e:  # содержимое исключения не берем: в нем может быть путь или часть сессии
+                self.session_save_error = type(e).__name__
             self._browser.close()
         except Exception:
             pass

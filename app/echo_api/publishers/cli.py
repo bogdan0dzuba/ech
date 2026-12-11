@@ -5,7 +5,7 @@
   python -m echo_api.publishers.cli publish статья.json      (ТОЛЬКО тестовый проект: обходит лимит 2 в сутки и согласование)
   python -m echo_api.publishers.cli reconcile статья.json
 
-Настройки из окружения (не из репозитория): TILDA_FEED_URL, TILDA_PROJECT_ID, TILDA_TEST_PROJECT_ID (для publish), TILDA_LOGIN_URL, TILDA_STORAGE_STATE (зашифрованный файл; нужен TOKEN_ENC_KEY), TILDA_HALT_FLAG, TILDA_CHROMIUM.
+Настройки из окружения (не из репозитория): TILDA_FEED_URL, TILDA_PROJECT_ID, TILDA_TEST_PROJECT_ID (для publish), TILDA_LOGIN_URL, TILDA_STORAGE_STATE (зашифрованный файл; нужен TOKEN_ENC_KEY), TILDA_ACCOUNT_LOCK (общая блокировка учетки, по умолчанию tilda-account.lock в каталоге сессий), TILDA_HALT_FLAG, TILDA_CHROMIUM.
 статья.json: key, slug, title, html, published_on, description.
 """
 import argparse
@@ -17,7 +17,7 @@ from pathlib import Path
 from .base import Article, Status
 from .tilda import HaltFlag, TildaPublisher
 from .tilda_csv import build_csv
-from .tilda_session import AccountLock
+from .tilda_session import AccountLock, account_lock_path
 
 
 def _article(path: str) -> Article:
@@ -32,7 +32,7 @@ def _env(name: str) -> str:
 
 
 def _lock(state: Path):
-    return lambda: AccountLock(state.with_name(state.name + ".lock"))
+    return lambda: AccountLock(account_lock_path(state))
 
 
 def _publisher(publishing: bool = False) -> TildaPublisher:

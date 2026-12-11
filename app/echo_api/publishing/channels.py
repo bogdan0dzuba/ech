@@ -96,12 +96,14 @@ class TildaChannel:
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         from echo_api.publishers.base import Match
-        from echo_api.publishers.tilda_session import AccountBusy
+        from echo_api.publishers.tilda_session import AccountBusy, SessionFileError
 
         try:
             found = self._publisher.reconcile(self._article(item))  # подсказка для человека, состояние сам не меняет
         except AccountBusy:
             raise ReconcileError("tilda: учетка занята другим вызовом") from None
+        except SessionFileError:
+            raise ReconcileError("tilda: небезопасный каталог или файл блокировки учетки") from None
         if found.match is Match.FOUND:
             return Reconciled(FOUND, Published(found.external_id or "", found.url or "", "publish"))
         if found.match is Match.ABSENT:

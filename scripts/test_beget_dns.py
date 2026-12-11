@@ -9,8 +9,10 @@ IP = "159.194.252.11"
 
 class Fake:
     """Подмена call(): хранит записи в памяти и пишет журнал вызовов."""
-    def __init__(self, subs=None):
+    def __init__(self, subs=None, dns_only=None, getdata_error=None):
         self.subs = subs or {}  # fqdn -> {"A": [...], "CNAME": [...]}
+        self.dns_only = dns_only or {}  # записи в DNS без сущности «поддомен» (их нет в getSubdomainList)
+        self.getdata_error = getdata_error
         self.log = []
 
     def __call__(self, method, data=None):
@@ -20,9 +22,12 @@ class Fake:
         if method == "domain/getSubdomainList":
             return [{"fqdn": k} for k in self.subs]
         if method == "dns/getData":
-            if data["fqdn"] not in self.subs:
-                raise b.DnsError("dns/getData: нет такого")
-            return {"records": {t: [{"value": v} for v in vs] for t, vs in self.subs[data["fqdn"]].items()}}
+            if self.getdata_error:
+                raise b.DnsError("dns/getData: лимит", self.getdata_error)
+            recs = self.subs.get(data["fqdn"]) or self.dns_only.get(data["fqdn"])
+            if recs is None:
+                raise b.DnsError("dns/getData: нет такого", "METHOD_FAILED")
+            return {"records": {t: [{"value": v} for v in vs] for t, vs in recs.items()}}
         if method == "domain/addSubdomainVirtual":
             self.subs[f"{data['subdomain']}.echo-ai.tech"] = {"A": ["10.0.0.1"]}
             return True
@@ -35,9 +40,37 @@ class Fake:
         return [d for m, d in self.log if m == "dns/changeRecords"]
 
 
-def run(fake, *args):
-    with mock.patch.object(b, "call", fake):
+def run(fake, *args, auth=()):
+    with mock.patch.object(b, "call", fake), mock.patch.object(b, "auth_answers", lambda fqdn: list(auth)):
         return b.main(list(args))
+
+
+class Outside(unittest.TestCase):
+    """Имена, которые есть в DNS, но не в getSubdomainList (app и api, добавлены владельцем вручную)."""
+
+    def test_dns_only_correct_is_ok_and_untouched(self):
+        f = Fake(dns_only={"app.echo-ai.tech": {"A": [IP]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "app"), 0)
+        self.assertEqual(f.changes(), [])
+        self.assertFalse(any(m == "domain/addSubdomainVirtual" for m, _ in f.log))
+
+    def test_dns_only_wrong_is_conflict(self):
+        f = Fake(dns_only={"app.echo-ai.tech": {"A": ["1.2.3.4"]}})
+        self.assertEqual(run(f, "--action", "apply", "--names", "app"), 1)
+        self.assertEqual(f.changes(), [])
+
+    def test_authoritative_answer_blocks_create(self):
+        f = Fake()
+        self.assertEqual(run(f, "--action", "apply", "--names", "app", auth=[IP]), 0)  # уже отвечает нужным адресом
+        self.assertFalse(any(m == "domain/addSubdomainVirtual" for m, _ in f.log))
+        f = Fake()
+        self.assertEqual(run(f, "--action", "apply", "--names", "app", auth=["1.2.3.4"]), 1)
+        self.assertFalse(any(m == "domain/addSubdomainVirtual" for m, _ in f.log))
+
+    def test_getdata_failure_is_not_absence(self):
+        f = Fake(getdata_error="LIMIT_ERROR")
+        self.assertEqual(run(f, "--action", "apply", "--names", "app"), 1)
+        self.assertFalse(any(m == "domain/addSubdomainVirtual" for m, _ in f.log))
 
 
 class T(unittest.TestCase):

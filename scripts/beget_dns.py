@@ -36,7 +36,9 @@ PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
 
 
 class DnsError(Exception):
-    pass
+    def __init__(self, text, code=""):
+        super().__init__(text)
+        self.code = code
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -112,7 +114,8 @@ def call(method, data=None):
     if ans.get("status") != "success":
         errs = ans.get("errors") or [{"error_text": "неизвестно"}]
         text = "; ".join(str(e.get("error_text", e)) for e in errs)
-        raise DnsError(scrub(f"{method}: {text}"))
+        first = errs[0] if isinstance(errs[0], dict) else {}
+        raise DnsError(scrub(f"{method}: {text}"), str(first.get("error_code") or ""))
     return ans.get("result")
 
 
@@ -147,11 +150,39 @@ def norm_records(result):
 
 
 def get_state(fqdn):
-    """None только если поддомена точно нет в списке аккаунта; любая другая ошибка пробрасывается."""
+    """Состояние имени. None только если имени нет ни в списке поддоменов, ни в DNS Beget, ни в ответе ns1/ns2.beget.com.
+
+    Имя может жить в DNS без сущности «поддомен» (так владелец добавил app и api 08.12.2026: getSubdomainList
+    их не возвращает, а записи отвечают). Тогда state помечается outside=True и скрипт его не меняет.
+    """
     subs = call("domain/getSubdomainList") or []
-    if not any(d.get("fqdn") == fqdn for d in subs):
-        return None
-    return norm_records(call("dns/getData", {"fqdn": fqdn}))
+    if any(d.get("fqdn") == fqdn for d in subs):
+        st = norm_records(call("dns/getData", {"fqdn": fqdn}))
+        st["outside"] = False
+        return st
+    try:
+        st = norm_records(call("dns/getData", {"fqdn": fqdn}))
+    except DnsError as e:
+        if e.code != "METHOD_FAILED":  # сбой, лимит, неверные данные: не считать имя отсутствующим
+            raise
+        st = None
+    if st is not None and (st["A"] or st["other"]):
+        st["outside"] = True
+        return st
+    auth = auth_answers(fqdn)
+    if auth:
+        return {"A": auth, "other": [], "outside": True}
+    return None
+
+
+def auth_answers(fqdn):
+    """A-записи имени по ns1/ns2.beget.com. Без dig или без ответа: пустой список (план тогда опирается на API)."""
+    if not shutil.which("dig"):
+        return []
+    found = set()
+    for s in AUTH_NS:
+        found.update(dig(s, fqdn) or [])
+    return sorted(found)
 
 
 def create_subdomain(zone, name):
@@ -167,6 +198,9 @@ def plan_one(zone, name, ip):
     st = get_state(fqdn)
     if st is None:
         return {"fqdn": fqdn, "action": "create", "state": None}
+    if st.get("outside"):  # имя есть в DNS, но не поддоменом Beget: скрипт такие имена не меняет
+        ok = st["A"] == [ip] and not st["other"]
+        return {"fqdn": fqdn, "action": "ok" if ok else "conflict", "state": st}
     if st["A"] == [ip] and not st["other"]:
         return {"fqdn": fqdn, "action": "ok", "state": st}
     if st["A"] == [ip]:
@@ -179,6 +213,8 @@ def plan_one(zone, name, ip):
 def describe(p):
     st = p["state"]
     cur = "нет записей/поддомена" if st is None else f"A={st['A'] or '-'} другие={st['other'] or '-'}"
+    if st is not None and st.get("outside"):
+        cur += ", вне списка поддоменов Beget"
     return f"{p['fqdn']}: {p['action']} (сейчас: {cur})"
 
 

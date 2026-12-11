@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-06-spam",
+  "platform": "google",
+  "category": "spam",
+  "event_date": "2026-06-24",
+  "end_date": "2026-06-26",
+  "status": "completed",
+  "scope": "global",
+  "importance": "major",
+  "title": "Июньское обновление борьбы со спамом Google",
+  "summary": "Google развернул глобальное обновление в период 24–26 июня.",
+  "echo_advice": "Проверить соответствие правилам и вести журнал исправлений; не обещать немедленного восстановления.",
+  "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+  "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно.",
+  "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+  "guide_id": "content",
+  "source_url": "https://status.search.google.com/incidents/YUX1peHev5a4fkxLDiUQ",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

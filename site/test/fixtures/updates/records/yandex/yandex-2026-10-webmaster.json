@@ -1,0 +1,22 @@
+{
+  "category": "service_status",
+  "end_date": null,
+  "status": "reported",
+  "scope": "unspecified",
+  "importance": "major",
+  "summary": "Тестовое событие для проверки сборки справочника.",
+  "echo_advice": "Сравнить группы страниц до и после события.",
+  "what_to_measure": "Показы и клики по группам страниц",
+  "interpretation_limit": "Совпадение дат не доказывает причину.",
+  "audience": "SEO-специалисты",
+  "guide_id": "method",
+  "date_basis": "Дата официального сообщения.",
+  "checked_at": "2026-12-05",
+  "editorial_status": "published",
+  "published_at": "2026-12-05",
+  "id": "yandex-2026-10-webmaster",
+  "platform": "yandex",
+  "event_date": "2026-10-11",
+  "title": "Тестовый сбой Вебмастера Яндекса",
+  "source_url": "https://webmaster.yandex.ru/blog/test"
+}

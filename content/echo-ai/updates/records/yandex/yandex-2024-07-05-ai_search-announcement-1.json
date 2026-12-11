@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2024-07-05-ai_search-announcement-1",
+  "platform": "yandex",
+  "category": "ai_search",
+  "event_date": "2024-07-05",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Яндекс улучшил точность Нейро и добавил голосовой ввод",
+  "summary": "Обновление сервиса изменило возможности взаимодействия и качество ответов.",
+  "echo_advice": "В панели мониторинга отмечать версию и способ ввода запроса.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://www.yandex.ru/company/news/yandeks-nauchil-neyro-tochnee-otvechat-na-voprosy-polzovateley-i-dobavil-golosovoy-vvod",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

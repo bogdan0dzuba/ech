@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2025-11-18-analytics-announcement-1",
+  "platform": "yandex",
+  "category": "analytics",
+  "event_date": "2025-11-18",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "Вебмастер расширил подбор поисковых запросов",
+  "summary": "Добавлены детализация регионов, анализ по адресу страницы и изменения представления метрик.",
+  "echo_advice": "Учитывать подтверждение прав на домен и раздельно хранить региональные срезы.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/podbor-zaprosov-region",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

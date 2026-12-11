@@ -12,7 +12,7 @@ const fixtures = join(root, 'test', 'fixtures', 'blog');
 function build(env = {}, blog = fixtures) {
   const out = mkdtempSync(join(tmpdir(), 'echo-site-'));
   const res = execFileSync('node', [join(root, 'build.mjs')], {
-    env: { PATH: process.env.PATH, SITE_OUT: out, BLOG_DIR: blog, BUILD_DATE: '2026-12-08', ...env }, encoding: 'utf8',
+    env: { PATH: process.env.PATH, SITE_OUT: out, BLOG_DIR: blog, UPDATES_DIR: join(root, 'test', 'fixtures', 'updates'), BUILD_DATE: '2026-12-08', ...env }, encoding: 'utf8',
   });
   return { out, res };
 }

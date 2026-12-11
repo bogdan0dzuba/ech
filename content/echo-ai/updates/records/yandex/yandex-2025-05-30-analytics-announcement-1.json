@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2025-05-30-analytics-announcement-1",
+  "platform": "yandex",
+  "category": "analytics",
+  "event_date": "2025-05-30",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "Вебмастер ввел грейды для сравнения показов",
+  "summary": "В аналитике трафика и ассортимента введены относительные уровни видимости.",
+  "echo_advice": "Не подменять точные показатели собственного сайта относительной шкалой конкурентов.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/new-grade-traffic-analytics",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

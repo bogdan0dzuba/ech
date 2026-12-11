@@ -1,0 +1,21 @@
+{
+  "category": "core",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "major",
+  "summary": "Тестовое событие для проверки сборки справочника.",
+  "echo_advice": "Сравнить группы страниц до и после события.",
+  "what_to_measure": "Показы и клики по группам страниц",
+  "interpretation_limit": "Совпадение дат не доказывает причину.",
+  "audience": "SEO-специалисты",
+  "guide_id": "diagnose",
+  "date_basis": "Дата официального сообщения.",
+  "checked_at": "2026-12-05",
+  "editorial_status": "draft",
+  "id": "google-2026-12-draft",
+  "platform": "google",
+  "event_date": "2026-12-01",
+  "title": "Черновик, который не должен попасть на сайт",
+  "source_url": "https://status.search.google.com/incidents/test3"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-10-api",
+  "platform": "yandex",
+  "category": "service_status",
+  "event_date": "2026-10-29",
+  "end_date": null,
+  "status": "partial_recovery",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Вебмастер частично восстановил внешний API",
+  "summary": "Яндекс сообщил о доступности интерфейсных функций через API и восстановлении ряда инструментов.",
+  "echo_advice": "Проверить каждый используемый метод на синтетических данных. Не считать все методы восстановленными.",
+  "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+  "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик.",
+  "audience": "Аналитики, пользователи Вебмастера и интеграций",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/webmater-update",
+  "date_basis": "Дата официального сообщения Яндекса по первоисточнику; время и часовой пояс источник не указывает.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

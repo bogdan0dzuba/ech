@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2024-03-22-core-announcement-1",
+  "platform": "yandex",
+  "category": "core",
+  "event_date": "2024-03-22",
+  "end_date": null,
+  "status": "announced",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Яндекс обновил классификатор качества контента в Проксиме",
+  "summary": "Объявлено усиление оценки полезности, доверия и экспертизы; внедрение планировалось до середины апреля.",
+  "echo_advice": "Ввести проверку авторства, фактов и пользы, особенно для чувствительных тематик. Не трактовать плановую дату как подтвержденное завершение.",
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://webmaster.yandex.ru/blog/yandeks-obnovlyaet-algoritm-opredeleniya-kachestvennogo-kontenta",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

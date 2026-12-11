@@ -1,6 +1,7 @@
 name: Передать ops на сервер
 
-# Кладет проверенный архив ops/ в домашний каталог echo-deploy и печатает ОДНУ команду для root.
+# Кладет проверенный архив ops/ в домашний каталог echo-deploy и печатает команды для root (длинные с полным sha256 и одну короткую
+# для ручного набора, root-apply.sh: сверка первых 24 знаков, решение 57).
 # Ничего на сервере не устанавливает и не меняет, кроме файла ~/echo-ops.tar.
 on:
   workflow_dispatch:
@@ -16,12 +17,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Только ветка main (команды идут от root на боевой сервер)
+        run: |
+          [ "${GITHUB_REF}" = "refs/heads/main" ] || { echo "Запуск разрешен только из ветки main (сейчас ${GITHUB_REF})" >&2; exit 1; }
       - name: Архив ops и контрольная сумма
         id: pack
         run: |
-          bash -n ops/bootstrap.sh ops/deploy-switch ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup
-          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf echo-ops.tar ops/bootstrap.sh ops/deploy-switch ops/Caddyfile ops/sudoers-echo-deploy ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/echo-api.service ops/echo-backup.service ops/echo-backup.timer
+          bash -n ops/bootstrap.sh ops/deploy-switch ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/root-apply.sh
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf echo-ops.tar ops/bootstrap.sh ops/deploy-switch ops/Caddyfile ops/sudoers-echo-deploy ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/echo-api.service ops/echo-backup.service ops/echo-backup.timer ops/root-apply.sh ops/systemd/echo-notify.service ops/systemd/echo-notify.timer ops/systemd/echo-token-health.service ops/systemd/echo-token-health.timer
           echo "hash=$(sha256sum echo-ops.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "hash24=$(sha256sum echo-ops.tar | cut -c1-24)" >> "$GITHUB_OUTPUT"
       - name: Загрузить на сервер (проверка ключа сервера обязательна)
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -41,6 +46,7 @@ jobs:
         run: |
           echo "commit=${GITHUB_SHA} sha256=${{ steps.pack.outputs.hash }}"  # не секрет: по нему любой может пересобрать архив и сверить
           {
+            echo "Ветка: \`${GITHUB_REF_NAME}\`, коммит: \`${GITHUB_SHA}\`."
             echo "### Команда для запуска от root (одна строка)"
             echo '```'
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/bootstrap.sh"
@@ -51,6 +57,11 @@ jobs:
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/launch-setup.sh"
             echo '```'
             echo "Сначала можно добавить --dry-run в конец: покажет план без изменений."
+            echo "### Обновление root-частей после запуска кабинета (echo-ctl, таймеры бота, Caddyfile): КОРОТКАЯ команда, ее можно набрать руками"
+            echo "Проверка: первые 24 знака sha256 архива сверяются до запуска (весь хэш выше). Без вопросов, без ключей. Сначала можно добавить --dry-run."
+            echo '```'
+            echo "d=\$(mktemp -d)&&cd \$d&&cp ~echo-deploy/echo-ops.tar o&&sha256sum o|cut -c1-24|grep -qx ${{ steps.pack.outputs.hash24 }}&&tar xf o&&bash ops/root-apply.sh||echo СТОП: команда остановилась, смотрите сообщения выше"
+            echo '```'
             echo "### Если bootstrap уже выполнялся: НЕ повторять его, а запустить только исправление sudoers (одна строка)"
             echo '```'
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/fix-sudoers.sh"

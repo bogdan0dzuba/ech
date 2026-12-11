@@ -1,5 +1,5 @@
 // Логика экрана «Команда»: тексты ошибок и подписи. Без React, без обращений к сети.
-import { ApiRequestError, type SignupMode } from "../api/types";
+import { ApiRequestError, type AdminInviteMailStatus, type SignupMode } from "../api/types";
 
 export const TEAM_REAUTH_TEXT = "Чтобы менять, войдите заново.";
 export const TEAM_REAUTH_HINT = "Для безопасности изменения доступны 10 минут после входа. После входа вернитесь в этот раздел.";
@@ -17,6 +17,19 @@ export const SERVER_SOURCE_TEXT = "Сейчас режим задан на се�
 
 export const GRANTED_TEXT = "Права выданы, действуют сразу.";
 export const INVITED_TEXT = "Пользователя еще нет. Приглашение на 7 дней: права появятся при первом входе.";
+export const INVITE_CABINET_URL = "https://app.echo-ai.tech/";
+export function inviteMailText(status?: AdminInviteMailStatus): string {
+  switch (status) {
+    case "accepted": return "Письмо принято Яндекс Postbox; доставка в ящик не подтверждена.";
+    case "unknown": return "Не удалось подтвердить прием письма. Не повторяйте отправку; передайте адрес кабинета вручную.";
+    case "rejected": return "Postbox отклонил письмо. Передайте адрес кабинета вручную.";
+    case "disabled": return "Письмо не отправлено: почта не настроена. Передайте адрес кабинета вручную.";
+    case "rate_limited": return "Письмо не отправлено: достигнут лимит отправки. Передайте адрес кабинета вручную.";
+    case "no_email": return "Письмо не отправлено: указан только логин Яндекса. Передайте адрес кабинета вручную.";
+    case "inactive": return "Приглашение уже не действует, письмо не отправлено.";
+    default: return "Нет данных об отправке письма. При необходимости передайте адрес кабинета вручную.";
+  }
+}
 
 export const ACCESS_TITLE = "Доступы";
 export const ALL_SECTIONS_TEXT = "Все разделы";
@@ -47,6 +60,8 @@ export function teamErrorText(e: unknown): string {
     switch (e.code) {
       case "invalid_login":
         return "Похоже, это не логин Яндекса и не e-mail.";
+      case "invite_save_failed":
+        return "Не удалось подтвердить сохранение приглашения. Обновите список перед повторной попыткой.";
       case "ambiguous_login":
         return "Этот логин у двух учетных записей. Такой случай разбираем на сервере.";
       case "already_admin":
@@ -92,7 +107,9 @@ export function teamErrorText(e: unknown): string {
 
 export const isSuperOnly = (e: unknown) => e instanceof ApiRequestError && e.code === "super_admin_only";
 /** Данные на сервере изменились: список на экране устарел и его надо перечитать. */
-export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin");
+export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin" || e.code === "already_invited");
+export const grantResultUnknown = (e: unknown) => !(e instanceof ApiRequestError) || e.code === "network" || e.code === "bad_response" || e.status >= 500;
+export const GRANT_RESULT_UNKNOWN_TEXT = "Не удалось подтвердить результат. Проверьте список админов и приглашений перед повторным действием.";
 
 /** Свежий вход: fresh_until пуст или уже прошел. */
 export const needsReauth = (fresh: string | null) => fresh === null || !(Date.parse(fresh) > Date.now());

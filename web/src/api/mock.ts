@@ -43,6 +43,12 @@ import {
   type SignupAllowItem,
   type SignupMode,
   type SignupSettings,
+  type WebmasterMethod,
+  type WebmasterStatus,
+  type AuditEntry,
+  type AuditPage,
+  type AuditQuery,
+  type AdminClientList,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -174,6 +180,7 @@ function articles(): ArticleDetail[] {
     updated_at: NOW,
     meta_description: "Как выбрать приточную вентиляцию для склада: расчет воздухообмена, шаблон таблицы и частые ошибки.",
     client_comment: null,
+    content_sha256: `mock-${id}-v1`,
     blocks: [
       { type: "p", text: "Демо-текст статьи. Реальные факты в статьях берутся только из брифа клиента, цены только из файла цен." },
       { type: "h2", text: "Как посчитать воздухообмен" },
@@ -369,6 +376,40 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     return p.email;
   };
 
+
+  // Демо-состояние подтверждения прав в Вебмастере (в хранилище не сохраняется).
+  let wm: { host_id: string | null; step: "not_started" | "checking" | "verified"; method?: string } = { host_id: null, step: "not_started" };
+  const wmDone = () => {
+    wm.step = "verified";
+    if (state.site && wm.host_id) {
+      state.site.webmaster_host_id = wm.host_id;
+      save();
+    }
+  };
+  const wmView = (): WebmasterStatus => {
+    const site = state.site?.url ?? null;
+    const uin = "demo0123456789";
+    return {
+      site,
+      host_id: wm.host_id,
+      host_url: wm.host_id ? `https://${wm.host_id.split(":")[1]}` : null,
+      host_mismatch: false,
+      state: wm.host_id ? wm.step : null,
+      method: wm.method ?? null,
+      fail_reason: null,
+      fail_text: null,
+      checked_at: wm.host_id ? new Date().toISOString() : null,
+      instructions:
+        wm.host_id && wm.step !== "verified"
+          ? {
+              META_TAG: { where: "в блок head главной страницы", code: `<meta name="yandex-verification" content="${uin}" />` },
+              HTML_FILE: { where: "в корень сайта", file_name: `yandex_${uin}.html`, url: `${site ?? ""}/yandex_${uin}.html`, content: `<html><body>Verification: ${uin}</body></html>` },
+              DNS: { where: "TXT-запись домена", record_type: "TXT", value: `yandex-verification: ${uin}` },
+            }
+          : null,
+    };
+  };
+
   return {
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
@@ -422,6 +463,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signedIn = false;
       save();
     },
+    async logoutAll() {
+      await delay(80);
+      state.signedIn = false;
+      save();
+    },
     async startConnect() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -430,6 +476,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
       save();
       return `${location.origin}/?connected=1`;
+    },
+    async webmasterStatus(): Promise<WebmasterStatus> {
+      need();
+      await delay(150);
+      return wmView();
+    },
+    async webmasterAdd(): Promise<WebmasterStatus> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(400);
+      const host = state.site.url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      wm = { host_id: `https:${host}:443`, step: "not_started" };
+      return wmView();
+    },
+    async webmasterCheck(): Promise<WebmasterStatus> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!wm.host_id) throw new ApiRequestError("no_host", 409);
+      await delay(300);
+      if (wm.step === "checking") wmDone();
+      return wmView();
+    },
+    async webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!wm.host_id) throw new ApiRequestError("no_host", 409);
+      await delay(300);
+      wm.step = "checking";
+      wm.method = method;
+      return wmView();
     },
     async discover() {
       need();
@@ -497,7 +574,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
-      if (a.status !== "in_review") throw new ApiRequestError("not_in_review", 409);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!d.content_sha256) throw new ApiRequestError("version_required", 400);
+      if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
+      if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") a.status = "approved";
       else if (d.decision === "request_revision") {
         a.status = "revision_requested";
@@ -597,7 +677,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         return { result: "granted", item: { ...item, sections: [...item.sections] } };
       }
       const now = Date.now();
-      const invite: AdminInvite = { id: `i${now}`, login: login, created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 24 * 3600_000).toISOString() };
+      const invite: AdminInvite = { id: `i${now}`, login: login, created_at: new Date(now).toISOString(), expires_at: new Date(now + 7 * 24 * 3600_000).toISOString(), mail_status: login.includes("@") ? "accepted" : "no_email" };
       state.invites.push(invite);
       save();
       return { result: "invited", invite: { ...invite } };
@@ -632,6 +712,28 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.invites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
       state.invites = state.invites.filter((i) => i.id !== inviteId);
       save();
+    },
+    async listAudit(q: AuditQuery = {}): Promise<AuditPage> {
+      await delay(150);
+      const seed: AuditEntry[] = [
+        { id: "3", at: "2026-12-10T12:05:00Z", actor_role: "super_admin", actor_name: "Иван", action: "signup.mode", object_id: "signup_mode", detail: { before: "closed", after: "allowlist" } },
+        { id: "2", at: "2026-12-10T12:01:00Z", actor_role: "super_admin", actor_name: "Иван", action: "admin.grant", object_id: "demo", detail: { sections: ["articles", "clients"] } },
+        { id: "1", at: "2026-12-09T09:00:00Z", actor_role: "system", actor_name: null, action: "role.grant_super_admin", object_id: "demo", detail: {} },
+      ];
+      const all = seed.filter((e) => !q.action || e.action === q.action || e.action.startsWith(`${q.action}.`));
+      return { items: all, next_before: null };
+    },
+    async listClients(): Promise<AdminClientList> {
+      await delay(150);
+      return {
+        total: 2,
+        with_site: 2,
+        yandex_connected: 1,
+        items: [
+          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected" },
+          { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null },
+        ],
+      };
     },
     async getSignup(): Promise<SignupSettings> {
       needSuper();

@@ -185,7 +185,7 @@ SQL
     cmp -s "$tmp/before" "$tmp/after" || { diff "$tmp/before" "$tmp/after" >&2 || true; die "восстановленная база не совпала с исходной"; }
     printf '%s selftest=ok tables=%s rows=%s rcpt=%s\n' "$(date -u +%FT%TZ)" "$(wc -l < "$tmp/after")" "$(awk '{s+=$2} END{print s}' "$tmp/after")" "$(printf '%s' "$RECIPIENT" | sha256sum | cut -c1-16)" > "$DIR/restore-verified.tmp"
     mv -T "$DIR/restore-verified.tmp" "$DIR/restore-verified"
-    log "проверка восстановления прошла: $(cat "$DIR/restore-verified")" ;;
+    log "проверка восстановления прошла: $(sed -E 's/ rcpt=[0-9a-f]+//' "$DIR/restore-verified")" ;;
   gate)  # условие миграций: восстановление проверено для текущего публичного ключа age И ключ сохранен владельцем
     [[ $# -eq 1 ]] || die "лишние аргументы"
     rc=$(printf '%s' "$RECIPIENT" | sha256sum | cut -c1-16)

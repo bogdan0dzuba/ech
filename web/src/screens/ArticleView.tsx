@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { ArticleDecision, ArticleDetail } from "../api/types";
+import { useMe } from "../auth/session";
+import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
@@ -21,31 +22,44 @@ function Body({ a }: { a: ArticleDetail }) {
   );
 }
 
-function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void }) {
   const api = useApi();
+  const me = useMe();
   const [mode, setMode] = useState<"idle" | "revision" | "reject">("idle");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
 
-  async function send(d: ArticleDecision, done: string) {
+  async function send(d: ArticleDecisionBody, done: string) {
     setBusy(true);
     setError(null);
     try {
-      const next = await api.decideArticle(a.id, d);
+      // Решение привязано к версии, которую читал клиент: если текст успел измениться, сервер откажет.
+      const next = await api.decideArticle(a.id, { ...d, content_sha256: a.content_sha256 });
       toast(done);
       onDone(next);
     } catch (e) {
-      if (e instanceof ApiRequestError && e.code === "not_in_review") {
-        setError("Статья уже не ждет решения. Обновляем.");
-        onStale();
+      if (e instanceof ApiRequestError && (e.code === "stale_version" || e.code === "version_required")) {
+        onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
+      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review")) {
+        onStale("Статья уже не ждет решения. Мы обновили данные.");
+      } else if (e instanceof ApiRequestError && e.code === "owner_only") {
+        setError("Решение по статье принимает только владелец кабинета. Попросите его утвердить или отклонить статью.");
       } else setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
   const need = comment.trim().length === 0;
+  if (me.membership_role !== "owner") {
+    return (
+      <section className="card decision" aria-labelledby="dec-h">
+        <h2 id="dec-h" style={{ fontSize: 16 }}>Ваше решение</h2>
+        <p className="hint">Решение по статье принимает только владелец кабинета. Вы можете читать статью, но утвердить или отклонить ее не можете.</p>
+      </section>
+    );
+  }
   return (
     <section className="card decision" aria-labelledby="dec-h">
       <h2 id="dec-h" style={{ fontSize: 16 }}>Ваше решение</h2>
@@ -98,6 +112,8 @@ export default function ArticleView() {
   const api = useApi();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
+  const [noticeFor, setNoticeFor] = useState<{ id: string; text: string } | null>(null);
+  const notice = noticeFor && noticeFor.id === id ? noticeFor.text : null; // предупреждение относится к одной статье
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
   const shown = override && override.id === id ? override : null;
 
@@ -119,12 +135,13 @@ export default function ArticleView() {
       <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{a.publish_at ? `Дата: ${fmtDate(a.publish_at)}` : `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to="/articles">К списку</Link>
       </PageHead>
+      {notice && <Banner kind="warn">{notice}</Banner>}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
       <section className="card">
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {a.status === "in_review" && <Decision a={a} onDone={setOverride} onStale={() => { setOverride(null); q.retry(); }} />}
+      {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
     </>
   );
 }

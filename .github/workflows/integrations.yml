@@ -11,10 +11,6 @@ on:
         type: choice
         required: true
         options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check]
-      mail_to:
-        description: 'mail-check: адрес получателя тестового письма (одно письмо, решение владельца)'
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -81,10 +77,10 @@ jobs:
       - name: Тестовое письмо через Postbox (одно, адрес указал владелец)
         if: ${{ inputs.action == 'mail-check' }}
         env:
-          MAIL_TO: ${{ inputs.mail_to }}
+          MAIL_TO: ${{ secrets.MAIL_CHECK_TO }}
         run: |
           set +x
-          printf '%s' "$MAIL_TO" | grep -Eq '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$' || { echo "::error::Укажите один адрес в поле mail_to"; exit 1; }
+          printf '%s' "$MAIL_TO" | grep -Eq '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$' || { echo "::error::Секрет MAIL_CHECK_TO не задан или не один адрес (адрес получателя хранится в секрете, не во входе: репозиторий публичный)"; exit 1; }
           ssh $SSH_OPTS echo "cd \$HOME/echo-tools/$GITHUB_SHA/app && python3 -m echo_api.mail_check '$MAIL_TO' --yes"
       - name: Проверка
         if: ${{ inputs.action != 'install-secrets' && inputs.action != 'yandex-live' && inputs.action != 'wordstat-export' && inputs.action != 'mail-check' }}

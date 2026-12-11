@@ -50,7 +50,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: |
             site/package-lock.json
@@ -94,6 +94,7 @@ jobs:
           test -s web/dist/index.html
       - name: Собрать релиз (site/ для echo-ai.tech, web/ для app.echo-ai.tech)
         run: |
+          set -o pipefail
           mkdir release
           cp -r site/dist release/site
           cp -r web/dist release/web
@@ -103,7 +104,9 @@ jobs:
           # шаблон имен тот же, что в check_content_tree (ops/echo-ctl): иначе один лишний файл остановит импорт всех клиентов
           find content -type f -regextype posix-extended -regex 'content/[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md' -print0 | xargs -0 -r cp --parents -t release
           test -z "$(find release/content -type l -print -quit)"
-          tar -czf release.tgz -C release site web api content
+          # Детерминированный архив (порядок, время коммита, владелец 0, gzip -n): одинаковое содержимое дает одинаковый хэш,
+          # поэтому куски, уже загруженные на сервер, переживают перезапуск (ops/upload-chunks.sh, Issue 263)
+          tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cf - -C release site web api content | gzip -n > release.tgz
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -115,7 +118,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       SHA: ${{ needs.build.outputs.sha }}
     steps:
@@ -148,6 +151,7 @@ jobs:
           echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
       - name: Загрузить релиз (новый каталог, готовый релиз не меняется)
         run: |
+          set -o pipefail
           if ssh $SSH_OPTS echo "test -d /opt/echo/releases/$SHA"; then
             echo "релиз $SHA уже на сервере, загрузка пропущена"
             # Облегченный релиз (без колес) не умеет заново собрать окружение: если его окружение python уже удалено, говорим прямо
@@ -162,14 +166,20 @@ jobs:
                && ssh $SSH_OPTS echo "test -x /opt/echo/venvs/$vid/bin/python"; then
               if rm -rf slim && mkdir slim && tar -xzf release.tgz -C slim \
                 && find slim/api/wheelhouse -type f -delete \
-                && tar -czf release-slim.tgz -C slim site web api content \
+                && tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cf - -C slim site web api content | gzip -n > release-slim.tgz \
                 && mv release-slim.tgz release.tgz; then
                 echo "wheelhouse не отправляем: окружение $vid уже на сервере"
               else
                 echo "::warning::не удалось облегчить релиз, отправляю полностью"
               fi
             fi
-            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
+            # Загрузка кусками по 2 МБ отдельными соединениями с повтором и докачкой (ops/upload-chunks.sh, Issue 263): 11.12 одно длинное
+            # соединение падало до 30-50 КБ/с и релиз не успевал за 20 минут. Каталог кусков назван по хэшу файла: облегченный и полный
+            # релиз одного коммита не смешиваются; чистит его шаг «Оставить 5 последних релизов».
+            full=$(sha256sum release.tgz | cut -d' ' -f1)
+            up=/opt/echo/releases/$SHA.up-${full:0:12}
+            UPLOAD_SSH="ssh $SSH_OPTS echo" ops/upload-chunks.sh release.tgz "$up"
+            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; [ \"\$(cat $up/p.[0-9][0-9][0-9][0-9] | sha256sum | cut -d' ' -f1)\" = $full ]; cat $up/p.[0-9][0-9][0-9][0-9] | tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d; rm -rf -- $up" < /dev/null
           fi
       - name: API до переключения (окружение python; если API включен на сервере, еще и копия с миграциями)
         run: |
@@ -226,7 +236,10 @@ jobs:
           set -e
           cd /opt/echo/releases
           keep=$(sudo -n /opt/echo/bin/deploy-switch status | sed -n 's/^[a-z]*=//p')
-          ls -1dt */ 2>/dev/null | tr -d / | tail -n +6 | while read -r r; do
+          # Недокачанные каталоги (.tmp, .up-) старше часа убираем отдельно и в «5 последних» не считаем: сейчас идет только этот выкат
+          # (concurrency deploy-production), свежее часа ничего не трогаем
+          find . -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.up-*' \) -mmin +60 -exec rm -rf -- {} +
+          ls -1dt */ 2>/dev/null | tr -d / | grep -E '^[0-9a-f]{40}$' | tail -n +6 | while read -r r; do
             case "$r" in [0-9a-f]*) ;; *) continue ;; esac
             echo "$keep" | grep -qx "$r" && continue
             rm -rf -- "$r"

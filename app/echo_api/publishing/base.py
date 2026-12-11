@@ -113,6 +113,7 @@ class Outgoing:
     body: str            # site: HTML статьи; канал: текст варианта с уже подставленной ссылкой на статью
     published_on: str    # ГГГГ-ММ-ДД (Тильде нужна дата записи)
     article_url: str = ""  # канал: адрес статьи на сайте без меток
+    content_sha256: str = ""  # sha256 согласованного текста body (hex); Тильда сверяет его с sha256(html) перед входом в браузер
 
     def __post_init__(self):
         if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):

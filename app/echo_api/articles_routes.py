@@ -22,6 +22,7 @@ from echo_api.publishing import content
 router = APIRouter(prefix="/api/articles")
 
 MAX_COMMENT = 2000
+UNSAFE_SCHEMES = ("javascript:", "data:", "vbscript:")  # такие ссылки в карточке помечаются явно (#184: запрет в CI)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # как в брифе (brief.py): без управляющих символов
 
 
@@ -48,6 +49,7 @@ class _Blocks(HTMLParser):
         self._table: list[list[str]] | None = None  # строки текущей таблицы (вложенные таблицы идут в ту же)
         self._header = False
         self._href: str | None = None
+        self._href_at = 0  # позиция буфера в начале ссылки: адрес сверяем только с текстом самой ссылки
 
     def _flush(self):
         text = " ".join("".join(self._buf).split())
@@ -64,6 +66,9 @@ class _Blocks(HTMLParser):
             self.blocks.append({"type": "p" if kind in (None, "li") else kind, "text": text})
 
     def handle_starttag(self, tag, attrs):
+        if self._table is not None and self._kind == "cell" and tag in self.BLOCK_TAGS + ("ul", "ol", "br"):
+            self._buf.append(" ")  # абзацы, списки и переносы внутри ячейки остаются текстом ячейки
+            return
         if tag in ("script", "style"):
             self._skip += 1
         elif tag in self.BLOCK_TAGS:
@@ -88,12 +93,19 @@ class _Blocks(HTMLParser):
             self._header = self._header or (tag == "th" and len(self._table) == 1)
             self._kind = "cell"
         elif tag == "a":
-            href = dict(attrs).get("href") or ""
-            self._href = href if href.lower().startswith(("http://", "https://")) else None
+            href = " ".join((dict(attrs).get("href") or "").split())  # браузер обрезает пробелы и переводы строк
+            self._href = href if href and not href.startswith("#") else None  # якорь внутри страницы не показываем
+            self._href_at = len(self._buf)
+        elif tag == "img":
+            alt = " ".join((dict(attrs).get("alt") or "").split())
+            self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
         elif tag == "br":
             self._buf.append(" ")
 
     def handle_endtag(self, tag):
+        if self._table is not None and self._kind == "cell" and tag in self.BLOCK_TAGS + ("ul", "ol"):
+            self._buf.append(" ")
+            return
         if tag in ("script", "style"):
             self._skip = max(0, self._skip - 1)
         elif tag in self.BLOCK_TAGS:
@@ -108,9 +120,12 @@ class _Blocks(HTMLParser):
             self._table = None
         elif tag == "a":
             href, self._href = self._href, None
-            # адрес рядом с текстом: клиент видит, куда ведет ссылка (текст ссылки не равен адресу)
-            if href and href.rstrip("/") not in "".join(self._buf):
-                self._buf.append(f" ({href})")
+            link_text = "".join(self._buf[self._href_at:])
+            # адрес рядом с текстом: клиент видит, куда ведет любая ссылка (в том числе mailto, tel, //сайт),
+            # если адреса нет в тексте самой ссылки; исполняемые схемы помечаем прямо
+            if href and href.rstrip("/") not in link_text:
+                unsafe = href.lower().startswith(UNSAFE_SCHEMES)
+                self._buf.append(f" (небезопасная ссылка: {href[:200]})" if unsafe else f" ({href[:500]})")
         elif tag in ("ul", "ol") and self._depth > 0:
             self._flush()
             self._depth -= 1

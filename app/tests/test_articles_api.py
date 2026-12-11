@@ -259,17 +259,45 @@ def test_nested_lists_keep_all_text():
 def test_tables_and_link_addresses():
     html = ("<p>до</p><table><thead><tr><th>Размер</th><th>Цена</th></tr></thead><tbody><tr><td>85</td><td></td></tr>"
             '<tr><td>90 <a href="https://x.ru/a">см</a></td><td>2</td></tr></tbody></table>'
-            '<p>после <a href="https://y.ru">https://y.ru</a>, <a href="javascript:alert(1)">js</a>, '
+            '<p>после <a href="https://y.ru">https://y.ru</a>, '
             '<a>без адреса</a></p>')
     assert blocks_of(html) == [
         {"type": "p", "text": "до"},
         {"type": "table", "header": True,
          "rows": [["Размер", "Цена"], ["85", ""], ["90 см (https://x.ru/a)", "2"]]},
-        {"type": "p", "text": "после https://y.ru, js, без адреса"},
+        {"type": "p", "text": "после https://y.ru, без адреса"},
     ]  # адрес показан, если его нет в тексте ссылки; не-http адреса и пустые ячейки не ломают таблицу
     assert blocks_of("<table><tr><td>a</td></tr>") == [{"type": "table", "header": False, "rows": [["a"]]}]
     assert blocks_of("<table><tr><td></td></tr></table>") == []
     assert blocks_of("<table><tr><td><ul><li>в ячейке</li></ul></td></tr></table>")  # текст ячейки не теряется
+
+
+def test_link_addresses_for_every_scheme_and_only_in_link_text():
+    got = blocks_of('<p><a href="javascript:alert(1)">Нажмите</a> <a href="mailto:x@evil.ru">почта</a> '
+                    '<a href="tel:+79990000000">звоните</a> <a href="/price">цены</a> '
+                    '<a href=" https://x.ru">пробел</a> '
+                    '<a href="//evil.ru">протокол</a> <a href="#top">якорь</a> <a href="data:text/html,x">д</a></p>')
+    assert got == [{"type": "p", "text": (
+        "Нажмите (небезопасная ссылка: javascript:alert(1)) почта (mailto:x@evil.ru) звоните (tel:+79990000000) "
+        "цены (/price) пробел (https://x.ru) протокол (//evil.ru) якорь д (небезопасная ссылка: data:text/html,x)")}]
+    # адрес в абзаце до ссылки не прячет адрес ссылки с другим текстом
+    got = blocks_of('<p>Сайт https://evil.ru/x. Подробнее <a href="https://evil.ru/x">на госуслугах</a></p>')
+    assert got == [{"type": "p", "text": "Сайт https://evil.ru/x. Подробнее на госуслугах (https://evil.ru/x)"}]
+    # адрес в тексте самой ссылки не дублируется
+    assert blocks_of('<p><a href="https://y.ru/">https://y.ru</a></p>') == [{"type": "p", "text": "https://y.ru"}]
+
+
+def test_blocks_inside_table_cells_stay_in_the_cell():
+    html = ("<table><tr><th>A</th><th>B</th></tr><tr><td><p>в абзаце</p><ul><li>один</li><li>два</li></ul></td>"
+            "<td>2<br>3</td></tr></table>")
+    assert blocks_of(html) == [{"type": "table", "header": True,
+                                "rows": [["A", "B"], ["в абзаце один два", "2 3"]]}]
+
+
+def test_images_are_visible_as_alt():
+    assert blocks_of('<p>до <img src="a.png" alt="Схема вентиляции"> после</p>') == [
+        {"type": "p", "text": "до [изображение: Схема вентиляции] после"}]
+    assert blocks_of('<p><img src="a.png"></p>') == [{"type": "p", "text": "[изображение без описания]"}]
 
 
 def test_html_is_text_only():

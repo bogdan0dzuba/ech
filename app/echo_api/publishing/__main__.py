@@ -1,4 +1,8 @@
-"""Запуск публикатора: `python -m echo_api.publishing status|run` (таймер echo-publisher, ARCHITECTURE.md).
+"""Запуск публикатора: `python -m echo_api.publishing status|run|import` (таймер echo-publisher, ARCHITECTURE.md).
+
+`import <клиент> <путь> [--merge-sha SHA] [--pr N] [--main-ref REF] [--dry-run [--no-git-check]]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
+импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
+2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен): нужен человек.
 
 Площадки к боевому запуску пока не подключены (LiveSource ничего не отдает): нет хранилища пароля приложения
 WordPress, условия этапа 3 Тильды не закрыты, у Telegram нет мастера канала (#110) (токен бота один, в кабинете, решение 54),
@@ -6,8 +10,11 @@ WordPress, условия этапа 3 Тильды не закрыты, у Tele
 Поэтому `run` сейчас только переводит зависшие попытки в unknown и шлет оповещения; живых публикаций нет.
 Без ECHO_MARKER_SECRET публикатор не стартует.
 """
+import argparse
+import os
 import sys
 from datetime import timedelta
+from pathlib import Path
 
 from sqlalchemy import func, select
 
@@ -49,13 +56,56 @@ def run() -> int:
     return 0
 
 
+def import_cmd(argv) -> int:
+    from collections import Counter
+
+    from .content import ContentError
+    from .importer import ImportFileError, check_provenance, head_sha, import_tree
+
+    ap = argparse.ArgumentParser(prog="python -m echo_api.publishing import", add_help=True)
+    ap.add_argument("client", help="slug клиента в базе (совпадает с каталогом content/<клиент>)")
+    ap.add_argument("path", type=Path, help="файл статьи, каталог месяца или каталог клиента")
+    ap.add_argument("--merge-sha", default=os.environ.get("ECHO_MERGE_SHA", ""),
+                    help="коммит main, из которого берутся файлы (по умолчанию HEAD репозитория пути)")
+    ap.add_argument("--pr", type=int, default=None, help="номер PR статьи (только если путь это один файл статьи)")
+    ap.add_argument("--main-ref", default="origin/main", help="ветка main для проверки происхождения коммита")
+    ap.add_argument("--no-git-check", action="store_true",
+                    help="не проверять рабочую копию; только вместе с --dry-run (в базу пишется лишь проверенное происхождение)")
+    ap.add_argument("--dry-run", action="store_true", help="разобрать и проверить, в базе ничего не менять")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:  # --help: 0, неверные аргументы: 2
+        return int(e.code or 0)
+    if args.no_git_check and not args.dry_run:
+        print("import: --no-git-check допустим только с --dry-run", file=sys.stderr)
+        return 2
+    try:
+        sha = args.merge_sha or head_sha(args.path)
+        if not args.no_git_check:
+            check_provenance(args.path, sha, args.main_ref)
+        reports = import_tree(session_factory(), args.client, args.path, merge_sha=sha, pr_number=args.pr,
+                              dry_run=args.dry_run)
+    except (ContentError, ImportFileError) as e:
+        print("import: %s" % e, file=sys.stderr)
+        return 1
+    for r in reports:
+        print("%s\t%s\t%s\t%s" % (r.status, r.path, r.slug, r.reason))
+    counts = Counter(r.status for r in reports)
+    print("итого: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())) + (" (проба, база не менялась)" if args.dry_run else ""))
+    if counts["error"]:
+        return 1
+    return 3 if counts["refused"] else 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv == ["status"]:
         return status()
     if argv == ["run"]:
         return run()
-    print("python -m echo_api.publishing status|run", file=sys.stderr)
+    if argv and argv[0] == "import":
+        return import_cmd(argv[1:])
+    print("python -m echo_api.publishing status|run|import", file=sys.stderr)
     return 2
 
 

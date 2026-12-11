@@ -1,0 +1,625 @@
+"""Импорт статей из content/ в базу (Issue #226): файлы -> article, публикатор берет согласованное по дате календаря.
+
+Тесты на настоящем PostgreSQL; файлы синтетические (клиент kuhni, ничего реального). Поддельная площадка из test_publisher.
+"""
+import hashlib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+from test_publisher import (
+    SECRET,
+    Alerts,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    approve,
+    make_client,
+    publisher,
+)
+
+from echo_api.models import Article, ArticleVariant, AuditLog, Publication
+from echo_api.publishing import __main__ as cli
+from echo_api.publishing import content as c
+from echo_api.publishing.importer import (
+    ImportFileError,
+    check_provenance,
+    client_root_of,
+    import_tree,
+    parse_article,
+)
+from echo_api.publishing.mdrender import render_markdown
+
+MERGE = "b" * 40
+NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+BODY = "Первый абзац статьи.\n\n## Раздел\n\n- пункт один\n- пункт два\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+
+
+def pa(path):
+    return parse_article(path, client_root_of(path))
+
+
+def card(**over):
+    meta = {"title": "Как выбрать кухню: таблица размеров и расчет цены", "description": "Описание статьи для поиска",
+            "date": "2026-12-15", "status": "published", "primary_query": "как выбрать кухню", "intent": "обучение",
+            "asset": "таблица", "decision": "новая", "closest": "нет", "demand": "нет данных", "brief_sha": "abcdef123456",
+            "ymyl": "нет"}
+    meta.update(over)
+    return "---\n" + "\n".join("%s: %s" % kv for kv in meta.items() if kv[1] is not None) + "\n---\n"
+
+
+def write(root: Path, month="2026-12", name="01-kak-vybrat.md", body=BODY, **over) -> Path:
+    d = root / "content" / "kuhni" / month
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text(card(**over) + body, encoding="utf-8")
+    return p
+
+
+def write_variant(art_file: Path, channel="tg", body="Анонс: {{article_url}}", **over) -> Path:
+    d = art_file.parent / "channels"
+    d.mkdir(exist_ok=True)
+    p = d / ("%s.%s.md" % (art_file.stem, channel))
+    meta = {"article": art_file.stem, "channel": channel}
+    meta.update(over)
+    p.write_text("---\n" + "\n".join("%s: %s" % kv for kv in meta.items()) + "\n---\n" + body + "\n", encoding="utf-8")
+    return p
+
+
+@pytest.fixture
+def cid(db):
+    return make_client(db, slug="kuhni")
+
+
+def run_import(root, slug="kuhni", **kw):
+    from echo_api.database import session_factory
+
+    kw.setdefault("merge_sha", MERGE)
+    kw.setdefault("now", NOW)
+    return import_tree(session_factory(), slug, root / "content" / "kuhni", **kw)
+
+
+def art(db, slug="kak-vybrat"):
+    return db.scalar(select(Article).where(Article.slug == slug).execution_options(populate_existing=True))
+
+
+# ---------- разбор файла ----------
+
+def test_parse_article_fields_and_hash(tmp_path):
+    p = write(tmp_path)
+    a = pa(p)
+    assert a.slug == "kak-vybrat" and a.status == "published" and a.channels == ("site",)
+    assert a.content_sha256 == hashlib.sha256(p.read_bytes()).hexdigest()
+    assert a.brief_sha == "abcdef123456"
+    assert '<h2 id="razdel">Раздел</h2>' in a.html and "<table>" in a.html and "tablewrap" in a.html and "<li>пункт один</li>" in a.html
+    # дата календаря: начало дня 15.12 по Москве = 14.12 21:00 UTC
+    assert a.publish_after == datetime(2026, 12, 14, 21, 0, tzinfo=UTC)
+
+
+def test_explicit_slug_wins_over_file_name(tmp_path):
+    assert pa(write(tmp_path, slug="inoy-slug")).slug == "inoy-slug"
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"title": ""}, "title"), ({"description": None}, "description"), ({"date": "2026-02-30"}, "несуществующая"),
+    ({"date": None}, "date"), ({"status": "ready"}, "status"), ({"slug": "Плохой"}, "slug"),
+    ({"channels": "tg"}, "channels"), ({"channels": "site, site"}, "channels"), ({"channels": "site, fb"}, "channels"),
+])
+def test_bad_front_matter_is_refused(tmp_path, over, reason):
+    p = write(tmp_path, **over)
+    with pytest.raises(ImportFileError, match=reason):
+        pa(p)
+
+
+def test_h1_in_body_and_missing_front_matter_are_errors(tmp_path):
+    with pytest.raises(ImportFileError, match="первого уровня"):
+        pa(write(tmp_path, body="# Заголовок\n\nтекст\n"))
+    p = tmp_path / "content" / "kuhni" / "x.md"
+    p.write_text("без карточки", encoding="utf-8")
+    with pytest.raises(ImportFileError, match="front matter"):
+        pa(p)
+
+
+def test_markdown_does_not_pass_raw_html_or_unsafe_links():
+    html = render_markdown("<script>alert(1)</script>\n\n[x](javascript:alert(1)) [ok](https://a.ru/x) [rel](//evil.ru)\n\n"
+                           "<div onclick=1>t</div> **жирный** ~~нет~~")
+    assert "<script" not in html and "<div" not in html
+    assert 'href="https://a.ru/x"' in html and "href=" + '"//evil.ru' not in html and "javascript" not in html.split("href=")[0].replace("[x](javascript:alert(1))", "")
+    assert html.count("<a ") == 1  # опасные адреса остались текстом, ссылкой стала одна
+    assert "<strong>жирный</strong>" in html and "<del>нет</del>" in html
+    assert "&lt;script&gt;" in html
+    # детерминирован: один вход, один выход
+    assert render_markdown(BODY) == render_markdown(BODY)
+
+
+# ---------- импорт в базу ----------
+
+def test_import_creates_article_with_publication_and_calendar(db, cid, tmp_path):
+    p = write(tmp_path)
+    from echo_api.database import session_factory
+
+    (r,) = import_tree(session_factory(), "kuhni", p, merge_sha=MERGE, now=NOW, pr_number=7)
+    assert (r.status, r.slug) == ("created", "kak-vybrat")
+    a = art(db)
+    assert a.client_id == cid and a.status == "in_review" and a.source == "import" and a.merge_sha == MERGE
+    assert a.meta_description == "Описание статьи для поиска"
+    assert a.pr_number == 7 and a.brief_sha == "abcdef123456" and a.html.startswith("<p>")
+    assert a.publish_after == datetime(2026, 12, 14, 21, 0, tzinfo=UTC)
+    pubs = db.scalars(select(Publication).where(Publication.article_id == a.id)).all()
+    assert [(p.channel, p.status) for p in pubs] == [("site", "pending")]
+
+
+def test_reimport_same_files_is_idempotent(db, cid, tmp_path):
+    p = write(tmp_path, channels="site, tg")
+    write_variant(p)
+    assert run_import(tmp_path)[0].status == "created"
+    before = (db.query(Article).count(), db.query(ArticleVariant).count(), db.query(Publication).count(),
+              db.query(AuditLog).count())
+    assert before == (1, 1, 2, 2)
+    assert run_import(tmp_path)[0].status == "unchanged"
+    db.expire_all()
+    assert (db.query(Article).count(), db.query(ArticleVariant).count(), db.query(Publication).count(),
+            db.query(AuditLog).count()) == before
+
+
+def test_changed_text_resets_approval_and_variants(db, cid, tmp_path):
+    p = write(tmp_path, channels="site, tg")
+    write_variant(p)
+    run_import(tmp_path)
+    a = art(db)
+    approve(db, cid, a.id)
+    assert c.approve_variant(db, cid, a.id, "tg", db.scalar(select(ArticleVariant.content_sha256)), user_id=None,
+                             role="client", now=NOW)
+    db.commit()
+    write(tmp_path, channels="site, tg", body=BODY + "\nНовый абзац.\n")
+    (r,) = run_import(tmp_path)
+    assert r.status == "updated"
+    a = art(db)
+    assert a.status == "in_review" and a.approved_sha256 is None and "Новый абзац" in a.html
+    v = db.scalar(select(ArticleVariant).execution_options(populate_existing=True))
+    assert v.approved_sha256 is None  # факты варианта взяты из статьи (14.6)
+
+
+def test_description_or_date_change_is_new_version(db, cid, tmp_path):
+    write(tmp_path)
+    run_import(tmp_path)
+    old = art(db).content_sha256
+    approve(db, cid, art(db).id)
+    write(tmp_path, description="Другое описание")  # тело и заголовок те же: меняется только front matter
+    assert run_import(tmp_path)[0].status == "updated" and art(db).content_sha256 != old
+    a = art(db)
+    assert a.meta_description == "Другое описание" and a.status == "in_review" and a.approved_sha256 is None
+    write(tmp_path, description="Другое описание", date="2026-12-20")
+    assert run_import(tmp_path)[0].status == "updated"
+    assert art(db).publish_after == datetime(2026, 12, 19, 21, 0, tzinfo=UTC)
+
+
+def test_started_publication_refuses_new_text(db, cid, tmp_path):
+    write(tmp_path)
+    run_import(tmp_path)
+    a = art(db)
+    approve(db, cid, a.id)
+    db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="published"))
+    db.commit()
+    write(tmp_path, body=BODY + "\nПравка после выхода.\n")
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("refused", "article_published")
+    assert "Правка" not in art(db).html and art(db).status == "approved"
+
+
+def test_draft_before_import_is_skipped(db, cid, tmp_path):
+    write(tmp_path, status="draft")
+    (r,) = run_import(tmp_path)
+    assert r.status == "skipped" and art(db) is None
+
+
+def test_draft_after_approval_withdraws_approval_and_publisher_skips_it(db, cid, tmp_path):
+    p = write(tmp_path, channels="site, tg", date="2026-12-01")
+    write_variant(p)
+    run_import(tmp_path)
+    a = art(db)
+    approve(db, cid, a.id)
+    assert c.approve_variant(db, cid, a.id, "tg", db.scalar(select(ArticleVariant.content_sha256)), user_id=None,
+                             role="client", now=NOW)
+    db.commit()
+    write(tmp_path, channels="site, tg", date="2026-12-01", status="draft")
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("withdrawn", "draft")
+    a = art(db)
+    assert a.status == "in_review" and a.approved_sha256 is None
+    assert db.scalar(select(ArticleVariant.approved_sha256).execution_options(populate_existing=True)) is None
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "article_withdrawn")) == 1
+    assert run_import(tmp_path)[0].status == "skipped"  # повтор ничего не меняет
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock(NOW + timedelta(days=1)), Alerts()).run_once()
+    assert plat.calls == 0
+
+
+def test_draft_after_publication_started_is_refused_and_untouched(db, cid, tmp_path):
+    write(tmp_path)
+    run_import(tmp_path)
+    a = art(db)
+    approve(db, cid, a.id)
+    db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="unknown"))
+    db.commit()
+    write(tmp_path, status="draft")
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("refused", "draft_article_unknown")
+    assert art(db).status == "approved"
+
+
+def test_variants_must_match_channels(db, cid, tmp_path):
+    p = write(tmp_path, channels="site, tg")
+    (r,) = run_import(tmp_path)
+    assert r.status == "error" and "channels" in r.reason and art(db) is None  # нет файла варианта
+    write_variant(p)
+    write_variant(p, channel="vk")
+    assert run_import(tmp_path)[0].status == "error"  # лишний файл
+    (p.parent / "channels" / (p.stem + ".vk.md")).unlink()
+    assert run_import(tmp_path)[0].status == "created"
+    assert db.scalar(select(ArticleVariant.channel)) == "tg"
+
+
+def test_variant_needs_one_mark_and_matching_header(db, cid, tmp_path):
+    p = write(tmp_path, channels="site, tg")
+    write_variant(p, body="Без ссылки")
+    assert "метка" in run_import(tmp_path)[0].reason
+    write_variant(p, article="02-drugaya")
+    assert "article и channel" in run_import(tmp_path)[0].reason
+    assert art(db) is None
+
+
+def test_one_bad_file_does_not_stop_others(db, cid, tmp_path):
+    write(tmp_path, name="01-kak-vybrat.md")
+    write(tmp_path, name="02-bad.md", title="")
+    write(tmp_path, name="03-tretya.md")
+    got = {r.path: r.status for r in run_import(tmp_path)}
+    assert got == {"2026-12/01-kak-vybrat.md": "created", "2026-12/02-bad.md": "error", "2026-12/03-tretya.md": "created"}
+
+
+def test_client_isolation(db, cid, tmp_path):
+    make_client(db, slug="drugoy")
+    write(tmp_path)
+    from echo_api.database import session_factory
+
+    with pytest.raises(c.ContentError, match="не принадлежит"):
+        import_tree(session_factory(), "drugoy", tmp_path / "content" / "kuhni", merge_sha=MERGE)
+    (tmp_path / "x" / "content" / "net-takogo").mkdir(parents=True)
+    with pytest.raises(c.ContentError, match="нет в базе"):
+        import_tree(session_factory(), "net-takogo", tmp_path / "x" / "content" / "net-takogo", merge_sha=MERGE)
+    assert db.query(Article).count() == 0
+
+
+def test_bad_merge_sha_is_refused(db, cid, tmp_path):
+    write(tmp_path)
+    with pytest.raises(c.ContentError, match="40"):
+        run_import(tmp_path, merge_sha="main")
+
+
+def test_dry_run_changes_nothing(db, cid, tmp_path):
+    write(tmp_path)
+    assert run_import(tmp_path, dry_run=True)[0].status == "created"
+    assert db.query(Article).count() == 0
+
+
+def test_month_dir_and_single_file(db, cid, tmp_path):
+    p = write(tmp_path)
+    write(tmp_path, month="2026-11", name="01-staraya.md")
+    from echo_api.database import session_factory
+
+    assert [r.status for r in import_tree(session_factory(), "kuhni", p, merge_sha=MERGE)] == ["created"]
+    assert [r.status for r in import_tree(session_factory(), "kuhni", p.parent.parent / "2026-11", merge_sha=MERGE)] == ["created"]
+    assert db.query(Article).count() == 2
+
+
+# ---------- CLI ----------
+
+def commit(root, msg="правка"):
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", msg)
+    return git(root, "rev-parse", "HEAD")
+
+
+def test_cli_exit_codes_and_report(db, cid, repo, capsys):
+    root, sha = repo
+    d = str(root / "content" / "kuhni")
+    base = ["import", "kuhni", d, "--main-ref", "main"]
+    assert cli.main(base) == 0
+    assert "created\t2026-12/01-kak-vybrat.md\tkak-vybrat" in capsys.readouterr().out
+    assert cli.main(base) == 0
+    assert "unchanged 1" in capsys.readouterr().out
+    write(root, name="02-bad.md", date="нет")
+    commit(root)
+    assert cli.main(base) == 1
+    (root / "content" / "kuhni" / "2026-12" / "02-bad.md").unlink()
+    commit(root)
+    a = art(db)
+    approve(db, cid, a.id)
+    db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="unknown"))
+    db.commit()
+    write(root, body="другой текст\n")
+    commit(root)
+    assert cli.main(base) == 3
+    assert cli.main([*base, "--merge-sha", "zzz"]) == 1
+    assert cli.main(["import"]) == 2
+    assert cli.main(["import", "--help"]) == 0
+
+
+def test_cli_no_git_check_only_with_dry_run(db, cid, tmp_path, capsys):
+    write(tmp_path)
+    d = str(tmp_path / "content" / "kuhni")
+    assert cli.main(["import", "kuhni", d, "--merge-sha", MERGE, "--no-git-check"]) == 2
+    assert "--dry-run" in capsys.readouterr().err and db.query(Article).count() == 0
+    assert cli.main(["import", "kuhni", d, "--merge-sha", MERGE]) == 1  # не git-репозиторий: происхождение не проверить
+    assert cli.main(["import", "kuhni", d, "--merge-sha", MERGE, "--no-git-check", "--dry-run"]) == 0
+    assert db.query(Article).count() == 0
+
+
+def test_pr_number_only_for_single_file(db, cid, tmp_path):
+    write(tmp_path)
+    write(tmp_path, name="02-vtoraya.md", title="Вторая статья про кухни: таблица материалов и цен 2026")
+    from echo_api.database import session_factory
+
+    with pytest.raises(c.ContentError, match="--pr"):
+        import_tree(session_factory(), "kuhni", tmp_path / "content" / "kuhni", merge_sha=MERGE, pr_number=9)
+    assert db.query(Article).count() == 0
+    one = import_tree(session_factory(), "kuhni", tmp_path / "content" / "kuhni" / "2026-12" / "01-kak-vybrat.md",
+                      merge_sha=MERGE, pr_number=9)
+    assert one[0].status == "created" and art(db).pr_number == 9
+
+
+def test_lone_cr_is_refused(db, cid, tmp_path):
+    p = write(tmp_path)
+    p.write_bytes(p.read_bytes().replace(b"ymyl: \xd0\xbd\xd0\xb5\xd1\x82\n", b"ymyl: \xd0\xbd\xd0\xb5\xd1\x82\rslug: evil\n", 1))
+    assert b"\rslug: evil" in p.read_bytes()
+    (r,) = run_import(tmp_path)
+    assert r.status == "error" and "управляющие" in r.reason and db.query(Article).count() == 0
+
+
+def test_symlinked_file_outside_client_is_not_read_for_duplicate_check(db, cid, tmp_path):
+    outside = tmp_path / "secret.md"
+    outside.write_text(card(slug="kak-vybrat") + BODY, encoding="utf-8")
+    write(tmp_path)
+    (tmp_path / "content" / "kuhni" / "2026-12" / "02-ssylka.md").symlink_to(outside)
+    got = {r.path: r for r in run_import(tmp_path)}
+    assert got["2026-12/01-kak-vybrat.md"].status == "created"  # ссылка не стала «дублем» и не прочитана
+    assert got["2026-12/02-ssylka.md"].status == "error" and "ссылк" in got["2026-12/02-ssylka.md"].reason
+
+
+# ---------- связка с публикатором: согласовано + дата наступила ----------
+
+def test_publisher_takes_only_approved_article_whose_date_has_come(db, cid, tmp_path):
+    write(tmp_path)  # date 2026-12-15, публикуется с 14.12 21:00 UTC
+    run_import(tmp_path)
+    a = art(db)
+    plat, clock = Platform(), FakeClock(datetime(2026, 12, 14, 20, 0, tzinfo=UTC))
+    src = Source(site=FakeChannel(plat, target="kuhni.ru"))
+    publisher(src, clock, Alerts()).run_once()
+    assert plat.calls == 0  # не согласована
+    approve(db, cid, a.id)
+    publisher(src, clock, Alerts()).run_once()
+    assert plat.calls == 0  # дата не наступила
+    clock.advance(hours=2)
+    publisher(src, clock, Alerts()).run_once()
+    assert plat.calls == 1
+    published = db.scalar(select(Publication).where(Publication.article_id == a.id).execution_options(populate_existing=True))
+    assert published.status == "published" and published.published_sha256
+    item = src.channels["site"].items[0]
+    assert item.slug == "kak-vybrat" and '<h2 id="razdel">Раздел</h2>' in item.body
+    assert item.published_on  # дата записи для площадок, которым она нужна
+
+
+def test_text_changed_in_main_after_approval_is_not_published(db, cid, tmp_path):
+    write(tmp_path, date="2026-12-01")
+    run_import(tmp_path)
+    approve(db, cid, art(db).id)
+    write(tmp_path, date="2026-12-01", body=BODY + "\nДобавили абзац.\n")
+    assert run_import(tmp_path)[0].status == "updated"
+    plat, clock = Platform(), FakeClock(NOW + timedelta(days=1))
+    publisher(Source(site=FakeChannel(plat)), clock, Alerts()).run_once()
+    assert plat.calls == 0 and SECRET
+
+
+# ---------- приемка «сломай» (PR 235, 72750bc): атаки, которые должны быть отбиты ----------
+
+def test_attack_same_slug_in_two_files_imports_neither(db, cid, tmp_path):
+    write(tmp_path, month="2026-11", name="01-a.md", slug="odin", date="2026-11-10")
+    write(tmp_path, month="2026-12", name="01-b.md", slug="odin", title="Другой заголовок статьи про кухни и ремонт")
+    got = run_import(tmp_path)
+    assert [r.status for r in got] == ["error", "error"] and all("slug odin" in r.reason for r in got)
+    assert db.query(Article).count() == 0
+    # один файл тоже не импортируется: двойник лежит в другом месяце
+    from echo_api.database import session_factory
+
+    one = import_tree(session_factory(), "kuhni", tmp_path / "content" / "kuhni" / "2026-12" / "01-b.md",
+                      merge_sha=MERGE)
+    assert one[0].status == "error" and db.query(Article).count() == 0
+
+
+def test_attack_rerun_with_unique_slugs_does_not_flip(db, cid, tmp_path):
+    write(tmp_path, month="2026-11", name="01-a.md", slug="odin")
+    write(tmp_path, month="2026-12", name="01-b.md", slug="dva", title="Другой заголовок статьи про кухни и ремонт")
+    assert [r.status for r in run_import(tmp_path)] == ["created", "created"]
+    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "unchanged"]
+
+
+@pytest.mark.parametrize("field", ["title", "description"])
+def test_attack_html_in_title_or_description_is_refused(db, cid, tmp_path, field):
+    write(tmp_path, **{field: "Кухни <img src=x onerror=alert(1)> недорого и быстро"})
+    (r,) = run_import(tmp_path)
+    assert r.status == "error" and "< и >" in r.reason and db.query(Article).count() == 0
+
+
+def test_attack_path_outside_content_is_refused(db, cid, tmp_path):
+    d = tmp_path / "elsewhere" / "2026-12"
+    d.mkdir(parents=True)
+    (d / "01-kak-vybrat.md").write_text(card() + BODY, encoding="utf-8")
+    from echo_api.database import session_factory
+
+    with pytest.raises(c.ContentError, match="content/<клиент>"):
+        import_tree(session_factory(), "kuhni", tmp_path / "elsewhere", merge_sha=MERGE)
+    assert db.query(Article).count() == 0
+
+
+def test_attack_symlinked_channels_dir_cannot_read_other_client(db, cid, tmp_path):
+    make_client(db, slug="drugoy")
+    other = tmp_path / "content" / "drugoy" / "2026-12"
+    other.mkdir(parents=True)
+    write_variant(write(tmp_path, channels="site, tg"), body="Анонс клиента kuhni {{article_url}}")  # настоящий вариант
+    real = tmp_path / "content" / "kuhni" / "2026-12" / "channels"
+    foreign = other / "channels"
+    foreign.mkdir()
+    (foreign / "01-kak-vybrat.tg.md").write_text(
+        "---\narticle: 01-kak-vybrat\nchannel: tg\n---\nЧужой анонс {{article_url}}\n", encoding="utf-8")
+    for f in real.iterdir():
+        f.unlink()
+    real.rmdir()
+    real.symlink_to(foreign, target_is_directory=True)
+    (r,) = run_import(tmp_path)
+    assert r.status == "error" and "ссылк" in r.reason
+    assert db.query(ArticleVariant).count() == 0 and db.query(Article).count() == 0
+
+
+def test_attack_symlinked_client_dir_or_month_is_refused(db, cid, tmp_path):
+    make_client(db, slug="drugoy")
+    write(tmp_path)
+    alias = tmp_path / "content" / "alias"
+    alias.symlink_to(tmp_path / "content" / "kuhni", target_is_directory=True)
+    from echo_api.database import session_factory
+
+    with pytest.raises((c.ContentError, ImportFileError)):
+        import_tree(session_factory(), "alias", alias, merge_sha=MERGE)
+    month = tmp_path / "content" / "kuhni" / "2026-10"
+    month.symlink_to(tmp_path / "content" / "kuhni" / "2026-12", target_is_directory=True)
+    assert [r.path for r in run_import(tmp_path)] == ["2026-12/01-kak-vybrat.md"]  # ссылка на месяц не читается
+    assert db.query(Article).count() == 1
+
+
+@pytest.mark.parametrize("sep", ["\x85", "\x0b", "\x0c", "\u2028", "\u2029", "\x00"])
+def test_attack_hidden_line_separator_cannot_override_date(db, cid, tmp_path, sep):
+    p = write(tmp_path)
+    text = p.read_text(encoding="utf-8").replace("ymyl: нет", "ymyl: нет" + sep + "date: 2026-01-01", 1)
+    p.write_text(text, encoding="utf-8")
+    (r,) = run_import(tmp_path)
+    assert r.status == "error" and "управляющие" in r.reason and db.query(Article).count() == 0
+
+
+def test_report_path_includes_month(db, cid, tmp_path):
+    write(tmp_path, month="2026-11", name="01-a.md", slug="a-one")
+    write(tmp_path, month="2026-12", name="01-a.md", slug="a-two", title="Другой заголовок статьи про кухни и ремонт")
+    assert sorted(r.path for r in run_import(tmp_path)) == ["2026-11/01-a.md", "2026-12/01-a.md"]
+
+
+# ---------- происхождение файлов (git) ----------
+
+def git(cwd, *args):
+    import subprocess
+
+    out = subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                         capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    git(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path)
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "статья")
+    return tmp_path, git(tmp_path, "rev-parse", "HEAD")
+
+
+def test_provenance_clean_main_checkout_passes(repo):
+    root, sha = repo
+    check_provenance(root / "content" / "kuhni", sha, "main")
+
+
+def test_provenance_refuses_dirty_untracked_ignored_and_wrong_sha(repo):
+    root, sha = repo
+    d = root / "content" / "kuhni"
+    with pytest.raises(c.ContentError, match="HEAD"):
+        check_provenance(d, "c" * 40, "main")
+    art_file = d / "2026-12" / "01-kak-vybrat.md"
+    art_file.write_text(art_file.read_text(encoding="utf-8") + "\nправка без коммита\n", encoding="utf-8")
+    with pytest.raises(c.ContentError, match="не чистая"):
+        check_provenance(d, sha, "main")
+    git(root, "checkout", "--", ".")
+    (d / "2026-12" / "02-new.md").write_text("x", encoding="utf-8")
+    with pytest.raises(c.ContentError, match="не чистая"):
+        check_provenance(d, sha, "main")
+    (d / "2026-12" / "02-new.md").unlink()
+    (root / ".gitignore").write_text("*.secret\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "ignore")
+    sha2 = git(root, "rev-parse", "HEAD")
+    (d / "2026-12" / "03.secret").write_text("x", encoding="utf-8")
+    with pytest.raises(c.ContentError, match="не чистая"):
+        check_provenance(d, sha2, "main")
+
+
+def test_provenance_refuses_commit_outside_main_and_non_git(repo, tmp_path_factory):
+    root, _ = repo
+    git(root, "checkout", "-q", "-b", "feature")
+    (root / "x.txt").write_text("x", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "вне main")
+    with pytest.raises(c.ContentError, match="вершине"):
+        check_provenance(root / "content" / "kuhni", git(root, "rev-parse", "HEAD"), "main")
+    with pytest.raises(c.ContentError, match="не в git"):
+        check_provenance(tmp_path_factory.mktemp("plain"), MERGE, "main")
+
+
+def test_cli_checks_provenance_before_import(db, cid, repo, capsys):
+    root, sha = repo
+    d = str(root / "content" / "kuhni")
+    assert cli.main(["import", "kuhni", d, "--main-ref", "main"]) == 0  # sha берется из HEAD
+    assert db.query(Article).count() == 1
+    (root / "content" / "kuhni" / "2026-12" / "01-kak-vybrat.md").write_text("грязь", encoding="utf-8")
+    assert cli.main(["import", "kuhni", d, "--main-ref", "main"]) == 1
+    assert "не чистая" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("vec", ["[a](</\t/evil.ru>)", "[a](/\\evil.ru)", "[a](%2F%2Fevil.ru)", "[a](JaVaScRiPt:x)",
+                                 "[a](&#106;avascript:alert(1))", "![a](data:text/html,x)", "[a]( //evil.ru)"])
+def test_markdown_link_bypasses_stay_text(vec):
+    import re
+
+    for url in re.findall(r'(?:href|src)="([^"]*)"', render_markdown(vec)):
+        assert re.match(r"^(?:https?://|mailto:|tel:|/(?![/\\]|%09|%0a|%0d|%5c)|#)", url, re.I), url
+
+
+def test_provenance_refuses_old_main_commit(repo):
+    root, old = repo
+    art_file = root / "content" / "kuhni" / "2026-12" / "01-kak-vybrat.md"
+    art_file.write_text(art_file.read_text(encoding="utf-8") + "\nНовый абзац.\n", encoding="utf-8")
+    new = commit(root)
+    git(root, "checkout", "-q", old)  # старый коммит main: чистая копия, HEAD равен SHA, коммит достижим из main
+    with pytest.raises(c.ContentError, match="вершине"):
+        check_provenance(root / "content" / "kuhni", old, "main")
+    git(root, "checkout", "-q", "main")
+    check_provenance(root / "content" / "kuhni", new, "main")
+
+
+# ---------- рендер как в блоге (site/lib/blog.mjs, marked) ----------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "markdown"
+
+
+def _flat(html):
+    import re
+
+    return re.sub(r">\s+<", "><", html.strip())
+
+
+def test_render_matches_blog_on_sample():
+    got = render_markdown((FIXTURES / "sample.md").read_text(encoding="utf-8"))
+    assert _flat(got) == _flat((FIXTURES / "sample.html").read_text(encoding="utf-8"))
+
+
+def test_render_bare_urls_become_links_and_unsafe_link_keeps_text():
+    html = render_markdown("Смотри https://a.ru/x и www.b.ru, а [текст](javascript:alert(1)) и example.com без схемы.")
+    assert '<a href="https://a.ru/x">https://a.ru/x</a>' in html and '<a href="http://www.b.ru">www.b.ru</a>' in html
+    assert "<p>Смотри" in html and "текст и example.com без схемы" in html and "javascript" not in html
+    assert html.count("<a ") == 2

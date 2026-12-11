@@ -69,6 +69,7 @@ class ImportedArticle:
     pr_number: int | None = None
     meta_description: str = ""  # description из front matter (до 300 символов); часть файла, значит часть content_sha256
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
+    publish_after: datetime | None = None  # дата календаря (`date` статьи, начало дня по Москве); пусто: как позволит предел
 
     def __post_init__(self):
         if not SLUG_RE.match(self.slug) or len(self.slug) > MAX_SLUG:
@@ -79,6 +80,8 @@ class ImportedArticle:
             raise ContentError("описание длиннее 300 символов")
         if not SHA_RE.match(self.content_sha256) or not GIT_SHA_RE.match(self.merge_sha):
             raise ContentError("хеш статьи или коммита")
+        if self.publish_after is not None and self.publish_after.tzinfo is None:
+            raise ContentError("дата публикации без часового пояса")
         channels = [v.channel for v in self.variants]
         if len(set(channels)) != len(channels):
             raise ContentError("канал повторяется")
@@ -111,7 +114,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
                       meta_description=item.meta_description,
-                      pr_number=item.pr_number, merge_sha=item.merge_sha, source="import", created_at=now,
+                      pr_number=item.pr_number, merge_sha=item.merge_sha, source="import",
+                      publish_after=item.publish_after, created_at=now,
                       updated_at=now)
         db.add(art)
         db.flush()
@@ -136,12 +140,38 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+        art.publish_after = item.publish_after
         art.status, art.updated_at = "in_review", now
     refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
     return ImportResult("unchanged" if not refused else "refused", art.id,
                         "variant_started" if refused else "", refused)
+
+
+def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:
+    """В main у статьи `status: draft`: прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
+    не начата, согласование статьи и ее вариантов снимается (статья в in_review, событие в журнале), так что публикатор ее
+    не берет. Начатую публикацию не трогаем: отказ с причиной, дальше решает человек. Нет строки: ничего."""
+    lock_client(db, client_id)
+    art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == slug))
+    if art is None:
+        return ImportResult("skipped", None, "draft")
+    site = _pub(db, art.id, "site")
+    if _started(site):
+        return ImportResult("refused", art.id, "draft_article_%s" % site.status)
+    variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
+                if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
+    if art.approved_sha256 is None and art.status != "approved" and not variants:
+        return ImportResult("skipped", art.id, "draft")
+    art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+    if art.status == "approved":
+        art.status = "in_review"
+    art.updated_at = now
+    for v in variants:
+        v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
+    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main")
+    return ImportResult("withdrawn", art.id, "draft")
 
 
 def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[str, ...]:

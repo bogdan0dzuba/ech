@@ -1,0 +1,21 @@
+{
+  "id": "gemini-2026-04-21-research-agents",
+  "platform": "gemini",
+  "category": "documentation",
+  "event_date": "2026-04-21",
+  "end_date": null,
+  "status": "limited",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "Google представила новые исследовательские агенты для разработчиков",
+  "summary": "Google объявила о новых версиях Deep Research и Deep Research Max для разработчиков, работающих с веб-источниками и подключаемыми данными.",
+  "echo_advice": "Разделять результаты программного интерфейса и пользовательского приложения. Сравнивать только одинаковые модели и конфигурации.",
+  "what_to_measure": "Покрытие источников, качество ссылок, время ответа и стоимость тестового запроса",
+  "interpretation_limit": "Анонс программного интерфейса не означает обновление всех пользовательских режимов Gemini.",
+  "audience": "Разработчики и аналитики",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/next-generation-gemini-deep-research/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

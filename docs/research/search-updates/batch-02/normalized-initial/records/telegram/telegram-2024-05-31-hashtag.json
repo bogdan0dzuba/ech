@@ -1,0 +1,21 @@
+{
+  "id": "telegram-2024-05-31-hashtag",
+  "platform": "telegram",
+  "category": "search_interface",
+  "event_date": "2024-05-31",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Telegram запустил глобальный поиск по хештегам",
+  "summary": "Поиск по хештегу стал показывать сообщения из крупных публичных каналов, помимо собственных чатов.",
+  "echo_advice": "Использовать уместные тематические хештеги, проверять фактическое присутствие в поиске. Не считать тег гарантией показа.",
+  "source_url": "https://telegram.org/blog/message-effects-and-more",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft",
+  "date_basis": "Дата официального сообщения или указанная дата вступления изменения в силу; не дата публикации Echo AI.",
+  "what_to_measure": "Присутствие постов по фиксированной выборке хештегов",
+  "interpretation_limit": "Поиск по хештегу не гарантирует полную индексацию постов.",
+  "audience": "Редакторы каналов",
+  "guide_id": "serp"
+}

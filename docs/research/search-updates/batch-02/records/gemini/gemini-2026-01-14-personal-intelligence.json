@@ -1,0 +1,21 @@
+{
+  "id": "gemini-2026-01-14-personal-intelligence",
+  "platform": "gemini",
+  "category": "ai_search",
+  "event_date": "2026-01-14",
+  "end_date": null,
+  "status": "limited",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Gemini начала тестирование персональных ответов",
+  "summary": "Google представила бета-версию Personal Intelligence в США: пользователь может подключать собственные приложения Google для персонализации ответов.",
+  "echo_advice": "Отделять ответы без персонального контекста от ответов с подключенными сервисами. Не считать разные режимы одним экспериментом.",
+  "what_to_measure": "Доля упоминаний и ссылок в сопоставимых режимах, регион, тип доступа",
+  "interpretation_limit": "Пилот в США не подтверждает доступность во всех странах; личные данные не являются публичным источником.",
+  "audience": "Маркетологи и специалисты по поисковому продвижению",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/innovation-and-ai/products/gemini-app/personal-intelligence/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

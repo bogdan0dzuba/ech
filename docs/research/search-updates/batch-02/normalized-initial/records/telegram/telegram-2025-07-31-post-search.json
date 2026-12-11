@@ -1,0 +1,21 @@
+{
+  "id": "telegram-2025-07-31-post-search",
+  "platform": "telegram",
+  "category": "search_interface",
+  "event_date": "2025-07-31",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Telegram добавил глобальный поиск по текстам публикаций",
+  "summary": "В поиске появилась вкладка публикаций публичных каналов. Первоначально функция была доступна пользователям Premium.",
+  "echo_advice": "Проверять полноту ответа на запрос, стабильную выборку поисковых фраз, видимость и переходы; проверять актуальные ограничения доступа отдельно.",
+  "source_url": "https://telegram.org/blog/post-search-story-albums-and-more",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft",
+  "date_basis": "Дата официального сообщения или указанная дата вступления изменения в силу; не дата публикации Echo AI.",
+  "what_to_measure": "Доля найденных постов по текстовым запросам и тип доступа",
+  "interpretation_limit": "Первоначальный доступ Premium не описывает текущие условия для всех аккаунтов.",
+  "audience": "Владельцы каналов и аналитики",
+  "guide_id": "serp"
+}

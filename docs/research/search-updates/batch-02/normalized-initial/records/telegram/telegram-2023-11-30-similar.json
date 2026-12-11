@@ -1,0 +1,21 @@
+{
+  "id": "telegram-2023-11-30-similar",
+  "platform": "telegram",
+  "category": "discover",
+  "event_date": "2023-11-30",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Telegram добавил похожие каналы",
+  "summary": "При подписке на канал пользователю показывают другие публичные каналы, подобранные по сходству аудиторий.",
+  "echo_advice": "Вести тематически последовательный канал и измерять органический прирост подписчиков. Не делать вывод о точных весах рекомендаций.",
+  "source_url": "https://telegram.org/blog/similar-channels/",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft",
+  "date_basis": "Дата официального сообщения или указанная дата вступления изменения в силу; не дата публикации Echo AI.",
+  "what_to_measure": "Прирост подписок по источникам, если статистика доступна",
+  "interpretation_limit": "Сходство аудитории не раскрывает веса ранжирования.",
+  "audience": "Владельцы публичных каналов",
+  "guide_id": "content"
+}

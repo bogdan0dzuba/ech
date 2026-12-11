@@ -21,7 +21,7 @@ TTL = timedelta(minutes=30)
 ADMIN_ROLES = ("admin", "super_admin")
 # Разрешенные GET клиентского кабинета (новый маршрут добавляется сюда осознанно).
 # Подключения, способы входа, Telegram и Вебмастер (токены клиента) не входят.
-ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/brief", "/api/articles")
+ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/brief", "/api/articles")
 
 
 def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:

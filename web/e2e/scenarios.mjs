@@ -778,4 +778,51 @@ export const scenarios = {
     await noYo("бот уведомлений для админа");
     await shot("37-admin-telegram-bot-staff");
   },
+  async siteHealth({ page, check, go, noOverflow, noYo, shot, start }) {
+    // Issue #114: здоровье сайта, каждый источник отдельно; сбой Метрики не прячет Вебмастер; нет данных словами, не нулем
+    await start("connected", "/health");
+    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    const goals = page.getByRole("article", { name: "Цели и визиты" });
+    await goals.waitFor();
+    check(await goals.getByText("Сбой сбора данных").isVisible(), "сбой Метрики показан у своего источника");
+    const search = page.getByRole("article", { name: "Показы и клики в Яндексе" });
+    check(await search.getByText("Данные свежие").isVisible(), "Вебмастер при сбое Метрики виден");
+    check(await search.getByText(/Источник: Яндекс Вебмастер/).isVisible(), "у источника есть происхождение");
+    check(await search.getByText(/Данные на 04\.12\.2026/).isVisible(), "у данных есть дата");
+    const speed = page.getByRole("article", { name: "Скорость страниц" });
+    check(await speed.getByText("Нет данных").first().isVisible(), "скорость: нет данных, не ноль");
+    check(await page.getByText(/позиции не обещаем/).isVisible(), "нет обещаний позиций");
+    await noOverflow("здоровье сайта");
+    await noYo("здоровье сайта");
+    await shot("38-site-health");
+    // меню ведет на страницу
+    await go("/");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await nav.getByRole("link", { name: "Здоровье сайта" }).click();
+    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+  },
+  async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/health");
+    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    const probe = page.getByRole("article", { name: "Проверка сайта" });
+    await probe.waitFor();
+    check(await probe.getByText(/Адрес сайта не указан/).isVisible(), "без сайта причина названа");
+    check(await probe.getByRole("link", { name: /Интеграции/ }).isVisible(), "ссылка на интеграции");
+    check((await page.getByText(/\b0 шт\./).count()) === 0, "нулей вместо «нет данных» нет");
+    await noOverflow("здоровье без сайта");
+    await noYo("здоровье без сайта");
+    await shot("39-site-health-empty");
+  },
+  async siteHealthExpired({ page, check, noYo, start }) {
+    await start("expired", "/health");
+    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    const conn = page.getByRole("article", { name: "Подключение Яндекса" });
+    await conn.waitFor();
+    check(await conn.getByText("Нужно действие").isVisible(), "статус нужно действие");
+    check(await conn.getByText(/Подключите Яндекс заново/).isVisible(), "причина простыми словами");
+    await noYo("здоровье, доступ отозван");
+  },
 };

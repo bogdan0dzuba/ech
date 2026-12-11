@@ -189,7 +189,7 @@ def test_revoke_admin_ends_all_sessions(boss, db, gw, monkeypatch):
         assert c.get("/api/me").status_code == 401
         assert c.get("/api/admin/ai-keys").status_code == 401
     detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.revoke"))
-    assert detail == {"sessions_ended": 2}
+    assert detail == {"sessions_ended": 2, "login_restored": False}
     r = boss.delete(f"/api/admin/admins/{oid}", headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "not_admin"})
 
@@ -757,6 +757,19 @@ def test_disable_admin_closes_sessions_and_blocks_login_until_enabled(boss, db, 
     again, resp = login_as(gw, "3003", "olga")
     assert errors(resp) is None and again.get("/api/me").json()["platform_role"] == "admin"
     assert [a for a in actions(db) if a in ("admin.disable", "admin.enable")] == ["admin.disable", "admin.enable"]
+
+
+def test_revoke_clears_disabled_so_person_can_log_in_as_client(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    uid = str(user(db, "olga").id)
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    boss.post(f"/api/admin/admins/{uid}/disable", headers=H)
+    assert boss.delete(f"/api/admin/admins/{uid}", headers=H).status_code == 204
+    db.expire_all()
+    assert user(db, "olga").disabled_at is None
+    again, resp = login_as(gw, "3003", "olga")
+    assert errors(resp) is None and again.get("/api/me").json()["platform_role"] == "client"
 
 
 def test_disable_admin_guards(boss, db, gw, monkeypatch):

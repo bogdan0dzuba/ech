@@ -174,10 +174,12 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     if user.platform_role != "admin":
         return _error(response, "not_admin", 409)
     user.platform_role = "client"
+    was_disabled = user.disabled_at is not None
+    user.disabled_at = None  # отключение относилось к роли админа; иначе человек не войдет и как клиент
     access.drop_invites(db, user, admin.user)  # иначе висящее приглашение вернет роль при следующем входе
     db.execute(delete(AdminAccess).where(AdminAccess.user_id == uid))  # повторная выдача начнется с умолчаний
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
-    access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended)
+    access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended, login_restored=was_disabled)
     db.commit()
     return None
 

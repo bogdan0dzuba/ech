@@ -1,0 +1,22 @@
+{
+  "id": "google-2024-08-15-ai_search-announcement-1",
+  "platform": "google",
+  "category": "ai_search",
+  "event_date": "2024-08-15",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Google расширил способы перехода из AI Overviews",
+  "summary": "Представлены изменения ссылок и доступа к веб-источникам в генеративных обзорах.",
+  "echo_advice": "Отдельно фиксировать ссылки, цитирование и переходы; проверять доступность конкретного формата.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/search/new-ways-to-connect-to-the-web-with-ai-overviews/",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

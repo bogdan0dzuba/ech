@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2021-06-10-core-announcement-1",
+  "platform": "yandex",
+  "category": "core",
+  "event_date": "2021-06-10",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Яндекс представил поиск Y1",
+  "summary": "В поиске и Алисе начали применять генеративные модели YaLM; расширены быстрые ответы.",
+  "echo_advice": "Разделять видимость страницы, быстрый ответ и переход на сайт.",
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://ir.yandex.ru/press-releases?id=2021-06-10&year=2021",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

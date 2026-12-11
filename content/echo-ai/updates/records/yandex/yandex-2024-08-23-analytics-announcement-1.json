@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2024-08-23-analytics-announcement-1",
+  "platform": "yandex",
+  "category": "analytics",
+  "event_date": "2024-08-23",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "Яндекс Товары расширил аналитику интернет-магазинов",
+  "summary": "Появился отдельный аналитический раздел по источникам трафика.",
+  "echo_advice": "Проверять товарные данные и сегментировать поиск, рекламу и другие каналы.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/yandex-goods-new-features-online-stores",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

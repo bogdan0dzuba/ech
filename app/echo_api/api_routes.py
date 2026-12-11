@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session
 from echo_api import access, connections, crypto, site_check
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
+from echo_api import support as support_mod
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
-from echo_api.models import Site, now
+from echo_api.models import Client, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
@@ -27,6 +28,8 @@ router = APIRouter(prefix="/api")
 
 
 class Current:
+    support = None  # SupportSession, если админ смотрит кабинет в режиме «поддержка»
+
     def __init__(self, user, session, client, role):
         self.user, self.session, self.client, self.role = user, session, client, role
 
@@ -42,6 +45,15 @@ def current(
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
+    support = support_mod.active(db, request, user)
+    if support is not None:  # режим «поддержка»: кабинет выбранного клиента, только чтение (Issue #90)
+        support_mod.restrict(db, request, support, user)
+        client = db.get(Client, support.client_id)
+        if client is None:
+            raise HTTPException(403, "no_client")
+        cur = Current(user, sess, client, "support")
+        cur.support = support
+        return cur
     membership = svc.client_for_user(db, user)
     if membership is None:
         raise HTTPException(403, "no_client")
@@ -86,7 +98,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
-        "membership_role": cur.role,
+        "membership_role": "member" if cur.role == "support" else cur.role,
+        "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id)),
         "site": _site_view(_site(db, cur.client.id)),
     }

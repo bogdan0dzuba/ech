@@ -1,0 +1,22 @@
+{
+  "id": "google-2025-04-07-ai_search-announcement-1",
+  "platform": "google",
+  "category": "ai_search",
+  "event_date": "2025-04-07",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Google добавил мультимодальный поиск в AI Mode",
+  "summary": "Представлена возможность задавать вопросы по изображению; система использует несколько связанных поисковых запросов.",
+  "echo_advice": "Добавлять полезные оригинальные изображения и описания, не обещая попадание в ответы.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/search/ai-mode-multimodal-search/",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

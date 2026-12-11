@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-05-core",
+  "platform": "google",
+  "category": "core",
+  "event_date": "2026-05-21",
+  "end_date": "2026-06-02",
+  "status": "completed",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Майское ключевое обновление Google",
+  "summary": "Основное обновление завершилось 2 июня. Из официальной записи нельзя вывести процент потерь отдельных ниш.",
+  "echo_advice": "Проверить полезность страниц, динамику показов и кликов по типам запросов.",
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://status.search.google.com/incidents/wdAXJk6LRRihEjpzEeWE",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

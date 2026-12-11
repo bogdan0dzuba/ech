@@ -17,6 +17,7 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type PublishingState,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -83,6 +84,7 @@ export function normalizeMe(raw: unknown): Me {
     site: (r.site ?? null) as Me["site"],
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
+    support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
   };
 }
 
@@ -264,6 +266,28 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
   };
 }
 
+export function normalizePublishing(raw: unknown): PublishingState {
+  const r = asObj(raw);
+  const lim = asObj(r.limits);
+  const site = r.site ? asObj(r.site) : null;
+  const paused = r.paused ? asObj(r.paused) : null;
+  return {
+    site: site ? { url: str(site.url), engine: str(site.engine) } : null,
+    paused: paused
+      ? { at: str(paused.at), reason: str(paused.reason), by: paused.by === "client" || paused.by === "admin" ? paused.by : null }
+      : null,
+    limits: { site_per_day: countOr0(lim.site_per_day), channel_per_day: countOr0(lim.channel_per_day) },
+    channels: Array.isArray(r.channels)
+      ? r.channels.map((x) => {
+          const o = asObj(x);
+          const counts: Record<string, number> = {};
+          for (const [k, v] of Object.entries(asObj(o.counts))) counts[k] = countOr0(v);
+          return { channel: str(o.channel), counts };
+        })
+      : [],
+  };
+}
+
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
@@ -420,6 +444,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
     },
+    startSupport: async (clientId: string, reason: string) => {
+      await call("POST", "/api/support/start", { client_id: clientId, reason });
+    },
+    endSupport: async () => {
+      await call("POST", "/api/support/end");
+    },
+    getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
+    pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
+    resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
     startConnect: async () => {
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);

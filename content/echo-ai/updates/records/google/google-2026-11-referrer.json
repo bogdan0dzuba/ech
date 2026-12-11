@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-11-referrer",
+  "platform": "google",
+  "category": "analytics",
+  "event_date": "2026-11-12",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Google описал идентификацию поискового трафика",
+  "summary": "Добавлена справка по HTTP-заголовку Referer.",
+  "echo_advice": "Проверить классификацию источников в аналитике и не считать все поисковые переходы переходами из ИИ.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://developers.google.com/search/updates?hl=ru",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

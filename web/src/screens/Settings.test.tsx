@@ -38,6 +38,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
     linkYandex: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?link=1"),
     startAccountEmail: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
     verifyAccountEmail: vi.fn().mockResolvedValue({ merged: false }),
+    getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
     ...over,
   };
   render(

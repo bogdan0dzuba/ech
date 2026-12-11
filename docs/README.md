@@ -18,17 +18,22 @@
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
 | Админка (роли, финансы, журнал) | [ADMIN.md](ADMIN.md) | спецификация |
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
+| Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |
+| Координация сессий, проверки по SHA (решение 58) | [COORDINATION.md](COORDINATION.md) | правила |
+| Руководство координатора | [COORDINATOR.md](COORDINATOR.md) | процедура |
+| Файлы старого окружения: что потеряно | [MISSING-FILES.md](MISSING-FILES.md) | справка |
 | Аудит кабинетов (срез 11.12, разрывы с кодом) | [AUDIT-CABINETS.md](AUDIT-CABINETS.md) | срез состояния |
 | Скорость проверок CI (замеры) | [CI-SPEED.md](CI-SPEED.md) | доказательства |
 | Качество статей, допуск, чек-лист | [CONTENT-QUALITY.md](CONTENT-QUALITY.md) | правила |
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
+| Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | SEO-интеграции (Яндекс, Google, IndexNow) | [SEO-INTEGRATIONS.md](SEO-INTEGRATIONS.md) | справка |
 | Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |
-| Бот уведомлений Telegram | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
-| Публикация в Telegram-канал клиента | [TELEGRAM.md](TELEGRAM.md) | справка |
+| Бот уведомлений Telegram: сводки клиенту, привязка чата (один бот с публикацией, решение 54) | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
+| Публикация в Telegram-канал клиента (адаптер публикатора; токен и общий бот см. выше) | [TELEGRAM.md](TELEGRAM.md) | справка |
 | Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | прототип |
 | Сервер: состояние и доступ | [server-setup.md](server-setup.md) | справка |
 | DNS через Beget | [dns-beget.md](dns-beget.md) | процедура |
@@ -46,12 +51,11 @@
 ## Документы в открытых PR (после слияния добавить в карту)
 | Документ | PR |
 |---|---|
-| COORDINATION.md, MISSING-FILES.md (координация сессий, решение 58) | #178 |
-| COORDINATOR.md (руководство координатора) | #182 |
 | INVENTORY-2026-12-11.md (инвентаризация) | #188 |
 
 ## Правила содержания
 - У факта один дом: состояние в STATUS.md, решения в DECISIONS.md, остальное в тематическом документе. В других местах только ссылка.
 - Номер решения не переиспользовать. Устаревшее решение помечается «заменено решением N», не удаляется.
 - Временные материалы (макеты, скриншоты, выгрузки) удалять только после сверки с реализацией и переноса требований в тематический документ; в PR указать, куда перенесено.
+- Проверено в ревизии #207 и оставлено раздельным (не дубли): TELEGRAM.md и TELEGRAM-NOTIFY.md (разные функции одного бота, взаимные упоминания есть), ROADMAP.md (этапы и ворота) и STATUS.md (текущее состояние).
 - Без секретов и персональных данных. Без буквы «ё».

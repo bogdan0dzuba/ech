@@ -27,6 +27,7 @@ def invitation_mailbox(monkeypatch):
         sent.append((to, subject, body))
 
     monkeypatch.setattr(mail, "send", send)
+    monkeypatch.setenv("ECHO_ADMIN_INVITE_MAIL", "on")  # выключатель по умолчанию выкл.: тесты включают явно
     return sent
 
 
@@ -648,7 +649,7 @@ def test_invite_commit_failure_never_calls_sender(boss, db, monkeypatch, invitat
 def test_no_mail_if_invite_cancelled_or_expired_before_attempt(boss, db, monkeypatch, invitation_mailbox, cancel):
     original = admin_invite_mail.complete
 
-    def before_attempt(session, invite_id, email, sender):
+    def before_attempt(session, invite_id, email, sender, *rest):
         with session_factory()() as other:
             grant = other.get(AccessGrant, invite_id)
             if cancel:
@@ -656,7 +657,7 @@ def test_no_mail_if_invite_cancelled_or_expired_before_attempt(boss, db, monkeyp
             else:
                 grant.expires_at = access.now() - access.INVITE_TTL
             other.commit()
-        return original(session, invite_id, email, sender)
+        return original(session, invite_id, email, sender, *rest)
 
     monkeypatch.setattr(admin_invite_mail, "complete", before_attempt)
     r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
@@ -713,3 +714,22 @@ def test_mail_result_commit_failure_leaves_unknown_no_retry(boss, db, monkeypatc
     assert calls == [1]
     db.expire_all()
     assert "admin.invite_mail_result" not in actions(db)
+
+
+def test_invite_mail_is_off_by_default_no_attempt_no_send(boss, db, monkeypatch, invitation_mailbox):
+    monkeypatch.delenv("ECHO_ADMIN_INVITE_MAIL")
+    r = boss.post("/api/admin/admins", json={"login": "new@example.test"}, headers=H)
+    assert r.status_code == 201 and r.json()["invite"]["mail_status"] == "disabled"
+    assert invitation_mailbox == []
+    row = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "admin.invite")).one()
+    assert row.detail["mail_attempted"] is False  # лимит попыток выключенная отправка не тратит
+    assert boss.get("/api/admin/admins").json()["invites"][0]["mail_status"] == "disabled"
+
+
+def test_invite_mail_uses_configured_app_origin(boss, monkeypatch, invitation_mailbox):
+    monkeypatch.setenv("ECHO_APP_ORIGIN", "https://staging.example.test/")
+    r = boss.post("/api/admin/admins", json={"login": "new@example.test"},
+                  headers={"Origin": "https://staging.example.test"})
+    assert r.json()["invite"]["mail_status"] == "accepted"
+    body = invitation_mailbox[0][2]
+    assert "https://staging.example.test/" in body and "app.echo-ai.tech" not in body

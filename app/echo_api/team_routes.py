@@ -100,7 +100,8 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
 
 @router.post("/admins")
 def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_super_fresh),
-              db: Session = Depends(get_db), sender=Depends(admin_invite_mail.get_invite_mailer)):
+              db: Session = Depends(get_db), sender=Depends(admin_invite_mail.get_invite_mailer),
+              settings: Settings = Depends(get_settings)):
     """Есть такой человек: роль admin сразу. Нет: приглашение на 7 дней, роль при первом входе."""
     raw = body.login.strip()
     identity = access.identity_of(raw)
@@ -143,7 +144,7 @@ def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_
         db.rollback()
         return _error(response, "invite_save_failed", 503)
     try:
-        status, attempt = admin_invite_mail.reserve(db, email)
+        status, attempt = admin_invite_mail.reserve(db, email, settings.admin_invite_mail)
         access.audit(db, admin.user, "admin.invite", invite.id, mail_status=status, mail_attempted=attempt)
         invite_id = invite.id
         view = _grant_view(invite)
@@ -152,7 +153,7 @@ def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_
         db.rollback()
         return _error(response, "invite_save_failed", 503)
     if attempt:
-        status = admin_invite_mail.complete(db, invite_id, email, sender)
+        status = admin_invite_mail.complete(db, invite_id, email, sender, settings.app_origin)
     response.status_code = 201
     return {"result": "invited", "invite": dict(view, mail_status=status)}
 

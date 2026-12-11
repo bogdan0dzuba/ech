@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 from echo_api import access, mail, mail_templates
 from echo_api.models import AccessGrant, PlatformAuditLog, now
 
-CABINET_URL = "https://app.echo-ai.tech"
 MAX_ATTEMPTS_PER_HOUR = 5
 ACTION = "admin.invite"
 RESULT_ACTION = "admin.invite_mail_result"
@@ -25,10 +24,12 @@ def get_invite_mailer():
     return mail.send
 
 
-def reserve(db: Session, email: str | None) -> tuple[str, bool]:
+def reserve(db: Session, email: str | None, enabled: bool = False) -> tuple[str, bool]:
     """Резерв до commit: общий предел попыток, включая отмененные приглашения и сбои."""
     if email is None:
         return "no_email", False
+    if not enabled:
+        return "disabled", False  # выключатель ECHO_ADMIN_INVITE_MAIL: ни записи попытки, ни сети
     # Отдельное пространство двух int4; блокировка только до commit создания, не на время SMTP.
     db.execute(select(func.pg_advisory_xact_lock(186, 1)))
     count = db.scalar(select(func.count()).select_from(PlatformAuditLog).where(
@@ -56,7 +57,7 @@ def statuses(db: Session, ids) -> dict[str, str]:
     return result
 
 
-def complete(db: Session, invite_id, email: str, sender) -> str:
+def complete(db: Session, invite_id, email: str, sender, app_origin: str) -> str:
     """Только после commit. Второй запрос не отправляет повторно, даже если исход неизвестен.
 
     Блокировка строки согласует отмену/вход с началом SMTP: если приглашение уже погашено,
@@ -70,7 +71,7 @@ def complete(db: Session, invite_id, email: str, sender) -> str:
         status = "inactive"
         if active is not None:
             try:
-                subject, body = mail_templates.render("admin_invite", CABINET_URL)
+                subject, body = mail_templates.render("admin_invite", app_origin)
                 sender(email, subject, body)
             except mail.MailDisabled:
                 status = "disabled"  # ключей нет, сеть не использовалась

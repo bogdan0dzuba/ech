@@ -7,6 +7,8 @@
 заметные находки: проблемы по убыванию веса, затем остальное; состав фиксируется при сборке отчета. Остальное (с пояснением
 и что исправить) открывается после заявки. Итоги (число проблем) считаются по всем проверкам.
 """
+from echo_api import audit_pages  # noqa: E402
+
 SLOW_MS = 3000  # главная отвечает дольше: замечание (один запрос с нашего сервера, не замер для людей)
 MAX_REDIRECTS_OK = 2
 GROUPS = ("geo", "site")  # geo: готовность к нейросетям (без обещаний попадания в ответы); site: сайт целиком для поиска.
@@ -19,28 +21,31 @@ OK, PROBLEM, NO_DATA = "ok", "problem", "no_data"
 class Entry:
     """Запись реестра: проверка с группой и весом заметности (1-10). Вес решает, какие находки попадут в открытую треть."""
 
-    def __init__(self, cid, group, weight, fn):
-        self.id, self.group, self.weight, self.fn = cid, group, weight, fn
+    def __init__(self, cid, group, weight, fn, needs_crawl=False):
+        self.id, self.group, self.weight, self.fn, self.needs_crawl = cid, group, weight, fn, needs_crawl
 
 
 REGISTRY: list[Entry] = []
 
 
-def check(cid, group, weight):
+def check(cid, group, weight, needs_crawl=False):
     """Добавить проверку в реестр. fn(результат пробы) -> словарь из _check(); падение fn даст «нет данных», не сбой отчета.
-    Состав проверок и веса задает реестр, а не код отчета: новая проверка = одна функция с этим декоратором."""
+    Состав проверок и веса задает реестр, а не код отчета: новая проверка = одна функция с этим декоратором.
+    needs_crawl: проверке нужен обход страниц; без обхода (crawl=None) она в отчет не входит."""
     if group not in GROUPS or not (1 <= weight <= 10) or any(e.id == cid for e in REGISTRY):
         raise ValueError("проверка %s: группа %s, вес %s или повтор id" % (cid, group, weight))
 
     def wrap(fn):
-        REGISTRY.append(Entry(cid, group, weight, fn))
+        REGISTRY.append(Entry(cid, group, weight, fn, needs_crawl))
         return fn
 
     return wrap
 
 
-def _check(cid, title, status, summary, detail, fix=None):
-    return {"id": cid, "title": title, "status": status, "summary": summary, "detail": detail, "fix": fix}
+def _check(cid, title, status, summary, detail, fix=None, severity=None):
+    """severity (error, warning, info) только у проблемы; не задана: по весу проверки (см. build)."""
+    return {"id": cid, "title": title, "status": status, "summary": summary, "detail": detail, "fix": fix,
+            "severity": severity}
 
 
 def _no_data(cid, title, reason):
@@ -197,21 +202,142 @@ def check_engine(r):
     return _no_data("engine", title, (block or {}).get("reason") if isinstance(block, dict) else None)
 
 
-def build(probe_result):
-    """Результат пробы -> {site_status, checks[полные], preview_ids, totals}. Не бросает исключений на неожиданный вид пробы.
+# ---------------------------------------------------------------- GEO: факты о доступности и разметке (решение 68)
+# Без обещаний попасть в ответы нейросетей. llms.txt не проверяется: это не инструмент продвижения (Issue 200).
+
+def _crawl_ok(r):
+    c = r.get("crawl")
+    return c if isinstance(c, dict) and c.get("status") == "ok" and c.get("pages") else None
+
+
+def _home(c):
+    p = c["pages"][0]
+    return p if isinstance(p.get("status"), int) and p["status"] < 400 else None
+
+
+def _geo_no_data(cid, title, r):
+    c = r.get("crawl") if isinstance(r.get("crawl"), dict) else {}
+    return _no_data(cid, title, c.get("reason") or "страницы сайта не удалось получить")
+
+
+@check("geo_ai_bots", "geo", 9, needs_crawl=True)
+def check_geo_ai_bots(r):
+    title = "ИИ-роботы не закрыты в robots.txt"
+    c = r.get("crawl") if isinstance(r.get("crawl"), dict) else {}
+    robots = c.get("robots") if isinstance(c.get("robots"), dict) else {}
+    if robots.get("status") != "ok":
+        return _no_data("geo_ai_bots", title, "robots.txt не удалось прочитать")
+    blocked = (robots.get("ai") or {}).get("blocked") or []
+    if blocked:
+        names = ", ".join(blocked[:6])
+        return _check("geo_ai_bots", title, PROBLEM, "robots.txt закрывает ИИ-роботов: %s" % names,
+                      "В robots.txt для роботов %s стоит запрет на весь сайт. Нейросети с поиском не смогут читать "
+                      "страницы, чтобы опираться на них в ответах. Если запрет сделан намеренно, это ваше решение." % names,
+                      "Если сайт должен упоминаться в ответах нейросетей, открыть этих роботов (убрать Disallow: /). "
+                      "Закрывать или нет, решает владелец сайта.", severity="warning")
+    return _check("geo_ai_bots", title, OK, "ИИ-роботы в robots.txt не закрыты",
+                  "Среди известных ИИ-роботов (GPTBot, ClaudeBot, PerplexityBot, Google-Extended, Яндекса и других) "
+                  "закрытых целиком в robots.txt нет.")
+
+
+@check("geo_text_in_html", "geo", 8, needs_crawl=True)
+def check_geo_text(r):
+    title = "Текст главной есть в коде страницы"
+    c = _crawl_ok(r)
+    home = _home(c) if c else None
+    if home is None or home.get("truncated"):
+        return _geo_no_data("geo_text_in_html", title, r)
+    words = home.get("words", 0)
+    if words < 60:
+        return _check("geo_text_in_html", title, PROBLEM, "В коде главной мало текста (%d слов)" % words,
+                      "В исходном коде главной около %d слов видимого текста. Если остальное подгружается скриптами, "
+                      "многие роботы, в том числе ИИ-роботы, его не увидят." % words,
+                      "Проверить, что основной текст главной (кто вы, что и для кого делаете) есть в коде страницы, а не только "
+                      "появляется после работы скриптов.", severity="warning")
+    return _check("geo_text_in_html", title, OK, "Текст главной есть в коде (%d слов)" % words,
+                  "В исходном коде главной около %d слов видимого текста." % words)
+
+
+@check("geo_structured_data", "geo", 7, needs_crawl=True)
+def check_geo_markup(r):
+    title = "Разметка schema.org на главной"
+    c = _crawl_ok(r)
+    home = _home(c) if c else None
+    if home is None:
+        return _geo_no_data("geo_structured_data", title, r)
+    types = home.get("ld_types") or []
+    if types or home.get("microdata"):
+        what = ", ".join(types[:5]) if types else "микроразметка"
+        return _check("geo_structured_data", title, OK, "Разметка найдена: %s" % what,
+                      "На главной есть разметка schema.org (%s): она помогает роботам понять, что за организация или товар на странице." % what)
+    return _check("geo_structured_data", title, PROBLEM, "Разметки schema.org на главной нет",
+                  "В коде главной не найдено ни JSON-LD, ни микроразметки schema.org. Роботам приходится догадываться, "
+                  "что за организация, товар или услуга описаны на странице.",
+                  "Добавить JSON-LD с типом Organization (или LocalBusiness) и сведениями о компании; для статей, товаров "
+                  "и вопросов-ответов использовать подходящие типы.", severity="warning")
+
+
+@check("geo_structure", "geo", 5, needs_crawl=True)
+def check_geo_structure(r):
+    title = "Структура заголовков страниц"
+    c = _crawl_ok(r)
+    pages = [p for p in (c or {}).get("pages", []) if isinstance(p.get("status"), int) and p["status"] < 400]
+    if not pages:
+        return _geo_no_data("geo_structure", title, r)
+    good = sum(1 for p in pages if p.get("h1") == 1 and p.get("h2", 0) >= 1)
+    share = good / len(pages)
+    if len(pages) >= 2 and share < 0.5:
+        return _check("geo_structure", title, PROBLEM, "У %d из %d страниц нет четкой структуры заголовков" % (len(pages) - good, len(pages)),
+                      "Страницы с одним h1 и подзаголовками h2 понятнее и роботам, и нейросетям: из них проще взять ответ на вопрос. "
+                      "Такая структура есть у %d из %d проверенных страниц." % (good, len(pages)),
+                      "Выделять тему страницы одним h1, разделы подзаголовками h2, вопросы клиентов отдельными заголовками.",
+                      severity="info")
+    return _check("geo_structure", title, OK, "Структура заголовков есть у %d из %d страниц" % (good, len(pages)),
+                  "Страниц с одним h1 и подзаголовками h2: %d из %d проверенных." % (good, len(pages)))
+
+
+@check("geo_contacts", "geo", 4, needs_crawl=True)
+def check_geo_contacts(r):
+    title = "Контакты компании в коде главной"
+    c = _crawl_ok(r)
+    home = _home(c) if c else None
+    if home is None:
+        return _geo_no_data("geo_contacts", title, r)
+    if home.get("contacts"):
+        return _check("geo_contacts", title, OK, "Телефон или почта найдены в коде главной",
+                      "На главной есть ссылка на телефон или почту либо контакты в разметке.")
+    return _check("geo_contacts", title, PROBLEM, "Контактов в коде главной не найдено",
+                  "В коде главной нет ссылок tel: и mailto: и контактов в разметке. Нейросети и поиск реже берут сведения о компании, "
+                  "которые нельзя проверить.",
+                  "Добавить на главную телефон и почту ссылками (tel:, mailto:) и контакты в разметке Organization.",
+                  severity="info")
+
+
+def build(probe_result, crawl=None, final=True):
+    """Результат пробы (и обхода страниц, если он был) -> {site_status, checks[полные], preview_ids, totals, pages, final}.
+    Не бросает исключений на неожиданный вид пробы. crawl=None: обход не запускался, проверки GEO и страницы не входят
+    (старые отчеты и первый этап: проверки сайта готовы раньше страниц); crawl любого вида (даже «нет данных») добавляет
+    проверки GEO, у которых при отсутствии данных честный статус no_data. final=False: страницы еще проверяются.
     Состав открытой трети (preview_ids) фиксируется при сборке: позднее изменение весов реестра отчет не перекраивает."""
-    r = probe_result if isinstance(probe_result, dict) else {}
+    r = dict(probe_result) if isinstance(probe_result, dict) else {}
+    if crawl is not None:
+        r["crawl"] = crawl if isinstance(crawl, dict) else {"status": "no_data", "reason": "обход не выполнен"}
     checks = []
     for entry in REGISTRY:
+        if entry.needs_crawl and crawl is None:
+            continue
         try:
             c = entry.fn(r)
         except Exception:  # noqa: BLE001 - одна сломанная проверка не должна ронять отчет: «нет данных»
             c = _no_data(entry.id, entry.id, "внутренняя ошибка проверки")
-        checks.append(dict(c, id=entry.id, group=entry.group, weight=entry.weight))
+        c = dict(c, id=entry.id, group=entry.group, weight=entry.weight)
+        c["severity"] = (c.get("severity") or audit_pages.severity_of_weight(entry.weight)) if c["status"] == PROBLEM else None
+        checks.append(c)
     status = r.get("status")
     site_status = status if status in ("ok", "bad_response", "bot_check", "unavailable") else "unavailable"
     ids = preview_ids(checks)
-    return {"site_status": site_status, "checks": checks, "preview_ids": ids, "totals": totals(checks, ids)}
+    return {"v": 2, "site_status": site_status, "checks": checks, "preview_ids": ids, "totals": totals(checks, ids),
+            "pages": audit_pages.build_pages(crawl) if crawl is not None else None, "final": bool(final)}
 
 
 def preview_ids(checks):
@@ -239,7 +365,7 @@ def preview(stored):
     """Открытая треть: самые заметные проверки без пояснений и советов + итоги по всем проверкам."""
     by_id = {c["id"]: c for c in stored["checks"]}
     shown = [by_id[i] for i in stored["preview_ids"] if i in by_id]
-    checks = [{k: c[k] for k in ("id", "group", "title", "status", "summary")} for c in shown]
+    checks = [{k: c.get(k) for k in ("id", "group", "title", "status", "summary", "severity")} for c in shown]
     return {"checks": checks, "totals": totals(stored["checks"], shown)}
 
 
@@ -251,3 +377,25 @@ def full(stored):
     checks = [{k: v for k, v in c.items() if k != "weight"} for c in stored["checks"]]
     return {"checks": checks, "pending": [dict(p) for p in PENDING],
             "totals": totals(stored["checks"], stored["checks"])}
+
+
+def pages(stored, is_full):
+    """Блок «страницы» ответа (контракт v2) или None, если обход не запускался."""
+    return audit_pages.pages_view(stored.get("pages"), is_full)
+
+
+def summary(stored, is_full):
+    """Сводка ответа (контракт v2): оценки SEO и GEO с составом, число ошибок и предупреждений, главное, что мешает.
+    Оценки и числа считаются по всем проверкам и страницам; «главное, что мешает» берется только из того, что показывается
+    посетителю (в открытой части скрытые проверки и страницы не раскрываются)."""
+    checks = stored["checks"]
+    block = stored.get("pages")
+    shown_ids = {c["id"] for c in checks} if is_full else set(stored["preview_ids"])
+    pv = audit_pages.pages_view(block, is_full)
+    return {
+        "scores": {"seo": audit_pages.seo_score(checks, block), "geo": audit_pages.geo_score(checks)},
+        "counts": audit_pages.counts(checks, block),
+        "top_problems": audit_pages.top_problems([c for c in checks if c["id"] in shown_ids], (pv or {}).get("issues", [])),
+        "note": audit_pages.NOTE,
+        "final": bool(stored.get("final", True)),
+    }

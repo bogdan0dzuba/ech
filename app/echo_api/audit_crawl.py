@@ -35,7 +35,6 @@ MAX_SITEMAP_URLS = 1000
 MAX_LINKS_PER_PAGE = 300
 MAX_ERRORS_IN_ROW = 5
 LIMIT_SITEMAP = 1024 * 1024
-_LOC = re.compile(r"<(?:\w{1,16}:)?loc(?:\s[^<>]{0,100})?>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]{1,2048})", re.I)
 _INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
 SKIP_EXT = frozenset(
     "jpg jpeg png gif webp svg ico bmp avif pdf zip rar 7z gz tar doc docx xls xlsx ppt pptx csv txt xml json rss atom "
@@ -337,9 +336,51 @@ def default_fetch(first_host, resolver=site_probe.resolve, connector=site_probe.
     return fetch
 
 
+_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789:_-")
+_SPACE = frozenset(" \t\r\n\f\v\ufeff\xa0")
+
+
+def _skip_space(text, pos, limit=200):
+    end = min(len(text), pos + limit)
+    while pos < end and text[pos] in _SPACE:
+        pos += 1
+    return pos
+
+
+def iter_locs(text, limit):
+    """Содержимое тегов <loc> (с префиксом пространства имен и CDATA) без регулярных выражений: каждый шаг ограничен по
+    длине, поэтому время растет линейно с размером карты (приемка PR 273: шаблон с `\\s*` подряд дал квадратичный рост)."""
+    low = text.lower()
+    pos, found = 0, 0
+    while found < limit:
+        i = low.find("<", pos)
+        if i < 0:
+            return
+        pos = i + 1
+        j = pos
+        while j < len(low) and j - pos < 24 and low[j] in _NAME_CHARS:
+            j += 1
+        name = low[pos:j]
+        if not (name == "loc" or name.endswith(":loc")):
+            continue
+        gt = low.find(">", j, j + 101)
+        if gt < 0 or (gt > j and low[j] not in _SPACE) or "<" in low[j:gt]:
+            continue
+        k = _skip_space(text, gt + 1)
+        if text.startswith("<![CDATA[", k):
+            k = _skip_space(text, k + 9)
+        end = k
+        while end < len(text) and end - k < 2048 and text[end] not in _SPACE and text[end] not in "<]":
+            end += 1
+        if end > k:
+            yield text[k:end]
+            found += 1
+        pos = max(pos, end)
+
+
 def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
-    """Адреса страниц из sitemap (и до двух вложенных карт). XML-парсера нет: регулярное выражение, как в пробе."""
-    urls, queue, seen = [], [sitemap_url], 0
+    """Адреса страниц из sitemap (и до двух вложенных карт). XML-парсера нет (защита от «миллиарда смехов»): линейный разбор тегов loc, iter_locs."""
+    urls, queue, seen, have = [], [sitemap_url], 0, set()
     while queue and seen < 3 and len(urls) < MAX_SITEMAP_URLS:
         address = queue.pop(0)
         seen += 1
@@ -350,11 +391,7 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
         if response.status != 200 or response.body[:2] == b"\x1f\x8b":
             continue
         text = response.text
-        locs = []
-        for m in _LOC.finditer(text):  # шаблон ограничен по длине: время растет линейно с размером карты
-            locs.append(m.group(1))
-            if len(locs) >= MAX_SITEMAP_URLS * 3:
-                break
+        locs = list(iter_locs(text, MAX_SITEMAP_URLS * 3))  # линейный разбор без регулярных выражений
         if _INDEX.search(text):
             for loc in locs[:2]:
                 n = normalize(address, loc, hosts, home_host)
@@ -363,7 +400,8 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
             continue
         for loc in locs:
             n = normalize(address, loc, hosts, home_host)
-            if n and n not in urls:
+            if n and n not in have:
+                have.add(n)
                 urls.append(n)
             if len(urls) >= MAX_SITEMAP_URLS:
                 break

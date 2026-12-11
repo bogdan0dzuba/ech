@@ -214,7 +214,10 @@ def test_crawl_with_hostile_robots_finishes_fast():
 def test_hostile_sitemap_is_parsed_in_linear_time():
     hosts, home = site_probe.site_hosts("shop.ru"), "shop.ru"
     for body in ("<loc" * 250_000, "<loc " * 200_000, "<a:loc " + "x" * 900_000, "<" + "w" * 500_000, "<loc>" * 200_000,
-                 "<urlset>" + "<loc>https://shop.ru/p</loc>" * 30_000):
+                 "<urlset>" + "<loc>https://shop.ru/p</loc>" * 30_000, "<loc>" + " " * 900_000, "<loc>" + " " * 64_000 + "x",
+                 "<loc>  " * 150_000, "<loc>\n" * 150_000, "<loc><![CDATA[" + " " * 900_000, "<loc>" + "a" * 900_000,
+                 ("<loc>" + " " * 3000) * 300, "<loc " + "a=" * 400_000, "<ns:loc>" * 120_000, "<loc>" + "]" * 900_000,
+                 "<loc>\xa0\ufeff" * 100_000):
         site = FakeSite({"https://shop.ru/sitemap.xml": (200, [], body)})
         urls = timed(lambda: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 1.5)
         assert len(urls) <= ac.MAX_SITEMAP_URLS
@@ -325,3 +328,16 @@ def test_attempts_are_capped_even_when_pages_are_not_html():
     site = FakeSite(pages)
     run(site, max_pages=10)
     assert len(site.calls) <= 10 * ac.MAX_ATTEMPTS_FACTOR + 2 + 1
+
+
+def test_sitemap_whitespace_around_loc_is_linear_and_still_parsed():
+    hosts, home = site_probe.site_hosts("shop.ru"), "shop.ru"
+    for gap in (" " * 64_000, "\n" * 64_000, "\t " * 32_000):  # приемка PR 273, второй круг: пробелы после <loc> (64 КБ давали 29 с)
+        site = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<loc>" + gap + "</loc><loc>" + gap + "https://shop.ru/a")})
+        assert timed(lambda: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 0.5) == []  # пробелов больше 200: запись пропущена
+    ok = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<loc>\n   \n  https://shop.ru/a\n  </loc>")})
+    assert ac._sitemap_urls(ok, "https://shop.ru/sitemap.xml", hosts, home) == ["https://shop.ru/a"]
+    assert list(ac.iter_locs("<LOC>https://a.ru/x</LOC><sm:loc attr='1'>  https://a.ru/y </sm:loc><loc/>", 10)) == [
+        "https://a.ru/x", "https://a.ru/y"]
+    assert list(ac.iter_locs("<loc>" + "x" * 5000 + "</loc>", 10))[0] == "x" * 2048  # одна запись не длиннее 2048 знаков
+    assert len(list(ac.iter_locs("<loc>a</loc>" * 100, 7))) == 7

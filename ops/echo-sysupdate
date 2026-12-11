@@ -45,7 +45,7 @@ if [[ "$cmd" == status ]]; then
   if [[ -e $OFF ]]; then echo "автоприменение: ВЫКЛЮЧЕНО владельцем ($OFF)"; else echo "автоприменение: включено"; fi
   if [[ -f $POLICY ]]; then echo "политика: есть, $(sed -n 's/^workflow_ref=//p' "$POLICY")"; else echo "политика: НЕТ"; fi
   if [[ -f $STATE ]]; then echo "применено: $(tr '\n' ' ' < "$STATE")"; else echo "применено: нет данных"; fi
-  if [[ -f $INPROGRESS ]]; then echo "ПРЕРВАННЫЙ ЗАПУСК: снимок $(head -c 200 "$INPROGRESS"); откат будет выполнен в начале следующего apply или check"; fi
+  if [[ -f $INPROGRESS ]]; then echo "ПРЕРВАННЫЙ ЗАПУСК: $(head -c 200 "$INPROGRESS") (снимок, время); в течение часа и при неизменных доступах его откатит следующий apply или check, иначе нужен владелец"; fi
   echo "== журнал (последние 15 строк)"
   tail -n 15 "$LOG" 2>/dev/null || echo "нет записей"
   exit 0
@@ -74,10 +74,10 @@ exec >"$work/run.out" 2>&1
 # при любом выходе: копии архива и токена не храним (5 МБ на запуск), вывод печатаем
 trap 'rm -rf -- "$work/in" 2>/dev/null; cat "$work/run.out" >&3 2>/dev/null || true' EXIT
 # хранить последние $KEEP каталогов; снимок прерванного запуска не трогать
-keep_snap=$(head -c 300 "$INPROGRESS" 2>/dev/null || true)
+keep_snap=$(head -c 300 "$INPROGRESS" 2>/dev/null | cut -d' ' -f1 || true)
 find "$BK_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n -"$KEEP" | while IFS= read -r d; do
-  [[ "$d" =~ ^[0-9TZ]+\.[A-Za-z0-9]+$ && "$keep_snap" != "$BK_ROOT/$d/"* && "$BK_ROOT/$d" != "$work" ]] && rm -rf -- "${BK_ROOT:?}/$d"
-done
+  if [[ "$d" =~ ^[0-9TZ]+\.[A-Za-z0-9]+$ && "$keep_snap" != "$BK_ROOT/$d/"* && "$BK_ROOT/$d" != "$work" ]]; then rm -rf -- "${BK_ROOT:?}/$d"; fi
+done || true
 # ---- снимок (до изменений) ----
 units_list() { find /etc/systemd/system -maxdepth 1 -type f \( -name 'echo-*.service' -o -name 'echo-*.timer' \) -printf '%f\n' | sort; }
 managed_list() {  # пути, которые обновление может менять и снимок возвращает
@@ -148,8 +148,8 @@ health() {  # печатает первую найденную проблему;
   [[ "$(invariant_hash)" == "$inv_before" ]] || { echo "изменены sudoers, SSH, пользователи или политика доверия"; return 1; }
 }
 
-restore() {  # без остановки на ошибках: каждый шаг выполняется, даже если предыдущий не удался (нет места, сбой tar)
-  local f u en ac errs=0
+restore() {  # restore [guard] : без остановки на ошибках; доступы возвращаются только с guard (тот же запуск, приемка 1, Б6)
+  local f u en ac errs=0 with_guard=${1:-}
   set +e
   log "apply: возврат снимка $snap"
   # 1) файлы, которых не было до обновления, убрать; 2) вернуть прежние; 3) доступы вернуть, если тронуты
@@ -159,10 +159,10 @@ restore() {  # без остановки на ошибках: каждый ша�
     rm -f -- "$f"; log "apply: удален новый файл $f"
   done
   tar -C / --numeric-owner -xpf "$snap/files.tar" || { errs=$((errs+1)); log "ВНИМАНИЕ: распаковка снимка $snap/files.tar с ошибками"; }
-  if [[ "$(invariant_hash)" != "$inv_before" ]]; then
+  if [[ "$with_guard" == guard && "$(invariant_hash)" != "$inv_before" ]]; then
     guard_list | comm -13 "$snap/guard" - | while IFS= read -r f; do rm -f -- "$f"; log "apply: удален новый файл доступа $f"; done
     tar -C / --numeric-owner -xpf "$snap/guard.tar" || log "ВНИМАНИЕ: sudoers, SSH или политика возвращены не полностью, снимок $snap/guard.tar"
-    log "ВНИМАНИЕ: доступы отличались от снимка; sudoers, /etc/ssh, ключи root и echo-deploy, политика возвращены; /etc/passwd, group, shadow не возвращаются (их проверяет владелец)"
+    log "ВНИМАНИЕ: доступы отличались от снимка; sudoers, /etc/ssh, /root/.ssh, политика возвращены; /etc/passwd, group, shadow и ~echo-deploy/.ssh не возвращаются (их проверяет владелец)"
   fi
   systemctl daemon-reload || true
   while read -r u en ac; do
@@ -180,11 +180,17 @@ restore() {  # без остановки на ошибках: каждый ша�
 }
 
 # ---- прерванный прошлый запуск: откат его снимка до всего остального ----
+# Откат прерванного запуска может вызвать echo-deploy и без токена (check с любым архивом), поэтому он ограничен (Б6):
+# только моложе часа, только если доступы (sudoers, SSH, пользователи, политика) с тех пор не менялись, и сами доступы
+# при этом не возвращаются никогда. Иначе остановка до решения владельца: его поздние изменения важнее старого снимка.
 if [[ -f $INPROGRESS ]]; then
-  prev=$(head -c 300 "$INPROGRESS")
-  if [[ "$prev" == "$BK_ROOT/"*/snapshot && -f "$prev/files.tar" && -f "$prev/inv" && -f "$prev/api" ]]; then
-    log "$cmd: прошлый запуск прерван до проверки: возврат его снимка $prev"
+  read -r prev prev_t _ < <(head -c 300 "$INPROGRESS"; echo) || true
+  if [[ "$prev" == "$BK_ROOT/"*/snapshot && "${prev_t:-}" =~ ^[0-9]{9,11}$ && -f "$prev/files.tar" && -f "$prev/inv" && -f "$prev/api" ]]; then
+    age=$(( $(date +%s) - prev_t ))
+    (( age >= 0 && age <= 3600 )) || die "$cmd: прерванный запуск старше часа ($prev): автоматически не откатывается, нужен владелец (docs/SYSUPDATE.md, «Прерванный запуск»)"
     load_snapshot "$prev"
+    [[ "$(invariant_hash)" == "$inv_before" ]] || die "$cmd: после прерванного запуска изменились sudoers, SSH, пользователи или политика: автоматический откат не выполняется, нужен владелец (снимок $prev)"
+    log "$cmd: прошлый запуск прерван до проверки: возврат его снимка $prev (без доступов)"
     restore
     if problem=$(sleep 2; health); then log "$cmd: прерванный запуск откачен, проверка пройдена"
     else log "$cmd: прерванный запуск откачен, но проверка не прошла ($problem): нужен агент или владелец, снимок $prev"; fi
@@ -224,7 +230,7 @@ for d in / /var/backups /opt/echo /var/log; do
   [[ "$free" =~ ^[0-9]+$ ]] && (( free >= 307200 )) || die "мало места в $d (нужно не меньше 300 МБ): обновление не начато"
 done
 take_snapshot
-printf '%s' "$snap" > "$INPROGRESS.tmp" && mv -fT "$INPROGRESS.tmp" "$INPROGRESS"
+printf '%s %s\n' "$snap" "$(date +%s)" > "$INPROGRESS.tmp" && mv -fT "$INPROGRESS.tmp" "$INPROGRESS"
 
 if pre=$(health); then log "apply: до обновления проверка пройдена"; else log "apply: до обновления сервер уже не в порядке ($pre); применяю, успех только при полной проверке после"; fi
 
@@ -233,6 +239,7 @@ set +e +E
 rc=0
 run_entry; rc=$?
 if (( rc == 0 )) && problem=$(sleep 2; health); then
+  rm -f -- "$INPROGRESS"   # проверено: до записи отметки, иначе SIGKILL между ними откатил бы проверенное обновление (Р9)
   if printf 'commit=%s\ncommit_time=%s\nrun_id=%s\nat=%s\n' "$commit" "$commit_time" "$run_id" "$(date -u +%FT%TZ)" > "$STATE.tmp" \
      && mv -fT "$STATE.tmp" "$STATE"; then
     rm -f -- "$INPROGRESS"
@@ -244,7 +251,7 @@ if (( rc == 0 )) && problem=$(sleep 2; health); then
   fi
 else
   (( rc == 0 )) && log "apply: root-apply.sh завершился, но проверка не прошла: $problem" || log "apply: root-apply.sh завершился с кодом $rc"
-  restore
+  restore guard
   if problem=$(sleep 2; health); then
     log "apply: ОТКАТ выполнен, сервер в прежнем состоянии, проверка пройдена; коммит $commit НЕ применен"
   else

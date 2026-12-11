@@ -9,6 +9,8 @@
 # sysupdate_verify.py и политику доверия (только если ее нет). После первой установки этот скрипт запускает echo-sysupdate
 # из проверенного архива с `--from-sysupdate`; в этом режиме политика доверия не меняется никогда.
 # `--replace-trust-policy`: только вручную от root, заменить политику доверия на версию из архива.
+# `--clear-interrupted`: только вручную от root; если автообновление было прервано (/var/lib/echo-sysupdate/inprogress),
+# этот запуск ставит полный набор файлов и после успеха снимает отметку (без флага скрипт останавливается, приемка PR 223, Б6).
 set +x
 set -Eeuo pipefail
 umask 022
@@ -19,18 +21,19 @@ log() { printf '%s\n' "$*"; }
 bk=''
 trap 'printf "Остановлено на строке %s.%s Можно запустить снова.\n" "$LINENO" "${bk:+ Прежние файлы лежат в $bk.}" >&2' ERR
 
-dry=0 th=0 fs=0 rp=0
+dry=0 th=0 fs=0 rp=0 ci=0
 for a in "$@"; do
   case "$a" in
     --dry-run) dry=1 ;;
     --enable-token-health) th=1 ;;
     --from-sysupdate) fs=1 ;;
     --replace-trust-policy) rp=1 ;;
+    --clear-interrupted) ci=1 ;;
     *) fail "неизвестный параметр" ;;
   esac
 done
-[[ $# -le 3 ]] || fail "лишние параметры"
-(( !(fs && (rp || th)) )) || fail "в автоматическом режиме политика доверия и решения владельца (--enable-token-health) не меняются"
+[[ $# -le 4 ]] || fail "лишние параметры"
+(( !(fs && (rp || th || ci)) )) || fail "в автоматическом режиме политика доверия и решения владельца (--enable-token-health) не меняются"
 [[ $(id -u) -eq 0 ]] || fail "нужен root"
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 ]] || fail "требуется Ubuntu 26.04"
@@ -50,6 +53,11 @@ command -v python3 >/dev/null || fail "нет python3"
 command -v openssl >/dev/null || fail "нет openssl (проверка подписи обновлений)"
 python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$src/sysupdate_verify.py" || fail "sysupdate_verify.py из архива не разбирается python3"
 policy=/etc/echo/sysupdate-policy
+interrupted=/var/lib/echo-sysupdate/inprogress
+# Прерванное автообновление: ручной запуск без явного флага не продолжает, иначе позже его откат вернул бы файлы старше этой работы.
+if (( !fs )) && [[ -e $interrupted ]] && (( !ci )); then
+  fail "автообновление было прервано ($(head -c 200 "$interrupted")). Ничего не изменено. Запустите эту же команду, добавив в конец --clear-interrupted: она поставит полный набор файлов и после успеха снимет отметку"
+fi
 command -v caddy >/dev/null || fail "нет caddy"
 command -v curl >/dev/null || fail "нет curl"
 caddy validate --config "$src/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "Caddyfile из архива не прошел проверку caddy validate"
@@ -256,6 +264,7 @@ if (( !fs )) && [[ -f "$src/BUILD" ]]; then
     log "отметка примененного коммита: $b_commit (ручной запуск)"
   fi
 fi
+if (( ci )) && [[ -e $interrupted ]]; then rm -f -- "$interrupted"; log "отметка прерванного автообновления снята (--clear-interrupted)"; fi
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi

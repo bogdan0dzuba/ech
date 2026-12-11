@@ -298,5 +298,30 @@ printf 'commit=%s\ncommit_time=%s\n' "$(printf '0%.0s' {1..40})" $((NOW+100)) > 
 rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 ]] && grep -q "^commit=0000" /var/lib/echo-sysupdate/applied && grep -q "^run_id=manual" /var/lib/echo-sysupdate/applied' "новый BUILD продвинул отметку"
 
+echo "== 21 (приемка 1, Б6). после SIGKILL владелец меняет доступы; echo-deploy вызывает check с мусором: доступы владельца остаются"
+bundle killed2 d $((NOW+150)) 'echo "# v13" >> ops/echo-ctl' 'before_units "sleep 61"'
+( /opt/echo/bin/echo-ctl sysupdate-apply >/dev/null 2>&1 & )
+for _ in $(seq 60); do tail -1 /opt/echo/bin/echo-ctl | grep -q "# v13" && break; sleep 0.5; done
+sleep 1; pkill -9 -f "/opt/echo/bin/echo-sysupdate apply" || true; pkill -9 -f "root-apply.sh --from-sysupdate" || true; pkill -9 -f "sleep 61" || true; sleep 1
+echo 'Defaults:echo-deploy !requiretty' > /etc/sudoers.d/owner-hardening; chmod 440 /etc/sudoers.d/owner-hardening
+echo '# владелец' >> /etc/echo/sysupdate-policy
+echo junk > /home/echo-deploy/sysupdate/echo-ops.tar; echo junk > /home/echo-deploy/sysupdate/token
+ctl sysupdate-check
+chk '[[ $rc != 0 ]] && grep -q "изменились sudoers, SSH, пользователи или политика" "$ST/out"' "откат по устаревшему снимку отвергнут"
+chk '[[ -e /etc/sudoers.d/owner-hardening ]] && grep -q "# владелец" /etc/echo/sysupdate-policy && [[ -s /var/lib/echo-sysupdate/inprogress ]]' "sudoers и политика владельца остались, отметка ждет владельца"
+rc=0; bash "$inst/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc != 0 ]] && grep -q "автообновление было прервано" "$ST/out" && tail -1 /opt/echo/bin/echo-ctl | grep -q "# v13"' "ручной root-apply без флага остановился до изменений"
+rc=0; bash "$inst/ops/root-apply.sh" --clear-interrupted > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && ! -e /var/lib/echo-sysupdate/inprogress ]] && cmp -s "$repo/ops/echo-ctl" /opt/echo/bin/echo-ctl' "--clear-interrupted: полный набор файлов, отметка снята"
+chk '[[ -e /etc/sudoers.d/owner-hardening ]]' "файл sudoers владельца на месте"
+rm -f /etc/sudoers.d/owner-hardening
+
+echo "== 22 (приемка 1, Б6). отметка прерванного запуска старше часа автоматически не откатывается"
+old=$(ls -d /var/backups/echo-sysupdate/*/snapshot | head -1)
+printf '%s %s\n' "$old" $(( $(date +%s) - 7200 )) > /var/lib/echo-sysupdate/inprogress
+a=$(snapfs); echo junk > /home/echo-deploy/sysupdate/echo-ops.tar; echo junk > /home/echo-deploy/sysupdate/token; ctl sysupdate-check; b=$(snapfs)
+chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "старше часа" "$ST/out"' "старая отметка: остановка до владельца, ничего не изменено"
+rm -f /var/lib/echo-sysupdate/inprogress
+
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

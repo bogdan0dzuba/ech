@@ -161,11 +161,15 @@ export interface ArticleDetail extends ArticleSummary {
   blocks: { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }[];
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
+  /** Версия текста, которую видит клиент. Старый сервер может не отдавать: тогда решение уходит без сверки. */
+  content_sha256?: string;
 }
-export type ArticleDecision =
+/** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
+export type ArticleDecision = (
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }
-  | { decision: "reject"; comment: string };
+  | { decision: "reject"; comment: string }
+) & { content_sha256?: string };
 
 export interface ApiError {
   error: string;
@@ -318,12 +322,15 @@ export interface AdminSection {
   /** false: раздел только у суперадмина, выдать его нельзя. */
   grantable: boolean;
 }
+export type AdminInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
 /** Приглашение админа: права появятся при первом входе. Действует до expires_at (7 дней). */
 export interface AdminInvite {
   id: string;
   login: string;
   created_at: string;
   expires_at: string;
+  /** Прием почтовым сервисом, не подтверждение доставки; старый API может не вернуть поле. */
+  mail_status?: AdminInviteMailStatus;
 }
 /** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа; null = нужен повторный вход. */
 export interface AdminTeam {
@@ -355,7 +362,67 @@ export interface SignupSettings {
   fresh_until: string | null;
 }
 
+/** Журнал действий админки (GET /api/admin/audit, раздел audit). detail: только короткие значения, секретов и логинов нет. */
+export type AuditValue = string | number | boolean | null;
+export interface AuditEntry {
+  id: string;
+  at: string;
+  actor_role: string;
+  /** Имя того, кто выполнил действие. null: система или пользователь удален. */
+  actor_name: string | null;
+  action: string;
+  object_id: string;
+  detail: Record<string, AuditValue | AuditValue[]>;
+}
+export interface AuditPage {
+  items: AuditEntry[];
+  /** id, с которого просить следующую страницу (более старые записи). null: больше нет. */
+  next_before: string | null;
+}
+export interface AuditQuery {
+  before?: string;
+  action?: string;
+}
+
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
+/** Подтверждение прав в Вебмастере (GET|POST /api/site/webmaster, docs/CABINET.md). state null: проверок еще не было, нет данных. */
+export type WebmasterState = "not_started" | "checking" | "verified" | "failed" | "yandex_error";
+export type WebmasterMethod = "META_TAG" | "HTML_FILE" | "DNS";
+export interface WebmasterInstructions {
+  META_TAG?: { where: string; code: string };
+  HTML_FILE?: { where: string; file_name: string; url: string; content: string };
+  DNS?: { where: string; record_type: string; value: string };
+}
+export interface WebmasterStatus {
+  site: string | null;
+  host_id: string | null;
+  host_url: string | null;
+  host_mismatch: boolean;
+  state: WebmasterState | null;
+  method: string | null;
+  fail_reason: string | null;
+  fail_text: string | null;
+  checked_at: string | null;
+  instructions: WebmasterInstructions | null;
+}
+
+/** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
+export interface AdminClient {
+  id: string;
+  name: string;
+  site_url: string | null;
+  created_at: string;
+  last_login_at: string | null;
+  /** Подключение Яндекса: null, если подключения нет. */
+  yandex: "connected" | "action_required" | "revoked" | null;
+}
+export interface AdminClientList {
+  total: number;
+  with_site: number;
+  yandex_connected: number;
+  items: AdminClient[];
+}
+
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
@@ -373,6 +440,8 @@ export interface Api {
   linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
   logout(): Promise<void>;
+  /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
+  logoutAll(): Promise<void>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
@@ -411,6 +480,18 @@ export interface Api {
   notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat>;
   /** DELETE /api/notify/telegram/chats/{id}: отвязать. В чат ничего не пишется. */
   notifyUnlinkChat(id: string): Promise<void>;
+  /** GET /api/site/webmaster: что мы знаем о подтверждении прав (Яндекс не вызывается). */
+  webmasterStatus(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/add (владелец): добавить сайт в Вебмастер клиента и получить код подтверждения. */
+  webmasterAdd(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/check (владелец): прочитать состояние подтверждения у Яндекса. */
+  webmasterCheck(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
+  webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
+  /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
+  listAudit(q?: AuditQuery): Promise<AuditPage>;
+  /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
+  listClients(offset?: number): Promise<AdminClientList>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

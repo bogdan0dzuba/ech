@@ -1,0 +1,206 @@
+"""Статьи в кабинете клиента: /api/articles (список, карточка, решение). Формы ответов совпадают с типами
+ArticleSummary, ArticleDetail и ArticleDecision в web/src/api/types.ts.
+
+Клиент берется из сессии, не из запроса: чужая статья отвечает так же, как несуществующая (404). Читают все участники
+клиента, решение принимает только владелец. Данных, которых нет в базе, не выдумываем: пустая дата публикации = null."""
+import uuid
+from html.parser import HTMLParser
+from typing import Literal
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, StrictStr
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api.api_routes import Current, current, owner
+from echo_api.database import get_db
+from echo_api.models import Article, Publication, now
+from echo_api.publishing import content
+
+router = APIRouter(prefix="/api/articles")
+
+MAX_COMMENT = 2000
+
+
+def _error(code: str, status: int) -> JSONResponse:
+    return JSONResponse({"error": code}, status_code=status)
+
+
+class _Blocks(HTMLParser):
+    """HTML статьи в блоки h2, h3, p, ul без разметки. Прочие теги дают текст абзаца, скрипты и стили отбрасываются."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[dict] = []
+        self._kind: str | None = None
+        self._buf: list[str] = []
+        self._list: list[str] | None = None
+        self._skip = 0
+
+    def _flush(self):
+        text = " ".join("".join(self._buf).split())
+        self._buf = []
+        kind, self._kind = self._kind, None
+        if not text:
+            return
+        if kind == "li":
+            if self._list is not None:
+                self._list.append(text)
+            return
+        self.blocks.append({"type": kind or "p", "text": text})
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self._skip += 1
+        elif tag in ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th"):
+            self._flush()
+            self._kind = {"h1": "h2", "h2": "h2", "h3": "h3", "h4": "h3", "li": "li"}.get(tag, "p")
+        elif tag in ("ul", "ol"):
+            self._flush()
+            self._list = []
+        elif tag == "br":
+            self._buf.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self._skip = max(0, self._skip - 1)
+        elif tag in ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th"):
+            self._flush()
+        elif tag in ("ul", "ol"):
+            self._flush()
+            if self._list:
+                self.blocks.append({"type": "ul", "text": self._list})
+            self._list = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._kind is None:
+            self._kind = "p"
+        self._buf.append(data)
+
+    def close(self):
+        super().close()
+        self._flush()
+
+
+def blocks_of(html: str) -> list[dict]:
+    parser = _Blocks()
+    parser.feed(html)
+    parser.close()
+    return parser.blocks
+
+
+def _status(art: Article, site: Publication | None) -> str:
+    """Статус для клиента из статуса статьи и строки публикации на сайт.
+
+    draft в базе не бывает (статья появляется уже на согласовании). unknown (результат публикации не подтвержден)
+    показываем как failed: клиенту нужно внимание команды, а не обещание «вышло»."""
+    if art.status != "approved":
+        return art.status
+    if site is None:
+        return "approved"
+    if site.status == "published":
+        return "published"
+    if site.status in ("failed", "unknown"):
+        return "failed"
+    if site.status == "publishing" or art.publish_after is not None:
+        return "scheduled"
+    return "approved"
+
+
+def _summary(art: Article, site: Publication | None) -> dict:
+    published = site is not None and site.status == "published" and site.published_at is not None
+    when = site.published_at if published else art.publish_after
+    return {
+        "id": str(art.id),
+        "slug": art.slug,
+        "title": art.title,
+        "status": _status(art, site),
+        "publish_at": when.isoformat() if when else None,
+        "updated_at": art.updated_at.isoformat(),
+    }
+
+
+def _detail(art: Article, site: Publication | None) -> dict:
+    status = _status(art, site)
+    return {
+        **_summary(art, site),
+        # Отдельного поля описания в базе нет: «Нет данных» вместо выдуманного текста (пустая строка по типу API)
+        "meta_description": "",
+        "blocks": blocks_of(art.html),
+        "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
+        "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки
+    }
+
+
+def _site_pub(db: Session, article_id) -> Publication | None:
+    return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
+
+
+def _article(db: Session, client_id, raw_id: str) -> Article | None:
+    try:
+        aid = uuid.UUID(raw_id)
+    except ValueError:
+        return None
+    return db.scalar(select(Article).where(Article.id == aid, Article.client_id == client_id))
+
+
+@router.get("")
+def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(Article, Publication)
+        .outerjoin(Publication, (Publication.article_id == Article.id) & (Publication.channel == "site"))
+        .where(Article.client_id == cur.client.id)
+        .order_by(Article.updated_at.desc(), Article.id)
+    ).all()
+    return [_summary(a, p) for a, p in rows]
+
+
+@router.get("/{article_id}")
+def get_article(article_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    art = _article(db, cur.client.id, article_id)
+    if art is None:
+        return _error("not_found", 404)
+    return _detail(art, _site_pub(db, art.id))
+
+
+class Decision(BaseModel):
+    decision: Literal["approve", "request_revision", "reject"]
+    comment: StrictStr | None = None
+    content_sha256: StrictStr | None = None  # необязательно: версия, которую видел клиент (карточка отдает ее же)
+
+
+@router.post("/{article_id}/decision")
+def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Согласовать, попросить правки или отклонить. Ответ: карточка статьи. Решение владельца клиента."""
+    comment = (body.comment or "").strip()
+    if body.decision != "approve" and not comment:
+        return _error("comment_required", 400)
+    if len(comment) > MAX_COMMENT:
+        return _error("comment_too_long", 400)
+    art = _article(db, cur.client.id, article_id)
+    if art is None:
+        return _error("not_found", 404)
+    if body.content_sha256 is not None and body.content_sha256 != art.content_sha256:
+        return _error("stale_version", 409)  # текст изменился, пока клиент читал: сначала открыть новую версию
+    moment = now()
+    common = dict(user_id=cur.user.id, role="client", now=moment)
+    if body.decision == "approve":
+        if art.status == "approved" and art.approved_sha256 == art.content_sha256:
+            done = True  # повтор нажатия: согласовано, ничего не меняем
+        else:
+            done = content.approve_article(db, cur.client.id, art.id, art.content_sha256, **common)
+    elif body.decision == "request_revision":
+        done = content.request_revision(db, cur.client.id, art.id, comment, expected_sha256=art.content_sha256,
+                                        **common)
+    else:
+        done = content.reject_article(db, cur.client.id, art.id, comment, expected_sha256=art.content_sha256,
+                                      **common)
+    if not done:
+        db.rollback()
+        return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
+    db.commit()
+    db.refresh(art)
+    return _detail(art, _site_pub(db, art.id))

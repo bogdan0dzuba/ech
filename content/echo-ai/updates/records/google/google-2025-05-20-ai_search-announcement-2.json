@@ -1,0 +1,22 @@
+{
+  "id": "google-2025-05-20-ai_search-announcement-2",
+  "platform": "google",
+  "category": "ai_search",
+  "event_date": "2025-05-20",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "AI Overviews расширили географию и языки",
+  "summary": "Google сообщил о расширении генеративных обзоров более чем на 200 стран и территорий и более чем на 40 языков.",
+  "echo_advice": "Проверять фактическую доступность по языку, рынку и запросу; не считать глобальный анонс гарантией показа.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/search/ai-overview-expansion-may-2025-update/",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

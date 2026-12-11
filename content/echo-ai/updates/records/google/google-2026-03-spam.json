@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-03-spam",
+  "platform": "google",
+  "category": "spam",
+  "event_date": "2026-03-24",
+  "end_date": "2026-03-25",
+  "status": "completed",
+  "scope": "global",
+  "importance": "major",
+  "title": "Мартовское антиспам-обновление Google",
+  "summary": "Обновление систем против спама завершилось 25 марта.",
+  "echo_advice": "Проверить дубли, бесполезные страницы и манипуляции; не связывать автоматически с последующим core update.",
+  "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+  "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно.",
+  "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+  "guide_id": "content",
+  "source_url": "https://status.search.google.com/incidents/VbnSXAH4SmEcxPtx4YSD",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

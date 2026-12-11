@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2025-12-25-ai_search-announcement-1",
+  "platform": "yandex",
+  "category": "ai_search",
+  "event_date": "2025-12-25",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Алиса AI появилась в поиске мобильного приложения",
+  "summary": "В приложении Яндекса открыт доступ к подробным ответам Алисы AI со ссылками на источники.",
+  "echo_advice": "Разделять мобильный и настольный сценарии при мониторинге.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://www.yandex.ru/company/news/25-12-2025-01",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

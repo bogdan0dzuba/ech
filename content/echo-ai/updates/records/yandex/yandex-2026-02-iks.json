@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-02-iks",
+  "platform": "yandex",
+  "category": "metric",
+  "event_date": "2026-02-27",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Яндекс изменил расчет индекса качества сайта",
+  "summary": "Обновлена методика ИКС. Яндекс отдельно пояснил, что сам показатель не определяет позиции.",
+  "echo_advice": "Пометить разрыв методики на графике и не обещать рост позиций вслед за ростом ИКС.",
+  "what_to_measure": "Значения до и после изменения методики, независимые показатели трафика и конверсий",
+  "interpretation_limit": "Рост служебного индекса сам по себе не доказывает улучшение поисковых позиций.",
+  "audience": "Владельцы сайтов и аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/iks-update",
+  "date_basis": "Дата официального сообщения Яндекса по первоисточнику; время и часовой пояс источник не указывает.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

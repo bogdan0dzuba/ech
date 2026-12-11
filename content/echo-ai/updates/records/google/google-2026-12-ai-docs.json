@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-12-ai-docs",
+  "platform": "google",
+  "category": "documentation",
+  "event_date": "2026-12-02",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Google объединил руководства по поиску с ИИ",
+  "summary": "Рекомендации об управлении контентом и атрибуции теперь собраны в руководстве по оптимизации для ИИ.",
+  "echo_advice": "Сверить инструкции генератора и аудита; отделить правила доступа к контенту от обещаний цитирования.",
+  "what_to_measure": "Различия редакций документации, применимость к сайту, результаты контрольных проверок",
+  "interpretation_limit": "Обновление текста справки не доказывает изменение алгоритма в эту дату.",
+  "audience": "Редакторы, методологи и разработчики",
+  "guide_id": "method",
+  "source_url": "https://developers.google.com/search/updates?hl=ru",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

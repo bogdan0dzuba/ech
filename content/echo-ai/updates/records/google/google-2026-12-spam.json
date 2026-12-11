@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-12-spam",
+  "platform": "google",
+  "category": "spam",
+  "event_date": "2026-12-08",
+  "end_date": "2026-12-09",
+  "status": "completed",
+  "scope": "global",
+  "importance": "major",
+  "title": "Google завершил декабрьское обновление защиты от спама",
+  "summary": "Обновление применялось ко всем языкам и регионам.",
+  "echo_advice": "Сопоставить изменения показов по группам страниц; проверить массовый малополезный контент, манипуляции и нарушения. Не считать падение доказательством санкции.",
+  "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+  "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно.",
+  "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+  "guide_id": "content",
+  "source_url": "https://status.search.google.com/incidents/heo3hA3QQ3rnMjqxFW5z",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

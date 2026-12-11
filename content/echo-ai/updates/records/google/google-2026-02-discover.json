@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-02-discover",
+  "platform": "google",
+  "category": "discover",
+  "event_date": "2026-02-05",
+  "end_date": "2026-02-27",
+  "status": "completed",
+  "scope": "на старте англоязычные пользователи США",
+  "importance": "major",
+  "title": "Google обновил рекомендации Discover",
+  "summary": "Первоначальный запуск затронул англоязычных пользователей США; завершен 27 февраля.",
+  "echo_advice": "Не переносить выводы на российскую органическую выдачу. Отслеживать дальнейшее расширение отдельно.",
+  "what_to_measure": "Показы и клики Discover отдельно от веб-поиска, регион и язык",
+  "interpretation_limit": "Результаты Discover не следует автоматически переносить на поисковую выдачу.",
+  "audience": "Медиа, авторы и контент-команды",
+  "guide_id": "serp",
+  "source_url": "https://status.search.google.com/incidents/mYbNTqV1ytDc2fA8hUz4",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

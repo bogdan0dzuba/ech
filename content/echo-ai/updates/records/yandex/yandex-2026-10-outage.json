@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-10-outage",
+  "platform": "yandex",
+  "category": "service_status",
+  "event_date": "2026-10-11",
+  "end_date": null,
+  "status": "reported",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Яндекс сообщил о временной недоступности Вебмастера",
+  "summary": "Команда сервиса сообщила о нарушении доступности и восстановительных работах.",
+  "echo_advice": "Разграничивать сбой аналитического инструмента и изменение ранжирования; помечать недоступные данные.",
+  "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+  "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик.",
+  "audience": "Аналитики, пользователи Вебмастера и интеграций",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/yandex-webmaster",
+  "date_basis": "Дата официального сообщения Яндекса по первоисточнику; время и часовой пояс источник не указывает.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

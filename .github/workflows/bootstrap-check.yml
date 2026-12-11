@@ -29,7 +29,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends age rclone postgresql shellcheck
           sudo systemctl start postgresql
-          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/launch-setup.sh ops/check-api.sh
+          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/launch-setup.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh
+          ops/test-redact-status.sh
           sudo ops/test-echo-backup.sh
           sudo ops/test-echo-ctl-snapshot.sh
       - name: Проверить Caddyfile (caddy validate)

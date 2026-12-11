@@ -15,7 +15,12 @@ export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }>
 const REASON: Record<string, string> = {
   site_missing: "Адрес сайта не указан. Добавьте его на странице «Интеграции».",
   not_checked_yet: "Эту проверку еще не запускали.",
-  not_collected_yet: "Данные еще не собраны. Первый сбор идет по расписанию источника.",
+  not_collected_yet: "Сбор этих данных еще не подключен, поэтому числа здесь пока не появятся.",
+  subject_changed: "Вы сменили сайт, счетчик или сайт в Вебмастере: числа прежнего не показываются. Новых данных пока нет.",
+  no_numbers: "Источник не передал ни одного числа.",
+  data_unreadable: "Сохраненные числа не удалось прочитать, поэтому они не показаны.",
+  last_check_failed: "Последняя проверка доступа не удалась (сеть, Яндекс или наш сбой). Работает ли доступ, неизвестно; подключение не менялось.",
+  unknown: "Причина неизвестна.",
   other_site: "Проверка относится к другому адресу. Запустите ее заново для текущего сайта.",
   site_unreachable: "Сайт не удалось проверить.",
   host_not_selected: "Не выбран сайт в Вебмастере. Выберите его на странице «Интеграции».",
@@ -35,9 +40,11 @@ const REASON: Record<string, string> = {
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
 export function reasonText(s: Pick<HealthSource, "status" | "reason">): string | null {
   if (s.status === "not_connected") return "Подключите Яндекс на странице «Интеграции»: без этого данные Метрики и Вебмастера недоступны.";
-  if (s.status === "ok" || (!s.reason && s.status !== "error")) return null;
+  if (s.status === "ok") return null;
+  if (s.status === "stale" && !s.reason) return "Данные давно не обновлялись. Это не значит, что с сайтом что-то не так: новых чисел просто нет.";
+  if (!s.reason && s.status !== "error") return null;
   if (s.reason && REASON[s.reason]) return REASON[s.reason];
-  if (s.status === "error") return "При последнем сборе произошел сбой. Показаны прежние данные, если они были.";
+  if (s.status === "error") return "При последнем сборе произошел сбой. Если прежние числа есть, они показаны с датой.";
   return null;
 }
 

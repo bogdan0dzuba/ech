@@ -39,7 +39,7 @@ def rec(db, cid, source, data, *a, **kw):
     """Как сборщик: объект измерения берется из текущего сайта клиента."""
     site = db.scalar(select(Site).where(Site.client_id == cid))
     subject = sh.subject_of(source, site) if site and source in sh.SOURCES else "x"
-    sh.record(db, cid, source, subject, data, *a, **kw)
+    return sh.record(db, cid, source, subject, data, *a, **kw)
 
 
 def rec_err(db, cid, source, code):
@@ -82,7 +82,7 @@ def test_without_site_every_source_says_no_data_not_zero(web, db, gw):
     assert keys == ["probe", "connection", "webmaster", "indexing", "search", "goals", "speed"]
     for s in body["sources"]:
         if s["key"] == "connection":
-            assert s["status"] == "pending"  # подключен, ежедневная проверка еще не шла
+            assert s["status"] == "no_data" and s["reason"] == "not_checked_yet"  # подключен, проверка еще не шла
             continue
         assert s["status"] == "no_data" and s["reason"] == "site_missing" and s["items"] == [], s
 
@@ -168,9 +168,9 @@ def test_one_failing_source_does_not_hide_the_others(web, db, gw):
 def test_error_without_earlier_numbers_has_no_items_and_no_date(web, db, gw):
     sign_in(web)
     make_site(db)
-    rec_err(db, client_id(db), "speed", "psi_quota")
+    rec_err(db, client_id(db), "speed", "quota_exceeded")
     s = src(get(web), "speed")
-    assert s["status"] == "error" and s["reason"] == "psi_quota" and s["items"] == [] and s["observed_at"] is None
+    assert s["status"] == "error" and s["reason"] == "quota_exceeded" and s["items"] == [] and s["observed_at"] is None
 
 
 def test_internal_failure_of_one_source_is_isolated(web, db, gw, monkeypatch):
@@ -388,7 +388,8 @@ def test_error_for_new_subject_drops_numbers_of_old_one(db, web, gw):
 
 
 @pytest.mark.parametrize("code", ["HTTPError: Bearer y0_AgAAAAAAxxxxAATuwQ rejected", "ошибка_токена",
-                                  "y0_AgAAAAAAxxxxAATuwQ", "A" * 5, "a" * 33, "", "bad code", None, 5])
+                                  "y0_AgAAAAAAxxxxAATuwQ", "A" * 5, "a" * 33, "", "bad code", None, 5,
+                                  "a5c3e3f1b2d4e6f8", "deadbeef" * 4, "some_unlisted_code"])
 def test_error_code_never_carries_free_text_or_token_prefix(db, web, gw, code):
     sign_in(web)
     make_site(db)
@@ -441,13 +442,103 @@ def test_failing_sql_in_one_source_rolls_back_and_leaves_others(web, db, gw, mon
     make_site(db)
     rec(db, client_id(db), "speed", SPEED)
 
-    def bad_sql(db_, *a, **k):
-        db_.execute(text("SELECT * FROM table_that_does_not_exist"))
+    def bad_sql(site, db_, cid):
+        with pytest.raises(Exception):  # noqa: B017 - сам сбой SQL должен случиться, иначе тест ничего не проверяет
+            db_.execute(text("SELECT * FROM table_that_does_not_exist"))
+        raise RuntimeError("sql failed")
 
     monkeypatch.setattr(sh, "_probe_source", bad_sql)
     body = get(web)
     assert src(body, "probe")["status"] == "error" and body["site"] == "https://example.ru"
-    assert src(body, "speed")["status"] == "ok" and src(body, "connection")["status"] != "error"
+    assert src(body, "speed")["status"] == "ok" and src(body, "search")["reason"] == "not_collected_yet"
+    assert src(body, "connection")["status"] != "error"
+
+
+def test_failed_last_check_does_not_show_connection_as_working(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    for result, expected in [("ok", "ok"), ("expiring", "ok"), ("unavailable", "error"), ("app_rejected", "error"),
+                             ("error", "error"), ("unreadable", "error")]:
+        db.execute(text("UPDATE connection SET checked_at = now(), check_result = :r"), {"r": result})
+        db.commit()
+        s = src(get(web), "connection")
+        assert s["status"] == expected, result
+        if expected == "error":
+            assert s["reason"] == "last_check_failed" and s["items"] == []
+
+
+def test_connection_and_webmaster_rights_go_stale(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    db.execute(text("UPDATE connection SET checked_at = now() - interval '5 days', check_result = 'ok'"))
+    db.execute(text("UPDATE site SET wm_state = 'VERIFIED', wm_checked_at = now() - interval '40 days'"))
+    db.commit()
+    body = get(web)
+    assert src(body, "connection")["status"] == "stale" and src(body, "webmaster")["status"] == "stale"
+
+
+def test_old_period_is_stale_even_when_collected_today(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    rec(db, client_id(db), "search", SEARCH, days_ago(400), days_ago(371))
+    assert src(get(web), "search")["status"] == "stale"
+
+
+def test_stale_error_run_does_not_override_newer_success(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    started = days_ago(1)
+    assert rec(db, cid, "search", SEARCH, fetched_at=now()) is True
+    site = db.scalar(select(Site))
+    assert sh.record_error(db, cid, "search", sh.subject_of("search", site), "timeout", started_at=started) is False
+    db.expire_all()
+    assert db.get(SiteMetric, (cid, "search")).status == "ok"
+    assert src(get(web), "search")["status"] == "ok"
+
+
+def test_record_reports_when_it_was_dropped_as_older(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    assert rec(db, cid, "search", {"impressions": 7}, fetched_at=days_ago(0)) is True
+    assert rec(db, cid, "search", {"impressions": 1}, fetched_at=days_ago(2)) is False
+
+
+def test_subject_is_normalized_on_write(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    sh.record(db, cid, "speed", "HTTPS://Example.RU/", SPEED)
+    assert src(get(web), "speed")["status"] == "ok"
+    for bad in ("", "   ", "/", None, "x" * 301):
+        with pytest.raises(sh.MetricError):
+            sh.record(db, cid, "speed", bad, SPEED)
+        with pytest.raises(sh.MetricError):
+            sh.record_error(db, cid, "speed", bad, "timeout")
+
+
+def test_naive_time_and_bad_period_are_rejected(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    with pytest.raises(sh.MetricError):
+        rec(db, cid, "search", SEARCH, datetime(2026, 12, 1), datetime(2026, 12, 2, tzinfo=UTC))
+    with pytest.raises(sh.MetricError):
+        rec(db, cid, "search", SEARCH, days_ago(1), days_ago(5))
+    with pytest.raises(sh.MetricError):
+        sh.record_error(db, cid, "search", "x", "timeout", started_at=datetime(2026, 12, 1))
+
+
+@pytest.mark.parametrize("source,data", [
+    ("indexing", {"articles_published": 10, "articles_in_search": 9, "articles_not_in_search_14d": 5}),
+    ("indexing", {"articles_in_search": 9, "pages_in_search": 3}),
+    ("search", {"impressions": 0, "avg_position": 3.0}),
+])
+def test_cross_checks_between_numbers(db, web, gw, source, data):
+    sign_in(web)
+    with pytest.raises(sh.MetricError):
+        rec(db, client_id(db), source, data)
 
 
 def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):

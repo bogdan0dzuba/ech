@@ -1,8 +1,8 @@
 """Числа здоровья сайта: таблица site_metric (Issue #114).
 
 Только создание таблицы (расширяющая). На проде не применять до копии вне сервера и проверки восстановления (#18).
-Другие открытые ветки тоже ссылаются на 0018 (0019 в PR 273, 0021 в ветке финансов): перед слиянием пересобрать
-ветку на main и выставить down_revision на текущую голову.
+Другие открытые PR тоже ссылаются на 0018 (0019 в PR 273, 0020 в PR 277, 0021 в PR 281): влитый вторым и далее
+пересобирается на main, down_revision выставляется на текущую голову, CI повторяется.
 
 Revision ID: 0022
 Revises: 0018
@@ -34,6 +34,7 @@ def upgrade() -> None:
     sa.CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name='ck_site_metric_source'),
     sa.CheckConstraint("status IN ('ok', 'error')", name='ck_site_metric_status'),
     sa.CheckConstraint("status = 'ok' OR error IS NOT NULL", name='ck_site_metric_error_code'),
+    sa.CheckConstraint("status = 'error' OR data IS NOT NULL", name='ck_site_metric_ok_data'),
     sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('client_id', 'source')
     )

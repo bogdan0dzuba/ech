@@ -13,7 +13,6 @@
 """
 import logging
 import math
-import re
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -59,12 +58,12 @@ SOURCES = {
         "fresh_days": 3,
         "needs": "metrika",
         "metrics": [
-            ("visits", "Визиты", "шт.", True, 0, 10**12),
+            ("visits", "Визиты на сайт (все источники)", "шт.", True, 0, 10**12),
             ("goal_reaches", "Достижения целей", "шт.", True, 0, 10**12),
         ],
     },
     "speed": {
-        "title": "Скорость страниц",
+        "title": "Скорость главной страницы",
         "origin": "Google PageSpeed Insights",
         "fresh_days": 14,  # сбор раз в неделю
         "needs": None,
@@ -77,8 +76,12 @@ SOURCES = {
     },
 }
 MAX_ERROR = 32
-ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+# Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
+# кусок токена, кода подтверждения, секрета приложения) превращается в «error».
+ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
+                         "quota_exceeded", "not_found", "forbidden"})
 PROBE_FRESH_DAYS = 14
+PERIOD_LAG_DAYS = 4  # данные Вебмастера и Метрики приходят с задержкой (SEO-INTEGRATIONS, раздел 7)
 CONNECTION_FRESH_DAYS = 3  # ежедневная проверка живости токена (token_health)
 FIXED_TITLES = {
     "probe": "Проверка сайта",
@@ -123,74 +126,114 @@ def _clean(source: str, data: dict) -> dict:
 FUTURE_SLACK = timedelta(minutes=5)
 
 
+def norm_subject(value: str) -> str:
+    """Один вид записи объекта и при записи, и при чтении: без пробелов и косой черты на конце, в нижнем регистре."""
+    return value.strip().rstrip("/").lower()
+
+
 def subject_of(source: str, site: Site) -> str | None:
     """К чему относятся числа: сайт Вебмастера, счетчик Метрики или адрес сайта. Сменился объект: числа прежнего
     не показываются для нового (docs/CABINET.md). None = объект не выбран."""
     needs = SOURCES[source]["needs"]
     if needs == "webmaster":
-        return site.webmaster_host_id or None
+        return norm_subject(site.webmaster_host_id) if site.webmaster_host_id else None
     if needs == "metrika":
         return str(site.metrika_counter_id) if site.metrika_counter_id else None
-    return site.url.rstrip("/").lower()
+    return norm_subject(site.url)
+
+
+def _check_time(value: datetime | None, moment: datetime, slack: timedelta) -> None:
+    if value is None:
+        return
+    if value.tzinfo is None:
+        raise MetricError("naive_time")  # время без пояса база положила бы по настройке сессии
+    if value > moment + slack:
+        raise MetricError("future_date")
+
+
+def _check_consistency(source: str, c: dict) -> None:
+    def num(key):
+        return c.get(key)
+
+    if source == "indexing":
+        pub, found, late, pages = (num("articles_published"), num("articles_in_search"),
+                                   num("articles_not_in_search_14d"), num("pages_in_search"))
+        if pub is not None and found is not None and found > pub:
+            raise MetricError("inconsistent")
+        if pub is not None and late is not None and late > pub:
+            raise MetricError("inconsistent")
+        if pub is not None and found is not None and late is not None and found + late > pub:
+            raise MetricError("inconsistent")
+        if pages is not None and found is not None and pages < found:
+            raise MetricError("inconsistent")
+    if source == "search":
+        shows, clicks, pos = num("impressions"), num("clicks"), num("avg_position")
+        if shows is not None and clicks is not None and clicks > shows:
+            raise MetricError("inconsistent")
+        if shows == 0 and pos is not None:
+            raise MetricError("inconsistent")  # позиции без показов не бывает
 
 
 def record(db: Session, client_id, source: str, subject: str, data: dict, period_from: datetime | None = None,
-           period_to: datetime | None = None, fetched_at: datetime | None = None) -> None:
+           period_to: datetime | None = None, fetched_at: datetime | None = None) -> bool:
     """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент.
-    subject: объект измерения, см. subject_of. Более старая запись не затирает более новую."""
+
+    subject: объект измерения (см. subject_of), приводится к общему виду. Время только с поясом. Возвращает False,
+    если запись не легла, потому что в базе уже более новая: сборщик об этом должен знать."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
-    if not isinstance(subject, str) or not subject or len(subject) > 300:
+    if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
         raise MetricError("bad_subject")
     clean = _clean(source, data)
     if all(v is None for v in clean.values()):
         raise MetricError("no_numbers")  # пустая запись не «свежие данные»
-    if source == "indexing":
-        pub, late = clean.get("articles_published"), clean.get("articles_not_in_search_14d")
-        if pub is not None and late is not None and late > pub:
-            raise MetricError("inconsistent")
+    _check_consistency(source, clean)
     moment = now()
-    if (fetched_at and _aware(fetched_at) > moment + FUTURE_SLACK) or (
-            period_to and _aware(period_to) > moment + timedelta(days=1)):
-        raise MetricError("future_date")
-    if source == "indexing":
-        pub, found = clean.get("articles_published"), clean.get("articles_in_search")
-        if pub is not None and found is not None and found > pub:
-            raise MetricError("inconsistent")
-    if source == "search":
-        shows, clicks = clean.get("impressions"), clean.get("clicks")
-        if shows is not None and clicks is not None and clicks > shows:
-            raise MetricError("inconsistent")
+    _check_time(fetched_at, moment, FUTURE_SLACK)
+    _check_time(period_to, moment, timedelta(days=1))
+    _check_time(period_from, moment, timedelta(days=1))
     if period_from and period_to and period_from > period_to:
         raise MetricError("bad_period")
-    values = {"client_id": client_id, "source": source, "subject": subject, "status": "ok", "data": clean,
-              "period_from": period_from, "period_to": period_to, "fetched_at": fetched_at or moment, "error": None}
-    stmt = insert(SiteMetric).values(**values)
-    db.execute(stmt.on_conflict_do_update(
+    stamp = fetched_at or moment
+    values = {"client_id": client_id, "source": source, "subject": norm_subject(subject), "status": "ok",
+              "data": clean, "period_from": period_from, "period_to": period_to, "fetched_at": stamp, "error": None}
+    result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
         set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
-        where=SiteMetric.fetched_at <= values["fetched_at"]))
+        where=SiteMetric.fetched_at <= stamp).returning(SiteMetric.client_id))
+    written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
     db.commit()
+    return written
 
 
-def record_error(db: Session, client_id, source: str, subject: str, code: str) -> None:
+def record_error(db: Session, client_id, source: str, subject: str, code: str,
+                 started_at: datetime | None = None) -> bool:
     """Сбор не удался: прежние числа и их дата остаются (если объект измерения тот же), строка получает статус error
-    с кодом (не текстом Яндекса)."""
+    с кодом из закрытого списка ERROR_CODES (иное становится «error»). started_at: когда начался прогон сборщика;
+    сбой более старого прогона, чем уже записанные числа, не перекрывает их. Возвращает False, если запись не легла."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
-    if not isinstance(subject, str) or not subject or len(subject) > 300:
+    if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
         raise MetricError("bad_subject")
-    # только короткий код из белого вида: текст исключения или кусок токена кодом не станет
-    code = code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else "error"
-    values = {"client_id": client_id, "source": source, "subject": subject, "status": "error", "error": code,
-              "fetched_at": now()}
-    same = SiteMetric.subject == subject
-    db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
+    code = code if isinstance(code, str) and code in ERROR_CODES else "error"
+    moment = now()
+    _check_time(started_at, moment, FUTURE_SLACK)
+    stamp = started_at or moment
+    subj = norm_subject(subject)
+    values = {"client_id": client_id, "source": source, "subject": subj, "status": "error", "error": code,
+              "fetched_at": stamp}
+    same = SiteMetric.subject == subj
+    result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
-        set_={"status": "error", "error": code, "subject": subject,
+        set_={"status": "error", "error": code, "subject": subj,
               "data": case((same, SiteMetric.data), else_=None),  # объект сменился: прежние числа не его
-              "fetched_at": case((same, SiteMetric.fetched_at), else_=now())}))
+              "period_from": case((same, SiteMetric.period_from), else_=None),
+              "period_to": case((same, SiteMetric.period_to), else_=None),
+              "fetched_at": case((same, SiteMetric.fetched_at), else_=stamp)},
+        where=SiteMetric.fetched_at <= stamp).returning(SiteMetric.client_id))
+    written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
     db.commit()
+    return written
 
 
 # ---------- ответ ----------
@@ -261,12 +304,17 @@ def _connection_source(conn) -> dict:
     if conn.status == "needs_action":
         return _source("connection", title, origin, "action_required", reason=conn.reason or "unknown",
                        observed_at=_iso(conn.checked_at))
-    stale = conn.checked_at is not None and _old(conn.checked_at, CONNECTION_FRESH_DAYS)
-    status = "stale" if stale else ("ok" if conn.checked_at else "pending")
-    return _source("connection", title, origin, status, reason=None if conn.checked_at else "not_checked_yet",
-                   observed_at=_iso(conn.checked_at),
-                   items=[{"key": "access", "label": "Доступ к Метрике и Вебмастеру", "value": None,
-                           "text": "Подключено", "unit": ""}])
+    item = [{"key": "access", "label": "Доступ к Метрике и Вебмастеру", "value": None, "text": "Подключено",
+             "unit": ""}]
+    if conn.checked_at is None:
+        return _source("connection", title, origin, "no_data", reason="not_checked_yet", items=item)
+    if conn.check_result not in (None, "ok", "expiring"):
+        # последняя проверка не удалась (сеть, Яндекс, наш сбой): «работает» не утверждаем, статус клиента не менялся
+        return _source("connection", title, origin, "error", reason="last_check_failed",
+                       observed_at=_iso(conn.checked_at))
+    stale = _old(conn.checked_at, CONNECTION_FRESH_DAYS)
+    return _source("connection", title, origin, "stale" if stale else "ok", observed_at=_iso(conn.checked_at),
+                   items=item)
 
 
 def _webmaster_source(site: Site | None, conn) -> dict:
@@ -336,8 +384,10 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) ->
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
     if row.status == "error":
         return _source(key, title, origin, "error", reason=row.error or "error", **common)
-    status = "stale" if _old(row.fetched_at, spec["fresh_days"]) else "ok"
-    return _source(key, title, origin, status, **common)
+    # устарели и сами сборы, и данные: период, закончившийся давно, не «свежий» даже при недавнем сборе
+    old = _old(row.fetched_at, spec["fresh_days"]) or (
+        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+    return _source(key, title, origin, "stale" if old else "ok", **common)
 
 
 def build(db: Session, client_id) -> dict:

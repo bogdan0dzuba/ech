@@ -98,6 +98,14 @@ describe("Подписи здоровья сайта", () => {
     expect(reasonText({ status: "ok", reason: null })).toBeNull();
     expect(reasonText({ status: "no_data", reason: "weird" })).toBeNull();
   });
+  it("причины сервера названы простыми словами, сбор не обещается", () => {
+    for (const reason of ["subject_changed", "no_numbers", "data_unreadable", "last_check_failed", "not_collected_yet"]) {
+      expect(reasonText({ status: "no_data", reason })).toBeTruthy();
+    }
+    expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
+    expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).not.toMatch(/по расписанию/);
+    expect(reasonText({ status: "stale", reason: null })).toMatch(/давно не обновлялись/);
+  });
   it("ссылка на интеграции только там, где клиент может что-то сделать", () => {
     expect(needsConnectLink({ status: "action_required", reason: "refresh_rejected" })).toBe(true);
     expect(needsConnectLink({ status: "no_data", reason: "host_not_selected" })).toBe(true);
@@ -111,15 +119,23 @@ describe("normalizeSiteHealth", () => {
     const h = normalizeSiteHealth({
       generated_at: "x",
       site: null,
-      sources: [{ key: "k", title: "T", origin: "O", status: "great", items: [{ key: "a", label: "A", value: "5", text: null, unit: "" }, { key: "b", label: "B", value: NaN }] }],
+      sources: [{ key: "k", title: "T", origin: "O", status: "ok", items: [{ key: "a", label: "A", value: "5", text: null, unit: "" }, { key: "b", label: "B", value: NaN }] }],
     });
-    expect(h.sources[0].status).toBe("no_data");
     expect(h.sources[0].items.map((i) => i.value)).toEqual([null, null]);
     expect(h.site).toBeNull();
   });
   it("без списка источников это ошибка ответа", () => {
     expect(() => normalizeSiteHealth({ generated_at: "x" })).toThrow();
     expect(() => normalizeSiteHealth(null)).toThrow();
+  });
+  it("битый элемент не роняет страницу, остальные источники остаются", () => {
+    const h = normalizeSiteHealth({ generated_at: "x", site: null, sources: [null, 5, { key: "a", title: "A", origin: "O", status: "ok", items: [null, { key: "i", label: "I", value: 3 }] }] });
+    expect(h.sources.length).toBe(1);
+    expect(h.sources[0].items.map((i) => i.value)).toEqual([3]);
+  });
+  it("неизвестный статус: числа и дата рядом с «Нет данных» не показываются", () => {
+    const h = normalizeSiteHealth({ generated_at: "x", site: null, sources: [{ key: "a", title: "A", origin: "O", status: "great", observed_at: "2026-12-01T00:00:00Z", items: [{ key: "i", label: "I", value: 3 }] }] });
+    expect(h.sources[0]).toMatchObject({ status: "no_data", observed_at: null, items: [] });
   });
   it("копирует только известные поля: лишнее (токен) не доходит до экрана", () => {
     const h = normalizeSiteHealth({

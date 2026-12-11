@@ -789,7 +789,7 @@ export const scenarios = {
     check(await search.getByText("Данные свежие").isVisible(), "Вебмастер при сбое Метрики виден");
     check(await search.getByText(/Источник: Яндекс Вебмастер/).isVisible(), "у источника есть происхождение");
     check(await search.getByText(/Данные на 04\.12\.2026/).isVisible(), "у данных есть дата");
-    const speed = page.getByRole("article", { name: "Скорость страниц" });
+    const speed = page.getByRole("article", { name: "Скорость главной страницы" });
     check(await speed.getByText("Нет данных").first().isVisible(), "скорость: нет данных, не ноль");
     check(await page.getByText(/позиции не обещаем/).isVisible(), "нет обещаний позиций");
     await noOverflow("здоровье сайта");
@@ -811,7 +811,7 @@ export const scenarios = {
     await probe.waitFor();
     check(await probe.getByText(/Адрес сайта не указан/).isVisible(), "без сайта причина названа");
     check(await probe.getByRole("link", { name: /Интеграции/ }).isVisible(), "ссылка на интеграции");
-    check((await page.getByRole("article", { name: "Подключение Яндекса" }).getByText("Идет проверка").isVisible()), "подключение показано независимо от сайта");
+    check((await page.getByRole("article", { name: "Подключение Яндекса" }).getByText("Нет данных").first().isVisible()), "подключение показано независимо от сайта");
     await noOverflow("здоровье без сайта");
     await noYo("здоровье без сайта");
     await shot("39-site-health-empty");

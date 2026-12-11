@@ -232,7 +232,7 @@ const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"]
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
-function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null): SiteHealth {
+function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
   const src = (key: string, title: string, origin: string, status: SiteHealth["sources"][number]["status"], over: Partial<SiteHealth["sources"][number]> = {}) => ({
     key, title, origin, status, reason: null, note: null, observed_at: null, period: null, items: [], ...over,
@@ -246,12 +246,12 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
       sources: [
         miss("probe", "Проверка сайта", "Проба Echo AI"),
         // как у сервера: подключение показывается независимо от сайта, ежедневной проверки еще не было
-        src("connection", "Подключение Яндекса", "Echo AI", "pending", { reason: "not_checked_yet", items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
+        src("connection", "Подключение Яндекса", "Echo AI", "no_data", { reason: "not_checked_yet", items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
         miss("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер"),
         miss("indexing", "Индексация статей", "Яндекс Вебмастер"),
         miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),
         miss("goals", "Цели и визиты", "Яндекс Метрика"),
-        miss("speed", "Скорость страниц", "Google PageSpeed Insights"),
+        miss("speed", "Скорость главной страницы", "Google PageSpeed Insights"),
       ],
     };
   }
@@ -269,7 +269,9 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             items: [item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился")],
           })
         : src("probe", "Проверка сайта", "Проба Echo AI", "no_data", { reason: "not_checked_yet" }),
-      expired
+      state_conn === "revoked"
+        ? src("connection", "Подключение Яндекса", "Echo AI", "not_connected")
+        : expired
         ? src("connection", "Подключение Яндекса", "Echo AI", "action_required", { reason: "refresh_rejected", observed_at: NOW })
         : src("connection", "Подключение Яндекса", "Echo AI", "ok", { observed_at: NOW, items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
       src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
@@ -290,7 +292,7 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
         period,
         items: [item("visits", "Визиты", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
       }),
-      src("speed", "Скорость страниц", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
+      src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };
 }
@@ -642,7 +644,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteHealth() {
       need();
       await delay(150);
-      return healthFor(state.scenario, state.site, state.probe);
+      return healthFor(state.scenario, state.site, state.probe, state.connection.status);
     },
     async revokeYandex() {
       need();

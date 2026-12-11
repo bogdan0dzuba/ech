@@ -359,24 +359,25 @@ const finiteOrNull = (v: unknown): number | null => (typeof v === "number" && Nu
 export function normalizeSiteHealth(raw: unknown): SiteHealth {
   const r = asObj(raw);
   if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
-  const sources: HealthSource[] = r.sources.map((x) => {
-    const o = asObj(x);
-    const period = o.period && typeof o.period === "object" ? (o.period as Record<string, unknown>) : null;
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  // Битый элемент пропускается, а не роняет всю страницу: остальные источники остаются.
+  const sources: HealthSource[] = r.sources.filter(isObj).map((o) => {
+    const period = isObj(o.period) ? o.period : null;
+    const known = HEALTH_STATUSES.includes(o.status as HealthStatus);
     return {
       key: str(o.key),
       title: str(o.title),
       origin: str(o.origin),
-      status: HEALTH_STATUSES.includes(o.status as HealthStatus) ? (o.status as HealthStatus) : "no_data",
+      status: known ? (o.status as HealthStatus) : "no_data",
       reason: strOrNull(o.reason),
       note: strOrNull(o.note),
-      observed_at: strOrNull(o.observed_at),
-      period: period && typeof period.from === "string" && typeof period.to === "string" ? { from: period.from, to: period.to } : null,
-      items: Array.isArray(o.items)
-        ? o.items.map((i) => {
-            const it = asObj(i);
-            return { key: str(it.key), label: str(it.label), value: finiteOrNull(it.value), text: strOrNull(it.text), unit: str(it.unit) };
-          })
-        : [],
+      observed_at: known ? strOrNull(o.observed_at) : null,
+      period: known && period && typeof period.from === "string" && typeof period.to === "string" ? { from: period.from, to: period.to } : null,
+      // неизвестный статус: числа не показываем рядом с «Нет данных»
+      items:
+        known && Array.isArray(o.items)
+          ? o.items.filter(isObj).map((it) => ({ key: str(it.key), label: str(it.label), value: finiteOrNull(it.value), text: strOrNull(it.text), unit: str(it.unit) }))
+          : [],
     };
   });
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };

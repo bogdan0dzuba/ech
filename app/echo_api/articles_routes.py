@@ -28,7 +28,12 @@ def _error(code: str, status: int) -> JSONResponse:
 
 
 class _Blocks(HTMLParser):
-    """HTML статьи в блоки h2, h3, p, ul без разметки. Прочие теги дают текст абзаца, скрипты и стили отбрасываются."""
+    """HTML статьи в блоки h2, h3, p, ul без разметки. Прочие теги дают текст абзаца, скрипты и стили отбрасываются.
+
+    Вложенные списки и абзацы внутри пунктов сводятся в один плоский список верхнего уровня в порядке чтения:
+    текст не теряется (клиент согласует версию целиком)."""
+
+    BLOCK_TAGS = ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -36,6 +41,7 @@ class _Blocks(HTMLParser):
         self._kind: str | None = None
         self._buf: list[str] = []
         self._list: list[str] | None = None
+        self._depth = 0  # глубина вложенности ul и ol
         self._skip = 0
 
     def _flush(self):
@@ -44,45 +50,51 @@ class _Blocks(HTMLParser):
         kind, self._kind = self._kind, None
         if not text:
             return
-        if kind == "li":
-            if self._list is not None:
-                self._list.append(text)
-            return
-        self.blocks.append({"type": kind or "p", "text": text})
+        if self._depth > 0 and self._list is not None:
+            self._list.append(text)  # любой текст внутри списка, в том числе после вложенного, остается пунктом
+        else:
+            self.blocks.append({"type": "p" if kind in (None, "li") else kind, "text": text})
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self._skip += 1
-        elif tag in ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th"):
+        elif tag in self.BLOCK_TAGS:
             self._flush()
             self._kind = {"h1": "h2", "h2": "h2", "h3": "h3", "h4": "h3", "li": "li"}.get(tag, "p")
         elif tag in ("ul", "ol"):
             self._flush()
-            self._list = []
+            if self._depth == 0:
+                self._list = []
+            self._depth += 1
         elif tag == "br":
             self._buf.append(" ")
 
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
             self._skip = max(0, self._skip - 1)
-        elif tag in ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th"):
+        elif tag in self.BLOCK_TAGS:
             self._flush()
-        elif tag in ("ul", "ol"):
+        elif tag in ("ul", "ol") and self._depth > 0:
             self._flush()
-            if self._list:
-                self.blocks.append({"type": "ul", "text": self._list})
-            self._list = None
+            self._depth -= 1
+            if self._depth == 0:
+                if self._list:
+                    self.blocks.append({"type": "ul", "text": self._list})
+                self._list = None
 
     def handle_data(self, data):
         if self._skip:
             return
         if self._kind is None:
-            self._kind = "p"
+            self._kind = "li" if self._depth > 0 else "p"
         self._buf.append(data)
 
     def close(self):
         super().close()
         self._flush()
+        if self._depth > 0 and self._list:  # список не закрыт в HTML: текст все равно показываем
+            self.blocks.append({"type": "ul", "text": self._list})
+            self._list, self._depth = None, 0
 
 
 def blocks_of(html: str) -> list[dict]:
@@ -169,13 +181,17 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
 class Decision(BaseModel):
     decision: Literal["approve", "request_revision", "reject"]
     comment: StrictStr | None = None
-    content_sha256: StrictStr | None = None  # необязательно: версия, которую видел клиент (карточка отдает ее же)
+    content_sha256: StrictStr | None = None  # версия, которую видел клиент (карточка отдает ее же); обязательна
 
 
 @router.post("/{article_id}/decision")
 def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Согласовать, попросить правки или отклонить. Ответ: карточка статьи. Решение владельца клиента."""
+    if not body.content_sha256:
+        return _error("version_required", 400)  # решение только по версии, которую клиент видел
     comment = (body.comment or "").strip()
+    if "\x00" in comment:
+        return _error("invalid_comment", 400)  # PostgreSQL не хранит NUL: без проверки был бы 500
     if body.decision != "approve" and not comment:
         return _error("comment_required", 400)
     if len(comment) > MAX_COMMENT:
@@ -183,7 +199,7 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)
-    if body.content_sha256 is not None and body.content_sha256 != art.content_sha256:
+    if body.content_sha256 != art.content_sha256:
         return _error("stale_version", 409)  # текст изменился, пока клиент читал: сначала открыть новую версию
     moment = now()
     common = dict(user_id=cur.user.id, role="client", now=moment)
@@ -191,15 +207,18 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         if art.status == "approved" and art.approved_sha256 == art.content_sha256:
             done = True  # повтор нажатия: согласовано, ничего не меняем
         else:
-            done = content.approve_article(db, cur.client.id, art.id, art.content_sha256, **common)
+            done = content.approve_article(db, cur.client.id, art.id, body.content_sha256, **common)
     elif body.decision == "request_revision":
-        done = content.request_revision(db, cur.client.id, art.id, comment, expected_sha256=art.content_sha256,
+        done = content.request_revision(db, cur.client.id, art.id, comment, expected_sha256=body.content_sha256,
                                         **common)
     else:
-        done = content.reject_article(db, cur.client.id, art.id, comment, expected_sha256=art.content_sha256,
+        done = content.reject_article(db, cur.client.id, art.id, comment, expected_sha256=body.content_sha256,
                                       **common)
     if not done:
         db.rollback()
+        db.refresh(art)
+        if art.content_sha256 != body.content_sha256:  # импорт подменил текст между проверкой и записью
+            return _error("stale_version", 409)
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)

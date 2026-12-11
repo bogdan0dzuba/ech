@@ -8,6 +8,10 @@ import {
   type AdminUser,
   type Api,
   type ArticleDecision,
+  type AuditEntry,
+  type AuditPage,
+  type AuditQuery,
+  type AuditValue,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -187,6 +191,21 @@ export function normalizeSignup(raw: unknown): SignupSettings {
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
     fresh_until: strOrNull(r.fresh_until),
   };
+}
+
+const auditValue = (v: unknown): AuditValue => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null);
+export function normalizeAuditEntry(raw: unknown): AuditEntry {
+  const r = asObj(raw);
+  const detail: AuditEntry["detail"] = {};
+  if (r.detail && typeof r.detail === "object") {
+    for (const [k, v] of Object.entries(r.detail as Record<string, unknown>)) detail[k] = Array.isArray(v) ? v.map(auditValue) : auditValue(v);
+  }
+  return { id: reqId(r.id), at: str(r.at), actor_role: str(r.actor_role), actor_name: strOrNull(r.actor_name), action: str(r.action), object_id: str(r.object_id), detail };
+}
+export function normalizeAuditPage(raw: unknown): AuditPage {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return { items: r.items.map(normalizeAuditEntry), next_before: strOrNull(r.next_before) };
 }
 
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
@@ -377,6 +396,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeNotifyChat(await must<unknown>("PATCH", `/api/notify/telegram/chats/${encodeURIComponent(id)}`, patch)),
     notifyUnlinkChat: async (id: string) => {
       await call("DELETE", `/api/notify/telegram/chats/${encodeURIComponent(id)}`);
+    },
+    listAudit: async (q: AuditQuery = {}) => {
+      const p = new URLSearchParams();
+      if (q.before) p.set("before", q.before);
+      if (q.action) p.set("action", q.action);
+      const qs = p.toString();
+      return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
     },
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),

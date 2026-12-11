@@ -356,6 +356,28 @@ export interface SignupSettings {
 }
 
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
+/** Журнал действий админки (GET /api/admin/audit, раздел audit). detail: только короткие значения, секретов и логинов нет. */
+export type AuditValue = string | number | boolean | null;
+export interface AuditEntry {
+  id: string;
+  at: string;
+  actor_role: string;
+  /** Имя того, кто выполнил действие. null: система или пользователь удален. */
+  actor_name: string | null;
+  action: string;
+  object_id: string;
+  detail: Record<string, AuditValue | AuditValue[]>;
+}
+export interface AuditPage {
+  items: AuditEntry[];
+  /** id, с которого просить следующую страницу (более старые записи). null: больше нет. */
+  next_before: string | null;
+}
+export interface AuditQuery {
+  before?: string;
+  action?: string;
+}
+
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
@@ -411,6 +433,8 @@ export interface Api {
   notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat>;
   /** DELETE /api/notify/telegram/chats/{id}: отвязать. В чат ничего не пишется. */
   notifyUnlinkChat(id: string): Promise<void>;
+  /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
+  listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

@@ -121,7 +121,8 @@ def _call(c, route, headers=H):
 
 
 ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
-              ("/api/admin/telegram-bot", "GET")}  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
+              ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
+              ("/api/admin/audit", "GET")}  # журнал: раздел «Журнал действий» (Issue #191)
 SUPER_ONLY = {
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
@@ -132,7 +133,7 @@ SUPER_ONLY = {
 }
 
 
-def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys",)):
+def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit")):
     """Обычный admin (не super_admin): вошел клиентом, роль выдана в базе."""
     c = client_user(gw, uid, login)
     db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = :u"), {"u": uid})
@@ -609,7 +610,7 @@ def test_route_matrix_plain_admin_role(admin, db, gw):
     уточняет 48)."""
     db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
     db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) "
-                    "SELECT id, 'ai_keys', now() FROM app_user"))
+                    "SELECT id, s, now() FROM app_user, unnest(ARRAY['ai_keys', 'audit']) AS s"))
     db.commit()
     for route in _admin_routes():
         r = _call(admin, route)

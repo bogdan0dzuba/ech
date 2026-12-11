@@ -6,12 +6,13 @@ import { ADMIN_NAV } from "../screens/Layout";
 import { Banner, EmptyState, InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import Audit from "./Audit";
 import NotifyBot from "./NotifyBot";
 import Team from "./Team";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
-// Экраны с данными добавляются вместе с серверными задачами #66 (пользователи), #67-#69 (финансы).
+// Финансы пока заглушка: серверной части нет (docs/AUDIT-CABINETS.md).
 
 interface Plan {
   path: string;
@@ -30,15 +31,7 @@ export const ADMIN_SCREENS: Plan[] = [
     title: "Финансы",
     sub: "Остатки по счетам, ДДС текущего месяца, очередь «Разметить», дата последней выписки.",
     planned: ["ДДС за месяц, квартал, год", "Приходы по клиентам", "Операции и разметка", "Загрузка выписок: предпросмотр, дубли, сверка остатка", "Счета, категории, правила контрагентов"],
-    needs: "серверная часть финансов (схема finance, задачи #67 и #68)",
-  },
-  {
-    path: "audit",
-    section: "audit",
-    title: "Журнал действий",
-    sub: "Кто, что, было и стало, когда. Без паролей и содержимого выписок.",
-    planned: ["Входы админов", "Смена ролей", "Загрузки и правки финансов"],
-    needs: "серверная часть журнала (audit_log, задача #65)",
+    needs: "серверная часть финансов (схема, импорт выписок)",
   },
 ];
 
@@ -126,6 +119,14 @@ export default function AdminApp() {
         <Route path="ai-keys" element={<AiKeysRoute />} />
         <Route path="telegram-bot" element={<NotifyBotRoute />} />
       </Route>
+      <Route
+        path="audit/*"
+        element={
+          <Gate section="audit">
+            <Audit />
+          </Gate>
+        }
+      />
       <Route path="team" element={<TeamRoute />} />
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       {ADMIN_SCREENS.map((p) => (

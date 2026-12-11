@@ -74,13 +74,14 @@ snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
   done < "$dest/requirements.lock"
   [[ "$(<"$dest/requirements.lock")" == *'--hash=sha256:'* ]] || die "в requirements.lock нет хэшей"
 }
-# Статьи релиза (content/<клиент>/<ГГГГ-ММ>[/channels]/*.md) копируются в каталог root, состав проверяется до копирования
-# (быстрый отказ) и после (обязательная проверка снимка: источник пишет echo-deploy, возможна гонка, как у snapshot_api):
-# только обычные файлы *.md и каталоги нужной формы, без ссылок, не больше 5000 файлов и 1 МБ на файл. Шаблон имен тот же,
-# что в deploy.yml (find -regex). Доверие к содержимому равно доверию к каналу echo-deploy: снимок защищает от правки во
-# время импорта, но не доказывает происхождение; происхождение (релиз равен вершине main) проверяет workflow «Запуск API».
+# Статьи релиза (content/<клиент>/<ГГГГ-ММ>[/channels]/*.md). Каталог релиза пишет echo-deploy, поэтому root его содержимому
+# не доверяет: копирование делает НЕПРИВИЛЕГИРОВАННЫЙ пользователь nobody в закрытый каталог (подмена content ссылкой на
+# каталог root ничего не отдаст: у nobody нет прав), состав проверяется уже в копии, и только после проверки копия
+# переходит root и открывается для чтения пользователю echo. Допустимо: каталоги и обычные файлы *.md по шаблону имен
+# (тот же, что в deploy.yml, find -regex), без ссылок и жестких ссылок, не больше 5000 файлов, 1 МБ на файл и 50 МБ всего.
+# Доверие к тексту равно доверию к каналу echo-deploy; происхождение (релиз равен вершине main) проверяет workflow.
 check_content_tree() {  # check_content_tree DIR
-  local d=$1 t rel n=0
+  local d=$1 t rel n=0 size
   [[ -d $d && ! -L $d ]] || die "в релизе нет каталога content"
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
@@ -92,13 +93,21 @@ check_content_tree() {  # check_content_tree DIR
   done < <(find "$d" -mindepth 1 -printf '%y %P\0')
   [[ $n -le 5000 ]] || die "content: больше 5000 файлов"
   [[ -z "$(find "$d" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
+  [[ -z "$(find "$d" -type f -links +1 -print -quit)" ]] || die "content: жесткая ссылка"
+  size=$(du -sb "$d" | cut -f1)
+  [[ "$size" =~ ^[0-9]+$ && $size -le 52428800 ]] || die "content: больше 50 МБ"
 }
-snapshot_content() {  # snapshot_content SRC DEST
-  local src=$1 dest=$2
-  check_content_tree "$src"
-  mkdir -p "$dest"
-  tar -C "$src" -cf - . | tar -C "$dest" --no-same-owner --no-same-permissions -xf -
-  chown -R root:root "$dest"; chmod -R u+rwX,go+rX,go-w "$dest"
+snapshot_content() {  # snapshot_content SRC DEST; DEST создается здесь, каталог выше должен быть доступен nobody (режим 711)
+  local src=$1 dest=$2 nb
+  [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
+  [[ ! -e $dest ]] || die "каталог снимка уже есть"
+  nb=$(id -gn nobody)
+  install -d -m 0700 -o nobody -g "$nb" "$dest"
+  runuser -u nobody -- tar -C "$src" -cf - . | runuser -u nobody -- tar -C "$dest" --no-same-owner --no-same-permissions -xf - \
+    || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
+  check_content_tree "$dest"
+  chown -R -h root:root "$dest"
+  find "$dest" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
   check_content_tree "$dest"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
@@ -223,9 +232,10 @@ case "$cmd" in
     # Только текущий релиз: импорт старого релиза вернул бы в базу прежний текст статей и снял согласование новой версии.
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "импорт возможен только из текущего релиза (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
-    run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -q '(head)' || die "миграции не на head: сначала migrate $sha"
+    heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
+    [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $sha"
     work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
-    chmod 755 "$work"
+    chmod 711 "$work"   # nobody проходит к своему каталогу снимка, но не видит список
     snapshot_content "$ROOT/releases/$sha/content" "$work/content"
     # Вывод идет в файл, а потом в канал: обрыв SSH (SIGPIPE) не должен убить импорт на середине отчета.
     trap '' PIPE

@@ -2,13 +2,15 @@
 
 ВНИМАНИЕ: подписи кнопок и порядок шагов взяты из help.tilda.cc/cms-feeds, вживую НЕ проверены (тестового проекта еще нет).
 Все подписи лежат в LABELS, чтобы после проверки на тестовом проекте поправить их в одном месте.
-Сессия соавтора хранится в файле storage_state ВНЕ репозитория (путь из TILDA_STORAGE_STATE, права 0600).
+Сессия соавтора хранится ЗАШИФРОВАННОЙ в файле ВНЕ репозитория (путь из TILDA_STORAGE_STATE, права 0600, tilda_session.py).
+Открытого storage_state на диске нет: Playwright получает словарь из памяти. Блокировку учетки держит вызывающий (TildaPublisher).
 Логин и пароль в скрипте не используются: вход делает человек командой `login` (почта, код, капча), робот их не проходит.
 """
 import re
 from pathlib import Path
 
-from .tilda import DriverError, InterfaceChanged, PostRef, SessionExpired
+from .tilda import DriverError, InterfaceChanged, PostRef, SessionExpired, SetupError
+from .tilda_session import SessionFileError, read_state, write_state
 
 LABELS = {
     "more": re.compile(r"^(Ещ[её]|More)$", re.I),
@@ -29,12 +31,14 @@ class PlaywrightTildaDriver:
                  executable_path: str | None = None):
         from playwright.sync_api import sync_playwright  # лениво
 
-        if not storage_state.exists():
-            raise SessionExpired("нет файла сессии: нужен ручной вход (команда login)")
+        try:
+            state = read_state(storage_state)
+        except SessionFileError as e:
+            raise (SessionExpired(str(e)) if e.needs_login else SetupError(str(e))) from None
         self._pw = sync_playwright().start()
         try:
             self._browser = self._pw.chromium.launch(headless=headless, executable_path=executable_path)
-            self._ctx = ctx = self._browser.new_context(storage_state=str(storage_state))
+            self._ctx = ctx = self._browser.new_context(storage_state=state)
             ctx.set_default_timeout(STEP_TIMEOUT_MS)
             self._page = ctx.new_page()
         except Exception as e:
@@ -110,13 +114,14 @@ class PlaywrightTildaDriver:
         p.set_default_timeout(ACTION_TIMEOUT_MS)
         self._need(p.get_by_text(LABELS["done"]), "import_done")
 
+    session_save_error: str | None = None  # тип ошибки сохранения сессии, без текста
+
     def close(self) -> None:
         try:
-            try:  # обновленные куки сессии сохраняем, иначе вход слетает раньше срока
-                self._ctx.storage_state(path=str(self._storage_state))
-                self._storage_state.chmod(0o600)
-            except Exception:
-                pass
+            try:  # обновленные куки сессии сохраняем (зашифрованно), иначе вход слетает раньше срока
+                write_state(self._storage_state, self._ctx.storage_state())
+            except Exception as e:  # содержимое исключения не берем: в нем может быть путь или часть сессии
+                self.session_save_error = type(e).__name__
             self._browser.close()
         except Exception:
             pass
@@ -124,16 +129,14 @@ class PlaywrightTildaDriver:
             self._pw.stop()
 
 
-def interactive_login(login_url: str, storage_state: Path, executable_path: str | None = None) -> None:
+def interactive_login(login_url: str, storage_state: Path, lock, executable_path: str | None = None) -> None:
     """Открывает окно браузера: человек сам входит (почта, код, капча), затем нажимает Enter в консоли. Пароль скрипт не видит."""
     from playwright.sync_api import sync_playwright
 
-    storage_state.parent.mkdir(parents=True, exist_ok=True)
-    with sync_playwright() as pw:
+    with lock(), sync_playwright() as pw:  # пока человек входит, публикации не идут: учетка занята
         browser = pw.chromium.launch(headless=False, executable_path=executable_path)
         ctx = browser.new_context()
         ctx.new_page().goto(login_url)
         input("Войдите в Тильду учеткой Echo AI, затем нажмите Enter здесь: ")
-        ctx.storage_state(path=str(storage_state))
+        write_state(storage_state, ctx.storage_state())
         browser.close()
-    storage_state.chmod(0o600)

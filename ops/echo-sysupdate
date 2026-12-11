@@ -1,0 +1,263 @@
+#!/bin/bash
+# Автоматическое применение проверенных системных обновлений (решение 62, docs/SYSUPDATE.md).
+# Вызывается только как `sudo /opt/echo/bin/echo-ctl sysupdate-apply|sysupdate-check|sysupdate-status` (echo-ctl передает
+# сюда управление до своей блокировки) или владельцем от root. Ставит и обновляет ops/root-apply.sh.
+#   apply   проверить архив и токен из ~echo-deploy/sysupdate, снимок, root-apply.sh --from-sysupdate, проверка, откат при сбое
+#   check   те же проверки происхождения и root-apply.sh --dry-run; ничего не меняет, отметку не пишет
+#   status  включено ли, политика, последний примененный коммит, хвост журнала
+# Из архива исполняется только ops/root-apply.sh и только после проверки подписи GitHub; аргументы фиксированы.
+# Устойчивость к обрыву (приемка 2 PR 223, Б1): apply и check не зависят от SSH-канала: сигналы PIPE/HUP/INT/TERM
+# игнорируются, весь вывод идет в файл и печатается в конце; отметка «в работе» с путем снимка пишется до изменений,
+# и прерванный запуск (SIGKILL, перезагрузка) откатывается в начале следующего apply или check.
+set +x
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+INBOX=/home/echo-deploy/sysupdate
+POLICY=/etc/echo/sysupdate-policy
+OFF=/etc/echo/sysupdate.disabled
+STATE_DIR=/var/lib/echo-sysupdate
+STATE=$STATE_DIR/applied
+INPROGRESS=$STATE_DIR/inprogress
+BK_ROOT=/var/backups/echo-sysupdate
+VERIFY=/opt/echo/lib/sysupdate_verify.py
+LOGDIR=/var/log/echo
+LOG=$LOGDIR/sysupdate.log
+KEEP=10
+APPLY_TIMEOUT=900
+
+log() {
+  local line
+  line="$(date -u +%FT%TZ) $*"
+  printf '%s\n' "$line" >> "$LOG" || true
+  printf '%s\n' "$line" >&2 || true   # закрытый канал не должен останавливать скрипт
+  logger -t echo-sysupdate -- "$*" 2>/dev/null || true
+}
+die() { log "ОШИБКА: $*"; exit 1; }
+
+[[ $(id -u) -eq 0 ]] || { echo "нужен root" >&2; exit 1; }
+install -d -m 0750 -o root -g root "$LOGDIR"
+cmd=${1:-}
+[[ $# -eq 1 ]] || die "команды: apply | check | status (ровно один аргумент)"
+
+if [[ "$cmd" == status ]]; then
+  if [[ -e $OFF ]]; then echo "автоприменение: ВЫКЛЮЧЕНО владельцем ($OFF)"; else echo "автоприменение: включено"; fi
+  if [[ -f $POLICY ]]; then echo "политика: есть, $(sed -n 's/^workflow_ref=//p' "$POLICY")"; else echo "политика: НЕТ"; fi
+  if [[ -f $STATE ]]; then echo "применено: $(tr '\n' ' ' < "$STATE")"; else echo "применено: нет данных"; fi
+  if [[ -f $INPROGRESS ]]; then echo "ПРЕРВАННЫЙ ЗАПУСК: $(head -c 200 "$INPROGRESS") (снимок, время); в течение часа и при неизменных доступах его откатит следующий apply или check, иначе нужен владелец"; fi
+  echo "== журнал (последние 15 строк)"
+  tail -n 15 "$LOG" 2>/dev/null || echo "нет записей"
+  exit 0
+fi
+[[ "$cmd" == apply || "$cmd" == check ]] || die "команды: apply | check | status"
+trap '' PIPE HUP INT TERM   # обрыв SSH или отмена задания Actions не прерывают проверку, применение и откат
+
+[[ ! -e $OFF ]] || die "автоприменение выключено владельцем ($OFF); включить: rm $OFF"
+for d in /opt/echo /opt/echo/bin /opt/echo/lib /etc/echo; do
+  [[ -d "$d" && ! -L "$d" && $(stat -c '%u' "$d") == 0 && $(stat -c '%a' "$d") =~ ^[0-7][0-5][0-5]$ ]] || die "$d должен принадлежать root и быть закрыт для записи другим"
+done
+[[ -f $VERIFY && ! -L $VERIFY && $(stat -c '%u' "$VERIFY") == 0 ]] || die "нет $VERIFY (механизм установлен не полностью)"
+[[ -d $INBOX && ! -L $INBOX ]] || die "нет каталога $INBOX (workflow ничего не загрузил)"
+
+install -d -m 0700 -o root -g root /run/echo "$STATE_DIR" "$BK_ROOT"
+exec 7>/run/echo/echo-sysupdate.lock
+flock -w 600 7 || die "другое обновление еще выполняется"
+[[ ! -e $OFF ]] || die "автоприменение выключено владельцем ($OFF)"   # мог появиться, пока ждали блокировку
+
+work=$(mktemp -d "$BK_ROOT/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
+chmod 0700 "$work"
+mkdir -m 0700 "$work/in"
+# Весь дальнейший вывод (и root-apply.sh) в файл: запись в закрытый канал не убивает процессы. Печать в конце, без влияния на код.
+exec 3>&1
+exec >"$work/run.out" 2>&1
+# при любом выходе: копии архива и токена не храним (5 МБ на запуск), вывод печатаем
+trap 'rm -rf -- "$work/in" 2>/dev/null; cat "$work/run.out" >&3 2>/dev/null || true' EXIT
+# хранить последние $KEEP каталогов; снимок прерванного запуска не трогать
+keep_snap=$(head -c 300 "$INPROGRESS" 2>/dev/null | cut -d' ' -f1 || true)
+find "$BK_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n -"$KEEP" | while IFS= read -r d; do
+  if [[ "$d" =~ ^[0-9TZ]+\.[A-Za-z0-9]+$ && "$keep_snap" != "$BK_ROOT/$d/"* && "$BK_ROOT/$d" != "$work" ]]; then rm -rf -- "${BK_ROOT:?}/$d"; fi
+done || true
+# ---- снимок (до изменений) ----
+units_list() { find /etc/systemd/system -maxdepth 1 -type f \( -name 'echo-*.service' -o -name 'echo-*.timer' \) -printf '%f\n' | sort; }
+managed_list() {  # пути, которые обновление может менять и снимок возвращает
+  find /opt/echo/bin /opt/echo/lib -xdev \( -type f -o -type l \) -print 2>/dev/null
+  units_list | sed 's#^#/etc/systemd/system/#'
+  [[ -f /etc/caddy/Caddyfile ]] && echo /etc/caddy/Caddyfile
+  return 0
+}
+invariant_hash() {  # обновление не должно трогать доступы: sudoers, SSH, пользователей, политику доверия
+  # Содержимое читается только у файлов root; каталог ~echo-deploy/.ssh пишет echo-deploy, у него только метаданные
+  # (разреженный файл на терабайты или подмена симлинком не должны задерживать root и подсовывать ему чужой путь).
+  local p paths=()
+  for p in /etc/sudoers /etc/sudoers.d /etc/ssh /etc/passwd /etc/group /etc/shadow "$POLICY" /root/.ssh; do
+    [[ -e "$p" || -L "$p" ]] && paths+=("$p")
+  done
+  { if (( ${#paths[@]} )); then
+      find "${paths[@]}" -xdev -type f -size -2M -print0 | sort -z | xargs -0r timeout 60 sha256sum
+      find "${paths[@]}" -xdev -printf '%p %U:%G %m %y %s\n' | sort
+    fi
+    find /home/echo-deploy/.ssh -xdev -maxdepth 2 -printf '%p %i %s %T@ %U:%G %m %y\n' 2>/dev/null | sort || true
+  } | sha256sum
+}
+unit_state() { systemctl is-enabled "$1" 2>/dev/null || true; systemctl is-active "$1" 2>/dev/null || true; }
+live_ok() {
+  local h code
+  for h in echo-ai.tech app.echo-ai.tech; do
+    code=$(curl -sS -m 15 --resolve "$h:443:127.0.0.1" "https://$h/" -o /dev/null -w '%{http_code}' 2>/dev/null) || return 1
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || return 1
+  done
+}
+
+guard_list() { find /etc/sudoers /etc/sudoers.d /etc/ssh "$POLICY" /root/.ssh -xdev \( -type f -o -type l \) -print 2>/dev/null | sort || true; }
+take_snapshot() {
+  snap=$work/snapshot
+  mkdir -m 0700 "$snap"
+  managed_list | sort > "$snap/files"
+  tar -C / --numeric-owner -cpf "$snap/files.tar" --files-from=<(sed 's#^/##' "$snap/files")
+  guard_list > "$snap/guard"
+  tar -C / --numeric-owner -cpf "$snap/guard.tar" --files-from=<(sed 's#^/##' "$snap/guard")
+  invariant_hash > "$snap/inv"
+  units_list > "$snap/units"
+  while read -r u; do printf '%s %s\n' "$u" "$(unit_state "$u" | tr '\n' ' ')"; done < "$snap/units" > "$snap/unit-states"
+  api_before=$(systemctl is-active echo-api.service 2>/dev/null || true)
+  printf '%s\n' "${api_before%%$'\n'*}" > "$snap/api"
+  load_snapshot "$snap"
+  log "apply: снимок $snap ($(wc -l < "$snap/files") файлов, $(wc -l < "$snap/units") unit-файлов)"
+}
+load_snapshot() {
+  snap=$1
+  inv_before=$(<"$snap/inv")
+  api_before=$(<"$snap/api")
+}
+
+health() {  # печатает первую найденную проблему; код 0 = все в порядке
+  local u en ac
+  systemctl is-active --quiet caddy.service || { echo "caddy не работает"; return 1; }
+  live_ok || { echo "сайты не отвечают по HTTPS"; return 1; }
+  timeout 300 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1 || { echo "echo-ctl status не проходит от echo-deploy"; return 1; }
+  # сам канал обновлений: команда echo-ctl и проверка подписи после обновления должны работать (приемка 1, Б3)
+  timeout 60 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl sysupdate-status >/dev/null 2>&1 || { echo "канал обновлений сломан: echo-ctl sysupdate-status не проходит"; return 1; }
+  timeout 120 env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 /usr/bin/python3 -I "$VERIFY" selftest "$POLICY" >/dev/null 2>&1 || { echo "канал обновлений сломан: самопроверка sysupdate_verify.py не прошла"; return 1; }
+  if [[ "$api_before" == active ]]; then systemctl is-active --quiet echo-api.service || { echo "echo-api была active, стала нет"; return 1; }; fi
+  while read -r u en ac; do
+    [[ "$u" == *.timer && "$en" == enabled ]] || continue
+    systemctl is-enabled --quiet "$u" || { echo "$u был включен, стал выключен"; return 1; }
+    [[ "$ac" != active ]] || systemctl is-active --quiet "$u" || { echo "$u был запущен, остановлен"; return 1; }
+  done < "$snap/unit-states"
+  [[ "$(invariant_hash)" == "$inv_before" ]] || { echo "изменены sudoers, SSH, пользователи или политика доверия"; return 1; }
+}
+
+restore() {  # restore [guard] : без остановки на ошибках; доступы возвращаются только с guard (тот же запуск, приемка 1, Б6)
+  local f u en ac errs=0 with_guard=${1:-}
+  set +e
+  log "apply: возврат снимка $snap"
+  # 1) файлы, которых не было до обновления, убрать; 2) вернуть прежние; 3) доступы вернуть, если тронуты
+  managed_list | sort | comm -13 "$snap/files" - | while IFS= read -r f; do
+    # новый unit сначала выключить и остановить: systemd держит загруженный unit и после удаления файла
+    if [[ "$f" == /etc/systemd/system/echo-* ]]; then systemctl disable --now "$(basename "$f")" >/dev/null 2>&1 || true; fi
+    rm -f -- "$f"; log "apply: удален новый файл $f"
+  done
+  tar -C / --numeric-owner -xpf "$snap/files.tar" || { errs=$((errs+1)); log "ВНИМАНИЕ: распаковка снимка $snap/files.tar с ошибками"; }
+  if [[ "$with_guard" == guard && "$(invariant_hash)" != "$inv_before" ]]; then
+    guard_list | comm -13 "$snap/guard" - | while IFS= read -r f; do rm -f -- "$f"; log "apply: удален новый файл доступа $f"; done
+    tar -C / --numeric-owner -xpf "$snap/guard.tar" || log "ВНИМАНИЕ: sudoers, SSH или политика возвращены не полностью, снимок $snap/guard.tar"
+    log "ВНИМАНИЕ: доступы отличались от снимка; sudoers, /etc/ssh, /root/.ssh, политика возвращены; /etc/passwd, group, shadow и ~echo-deploy/.ssh не возвращаются (их проверяет владелец)"
+  fi
+  systemctl daemon-reload || true
+  while read -r u en ac; do
+    case "$en" in enabled) systemctl enable "$u" >/dev/null 2>&1 || true ;; disabled) systemctl disable "$u" >/dev/null 2>&1 || true ;; esac
+    if [[ "$u" == *.timer ]]; then
+      if [[ "$ac" == active ]]; then systemctl restart "$u" || true; else systemctl stop "$u" || true; fi
+    fi
+  done < "$snap/unit-states"
+  # таймеры, появившиеся в этом запуске, уже без unit-файла: daemon-reload выше их убирает
+  if [[ -f /etc/caddy/Caddyfile ]]; then systemctl reload caddy.service || systemctl restart caddy.service || true; fi
+  if [[ "$api_before" == active ]] && ! systemctl is-active --quiet echo-api.service; then systemctl restart echo-api.service || true; fi
+  (( errs == 0 )) || log "ВНИМАНИЕ: возврат снимка с ошибками: $errs"
+  set -e
+  return 0
+}
+
+# ---- прерванный прошлый запуск: откат его снимка до всего остального ----
+# Откат прерванного запуска может вызвать echo-deploy и без токена (check с любым архивом), поэтому он ограничен (Б6):
+# только моложе часа, только если доступы (sudoers, SSH, пользователи, политика) с тех пор не менялись, и сами доступы
+# при этом не возвращаются никогда. Иначе остановка до решения владельца: его поздние изменения важнее старого снимка.
+if [[ -f $INPROGRESS ]]; then
+  read -r prev prev_t _ < <(head -c 300 "$INPROGRESS"; echo) || true
+  if [[ "$prev" == "$BK_ROOT/"*/snapshot && "${prev_t:-}" =~ ^[0-9]{9,11}$ && -f "$prev/files.tar" && -f "$prev/inv" && -f "$prev/api" ]]; then
+    age=$(( $(date +%s) - prev_t ))
+    (( age >= 0 && age <= 3600 )) || die "$cmd: прерванный запуск старше часа ($prev): автоматически не откатывается, нужен владелец (docs/SYSUPDATE.md, «Прерванный запуск»)"
+    load_snapshot "$prev"
+    [[ "$(invariant_hash)" == "$inv_before" ]] || die "$cmd: после прерванного запуска изменились sudoers, SSH, пользователи или политика: автоматический откат не выполняется, нужен владелец (снимок $prev)"
+    log "$cmd: прошлый запуск прерван до проверки: возврат его снимка $prev (без доступов)"
+    restore
+    if problem=$(sleep 2; health); then log "$cmd: прерванный запуск откачен, проверка пройдена"
+    else log "$cmd: прерванный запуск откачен, но проверка не прошла ($problem): нужен агент или владелец, снимок $prev"; fi
+    rm -f -- "$INPROGRESS"
+  else
+    die "$cmd: отметка прерванного запуска повреждена ($INPROGRESS): нужен владелец"
+  fi
+fi
+
+# Проверка происхождения и целостности, копия и распаковка: только в каталоге root (решение 62).
+if ! info=$(env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 timeout 120 /usr/bin/python3 -I "$VERIFY" verify "$cmd" "$INBOX" "$work/in" "$POLICY" "$STATE" 2>"$work/verify.err"); then
+  log "$cmd: $(tr '\n' ' ' < "$work/verify.err")"
+  die "$cmd: архив не прошел проверку происхождения или целостности, ничего не изменено"
+fi
+commit=$(sed -n 's/^commit=//p' <<< "$info"); commit_time=$(sed -n 's/^commit_time=//p' <<< "$info")
+run_id=$(sed -n 's/^run_id=//p' <<< "$info"); event=$(sed -n 's/^event=//p' <<< "$info")
+[[ "$commit" =~ ^[0-9a-f]{40}$ && "$commit_time" =~ ^[0-9]+$ ]] || die "проверка не вернула коммит"
+src=$work/in/src
+log "$cmd: проверено: коммит $commit, запуск $run_id ($event), sha256 $(sed -n 's/^sha256=//p' <<< "$info")"
+
+run_entry() {  # единственная точка входа из архива, без окружения вызывающего, с пределом времени
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root \
+    timeout --kill-after=30 "$APPLY_TIMEOUT" /bin/bash "$src/ops/root-apply.sh" --from-sysupdate "$@"
+}
+
+if [[ "$cmd" == check ]]; then
+  if run_entry --dry-run; then log "check: план root-apply выше, ничего не изменено"; rm -rf -- "$work/in"; exit 0; fi
+  die "check: root-apply.sh --dry-run остановился"
+fi
+
+# Не начинать, пока идет команда echo-ctl (migrate, api-install) или ручной root-apply.sh владельца.
+flock -w 900 /run/echo/echo-ctl.lock true || die "echo-ctl занят дольше 15 минут: обновление не начато"
+flock -w 600 /run/echo/echo-root-apply.lock true || die "идет ручной root-apply.sh: обновление не начато"
+# Место заранее: без него снимок, root-apply.sh и откат не гарантированы (приемка 1, Б1)
+for d in / /var/backups /opt/echo /var/log; do
+  free=$(df -Pk "$d" 2>/dev/null | awk 'NR==2 {print $4}')
+  [[ "$free" =~ ^[0-9]+$ ]] && (( free >= 307200 )) || die "мало места в $d (нужно не меньше 300 МБ): обновление не начато"
+done
+take_snapshot
+printf '%s %s\n' "$snap" "$(date +%s)" > "$INPROGRESS.tmp" && mv -fT "$INPROGRESS.tmp" "$INPROGRESS"
+
+if pre=$(health); then log "apply: до обновления проверка пройдена"; else log "apply: до обновления сервер уже не в порядке ($pre); применяю, успех только при полной проверке после"; fi
+
+# ---- применение (сигналы игнорируются с начала, см. выше); дальше ошибки не прерывают скрипт: всегда проверка или откат ----
+set +e +E
+rc=0
+run_entry; rc=$?
+if (( rc == 0 )) && problem=$(sleep 2; health); then
+  rm -f -- "$INPROGRESS"   # проверено: до записи отметки, иначе SIGKILL между ними откатил бы проверенное обновление (Р9)
+  if printf 'commit=%s\ncommit_time=%s\nrun_id=%s\nat=%s\n' "$commit" "$commit_time" "$run_id" "$(date -u +%FT%TZ)" > "$STATE.tmp" \
+     && mv -fT "$STATE.tmp" "$STATE"; then
+    rm -f -- "$INPROGRESS"
+    log "apply: ГОТОВО, коммит $commit применен, проверка пройдена"
+  else
+    # отметка не записалась: снимаем «в работе» все равно (обновление проверено), повтор того же коммита безопасен
+    rm -f -- "$INPROGRESS" "$STATE.tmp"
+    log "apply: коммит $commit применен и проверен, но отметка не записана (место?): запрет отката версии опирается на прежнюю отметку"
+  fi
+else
+  (( rc == 0 )) && log "apply: root-apply.sh завершился, но проверка не прошла: $problem" || log "apply: root-apply.sh завершился с кодом $rc"
+  restore guard
+  if problem=$(sleep 2; health); then
+    log "apply: ОТКАТ выполнен, сервер в прежнем состоянии, проверка пройдена; коммит $commit НЕ применен"
+  else
+    log "apply: ОТКАТ выполнен, но проверка не прошла ($problem): нужен агент или владелец срочно, снимок $snap"
+  fi
+  rm -f -- "$INPROGRESS"
+  exit 1
+fi
+exit 0

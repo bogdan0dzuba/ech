@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from echo_api import access, admin_invite_mail, mail
+from echo_api import support as support_mod
 from echo_api.admin_routes import Admin, fresh_until, require_super, require_super_fresh
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -178,6 +179,7 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     user.disabled_at = None  # отключение относилось к роли админа; иначе человек не войдет и как клиент
     access.drop_invites(db, user, admin.user)  # иначе висящее приглашение вернет роль при следующем входе
     db.execute(delete(AdminAccess).where(AdminAccess.user_id == uid))  # повторная выдача начнется с умолчаний
+    support_mod.end_open(db, uid)
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
     access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended, login_restored=was_disabled)
     db.commit()
@@ -199,6 +201,8 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
     if off == (user.disabled_at is not None):
         return _error(response, "already_disabled" if off else "not_disabled", 409)
     user.disabled_at = now() if off else None
+    if off:
+        support_mod.end_open(db, uid)
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount if off else 0
     access.audit(db, admin.user, "admin.disable" if off else "admin.enable", uid, sessions_ended=ended)
     db.commit()

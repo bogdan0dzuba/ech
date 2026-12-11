@@ -889,10 +889,11 @@ def test_wordpress_channel_passes_payload_and_reconcile_time():
 def test_tilda_channel_maps_statuses_to_outcomes(tmp_path, status, exc):
     from echo_api.publishers.base import PublishResult, Status
     from echo_api.publishers.tilda import HaltFlag
+    from echo_api.publishers.tilda_session import AccountLock
     from echo_api.publishing.channels import TildaChannel
 
     halt = HaltFlag(tmp_path / "halt")
-    ch = TildaChannel(lambda: None, halt, "123")
+    ch = TildaChannel(lambda: None, halt, "123", lambda: AccountLock(tmp_path / "acc.lock"))
     ch._publisher.publish = lambda article: PublishResult(Status(status), reason="r")
     with pytest.raises(exc):
         ch.publish(_out())
@@ -901,12 +902,31 @@ def test_tilda_channel_maps_statuses_to_outcomes(tmp_path, status, exc):
     assert ch.ready() == "tilda_halted"
 
 
+def test_tilda_channel_busy_account_is_not_sent_and_reconcile_error(tmp_path):
+    """Учетка занята другим вызовом: публикация NotSent (повтор позже, браузер не запускался), сверка ReconcileError."""
+    from echo_api.publishers.tilda import HaltFlag
+    from echo_api.publishers.tilda_session import AccountLock
+    from echo_api.publishing.base import ReconcileError
+    from echo_api.publishing.channels import TildaChannel
+
+    starts = []
+    lock = lambda: AccountLock(tmp_path / "acc.lock")  # noqa: E731
+    ch = TildaChannel(lambda: starts.append(1), HaltFlag(tmp_path / "halt"), "1", lock)
+    with AccountLock(tmp_path / "acc.lock"):
+        with pytest.raises(NotSent, match="account_busy"):
+            ch.publish(_out())
+        with pytest.raises(ReconcileError):
+            ch.reconcile(_out(), attempt_started_at=T0, now=T0 + timedelta(minutes=11))
+    assert starts == []
+
+
 def test_tilda_channel_published_without_url_is_unknown(tmp_path):
     from echo_api.publishers.base import PublishResult, Status
     from echo_api.publishers.tilda import HaltFlag
+    from echo_api.publishers.tilda_session import AccountLock
     from echo_api.publishing.channels import TildaChannel
 
-    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1")
+    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lambda: AccountLock(tmp_path / "acc.lock"))
     ch._publisher.publish = lambda article: PublishResult(Status.PUBLISHED, external_id="9", url=None)
     with pytest.raises(Unknown):
         ch.publish(_out())

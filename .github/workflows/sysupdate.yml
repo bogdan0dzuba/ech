@@ -1,0 +1,109 @@
+name: Системные обновления сервера
+
+# Решение 62, docs/SYSUPDATE.md. Применяет root-части сервера (то, что ставит ops/root-apply.sh) без консоли root:
+# архив ops собирается из коммита main, GitHub подписывает OIDC-токен на sha256 архива, сервер (echo-sysupdate, root)
+# проверяет подпись, репозиторий, ветку, этот файл workflow и коммит, делает снимок, применяет, проверяет, при сбое откатывает.
+# Запуск: автоматически после слияния в main изменений ops/, вручную (check: проверка и план без изменений; status: журнал).
+# Выключатель владельца на сервере: touch /etc/echo/sysupdate.disabled.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ops/**'
+      - '.github/workflows/sysupdate.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'apply: применить; check: проверить подпись и показать план без изменений; status: состояние и журнал'
+        type: choice
+        options: [check, apply, status]
+        default: check
+        required: true
+
+permissions:
+  contents: read
+  id-token: write   # подписанный токен GitHub: доказательство происхождения архива для сервера
+
+concurrency:
+  group: sysupdate   # одно обновление за раз; более старый коммит сервер все равно отвергнет
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: sysupdate   # имя закреплено в политике сервера; подтверждение кнопкой включается обязательным проверяющим окружения
+    timeout-minutes: 25
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      MODE: ${{ github.event_name == 'push' && 'apply' || inputs.mode }}
+    steps:
+      # Без сторонних действий (даже actions/checkout): в задании есть id-token: write и ключ SSH, чужой код здесь
+      # получил бы токен на любой архив. Коммит берется напрямую из GitHub по GITHUB_SHA.
+      - name: Коммит из GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::получен не тот коммит"; exit 1; }
+      - name: SSH (ключ сервера проверяется)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+      - name: Установлен ли механизм на сервере
+        id: installed
+        run: |
+          set -o pipefail
+          if ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl sysupdate-status' > status.txt 2>&1; then
+            ops/redact-status.sh < status.txt
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            ops/redact-status.sh < status.txt || true
+            echo "::warning::На сервере нет echo-sysupdate: нужна однократная команда root-apply от владельца (docs/SYSUPDATE.md, «Однократная установка»). Ничего не применено."
+            echo "ok=0" >> "$GITHUB_OUTPUT"
+            { echo "### Системные обновления не установлены"; echo "Ничего не применено. Однократная установка: docs/SYSUPDATE.md."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Архив, токен GitHub, загрузка
+        if: ${{ steps.installed.outputs.ok == '1' && env.MODE != 'status' }}
+        run: |
+          set +x
+          ops/pack-ops.sh echo-ops.tar
+          hash=$(sha256sum echo-ops.tar | cut -d' ' -f1)
+          echo "commit=${GITHUB_SHA} sha256=${hash}"   # не секрет: архив пересобирается из коммита любым
+          # Токен берется прямо перед загрузкой (срок действия минуты), на назначение и архив: токен check не годится
+          # для apply. Сервер удаляет токен из каталога echo-deploy сразу после копирования. Не печатается.
+          token=$(curl -sSf --max-time 30 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=echo-sysupdate:${MODE}:${hash}" | jq -r .value)
+          [[ -n "$token" && "$token" != null ]] || { echo "::error::GitHub не выдал OIDC-токен"; exit 1; }
+          echo "::add-mask::${token}"
+          (umask 077; printf '%s\n' "$token" > token)
+          ssh $SSH_OPTS echo 'install -d -m 0700 ~/sysupdate && rm -f ~/sysupdate/echo-ops.tar ~/sysupdate/token'
+          scp $SSH_OPTS echo-ops.tar token echo:sysupdate/
+          rm -f token
+      - name: Применить или проверить на сервере
+        if: ${{ steps.installed.outputs.ok == '1' && env.MODE != 'status' }}
+        run: |
+          set -o pipefail
+          case "$MODE" in
+            apply) ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl sysupdate-apply' 2>&1 | ops/redact-status.sh ;;
+            check) ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl sysupdate-check' 2>&1 | ops/redact-status.sh ;;
+            *) echo "::error::неизвестный режим"; exit 1 ;;
+          esac
+      - name: Итог
+        if: ${{ always() && steps.installed.outputs.ok == '1' }}
+        run: |
+          set -o pipefail
+          ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl sysupdate-status' 2>&1 | ops/redact-status.sh | tee status.txt
+          { echo "### Системные обновления: ${MODE}, коммит \`${GITHUB_SHA}\`"; echo '```'; cat status.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

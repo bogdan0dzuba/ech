@@ -36,6 +36,7 @@ from .base import (
     NOT_FOUND,
     RECONCILE_MIN_DELAY,
     NotSent,
+    NotSentFree,
     Outgoing,
     PublishError,
     ReconcileError,
@@ -486,6 +487,9 @@ class Publisher:
             post = adapter.publish(c.item)
         except NotSent as e:
             now = self._clock()
+            if isinstance(e, NotSentFree):  # занятая учетка не тратит попытки: иначе вход человека в Тильду сжигает статью
+                return self._outcome(c, "pending", report, last_reason=_reason(e), attempt_id=None,
+                                     not_before=now + timedelta(seconds=120))
             if c.attempts + 1 >= MAX_ATTEMPTS:
                 return self._outcome(c, "failed", report, last_reason=_reason(e), attempts=c.attempts + 1)
             pause = max(60 * 2 ** c.attempts, int(getattr(e, "retry_after", None) or 0))

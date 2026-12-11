@@ -5,6 +5,12 @@
 # Безопасно повторять: файл без изменений не перезаписывается. Запускает владелец от root: `bash ops/root-apply.sh`
 # (одна короткая команда из «Передать ops на сервер», хэш архива сверяется до запуска). `--dry-run`: только план.
 # `--enable-token-health`: дополнительно включить таймер проверки токенов Яндекса (по умолчанию он только устанавливается).
+# Ставит и обновляет механизм автоматических системных обновлений (решение 62, docs/SYSUPDATE.md): echo-sysupdate,
+# sysupdate_verify.py и политику доверия (только если ее нет). После первой установки этот скрипт запускает echo-sysupdate
+# из проверенного архива с `--from-sysupdate`; в этом режиме политика доверия не меняется никогда.
+# `--replace-trust-policy`: только вручную от root, заменить политику доверия на версию из архива.
+# `--clear-interrupted`: только вручную от root; если автообновление было прервано (/var/lib/echo-sysupdate/inprogress),
+# этот запуск ставит полный набор файлов и после успеха снимает отметку (без флага скрипт останавливается, приемка PR 223, Б6).
 set +x
 set -Eeuo pipefail
 umask 022
@@ -15,15 +21,19 @@ log() { printf '%s\n' "$*"; }
 bk=''
 trap 'printf "Остановлено на строке %s.%s Можно запустить снова.\n" "$LINENO" "${bk:+ Прежние файлы лежат в $bk.}" >&2' ERR
 
-dry=0 th=0
+dry=0 th=0 fs=0 rp=0 ci=0
 for a in "$@"; do
   case "$a" in
     --dry-run) dry=1 ;;
     --enable-token-health) th=1 ;;
+    --from-sysupdate) fs=1 ;;
+    --replace-trust-policy) rp=1 ;;
+    --clear-interrupted) ci=1 ;;
     *) fail "неизвестный параметр" ;;
   esac
 done
-[[ $# -le 2 ]] || fail "лишние параметры"
+[[ $# -le 4 ]] || fail "лишние параметры"
+(( !(fs && (rp || th || ci)) )) || fail "в автоматическом режиме политика доверия и решения владельца (--enable-token-health) не меняются"
 [[ $(id -u) -eq 0 ]] || fail "нужен root"
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 ]] || fail "требуется Ubuntu 26.04"
@@ -35,9 +45,19 @@ done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
 units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer)
-for f in echo-ctl Caddyfile; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
+for f in echo-ctl Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/echo-ctl"
+bash -n "$src/echo-sysupdate"
+command -v python3 >/dev/null || fail "нет python3"
+command -v openssl >/dev/null || fail "нет openssl (проверка подписи обновлений)"
+python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$src/sysupdate_verify.py" || fail "sysupdate_verify.py из архива не разбирается python3"
+policy=/etc/echo/sysupdate-policy
+interrupted=/var/lib/echo-sysupdate/inprogress
+# Прерванное автообновление: ручной запуск без явного флага не продолжает, иначе позже его откат вернул бы файлы старше этой работы.
+if (( !fs )) && [[ -e $interrupted ]] && (( !ci )); then
+  fail "автообновление было прервано ($(head -c 200 "$interrupted")). Ничего не изменено. Запустите эту же команду, добавив в конец --clear-interrupted: она поставит полный набор файлов и после успеха снимет отметку"
+fi
 command -v caddy >/dev/null || fail "нет caddy"
 command -v curl >/dev/null || fail "нет curl"
 caddy validate --config "$src/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "Caddyfile из архива не прошел проверку caddy validate"
@@ -46,11 +66,14 @@ caddyfile=/etc/caddy/Caddyfile
 grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" || fail "в $caddyfile чужая конфигурация: требуется проверка владельцем"
 
 # Все остановки по состоянию сервера и архива до первого изменения (на полпути скрипт не останавливается по этим причинам).
-for f in /opt/echo/bin/echo-ctl "${units[@]/#/\/etc\/systemd\/system\/}"; do
+if [[ -e /opt/echo/lib || -L /opt/echo/lib ]]; then
+  [[ -d /opt/echo/lib && ! -L /opt/echo/lib && $(stat -c '%u' /opt/echo/lib) == 0 && $(stat -c '%a' /opt/echo/lib) =~ ^[0-7][0-5][0-5]$ ]] || fail "/opt/echo/lib должен быть каталогом root, закрытым для записи другим"
+fi
+for f in /opt/echo/bin/echo-ctl /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}"; do
   [[ ! -L "$f" ]] || fail "симлинк на заменяемом файле: $f"
 done
 [[ -d "$src/systemd" && ! -L "$src/systemd" && $(stat -c '%u' "$src/systemd") == 0 && $(stat -c '%a' "$src/systemd") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src/systemd должен принадлежать root и быть закрыт для записи другим"
-for f in "$src/echo-ctl" "$src/Caddyfile" "${units[@]/#/$src\/systemd\/}"; do
+for f in "$src/echo-ctl" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
   [[ $(stat -c '%u' "$f") == 0 && $(stat -c '%a' "$f") =~ ^[0-7][0-5][0-5]$ ]] || fail "файл $f должен принадлежать root и быть закрыт для записи другим"
 done
 if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
@@ -58,6 +81,11 @@ if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
   blogs_state=$(stat -c '%U:%G %a' /var/lib/echo-blogs)
   [[ "$blogs_state" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $blogs_state, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
 fi
+
+# Решение владельца выключить таймер сводок (откат из runbook PR 168) автоматика не отменяет (приемка PR 223, Б3):
+# в режиме --from-sysupdate уже установленный и выключенный echo-notify.timer остается выключенным.
+notify_keep_off=0
+if (( fs )) && [[ -f /etc/systemd/system/echo-notify.timer ]] && ! systemctl is-enabled --quiet echo-notify.timer 2>/dev/null; then notify_keep_off=1; fi
 
 if (( dry )); then
   cat <<'PLAN'
@@ -68,9 +96,18 @@ if (( dry )); then
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
+- Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;
+  политика доверия /etc/echo/sysupdate-policy кладется, только если ее нет (замена только вручную --replace-trust-policy).
 PLAN
   if [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]]; then log "каталог блогов: $(stat -c '%U:%G %a' /var/lib/echo-blogs) (нужно echo-deploy:echo 2755; иное остановит запуск, права молча не меняются)"; elif [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then log "ВНИМАНИЕ: /var/lib/echo-blogs не каталог или симлинк: запуск остановится"; else log "каталог блогов будет создан"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
+  if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
+  cmp -s "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 2>/dev/null && log "без изменений: echo-sysupdate" || log "изменится: echo-sysupdate"
+  cmp -s "$src/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py 2>/dev/null && log "без изменений: sysupdate_verify.py" || log "изменится: sysupdate_verify.py"
+  if [[ ! -f "$policy" ]]; then log "будет создана: политика доверия $policy"
+  elif cmp -s "$src/sysupdate-policy" "$policy"; then log "без изменений: политика доверия"
+  elif (( rp )); then log "изменится (--replace-trust-policy): политика доверия"; diff -u "$policy" "$src/sysupdate-policy" || true
+  else log "политика доверия отличается от архива и НЕ будет изменена (замена только вручную --replace-trust-policy)"; fi
   for f in "${units[@]}"; do cmp -s "$src/systemd/$f" "/etc/systemd/system/$f" 2>/dev/null && log "без изменений: $f" || log "изменится: $f"; done
   if cmp -s "$src/Caddyfile" "$caddyfile"; then
     log "без изменений: Caddyfile"
@@ -144,6 +181,23 @@ if ! runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 
 fi
 if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl nonsense >/dev/null 2>&1; then restore_ctl; fail "echo-ctl принял неизвестную команду; смотрите строку выше о возврате прежнего"; fi
 
+log "1б. Механизм системных обновлений (решение 62)"
+install -d -m 0755 -o root -g root /opt/echo/lib
+put "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 0755   # работающий echo-sysupdate держит прежний файл: замена через rename
+put "$src/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py 0644
+if [[ ! -f "$policy" ]]; then
+  atomic_install "$src/sysupdate-policy" "$policy" 0644 || fail "не удалось записать $policy"
+  log "создана: политика доверия $policy"
+elif cmp -s "$src/sysupdate-policy" "$policy"; then
+  log "без изменений: политика доверия"
+elif (( rp )); then
+  backup "$policy"
+  atomic_install "$src/sysupdate-policy" "$policy" 0644 || fail "не удалось записать $policy"
+  log "заменена вручную: политика доверия (копия прежней в $bk)"
+else
+  log "ВНИМАНИЕ: политика доверия отличается от архива и не изменена (замена только вручную: --replace-trust-policy)"
+fi
+
 log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
 systemctl daemon-reload
@@ -183,16 +237,35 @@ check_timer() {  # включен (автозапуск после переза�
   systemctl is-enabled --quiet "$1" || fail "$1 не включен (автозапуск после перезагрузки не настроен)"
   systemctl is-active --quiet "$1" || fail "$1 не запущен"
 }
-systemctl enable --now echo-notify.timer || fail "не удалось включить echo-notify.timer"
-systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"  # всегда: повтор после сбоя применяет текущие unit-файлы
-check_timer echo-notify.timer
+if (( notify_keep_off )); then
+  log "echo-notify.timer выключен владельцем: не включаю (автоматический режим); включить: systemctl enable --now echo-notify.timer"
+  notifymsg="таймер echo-notify выключен владельцем и не тронут"
+else
+  systemctl enable --now echo-notify.timer || fail "не удалось включить echo-notify.timer"
+  systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"  # всегда: повтор после сбоя применяет текущие unit-файлы
+  check_timer echo-notify.timer
+  notifymsg="таймер echo-notify включен"
+fi
 if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer
 fi
 systemctl is-active --quiet caddy.service || fail "caddy не работает"
 live_ok || fail "сайты не отвечают по HTTPS в конце запуска: нужен агент"
+# Отметка примененного коммита для запрета отката версии (приемка PR 223, Р4): ручной запуск тоже ее продвигает,
+# иначе первое автообновление приняло бы любой подписанный коммит main, в том числе старый. В автоматическом режиме ее пишет echo-sysupdate.
+if (( !fs )) && [[ -f "$src/BUILD" ]]; then
+  b_commit=$(sed -n 's/^commit=\([0-9a-f]\{40\}\)$/\1/p' "$src/BUILD"); b_time=$(sed -n 's/^commit_time=\([0-9]\{1,12\}\)$/\1/p' "$src/BUILD")
+  last_time=$(sed -n 's/^commit_time=\([0-9]*\)$/\1/p' /var/lib/echo-sysupdate/applied 2>/dev/null || true)
+  if [[ -n "$b_commit" && -n "$b_time" ]] && (( b_time > ${last_time:-0} )); then
+    install -d -m 0700 -o root -g root /var/lib/echo-sysupdate
+    printf 'commit=%s\ncommit_time=%s\nrun_id=manual\nat=%s\n' "$b_commit" "$b_time" "$(date -u +%FT%TZ)" > /var/lib/echo-sysupdate/applied.tmp
+    mv -fT /var/lib/echo-sysupdate/applied.tmp /var/lib/echo-sysupdate/applied
+    log "отметка примененного коммита: $b_commit (ручной запуск)"
+  fi
+fi
+if (( ci )) && [[ -e $interrupted ]]; then rm -f -- "$interrupted"; log "отметка прерванного автообновления снята (--clear-interrupted)"; fi
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi
-log "Готово. Службы: caddy active, $apimsg, таймер echo-notify включен, $thmsg. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."
+log "Готово. Службы: caddy active, $apimsg, $notifymsg, $thmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

@@ -245,6 +245,30 @@ function SiteCard() {
   );
 }
 
+function SupportBanner() {
+  const me = useMe();
+  const api = useApi();
+  const [busy, setBusy] = useState(false);
+  if (!me.support) return null;
+  const minutes = Math.max(0, Math.ceil((new Date(me.support.expires_at).getTime() - Date.now()) / 60000));
+  async function leave() {
+    setBusy(true);
+    try {
+      await api.endSupport();
+    } finally {
+      window.location.assign("/admin/clients");
+    }
+  }
+  return (
+    <Banner kind="admin">
+      <b>Вы в кабинете клиента «{me.client.name}», режим поддержки: только просмотр.</b> Осталось минут: {minutes}. Каждый запрос записывается в журнал.{" "}
+      <button className="btn sm" onClick={() => void leave()} disabled={busy}>
+        {busy ? "Выходим…" : "Выйти из режима"}
+      </button>
+    </Banner>
+  );
+}
+
 export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
@@ -290,6 +314,7 @@ export default function Layout() {
           {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
         </div>
         <div className="content">
+          <SupportBanner />
           <ReconnectBanner />
           <Outlet />
         </div>

@@ -5,11 +5,14 @@
 2. Импорт необратим с момента `driver.commit()` (кнопка «Начать запись данных»). Сбой до нее: `failed`, на Тильде ничего нет.
    Сбой после нее: `unknown`, автоповтора нет.
 3. После импорта сверяем список. Ровно одна запись: `published`. Нет записи или две: `unknown`.
-4. Смена интерфейса (не нашли элемент, вход слетел): флаг остановки на диске, все следующие вызовы сразу `failed` без браузера,
+4. Учетка соавтора одна на всех клиентов: на время вызова ее держит flock (AccountLock). Занято: публикация возвращает `retry`
+   (запрос не ушел, браузер не запускался), сверка бросает AccountBusy. Два вызова не пишут одну сессию и не импортируют вместе.
+5. Смена интерфейса (не нашли элемент, вход слетел): флаг остановки на диске, все следующие вызовы сразу `failed` без браузера,
    пока человек не снимет флаг. Одно оповещение на сбой.
 """
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,10 +20,15 @@ from typing import Protocol
 
 from .base import Article, Match, Notifier, PublishResult, Reconciliation, Status
 from .tilda_csv import build_csv
+from .tilda_session import AccountBusy, SessionFileError
 
 
 class DriverError(Exception):
     """Базовая ошибка драйвера. Текст без доступов и без содержимого статьи."""
+
+
+class SetupError(DriverError):
+    """Ошибка настройки сервера (права, владелец, формат файла сессии): чинит человек, остановка до исправления."""
 
 
 class SessionExpired(DriverError):
@@ -85,10 +93,12 @@ def slug_matches(url: str, slug: str) -> str:
 class TildaPublisher:
     name = "tilda"
 
-    def __init__(self, driver_factory, halt: HaltFlag, notify: Notifier):
+    def __init__(self, driver_factory, halt: HaltFlag, notify: Notifier, lock):
+        """lock: вызов без аргументов, возвращает контекст блокировки учетки (AccountLock) или бросает AccountBusy."""
         self._driver_factory = driver_factory
         self._halt = halt
         self._notify = notify
+        self._lock = lock
 
     # --- сверка -----------------------------------------------------------------------------------------------
     def _classify(self, article: Article, posts: list[PostRef], pre_import: bool = False) -> Reconciliation:
@@ -107,12 +117,15 @@ class TildaPublisher:
     def reconcile(self, article: Article) -> Reconciliation:
         if self._halt.is_set():
             raise Halted("остановлено флагом")
-        driver = self._driver_factory()
-        try:
-            driver.open_feed()
-            return self._classify(article, driver.list_posts())
-        finally:
-            self._close(driver)
+        with self._lock():
+            if self._halt.is_set():  # флаг мог встать, пока ждали учетку
+                raise Halted("остановлено флагом")
+            driver = self._driver_factory()
+            try:
+                driver.open_feed()
+                return self._classify(article, driver.list_posts())
+            finally:
+                self._close(driver)
 
     @staticmethod
     def _close(driver) -> None:
@@ -120,6 +133,9 @@ class TildaPublisher:
             driver.close()
         except Exception:  # сбой закрытия браузера не должен терять уже известный итог
             pass
+        err = getattr(driver, "session_save_error", None)
+        if err:  # итог не меняем; только сигнал в stderr без текста исключения
+            print(f"Тильда: сессия не сохранена ({err}); возможен повторный вход (login)", file=sys.stderr)
 
     # --- публикация -------------------------------------------------------------------------------------------
     def _fail(self, article: Article, reason: str, status: Status = Status.FAILED, halt: bool = False) -> PublishResult:
@@ -134,14 +150,22 @@ class TildaPublisher:
     def publish(self, article: Article) -> PublishResult:
         if self._halt.is_set():
             return PublishResult(Status.FAILED, reason="halted", needs_human=True)  # браузер не запускаем, оповещения уже было
-        fd, name = tempfile.mkstemp(suffix=".csv", prefix="echo-tilda-")
-        path = Path(name)
         try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(build_csv([article]))
-            return self._publish(article, path)
-        finally:
-            path.unlink(missing_ok=True)
+            with self._lock():
+                if self._halt.is_set():  # флаг мог встать, пока ждали учетку: браузер не запускаем
+                    return PublishResult(Status.FAILED, reason="halted", needs_human=True)
+                fd, name = tempfile.mkstemp(suffix=".csv", prefix="echo-tilda-")
+                path = Path(name)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(build_csv([article]))
+                    return self._publish(article, path)
+                finally:
+                    path.unlink(missing_ok=True)
+        except AccountBusy:  # браузер не запускали, запрос не ушел: публикатор повторит позже
+            return PublishResult(Status.RETRY, reason="account_busy")
+        except SessionFileError:  # небезопасный каталог или файл блокировки: браузер не запускали, чинит человек
+            return self._fail(article, "lock_unsafe", Status.FAILED, halt=True)  # стоп и одно оповещение, статьи не сгорают
 
     def _publish(self, article: Article, path: Path) -> PublishResult:
         committed = False
@@ -153,7 +177,7 @@ class TildaPublisher:
         try:
             driver = self._driver_factory()
         except Exception as e:  # нет playwright, нет файла сессии, браузер не запустился: запрос не ушел
-            return self._fail(article, f"driver_start:{type(e).__name__}", Status.FAILED, halt=isinstance(e, SessionExpired))
+            return self._fail(article, f"driver_start:{type(e).__name__}", Status.FAILED, halt=isinstance(e, (SessionExpired, SetupError)))
         try:
             try:
                 driver.open_feed()

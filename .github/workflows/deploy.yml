@@ -115,7 +115,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       SHA: ${{ needs.build.outputs.sha }}
     steps:
@@ -169,7 +169,13 @@ jobs:
                 echo "::warning::не удалось облегчить релиз, отправляю полностью"
               fi
             fi
-            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d" < release.tgz
+            # Загрузка кусками по 2 МБ отдельными соединениями с повтором и докачкой (ops/upload-chunks.sh, Issue 263): 11.12 одно длинное
+            # соединение падало до 30-50 КБ/с и релиз не успевал за 20 минут. Каталог кусков назван по хэшу файла: облегченный и полный
+            # релиз одного коммита не смешиваются; чистит его шаг «Оставить 5 последних релизов».
+            h=$(sha256sum release.tgz | cut -c1-12)
+            up=/opt/echo/releases/$SHA.up-$h
+            UPLOAD_SSH="ssh $SSH_OPTS echo" ops/upload-chunks.sh release.tgz "$up"
+            ssh $SSH_OPTS echo "set -e; d=/opt/echo/releases/$SHA; rm -rf \$d.tmp; mkdir \$d.tmp; cat $up/p.* | tar -xzf - -C \$d.tmp; test -s \$d.tmp/site/index.html; test -s \$d.tmp/web/index.html; test -s \$d.tmp/api/requirements.lock; chmod -R a+rX \$d.tmp; mv -T \$d.tmp \$d; rm -rf -- $up" < /dev/null
           fi
       - name: API до переключения (окружение python; если API включен на сервере, еще и копия с миграциями)
         run: |

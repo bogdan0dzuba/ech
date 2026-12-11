@@ -23,6 +23,7 @@ function Where() {
 async function open(path: string, role: Me["platform_role"], sections: string[]) {
   const api = {
     me: vi.fn().mockResolvedValue(me(role, sections)),
+    listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, items: [] }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),
     listAdmins: vi.fn().mockResolvedValue({ items: [], invites: [], catalog: [], fresh_until: null }),
     getSignup: vi.fn().mockResolvedValue({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: null }),
@@ -93,17 +94,17 @@ describe("закрытые разделы админки", () => {
     expect(screen.queryByText("Раздел закрыт")).toBeNull();
   });
 
-  it("разделы открыты, но экранов у них нет (Клиенты, Статьи): «Экраны разделов готовятся», а не «Раздел закрыт»", async () => {
-    await open("/admin", "admin", ["clients", "articles"]);
+  it("раздел открыт, но экрана у него нет (Статьи): «Экраны разделов готовятся», а не «Раздел закрыт»", async () => {
+    await open("/admin", "admin", ["articles"]);
     await screen.findByText("Экраны разделов готовятся");
     expect(screen.queryByText("Раздел закрыт")).toBeNull();
     expect(where()).toBe("/admin");
   });
 
-  it("индекс для суперадмина ведет на финансы, даже если admin_sections пуст", async () => {
+  it("индекс для суперадмина ведет на первый раздел (клиенты), даже если admin_sections пуст", async () => {
     await open("/admin", "super_admin", []);
-    await waitFor(() => expect(where()).toBe("/admin/finance"));
-    await screen.findByRole("heading", { name: "Финансы" });
+    await waitFor(() => expect(where()).toBe("/admin/clients"));
+    await screen.findByRole("heading", { name: "Клиенты" });
   });
 
   it("неизвестный адрес ведет через индекс на первый доступный раздел", async () => {

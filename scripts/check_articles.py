@@ -1,0 +1,672 @@
+#!/usr/bin/env python3
+"""Проверка карточек статей и допуска к публикации (Issue #94, решения 33-36).
+
+Спецификация: docs/CONTENT-QUALITY.md, разделы 3, 4, 8 и 14.4. Без моделей и без сети.
+Зависимость: snowballstemmer (стемминг русского, scripts/requirements-articles.txt).
+
+Раскладка (на клиента `content/<клиент>/`):
+  <ГГГГ-ММ>/NN-slug.md              статья (front matter «ключ: значение»)
+  <ГГГГ-ММ>/channels/NN-slug.<код>.md  вариант под канал (раздел 14)
+  brief*.md, prices*.{md,txt,tsv}   облачный бриф и файлы цен (источник цен и чисел)
+  plan.tsv                          темы плана: slug<TAB>primary_query (строки с # пропускаются)
+  site-pages.tsv                    страницы сайта: URL<TAB>title<TAB>H1
+Пороги и словари: content/quality.toml.
+
+Запуск:
+  python3 -I scripts/check_articles.py                 все статьи в content/
+  python3 -I scripts/check_articles.py --base origin/main   только файлы, измененные относительно main
+Код выхода 1, если есть блокирующие нарушения. Список для проверяющего (не блок) печатается
+отдельно и пишется в $GITHUB_STEP_SUMMARY.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import snowballstemmer
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTENT = ROOT / "content"
+
+INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
+YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
+CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
+CHANNEL_MIN = 200
+ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
+
+DEFAULTS = {
+    "title": {"min": 50, "max": 60},
+    "description": {"max": 160},
+    "shingles": {"size": 5, "attention": 0.25, "block": 0.5},
+    "query": {"similarity_review": 0.6, "geo_extra": [], "commercial_extra": []},
+    "sources": {"max_age_days": 180},
+    "variants": {"hook_max": 100, "hashtags_max": 3, "domain_fallback_len": 30, "slug_reserve": 10},
+}
+
+STOP_WORDS = set(
+    "и в во на по с со к ко из от до для как что это под при о об за или ли не а но же у над про без через "
+    "то так какой какие каких каким какую какого куда где когда зачем почему чем нужно можно надо ли".split()
+)
+COMMERCIAL_WORDS = ["цена", "цены", "цену", "стоимость", "сколько", "стоит", "купить", "заказать", "прайс", "тариф"]
+GEO_WORDS = [
+    "россия", "россии", "москва", "москве", "москвы", "санкт-петербург", "петербург", "петербурге", "спб", "казань",
+    "казани", "новосибирск", "новосибирске", "екатеринбург", "екатеринбурге", "нижний", "новгород", "самара",
+    "самаре", "омск", "омске", "челябинск", "челябинске", "ростов", "ростове", "уфа", "уфе", "красноярск",
+    "красноярске", "воронеж", "воронеже", "пермь", "перми", "волгоград", "волгограде", "краснодар", "краснодаре",
+    "саратов", "саратове", "тюмень", "тюмени", "тольятти", "ижевск", "ижевске", "барнаул", "барнауле", "иркутск",
+    "иркутске", "хабаровск", "хабаровске", "владивосток", "владивостоке", "ярославль", "ярославле", "томск",
+    "томске", "оренбург", "оренбурге", "кемерово", "рязань", "рязани", "тула", "туле", "калининград",
+    "калининграде", "сочи", "ставрополь", "ставрополе", "подмосковье", "подмосковье", "минск", "минске", "алматы",
+]
+
+LINK_PHRASES = [
+    r"по данным исследований", r"исследования показывают", r"эксперты считают", r"статистик\w*",
+    r"согласно исследованиям", r"ученые доказали",
+]
+# глагольные формы; существительное «заказ», «заказа» не блок, а список проверяющему
+BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|закаж\w*|заказа(?:ть|л\w*|ем|ет|ют|йте|й)\b"
+             r"|заказыва\w*|оформ\w*\s+заказ\w*)")
+
+_stemmer = snowballstemmer.stemmer("russian")
+
+NUM = r"\d{1,3}(?:[   ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?"
+RUB = r"(?:руб(?![а-яё])|рубл[а-яё]*|₽)"
+AMOUNT_RE = re.compile(
+    rf"(?P<a>{NUM})(?:\s*[-–—]\s*(?P<b>{NUM}))?\s*(?P<m>тыс(?:яч[а-яё]*)?\.?|млн\.?|млрд\.?|к(?![а-яё]))?\s*{RUB}",
+    re.IGNORECASE,
+)
+AMOUNT_PREFIX_RE = re.compile(rf"₽\s*(?P<a>{NUM})")
+
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+PHONE_RE = re.compile(r"(?<![\w.])(?:\+7|8)[\s\-]*\(?\d{3}\)?[\s\-]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?!\d)")
+INN_RE = re.compile(r"\bинн\b[\s:№]*\d{10}(?:\d{2})?\b", re.IGNORECASE)
+SNILS_RE = re.compile(r"\b\d{3}-\d{3}-\d{3}[ -]\d{2}\b")
+PASSPORT_RE = re.compile(r"\bпаспорт\w*[^.\n]{0,20}?\b\d{2}\s?\d{2}\s*(?:№|номер)?\s*\d{6}\b", re.IGNORECASE)
+ADDRESS_RE = re.compile(
+    r"\b(?:ул\.|улица|пр-т|проспект|пер\.|переулок|шоссе|бульвар|б-р)\s+[А-ЯЁA-Z][\w\-]+[^.\n]{0,25}?,?\s*(?:д\.|дом)\s*\d+",
+    re.IGNORECASE,
+)
+PII_RULES = [
+    ("email", EMAIL_RE), ("телефон", PHONE_RE), ("ИНН", INN_RE), ("СНИЛС", SNILS_RE),
+    ("паспорт", PASSPORT_RE), ("адрес", ADDRESS_RE),
+]
+
+URL_RE = re.compile(r"https?://[^\s)\]>]+", re.IGNORECASE)
+MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
+DATE_RE = re.compile(r"\b(\d{2})\.(\d{2})\.(\d{4})\b")
+CHECKED_RE = re.compile(r"проверено\s+(\d{2})\.(\d{2})\.(\d{4})", re.IGNORECASE)
+
+
+@dataclass
+class Finding:
+    level: str  # "error" или "review"
+    file: str
+    code: str
+    message: str
+
+
+@dataclass
+class Doc:
+    path: Path
+    rel: str
+    meta: dict
+    body: str
+    text: str
+
+
+@dataclass
+class Client:
+    name: str
+    dir: Path
+    articles: list = field(default_factory=list)  # Doc
+    variants: list = field(default_factory=list)  # Doc
+    brief: str = ""
+    brief_files: list = field(default_factory=list)
+    plan: list = field(default_factory=list)  # (slug, query)
+    site_pages: list = field(default_factory=list)  # (url, title, h1)
+
+
+# ---------- разбор ----------
+
+def parse_front_matter(text: str):
+    """Как site/lib/blog.mjs: строки «ключ: значение», значение может быть в кавычках."""
+    m = re.match(r"^﻿?---\r?\n(.*?)\r?\n---\r?\n?(.*)$", text, re.S)
+    if not m:
+        raise ValueError("нет front matter (--- в начале файла)")
+    meta = {}
+    for line in m.group(1).splitlines():
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        kv = re.match(r"^([a-z_]+):\s*(.*)$", line)
+        if not kv:
+            raise ValueError(f"не разобрана строка front matter: {line}")
+        v = kv.group(2).strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        meta[kv.group(1)] = v
+    return meta, m.group(2)
+
+
+def load_config(path: Path | None = None) -> dict:
+    cfg = {k: dict(v) for k, v in DEFAULTS.items()}
+    path = path or CONTENT / "quality.toml"
+    if path.exists():
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        for section, values in data.items():
+            cfg.setdefault(section, {}).update(values)
+    return cfg
+
+
+def norm_text(s: str) -> str:
+    return s.lower().replace("ё", "е")
+
+
+def tokens(s: str) -> list:
+    return re.findall(r"[a-zа-я0-9]+(?:-[a-zа-я0-9]+)*", norm_text(s))
+
+
+def stems(words) -> list:
+    return _stemmer.stemWords(list(words))
+
+
+def query_stemset(query: str, cfg: dict) -> frozenset:
+    drop = set(stems(norm_text(w) for w in COMMERCIAL_WORDS + list(cfg["query"].get("commercial_extra", []))))
+    drop |= set(stems(norm_text(w) for w in GEO_WORDS + list(cfg["query"].get("geo_extra", []))))
+    toks = [t for t in tokens(query) if t not in STOP_WORDS]
+    return frozenset(s for s in stems(toks) if s not in drop)
+
+
+def jaccard(a: frozenset, b: frozenset) -> float:
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
+def sources_section(body: str) -> str:
+    m = re.search(r"^##\s+Источники\s*$(.*?)(?=^##\s|\Z)", body, re.S | re.M)
+    return m.group(1) if m else ""
+
+
+def body_without_sources(body: str) -> str:
+    return re.sub(r"^##\s+Источники\s*$.*?(?=^##\s|\Z)", "", body, flags=re.S | re.M)
+
+
+def to_float(num: str) -> float:
+    return float(re.sub(r"[   ]", "", num).replace(",", "."))
+
+
+def rub_amounts(text: str) -> set:
+    """Множество сумм в рублях (число, тыс., млн., диапазоны) как значения, а не как написание."""
+    out = set()
+    for m in AMOUNT_RE.finditer(text):
+        mult = 1.0
+        if m.group("m"):
+            mult = _mult_key(m.group("m"))
+        for g in ("a", "b"):
+            if m.group(g):
+                out.add(round(to_float(m.group(g)) * mult, 2))
+    for m in AMOUNT_PREFIX_RE.finditer(text):
+        out.add(round(to_float(m.group("a")), 2))
+    return out
+
+
+def _mult_key(raw: str) -> float:
+    low = raw.lower()
+    if low.startswith("тыс") or low == "к":
+        return 1e3
+    if low.startswith("млрд"):
+        return 1e9
+    return 1e6
+
+
+def strip_for_numbers(text: str) -> str:
+    text = MD_LINK_RE.sub(r"\1", text)
+    text = URL_RE.sub(" ", text)
+    text = re.sub(r"#\w+", " ", text)
+    text = re.sub(r"(?m)^\s*(?:\d+[.)]|[-*+])\s+", "", text)  # маркеры списков
+    return text
+
+
+def numbers_in(text: str) -> set:
+    """Проценты, количества и годы: числа от 10 и любые с «%». Даты ДД.ММ.ГГГГ как отдельный токен."""
+    text = strip_for_numbers(text)
+    out = set()
+    for m in DATE_RE.finditer(text):
+        out.add("дата:" + m.group(0))
+    text = DATE_RE.sub(" ", text)
+    for m in re.finditer(rf"({NUM})(\s*%)?", text):
+        raw = re.sub(r"[   ]", "", m.group(1)).replace(",", ".")
+        try:
+            val = float(raw)
+        except ValueError:
+            continue
+        if m.group(2) or val >= 10:
+            out.add(f"{val:g}")
+    return out
+
+
+def pii_findings(text: str):
+    for name, rx in PII_RULES:
+        if rx.search(text):
+            yield name
+
+
+# ---------- загрузка ----------
+
+def md_files(d: Path):
+    return sorted(p for p in d.glob("*.md") if p.is_file()) if d.is_dir() else []
+
+
+def load_client(cdir: Path, errors: list) -> Client:
+    c = Client(name=cdir.name, dir=cdir)
+    for p in sorted(cdir.glob("brief*.md")) + sorted(cdir.glob("prices*")):
+        if p.is_file():
+            c.brief += "\n" + p.read_text(encoding="utf-8")
+            c.brief_files.append(p)
+    for month in sorted(d for d in cdir.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}", d.name)):
+        for p, bucket in [(f, c.articles) for f in md_files(month)] + [(f, c.variants) for f in md_files(month / "channels")]:
+            rel = p.relative_to(ROOT).as_posix() if ROOT in p.parents else str(p)
+            text = p.read_text(encoding="utf-8")
+            try:
+                meta, body = parse_front_matter(text)
+            except ValueError as e:
+                errors.append(Finding("error", rel, "front-matter", str(e)))
+                continue
+            bucket.append(Doc(p, rel, meta, body, text))
+    plan = cdir / "plan.tsv"
+    if plan.exists():
+        for line in plan.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#"):
+                parts = line.split("\t")
+                if len(parts) >= 2:
+                    c.plan.append((parts[0].strip(), parts[1].strip()))
+    sp = cdir / "site-pages.tsv"
+    if sp.exists():
+        for line in sp.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#"):
+                parts = (line.split("\t") + ["", ""])[:3]
+                c.site_pages.append(tuple(x.strip() for x in parts))
+    return c
+
+
+def article_slug(doc: Doc) -> str:
+    return doc.meta.get("slug") or re.sub(r"^\d+-", "", doc.path.stem)
+
+
+def brief_domain(brief: str) -> str | None:
+    m = re.search(r"(?im)^\s*[-*]?\s*(?:domain|домен|сайт)\s*:\s*(?:https?://)?([a-z0-9.-]+\.[a-z]{2,})", brief)
+    return m.group(1).lower() if m else None
+
+
+def brief_channels(brief: str) -> set:
+    m = re.search(r"(?im)^\s*[-*]?\s*(?:channels|каналы)\s*:\s*(.+)$", brief)
+    if not m:
+        return {"site"}
+    return {x.strip().lower() for x in m.group(1).split(",") if x.strip()} | {"site"}
+
+
+# ---------- проверки статьи ----------
+
+def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list):
+    def err(code, msg):
+        out.append(Finding("error", doc.rel, code, msg))
+
+    def review(code, msg):
+        out.append(Finding("review", doc.rel, code, msg))
+
+    meta, body = doc.meta, doc.body
+    slug = article_slug(doc)
+
+    # 1. карточка
+    for key in ("primary_query", "intent", "asset", "decision", "closest", "demand", "brief_sha", "ymyl"):
+        if not meta.get(key, "").strip():
+            err("card-field", f"нет обязательного поля карточки «{key}»")
+    if meta.get("intent") and meta["intent"] not in INTENTS:
+        err("card-format", f"intent «{meta['intent']}»: нужно одно из {', '.join(sorted(INTENTS))}")
+    if meta.get("ymyl") and meta["ymyl"] not in YMYL:
+        err("card-format", f"ymyl «{meta['ymyl']}»: нужно одно из {', '.join(sorted(YMYL))}")
+    decision = meta.get("decision", "")
+    update_target = None
+    if decision:
+        m = re.fullmatch(r"обновление\s+(\S+)", decision)
+        if decision != "новая" and not m:
+            err("card-format", f"decision «{decision}»: «новая» или «обновление <slug или URL>»")
+        if m:
+            update_target = m.group(1)
+    demand = meta.get("demand", "")
+    if demand and demand != "нет данных":
+        dm = re.fullmatch(r"\d[\d\s]*,\s*Вордстат,\s*[^,]+,\s*[^,]+,\s*(\d{2})\.(\d{2})\.(\d{4})", demand)
+        if not dm or not _valid_date(dm.group(3), dm.group(2), dm.group(1)):
+            err("card-format", "demand: «<число>, Вордстат, <регион>, <период>, ДД.ММ.ГГГГ» или «нет данных»")
+    sha = meta.get("brief_sha", "")
+    if sha:
+        if not re.fullmatch(r"[0-9a-f]{12}", sha):
+            err("card-format", "brief_sha: 12 знаков 0-9a-f (первые 12 знаков sha256 брифа)")
+        else:
+            actual = [hashlib.sha256(p.read_bytes()).hexdigest()[:12] for p in c.brief_files if p.name.startswith("brief")]
+            if actual and sha not in actual:
+                review("brief-sha", f"brief_sha {sha} не совпадает с файлами брифа ({', '.join(actual)}): бриф менялся после написания?")
+    channels = [x.strip().lower() for x in meta.get("channels", "site").split(",") if x.strip()]
+    if channels and channels[0] != "site":
+        err("card-format", "channels: «site» первым")
+    for code in channels:
+        if code not in ALL_CHANNELS:
+            err("card-format", f"channels: неизвестный код «{code}»")
+        elif code not in brief_channels(c.brief):
+            err("channels", f"канала «{code}» нет среди каналов клиента в брифе (строка «channels: ...»)")
+
+    # актив
+    asset = meta.get("asset", "").strip()
+    if asset and (len(asset) < 10 or norm_text(asset) in {"нет", "нет актива", "отсутствует", "n/a", "-", "—", "tbd", "todo"}):
+        err("asset", f"актив статьи не описан: «{asset}». Нет актива: обновление или отказ, не новая страница")
+    if asset:
+        has_table = bool(re.search(r"^\s*\|.*\|\s*$\n^\s*\|?\s*:?-{2,}", body, re.M))
+        has_list = bool(re.search(r"^\s*(?:[-*]|\d+\.)\s+\S", body, re.M))
+        if "таблиц" in norm_text(asset) and not has_table:
+            review("asset-missing", "актив назван таблицей, а таблицы в тексте нет")
+        if re.search(r"чек-?лист|шаблон", norm_text(asset)) and not (has_list or has_table):
+            review("asset-missing", "актив назван чек-листом или шаблоном, а списка или таблицы в тексте нет")
+
+    # title, description, «ё», h1
+    title = meta.get("title", "")
+    if not title:
+        err("title", "нет title")
+    else:
+        if not cfg["title"]["min"] <= len(title) <= cfg["title"]["max"]:
+            err("title", f"title {len(title)} символов, нужно {cfg['title']['min']}-{cfg['title']['max']}")
+        q = meta.get("primary_query", "")
+        if q:
+            qs = stems(t for t in tokens(q) if t not in STOP_WORDS)
+            head = stems(tokens(title))[: len(qs) + 3]
+            if qs and not all(s in head for s in qs):
+                err("title-key", f"ключ «{q}» должен стоять в начале title (первые {len(qs) + 3} слов)")
+    if "description" not in meta or not meta["description"]:
+        err("description", "нет description")
+    elif len(meta["description"]) > cfg["description"]["max"]:
+        err("description", f"description {len(meta['description'])} символов, не больше {cfg['description']['max']}")
+    if re.search(r"ё", doc.text, re.I):
+        err("yo", "буква «ё» не используется")
+    if re.search(r"^#\s", body, re.M):
+        err("h1", "в тексте не должно быть заголовка первого уровня: title берется из front matter")
+
+    # 2. цены
+    src = sources_section(body)
+    allowed = rub_amounts(c.brief) | rub_amounts(src)
+    visible = "\n".join([title, meta.get("description", ""), body_without_sources(body)])
+    for val in sorted(rub_amounts(visible) - allowed):
+        err("price", f"сумма {val:g} руб не найдена в брифе, файле цен и строках «Источников»")
+
+    # 3. конфликт запроса
+    q = meta.get("primary_query", "")
+    if q:
+        qset = query_stemset(q, cfg)
+        review_thr = cfg["query"]["similarity_review"]
+        cands = []
+        for o in others:
+            if o is doc:
+                continue
+            oslug = article_slug(o)
+            if update_target and update_target in (oslug, o.path.stem):
+                continue
+            cands.append((f"статья {o.rel}", o.meta.get("primary_query", "")))
+        for pslug, pquery in c.plan:
+            if pslug == slug or (update_target and update_target == pslug):
+                continue
+            cands.append((f"тема плана {pslug}", pquery))
+        for url, ptitle, ph1 in c.site_pages:
+            if update_target and update_target in (url, url.rstrip("/").rsplit("/", 1)[-1]):
+                continue
+            cands.append((f"страница сайта {url} (title)", ptitle))
+            cands.append((f"страница сайта {url} (H1)", ph1))
+        for label, cq in cands:
+            oset = query_stemset(cq, cfg)
+            if not qset or not oset:
+                continue
+            if qset == oset:
+                err("query-conflict", f"запрос «{q}» совпадает с «{cq}» ({label}): обновление вместо новой страницы или отказ")
+            elif jaccard(qset, oset) >= review_thr:
+                review("query-similar", f"запрос «{q}» похож на «{cq}» ({label}), сходство основ {jaccard(qset, oset):.2f}")
+    if update_target:
+        known = {article_slug(o) for o in others} | {o.path.stem for o in others} | {s for s, _ in c.plan}
+        known |= {u for u, _, _ in c.site_pages} | {u.rstrip("/").rsplit("/", 1)[-1] for u, _, _ in c.site_pages}
+        if update_target not in known:
+            err("update-target", f"decision: обновление «{update_target}»: такой своей страницы нет среди статей, плана и site-pages.tsv")
+
+    # 4. сходство текста
+    size = cfg["shingles"]["size"]
+    mine = shingles(body_without_sources(body), size)
+    for o in others:
+        if o is doc or (update_target and update_target in (article_slug(o), o.path.stem)):
+            continue
+        theirs = shingles(body_without_sources(o.body), size)
+        if not mine or not theirs:
+            continue
+        sim = len(mine & theirs) / min(len(mine), len(theirs))
+        if sim >= cfg["shingles"]["block"]:
+            err("text-duplicate", f"текст совпадает с {o.rel} на {sim:.0%} шинглов (порог блока {cfg['shingles']['block']:.0%})")
+        elif sim >= cfg["shingles"]["attention"]:
+            review("text-similar", f"текст похож на {o.rel}: {sim:.0%} шинглов (порог внимания {cfg['shingles']['attention']:.0%})")
+
+    # 5. источники
+    check_sources(doc, src, cfg, today, c, out, err)
+
+    # 6. ПДн
+    for name in pii_findings(doc.text):
+        err("pii", f"в тексте или front matter найдены персональные данные ({name})")
+
+    # список проверяющему
+    known_nums = numbers_in(c.brief) | numbers_in(src)
+    for n in sorted(numbers_in("\n".join([title, meta.get("description", ""), body_without_sources(body)])) - known_nums):
+        review("number", f"число {n} не найдено в брифе и «Источниках»: «из брифа», «есть источник» или «удалить»")
+    for phrase in LINK_PHRASES:
+        for m in re.finditer(phrase, norm_text(body)):
+            review("no-source-phrase", f"фраза «{m.group(0)}» без источника")
+    own = brief_domain(c.brief)
+    for m in URL_RE.finditer(body_without_sources(body)):
+        host = re.sub(r"^https?://([^/:?#]+).*", r"\1", m.group(0)).lower()
+        if not own or not (host == own or host.endswith("." + own)):
+            review("external-link", f"внешняя ссылка {m.group(0)} вне раздела «Источники»")
+
+
+def _valid_date(y, m, d) -> bool:
+    try:
+        dt.date(int(y), int(m), int(d))
+        return True
+    except ValueError:
+        return False
+
+
+def shingles(text: str, size: int) -> set:
+    words = tokens(re.sub(r"[#*_|>`\-]+", " ", MD_LINK_RE.sub(r"\1", text)))
+    return {" ".join(words[i:i + size]) for i in range(max(0, len(words) - size + 1))}
+
+
+def check_sources(doc, src, cfg, today, c, out, err):
+    max_age = cfg["sources"]["max_age_days"]
+    for line in src.splitlines():
+        line = line.strip()
+        if not line or not line.startswith(("-", "*")):
+            continue
+        has_link = bool(MD_LINK_RE.search(line) or URL_RE.search(line))
+        if not has_link:
+            err("source-link", f"строка источника без ссылки: «{line[:80]}»")
+            continue
+        m = CHECKED_RE.search(line)
+        if not m:
+            err("source-date", f"ссылка без даты проверки «проверено ДД.ММ.ГГГГ»: «{line[:80]}»")
+            continue
+        if not _valid_date(m.group(3), m.group(2), m.group(1)):
+            err("source-date", f"дата проверки не существует: {m.group(0)}")
+            continue
+        d = dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        if d > today:
+            err("source-date", f"дата проверки {d:%d.%m.%Y} в будущем")
+        elif (today - d).days > max_age:
+            err("source-date", f"дата проверки {d:%d.%m.%Y} старше {max_age} дней: источник перепроверить")
+
+
+# ---------- варианты (раздел 14.4) ----------
+
+def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
+    def err(code, msg):
+        out.append(Finding("error", doc.rel, code, msg))
+
+    v = cfg["variants"]
+    meta, body = doc.meta, doc.body
+    m = re.fullmatch(r"(?P<stem>.+)\.(?P<code>[a-z]+)", doc.path.stem)
+    if not m:
+        err("variant-name", "имя файла варианта: NN-slug.<код>.md")
+        return
+    code = meta.get("channel", "")
+    if code != m.group("code"):
+        err("variant-meta", f"channel «{code}» не совпадает с кодом в имени файла «{m.group('code')}»")
+    if code not in CHANNEL_LIMITS:
+        err("variant-meta", f"channel «{code}»: нужно одно из {', '.join(sorted(CHANNEL_LIMITS))}")
+        return
+    month_dir = doc.path.parent.parent
+    art = next((a for a in c.articles if a.path.parent == month_dir and a.path.stem == meta.get("article")), None)
+    if art is None or meta.get("article") != m.group("stem"):
+        err("variant-article", f"article «{meta.get('article')}» не указывает на статью этого клиента в {month_dir.name}")
+        return
+    art_channels = [x.strip().lower() for x in art.meta.get("channels", "site").split(",") if x.strip()]
+    if code not in art_channels:
+        err("variant-orphan", f"канала «{code}» нет в channels статьи: удалить файл варианта")
+
+    n_url = body.count("{{article_url}}")
+    if n_url != 1:
+        err("variant-url", f"метка {{{{article_url}}}} должна быть ровно одна, найдено {n_url}")
+    rest = body.replace("{{article_url}}", " ")
+    if re.search(r"https?://|\bwww\.|\bt\.me/|\b[a-z0-9-]+\.[a-z]{2,}/", rest, re.I):
+        err("variant-url", "в варианте есть адрес кроме метки {{article_url}}")
+
+    # длина: UTF-16 после снятия разметки, ссылка по длине настоящего адреса плюс метки и запас
+    plain = re.sub(r"\*\*(.+?)\*\*", r"\1", body.strip())
+    plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
+    domain = brief_domain(c.brief)
+    slug = re.sub(r"^\d+-", "", m.group("stem"))
+    dlen = len(domain) if domain else v["domain_fallback_len"]
+    url_len = len(f"https://{'x' * dlen}/{slug}/") + len(
+        f"?utm_source={code}&utm_medium=social&utm_campaign=echo&utm_content={'0' * 24}") + v["slug_reserve"]
+    length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * n_url
+    limit = CHANNEL_LIMITS[code]
+    if not CHANNEL_MIN <= length <= limit:
+        err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")
+    first = plain.splitlines()[0] if plain else ""
+    if _utf16_len(first) > v["hook_max"]:
+        err("variant-hook", f"зацепка (первая строка) {_utf16_len(first)} знаков, не больше {v['hook_max']}")
+    if len(re.findall(r"#\w+", body)) > v["hashtags_max"]:
+        err("variant-hashtags", f"хештегов больше {v['hashtags_max']}")
+
+    if rub_amounts(body):
+        err("variant-price", "в варианте названа сумма в рублях: цены только в статье (раздел 14.3, п. 7)")
+    if re.search(BUY_VERBS, norm_text(body)):
+        err("variant-buy", "призыв «купить/заказать» в варианте запрещен (раздел 14.3, п. 7)")
+    elif re.search(r"\bзаказ\w*", norm_text(body)):
+        out.append(Finding("review", doc.rel, "variant-order-noun", "слово «заказ» без глагола: проверить, что это не призыв"))
+    extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
+    for n in sorted(extra):
+        err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
+    if re.search(r"ё", doc.text, re.I):
+        err("yo", "буква «ё» не используется")
+    for name in pii_findings(doc.text):
+        err("pii", f"в варианте найдены персональные данные ({name})")
+    for phrase in LINK_PHRASES:
+        for mm in re.finditer(phrase, norm_text(body)):
+            out.append(Finding("review", doc.rel, "no-source-phrase", f"фраза «{mm.group(0)}» без источника"))
+
+
+def _utf16_len(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+def check_missing_variants(c: Client, targets: set, out: list):
+    for art in c.articles:
+        if art.rel not in targets:
+            continue
+        chans = [x.strip().lower() for x in art.meta.get("channels", "site").split(",") if x.strip()]
+        for code in chans:
+            if code == "site" or code not in CHANNEL_LIMITS:
+                continue
+            f = art.path.parent / "channels" / f"{art.path.stem}.{code}.md"
+            if not f.exists():
+                out.append(Finding("error", art.rel, "variant-missing", f"для канала «{code}» нет файла {f.relative_to(art.path.parent.parent).as_posix()}"))
+
+
+# ---------- запуск ----------
+
+def changed_files(base: str) -> set:
+    res = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "content"],
+        cwd=ROOT, capture_output=True, text=True, check=True)
+    return {x.strip() for x in res.stdout.splitlines() if x.strip()}
+
+
+def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | None = None, cfg: dict | None = None):
+    """Возвращает список Finding. changed=None: проверить все файлы; иначе только перечисленные (пути от корня репозитория)."""
+    today = today or (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).date()
+    cfg = cfg or load_config(content / "quality.toml")
+    findings: list = []
+    if not content.is_dir():
+        return findings
+    for cdir in sorted(p for p in content.iterdir() if p.is_dir()):
+        c = load_client(cdir, findings)
+        targets_a = {a.rel for a in c.articles if changed is None or a.rel in changed}
+        targets_v = {v.rel for v in c.variants if changed is None or v.rel in changed}
+        for a in c.articles:
+            if a.rel in targets_a:
+                check_article(a, c, cfg, today, c.articles, findings)
+        for v in c.variants:
+            if v.rel in targets_v:
+                check_variant(v, c, cfg, findings)
+        check_missing_variants(c, targets_a, findings)
+    return findings
+
+
+def report(findings: list) -> str:
+    errors = [f for f in findings if f.level == "error"]
+    reviews = [f for f in findings if f.level == "review"]
+    lines = []
+    if errors:
+        lines.append(f"## Блокирующие нарушения ({len(errors)})")
+        lines += [f"- `{f.file}` [{f.code}]: {f.message}" for f in errors]
+    if reviews:
+        lines.append(f"## Список проверяющему ({len(reviews)}): ответить по каждой строке «из брифа», «есть источник» или «удалить»")
+        lines += [f"- `{f.file}` [{f.code}]: {f.message}" for f in reviews]
+    if not lines:
+        lines.append("Нарушений нет.")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--content", default=str(CONTENT))
+    ap.add_argument("--base", help="git-ссылка: проверять только файлы content/, измененные относительно нее")
+    ap.add_argument("--today", help="ГГГГ-ММ-ДД (для тестов); по умолчанию сегодня по Москве")
+    args = ap.parse_args(argv)
+    today = dt.date.fromisoformat(args.today) if args.today else None
+    changed = changed_files(args.base) if args.base else None
+    findings = run(Path(args.content), changed, today)
+    text = report(findings)
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write("# Проверка статей\n" + text + "\n")
+    if os.environ.get("GITHUB_ACTIONS"):
+        for f in findings:
+            if f.level == "error":
+                print(f"::error file={f.file}::[{f.code}] {f.message}")
+    n = len([f for f in findings if f.level == "error"])
+    if changed is not None:
+        print(f"\nПроверено файлов: {len(changed)} (изменены относительно {args.base}); блокирующих: {n}")
+    return 1 if n else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

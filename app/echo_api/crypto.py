@@ -93,3 +93,11 @@ def needs_rewrap(blob: bytes, client_id, provider: str, field: str) -> bool:
 def generate_key() -> str:
     """Новый ключ для разовой выдачи на сервере (печатать только в закрытый файл, не в журнал)."""
     return base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+
+
+def derive(label: str) -> bytes:
+    """Отдельный 32-байтный ключ для задачи (HMAC-SHA256 от TOKEN_ENC_KEY и названия). Не для шифрования токенов."""
+    import hashlib
+    import hmac
+
+    return hmac.new(_key(), b"derive|" + label.encode(), hashlib.sha256).digest()

@@ -5,6 +5,10 @@ on:
     branches: [main]
 permissions:
   contents: read
+# Новый push в тот же PR отменяет устаревший запуск. Запуски main не отменяются: у каждого слияния своя проверка.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -77,13 +81,22 @@ jobs:
         run: npm test
       - name: В боевой сборке нет демо-кода
         run: npm run check:bundle
-  e2e:
-    name: Кабинет в браузере (демо-API)
+  # e2e идет двумя параллельными частями (те же сценарии: компьютер и iPhone 13), потому что сценарии независимы,
+  # а один проход занимал около 3 минут. Браузер Chrome берется из образа runner: без загрузки Chromium и apt-зависимостей
+  # (установка Playwright занимала 20-40 с, а один раз зависла на 6 минут). Версия Playwright закреплена.
+  e2e-shard:
+    name: 'Кабинет в браузере: ${{ matrix.device }}'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [desktop, iphone13]
     defaults:
       run:
         working-directory: web
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,11 +105,14 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
-      - name: Браузер для проверки
+      - name: Playwright и Chrome образа
         run: |
-          npm install --no-save playwright
-          npx playwright install --with-deps chromium
+          npm install --no-save playwright@1.66.0
+          google-chrome --version
       - name: Запустить демо-кабинет и пройти e2e
+        env:
+          DEVICE: ${{ matrix.device }}
+          E2E_CHANNEL: chrome
         run: |
           npm run dev:mock > /tmp/vite.log 2>&1 &
           up=0
@@ -107,6 +123,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cabinet-screens
+          name: cabinet-screens-${{ matrix.device }}
           path: web/e2e/shots
           if-no-files-found: ignore
+  # Итоговая проверка с прежним именем: оно записано в обязательных проверках main, поэтому имя менять нельзя.
+  e2e:
+    name: Кабинет в браузере (демо-API)
+    needs: e2e-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Обе части e2e должны пройти
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "Результат частей e2e: $RESULT"
+          [ "$RESULT" = success ]

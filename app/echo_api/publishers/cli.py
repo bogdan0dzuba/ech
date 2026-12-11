@@ -5,7 +5,7 @@
   python -m echo_api.publishers.cli publish статья.json      (ТОЛЬКО тестовый проект: обходит лимит 2 в сутки и согласование)
   python -m echo_api.publishers.cli reconcile статья.json
 
-Настройки из окружения (не из репозитория): TILDA_FEED_URL, TILDA_PROJECT_ID, TILDA_TEST_PROJECT_ID (для publish), TILDA_LOGIN_URL, TILDA_STORAGE_STATE, TILDA_HALT_FLAG, TILDA_CHROMIUM.
+Настройки из окружения (не из репозитория): TILDA_FEED_URL, TILDA_PROJECT_ID, TILDA_TEST_PROJECT_ID (для publish), TILDA_LOGIN_URL, TILDA_STORAGE_STATE (зашифрованный файл; нужен TOKEN_ENC_KEY), TILDA_ACCOUNT_LOCK (общая блокировка учетки, по умолчанию tilda-account.lock в каталоге сессий), TILDA_HALT_FLAG, TILDA_CHROMIUM.
 статья.json: key, slug, title, html, published_on, description.
 """
 import argparse
@@ -17,6 +17,7 @@ from pathlib import Path
 from .base import Article, Status
 from .tilda import HaltFlag, TildaPublisher
 from .tilda_csv import build_csv
+from .tilda_session import AccountLock, account_lock_path
 
 
 def _article(path: str) -> Article:
@@ -28,6 +29,10 @@ def _env(name: str) -> str:
     if not v:
         sys.exit(f"не задана переменная {name}")
     return v
+
+
+def _lock(state: Path):
+    return lambda: AccountLock(account_lock_path(state))
 
 
 def _publisher(publishing: bool = False) -> TildaPublisher:
@@ -42,7 +47,7 @@ def _publisher(publishing: bool = False) -> TildaPublisher:
         sys.exit("TILDA_HALT_FLAG должен быть абсолютным путем")
     halt = HaltFlag(halt_path)
     return TildaPublisher(lambda: PlaywrightTildaDriver(feed, project, state, executable_path=chromium), halt,
-                          notify=lambda msg: print("ОПОВЕЩЕНИЕ:", msg, file=sys.stderr))
+                          notify=lambda msg: print("ОПОВЕЩЕНИЕ:", msg, file=sys.stderr), lock=_lock(state))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "login":
         from .tilda_browser import interactive_login
 
-        interactive_login(_env("TILDA_LOGIN_URL"), Path(_env("TILDA_STORAGE_STATE")), os.environ.get("TILDA_CHROMIUM"))
+        state = Path(_env("TILDA_STORAGE_STATE"))
+        interactive_login(_env("TILDA_LOGIN_URL"), state, _lock(state), os.environ.get("TILDA_CHROMIUM"))
     elif a.cmd == "publish":
         result = _publisher(publishing=True).publish(_article(a.article))
         print(result)

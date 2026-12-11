@@ -12,6 +12,7 @@
   версию в выгрузку блога (blog_export_map в publisher.py); запись файлов и проверку адреса делает доставка.
 """
 import re
+import sys
 from urllib.parse import urlsplit
 
 from .base import (
@@ -20,6 +21,7 @@ from .base import (
     NOT_FOUND,
     ArticlePayload,
     NotSent,
+    NotSentFree,
     Outgoing,
     Published,
     Reconciled,
@@ -60,19 +62,38 @@ class TildaChannel:
     channel = "site"
     auto_reconcile = False
 
-    def __init__(self, driver_factory, halt, project_id: str):
+    def __init__(self, driver_factory, halt, project_id: str, lock):
+        """lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock);
+        занято: publish это NotSentFree (попытка строки не тратится)."""
         from echo_api.publishers.tilda import TildaPublisher
 
         self._halt = halt
+        self._lock = lock
         self._project = str(project_id)
         # оповещает публикатор: адаптеру отдаем пустую функцию, иначе на один сбой придет два сообщения
-        self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None)
+        self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None, lock)
 
     def target(self) -> str:
         return "tilda:" + self._project
 
     def ready(self) -> str:
-        return "tilda_halted" if self._halt.is_set() else ""
+        from echo_api.publishers.tilda_session import AccountBusy, SessionFileError
+
+        if self._halt.is_set():
+            return "tilda_halted"
+        try:
+            with self._lock():  # занята (человек входит в Тильду): строки не берем, попытки не тратим
+                pass
+        except AccountBusy:
+            return "tilda_busy"
+        except SessionFileError:  # небезопасная настройка: одна остановка вместо сгоревших по одной статей
+            try:
+                self._halt.set("lock_unsafe")
+            except OSError:
+                pass
+            print("tilda: небезопасный каталог или файл блокировки учетки, публикация остановлена", file=sys.stderr)
+            return "tilda_halted"
+        return ""
 
     @staticmethod
     def _article(item: Outgoing):
@@ -87,7 +108,9 @@ class TildaChannel:
         reason = "tilda:" + (result.reason or result.status.value)
         if result.status is Status.PUBLISHED and result.url:
             return Published(external_id=result.external_id or "", url=result.url, remote_status="publish")
-        if result.status is Status.RETRY or result.reason == "halted":  # флаг встал: браузер не запускался
+        if result.status is Status.RETRY:  # учетка занята: браузер не запускался, попытку не тратим
+            raise NotSentFree(reason)
+        if result.reason == "halted":  # флаг встал: браузер не запускался
             raise NotSent(reason)
         if result.status is Status.FAILED:
             raise Rejected(reason)
@@ -95,8 +118,14 @@ class TildaChannel:
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         from echo_api.publishers.base import Match
+        from echo_api.publishers.tilda_session import AccountBusy, SessionFileError
 
-        found = self._publisher.reconcile(self._article(item))  # подсказка для человека, состояние сам не меняет
+        try:
+            found = self._publisher.reconcile(self._article(item))  # подсказка для человека, состояние сам не меняет
+        except AccountBusy:
+            raise ReconcileError("tilda: учетка занята другим вызовом") from None
+        except SessionFileError:
+            raise ReconcileError("tilda: небезопасный каталог или файл блокировки учетки") from None
         if found.match is Match.FOUND:
             return Reconciled(FOUND, Published(found.external_id or "", found.url or "", "publish"))
         if found.match is Match.ABSENT:

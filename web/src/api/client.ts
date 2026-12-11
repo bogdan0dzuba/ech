@@ -83,6 +83,7 @@ export function normalizeMe(raw: unknown): Me {
     site: (r.site ?? null) as Me["site"],
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
+    support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
   };
 }
 
@@ -419,6 +420,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
+    },
+    startSupport: async (clientId: string) => {
+      await call("POST", "/api/support/start", { client_id: clientId });
+    },
+    endSupport: async () => {
+      await call("POST", "/api/support/end");
     },
     startConnect: async () => {
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");

@@ -106,6 +106,21 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = _ts()
 
 
+class SupportSession(Base):
+    """Режим «поддержка» (Issue #90): админ смотрит кабинет клиента только на чтение, ограниченное время. В базе только
+    sha256 токена из cookie echo_support. Одна незавершенная сессия на админа (частичный уникальный индекс)."""
+
+    __tablename__ = "support_session"
+    __table_args__ = (Index("ix_support_session_admin", "admin_user_id"),)
+    id: Mapped[uuid.UUID] = _id()
+    admin_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    ended_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class OAuthNonce(Base):
     """Использованные nonce входа через Яндекс. Строку пишет только callback после проверки state: INSERT, конфликт
     ключа значит повтор. /start в эту таблицу не пишет (иначе поток запросов закрыл бы вход)."""

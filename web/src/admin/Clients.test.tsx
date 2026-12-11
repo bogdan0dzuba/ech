@@ -34,6 +34,36 @@ describe("Клиенты (админка)", () => {
     expect(list).toHaveBeenLastCalledWith(100);
   });
 
+  it("«Войти как поддержка» открывает кабинет клиента; отказ показывается", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const startSupport = vi.fn().mockResolvedValueOnce(undefined);
+    render(
+      <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
+        <Clients />
+      </ApiProvider>,
+    );
+    fireEvent.click(await screen.findByText("Войти как поддержка"));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
+    expect(startSupport).toHaveBeenCalledWith("7");
+    vi.unstubAllGlobals();
+  });
+
+  it("отказ входа в поддержку показан текстом, переход не выполняется", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const startSupport = vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403));
+    render(
+      <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
+        <Clients />
+      </ApiProvider>,
+    );
+    fireEvent.click(await screen.findByText("Войти как поддержка"));
+    expect(await screen.findByText(/Нет прав на это действие/)).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
   it("закрытый раздел и сбой", async () => {
     open(vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)));
     expect(await screen.findByText("Раздел закрыт")).toBeTruthy();

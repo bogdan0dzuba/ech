@@ -237,6 +237,7 @@ def logout(request: Request, db: Session = Depends(get_db)):
     svc.end_session(db, request.cookies.get(SESSION_COOKIE))
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
     return response
 
 
@@ -250,4 +251,5 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     db.commit()
     response = JSONResponse({"ended": ended})
     response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
     return response

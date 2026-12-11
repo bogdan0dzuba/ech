@@ -3,6 +3,7 @@ import {
   type ApiErrorData,
   type AdminGrantResult,
   type AdminInvite,
+  type AdminInviteMailStatus,
   type AdminTeam,
   type AdminSection,
   type AdminUser,
@@ -160,7 +161,9 @@ export function normalizeAdminSection(raw: unknown): AdminSection | null {
 }
 export function normalizeAdminInvite(raw: unknown): AdminInvite {
   const r = asObj(raw);
-  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at) };
+  const known: AdminInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "no_email", "inactive", "not_recorded"];
+  const status = known.find((x) => x === r.mail_status) ?? "not_recorded";
+  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
   const r = asObj(raw);

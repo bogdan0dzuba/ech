@@ -193,7 +193,7 @@ describe("боевой клиент: админы и регистрация", ()
       .fn()
       .mockResolvedValueOnce(json({ items: [admin], invites: [], fresh_until: null }))
       .mockResolvedValueOnce(json({ result: "granted", item: admin }))
-      .mockResolvedValueOnce(json({ result: "invited", invite: { id: "i1", login: "x", created_at: "a", expires_at: "b" } }, 201))
+      .mockResolvedValueOnce(json({ result: "invited", invite: { id: "i1", login: "x", created_at: "a", expires_at: "b", mail_status: "accepted" } }, 201))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(json({ mode: "open", mode_source: "server", server_allowlist_count: 2, allowlist: [], fresh_until: null }))
@@ -207,7 +207,7 @@ describe("боевой клиент: админы и регистрация", ()
     expect(call(0)[1].method).toBe("GET");
     expect((await api.grantAdmin("anna")).result).toBe("granted");
     expect(JSON.parse(call(1)[1].body as string)).toEqual({ login: "anna" });
-    expect((await api.grantAdmin("x")).result).toBe("invited");
+    expect(await api.grantAdmin("x")).toMatchObject({ result: "invited", invite: { mail_status: "accepted" } });
     await api.revokeAdmin("u 2");
     expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202");
     expect(call(3)[1].method).toBe("DELETE");

@@ -261,6 +261,13 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
         yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+        publishing_paused: o.publishing_paused
+          ? {
+              at: str(asObj(o.publishing_paused).at),
+              reason: str(asObj(o.publishing_paused).reason),
+              by: asObj(o.publishing_paused).by === "client" || asObj(o.publishing_paused).by === "admin" ? (asObj(o.publishing_paused).by as "client" | "admin") : null,
+            }
+          : null,
       };
     }),
   };
@@ -499,6 +506,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (q.action) p.set("action", q.action);
       const qs = p.toString();
       return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
+    },
+    pauseClientPublishing: async (clientId: string, reason: string) => {
+      await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });
+    },
+    resumeClientPublishing: async (clientId: string) => {
+      await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),

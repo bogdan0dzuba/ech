@@ -5,7 +5,7 @@ import { normalizeAdminClients } from "../api/client";
 import { ApiRequestError, type Api } from "../api/types";
 import Clients from "./Clients";
 
-const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, ...over });
+const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, ...over });
 const open = (listClients: ReturnType<typeof vi.fn>) =>
   render(
     <ApiProvider api={{ listClients } as unknown as Api}>
@@ -68,6 +68,36 @@ describe("Клиенты (админка)", () => {
     expect(await screen.findByText(/нужен вход не позже 10 минут назад/)).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+
+  it("пауза публикаций: нужна причина, затем отправка и обновление списка", async () => {
+    const pause = vi.fn().mockResolvedValue(undefined);
+    const list = vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] });
+    render(
+      <ApiProvider api={{ listClients: list, pauseClientPublishing: pause } as unknown as Api}>
+        <Clients />
+      </ApiProvider>,
+    );
+    fireEvent.click(await screen.findByText("Поставить на паузу"));
+    expect((screen.getByRole("button", { name: "Поставить" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Причина паузы/), { target: { value: "Проверка оплаты" } });
+    fireEvent.click(screen.getByRole("button", { name: "Поставить" }));
+    await vi.waitFor(() => expect(pause).toHaveBeenCalledWith("7", "Проверка оплаты"));
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it("клиент на паузе: причина, кто поставил и снятие", async () => {
+    const resume = vi.fn().mockResolvedValue(undefined);
+    const paused = { at: "2026-12-10T10:00:00Z", reason: "ремонт сайта", by: "client" };
+    render(
+      <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7", { publishing_paused: paused })] }), resumeClientPublishing: resume } as unknown as Api}>
+        <Clients />
+      </ApiProvider>,
+    );
+    expect(await screen.findByText(/На паузе \(клиент\)/)).toBeTruthy();
+    expect(screen.getByText("ремонт сайта")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Снять паузу" }));
+    await vi.waitFor(() => expect(resume).toHaveBeenCalledWith("7"));
   });
 
   it("закрытый раздел и сбой", async () => {

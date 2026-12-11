@@ -1,0 +1,190 @@
+#!/bin/bash
+# Автоматическое применение проверенных системных обновлений (решение 62, docs/SYSUPDATE.md).
+# Вызывается только как `sudo /opt/echo/bin/echo-ctl sysupdate-apply|sysupdate-check|sysupdate-status` (echo-ctl передает
+# сюда управление до своей блокировки) или владельцем от root. Ставит и обновляет ops/root-apply.sh.
+#   apply   проверить архив и токен из ~echo-deploy/sysupdate, снимок, root-apply.sh --from-sysupdate, проверка, откат при сбое
+#   check   те же проверки происхождения и root-apply.sh --dry-run; ничего не меняет, отметку не пишет
+#   status  включено ли, политика, последний примененный коммит, хвост журнала
+# Из архива исполняется только ops/root-apply.sh и только после проверки подписи GitHub; аргументы фиксированы.
+set +x
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+INBOX=/home/echo-deploy/sysupdate
+POLICY=/etc/echo/sysupdate-policy
+OFF=/etc/echo/sysupdate.disabled
+STATE_DIR=/var/lib/echo-sysupdate
+STATE=$STATE_DIR/applied
+BK_ROOT=/var/backups/echo-sysupdate
+VERIFY=/opt/echo/lib/sysupdate_verify.py
+LOGDIR=/var/log/echo
+LOG=$LOGDIR/sysupdate.log
+KEEP=10
+APPLY_TIMEOUT=900
+
+log() {
+  local line
+  line="$(date -u +%FT%TZ) $*"
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' "$line" >&2
+  logger -t echo-sysupdate -- "$*" 2>/dev/null || true
+}
+die() { log "ОШИБКА: $*"; exit 1; }
+
+[[ $(id -u) -eq 0 ]] || { echo "нужен root" >&2; exit 1; }
+install -d -m 0750 -o root -g root "$LOGDIR"
+cmd=${1:-}
+[[ $# -eq 1 ]] || die "команды: apply | check | status (ровно один аргумент)"
+
+if [[ "$cmd" == status ]]; then
+  if [[ -e $OFF ]]; then echo "автоприменение: ВЫКЛЮЧЕНО владельцем ($OFF)"; else echo "автоприменение: включено"; fi
+  if [[ -f $POLICY ]]; then echo "политика: есть, $(sed -n 's/^workflow_ref=//p' "$POLICY")"; else echo "политика: НЕТ"; fi
+  if [[ -f $STATE ]]; then echo "применено: $(tr '\n' ' ' < "$STATE")"; else echo "применено: нет данных"; fi
+  echo "== журнал (последние 15 строк)"
+  tail -n 15 "$LOG" 2>/dev/null || echo "нет записей"
+  exit 0
+fi
+[[ "$cmd" == apply || "$cmd" == check ]] || die "команды: apply | check | status"
+
+[[ ! -e $OFF ]] || die "автоприменение выключено владельцем ($OFF); включить: rm $OFF"
+for d in /opt/echo /opt/echo/bin /opt/echo/lib /etc/echo; do
+  [[ -d "$d" && ! -L "$d" && $(stat -c '%u' "$d") == 0 && $(stat -c '%a' "$d") =~ ^[0-7][0-5][0-5]$ ]] || die "$d должен принадлежать root и быть закрыт для записи другим"
+done
+[[ -f $VERIFY && ! -L $VERIFY && $(stat -c '%u' "$VERIFY") == 0 ]] || die "нет $VERIFY (механизм установлен не полностью)"
+[[ -d $INBOX && ! -L $INBOX ]] || die "нет каталога $INBOX (workflow ничего не загрузил)"
+
+install -d -m 0700 -o root -g root /run/echo "$STATE_DIR" "$BK_ROOT"
+exec 7>/run/echo/echo-sysupdate.lock
+flock -w 600 7 || die "другое обновление еще выполняется"
+
+work=$(mktemp -d "$BK_ROOT/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
+chmod 0700 "$work"
+mkdir -m 0700 "$work/in"
+# Проверка происхождения и целостности, копия и распаковка: только в каталоге root (решение 62).
+if ! info=$(env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 /usr/bin/python3 -I "$VERIFY" verify "$INBOX" "$work/in" "$POLICY" "$STATE" 2>"$work/verify.err"); then
+  log "$cmd: $(tr '\n' ' ' < "$work/verify.err")"
+  die "$cmd: архив не прошел проверку происхождения или целостности, ничего не изменено"
+fi
+commit=$(sed -n 's/^commit=//p' <<< "$info"); commit_time=$(sed -n 's/^commit_time=//p' <<< "$info")
+run_id=$(sed -n 's/^run_id=//p' <<< "$info"); event=$(sed -n 's/^event=//p' <<< "$info")
+[[ "$commit" =~ ^[0-9a-f]{40}$ && "$commit_time" =~ ^[0-9]+$ ]] || die "проверка не вернула коммит"
+src=$work/in/src
+log "$cmd: проверено: коммит $commit, запуск $run_id ($event), sha256 $(sed -n 's/^sha256=//p' <<< "$info")"
+
+run_entry() {  # единственная точка входа из архива, без окружения вызывающего, с пределом времени
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root \
+    timeout --kill-after=30 "$APPLY_TIMEOUT" /bin/bash "$src/ops/root-apply.sh" --from-sysupdate "$@"
+}
+
+if [[ "$cmd" == check ]]; then
+  if run_entry --dry-run; then log "check: план root-apply выше, ничего не изменено"; rm -rf -- "$work"; exit 0; fi
+  die "check: root-apply.sh --dry-run остановился"
+fi
+
+# ---- снимок (до изменений) ----
+units_list() { find /etc/systemd/system -maxdepth 1 -type f \( -name 'echo-*.service' -o -name 'echo-*.timer' \) -printf '%f\n' | sort; }
+managed_list() {  # пути, которые обновление может менять и снимок возвращает
+  find /opt/echo/bin /opt/echo/lib -xdev \( -type f -o -type l \) -print 2>/dev/null
+  units_list | sed 's#^#/etc/systemd/system/#'
+  [[ -f /etc/caddy/Caddyfile ]] && echo /etc/caddy/Caddyfile
+  return 0
+}
+invariant_hash() {  # обновление не должно трогать доступы: sudoers, SSH, пользователей, политику доверия
+  local p paths=()
+  for p in /etc/sudoers /etc/sudoers.d /etc/ssh /etc/passwd /etc/group /etc/shadow "$POLICY" /root/.ssh /home/echo-deploy/.ssh; do
+    [[ -e "$p" || -L "$p" ]] && paths+=("$p")
+  done
+  (( ${#paths[@]} )) || { echo none; return 0; }
+  { find "${paths[@]}" -xdev -type f -print0 | sort -z | xargs -0r sha256sum
+    find "${paths[@]}" -xdev -printf '%p %U:%G %m %y\n' | sort; } | sha256sum
+}
+unit_state() { systemctl is-enabled "$1" 2>/dev/null || true; systemctl is-active "$1" 2>/dev/null || true; }
+live_ok() {
+  local h code
+  for h in echo-ai.tech app.echo-ai.tech; do
+    code=$(curl -sS -m 15 --resolve "$h:443:127.0.0.1" "https://$h/" -o /dev/null -w '%{http_code}' 2>/dev/null) || return 1
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || return 1
+  done
+}
+
+snap=$work/snapshot
+mkdir -m 0700 "$snap"
+managed_list | sort > "$snap/files"
+tar -C / --numeric-owner -cpf "$snap/files.tar" --files-from=<(sed 's#^/##' "$snap/files")
+guard_list() { find /etc/sudoers /etc/sudoers.d /etc/ssh "$POLICY" -xdev \( -type f -o -type l \) -print 2>/dev/null | sort || true; }
+guard_list > "$snap/guard"
+tar -C / --numeric-owner -cpf "$snap/guard.tar" --files-from=<(sed 's#^/##' "$snap/guard")
+inv_before=$(invariant_hash)
+units_list > "$snap/units"
+while read -r u; do printf '%s %s\n' "$u" "$(unit_state "$u" | tr '\n' ' ')"; done < "$snap/units" > "$snap/unit-states"
+api_before=$(systemctl is-active echo-api.service 2>/dev/null || true)
+api_before=${api_before%%$'\n'*}
+log "apply: снимок $snap ($(wc -l < "$snap/files") файлов, $(wc -l < "$snap/units") unit-файлов)"
+
+health() {  # печатает первую найденную проблему; код 0 = все в порядке
+  local u en ac
+  systemctl is-active --quiet caddy.service || { echo "caddy не работает"; return 1; }
+  live_ok || { echo "сайты не отвечают по HTTPS"; return 1; }
+  runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1 || { echo "echo-ctl status не проходит от echo-deploy"; return 1; }
+  if [[ "$api_before" == active ]]; then systemctl is-active --quiet echo-api.service || { echo "echo-api была active, стала нет"; return 1; }; fi
+  while read -r u en ac; do
+    [[ "$u" == *.timer && "$en" == enabled ]] || continue
+    systemctl is-enabled --quiet "$u" || { echo "$u был включен, стал выключен"; return 1; }
+    [[ "$ac" != active ]] || systemctl is-active --quiet "$u" || { echo "$u был запущен, остановлен"; return 1; }
+  done < "$snap/unit-states"
+  [[ "$(invariant_hash)" == "$inv_before" ]] || { echo "изменены sudoers, SSH, пользователи или политика доверия"; return 1; }
+}
+
+restore() {
+  local f u en ac
+  log "apply: возврат снимка $snap"
+  # 1) файлы, которых не было до обновления, убрать; 2) вернуть прежние; 3) доступы вернуть, если тронуты
+  managed_list | sort | comm -13 "$snap/files" - | while IFS= read -r f; do rm -f -- "$f"; log "apply: удален новый файл $f"; done
+  tar -C / --numeric-owner -xpf "$snap/files.tar"
+  if [[ "$(invariant_hash)" != "$inv_before" ]]; then
+    guard_list | comm -13 "$snap/guard" - | while IFS= read -r f; do rm -f -- "$f"; log "apply: удален новый файл доступа $f"; done
+    tar -C / --numeric-owner -xpf "$snap/guard.tar" || log "ВНИМАНИЕ: sudoers, SSH или политика возвращены не полностью, снимок $snap/guard.tar"
+    log "ВНИМАНИЕ: доступы (sudoers, SSH, пользователи, политика) отличались от снимка; sudoers, SSH и политика возвращены, пользователей проверяет владелец"
+  fi
+  systemctl daemon-reload || true
+  while read -r u en ac; do
+    case "$en" in enabled) systemctl enable "$u" >/dev/null 2>&1 || true ;; disabled) systemctl disable "$u" >/dev/null 2>&1 || true ;; esac
+    if [[ "$u" == *.timer ]]; then
+      if [[ "$ac" == active ]]; then systemctl restart "$u" || true; else systemctl stop "$u" || true; fi
+    fi
+  done < "$snap/unit-states"
+  # таймеры, появившиеся в этом запуске, уже без unit-файла: daemon-reload выше их убирает
+  if [[ -f /etc/caddy/Caddyfile ]]; then systemctl reload caddy.service || systemctl restart caddy.service || true; fi
+  if [[ "$api_before" == active ]] && ! systemctl is-active --quiet echo-api.service; then systemctl restart echo-api.service || true; fi
+}
+
+if pre=$(health); then log "apply: до обновления проверка пройдена"; else log "apply: до обновления сервер уже не в порядке ($pre); применяю, успех только при полной проверке после"; fi
+
+# ---- применение: в окне «изменено, не проверено» сигналы игнорируются, иначе прерывание оставило бы сервер без отката ----
+trap '' INT HUP TERM
+rc=0
+run_entry || rc=$?
+if (( rc == 0 )) && problem=$(sleep 2; health); then
+  printf 'commit=%s\ncommit_time=%s\nrun_id=%s\nat=%s\n' "$commit" "$commit_time" "$run_id" "$(date -u +%FT%TZ)" > "$STATE.tmp"
+  mv -fT "$STATE.tmp" "$STATE"
+  rm -f -- "$work/in/echo-ops.tar" "$work/in/token"
+  log "apply: ГОТОВО, коммит $commit применен, проверка пройдена"
+else
+  (( rc == 0 )) && log "apply: root-apply.sh завершился, но проверка не прошла: $problem" || log "apply: root-apply.sh завершился с кодом $rc"
+  restore
+  if problem=$(sleep 2; health); then
+    log "apply: ОТКАТ выполнен, сервер в прежнем состоянии, проверка пройдена; коммит $commit НЕ применен"
+  else
+    log "apply: ОТКАТ выполнен, но проверка не прошла ($problem): нужен агент или владелец срочно, снимок $snap"
+  fi
+  trap - INT HUP TERM
+  exit 1
+fi
+trap - INT HUP TERM
+
+# хранить последние $KEEP каталогов
+find "$BK_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n -"$KEEP" | while IFS= read -r d; do
+  [[ "$d" =~ ^[0-9TZ]+\.[A-Za-z0-9]+$ ]] && rm -rf -- "${BK_ROOT:?}/$d"
+done
+exit 0

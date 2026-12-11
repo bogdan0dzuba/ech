@@ -10,6 +10,7 @@
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
 #   backup-run | backup-verify
+#   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
 set +x
 set -Eeuo pipefail
 umask 027
@@ -29,6 +30,14 @@ install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
 [[ $(id -u) -eq 0 ]] || die "нужен root"
+# Системные обновления (решение 62): до блокировки echo-ctl, потому что root-apply.sh внутри проверяет `echo-ctl status`.
+# Аргументы фиксированы, архив и токен echo-sysupdate берет сам и проверяет подпись GitHub.
+case "${1:-}" in
+  sysupdate-apply|sysupdate-check|sysupdate-status)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    [[ -x $ROOT/bin/echo-sysupdate && ! -L $ROOT/bin/echo-sysupdate ]] || die "echo-sysupdate не установлен (однократный запуск ops/root-apply.sh владельцем)"
+    exec "$ROOT/bin/echo-sysupdate" "${1#sysupdate-}" ;;
+esac
 install -d -m 0700 -o root -g root /run/echo   # каталог только root: чужой пользователь не подложит файл блокировки
 exec 8>/run/echo/echo-ctl.lock
 flock -w 900 8 || die "другая команда echo-ctl еще выполняется"
@@ -214,5 +223,5 @@ case "$cmd" in
     if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

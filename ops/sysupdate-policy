@@ -1,0 +1,14 @@
+# Политика доверия системных обновлений (решение 62, docs/SYSUPDATE.md). На сервере: /etc/echo/sysupdate-policy, root 0644.
+# Ставится ops/root-apply.sh только если файла нет; автоматика ее не меняет. Замена: вручную от root, root-apply.sh --replace-trust-policy.
+# Идентификаторы репозитория и владельца числовые: переименование или пересоздание репозитория под тем же именем их не повторит.
+iss=https://token.actions.githubusercontent.com
+jwks=https://token.actions.githubusercontent.com/.well-known/jwks
+aud_prefix=echo-sysupdate:
+repository=bogdan0dzuba/ech
+repository_id=1488787173
+repository_owner_id=90786425
+ref=refs/heads/main
+workflow_ref=bogdan0dzuba/ech/.github/workflows/sysupdate.yml@refs/heads/main
+environment=sysupdate
+events=push,workflow_dispatch
+runner_environment=github-hosted

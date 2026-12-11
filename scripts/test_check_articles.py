@@ -326,6 +326,46 @@ class Review(Base):
         self.assertEqual(codes(f, "review").count("no-source-phrase"), 3)
 
 
+class LinkSchemes(Base):
+    BAD = [
+        "[клик](javascript:alert(1))", "[клик](JaVaScRiPt:alert(1))", "[клик]( data:text/html;base64,AAAA )",
+        "[клик](vbscript:msgbox)", "[клик](java&#x73;cript:alert(1))", "[клик](java%73cript:alert(1))",
+        "[клик](&#106;avascript:alert(1))", "[клик](ja\tvascript:alert(1))", "[клик](<javascript:alert(1)>)",
+        "[клик](javascript\\:alert(1))", "[а [б]](javascript:alert(1))", "![а [б]](data:text/html;base64,AAAA)",
+        "[клик][м]\n\n[м]: javascript:alert(1)", "<javascript:alert(1)>", "![к](data:image/svg+xml;base64,AAAA)",
+        '<a href="javascript:alert(1)">клик</a>', "<a href='JAVASCRIPT:alert(1)'>клик</a>", "<a href=javascript:alert(1)>клик</a>",
+        '<img src="data:image/gif;base64,AAAA">', "[файл](file:///etc/passwd)",
+    ]
+    GOOD = [
+        "[сайт](https://acme.example/price)", "[сайт](http://acme.example)", "[раздел](#sostav)", "[страница](/price/)",
+        "[страница](../02-other/)", "[вопрос](price.md?x=data:y)", "Адрес https://acme.example/data:x без схемы ссылки.",
+        "[a](https://acme.example/?u=javascript:1)",
+    ]
+
+    def test_unsafe_schemes_block(self):
+        for link in self.BAD:
+            with self.subTest(link=link):
+                self.r.art(body=GOOD_BODY + f"\n{link}\n")
+                self.assertIn("link-scheme", codes(self.r.run()))
+
+    def test_safe_links_pass(self):
+        for link in self.GOOD:
+            with self.subTest(link=link):
+                self.r.art(body=GOOD_BODY + f"\n{link}\n")
+                self.assertNotIn("link-scheme", codes(self.r.run()))
+
+    def test_unsafe_link_in_sources_blocks(self):
+        self.r.art(body=GOOD_BODY + "\n## Источники\n\n- [x](javascript:alert(1)), проверено 03.12.2026\n")
+        self.assertIn("link-scheme", codes(self.r.run()))
+
+    def test_mailto_and_tel_go_to_review(self):
+        self.r.art(body=GOOD_BODY + "\n[почта](mailto:info@acme.example) и [телефон](tel:+70000000000)\n")
+        f = self.r.run()
+        self.assertNotIn("link-scheme", codes(f))
+        self.assertEqual(codes(f, "review").count("link-contact"), 2)
+
+
+
 class Pii(Base):
     def test_phone_blocks(self):
         for s in ["+7 (999) 123-45-67", "8 999 123 45 67", "+79991234567"]:
@@ -440,6 +480,12 @@ class Config(Base):
             self.assertEqual(ca.main(args), 1)
             self.r.art()
             self.assertEqual(ca.main(args), 0)
+
+
+class VariantLinkSchemes(Variants):
+    def test_unsafe_link_in_variant_blocks(self):
+        self.variant(VARIANT_TG + "\n[клик](javascript:alert(1))\n")
+        self.assertIn("link-scheme", codes(self.r.run()))
 
 
 if __name__ == "__main__":

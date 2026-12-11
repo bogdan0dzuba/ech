@@ -158,18 +158,22 @@ export interface ArticleSummary {
 export interface ArticleDetail extends ArticleSummary {
   meta_description: string;
   /** Блоки: h2, h3, p, ul. Текст без разметки, экранируется при показе. */
-  blocks: { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }[];
+  blocks: ArticleBlock[];
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
-  /** Версия текста, которую видит клиент. Старый сервер может не отдавать: тогда решение уходит без сверки. */
-  content_sha256?: string;
+  /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
+  content_sha256: string;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
-export type ArticleDecision = (
+/** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
+export type ArticleBlock =
+  | { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }
+  | { type: "table"; header: boolean; rows: string[][] };
+export type ArticleDecisionBody =
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }
-  | { decision: "reject"; comment: string }
-) & { content_sha256?: string };
+  | { decision: "reject"; comment: string };
+export type ArticleDecision = ArticleDecisionBody & { content_sha256: string };
 
 export interface ApiError {
   error: string;
@@ -309,6 +313,8 @@ export interface AdminUser {
   last_login_at: string | null;
   /** Это текущий пользователь: себе права менять нельзя. */
   is_me: boolean;
+  /** Вход отключен суперадмином: сессий нет, войти нельзя, роль и доступы сохранены. */
+  disabled: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
 }
@@ -385,6 +391,27 @@ export interface AuditQuery {
 }
 
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
+/** Подтверждение прав в Вебмастере (GET|POST /api/site/webmaster, docs/CABINET.md). state null: проверок еще не было, нет данных. */
+export type WebmasterState = "not_started" | "checking" | "verified" | "failed" | "yandex_error";
+export type WebmasterMethod = "META_TAG" | "HTML_FILE" | "DNS";
+export interface WebmasterInstructions {
+  META_TAG?: { where: string; code: string };
+  HTML_FILE?: { where: string; file_name: string; url: string; content: string };
+  DNS?: { where: string; record_type: string; value: string };
+}
+export interface WebmasterStatus {
+  site: string | null;
+  host_id: string | null;
+  host_url: string | null;
+  host_mismatch: boolean;
+  state: WebmasterState | null;
+  method: string | null;
+  fail_reason: string | null;
+  fail_text: string | null;
+  checked_at: string | null;
+  instructions: WebmasterInstructions | null;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -395,6 +422,13 @@ export interface AdminClient {
   /** Подключение Яндекса: null, если подключения нет. */
   yandex: "connected" | "action_required" | "revoked" | null;
 }
+export interface PublishingState {
+  site: { url: string; engine: string } | null;
+  paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  limits: { site_per_day: number; channel_per_day: number };
+  channels: { channel: string; counts: Record<string, number> }[];
+}
+
 export interface AdminClientList {
   total: number;
   with_site: number;
@@ -421,6 +455,12 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** GET /api/publishing: куда уходят статьи, пауза, пределы в сутки. */
+  getPublishing(): Promise<PublishingState>;
+  /** POST /api/publishing/pause (только владелец, причина обязательна). */
+  pausePublishing(reason: string): Promise<PublishingState>;
+  /** POST /api/publishing/resume (только владелец; паузу админа клиент не снимает). */
+  resumePublishing(): Promise<PublishingState>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
@@ -459,6 +499,14 @@ export interface Api {
   notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat>;
   /** DELETE /api/notify/telegram/chats/{id}: отвязать. В чат ничего не пишется. */
   notifyUnlinkChat(id: string): Promise<void>;
+  /** GET /api/site/webmaster: что мы знаем о подтверждении прав (Яндекс не вызывается). */
+  webmasterStatus(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/add (владелец): добавить сайт в Вебмастер клиента и получить код подтверждения. */
+  webmasterAdd(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/check (владелец): прочитать состояние подтверждения у Яндекса. */
+  webmasterCheck(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
+  webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
@@ -471,6 +519,8 @@ export interface Api {
   setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
   /** DELETE /api/admin/admins/{user_id}: снять права админа. */
   revokeAdmin(userId: string): Promise<void>;
+  /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа (свежий вход). */
+  setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** GET /api/admin/signup. */

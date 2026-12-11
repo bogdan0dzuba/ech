@@ -9,12 +9,15 @@ import {
   type AdminUser,
   type Api,
   type ArticleDecision,
+  type WebmasterMethod,
+  type WebmasterStatus,
   type AuditEntry,
   type AuditPage,
   type AuditQuery,
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type PublishingState,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -150,6 +153,7 @@ export function normalizeAdminUser(raw: unknown): AdminUser {
     platform_role: r.platform_role === "super_admin" ? "super_admin" : "admin",
     last_login_at: strOrNull(r.last_login_at),
     is_me: r.is_me === true,
+    disabled: r.disabled === true,
     sections: stringList(r.sections),
   };
 }
@@ -198,6 +202,31 @@ export function normalizeSignup(raw: unknown): SignupSettings {
   };
 }
 
+const WM_STATES = ["not_started", "checking", "verified", "failed", "yandex_error"] as const;
+export function normalizeWebmaster(raw: unknown): WebmasterStatus {
+  const r = asObj(raw);
+  const ins = r.instructions && typeof r.instructions === "object" ? (r.instructions as Record<string, Record<string, unknown>>) : null;
+  const pick = (o: Record<string, unknown> | undefined, keys: string[]) => (o ? Object.fromEntries(keys.map((k) => [k, str(o[k])])) : undefined);
+  return {
+    site: strOrNull(r.site),
+    host_id: strOrNull(r.host_id),
+    host_url: strOrNull(r.host_url),
+    host_mismatch: r.host_mismatch === true,
+    state: (WM_STATES as readonly unknown[]).includes(r.state) ? (r.state as WebmasterStatus["state"]) : null,
+    method: strOrNull(r.method),
+    fail_reason: strOrNull(r.fail_reason),
+    fail_text: strOrNull(r.fail_text),
+    checked_at: strOrNull(r.checked_at),
+    instructions: ins
+      ? ({
+          META_TAG: pick(ins.META_TAG, ["where", "code"]),
+          HTML_FILE: pick(ins.HTML_FILE, ["where", "file_name", "url", "content"]),
+          DNS: pick(ins.DNS, ["where", "record_type", "value"]),
+        } as WebmasterStatus["instructions"])
+      : null,
+  };
+}
+
 const auditValue = (v: unknown): AuditValue => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null);
 export function normalizeAuditEntry(raw: unknown): AuditEntry {
   const r = asObj(raw);
@@ -233,6 +262,28 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
         yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
       };
     }),
+  };
+}
+
+export function normalizePublishing(raw: unknown): PublishingState {
+  const r = asObj(raw);
+  const lim = asObj(r.limits);
+  const site = r.site ? asObj(r.site) : null;
+  const paused = r.paused ? asObj(r.paused) : null;
+  return {
+    site: site ? { url: str(site.url), engine: str(site.engine) } : null,
+    paused: paused
+      ? { at: str(paused.at), reason: str(paused.reason), by: paused.by === "client" || paused.by === "admin" ? paused.by : null }
+      : null,
+    limits: { site_per_day: countOr0(lim.site_per_day), channel_per_day: countOr0(lim.channel_per_day) },
+    channels: Array.isArray(r.channels)
+      ? r.channels.map((x) => {
+          const o = asObj(x);
+          const counts: Record<string, number> = {};
+          for (const [k, v] of Object.entries(asObj(o.counts))) counts[k] = countOr0(v);
+          return { channel: str(o.channel), counts };
+        })
+      : [],
   };
 }
 
@@ -392,6 +443,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
     },
+    getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
+    pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
+    resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
     startConnect: async () => {
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
@@ -428,6 +482,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     notifyUnlinkChat: async (id: string) => {
       await call("DELETE", `/api/notify/telegram/chats/${encodeURIComponent(id)}`);
     },
+    webmasterStatus: async () => normalizeWebmaster(await must<unknown>("GET", "/api/site/webmaster")),
+    webmasterAdd: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/add")),
+    webmasterCheck: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/check")),
+    webmasterVerify: async (method: WebmasterMethod) => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/verify", { method })),
     listAudit: async (q: AuditQuery = {}) => {
       const p = new URLSearchParams();
       if (q.before) p.set("before", q.before);
@@ -439,6 +497,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
+    setAdminDisabled: async (userId: string, disabled: boolean) =>
+      normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/${disabled ? "disable" : "enable"}`)),
     revokeAdmin: async (userId: string) => {
       await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
     },

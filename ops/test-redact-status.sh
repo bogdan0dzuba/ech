@@ -14,4 +14,32 @@ grep -q '^restore-verified: 2026-01-01T00:00:00Z selftest=ok' <<< "$out" || fail
 grep -q '^key-confirmed: [0-9]' <<< "$out" || fail "key-confirmed испорчен"
 grep -q 'NOPASSWD: /opt/echo/bin/deploy-switch' <<< "$out" || fail "правило sudo потеряно"
 grep -q 'may run the following commands on' <<< "$out" && fail "остался хвост «on хост»"
+# Обходы: пробелы вокруг «=», отступ, export, rcpt после табуляции и в кавычках (вымышленные значения)
+in2=$'== несекретные настройки (значения)\n  ECHO_SIGNUP_ALLOWLIST = fakelogin3\n\texport ECHO_SIGNUP_ALLOWLIST="fakelogin4"\nECHO_SIGNUP = "allowlist"\n== копии\nkey-confirmed: 2026-01-01T00:00:00Z key=confirmed\trcpt=fedcba9876543210\nrestore-verified: 2026-01-01T00:00:00Z selftest=ok rcpt="fedcba9876543210" db_sha256 = zz99\n'
+out2=$("$here/redact-status.sh" <<< "$in2")
+for bad in fakelogin3 fakelogin4 fedcba9876543210 zz99; do
+  grep -q "$bad" <<< "$out2" && fail "обход: в выводе осталось $bad"
+done
+grep -qx 'ECHO_SIGNUP: allowlist' <<< "$out2" || fail "обход: режим ECHO_SIGNUP с пробелами и кавычками потерян"
+grep -q '^key-confirmed: 2026-01-01T00:00:00Z key=confirmed' <<< "$out2" || fail "обход: key-confirmed испорчен"
+# Раздел закрыт по умолчанию: комментарий, продолжение строки через «\», строка без «=»; rcpt в начале строки и после знака;
+# имя хоста в «Matching Defaults» и с пробелом в конце; известные строки новой echo-ctl проходят как есть (вымышленные значения)
+in3=$'== несекретные настройки (значения)\n# ECHO_SIGNUP_ALLOWLIST=fakelogin5\n;ECHO_SIGNUP_ALLOWLIST=fakelogin6\nECHO_SIGNUP_ALLOWLIST=a,\\\nfakelogin7\nfakelogin8\nECHO_SIGNUP: fakemode9\n== несекретные настройки (режим)\nECHO_SIGNUP: closed\nECHO_SIGNUP_ALLOWLIST: задан, записей: 2\nпрочих строк: 0\n== копии\nrcpt=aaaa1111\nx(rcpt=bbbb2222) y,db_sha256=cccc3333\nMatching Defaults entries for echo-deploy on fake-host-2:\nUser echo-deploy may run the following commands on fake-host-3: \n'
+out3=$("$here/redact-status.sh" <<< "$in3")
+for bad in fakelogin5 fakelogin6 fakelogin7 fakelogin8 fakemode9 aaaa1111 bbbb2222 cccc3333 fake-host-2 fake-host-3; do
+  grep -q "$bad" <<< "$out3" && fail "закрытый раздел: в выводе осталось $bad"
+done
+for good in 'ECHO_SIGNUP: closed' 'ECHO_SIGNUP_ALLOWLIST: задан, записей: 2' 'прочих строк: 0' 'ECHO_SIGNUP: задан'; do
+  grep -qxF "$good" <<< "$out3" || fail "закрытый раздел: потеряна строка «$good»"
+done
+[[ $(grep -c '^(строка скрыта)$' <<< "$out3") -eq 4 ]] || fail "закрытый раздел: ожидалось 4 скрытые строки"
+# Раздел «окружение»: строка env-файла без «=» (продолжение значения) у старой echo-ctl печаталась целиком; известные имена остаются
+in4=$'== окружение (только имена)\nroot:echo 640 api-public.env: ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST fakelogin10 fakelogin11 \nroot:root 600 backup.env: BACKUP_S3_KEY_ID BACKUP_AGE_RECIPIENT \nнет token.env\nнет fakelogin13\nстранная строка fakelogin12\n== копии\nx RCPT=dddd4444 backup_rcpt=eeee5555 y rcpt="ffff6666 gggg7777\n  Matching Defaults entries for echo-deploy on fake-host-4 :\n'
+out4=$("$here/redact-status.sh" <<< "$in4")
+for bad in fakelogin10 fakelogin11 fakelogin12 fakelogin13 dddd4444 eeee5555 ffff6666 gggg7777 fake-host-4; do
+  grep -q "$bad" <<< "$out4" && fail "окружение: в выводе осталось $bad"
+done
+grep -qxF 'root:echo 640 api-public.env: ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST (имя скрыто) (имя скрыто) ' <<< "$out4" || fail "окружение: имена api-public.env"
+grep -qxF 'root:root 600 backup.env: BACKUP_S3_KEY_ID BACKUP_AGE_RECIPIENT ' <<< "$out4" || fail "окружение: имена backup.env"
+grep -qxF 'нет token.env' <<< "$out4" || fail "окружение: строка «нет token.env» потеряна"
 echo "redact-status: все проверки прошли"

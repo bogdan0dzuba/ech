@@ -6,8 +6,10 @@ on:
 permissions:
   contents: read
 # Новый push в тот же PR отменяет устаревший запуск. Запуски main не отменяются: у каждого слияния своя проверка.
+# Группа запуска main уникальная (run_id): в общей группе GitHub отменяет ожидающий запуск, когда приходит следующий,
+# даже при cancel-in-progress: false, и промежуточные слияния остались бы без проверки.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   backend:

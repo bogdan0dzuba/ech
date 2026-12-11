@@ -32,6 +32,10 @@ class NotSent(PublishError):
         self.retry_after = retry_after  # секунд, если площадка назвала
 
 
+class NotSentFree(NotSent):
+    """Не ушло и не по вине статьи (учетка занята другим вызовом): повтор позже, попытка строки НЕ тратится."""
+
+
 class Rejected(PublishError):
     """Площадка явно отказала (4xx, доступы, адрес): поста нет, состояние failed, повтор только вручную."""
 

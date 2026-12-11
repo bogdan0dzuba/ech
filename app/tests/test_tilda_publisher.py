@@ -171,7 +171,7 @@ def _driver_factory(fake, tmp_path):
     from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
 
     state = tmp_path / "state.json"
-    write_state(state, {"cookies": [], "origins": []}, "123")
+    write_state(state, {"cookies": [], "origins": []})
     exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
     return lambda: PlaywrightTildaDriver(fake.url, "123", state, executable_path=str(exe) if exe else None)
 
@@ -207,7 +207,7 @@ def test_browser_session_file_stays_encrypted_after_run(tmp_path, fake):
     state = tmp_path / "state.json"
     raw = state.read_bytes()
     assert raw.startswith(MAGIC) and b"cookies" not in raw and (state.stat().st_mode & 0o777) == 0o600
-    assert set(read_state(state, "123")) == {"cookies", "origins"}
+    assert set(read_state(state)) == {"cookies", "origins"}
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []  # ни временных файлов сессии
 
 
@@ -245,7 +245,7 @@ def test_browser_non_list_page_never_means_absent(tmp_path, fake, setup):
         fake.status = 503
     pid = "999" if setup == "wrong_project" else "123"
     state = tmp_path / "state.json"
-    write_state(state, {"cookies": [], "origins": []}, pid)
+    write_state(state, {"cookies": [], "origins": []})
     exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
     factory = lambda: PlaywrightTildaDriver(fake.url, pid, state, executable_path=str(exe) if exe else None)  # noqa: E731
     pub = _pub(factory, tmp_path)

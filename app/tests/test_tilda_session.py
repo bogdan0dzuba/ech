@@ -30,18 +30,18 @@ def mode(p: Path) -> int:
 
 def test_roundtrip_no_plaintext_and_mode_0600(tmp_path):
     p = tmp_path / "d" / "state.enc"
-    write_state(p, STATE, "123")
+    write_state(p, STATE)
     raw = p.read_bytes()
     assert b"SECRET-COOKIE-VALUE" not in raw and b"cookies" not in raw and not raw.lstrip().startswith(b"{")
     assert mode(p) == 0o600 and mode(p.parent) == 0o700
-    assert read_state(p, "123") == STATE
+    assert read_state(p) == STATE
     assert [x.name for x in p.parent.iterdir()] == ["state.enc"]  # временного файла не осталось
 
 
 def test_write_is_0600_even_under_permissive_umask(tmp_path):
     old = os.umask(0)
     try:
-        write_state(tmp_path / "s", STATE, "1")
+        write_state(tmp_path / "s", STATE)
         assert mode(tmp_path / "s") == 0o600
     finally:
         os.umask(old)
@@ -58,7 +58,7 @@ def test_file_is_created_with_0600_from_the_start_exclusive_no_chmod(tmp_path, m
     monkeypatch.setattr(os, "open", spy)
     for name in ("chmod", "fchmod"):
         monkeypatch.setattr(os, name, lambda *a, **k: pytest.fail("молчаливый chmod"))
-    write_state(tmp_path / "s", STATE, "1")
+    write_state(tmp_path / "s", STATE)
     (name, flags, m), = [c for c in calls if c[0].endswith(".tmp")]
     assert m == 0o600 and flags & os.O_EXCL and flags & os.O_CREAT
 
@@ -75,38 +75,38 @@ def test_wrong_mode_on_created_file_is_error_not_silent_fix(tmp_path, monkeypatc
 
     monkeypatch.setattr(os, "fstat", lambda fd: St(real(fd)))
     with pytest.raises(SessionFileError, match="права"):
-        write_state(tmp_path / "s", STATE, "1")
+        write_state(tmp_path / "s", STATE)
     assert list(tmp_path.iterdir()) == []  # ни целевого, ни временного файла
 
 
 def test_failed_write_keeps_old_session(tmp_path, monkeypatch):
     p = tmp_path / "s"
-    write_state(p, STATE, "1")
+    write_state(p, STATE)
     before = p.read_bytes()
     monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("disk")))
     with pytest.raises(OSError):
-        write_state(p, {"cookies": [], "origins": []}, "1")
+        write_state(p, {"cookies": [], "origins": []})
     assert p.read_bytes() == before and [x.name for x in tmp_path.iterdir()] == ["s"]
 
 
 @pytest.mark.parametrize("m", [0o640, 0o604, 0o644, 0o660])
 def test_read_refuses_loose_permissions(tmp_path, m):
     p = tmp_path / "s"
-    write_state(p, STATE, "1")
+    write_state(p, STATE)
     p.chmod(m)
     with pytest.raises(SessionFileError, match="права"):
-        read_state(p, "1")
+        read_state(p)
 
 
 def test_read_refuses_symlink_and_missing(tmp_path):
     p = tmp_path / "real"
-    write_state(p, STATE, "1")
+    write_state(p, STATE)
     link = tmp_path / "link"
     link.symlink_to(p)
     with pytest.raises(SessionFileError):
-        read_state(link, "1")
+        read_state(link)
     with pytest.raises(SessionFileError) as e:
-        read_state(tmp_path / "nope", "1")
+        read_state(tmp_path / "nope")
     assert e.value.needs_login
 
 
@@ -115,37 +115,40 @@ def test_read_refuses_legacy_plaintext_json(tmp_path):
     p.write_text(json.dumps(STATE))
     p.chmod(0o600)
     with pytest.raises(SessionFileError) as e:
-        read_state(p, "1")
+        read_state(p)
     assert e.value.needs_login and "SECRET-COOKIE-VALUE" not in str(e.value)
 
 
-def test_session_bound_to_project_and_key(tmp_path, monkeypatch):
+def test_session_bound_to_account_and_key(tmp_path, monkeypatch):
     p = tmp_path / "s"
-    write_state(p, STATE, "111")
-    with pytest.raises(SessionFileError):  # файл сессии одного проекта не подходит другому
-        read_state(p, "222")
+    write_state(p, STATE)
+    assert read_state(p) == STATE  # учетка одна на всех проектов: любой проект читает тот же файл
+    monkeypatch.setenv("TILDA_ACCOUNT_NAME", "other")
+    with pytest.raises(SessionFileError):  # файл другой учетки не подходит
+        read_state(p)
+    monkeypatch.delenv("TILDA_ACCOUNT_NAME")
     monkeypatch.setenv("TOKEN_ENC_KEY", "B" * 43)
     with pytest.raises(SessionFileError) as e:
-        read_state(p, "111")
+        read_state(p)
     assert "SECRET" not in str(e.value)
     monkeypatch.delenv("TOKEN_ENC_KEY")
     with pytest.raises(SessionFileError, match="TOKEN_ENC_KEY") as e2:
-        read_state(p, "111")
+        read_state(p)
     assert not e2.value.needs_login  # сбой настройки сервера, а не слетевший вход
     with pytest.raises(SessionFileError):
-        write_state(tmp_path / "t", STATE, "111")
+        write_state(tmp_path / "t", STATE)
     assert not (tmp_path / "t").exists()
 
 
 def test_tampered_file_is_rejected(tmp_path):
     p = tmp_path / "s"
-    write_state(p, STATE, "1")
+    write_state(p, STATE)
     raw = bytearray(p.read_bytes())
     raw[-1] ^= 1
     p.write_bytes(bytes(raw))
     p.chmod(0o600)
     with pytest.raises(SessionFileError):
-        read_state(p, "1")
+        read_state(p)
 
 
 # --- блокировка учетки ---------------------------------------------------------------------------------------------
@@ -273,7 +276,7 @@ def test_writable_by_others_directory_is_refused(tmp_path):
     with pytest.raises(SessionFileError):
         AccountLock(d / "l").__enter__()
     with pytest.raises(SessionFileError):
-        write_state(d / "s", STATE, "1")
+        write_state(d / "s", STATE)
     assert list(d.iterdir()) == []
 
 
@@ -301,8 +304,8 @@ def test_unsafe_lock_file_is_refused(tmp_path):
 def test_stale_tmp_file_with_reused_pid_does_not_block_write(tmp_path):
     p = tmp_path / "s"
     (tmp_path / f".s.{os.getpid()}.tmp").write_text("junk")  # остаток прежнего процесса с тем же PID
-    write_state(p, STATE, "1")
-    assert read_state(p, "1") == STATE
+    write_state(p, STATE)
+    assert read_state(p) == STATE
 
 
 def test_unsafe_lock_dir_gives_needs_human_not_exception(tmp_path):
@@ -314,6 +317,7 @@ def test_unsafe_lock_dir_gives_needs_human_not_exception(tmp_path):
                          lambda: AccountLock(d / "l"))
     r = pub.publish(ART)
     assert r.status is Status.FAILED and r.needs_human and r.reason == "lock_unsafe" and started == []
+    assert (tmp_path / "halt").exists()  # остановка, статьи не сгорают по одной
 
 
 def test_session_save_failure_is_reported_without_exception_text(capsys):
@@ -333,3 +337,138 @@ def test_session_save_failure_is_reported_without_exception_text(capsys):
     TildaPublisher._close(d)
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "SECRET" not in err and "/srv" not in err
+
+
+# ---- доработка по приемке «сломай» (PR 183): занятая учетка, флаг под блокировкой, FIFO, владелец, остановка ----
+
+def _out():
+    from tests.test_publisher import _out as out
+
+    return out()
+
+
+def test_halt_set_while_waiting_for_lock_does_not_start_browser(tmp_path):
+    halt = HaltFlag(tmp_path / "halt")
+    started = []
+
+    class LockThatSeesHalt:
+        def __enter__(self):
+            halt.set("interface_changed")  # процесс A поставил флаг и отпустил учетку между проверкой и захватом
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def factory():
+        started.append(1)
+        raise RuntimeError("браузер запущен при поднятом флаге")
+
+    pub = TildaPublisher(factory, halt, lambda m: None, LockThatSeesHalt)
+    r = pub.publish(ART)
+    assert r.reason == "halted" and started == []
+    from echo_api.publishers.tilda import Halted
+
+    with pytest.raises(Halted):
+        pub.reconcile(ART)
+    assert started == []
+
+
+def test_fifo_instead_of_session_file_does_not_hang(tmp_path):
+    f = tmp_path / "s"
+    os.mkfifo(f, 0o600)
+    code = ("import os,sys; os.environ['TOKEN_ENC_KEY']='A'*43; from pathlib import Path; "
+            "from echo_api.publishers.tilda_session import read_state; read_state(Path(sys.argv[1]))")
+    r = subprocess.run([sys.executable, "-c", code, str(f)], timeout=15, capture_output=True)
+    assert r.returncode != 0 and b"SessionFileError" in r.stderr  # отказ, а не зависание
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="нужен root для chown")
+def test_session_file_of_other_owner_is_refused(tmp_path):
+    p = tmp_path / "s"
+    write_state(p, STATE)
+    os.chown(p, 65534, 65534)
+    with pytest.raises(SessionFileError, match="другому пользователю"):
+        read_state(p)
+
+
+def test_busy_account_channel_not_ready_and_publish_does_not_count_attempt(tmp_path):
+    from echo_api.publishing.base import NotSentFree
+    from echo_api.publishing.channels import TildaChannel
+
+    lock = lambda: AccountLock(tmp_path / "acc.lock")  # noqa: E731
+    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lock)
+    assert ch.ready() == ""
+    with lock():  # человек входит в Тильду и ждет код из почты
+        assert ch.ready() == "tilda_busy"
+        with pytest.raises(NotSentFree):
+            ch.publish(_out())
+    assert ch.ready() == ""  # снова свободна
+
+
+def test_busy_account_many_runs_do_not_burn_article_then_publishes(db, tmp_path):
+    from echo_api.publishing.channels import TildaChannel
+    from tests.test_publisher import Alerts, FakeClock, Source, make_client, new_article, pub, publisher
+
+    starts = []
+    lock = lambda: AccountLock(tmp_path / "acc.lock")  # noqa: E731
+    ch = TildaChannel(lambda: starts.append(1), HaltFlag(tmp_path / "halt"), "1", lock)
+    aid = new_article(db, make_client(db))
+    clock, alerts = FakeClock(), Alerts()
+    with lock():
+        for _ in range(10):
+            publisher(Source(site=ch), clock, alerts).run_once()
+            clock.advance(minutes=5)
+    p = pub(db, aid)
+    assert starts == [] and p.status == "pending" and p.attempts == 0
+
+
+def test_race_busy_in_publish_is_free_not_attempt(db, tmp_path):
+    """Редкая гонка: ready() прошел, к publish учетку заняли. Попытка строки не тратится."""
+    from echo_api.publishing.channels import TildaChannel
+    from tests.test_publisher import Alerts, FakeClock, Source, make_client, new_article, pub, publisher
+
+    lock = lambda: AccountLock(tmp_path / "acc.lock")  # noqa: E731
+    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lock)
+    ch.ready = lambda: ""  # проверка готовности уже прошла
+    aid = new_article(db, make_client(db))
+    clock = FakeClock()
+    with lock():
+        for _ in range(5):
+            publisher(Source(site=ch), clock, Alerts()).run_once()
+            clock.advance(minutes=5)
+    p = pub(db, aid)
+    assert p.status == "pending" and p.attempts == 0 and "account_busy" in p.last_reason
+
+
+def test_unsafe_lock_dir_halts_once_instead_of_burning_articles(tmp_path):
+    from echo_api.publishing.channels import TildaChannel
+
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    bad.chmod(0o777)
+    halt = HaltFlag(tmp_path / "halt")
+    ch = TildaChannel(lambda: None, halt, "1", lambda: AccountLock(bad / "acc.lock"))
+    assert ch.ready() == "tilda_halted" and halt.is_set()
+    assert ch.ready() == "tilda_halted"
+
+
+def test_bad_session_perms_halt_instead_of_failing_each_article(tmp_path):
+    from echo_api.publishers.tilda import DriverError, SetupError
+
+    d = tmp_path / "s"
+    d.mkdir(mode=0o700)
+    f = d / "tilda.state"
+    write_state(f, STATE)
+    f.chmod(0o640)
+    halt = HaltFlag(tmp_path / "halt")
+
+    def factory():
+        try:
+            read_state(f)
+        except SessionFileError as e:
+            raise (DriverError(str(e)) if e.needs_login else SetupError(str(e))) from None
+
+    pub = TildaPublisher(factory, halt, lambda m: None, lambda: AccountLock(d / "acc.lock"))
+    r = pub.publish(ART)
+    assert r.status is Status.FAILED and halt.is_set() and r.reason == "driver_start:SetupError"
+    assert pub.publish(ART).reason == "halted"  # следующая статья не берется

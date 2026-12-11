@@ -62,13 +62,14 @@ def _check_dir(d: Path) -> None:
         raise SessionFileError(f"каталог сессии небезопасен (владелец, ссылка или права {oct(stat.S_IMODE(st.st_mode))}): нужен свой каталог без записи для других")
 
 
-def _aad_owner(project_id: str) -> str:
-    return f"project:{project_id}"  # сессию нельзя подложить под другой проект
+def _aad_owner() -> str:
+    """Сессия принадлежит учетке соавтора, а не проекту: учетка одна на всех клиентов, файл один (имя из TILDA_ACCOUNT_NAME)."""
+    return "tilda-account:" + (os.environ.get("TILDA_ACCOUNT_NAME", "").strip() or "main")
 
 
-def write_state(path: Path, state: dict, project_id: str) -> None:
+def write_state(path: Path, state: dict) -> None:
     try:
-        blob = MAGIC + crypto.encrypt(json.dumps(state, ensure_ascii=False), _aad_owner(project_id), PROVIDER, FIELD)
+        blob = MAGIC + crypto.encrypt(json.dumps(state, ensure_ascii=False), _aad_owner(), PROVIDER, FIELD)
     except crypto.CryptoError:
         raise SessionFileError("нет ключа TOKEN_ENC_KEY: сессию не зашифровать, открытой записи нет") from None
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -98,11 +99,11 @@ def write_state(path: Path, state: dict, project_id: str) -> None:
         raise
 
 
-def read_state(path: Path, project_id: str) -> dict:
+def read_state(path: Path) -> dict:
     if path.parent.exists():
         _check_dir(path.parent)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NONBLOCK: FIFO вместо файла не вешает чтение
     except FileNotFoundError:
         raise SessionFileError("нет файла сессии: нужен ручной вход (команда login)", needs_login=True) from None
     except OSError:
@@ -111,11 +112,13 @@ def read_state(path: Path, project_id: str) -> dict:
         st = os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) & 0o077:
             raise SessionFileError(f"права файла сессии {oct(stat.S_IMODE(st.st_mode))}: доступ группе и остальным запрещен")
+        if st.st_uid != os.geteuid():
+            raise SessionFileError("файл сессии принадлежит другому пользователю")
         raw = f.read()
     if not raw.startswith(MAGIC):
         raise SessionFileError("файл сессии не зашифрован или другого формата: нужен повторный вход (команда login)", needs_login=True)
     try:
-        return json.loads(crypto.decrypt(raw[len(MAGIC):], _aad_owner(project_id), PROVIDER, FIELD))
+        return json.loads(crypto.decrypt(raw[len(MAGIC):], _aad_owner(), PROVIDER, FIELD))
     except crypto.KeyUnavailable:
         raise SessionFileError("нет ключа TOKEN_ENC_KEY") from None
     except (crypto.CryptoError, ValueError):

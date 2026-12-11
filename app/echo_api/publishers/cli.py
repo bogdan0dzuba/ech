@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         from .tilda_browser import interactive_login
 
         state = Path(_env("TILDA_STORAGE_STATE"))
-        interactive_login(_env("TILDA_LOGIN_URL"), state, _env("TILDA_PROJECT_ID"), _lock(state), os.environ.get("TILDA_CHROMIUM"))
+        interactive_login(_env("TILDA_LOGIN_URL"), state, _lock(state), os.environ.get("TILDA_CHROMIUM"))
     elif a.cmd == "publish":
         result = _publisher(publishing=True).publish(_article(a.article))
         print(result)

@@ -9,7 +9,7 @@
 import re
 from pathlib import Path
 
-from .tilda import DriverError, InterfaceChanged, PostRef, SessionExpired
+from .tilda import DriverError, InterfaceChanged, PostRef, SessionExpired, SetupError
 from .tilda_session import SessionFileError, read_state, write_state
 
 LABELS = {
@@ -32,9 +32,9 @@ class PlaywrightTildaDriver:
         from playwright.sync_api import sync_playwright  # лениво
 
         try:
-            state = read_state(storage_state, project_id)
+            state = read_state(storage_state)
         except SessionFileError as e:
-            raise (SessionExpired(str(e)) if e.needs_login else DriverError(str(e))) from None
+            raise (SessionExpired(str(e)) if e.needs_login else SetupError(str(e))) from None
         self._pw = sync_playwright().start()
         try:
             self._browser = self._pw.chromium.launch(headless=headless, executable_path=executable_path)
@@ -119,7 +119,7 @@ class PlaywrightTildaDriver:
     def close(self) -> None:
         try:
             try:  # обновленные куки сессии сохраняем (зашифрованно), иначе вход слетает раньше срока
-                write_state(self._storage_state, self._ctx.storage_state(), self._project_id)
+                write_state(self._storage_state, self._ctx.storage_state())
             except Exception as e:  # содержимое исключения не берем: в нем может быть путь или часть сессии
                 self.session_save_error = type(e).__name__
             self._browser.close()
@@ -129,7 +129,7 @@ class PlaywrightTildaDriver:
             self._pw.stop()
 
 
-def interactive_login(login_url: str, storage_state: Path, project_id: str, lock, executable_path: str | None = None) -> None:
+def interactive_login(login_url: str, storage_state: Path, lock, executable_path: str | None = None) -> None:
     """Открывает окно браузера: человек сам входит (почта, код, капча), затем нажимает Enter в консоли. Пароль скрипт не видит."""
     from playwright.sync_api import sync_playwright
 
@@ -138,5 +138,5 @@ def interactive_login(login_url: str, storage_state: Path, project_id: str, lock
         ctx = browser.new_context()
         ctx.new_page().goto(login_url)
         input("Войдите в Тильду учеткой Echo AI, затем нажмите Enter здесь: ")
-        write_state(storage_state, ctx.storage_state(), project_id)
+        write_state(storage_state, ctx.storage_state())
         browser.close()

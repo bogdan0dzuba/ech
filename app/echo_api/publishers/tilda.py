@@ -27,6 +27,10 @@ class DriverError(Exception):
     """Базовая ошибка драйвера. Текст без доступов и без содержимого статьи."""
 
 
+class SetupError(DriverError):
+    """Ошибка настройки сервера (права, владелец, формат файла сессии): чинит человек, остановка до исправления."""
+
+
 class SessionExpired(DriverError):
     """Сессия соавтора слетела: нужен ручной вход (почта, код, капча), робот их не проходит."""
 
@@ -114,6 +118,8 @@ class TildaPublisher:
         if self._halt.is_set():
             raise Halted("остановлено флагом")
         with self._lock():
+            if self._halt.is_set():  # флаг мог встать, пока ждали учетку
+                raise Halted("остановлено флагом")
             driver = self._driver_factory()
             try:
                 driver.open_feed()
@@ -146,6 +152,8 @@ class TildaPublisher:
             return PublishResult(Status.FAILED, reason="halted", needs_human=True)  # браузер не запускаем, оповещения уже было
         try:
             with self._lock():
+                if self._halt.is_set():  # флаг мог встать, пока ждали учетку: браузер не запускаем
+                    return PublishResult(Status.FAILED, reason="halted", needs_human=True)
                 fd, name = tempfile.mkstemp(suffix=".csv", prefix="echo-tilda-")
                 path = Path(name)
                 try:
@@ -157,7 +165,7 @@ class TildaPublisher:
         except AccountBusy:  # браузер не запускали, запрос не ушел: публикатор повторит позже
             return PublishResult(Status.RETRY, reason="account_busy")
         except SessionFileError:  # небезопасный каталог или файл блокировки: браузер не запускали, чинит человек
-            return PublishResult(Status.FAILED, reason="lock_unsafe", needs_human=True)
+            return self._fail(article, "lock_unsafe", Status.FAILED, halt=True)  # стоп и одно оповещение, статьи не сгорают
 
     def _publish(self, article: Article, path: Path) -> PublishResult:
         committed = False
@@ -169,7 +177,7 @@ class TildaPublisher:
         try:
             driver = self._driver_factory()
         except Exception as e:  # нет playwright, нет файла сессии, браузер не запустился: запрос не ушел
-            return self._fail(article, f"driver_start:{type(e).__name__}", Status.FAILED, halt=isinstance(e, SessionExpired))
+            return self._fail(article, f"driver_start:{type(e).__name__}", Status.FAILED, halt=isinstance(e, (SessionExpired, SetupError)))
         try:
             try:
                 driver.open_feed()

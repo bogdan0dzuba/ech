@@ -6,6 +6,7 @@ import type { Api } from "../api/types";
 import { createMockApi } from "../api/mock";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
 import ArticleView from "./ArticleView";
 
 function memoryStorage(): Storage {
@@ -13,17 +14,26 @@ function memoryStorage(): Storage {
   return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
 }
 
-function setup(wrap?: (api: Api) => Api) {
-  const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+
+function setup(wrap?: (api: Api) => Api, scenario = "connected") {
+  const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
   const api = wrap ? wrap(base) : base;
   render(
     <ApiProvider api={api}>
-      <MemoryRouter initialEntries={["/articles/a1"]}>
-        <Link to="/articles/a2">к второй</Link>
-        <Routes>
-          <Route path="/articles/:id" element={<ArticleView />} />
-        </Routes>
-      </MemoryRouter>
+      <SessionProvider>
+        <Ready>
+          <MemoryRouter initialEntries={["/articles/a1"]}>
+            <Link to="/articles/a2">к второй</Link>
+            <Routes>
+              <Route path="/articles/:id" element={<ArticleView />} />
+            </Routes>
+          </MemoryRouter>
+        </Ready>
+      </SessionProvider>
     </ApiProvider>,
   );
 }
@@ -75,5 +85,50 @@ describe("статья на утверждение", () => {
     const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
     await api.me();
     await expect(api.decideArticle("a1", { decision: "approve", content_sha256: "old" })).rejects.toMatchObject({ code: "stale_version" });
+  });
+
+  it("участник без роли владельца читает статью, но кнопок решения не видит", async () => {
+    setup(undefined, "member");
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
+    expect(screen.getByText(/принимает только владелец кабинета/)).toBeTruthy();
+  });
+
+  it("version_required ведет себя как устаревшая версия: перезагрузка и предупреждение", async () => {
+    let first = true;
+    setup((api) => ({
+      ...api,
+      decideArticle: async (id, d) => {
+        if (first) { first = false; throw new ApiRequestError("version_required", 400); }
+        return api.decideArticle(id, d);
+      },
+    }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
+    await screen.findByText(/Текст изменился/);
+  });
+
+  it("предупреждение не переезжает на другую статью", async () => {
+    let first = true;
+    setup((api) => ({
+      ...api,
+      decideArticle: async (id, d) => {
+        if (first) { first = false; throw new ApiRequestError("stale_version", 409); }
+        return api.decideArticle(id, d);
+      },
+    }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
+    await screen.findByText(/Текст изменился/);
+    await userEvent.click(screen.getByText("к второй"));
+    await screen.findByRole("heading", { name: /Как выбрать приточную/ });
+    expect(screen.queryByText(/Текст изменился/)).toBeNull();
+  });
+
+  it("мок как сервер: без версии 400 version_required", async () => {
+    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+    await api.me();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await expect(api.decideArticle("a1", { decision: "approve" } as any)).rejects.toMatchObject({ code: "version_required", status: 400 });
   });
 });

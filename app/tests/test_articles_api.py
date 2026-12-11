@@ -262,7 +262,8 @@ def test_tables_and_link_addresses():
             '<p>после <a href="https://y.ru">https://y.ru</a>, <a href="javascript:alert(1)">js</a>, <a>без адреса</a></p>')
     assert blocks_of(html) == [
         {"type": "p", "text": "до"},
-        {"type": "table", "header": True, "rows": [["Размер", "Цена"], ["85", ""], ["90 см (https://x.ru/a)", "2"]]},
+        {"type": "table", "header": True,
+         "rows": [["Размер", "Цена"], ["85", ""], ["90 см (https://x.ru/a)", "2"]]},
         {"type": "p", "text": "после https://y.ru, js, без адреса"},
     ]  # адрес показан, если его нет в тексте ссылки; не-http адреса и пустые ячейки не ломают таблицу
     assert blocks_of("<table><tr><td>a</td></tr>") == [{"type": "table", "header": False, "rows": [["a"]]}]

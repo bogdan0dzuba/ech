@@ -18,6 +18,10 @@
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
 | Админка (роли, финансы, журнал) | [ADMIN.md](ADMIN.md) | спецификация |
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
+| Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |
+| Координация сессий, проверки по SHA (решение 58) | [COORDINATION.md](COORDINATION.md) | правила |
+| Руководство координатора | [COORDINATOR.md](COORDINATOR.md) | процедура |
+| Файлы старого окружения: что потеряно | [MISSING-FILES.md](MISSING-FILES.md) | справка |
 | Аудит кабинетов (срез 11.12, разрывы с кодом) | [AUDIT-CABINETS.md](AUDIT-CABINETS.md) | срез состояния |
 | Скорость проверок CI (замеры) | [CI-SPEED.md](CI-SPEED.md) | доказательства |
 | Качество статей, допуск, чек-лист | [CONTENT-QUALITY.md](CONTENT-QUALITY.md) | правила |
@@ -45,8 +49,6 @@
 ## Документы в открытых PR (после слияния добавить в карту)
 | Документ | PR |
 |---|---|
-| COORDINATION.md, MISSING-FILES.md (координация сессий, решение 58) | #178 |
-| COORDINATOR.md (руководство координатора) | #182 |
 | INVENTORY-2026-12-11.md (инвентаризация) | #188 |
 
 ## Правила содержания

@@ -76,6 +76,8 @@ jobs:
           esac
           if [ -n "$rel" ]; then [[ "$rel" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha релиза должен быть 40 hex"; exit 1; }; fi
           case "$ACTION" in install-api|migrate|start-api|verify-api|import-content) [ -n "$rel" ] || { echo "::error::нужен sha релиза (40 hex), текущего релиза на сервере нет"; exit 1; } ;; esac
+          # Импорт только из релиза, равного вершине main (решение 65, 66): ops/check-import-release.sh
+          if [ "$ACTION" = import-content ]; then ops/check-import-release.sh "$rel"; fi
           echo "REL=$rel" >> "$GITHUB_ENV"
       - name: Выполнить действие
         run: |

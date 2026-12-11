@@ -100,7 +100,8 @@ jobs:
           cp -r release-api/api release/api
           # статьи клиентов для импорта в базу (echo-ctl content-import, Issue #226): только файлы статей и вариантов
           mkdir release/content
-          find content -type f \( -path 'content/*/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.md' -o -path 'content/*/[0-9][0-9][0-9][0-9]-[0-9][0-9]/channels/*.md' \) -print0 | xargs -0 -r cp --parents -t release
+          # шаблон имен тот же, что в check_content_tree (ops/echo-ctl): иначе один лишний файл остановит импорт всех клиентов
+          find content -type f -regextype posix-extended -regex 'content/[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md' -print0 | xargs -0 -r cp --parents -t release
           test -z "$(find release/content -type l -print -quit)"
           tar -czf release.tgz -C release site web api content
       - uses: actions/upload-artifact@v4

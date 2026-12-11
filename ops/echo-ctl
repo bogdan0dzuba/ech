@@ -28,7 +28,7 @@ LOGDIR=/var/log/echo
 LOG=$LOGDIR/ctl.log
 
 install -d -m 0750 -o root -g root "$LOGDIR"
-log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
 die() { log "ОШИБКА: $*"; exit 1; }
 [[ $(id -u) -eq 0 ]] || die "нужен root"
 # Системные обновления (решение 62): до блокировки echo-ctl, потому что root-apply.sh внутри проверяет `echo-ctl status`.
@@ -74,12 +74,14 @@ snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
   done < "$dest/requirements.lock"
   [[ "$(<"$dest/requirements.lock")" == *'--hash=sha256:'* ]] || die "в requirements.lock нет хэшей"
 }
-# Статьи релиза (content/<клиент>/<ГГГГ-ММ>[/channels]/*.md) копируются в каталог root с проверкой состава: только
-# обычные файлы *.md и каталоги нужной формы, без ссылок, не больше 5000 файлов и 1 МБ на файл. Релиз пишет echo-deploy,
-# поэтому импорт читает снимок, а не сам релиз (как snapshot_api).
-snapshot_content() {  # snapshot_content SRC DEST
-  local src=$1 dest=$2 t rel n=0
-  [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
+# Статьи релиза (content/<клиент>/<ГГГГ-ММ>[/channels]/*.md) копируются в каталог root, состав проверяется до копирования
+# (быстрый отказ) и после (обязательная проверка снимка: источник пишет echo-deploy, возможна гонка, как у snapshot_api):
+# только обычные файлы *.md и каталоги нужной формы, без ссылок, не больше 5000 файлов и 1 МБ на файл. Шаблон имен тот же,
+# что в deploy.yml (find -regex). Доверие к содержимому равно доверию к каналу echo-deploy: снимок защищает от правки во
+# время импорта, но не доказывает происхождение; происхождение (релиз равен вершине main) проверяет workflow «Запуск API».
+check_content_tree() {  # check_content_tree DIR
+  local d=$1 t rel n=0
+  [[ -d $d && ! -L $d ]] || die "в релизе нет каталога content"
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
     case "$t" in
@@ -87,13 +89,17 @@ snapshot_content() {  # snapshot_content SRC DEST
       f) [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]] || die "content: недопустимый файл $rel" ;;
       *) die "content: ссылка или не обычный файл: $rel" ;;
     esac
-  done < <(find "$src" -mindepth 1 -printf '%y %P\0')
+  done < <(find "$d" -mindepth 1 -printf '%y %P\0')
   [[ $n -le 5000 ]] || die "content: больше 5000 файлов"
-  [[ -z "$(find "$src" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
+  [[ -z "$(find "$d" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
+}
+snapshot_content() {  # snapshot_content SRC DEST
+  local src=$1 dest=$2
+  check_content_tree "$src"
   mkdir -p "$dest"
   tar -C "$src" -cf - . | tar -C "$dest" --no-same-owner --no-same-permissions -xf -
   chown -R root:root "$dest"; chmod -R u+rwX,go+rX,go-w "$dest"
-  [[ -z "$(find "$dest" ! -type f ! -type d -print -quit)" ]] || die "content: в снимке не обычные файлы"
+  check_content_tree "$dest"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
   sha256sum "$1/requirements.lock" | cut -c1-40

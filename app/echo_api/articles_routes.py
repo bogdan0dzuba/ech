@@ -22,6 +22,7 @@ from echo_api.publishing import content
 router = APIRouter(prefix="/api/articles")
 
 MAX_COMMENT = 2000
+_SPACES = re.compile(r"[\x00-\x20\x7f]")
 UNSAFE_SCHEMES = ("javascript:", "data:", "vbscript:")  # такие ссылки в карточке помечаются явно (#184: запрет в CI)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # как в брифе (brief.py): без управляющих символов
 
@@ -120,12 +121,15 @@ class _Blocks(HTMLParser):
             self._table = None
         elif tag == "a":
             href, self._href = self._href, None
-            link_text = "".join(self._buf[self._href_at:])
-            # адрес рядом с текстом: клиент видит, куда ведет любая ссылка (в том числе mailto, tel, //сайт),
-            # если адреса нет в тексте самой ссылки; исполняемые схемы помечаем прямо
-            if href and href.rstrip("/") not in link_text:
-                unsafe = href.lower().startswith(UNSAFE_SCHEMES)
-                self._buf.append(f" (небезопасная ссылка: {href[:200]})" if unsafe else f" ({href[:500]})")
+            link_text = " ".join("".join(self._buf[self._href_at:]).split())
+            # адрес рядом с текстом: клиент видит, куда ведет любая ссылка (в том числе mailto, tel, //сайт);
+            # скрываем его только когда текст ссылки совпадает с адресом целиком (без учета регистра и хвостового «/»),
+            # иначе «https://evil.ru.gosuslugi.ru» мог бы прикрыть ссылку на evil.ru
+            if href and link_text.rstrip("/").lower() != href.rstrip("/").lower():
+                # браузер выкидывает табуляции, переводы строк и пробелы внутри схемы: «java\tscript:» это javascript:
+                squeezed = _SPACES.sub("", href)
+                unsafe = squeezed.lower().startswith(UNSAFE_SCHEMES)
+                self._buf.append(f" (небезопасная ссылка: {squeezed[:200]})" if unsafe else f" ({href[:500]})")
         elif tag in ("ul", "ol") and self._depth > 0:
             self._flush()
             self._depth -= 1

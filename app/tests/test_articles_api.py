@@ -287,6 +287,15 @@ def test_link_addresses_for_every_scheme_and_only_in_link_text():
     assert blocks_of('<p><a href="https://y.ru/">https://y.ru</a></p>') == [{"type": "p", "text": "https://y.ru"}]
 
 
+def test_lookalike_text_does_not_hide_the_address_and_obfuscated_scheme_is_flagged():
+    got = blocks_of('<p><a href="https://evil.ru">https://evil.ru.gosuslugi.ru</a></p>')
+    assert got == [{"type": "p", "text": "https://evil.ru.gosuslugi.ru (https://evil.ru)"}]
+    assert blocks_of('<p><a href="https://Y.ru/">https://y.ru</a></p>') == [{"type": "p", "text": "https://y.ru"}]
+    for href in ("java\tscript:alert(1)", "  JaVa\nScRiPt:x", "d\x01ata:text/html,x", "vb\tscript:x"):
+        got = blocks_of('<p><a href="%s">жми</a></p>' % href)
+        assert "небезопасная ссылка" in got[0]["text"], href
+
+
 def test_blocks_inside_table_cells_stay_in_the_cell():
     html = ("<table><tr><th>A</th><th>B</th></tr><tr><td><p>в абзаце</p><ul><li>один</li><li>два</li></ul></td>"
             "<td>2<br>3</td></tr></table>")

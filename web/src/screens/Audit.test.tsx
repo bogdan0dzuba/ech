@@ -1,0 +1,162 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type AuditReportDetail, type AuditReportSummary, type Me } from "../api/types";
+import { PENDING_KEY } from "../auditKey";
+import { SessionProvider, useSession } from "../auth/session";
+import { ToastHost } from "../ui/kit";
+import Audit, { AuditPendingClaim, AuditReport } from "./Audit";
+
+const KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE";
+const owner: Me = {
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "ВентПром", slug: "v" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [],
+  site: null,
+};
+const member: Me = { ...owner, membership_role: "member" };
+const summary: AuditReportSummary = {
+  id: "r1", domain: "example.ru", domain_display: "example.ru", status: "done", site_status: "ok",
+  created_at: "2026-12-10T09:00:00Z", checked_at: "2026-12-10T09:00:20Z", claimed_at: "2026-12-11T09:00:00Z",
+  totals: { checks: 3, ok: 1, problems: 1, no_data: 1 },
+};
+const detail: AuditReportDetail = {
+  ...summary, error: null, totals: undefined,
+  full: {
+    checks: [
+      { id: "robots", group: "site", title: "robots.txt", status: "problem", summary: "Сайт закрыт", detail: "Disallow: /", fix: "Уберите Disallow" },
+      { id: "https", group: "site", title: "https", status: "ok", summary: "https работает", detail: "d", fix: "f" },
+      { id: "metrika", group: "site", title: "Метрика", status: "no_data", summary: "Счетчик не найден", detail: "в тег-менеджере", fix: "f" },
+    ],
+    pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }],
+    totals: { checks: 3, ok: 1, problems: 1, no_data: 1 },
+  },
+} as unknown as AuditReportDetail;
+
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+
+async function show(path: string, me: Me, over: Record<string, unknown> = {}) {
+  const api = {
+    me: vi.fn().mockResolvedValue(me),
+    authMethods: vi.fn().mockResolvedValue({ yandex: true, email: true }),
+    listAuditReports: vi.fn().mockResolvedValue([summary]),
+    getAuditReport: vi.fn().mockResolvedValue(detail),
+    claimAuditReport: vi.fn().mockResolvedValue({ claimed: true, report: summary }),
+    getAuditPdf: vi.fn(),
+    ...over,
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Ready>
+            <AuditPendingClaim />
+            <Routes>
+              <Route path="/audit" element={<Audit />} />
+              <Route path="/audit/:id" element={<AuditReport />} />
+            </Routes>
+          </Ready>
+        </MemoryRouter>
+      </SessionProvider>
+      <ToastHost />
+    </ApiProvider>,
+  );
+  return api;
+}
+
+describe("Аудит сайта в кабинете", () => {
+  beforeEach(() => sessionStorage.clear());
+
+  it("список: проблемы и итоги без выдуманных нулей", async () => {
+    await show("/audit", owner, { listAuditReports: vi.fn().mockResolvedValue([summary, { ...summary, id: "r2", domain_display: "slow.ru", status: "running", checked_at: null, totals: null }]) });
+    expect(await screen.findByText("example.ru")).toBeTruthy();
+    expect(screen.getByText(/1 проблема, в порядке: 1, нет данных: 1/)).toBeTruthy();
+    expect(screen.getByText("Нет данных: проверка не закончена.")).toBeTruthy();
+  });
+
+  it("пустой список и форма привязки: ссылка превращается в ключ", async () => {
+    const api = await show("/audit", owner, { listAuditReports: vi.fn().mockResolvedValue([]) });
+    expect(await screen.findByText("Отчетов пока нет")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Ссылка или ключ отчета"), `https://app.echo-ai.tech/login#audit=${KEY}`);
+    await userEvent.click(screen.getByRole("button", { name: "Привязать отчет" }));
+    await waitFor(() => expect(api.claimAuditReport).toHaveBeenCalledWith(KEY));
+  });
+
+  it("неверный ввод не уходит на сервер, чужой отчет объяснен без раскрытия причины", async () => {
+    const api = await show("/audit", owner, { claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) });
+    await screen.findByText("example.ru");
+    await userEvent.type(screen.getByLabelText("Ссылка или ключ отчета"), "привет");
+    await userEvent.click(screen.getByRole("button", { name: "Привязать отчет" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Это не похоже на ключ отчета");
+    expect(api.claimAuditReport).not.toHaveBeenCalled();
+    await userEvent.clear(screen.getByLabelText("Ссылка или ключ отчета"));
+    await userEvent.type(screen.getByLabelText("Ссылка или ключ отчета"), KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Привязать отчет" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Такого отчета нет");
+  });
+
+  it("участник не привязывает отчеты", async () => {
+    await show("/audit", member);
+    await screen.findByText("example.ru");
+    expect((screen.getByLabelText("Ссылка или ключ отчета") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Привязать отчет" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("отчет: проблемы с советом, остальное, нет данных не выдан за «в порядке»", async () => {
+    await show("/audit/r1", owner);
+    expect(await screen.findByRole("heading", { name: "example.ru" })).toBeTruthy();
+    expect(screen.getByText("Что исправить")).toBeTruthy();
+    expect(screen.getByText(/Уберите Disallow/)).toBeTruthy();
+    expect(screen.getByText("Нет данных")).toBeTruthy();
+    expect(screen.getByText(/Проверок: 3\. Проблем: 1/)).toBeTruthy();
+    expect(screen.getByText(/Дописывается позже: Упоминают ли ваш сайт нейросети/)).toBeTruthy();
+  });
+
+  it("чужой или несуществующий отчет: одно и то же сообщение", async () => {
+    await show("/audit/zzz", owner, { getAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) });
+    expect(await screen.findByText("Отчет не найден")).toBeTruthy();
+  });
+
+  it("сайт не открылся: предупреждение вместо «проблем нет»", async () => {
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, site_status: "unavailable" }) });
+    expect(await screen.findByText(/Сайт не открылся/)).toBeTruthy();
+  });
+
+  it("ключ из ссылки лендинга привязывается один раз после входа и стирается", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    const api = await show("/audit", owner);
+    await waitFor(() => expect(api.claimAuditReport).toHaveBeenCalledTimes(1));
+    expect(api.claimAuditReport).toHaveBeenCalledWith(KEY);
+    await waitFor(() => expect(sessionStorage.getItem(PENDING_KEY)).toBeNull());
+    expect(await screen.findByRole("heading", { name: "example.ru" })).toBeTruthy();
+  });
+
+  it("участнику ключ не отправляется и из хранилища удаляется", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    const api = await show("/audit", member);
+    expect(await screen.findByText("Привязать отчет аудита может только владелец кабинета.")).toBeTruthy();
+    expect(api.claimAuditReport).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+  });
+
+  it("обрыв связи оставляет ключ для следующей попытки, отказ сервера стирает", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    await show("/audit", owner, { claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    await screen.findByText(/Нет связи с сервером/);
+    expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
+  });
+  it("отказ сервера стирает ключ", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    await show("/audit", owner, { claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) });
+    await screen.findByText(/Такого отчета нет/);
+    expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+  });
+});

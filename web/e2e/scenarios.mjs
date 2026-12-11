@@ -607,6 +607,48 @@ export const scenarios = {
     await page.getByText("Такой статьи нет").waitFor();
   },
 
+  async audit({ page, check, go, noOverflow, noYo, shot, start }) {
+    const KEY = "demo-audit-key-0000000000000000000000000000";
+    await start("connected", "/audit");
+    await page.getByRole("heading", { name: "Аудит сайта", exact: true }).waitFor();
+    await page.getByText("Отчетов пока нет").waitFor();
+    await noOverflow("аудит: пусто");
+    await noYo("аудит: пусто");
+    await shot("14-audit-empty");
+    const field = page.getByLabel("Ссылка или ключ отчета");
+    await field.fill("не ключ");
+    await page.getByRole("button", { name: "Привязать отчет" }).click();
+    check(await page.getByText("Это не похоже на ключ отчета").isVisible(), "мусор вместо ключа не уходит на сервер");
+    await field.fill("A".repeat(43));
+    await page.getByRole("button", { name: "Привязать отчет" }).click();
+    await page.getByText(/Такого отчета нет/).waitFor();
+    check(true, "чужой или неизвестный ключ: одно сообщение");
+    await field.fill(`https://app.echo-ai.tech/login#audit=${KEY}`);
+    await page.getByRole("button", { name: "Привязать отчет" }).click();
+    await page.getByRole("heading", { name: "ventprom.example" }).waitFor();
+    await page.getByText("Что исправить").waitFor();
+    check(await page.getByText(/Что сделать:/).first().isVisible(), "у проблемы есть совет");
+    check(await page.getByText("Нет данных", { exact: true }).first().isVisible(), "нет данных не выдано за «в порядке»");
+    await noOverflow("аудит: отчет");
+    await noYo("аудит: отчет");
+    await shot("15-audit-report");
+    await go("/audit");
+    await page.getByRole("link", { name: /ventprom\.example/ }).waitFor();
+    await go("/audit/net-takogo");
+    await page.getByText("Отчет не найден").waitFor();
+  },
+
+  async auditFromLanding({ page, check, go, noYo }) {
+    // Ссылка с лендинга: ключ во фрагменте, после запуска он убран из адреса и отчет привязан после входа.
+    await go("/?mock=connected&mock_login=1#audit=demo-audit-key-0000000000000000000000000000");
+    await page.getByRole("heading", { name: "ventprom.example" }).waitFor();
+    check(!page.url().includes("audit="), "ключа нет в адресе страницы");
+    check(page.url().endsWith("/audit/r1"), "переход на привязанный отчет");
+    await noYo("аудит с лендинга");
+    await go("/audit");
+    await page.getByRole("link", { name: /ventprom\.example/ }).waitFor();
+  },
+
   async adminHidden({ page, check, go, start }) {
     const scripts = [];
     page.on("response", (r) => { if (r.url().endsWith(".js") || r.url().includes(".tsx") || r.url().includes(".ts?")) scripts.push(r.url()); });

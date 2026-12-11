@@ -146,6 +146,52 @@ export type ArticleStatus =
   | "rejected"
   | "failed";
 
+/** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
+export type AuditStatus = "queued" | "running" | "done" | "failed";
+export type AuditCheckStatus = "ok" | "problem" | "no_data";
+export interface AuditTotals {
+  checks: number;
+  ok: number;
+  problems: number;
+  no_data: number;
+}
+export interface AuditReportSummary {
+  id: string;
+  domain: string;
+  domain_display: string;
+  status: AuditStatus;
+  /** Как ответил сайт: ok, bad_response, bot_check, unavailable; у идущей проверки null. */
+  site_status: string | null;
+  created_at: string;
+  checked_at: string | null;
+  claimed_at: string | null;
+  totals: AuditTotals | null;
+}
+export interface AuditCheck {
+  id: string;
+  group: string;
+  title: string;
+  status: AuditCheckStatus;
+  summary: string;
+  detail?: string;
+  fix?: string;
+}
+export interface AuditPending {
+  id: string;
+  title: string;
+}
+/** GET /api/audit/reports/{id}: полный отчет клиента. Ключа отчета и данных заявки в ответе нет. */
+export interface AuditReportDetail extends Omit<AuditReportSummary, "totals"> {
+  error: { code: string; message: string } | null;
+  full: { checks: AuditCheck[]; pending: AuditPending[]; totals: AuditTotals } | null;
+  poll_after_ms?: number;
+}
+/** POST /api/audit/claim: claimed=false, если отчет уже был привязан к этому клиенту. */
+export interface AuditClaim {
+  claimed: boolean;
+  report: AuditReportSummary;
+}
+
 /** ПРЕДЛОЖЕНИЕ: в CABINET.md раздела про статьи нет. GET /api/articles. */
 export interface ArticleSummary {
   id: string;
@@ -483,6 +529,14 @@ export interface Api {
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
+  listAuditReports(): Promise<AuditReportSummary[]>;
+  /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */
+  getAuditReport(id: string): Promise<AuditReportDetail>;
+  /** POST /api/audit/claim (только владелец): привязать отчет по ключу. 404 not_found: ключ чужого и неизвестного отчета неразличимы. */
+  claimAuditReport(key: string): Promise<AuditClaim>;
+  /** GET /api/audit/reports/{id}/pdf: файл PDF полного отчета. */
+  getAuditPdf(id: string): Promise<Blob>;
   /** GET /api/admin/ai-keys (admin, super_admin). */
   listAiKeys(): Promise<AiKeyList>;
   /** POST /api/admin/ai-keys. Ключ уходит на сервер один раз и обратно не возвращается. */

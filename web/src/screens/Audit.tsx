@@ -1,0 +1,313 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useApi } from "../api/context";
+import { ApiRequestError, type AuditCheck, type AuditCheckStatus, type AuditReportDetail, type AuditStatus, type AuditTotals } from "../api/types";
+import { useMe } from "../auth/session";
+import { clearPendingKey, extractAuditKey, pendingKey } from "../auditKey";
+import { errorText } from "../errors";
+import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, toast, useAsync, type Tone } from "../ui/kit";
+
+/** Тексты ошибок экрана «Аудит сайта»: общие тексты кабинета говорят про другие действия (поиск сайта, подключение). */
+export function auditErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    if (e.code === "not_found") return "Такого отчета нет. Проверьте ссылку или ключ: он должен быть из вашего отчета на сайте echo-ai.tech. Отчет, который уже привязан к другому кабинету, привязать нельзя.";
+    if (e.code === "bad_key") return "Это не похоже на ключ отчета. Вставьте ссылку на отчет целиком или ключ из 43 знаков.";
+    if (e.code === "owner_only") return "Привязать отчет может только владелец кабинета. Попросите его выполнить это действие.";
+    if (e.code === "limit_reached") return "В кабинете уже собрано максимальное число отчетов. Напишите нам, если нужен еще один.";
+    if (e.code === "rate_limited") return "Слишком много попыток. Подождите немного и повторите.";
+    if (e.code === "not_ready") return "Отчет еще не готов. Подождите, пока закончится проверка.";
+  }
+  return errorText(e);
+}
+
+const STATUS: Record<AuditStatus, { label: string; tone?: Tone }> = {
+  queued: { label: "В очереди", tone: "accent" },
+  running: { label: "Проверяется", tone: "accent" },
+  done: { label: "Готов", tone: "ok" },
+  failed: { label: "Не удалось проверить", tone: "crit" },
+};
+const CHECK: Record<AuditCheckStatus, { label: string; tone?: Tone }> = {
+  ok: { label: "В порядке", tone: "ok" },
+  problem: { label: "Проблема", tone: "warn" },
+  no_data: { label: "Нет данных" },
+};
+const SITE_NOTE: Record<string, string> = {
+  bad_response: "Главная страница ответила ошибкой: результаты по ней неполные.",
+  bot_check: "Сайт закрыт проверкой от роботов: часть проверок выполнить не удалось.",
+  unavailable: "Сайт не открылся: результаты нельзя считать «проблем нет».",
+};
+
+function TotalsLine({ t }: { t: AuditTotals | null }) {
+  if (!t) return <span className="small muted">Нет данных: проверка не закончена.</span>;
+  return (
+    <span className="small muted">
+      {plural(t.problems, "проблема", "проблемы", "проблем")}, в порядке: {t.ok}, нет данных: {t.no_data}
+    </span>
+  );
+}
+
+/** Привязка отчета: ссылка или ключ с лендинга. Ключ отправляется только на сервер кабинета и нигде не сохраняется. */
+function ClaimForm({ onClaimed }: { onClaimed: (id: string, claimed: boolean) => void }) {
+  const api = useApi();
+  const me = useMe();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const isOwner = me.membership_role === "owner";
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const key = extractAuditKey(text);
+    if (!key) {
+      setError(auditErrorText(new ApiRequestError("bad_key", 422)));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.claimAuditReport(key);
+      setText("");
+      onClaimed(r.report.id, r.claimed);
+    } catch (err) {
+      setError(auditErrorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="card stack" onSubmit={(e) => void submit(e)} aria-labelledby="claim-h">
+      <div className="panel-title">
+        <h2 id="claim-h">Привязать отчет</h2>
+      </div>
+      <p className="small muted">
+        Проверили сайт на echo-ai.tech? Вставьте ссылку на отчет или его ключ: отчет появится здесь целиком, с пояснениями и советами. Привязанный отчет видите только вы и участники вашего кабинета.
+      </p>
+      <label className="stack" style={{ gap: 6 }}>
+        <span className="small">Ссылка или ключ отчета</span>
+        <input className="input" value={text} onChange={(e) => setText(e.target.value)} disabled={!isOwner || busy} autoComplete="off" spellCheck={false} maxLength={2000} aria-invalid={error ? true : undefined} />
+      </label>
+      {!isOwner && <p className="small muted">Привязать отчет может только владелец кабинета.</p>}
+      {error && (
+        <p className="small" role="alert" style={{ color: "var(--crit)" }}>
+          {error}
+        </p>
+      )}
+      <div>
+        <button className="btn primary" type="submit" disabled={!isOwner || busy || text.trim() === ""}>
+          {busy ? "Привязываем…" : "Привязать отчет"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export default function Audit() {
+  const api = useApi();
+  const nav = useNavigate();
+  const q = useAsync(() => api.listAuditReports(), [api]);
+  const claimed = (id: string, isNew: boolean) => {
+    toast(isNew ? "Отчет привязан к вашему кабинету" : "Этот отчет уже в вашем кабинете");
+    nav(`/audit/${id}`);
+  };
+  return (
+    <>
+      <PageHead title="Аудит сайта" sub="Бесплатная проверка сайта: что мешает индексации и что поправить в первую очередь. Ничего не обещаем про позиции и трафик: это состояние сайта на день проверки." />
+      <div className="stack-lg">
+        {q.status === "loading" && <LoadingBlock rows={3} label="Загружаем отчеты" />}
+        {q.status === "error" && <ErrorState title="Не удалось загрузить отчеты" hint={auditErrorText(q.error)} onRetry={q.retry} />}
+        {q.status === "ready" &&
+          (q.data.length === 0 ? (
+            <EmptyState title="Отчетов пока нет">Привяжите отчет бесплатного аудита ниже: он появится в этом списке.</EmptyState>
+          ) : (
+            <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {q.data.map((r) => (
+                <li key={r.id}>
+                  <Link className="list-item row-link" to={`/audit/${r.id}`}>
+                    <div className="grow">
+                      <div className="title">{r.domain_display}</div>
+                      <div className="small muted">{r.checked_at ? `Проверка: ${fmtDate(r.checked_at)}` : `Запущена: ${fmtDate(r.created_at)}`}</div>
+                      <TotalsLine t={r.totals} />
+                    </div>
+                    <Badge tone={STATUS[r.status].tone}>{STATUS[r.status].label}</Badge>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ))}
+        <ClaimForm onClaimed={claimed} />
+      </div>
+    </>
+  );
+}
+
+function CheckItem({ c }: { c: AuditCheck }) {
+  const st = CHECK[c.status];
+  return (
+    <li className="list-item" style={{ cursor: "default", alignItems: "flex-start" }}>
+      <div className="grow stack" style={{ gap: 4 }}>
+        <div className="title">{c.title}</div>
+        <div className="small">{c.summary}</div>
+        {c.detail && <div className="small muted">{c.detail}</div>}
+        {c.fix && c.status === "problem" && (
+          <div className="small">
+            <b>Что сделать:</b> {c.fix}
+          </div>
+        )}
+      </div>
+      <Badge tone={st.tone}>{st.label}</Badge>
+    </li>
+  );
+}
+
+export function AuditReport() {
+  const api = useApi();
+  const { id = "" } = useParams();
+  const [tick, setTick] = useState(0);
+  const q = useAsync(() => api.getAuditReport(id), [api, id, tick]);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const data: AuditReportDetail | null = q.status === "ready" ? q.data : null;
+  const waiting = data !== null && (data.status === "queued" || data.status === "running");
+  const wait = data?.poll_after_ms ?? 1500;
+
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => setTick((n) => n + 1), Math.max(1000, wait));
+    return () => clearTimeout(t);
+  }, [waiting, wait, tick]);
+
+  async function pdf() {
+    if (!data) return;
+    setPdfBusy(true);
+    try {
+      const blob = await api.getAuditPdf(data.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `echo-ai-audit-${data.domain}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e) {
+      toast(auditErrorText(e));
+    } finally {
+      setPdfBusy(false);
+    }
+  }
+
+  if (q.status === "loading" && !data) return (<><PageHead title="Аудит сайта" /><LoadingBlock rows={5} label="Загружаем отчет" /></>);
+  if (q.status === "error") {
+    const gone = q.error instanceof ApiRequestError && q.error.code === "not_found";
+    return (
+      <>
+        <PageHead title="Аудит сайта" />
+        {gone ? (
+          <EmptyState title="Отчет не найден" action={<Link className="btn" to="/audit">К списку отчетов</Link>}>
+            Такого отчета нет в вашем кабинете.
+          </EmptyState>
+        ) : (
+          <ErrorState title="Не удалось загрузить отчет" hint={auditErrorText(q.error)} onRetry={q.retry} />
+        )}
+      </>
+    );
+  }
+  if (!data) return null;
+  const full = data.full;
+  const problems = full ? full.checks.filter((c) => c.status === "problem") : [];
+  const rest = full ? full.checks.filter((c) => c.status !== "problem") : [];
+  return (
+    <>
+      <PageHead title={data.domain_display} sub={data.checked_at ? `Состояние сайта на ${fmtDate(data.checked_at)}.` : "Проверка еще не закончена."}>
+        <Link className="btn" to="/audit">
+          Все отчеты
+        </Link>
+        {data.status === "done" && (
+          <button className="btn" type="button" onClick={() => void pdf()} disabled={pdfBusy}>
+            {pdfBusy ? "Готовим PDF…" : "Скачать PDF"}
+          </button>
+        )}
+      </PageHead>
+      <div className="stack-lg">
+        {waiting && <Banner kind="info">Сайт проверяется, обычно это занимает меньше минуты. Страница обновится сама.</Banner>}
+        {data.status === "failed" && <Banner kind="crit">{data.error?.message ?? "Не удалось проверить сайт."} Запустите проверку заново на echo-ai.tech и привяжите новый отчет.</Banner>}
+        {data.site_status && SITE_NOTE[data.site_status] && <Banner kind="warn">{SITE_NOTE[data.site_status]}</Banner>}
+        {full && (
+          <>
+            <section className="card stack" aria-labelledby="sum-h">
+              <div className="panel-title">
+                <h2 id="sum-h">Итог</h2>
+              </div>
+              <p>
+                Проверок: {full.totals.checks}. Проблем: {full.totals.problems}, в порядке: {full.totals.ok}, нет данных: {full.totals.no_data}.
+              </p>
+              <p className="small muted">«Нет данных» значит, что проверить не удалось (например, сайт закрыт от проверки или счетчик подключен через тег-менеджер). Это не оценка «все хорошо» и не «все плохо».</p>
+            </section>
+            {problems.length > 0 && (
+              <section className="card stack" aria-labelledby="prob-h">
+                <div className="panel-title">
+                  <h2 id="prob-h">Что исправить</h2>
+                </div>
+                <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                  {problems.map((c) => <CheckItem key={c.id} c={c} />)}
+                </ul>
+              </section>
+            )}
+            {rest.length > 0 && (
+              <section className="card stack" aria-labelledby="rest-h">
+                <div className="panel-title">
+                  <h2 id="rest-h">Остальные проверки</h2>
+                </div>
+                <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                  {rest.map((c) => <CheckItem key={c.id} c={c} />)}
+                </ul>
+              </section>
+            )}
+            {full.pending.length > 0 && (
+              <p className="small muted">
+                Дописывается позже: {full.pending.map((p) => p.title).join(", ")}. В итоги это пока не входит.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/**
+ * Ключ отчета, пришедший со ссылки лендинга (#audit=…) и дождавшийся входа: привязываем один раз после входа.
+ * Попытка одна: при любом ответе сервера ключ из хранилища удаляется (повторять на каждый заход нельзя), при обрыве связи остается.
+ * Привязывает только владелец: у участника ключ удаляется с пояснением (ключ чужого отчета в его хранилище не оставляем).
+ */
+export function AuditPendingClaim() {
+  const api = useApi();
+  const me = useMe();
+  const nav = useNavigate();
+  const done = useRef(false);
+  const isOwner = me.membership_role === "owner" && !me.support;
+  useEffect(() => {
+    if (done.current) return;
+    const key = pendingKey();
+    if (!key) return;
+    done.current = true;
+    if (me.support) return; // режим «поддержка»: админ ничего не привязывает, ключ клиента не трогаем
+    if (!isOwner) {
+      clearPendingKey();
+      toast("Привязать отчет аудита может только владелец кабинета.");
+      return;
+    }
+    api.claimAuditReport(key).then(
+      (r) => {
+        clearPendingKey();
+        toast(r.claimed ? "Отчет аудита привязан к вашему кабинету" : "Этот отчет уже в вашем кабинете");
+        nav(`/audit/${r.report.id}`, { replace: true });
+      },
+      (e) => {
+        if (!(e instanceof ApiRequestError && e.code === "network")) clearPendingKey();
+        else done.current = false;
+        toast(auditErrorText(e));
+      },
+    );
+  }, [api, isOwner, me.support, nav]);
+  return null;
+}

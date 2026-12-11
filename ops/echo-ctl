@@ -7,7 +7,7 @@
 #   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
-#   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3
+#   content-import SHA [--force]  импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; повтор того же релиза пропускается по отметке
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
 #   backup-run | backup-verify
@@ -26,6 +26,8 @@ FLAG=/var/lib/echo/api-enabled
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
 LOGDIR=/var/log/echo
 LOG=$LOGDIR/ctl.log
+STATE=/var/lib/echo-ctl                 # состояние echo-ctl: только root (echo-deploy и служба API сюда не пишут)
+CONTENT_USER=echo-content               # отдельный пользователь копирования content (создает root-apply.sh, Issue 252)
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -97,14 +99,39 @@ check_content_tree() {  # check_content_tree DIR
   size=$(du -sb "$d" | cut -f1)
   [[ "$size" =~ ^[0-9]+$ && $size -le 52428800 ]] || die "content: больше 50 МБ"
 }
-snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен nobody (режим 711); до проверки DEST не существует
-  local src=$1 dest=$2 nb hold=$2.hold
+# Пользователь копирования content: отдельная учетная запись без входа, без домашнего каталога и без групп echo-deploy и echo
+# (Issue 252). Пока root-apply.sh его не создал, работает прежний nobody с предупреждением: импорт не должен остановиться
+# из-за того, что владелец еще не запустил root-apply.
+content_user() {
+  if id -u "$CONTENT_USER" >/dev/null 2>&1; then printf '%s' "$CONTENT_USER"
+  else log "ПРЕДУПРЕЖДЕНИЕ: нет пользователя $CONTENT_USER (создает ops/root-apply.sh), копирование content от nobody"; printf 'nobody'; fi
+}
+# Отметка последнего импортированного релиза: каталог $STATE принадлежит root и нужен только echo-ctl, поэтому echo-deploy
+# (пишет релиз и content) отметку подделать не может. Формат: одна строка «sha=<40 hex> at=<время UTC>».
+marker_file() { printf '%s' "$STATE/content-imported"; }
+marker_sha() {  # печатает релиз из отметки или пусто (нет файла, ссылка, чужой владелец или неверный формат)
+  local f line; f=$(marker_file)
+  [[ -f $f && ! -L $f && $(stat -c '%u' "$f") == 0 ]] || return 0
+  IFS= read -r line < "$f" || true
+  [[ "$line" =~ ^sha=([0-9a-f]{40})\ at=[0-9TZ:-]+$ ]] && printf '%s' "${BASH_REMATCH[1]}"
+  return 0
+}
+marker_write() {  # marker_write SHA; запись целиком через временный файл и переименование
+  local f t; f=$(marker_file)
+  install -d -m 0755 -o root -g root "$STATE"
+  [[ ! -L $f ]] || rm -f -- "$f"
+  t=$(mktemp "$STATE/.marker.XXXXXX")
+  printf 'sha=%s at=%s\n' "$1" "$(date -u +%FT%TZ)" > "$t"
+  chmod 0644 "$t"; mv -T -- "$t" "$f"
+}
+snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен пользователю копирования (режим 711); до проверки DEST не существует
+  local src=$1 dest=$2 nb hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
   [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"
-  nb=$(id -gn nobody)
-  install -d -m 0700 -o nobody -g "$nb" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
-  runuser -u nobody -- mkdir "$hold/d"
-  runuser -u nobody -- tar -C "$src" -cf - . | runuser -u nobody -- tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
+  cu=$(content_user); nb=$(id -gn "$cu")
+  install -d -m 0700 -o "$cu" -g "$nb" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
+  runuser -u "$cu" -- mkdir "$hold/d"
+  runuser -u "$cu" -- tar -C "$src" -cf - . | runuser -u "$cu" -- tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
   check_content_tree "$hold/d"
   chown -R -h root:root "$hold/d"
@@ -157,6 +184,8 @@ case "$cmd" in
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
+    echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
+    echo "пользователь копирования content: $(id -u "$CONTENT_USER" >/dev/null 2>&1 && echo "$CONTENT_USER" || echo "нет (копирование от nobody; создает root-apply.sh)")"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"
@@ -230,11 +259,18 @@ case "$cmd" in
     install -m 0644 -o root -g root /dev/null "$FLAG"   # службе API разрешен запуск только после миграций
     echo "ревизия=$after" ;;
   content-import)
-    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    [[ $# -eq 2 || ( $# -eq 3 && "${3:-}" == --force ) ]] || die "нужен идентификатор релиза (и, при необходимости, --force)"
     sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
     # Только текущий релиз: импорт старого релиза вернул бы в базу прежний текст статей и снял согласование новой версии.
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "импорт возможен только из текущего релиза (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
+    # Отметка (Issue 252): повтор того же релиза без изменений ничего не делает. Команды echo-ctl идут по одной (flock выше),
+    # поэтому два импорта не конкурируют, а старый релиз отвергнут проверкой «текущий» выше. --force обходит отметку
+    # (например, после восстановления базы из копии).
+    if [[ "${3:-}" != --force && "$(marker_sha)" == "$sha" ]]; then
+      log "content-import $sha: уже импортирован ($(cut -d' ' -f2 "$(marker_file)")), ничего не делаю (--force повторяет импорт)"
+      echo "уже импортирован"; exit 0
+    fi
     heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
     [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $sha"
     work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
@@ -246,6 +282,8 @@ case "$cmd" in
     run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | tee -a "$LOG" || true
     log "content-import $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации)"
+    # Отметка только после полного успеха: при коде 1 и 3 следующий запуск повторит импорт
+    if [[ $rc -eq 0 ]]; then marker_write "$sha" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта записать не удалось"; fi
     exit "$rc" ;;
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"

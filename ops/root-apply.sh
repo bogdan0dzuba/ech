@@ -82,6 +82,12 @@ if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
   [[ "$blogs_state" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $blogs_state, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
 fi
 
+# Пользователь копирования content (Issue 252): если уже есть, он обязан быть закрытым (без входа, без групп echo-deploy и echo).
+if id -u echo-content >/dev/null 2>&1; then
+  [[ "$(getent passwd echo-content | cut -d: -f7)" == /usr/sbin/nologin && "$(id -u echo-content)" -lt 1000 ]] || fail "пользователь echo-content уже есть, но это не системная учетная запись с оболочкой /usr/sbin/nologin: проверьте вручную"
+  [[ "$(id -Gn echo-content)" == echo-content ]] || fail "пользователь echo-content состоит в посторонних группах ($(id -Gn echo-content)): копирование content не должно иметь прав echo-deploy и echo"
+fi
+
 # Решение владельца выключить таймер сводок (откат из runbook PR 168) автоматика не отменяет (приемка PR 223, Б3):
 # в режиме --from-sysupdate уже установленный и выключенный echo-notify.timer остается выключенным.
 notify_keep_off=0
@@ -96,6 +102,7 @@ if (( dry )); then
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
+- Если нет системного пользователя echo-content (копирование статей при импорте вместо nobody, Issue 252), он создается: без входа, без домашнего каталога и групп.
 - Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;
   политика доверия /etc/echo/sysupdate-policy кладется, только если ее нет (замена только вручную --replace-trust-policy).
 PLAN
@@ -202,6 +209,12 @@ log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
 systemctl daemon-reload
 
+if id -u echo-content >/dev/null 2>&1; then
+  log "без изменений: пользователь echo-content"
+else
+  useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin echo-content
+  log "создан: пользователь echo-content (копирование статей при импорте, без входа)"
+fi
 log "3/4. Каталог блогов клиентов и Caddyfile (проверка, reload, откат)"
 if [[ -e /var/lib/echo-blogs ]]; then
   log "без изменений: /var/lib/echo-blogs ($blogs_state)"

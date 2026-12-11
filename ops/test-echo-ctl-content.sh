@@ -3,9 +3,17 @@
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(id -u) -eq 0 ]] || { echo "нужен root"; exit 1; }
-T=$(mktemp -d); chmod 755 "$T"; trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); chmod 755 "$T"
 die() { echo "die: $*" >&2; exit 1; }
-eval "$(sed -n '/^check_content_tree() {/,/^}/p' "$here/echo-ctl")"
+log() { echo "log: $*" >&2; }
+CONTENT_USER=echo-content
+STATE=$T/state
+created_user=0
+if ! id -u echo-content >/dev/null 2>&1; then   # на сервере его создает root-apply.sh; на runner создаем так же и убираем после
+  useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin echo-content; created_user=1
+fi
+trap 'rm -rf "$T"; [[ $created_user -eq 0 ]] || userdel echo-content 2>/dev/null || true' EXIT
+for fn in check_content_tree content_user marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -69,3 +77,38 @@ n=$(find "$T/same/content" -type f -regextype posix-extended -regex '.*/content/
 [[ $n -eq 3 ]] || fail "find -regex не нашел три файла: $n"
 ok same "файл с точкой и подчеркиванием отвергнут"
 echo "echo-ctl content: все проверки прошли"
+
+# ---- Issue 252: отдельный пользователь копирования и отметка импорта ----
+[[ "$(content_user)" == echo-content ]] || fail "копирование не от echo-content"
+[[ "$(id -Gn echo-content)" == echo-content ]] || fail "у echo-content посторонние группы: $(id -Gn echo-content)"
+[[ "$(getent passwd echo-content | cut -d: -f7)" == /usr/sbin/nologin ]] || fail "у echo-content есть оболочка для входа"
+[[ "$(id -u echo-content)" -lt 1000 ]] || fail "echo-content не системная учетная запись"
+# нет прав записи вне своего закрытого каталога, нет чтения закрытого каталога root
+mkdir -m 0700 "$T/rootonly"; : > "$T/rootonly/f"
+! runuser -u echo-content -- test -r "$T/rootonly/f" || fail "echo-content читает закрытый каталог root"
+! runuser -u echo-content -- touch "$T/state-leak" 2>/dev/null || fail "echo-content пишет в каталог $T"
+! runuser -u echo-content -- sh -c "echo x > '$T/out-good/kuhni/2026-12/01-kak-vybrat.md'" 2>/dev/null || fail "echo-content переписывает принятый снимок"
+# файлы снимка создает echo-content, но принадлежат root уже после копирования (проверено выше), владелец закрытого каталога
+mk own; (snapshot_content "$T/own/content" "$T/out-own") >/dev/null 2>&1 || fail "снимок от echo-content не создан"
+[[ "$(stat -c %U "$T/out-own/kuhni/2026-12/01-kak-vybrat.md")" == root ]] || fail "снимок от echo-content не перешел root"
+# нет пользователя: прежний nobody с предупреждением, импорт не останавливается
+(export CONTENT_USER=echo-content-absent; [[ "$(content_user 2>/dev/null)" == nobody ]]) || fail "без echo-content нет возврата к nobody"
+# отметка
+[[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
+A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
+marker_write "$A"; [[ "$(marker_sha)" == "$A" ]] || fail "отметка не записана"
+[[ "$(stat -c '%U %a' "$STATE/content-imported")" == "root 644" ]] || fail "права отметки: $(stat -c '%U %a' "$STATE/content-imported")"
+[[ "$(stat -c '%U %a' "$STATE")" == "root 755" ]] || fail "права каталога состояния"
+marker_write "$B"; [[ "$(marker_sha)" == "$B" ]] || fail "отметка не обновлена"
+[[ -z "$(find "$STATE" -name '.marker.*')" ]] || fail "остался временный файл отметки"
+# подделка: неверный формат, ссылка, чужой владелец не считаются отметкой
+printf 'sha=%s at=2026\nlevo\n' "$A" > "$STATE/content-imported"; [[ "$(marker_sha)" == "$A" ]] || fail "первая строка с лишним хвостом должна читаться"
+printf 'sha=zzz at=2026-12-11T00:00:00Z\n' > "$STATE/content-imported"; [[ -z "$(marker_sha)" ]] || fail "неверный формат принят"
+rm -f "$STATE/content-imported"; printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$T/fake"; ln -s "$T/fake" "$STATE/content-imported"
+[[ -z "$(marker_sha)" ]] || fail "ссылка принята как отметка"
+marker_write "$B"; [[ ! -L "$STATE/content-imported" && "$(marker_sha)" == "$B" ]] || fail "ссылка не заменена обычным файлом"
+printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$STATE/content-imported"; chown 12345:12345 "$STATE/content-imported"
+[[ -z "$(marker_sha)" ]] || fail "отметка чужого владельца принята"
+# echo-deploy не пишет в каталог состояния
+id echo-deploy >/dev/null 2>&1 && { ! runuser -u echo-deploy -- touch "$STATE/x" 2>/dev/null || fail "echo-deploy пишет в каталог состояния"; }
+echo "OK: пользователь копирования и отметка импорта"

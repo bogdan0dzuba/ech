@@ -6,7 +6,7 @@
   "description": "Статический сайт echo-ai.tech: главная, кейс, блог, кабинет (заглушка), политика, контакты",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test/site.test.mjs test/client-blog.test.mjs"
+    "test": "node --test test/site.test.mjs test/client-blog.test.mjs test/updates.test.mjs"
   },
   "dependencies": {
     "marked": "^15.0.0"

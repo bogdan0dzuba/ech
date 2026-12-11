@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-03-core",
+  "platform": "google",
+  "category": "core",
+  "event_date": "2026-03-27",
+  "end_date": "2026-04-08",
+  "status": "completed",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Мартовское ключевое обновление Google",
+  "summary": "Развертывание завершилось 8 апреля.",
+  "echo_advice": "Проверять изменения после стабилизации выдачи; отдельно отслеживать технические проблемы.",
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://status.search.google.com/incidents/7eTbAa2jWdToLkraZj5y",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

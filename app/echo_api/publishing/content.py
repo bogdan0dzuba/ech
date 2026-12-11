@@ -67,6 +67,7 @@ class ImportedArticle:
     merge_sha: str       # коммит main, из которого импортировали
     brief_sha: str = ""
     pr_number: int | None = None
+    meta_description: str = ""  # description из front matter (до 300 символов); часть файла, значит часть content_sha256
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
 
     def __post_init__(self):
@@ -74,6 +75,8 @@ class ImportedArticle:
             raise ContentError("slug")
         if not self.title.strip() or not self.html.strip() or len(self.title) > 300:
             raise ContentError("заголовок и текст")
+        if len(self.meta_description) > 300:
+            raise ContentError("описание длиннее 300 символов")
         if not SHA_RE.match(self.content_sha256) or not GIT_SHA_RE.match(self.merge_sha):
             raise ContentError("хеш статьи или коммита")
         channels = [v.channel for v in self.variants]
@@ -107,6 +110,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     if art is None:
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
+                      meta_description=item.meta_description,
                       pr_number=item.pr_number, merge_sha=item.merge_sha, source="import", created_at=now,
                       updated_at=now)
         db.add(art)
@@ -128,6 +132,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None)
         art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.meta_description = item.meta_description
         art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None

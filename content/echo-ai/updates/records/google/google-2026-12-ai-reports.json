@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-12-ai-reports",
+  "platform": "google",
+  "category": "analytics",
+  "event_date": "2026-12-01",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Google уточнил работу с отчетами о генеративном ИИ",
+  "summary": "Документация описывает показатели и группировку запросов в новых отчетах Search Console.",
+  "echo_advice": "Проверить наличие отчета у конкретного ресурса и доступность данных через официальный интерфейс; не обещать программный доступ без проверки.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://developers.google.com/search/updates?hl=ru",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

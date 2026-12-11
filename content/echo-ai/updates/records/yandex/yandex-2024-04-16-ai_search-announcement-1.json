@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2024-04-16-ai_search-announcement-1",
+  "platform": "yandex",
+  "category": "ai_search",
+  "event_date": "2024-04-16",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Яндекс запустил Нейро",
+  "summary": "Модель объединяет сведения из найденных источников в один ответ со ссылками.",
+  "echo_advice": "Создавать проверяемый контент, отслеживать цитирование отдельно от обычных позиций.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://yandex.ru/company/news/01-16-04-2024",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

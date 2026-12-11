@@ -18,6 +18,7 @@ from echo_api import (
     crypto,
     email_routes,
     notify_routes,
+    publishing_routes,
     team_routes,
     webmaster_routes,
 )
@@ -87,6 +88,7 @@ app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
 app.include_router(articles_routes.router)
+app.include_router(publishing_routes.router)
 app.include_router(webmaster_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется

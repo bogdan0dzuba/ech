@@ -47,7 +47,7 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     assert by_site["https://petr.example"]["yandex"] == "connected"
     assert all(i["last_login_at"] is not None for i in data["items"])  # оба человека входили
     for item in data["items"]:  # только перечисленные поля: ни токенов, ни почт, ни логинов людей
-        assert set(item) == {"id", "name", "site_url", "created_at", "last_login_at", "yandex"}
+        assert set(item) == {"id", "name", "site_url", "created_at", "last_login_at", "yandex", "publishing_paused"}
     assert "@" not in r.text and "token" not in r.text
 
 

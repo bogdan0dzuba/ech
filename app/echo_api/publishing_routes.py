@@ -84,8 +84,10 @@ def resume(cur: Current = Depends(owner), db: Session = Depends(get_db)):
     try:
         done = content.clear_pause(db, cur.client.id, user_id=cur.user.id, role="client", now=now())
     except content.ContentError:
+        by = db.scalar(select(Client.publishing_paused_role).where(Client.id == cur.client.id))
         db.rollback()
-        return _error("paused_by_admin", 409)  # паузу админа снимает админ
+        # паузу админа снимает админ; паузу другого владельца клиента снимает тот, кто ее поставил
+        return _error("paused_by_other" if by == "client" else "paused_by_admin", 409)
     if not done:
         db.rollback()
         return _error("not_paused", 409)

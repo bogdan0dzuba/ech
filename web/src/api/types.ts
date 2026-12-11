@@ -423,6 +423,8 @@ export interface AdminClient {
   last_login_at: string | null;
   /** Подключение Яндекса: null, если подключения нет. */
   yandex: "connected" | "action_required" | "revoked" | null;
+  /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
+  publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
 }
 export interface PublishingState {
   site: { url: string; engine: string } | null;
@@ -517,6 +519,10 @@ export interface Api {
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(offset?: number): Promise<AdminClientList>;
+  /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
+  pauseClientPublishing(clientId: string, reason: string): Promise<void>;
+  /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
+  resumeClientPublishing(clientId: string): Promise<void>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

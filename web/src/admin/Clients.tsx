@@ -19,6 +19,24 @@ export default function Clients() {
   const [asking, setAsking] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [openError, setOpenError] = useState<string | null>(null);
+  const [pauseAsk, setPauseAsk] = useState<string | null>(null);
+  const [pauseReason, setPauseReason] = useState("");
+  const [pauseBusy, setPauseBusy] = useState<string | null>(null);
+  async function setPause(id: string, pause: boolean) {
+    setPauseBusy(id);
+    setOpenError(null);
+    try {
+      if (pause) await api.pauseClientPublishing(id, pauseReason);
+      else await api.resumeClientPublishing(id);
+      setPauseAsk(null);
+      setPauseReason("");
+      q.retry();
+    } catch (e) {
+      setOpenError(aiKeyErrorText(e));
+    } finally {
+      setPauseBusy(null);
+    }
+  }
   async function openSupport(id: string) {
     setOpening(id);
     setOpenError(null);
@@ -59,6 +77,7 @@ export default function Clients() {
                 <th>Создан</th>
                 <th>Последний вход</th>
                 <th>Яндекс</th>
+                <th>Публикации</th>
                 <th>Кабинет</th>
               </tr>
             </thead>
@@ -72,6 +91,32 @@ export default function Clients() {
                     <td className="nowrap">{fmtDate(c.created_at)}</td>
                     <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
                     <td>{ya ? <Badge tone={ya.tone}>{ya.label}</Badge> : <Badge plain>Нет подключения</Badge>}</td>
+                    <td>
+                      {c.publishing_paused ? (
+                        <span className="stack">
+                          <Badge tone="warn">На паузе{c.publishing_paused.by === "admin" ? " (админ)" : c.publishing_paused.by === "client" ? " (клиент)" : ""}</Badge>
+                          <span className="xs muted">{c.publishing_paused.reason || "причина не указана"}</span>
+                          <button className="btn sm" disabled={pauseBusy !== null} onClick={() => void setPause(c.id, false)}>
+                            {pauseBusy === c.id ? "Снимаем…" : "Снять паузу"}
+                          </button>
+                        </span>
+                      ) : pauseAsk === c.id ? (
+                        <span className="stack">
+                          <label className="xs" htmlFor={`pause-${c.id}`}>Причина паузы (обязательно)</label>
+                          <input id={`pause-${c.id}`} value={pauseReason} maxLength={500} onChange={(e) => setPauseReason(e.target.value)} />
+                          <span className="row">
+                            <button className="btn danger sm" disabled={pauseBusy !== null || !pauseReason.trim()} onClick={() => void setPause(c.id, true)}>
+                              {pauseBusy === c.id ? "Ставим…" : "Поставить"}
+                            </button>
+                            <button className="btn ghost sm" disabled={pauseBusy !== null} onClick={() => setPauseAsk(null)}>Отмена</button>
+                          </span>
+                        </span>
+                      ) : (
+                        <button className="btn sm" onClick={() => { setPauseAsk(c.id); setPauseReason(""); setOpenError(null); }}>
+                          Поставить на паузу
+                        </button>
+                      )}
+                    </td>
                     <td>
                       {asking === c.id ? (
                         <span className="stack">

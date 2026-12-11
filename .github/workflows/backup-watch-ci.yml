@@ -1,0 +1,24 @@
+name: Контроль копий, тесты
+
+# Тесты оценки статуса копий на заглушках, без секретов и без сети (docs/BACKUP.md).
+on:
+  pull_request:
+    paths:
+      - 'scripts/check_backup_status.py'
+      - 'scripts/test_check_backup_status.py'
+      - '.github/workflows/backup-watch.yml'
+      - '.github/workflows/backup-watch-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Тесты check_backup_status
+        run: python3 -I -m unittest discover -s scripts -p 'test_check_backup_status.py' -v

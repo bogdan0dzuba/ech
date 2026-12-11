@@ -1,0 +1,90 @@
+name: Контроль резервных копий
+
+# Ежедневная внешняя проверка копий (Issue #18, docs/BACKUP.md): сервер сам о своем молчании не скажет, поэтому смотрит GitHub.
+# Только чтение: `echo-ctl status` под echo-deploy, вывод через ops/redact-status.sh (репозиторий публичный, Issue 180),
+# оценка scripts/check_backup_status.py (свежесть копии и проверки хранилища не старше 36 ч, восстановление проверено,
+# ключ age подтвержден, таймер активен). Сбой или «нет данных»: красный запуск (письмо владельцу от GitHub) и задача
+# «Сбой резервного копирования» (создается или дополняется; сама не закрывается, закрывает человек после проверки).
+# Копии не создает и не удаляет, ключи S3 и age не читает.
+on:
+  schedule:
+    - cron: '17 5 * * *'   # 05:17 UTC: копия идет в 02:30 UTC (+ до 15 минут), к этому времени она должна быть готова
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: backup-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Статус копий с сервера и оценка
+        id: check
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -uo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          out=$RUNNER_TEMP/status.txt
+          # redact-status.sh: ssh сначала в файл, потом фильтр; код ssh не теряется за конвейером
+          # shellcheck disable=SC2086
+          if ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl status" > "$out.raw" 2>&1; then reach=ok; else reach=fail; fi
+          ops/redact-status.sh < "$out.raw" > "$out"; rm -f "$out.raw"
+          if [ "$reach" = fail ]; then
+            printf 'СБОЙ: сервер недоступен по SSH или echo-ctl status завершился ошибкой\n' | tee "$RUNNER_TEMP/verdict.txt"
+            echo "code=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rc=0
+          python3 -I scripts/check_backup_status.py < "$out" > "$RUNNER_TEMP/verdict.txt" || rc=$?
+          cat "$RUNNER_TEMP/verdict.txt"
+          echo "code=$rc" >> "$GITHUB_OUTPUT"
+      - name: Задача «Сбой резервного копирования»
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+        run: |
+          set -uo pipefail
+          title='Сбой резервного копирования (автопроверка)'
+          # Только задачи, созданные самим сценарием (бот github-actions): в публичном репозитории чужую задачу с таким же заголовком не берем
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "\"$title\" in:title" --json number,title,author \
+                  --jq "[.[] | select(.title == \"$title\" and (.author.login == \"github-actions\" or .author.login == \"app/github-actions\"))][0].number // empty")
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$CODE" = 0 ]; then
+            if [ -n "$num" ]; then
+              gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "Проверка снова проходит ($run_url). Задачу закрывает человек после разбора причины."
+            fi
+            exit 0
+          fi
+          body=$(printf 'Ежедневная проверка копий нашла проблему (код %s: 1 сбой, 2 нет данных).\n\n```\n%s\n```\n\nЗапуск: %s\nОписание процедур и порядок действий: docs/BACKUP.md (раздел «Что делать при сбое»). Refs #18.\n' "$CODE" "$(cat "$RUNNER_TEMP/verdict.txt")" "$run_url")
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+      - name: Итог проверки
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+        run: |
+          if [ "$CODE" != 0 ]; then echo "::error::Проверка копий: код $CODE (1 сбой, 2 нет данных). Подробности выше и в задаче «Сбой резервного копирования»."; exit 1; fi

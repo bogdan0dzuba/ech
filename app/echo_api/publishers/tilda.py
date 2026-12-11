@@ -9,11 +9,17 @@
    (запрос не ушел, браузер не запускался), сверка бросает AccountBusy. Два вызова не пишут одну сессию и не импортируют вместе.
 5. Смена интерфейса (не нашли элемент, вход слетел): флаг остановки на диске, все следующие вызовы сразу `failed` без браузера,
    пока человек не снимет флаг. Одно оповещение на сбой.
+6. Общий предел на вызов `publish` и `reconcile`: 2 минуты (Budget, ARCHITECTURE.md, правило 3). Каждый шаг драйвера ограничен остатком
+   предела. До кнопки записи нужен запас времени на итог (COMMIT_RESERVE_S): нет запаса, `failed`, на Тильде ничего нет. Предел
+   вышел после кнопки: `unknown`.
+7. Вторая защита после echo-publisher: sha256(html) обязан совпасть с согласованным content_sha256 статьи, иначе `failed` без браузера.
 """
+import hashlib
 import os
 import re
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -43,6 +49,36 @@ class InterfaceChanged(DriverError):
     """Не нашли элемент интерфейса Тильды, который ждали: интерфейс изменился или страница другая."""
 
 
+CALL_BUDGET_S = 120.0  # общий предел одного вызова (ARCHITECTURE.md, правило 3 публикации без дублей)
+COMMIT_RESERVE_S = 40.0  # до необратимой кнопки должно остаться время на ожидание итога и сверку списка
+
+
+class BudgetExceeded(DriverError):
+    """Вышел общий предел времени вызова. До кнопки записи это failed, после нее unknown."""
+
+
+class Budget:
+    """Остаток общего предела вызова. Монотонные часы; clock подменяется в тестах."""
+
+    def __init__(self, seconds: float = CALL_BUDGET_S, clock=time.monotonic):
+        self._clock = clock
+        self._end = clock() + seconds
+
+    def remaining(self) -> float:
+        return self._end - self._clock()
+
+    def check(self, need: float = 0.0) -> None:
+        if self.remaining() <= need:
+            raise BudgetExceeded("предел времени вызова")
+
+    def ms(self, cap_ms: int) -> int:
+        """Таймаут шага в мс: не больше cap_ms и не больше остатка предела. Остатка нет: BudgetExceeded."""
+        left = self.remaining() * 1000
+        if left < 1:
+            raise BudgetExceeded("предел времени вызова")
+        return int(min(cap_ms, left))
+
+
 @dataclass(frozen=True)
 class PostRef:
     url: str
@@ -50,6 +86,9 @@ class PostRef:
 
 
 class TildaDriver(Protocol):
+    def set_budget(self, budget: Budget) -> None:
+        """Необязательно (getattr): драйвер ограничивает каждый шаг остатком общего предела вызова."""
+
     def open_feed(self) -> None: ...
 
     def list_posts(self) -> list[PostRef]: ...
@@ -93,12 +132,26 @@ def slug_matches(url: str, slug: str) -> str:
 class TildaPublisher:
     name = "tilda"
 
-    def __init__(self, driver_factory, halt: HaltFlag, notify: Notifier, lock):
-        """lock: вызов без аргументов, возвращает контекст блокировки учетки (AccountLock) или бросает AccountBusy."""
+    def __init__(self, driver_factory, halt: HaltFlag, notify: Notifier, lock, budget_s: float = CALL_BUDGET_S,
+                 clock=time.monotonic, commit_reserve_s: float = COMMIT_RESERVE_S):
+        """lock: вызов без аргументов, возвращает контекст блокировки учетки (AccountLock) или бросает AccountBusy.
+        budget_s, clock, commit_reserve_s: общий предел вызова (по умолчанию 2 минуты) и запас до кнопки записи; подменяются только в тестах."""
         self._driver_factory = driver_factory
         self._halt = halt
         self._notify = notify
         self._lock = lock
+        self._budget_s = budget_s
+        self._clock = clock
+        self._reserve_s = commit_reserve_s
+
+    def _new_budget(self) -> Budget:
+        return Budget(self._budget_s, self._clock)
+
+    @staticmethod
+    def _give_budget(driver, budget: Budget) -> None:
+        setter = getattr(driver, "set_budget", None)
+        if setter is not None:
+            setter(budget)
 
     # --- сверка -----------------------------------------------------------------------------------------------
     def _classify(self, article: Article, posts: list[PostRef], pre_import: bool = False) -> Reconciliation:
@@ -120,8 +173,10 @@ class TildaPublisher:
         with self._lock():
             if self._halt.is_set():  # флаг мог встать, пока ждали учетку
                 raise Halted("остановлено флагом")
+            budget = self._new_budget()
             driver = self._driver_factory()
             try:
+                self._give_budget(driver, budget)
                 driver.open_feed()
                 return self._classify(article, driver.list_posts())
             finally:
@@ -150,6 +205,12 @@ class TildaPublisher:
     def publish(self, article: Article) -> PublishResult:
         if self._halt.is_set():
             return PublishResult(Status.FAILED, reason="halted", needs_human=True)  # браузер не запускаем, оповещения уже было
+        approved = article.content_sha256
+        if not re.fullmatch(r"[0-9a-f]{64}", approved or ""):
+            return self._fail(article, "content_hash_missing", Status.FAILED)  # без согласованного хеша не публикуем
+        if hashlib.sha256(article.html.encode("utf-8")).hexdigest() != approved:
+            return self._fail(article, "content_hash_mismatch", Status.FAILED)  # текст не тот, что согласован: браузер не запускаем
+        budget = self._new_budget()  # предел считается от начала вызова
         try:
             with self._lock():
                 if self._halt.is_set():  # флаг мог встать, пока ждали учетку: браузер не запускаем
@@ -159,7 +220,7 @@ class TildaPublisher:
                 try:
                     with os.fdopen(fd, "wb") as f:
                         f.write(build_csv([article]))
-                    return self._publish(article, path)
+                    return self._publish(article, path, budget)
                 finally:
                     path.unlink(missing_ok=True)
         except AccountBusy:  # браузер не запускали, запрос не ушел: публикатор повторит позже
@@ -167,11 +228,12 @@ class TildaPublisher:
         except SessionFileError:  # небезопасный каталог или файл блокировки: браузер не запускали, чинит человек
             return self._fail(article, "lock_unsafe", Status.FAILED, halt=True)  # стоп и одно оповещение, статьи не сгорают
 
-    def _publish(self, article: Article, path: Path) -> PublishResult:
+    def _publish(self, article: Article, path: Path, budget: Budget) -> PublishResult:
         committed = False
 
         def commit() -> None:
             nonlocal committed
+            budget.check(need=self._reserve_s)  # нет запаса на итог: не нажимаем необратимую кнопку (failed, а не unknown)
             committed = True
 
         try:
@@ -180,6 +242,7 @@ class TildaPublisher:
             return self._fail(article, f"driver_start:{type(e).__name__}", Status.FAILED, halt=isinstance(e, (SessionExpired, SetupError)))
         try:
             try:
+                self._give_budget(driver, budget)
                 driver.open_feed()
                 before = self._classify(article, driver.list_posts(), pre_import=True)
                 if before.match is not Match.ABSENT:

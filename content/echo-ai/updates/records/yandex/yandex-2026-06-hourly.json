@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-06-hourly",
+  "platform": "yandex",
+  "category": "analytics",
+  "event_date": "2026-06-25",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Вебмастер добавил почасовые данные по запросам",
+  "summary": "В мониторинге запросов появились свежие данные за сутки с разбивкой по часам.",
+  "echo_advice": "Использовать для раннего обнаружения аномалий, не делать выводы на коротком отрезке; проверить актуальную доступность.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/dannye-po-chasam-v-monitoringe-zaprosov",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

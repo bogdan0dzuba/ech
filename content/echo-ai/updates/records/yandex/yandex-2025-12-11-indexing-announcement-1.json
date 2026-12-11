@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2025-12-11-indexing-announcement-1",
+  "platform": "yandex",
+  "category": "indexing",
+  "event_date": "2025-12-11",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "Вебмастер добавил настройку GET-параметров",
+  "summary": "Инструмент помогает обозначить параметры адресов страниц, не меняющие содержание.",
+  "echo_advice": "Перед изменением параметров проверить влияние на фильтры, товары и канонические адреса. Не закрывать полезные страницы массово.",
+  "what_to_measure": "Доступность URL, канонические адреса, индексация, параметры и коды ответа",
+  "interpretation_limit": "Возможность сканирования не гарантирует индексацию и ранжирование.",
+  "audience": "Технические SEO-специалисты, разработчики",
+  "guide_id": "technical",
+  "source_url": "https://webmaster.yandex.ru/blog/clean-param",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

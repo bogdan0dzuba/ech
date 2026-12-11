@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-04-alice-dialog",
+  "platform": "yandex",
+  "category": "ai_search",
+  "event_date": "2026-04-07",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Яндекс добавил переключение между поиском и диалогом с Алисой",
+  "summary": "Диалоговый режим встроен в интерфейс поиска и содержит ссылки на источники.",
+  "echo_advice": "Измерять обычный поиск и ответы ИИ раздельно; проверять наличие ссылки на конкретную страницу.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://yandex.ru/company/news/07-04-2026-02",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

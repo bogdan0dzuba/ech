@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2023-08-29-spam-announcement-1",
+  "platform": "yandex",
+  "category": "spam",
+  "event_date": "2023-08-29",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Яндекс усилил выявление неоригинального контента",
+  "summary": "Об августовском обновлении сообщили 29 августа. Оно улучшило обнаружение заимствованных материалов без собственной ценности.",
+  "echo_advice": "Добавлять результаты собственной работы: примеры, расчеты, данные клиента. Проверять факты и право использования источников.",
+  "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+  "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно.",
+  "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+  "guide_id": "content",
+  "source_url": "https://webmaster.yandex.ru/blog/yandeks-obnovil-algoritmy-poiska-chtoby-luchshe-opredelyat-neoriginalnyy-kontent",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

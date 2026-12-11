@@ -6,16 +6,20 @@ import { SITE, requireForIndexing, requireForAudit } from './config.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadPosts, blogIndexPage, postPage } from './lib/blog.mjs';
+import { loadUpdates, updatesPages } from './lib/updates.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
 const blogDir = resolve(process.env.BLOG_DIR || join(root, '..', 'content', 'echo-ai', 'blog'));
+const updatesDir = resolve(process.env.UPDATES_DIR || join(root, '..', 'content', 'echo-ai', 'updates'));
 
 requireForIndexing();
 requireForAudit();
 const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
+const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
+const updPages = updatesPages(updates);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), cabinetPage(), contactsPage(), privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -32,7 +36,7 @@ for (const p of pages) {
 const lastmod = { '/': SITE.updated, '/kejs/lida/': '2026-12-04', '/blog/': posts.map((x) => x.updated).sort().pop() || SITE.updated };
 const urls = pages.filter((p) => !p.noindex).map((p) => {
   const post = posts.find((x) => p.path === `/blog/${x.slug}/`);
-  return `  <url><loc>${abs(p.path)}</loc><lastmod>${post ? post.updated : lastmod[p.path] || SITE.updated}</lastmod></url>`;
+  return `  <url><loc>${abs(p.path)}</loc><lastmod>${post ? post.updated : p.lastmod || lastmod[p.path] || SITE.updated}</lastmod></url>`;
 });
 writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
 
@@ -49,7 +53,7 @@ writeFileSync(join(out, 'llms.txt'), `# Echo AI
 - [Главная](${abs('/')}): как устроена работа, что входит, бесплатный аудит сайта, частые вопросы
 - [Кейс lida-ai.ru](${abs('/kejs/lida/')}): собственный сайт основателя, данные на ${SITE.caseDate}, источники и оговорки
 - [Блог](${abs('/blog/')}): статьи о SEO и GEO
-- [Контакты](${abs('/kontakty/')})
+${updPages.filter((p) => !p.noindex).map((p) => `- [${p.title}](${abs(p.path)}): ${p.description}\n`).join('')}- [Контакты](${abs('/kontakty/')})
 - [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
 
 ## Статьи
@@ -59,4 +63,4 @@ ${postLines}
 - [Карта сайта](${abs('/sitemap.xml')})
 `);
 
-console.log(`Собрано страниц: ${pages.length} (статей: ${posts.length}), индексация ${SITE.indexable ? 'открыта' : 'закрыта (noindex)'}, каталог ${out}`);
+console.log(`Собрано страниц: ${pages.length} (статей: ${posts.length}, событий справочника на сайте: ${updates ? updates.records.length : 0} из ${updates ? updates.total : 0}), индексация ${SITE.indexable ? 'открыта' : 'закрыта (noindex)'}, каталог ${out}`);

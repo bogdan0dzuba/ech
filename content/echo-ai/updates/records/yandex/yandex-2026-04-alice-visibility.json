@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-04-alice-visibility",
+  "platform": "yandex",
+  "category": "analytics",
+  "event_date": "2026-04-07",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Вебмастер открыл отчет о видимости в ответах Алисы",
+  "summary": "Для подтвержденных сайтов доступна статистика участия в быстрых ответах и примеры других источников.",
+  "echo_advice": "Проверить доступ через официальный API; при отсутствии использовать разрешенные способы и не придумывать данные. Не смешивать долю запросов с долей всех упоминаний.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://yandex.ru/company/news/07-04-2026-01",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

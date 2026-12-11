@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-11-core",
+  "platform": "google",
+  "category": "core",
+  "event_date": "2026-11-10",
+  "end_date": "2026-11-24",
+  "status": "completed",
+  "scope": "global",
+  "importance": "major",
+  "title": "Ноябрьское обновление основного алгоритма Google",
+  "summary": "Глобальное обновление завершилось 24 ноября. Конкретные веса факторов не раскрыты.",
+  "echo_advice": "Сравнить сопоставимые периоды после завершения; проверить спрос, индексацию и изменения сайта до выводов.",
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://status.search.google.com/incidents/WLxcJyC6jMWMfryxsKMc",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

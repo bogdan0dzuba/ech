@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-11-webmaster",
+  "platform": "yandex",
+  "category": "service_status",
+  "event_date": "2026-11-23",
+  "end_date": null,
+  "status": "partial_recovery",
+  "scope": "unspecified",
+  "importance": "major",
+  "title": "Яндекс восстановил часть аналитики Вебмастера",
+  "summary": "Вернулись несколько отчетов, включая поисковые запросы и видимость в Алисе; доступны выгрузки.",
+  "echo_advice": "Проверить полноту периодов, отдельно обозначить пробелы, не заполнять пропуски нулями.",
+  "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+  "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик.",
+  "audience": "Аналитики, пользователи Вебмастера и интеграций",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/webmaster-update",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

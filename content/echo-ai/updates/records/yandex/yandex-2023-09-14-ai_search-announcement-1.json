@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2023-09-14-ai_search-announcement-1",
+  "platform": "yandex",
+  "category": "ai_search",
+  "event_date": "2023-09-14",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Яндекс открыл тестирование ответов YandexGPT в поиске",
+  "summary": "Участникам теста предложили генеративные быстрые ответы со ссылками на источники.",
+  "echo_advice": "Фиксировать статус теста; не считать эксперимент доступным для всех запросов.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://yandex.ru/company/news/01-14-09-2023",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

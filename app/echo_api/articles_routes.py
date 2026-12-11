@@ -192,6 +192,10 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     if not body.content_sha256:
         return _error("version_required", 400)  # решение только по версии, которую клиент видел
     comment = (body.comment or "").strip()
+    try:
+        comment.encode("utf-8")  # одиночный суррогат (\ud800): psycopg дал бы 500, как в brief.py
+    except UnicodeEncodeError:
+        return _error("invalid_comment", 400)
     if _CONTROL.search(comment):
         return _error("invalid_comment", 400)  # NUL PostgreSQL не хранит (был бы 500); прочие управляющие как в брифе
     if body.decision != "approve" and not comment:

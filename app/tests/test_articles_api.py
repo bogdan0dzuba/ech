@@ -145,6 +145,10 @@ def test_request_revision_and_reject_need_comment(owner, db):
     assert decide(web, aid, "reject", "я" * 2001).json() == {"error": "comment_too_long"}
     assert decide(web, aid, "reject", "a\x00b").json() == {"error": "invalid_comment"}  # NUL: 400, не 500
     assert decide(web, aid, "reject", "a\x07b").json() == {"error": "invalid_comment"}
+    raw = web.get(f"{URL}/{aid}").json()["content_sha256"]
+    sur = web.post(f"{URL}/{aid}/decision", headers={**HEADERS, "Content-Type": "application/json"},
+                   content=('{"decision": "reject", "content_sha256": "%s", "comment": "x\\ud800y"}' % raw).encode())
+    assert (sur.status_code, sur.json()) == (400, {"error": "invalid_comment"})  # одиночный суррогат: 400, не 500
     assert decide(web, aid, "bogus").status_code == 422
     assert db.get(Article, aid, populate_existing=True).status == "in_review"
 

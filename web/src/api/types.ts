@@ -422,6 +422,13 @@ export interface AdminClient {
   /** Подключение Яндекса: null, если подключения нет. */
   yandex: "connected" | "action_required" | "revoked" | null;
 }
+export interface PublishingState {
+  site: { url: string; engine: string } | null;
+  paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  limits: { site_per_day: number; channel_per_day: number };
+  channels: { channel: string; counts: Record<string, number> }[];
+}
+
 export interface AdminClientList {
   total: number;
   with_site: number;
@@ -448,6 +455,12 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** GET /api/publishing: куда уходят статьи, пауза, пределы в сутки. */
+  getPublishing(): Promise<PublishingState>;
+  /** POST /api/publishing/pause (только владелец, причина обязательна). */
+  pausePublishing(reason: string): Promise<PublishingState>;
+  /** POST /api/publishing/resume (только владелец; паузу админа клиент не снимает). */
+  resumePublishing(): Promise<PublishingState>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;

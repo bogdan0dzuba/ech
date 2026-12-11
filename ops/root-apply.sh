@@ -74,6 +74,11 @@ if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
   [[ "$blogs_state" == "echo-deploy:echo 2755" ]] || fail "/var/lib/echo-blogs: владелец и права $blogs_state, нужны echo-deploy:echo 2755. Скрипт права не меняет молча: проверьте, зачем они изменены, и исправьте вручную (chown echo-deploy:echo /var/lib/echo-blogs && chmod 2755 /var/lib/echo-blogs), затем запустите снова"
 fi
 
+# Решение владельца выключить таймер сводок (откат из runbook PR 168) автоматика не отменяет (приемка PR 223, Б3):
+# в режиме --from-sysupdate уже установленный и выключенный echo-notify.timer остается выключенным.
+notify_keep_off=0
+if (( fs )) && [[ -f /etc/systemd/system/echo-notify.timer ]] && ! systemctl is-enabled --quiet echo-notify.timer 2>/dev/null; then notify_keep_off=1; fi
+
 if (( dry )); then
   cat <<'PLAN'
 План (изменения не выполняются):
@@ -88,6 +93,7 @@ if (( dry )); then
 PLAN
   if [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]]; then log "каталог блогов: $(stat -c '%U:%G %a' /var/lib/echo-blogs) (нужно echo-deploy:echo 2755; иное остановит запуск, права молча не меняются)"; elif [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then log "ВНИМАНИЕ: /var/lib/echo-blogs не каталог или симлинк: запуск остановится"; else log "каталог блогов будет создан"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
+  if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
   cmp -s "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 2>/dev/null && log "без изменений: echo-sysupdate" || log "изменится: echo-sysupdate"
   cmp -s "$src/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py 2>/dev/null && log "без изменений: sysupdate_verify.py" || log "изменится: sysupdate_verify.py"
   if [[ ! -f "$policy" ]]; then log "будет создана: политика доверия $policy"
@@ -223,16 +229,34 @@ check_timer() {  # включен (автозапуск после переза�
   systemctl is-enabled --quiet "$1" || fail "$1 не включен (автозапуск после перезагрузки не настроен)"
   systemctl is-active --quiet "$1" || fail "$1 не запущен"
 }
-systemctl enable --now echo-notify.timer || fail "не удалось включить echo-notify.timer"
-systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"  # всегда: повтор после сбоя применяет текущие unit-файлы
-check_timer echo-notify.timer
+if (( notify_keep_off )); then
+  log "echo-notify.timer выключен владельцем: не включаю (автоматический режим); включить: systemctl enable --now echo-notify.timer"
+  notifymsg="таймер echo-notify выключен владельцем и не тронут"
+else
+  systemctl enable --now echo-notify.timer || fail "не удалось включить echo-notify.timer"
+  systemctl restart echo-notify.timer || fail "не удалось перезапустить echo-notify.timer"  # всегда: повтор после сбоя применяет текущие unit-файлы
+  check_timer echo-notify.timer
+  notifymsg="таймер echo-notify включен"
+fi
 if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer
 fi
 systemctl is-active --quiet caddy.service || fail "caddy не работает"
 live_ok || fail "сайты не отвечают по HTTPS в конце запуска: нужен агент"
+# Отметка примененного коммита для запрета отката версии (приемка PR 223, Р4): ручной запуск тоже ее продвигает,
+# иначе первое автообновление приняло бы любой подписанный коммит main, в том числе старый. В автоматическом режиме ее пишет echo-sysupdate.
+if (( !fs )) && [[ -f "$src/BUILD" ]]; then
+  b_commit=$(sed -n 's/^commit=\([0-9a-f]\{40\}\)$/\1/p' "$src/BUILD"); b_time=$(sed -n 's/^commit_time=\([0-9]\{1,12\}\)$/\1/p' "$src/BUILD")
+  last_time=$(sed -n 's/^commit_time=\([0-9]*\)$/\1/p' /var/lib/echo-sysupdate/applied 2>/dev/null || true)
+  if [[ -n "$b_commit" && -n "$b_time" ]] && (( b_time > ${last_time:-0} )); then
+    install -d -m 0700 -o root -g root /var/lib/echo-sysupdate
+    printf 'commit=%s\ncommit_time=%s\nrun_id=manual\nat=%s\n' "$b_commit" "$b_time" "$(date -u +%FT%TZ)" > /var/lib/echo-sysupdate/applied.tmp
+    mv -fT /var/lib/echo-sysupdate/applied.tmp /var/lib/echo-sysupdate/applied
+    log "отметка примененного коммита: $b_commit (ручной запуск)"
+  fi
+fi
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi
-log "Готово. Службы: caddy active, $apimsg, таймер echo-notify включен, $thmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."
+log "Готово. Службы: caddy active, $apimsg, $notifymsg, $thmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

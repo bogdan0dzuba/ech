@@ -34,11 +34,11 @@ jobs:
             echo "ops=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "Изменены файлы:"; echo "$files"
-          if printf '%s\n' "$files" | grep -Eq '^(ops/|\.github/workflows/bootstrap-check\.yml$)'; then
+          if printf '%s\n' "$files" | grep -Eq '^(ops/|\.github/workflows/(bootstrap-check|sysupdate|ops-upload)\.yml$)'; then
             echo "ops=true" >> "$GITHUB_OUTPUT"
           else
             echo "ops=false" >> "$GITHUB_OUTPUT"
-            echo "ops/ и bootstrap-check.yml не менялись: проверка bootstrap пропущена"
+            echo "ops/ и workflow root-кода не менялись: проверка bootstrap пропущена"
           fi
   bootstrap:
     needs: changes

@@ -3,7 +3,7 @@
 # shellcheck disable=SC2034,SC2154  # переменные используются в eval проверок chk
 # каталогов сервера, заглушки systemctl/curl/runuser/caddy/logger, свой ключ RSA вместо ключей GitHub.
 # Проверяет: установку владельцем, применение, повтор, запрет отката версии, подмену архива, выключатель, check без изменений,
-# откат при сбое root-apply.sh, при падении сайта и при попытке изменить sudoers. Нужен root: sudo ops/test-echo-sysupdate.sh
+# откат при сбое root-apply.sh, при падении сайта и при попытке изменить sudoers, обрыв канала, SIGKILL, выключенный таймер. Нужен root: sudo ops/test-echo-sysupdate.sh
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/.." && pwd)
@@ -97,13 +97,13 @@ import base64, json, sys
 n = base64.urlsafe_b64encode(bytes.fromhex(sys.argv[1])).rstrip(b"=").decode()
 print(json.dumps({"keys": [{"kty": "RSA", "kid": "t1", "alg": "RS256", "e": "AQAB", "n": n}]}))
 EOF
-mint() {  # mint TAR COMMIT -> токен в inbox
-  python3 - "$1" "$2" "$S/key.pem" > /home/echo-deploy/sysupdate/token <<'EOF'
+mint() {  # mint TAR COMMIT [MODE] -> токен в inbox
+  python3 - "$1" "$2" "$S/key.pem" "${3:-apply}" > /home/echo-deploy/sysupdate/token <<'EOF'
 import base64, hashlib, json, subprocess, sys, time
-tar, commit, key = sys.argv[1:]
+tar, commit, key, mode = sys.argv[1:]
 b = lambda x: base64.urlsafe_b64encode(x).rstrip(b"=").decode()
 now = int(time.time()); wf = "bogdan0dzuba/ech/.github/workflows/sysupdate.yml@refs/heads/main"
-c = {"iss": "https://token.actions.githubusercontent.com", "aud": "echo-sysupdate:" + hashlib.sha256(open(tar, "rb").read()).hexdigest(),
+c = {"iss": "https://token.actions.githubusercontent.com", "aud": "echo-sysupdate:" + mode + ":" + hashlib.sha256(open(tar, "rb").read()).hexdigest(),
      "repository": "bogdan0dzuba/ech", "repository_id": "1488787173", "repository_owner_id": "90786425", "ref": "refs/heads/main",
      "workflow_ref": wf, "job_workflow_ref": wf, "environment": "sysupdate", "runner_environment": "github-hosted",
      "event_name": "push", "sha": commit, "workflow_sha": commit, "run_id": "77", "run_attempt": "1", "iat": now, "nbf": now, "exp": now + 300}
@@ -122,7 +122,7 @@ bundle() {
   (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/echo-ctl ops/Caddyfile \
     ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer)
   install -m 600 -o echo-deploy -g echo-deploy "$S/$name.tar" /home/echo-deploy/sysupdate/echo-ops.tar
-  mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})"
+  mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})" "${BMODE:-apply}"
   chown echo-deploy:echo-deploy /home/echo-deploy/sysupdate/token
 }
 NOW=$(date +%s)
@@ -177,10 +177,14 @@ a=$(snapfs); ctl sysupdate-apply; b=$(snapfs)
 chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "не на этот архив" "$ST/out"' "подмененный архив отвергнут"
 
 echo "== 6. check: проверка и план без изменений"
-bundle v3 c $((NOW-50)) 'echo "# v3" >> ops/echo-ctl'
+BMODE=check bundle v3 c $((NOW-50)) 'echo "# v3" >> ops/echo-ctl'
 a=$(snapfs); ctl sysupdate-check; b=$(snapfs)
 chk '[[ $rc == 0 && "$a" == "$b" ]] && grep -q "План (изменения не выполняются)" "$ST/out" && grep -q "изменится: echo-ctl" "$ST/out"' "check rc=0, план, ничего не изменено"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "check не пишет отметку"
+chk '[[ ! -e /home/echo-deploy/sysupdate/token && ! -e /home/echo-deploy/sysupdate/echo-ops.tar ]]' "токен и архив убраны из каталога echo-deploy (одноразовость)"
+BMODE=check bundle v3c c $((NOW-50)) 'echo "# v3" >> ops/echo-ctl'
+a=$(snapfs); ctl sysupdate-apply; b=$(snapfs)
+chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "не на это действие" "$ST/out"' "токен check не годится для apply (приемка 1, Б2)"
 
 echo "== 7. выключатель владельца"
 touch /etc/echo/sysupdate.disabled; a=$(snapfs); ctl sysupdate-apply; b=$(snapfs); rm -f /etc/echo/sysupdate.disabled
@@ -222,6 +226,77 @@ echo "== 12. следующий нормальный архив после сб�
 bundle v5 9 $((NOW-10)) 'echo "# v5" >> ops/echo-ctl'
 ctl sysupdate-apply
 chk '[[ $rc == 0 ]] && tail -1 /opt/echo/bin/echo-ctl | grep -q "# v5" && grep -q "^commit=9999" /var/lib/echo-sysupdate/applied' "применено после сбоев"
+
+echo "== 13 (приемка 2, Б1). обрыв SSH во время применения со сбоем: откат все равно выполняется"
+before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl); cf_before=$(sha256sum < /etc/caddy/Caddyfile)
+bundle pipe 7 $((NOW-8)) 'echo "# v6" >> ops/echo-ctl' 'echo "#SITE_DOWN" >> ops/Caddyfile' 'before_units "sleep 4"'
+( /opt/echo/bin/echo-ctl sysupdate-apply 2>&1 | timeout 2 cat >/dev/null ) || true
+sleep 1; flock -w 120 /run/echo/echo-sysupdate.lock true
+tail -n 4 /var/log/echo/sysupdate.log > "$ST/out"
+chk '[[ "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" && "$(sha256sum < /etc/caddy/Caddyfile)" == "$cf_before" ]]' "echo-ctl и Caddyfile возвращены после обрыва"
+chk 'grep -q "ОТКАТ выполнен, сервер в прежнем состоянии" "$ST/out" && [[ ! -e /var/lib/echo-sysupdate/inprogress ]]' "откат завершен, отметки «в работе» нет"
+
+echo "== 14. обрыв SSH во время нормального применения: применение доходит до конца"
+bundle pipeok 8 $((NOW-7)) 'echo "# v7" >> ops/echo-ctl' 'before_units "sleep 4"'
+( /opt/echo/bin/echo-ctl sysupdate-apply 2>&1 | timeout 2 cat >/dev/null ) || true
+sleep 1; flock -w 120 /run/echo/echo-sysupdate.lock true
+tail -n 3 /var/log/echo/sysupdate.log > "$ST/out"
+chk 'tail -1 /opt/echo/bin/echo-ctl | grep -q "# v7" && grep -q "^commit=8888" /var/lib/echo-sysupdate/applied && grep -q ГОТОВО "$ST/out"' "применено и проверено без канала"
+
+echo "== 15. запуск убит (SIGKILL) после изменений: следующий запуск откатывает его снимок"
+before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl)
+bundle killed 6 $((NOW-6)) 'echo "# v8" >> ops/echo-ctl' 'before_units "sleep 60"'
+( /opt/echo/bin/echo-ctl sysupdate-apply >/dev/null 2>&1 & )
+for _ in $(seq 60); do tail -1 /opt/echo/bin/echo-ctl | grep -q "# v8" && break; sleep 0.5; done
+sleep 1; pkill -9 -f "/opt/echo/bin/echo-sysupdate apply" || true; pkill -9 -f "root-apply.sh --from-sysupdate" || true; sleep 1
+chk '[[ -s /var/lib/echo-sysupdate/inprogress ]] && tail -1 /opt/echo/bin/echo-ctl | grep -q "# v8"' "после SIGKILL: отметка «в работе» есть, echo-ctl непроверенный"
+ctl sysupdate-status
+chk 'grep -q "ПРЕРВАННЫЙ ЗАПУСК" "$ST/out"' "status сообщает о прерванном запуске"
+BMODE=check bundle v9 5 $((NOW-5)) 'echo "# v9" >> ops/echo-ctl'
+ctl sysupdate-check
+chk 'grep -q "прерванный запуск откачен, проверка пройдена" "$ST/out" && [[ "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" && ! -e /var/lib/echo-sysupdate/inprogress ]]' "check откатил прерванный запуск"
+
+echo "== 16 (приемка 2, Б3). таймер сводок выключен владельцем: автоматика не включает"
+rm -f "$ST/enabled_echo-notify.timer" "$ST/active_echo-notify.timer"
+bundle v10 4 $((NOW-4)) 'echo "# v10" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && ! -e $ST/enabled_echo-notify.timer ]] && grep -q "выключен владельцем: не включаю" "$ST/out"' "apply прошел, echo-notify.timer остался выключенным"
+
+echo "== 18 (приемка 1, Б3). обновление ломает канал обновлений: откат"
+before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl)
+bundle nochan 3 $((NOW-3)) 'sed -i "s/sysupdate-apply|sysupdate-check|sysupdate-status)/sysupdate-apply|sysupdate-check)/" ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" ]] && grep -q "канал обновлений сломан" "$ST/out"' "echo-ctl без sysupdate-status откачен"
+bundle noverify 3 $((NOW-2)) 'sed -i "s/^def selftest(policy):/def selftest(policy):\n    raise SystemExit(3)/" ops/sysupdate_verify.py'
+before_v=$(sha256sum < /opt/echo/lib/sysupdate_verify.py)
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/lib/sysupdate_verify.py)" == "$before_v" ]] && grep -q "самопроверка" "$ST/out"' "сломанная проверка подписи откачена"
+
+echo "== 19 (приемка 1, Б4). разреженный файл в ~echo-deploy/.ssh не задерживает root"
+install -d -m 700 -o echo-deploy -g echo-deploy /home/echo-deploy/.ssh
+truncate -s 16T /home/echo-deploy/.ssh/huge; chown echo-deploy /home/echo-deploy/.ssh/huge
+bundle sparse 2 $((NOW-1)) 'echo "# v11" >> ops/echo-ctl'
+t0=$(date +%s); ctl sysupdate-apply; t1=$(date +%s)
+chk '[[ $rc == 0 ]] && (( t1 - t0 < 60 ))' "apply прошел за $((t1 - t0)) с, файл не читался"
+rm -f /home/echo-deploy/.ssh/huge
+
+echo "== 20 (приемка 1, Б1). обновление заполняет диск и падает: откат доходит до конца"
+mount -t tmpfs -o size=4m tmpfs /var/log/echo
+before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl)
+bundle full 1 $((NOW)) 'echo "# v12" >> ops/echo-ctl' 'before_units "dd if=/dev/zero of=/var/log/echo/fill bs=1M count=8 2>/dev/null; exit 5"'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" && ! -e /var/lib/echo-sysupdate/inprogress ]]' "echo-ctl возвращен при полном журнале, отметки «в работе» нет"
+umount /var/log/echo
+
+echo "== 17. ручной root-apply.sh продвигает отметку только вперед (запрет отката после ручной установки)"
+man=$(mktemp -d); cp -a "$repo/ops" "$man/ops"; printf 'commit=%s\ncommit_time=%s\n' "$(printf '3%.0s' {1..40})" $((NOW-100000)) > "$man/ops/BUILD"
+chown -R root:root "$man"; chmod -R go-w "$man"
+mark_before=$(grep '^commit=' /var/lib/echo-sysupdate/applied)
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(grep "^commit=" /var/lib/echo-sysupdate/applied)" == "$mark_before" ]]' "старый BUILD не откатил отметку"
+printf 'commit=%s\ncommit_time=%s\n' "$(printf '0%.0s' {1..40})" $((NOW+100)) > "$man/ops/BUILD"
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 ]] && grep -q "^commit=0000" /var/lib/echo-sysupdate/applied && grep -q "^run_id=manual" /var/lib/echo-sysupdate/applied' "новый BUILD продвинул отметку"
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

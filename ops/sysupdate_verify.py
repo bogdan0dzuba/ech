@@ -3,12 +3,16 @@
 # Запускает только /opt/echo/bin/echo-sysupdate от root: python3 -I /opt/echo/lib/sysupdate_verify.py verify ...
 # Только стандартная библиотека и /usr/bin/openssl (проверка подписи RSA); своей криптографии нет, только кодирование ключа.
 #
-# verify INBOX WORK POLICY STATE
-#   INBOX  каталог echo-deploy с файлами echo-ops.tar и token (им не доверяем: только чтение копий)
+# verify MODE INBOX WORK POLICY STATE
+#   MODE   apply или check: токен выдается на назначение (aud = echo-sysupdate:<mode>:<sha256>), токен check не годится для apply
+#   INBOX  каталог echo-deploy с файлами echo-ops.tar и token (им не доверяем: копии, затем файлы удаляются из INBOX)
 #   WORK   новый пустой каталог root 0700: сюда копии, затем распаковка в WORK/src
 #   POLICY /etc/echo/sysupdate-policy (root): чему доверяем
 #   STATE  /var/lib/echo-sysupdate/applied: последний примененный коммит (запрет отката версии)
 # Успех: код 0 и строки commit=, commit_time=, run_id=, run_attempt=, event=, sha256= на stdout.
+# selftest POLICY : самопроверка установленной копии (разбор политики, ключ RSA, подпись, утверждения, архив) на временном
+#   ключе; вызывается echo-sysupdate после обновления, чтобы обновление не сломало сам канал обновлений.
+# Порядок: копии, подпись и назначение токена против sha256 копии, только потом разбор архива (недоверенный tar до подписи не читаем).
 import base64
 import hashlib
 import json
@@ -30,7 +34,7 @@ POLICY_KEYS = {
     "iss", "jwks", "repository", "repository_id", "repository_owner_id", "ref",
     "workflow_ref", "environment", "events", "runner_environment", "aud_prefix",
 }
-MEMBER_RE = re.compile(r"^ops(/[A-Za-z0-9._-]+)*/?$")
+MEMBER_RE = re.compile(r"^ops(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$")  # компоненты не начинаются с точки: нет ., .., скрытых
 
 
 class Refused(Exception):
@@ -169,7 +173,7 @@ def verify_rs256(signing_input, sig, jwk, work):
         refuse("подпись токена не прошла проверку")
 
 
-def check_token(token, jwks_keys, pol, bundle_sha256, commit, now, work):
+def check_token(token, jwks_keys, pol, aud_want, now, work):
     parts = token.split(".")
     if len(parts) != 3:
         refuse("токен: неверный формат")
@@ -195,8 +199,8 @@ def check_token(token, jwks_keys, pol, bundle_sha256, commit, now, work):
 
     eq("iss", pol["iss"])
     aud = claims.get("aud")
-    if aud != pol["aud_prefix"] + bundle_sha256:
-        refuse("токен: выдан не на этот архив (aud и sha256 копии различаются)")
+    if aud != aud_want:
+        refuse("токен: выдан не на этот архив или не на это действие (aud)")
     eq("repository", pol["repository"])
     eq("repository_id", pol["repository_id"])
     eq("repository_owner_id", pol["repository_owner_id"])
@@ -209,9 +213,6 @@ def check_token(token, jwks_keys, pol, bundle_sha256, commit, now, work):
     eq("runner_environment", pol["runner_environment"])
     if claims.get("event_name") not in pol["events"].split(","):
         refuse("токен: событие запуска не разрешено политикой")
-    eq("sha", commit)
-    if claims.get("workflow_sha", commit) != commit:
-        refuse("токен: workflow_sha не совпадает с коммитом архива")
     try:
         exp, iat = int(claims["exp"]), int(claims["iat"])
         nbf = int(claims.get("nbf", iat))
@@ -220,6 +221,14 @@ def check_token(token, jwks_keys, pol, bundle_sha256, commit, now, work):
     if not (nbf - 60 <= now < exp) or exp - iat > 3600 or iat > now + 60:
         refuse("токен: срок действия истек или неверен (проверьте время сервера)")
     return claims
+
+
+def check_commit(claims, commit):
+    """После разбора архива: коммит из ops/BUILD совпадает с коммитом, на котором работал подписанный workflow."""
+    if claims.get("sha") != commit:
+        refuse("токен: sha не совпадает с коммитом архива")
+    if claims.get("workflow_sha", commit) != commit:
+        refuse("токен: workflow_sha не совпадает с коммитом архива")
 
 
 def check_tar(tar_path):
@@ -272,13 +281,61 @@ def extract(tar_path, dest):
     os.chmod(dest, 0o755)
 
 
+def selftest(policy):
+    """Полный путь проверки на временном ключе: если обновление сломало проверку, echo-sysupdate откатит его."""
+    import io
+    import tempfile
+    pol = read_policy(policy)
+    with tempfile.TemporaryDirectory() as d:
+        key = os.path.join(d, "k.pem")
+        subprocess.run([OPENSSL, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key],
+                       check=True, capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        mod = subprocess.run([OPENSSL, "rsa", "-in", key, "-noout", "-modulus"], check=True, capture_output=True,
+                             env={"PATH": "/usr/bin:/bin"}).stdout.decode().strip().split("=", 1)[1]
+        b = lambda x: base64.urlsafe_b64encode(x).rstrip(b"=").decode()  # noqa: E731
+        jwk = {"kty": "RSA", "kid": "selftest", "e": "AQAB", "n": b(bytes.fromhex(mod))}
+        if rsa_pem(int(mod, 16), 65537).count("\n") < 3:
+            refuse("selftest: кодирование ключа")
+        commit, now = "0" * 40, int(time.time())
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in (("ops/BUILD", f"commit={commit}\ncommit_time={now}\n".encode()), ("ops/root-apply.sh", b"#\n")):
+                ti = tarfile.TarInfo(name)
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+        tar_path = os.path.join(d, "t.tar")
+        with open(tar_path, "wb") as f:
+            f.write(buf.getvalue())
+        sha = hashlib.sha256(buf.getvalue()).hexdigest()
+        aud = pol["aud_prefix"] + "apply:" + sha
+        claims = {"iss": pol["iss"], "aud": aud, "repository": pol["repository"], "repository_id": pol["repository_id"],
+                  "repository_owner_id": pol["repository_owner_id"], "ref": pol["ref"], "workflow_ref": pol["workflow_ref"],
+                  "runner_environment": pol["runner_environment"], "event_name": pol["events"].split(",")[0],
+                  "sha": commit, "iat": now, "nbf": now, "exp": now + 60}
+        if pol["environment"] != "-":
+            claims["environment"] = pol["environment"]
+        si = b(json.dumps({"alg": "RS256", "kid": "selftest"}).encode()) + "." + b(json.dumps(claims).encode())
+        sig = subprocess.run([OPENSSL, "dgst", "-sha256", "-sign", key], input=si.encode(), check=True,
+                             capture_output=True, env={"PATH": "/usr/bin:/bin"}).stdout
+        good = check_token(si + "." + b(sig), [jwk], pol, aud, now, d)
+        check_commit(good, check_tar(tar_path)[0])
+        try:
+            check_token(si + "." + b(sig[:-1] + bytes([sig[-1] ^ 1])), [jwk], pol, aud, now, d)
+        except Refused:
+            pass
+        else:
+            refuse("selftest: испорченная подпись принята")
+    print("selftest: ok")
+
+
 def main(argv):
-    if len(argv) != 5 or argv[0] != "verify":
-        refuse("использование: verify INBOX WORK POLICY STATE")
-    inbox, work, policy, state = argv[1:]
+    if len(argv) == 2 and argv[0] == "selftest":
+        return selftest(argv[1])
+    if len(argv) != 6 or argv[0] != "verify" or argv[1] not in ("apply", "check"):
+        refuse("использование: verify apply|check INBOX WORK POLICY STATE | selftest POLICY")
+    mode, inbox, work, policy, state = argv[1:]
     if os.geteuid() != 0:
         refuse("нужен root")
-    pol = read_policy(policy)
     wst = os.lstat(work)
     if not stat.S_ISDIR(wst.st_mode) or wst.st_uid != 0 or wst.st_mode & 0o077 or os.listdir(work):
         refuse("рабочий каталог должен быть новым пустым каталогом root 0700")
@@ -290,12 +347,20 @@ def main(argv):
     try:
         sha = safe_copy(dfd, "echo-ops.tar", tar_copy, MAX_TAR)
         safe_copy(dfd, "token", tok_copy, MAX_TOKEN)
+        # одноразовость: токен и архив из каталога загрузки убираются сразу после копирования, при любом исходе проверки
+        for name in ("echo-ops.tar", "token"):
+            try:
+                os.unlink(name, dir_fd=dfd)
+            except OSError:
+                pass
     finally:
         os.close(dfd)
+    pol = read_policy(policy)
     with open(tok_copy, encoding="ascii", errors="strict") as f:
         token = f.read().strip()
+    claims = check_token(token, load_jwks(pol["jwks"]), pol, pol["aud_prefix"] + mode + ":" + sha, int(time.time()), work)
     commit, commit_time = check_tar(tar_copy)
-    claims = check_token(token, load_jwks(pol["jwks"]), pol, sha, commit, int(time.time()), work)
+    check_commit(claims, commit)
     check_state(state, commit, commit_time)
     extract(tar_copy, os.path.join(work, "src"))
     print(f"commit={commit}\ncommit_time={commit_time}\nrun_id={int(claims.get('run_id', 0))}\n"

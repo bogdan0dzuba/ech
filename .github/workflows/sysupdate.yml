@@ -38,9 +38,17 @@ jobs:
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
       MODE: ${{ github.event_name == 'push' && 'apply' || inputs.mode }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Без сторонних действий (даже actions/checkout): в задании есть id-token: write и ключ SSH, чужой код здесь
+      # получил бы токен на любой архив. Коммит берется напрямую из GitHub по GITHUB_SHA.
+      - name: Коммит из GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::получен не тот коммит"; exit 1; }
       - name: SSH (ключ сервера проверяется)
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -74,9 +82,10 @@ jobs:
           ops/pack-ops.sh echo-ops.tar
           hash=$(sha256sum echo-ops.tar | cut -d' ' -f1)
           echo "commit=${GITHUB_SHA} sha256=${hash}"   # не секрет: архив пересобирается из коммита любым
-          # Токен берется прямо перед загрузкой (срок действия минуты); не печатается.
+          # Токен берется прямо перед загрузкой (срок действия минуты), на назначение и архив: токен check не годится
+          # для apply. Сервер удаляет токен из каталога echo-deploy сразу после копирования. Не печатается.
           token=$(curl -sSf --max-time 30 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=echo-sysupdate:${hash}" | jq -r .value)
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=echo-sysupdate:${MODE}:${hash}" | jq -r .value)
           [[ -n "$token" && "$token" != null ]] || { echo "::error::GitHub не выдал OIDC-токен"; exit 1; }
           echo "::add-mask::${token}"
           (umask 077; printf '%s\n' "$token" > token)

@@ -76,9 +76,9 @@ def bundle(commit=COMMIT, ctime=NOW - 100, extra=None, build=True, entry=True):
     return buf.getvalue()
 
 
-def claims(sha256, **over):
+def claims(sha256, mode="apply", **over):
     c = {
-        "iss": POL["iss"], "aud": "echo-sysupdate:" + sha256, "repository": POL["repository"],
+        "iss": POL["iss"], "aud": f"echo-sysupdate:{mode}:" + sha256, "repository": POL["repository"],
         "repository_id": POL["repository_id"], "repository_owner_id": POL["repository_owner_id"],
         "ref": "refs/heads/main", "workflow_ref": POL["workflow_ref"], "job_workflow_ref": POL["workflow_ref"],
         "environment": "sysupdate", "runner_environment": "github-hosted", "event_name": "push",
@@ -106,7 +106,7 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def run(name, tar_bytes, tok, expect_ok, state=None, want=None, prep=None):
+def run(name, tar_bytes, tok, expect_ok, state=None, want=None, prep=None, mode="apply"):
     case = os.path.join(T, "c-" + name)
     inbox, work = os.path.join(case, "inbox"), os.path.join(case, "work")
     os.makedirs(inbox)
@@ -121,7 +121,9 @@ def run(name, tar_bytes, tok, expect_ok, state=None, want=None, prep=None):
             f.write(state)
     if prep:
         prep(inbox, work)
-    r = subprocess.run([sys.executable, "-I", VERIFY, "verify", inbox, work, POLICY, st], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-I", VERIFY, "verify", mode, inbox, work, POLICY, st], capture_output=True, text=True)
+    if os.path.isdir(inbox) and not os.path.islink(inbox) and set(os.listdir(inbox)) & {"echo-ops.tar", "token"} and not prep:
+        fails.append(f"{name}: токен или архив остались в каталоге загрузки")
     ok = r.returncode == 0
     msg = (r.stdout + r.stderr).strip().replace("\n", " | ")
     if ok != expect_ok or (want and want not in msg):
@@ -143,6 +145,10 @@ for p, m in (("src/ops/root-apply.sh", 0o100755), ("src/ops/systemd/echo-notify.
         fails.append(f"good: {p} не root или доступен на запись")
 run("good-dispatch", B, token(claims(S, event_name="workflow_dispatch")), True)
 run("tampered-tar", bundle(extra=[("ops/evil.sh", b"rm -rf /")]), GOOD, False, want="не на этот архив")
+run("check-token-for-apply", B, token(claims(S, mode="check")), False, want="не на это действие")
+run("apply-token-for-check", B, GOOD, False, mode="check", want="не на это действие")
+run("check-ok", B, token(claims(S, mode="check")), True, mode="check")
+run("old-aud-format", B, token(claims(S, aud="echo-sysupdate:" + S)), False, want="aud")
 run("wrong-key", B, token(claims(S), key=EVIL), False, want="подпись")
 run("unknown-kid", B, token(claims(S), header={"alg": "RS256", "kid": "zz"}), False, want="ключ подписи не найден")
 run("alg-none", B, GOOD.rsplit(".", 1)[0].replace(GOOD.split(".")[0], b64u(b'{"alg":"none","kid":"k1"}')) + ".", False, want="RS256")
@@ -184,6 +190,8 @@ for name, extra, want in (
     ("outside-ops", [("etc/x", b"x")], "имя"),
     ("fifo", [("ops/f", b"", {"type": tarfile.FIFOTYPE})], "не обычный файл"),
     ("duplicate", [("ops/BUILD", b"commit=" + b"b" * 40 + b"\ncommit_time=1\n")], "повтор"),
+    ("dot-component", [("ops/./root-apply.sh", b"evil")], "имя"),
+    ("hidden", [("ops/.x", b"x")], "имя"),
 ):
     b = bundle(extra=extra)
     run("tar-" + name, b, tok_for(b), False, want=want)
@@ -231,6 +239,15 @@ run("policy-missing-key", B, GOOD, False, want="нет: environment")
 write_policy({**POL, "jwks": "http://token.actions.githubusercontent.com/.well-known/jwks"})
 run("jwks-http", B, GOOD, False, want="только https")
 
+write_policy()
+r = subprocess.run([sys.executable, "-I", VERIFY, "selftest", POLICY], capture_output=True, text=True)
+if r.returncode != 0 or "selftest: ok" not in r.stdout:
+    fails.append(f"selftest: {r.stdout} {r.stderr}")
+else:
+    print("ok  selftest")
+r = subprocess.run([sys.executable, "-I", VERIFY, "verify", "deploy", T, T, POLICY, T], capture_output=True, text=True)
+if r.returncode == 0:
+    fails.append("неизвестное назначение принято")
 shutil.rmtree(T)
 if fails:
     print("\nПРОВАЛ:\n" + "\n".join(fails))

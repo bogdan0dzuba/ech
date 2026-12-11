@@ -8,6 +8,7 @@ import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from
 import AiKeys from "./AiKeys";
 import Audit from "./Audit";
 import Clients from "./Clients";
+import Leads from "./Leads";
 import NotifyBot from "./NotifyBot";
 import Team from "./Team";
 
@@ -125,6 +126,14 @@ export default function AdminApp() {
         element={
           <Gate section="audit">
             <Audit />
+          </Gate>
+        }
+      />
+      <Route
+        path="leads/*"
+        element={
+          <Gate section="leads">
+            <Leads />
           </Gate>
         }
       />

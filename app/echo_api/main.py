@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
     admin_audit_routes,
+    admin_leads_routes,
     admin_routes,
     api_routes,
     articles_routes,
@@ -102,6 +103,7 @@ app.include_router(clients_routes.router)
 app.include_router(finance_routes.router)
 app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга
 app.include_router(admin_audit_routes.router)
+app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

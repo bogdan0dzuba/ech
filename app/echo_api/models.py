@@ -608,6 +608,7 @@ class NotifyTgUpdate(Base):
 
 AUDIT_STATUSES = "('queued', 'running', 'done', 'failed')"
 AUDIT_CONTACT_KINDS = "('telegram', 'phone')"
+AUDIT_LEAD_STATUSES = "('new', 'in_work', 'done')"
 
 
 class AuditReport(Base):
@@ -625,8 +626,13 @@ class AuditReport(Base):
         CheckConstraint(
             "(contact_kind IS NULL) = (contact_enc IS NULL) AND (contact_kind IS NULL) = (consent_version IS NULL) "
             "AND (contact_kind IS NULL) = (lead_at IS NULL)", name="ck_audit_report_lead_whole"),
+        # статус заявки есть ровно тогда, когда есть заявка (миграция 0020; очистка и удаление обнуляют все поля разом)
+        CheckConstraint("(lead_status IS NULL) = (lead_at IS NULL) AND (lead_status IS NULL OR lead_status IN %s)"
+                        % AUDIT_LEAD_STATUSES, name="ck_audit_report_lead_status"),
         Index("ix_audit_report_host", "host", "finished_at"),
         Index("ix_audit_report_created", "created_at"),
+        # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0020)
+        Index("ix_audit_report_lead_at", "lead_at", postgresql_where=text("lead_at IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     key_sha256: Mapped[str] = mapped_column(String(64))
@@ -644,7 +650,7 @@ class AuditReport(Base):
     contact_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     lead_at: Mapped[datetime | None] = _ts(nullable=True)
-    lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | done (решает менеджер)
+    lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | in_work | done (решает менеджер)
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
     claimed_at: Mapped[datetime | None] = _ts(nullable=True)
 

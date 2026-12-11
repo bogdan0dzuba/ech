@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_checks, crypto, site_probe
+from echo_api import audit_checks, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.models import AuditHit, AuditReport, PlatformSetting
@@ -289,6 +289,7 @@ def reap(db: Session) -> None:
 
 
 def housekeeping(db: Session) -> None:
+    audit_leads.purge_expired(db)  # срок хранения заявок 365 дней (Issue #202): раньше, чем уберем пустые отчеты
     db.execute(delete(AuditHit).where(AuditHit.at < func.now() - text("interval '%s'" % HIT_KEEP)))
     db.execute(delete(AuditReport).where(
         AuditReport.lead_at.is_(None), AuditReport.client_id.is_(None),

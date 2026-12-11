@@ -8,6 +8,7 @@ import { CONTACT_URL } from "../config";
 import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { errorText, sourceErrorText } from "../errors";
+import { WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
@@ -446,6 +447,14 @@ function ConnectWizard() {
                       Повторить поиск
                     </button>
                   </div>
+                )}
+                {(wv.kind === "absent" || wv.kind === "unverified") && me.site && (
+                  <WebmasterVerify
+                    onVerified={() => {
+                      void refresh();
+                      retry();
+                    }}
+                  />
                 )}
               </>
             )}

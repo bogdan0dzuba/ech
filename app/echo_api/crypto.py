@@ -101,3 +101,47 @@ def derive(label: str) -> bytes:
     import hmac
 
     return hmac.new(_key(), b"derive|" + label.encode(), hashlib.sha256).digest()
+
+
+# --- отдельные ключи для узких задач (файл сессии Тильды): не TOKEN_ENC_KEY ----------------------------------------
+def _named_key(env_name: str):
+    key = _decode(os.environ.get(env_name, ""))
+    if len(key) != 32:
+        raise KeyUnavailable("%s не задан или не 32 байта в base64url" % env_name)
+    return key
+
+
+def _named_previous(env_name: str):
+    raw = os.environ.get(env_name, "")
+    if not raw:
+        return None
+    key = _decode(raw)
+    if len(key) != 32:
+        raise KeyUnavailable("%s не 32 байта в base64url" % env_name)
+    return key
+
+
+def encrypt_with(env_name: str, plain: str, client_id, provider: str, field: str) -> bytes:
+    """Как encrypt, но ключ из переменной env_name (например TILDA_SESSION_KEY). TOKEN_ENC_KEY не используется."""
+    nonce = os.urandom(12)
+    aes = AESGCM(_named_key(env_name))
+    return VERSION + nonce + aes.encrypt(nonce, plain.encode(), _aad(client_id, provider, field))
+
+
+def decrypt_with(env_name: str, prev_env_name: str, blob: bytes, client_id, provider: str, field: str) -> str:
+    """Расшифровать ключом env_name, при неудаче ключом prev_env_name (смена ключа)."""
+    if not blob or blob[:1] != VERSION or len(blob) < 30:
+        raise CryptoError("Неверный формат зашифрованного значения")
+    plain = _open(_named_key(env_name), blob, client_id, provider, field)
+    if plain is None:
+        previous = _named_previous(prev_env_name)
+        plain = None if previous is None else _open(previous, blob, client_id, provider, field)
+    if plain is None:
+        raise CryptoError("Не удалось расшифровать значение")
+    return plain
+
+
+def same_key_value(env_a: str, env_b: str) -> bool:
+    """True, если обе переменные заданы и содержат один и тот же ключ (отдельный ключ не должен совпадать с общим)."""
+    a, b = _decode(os.environ.get(env_a, "")), _decode(os.environ.get(env_b, ""))
+    return len(a) == 32 and a == b

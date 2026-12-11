@@ -1,4 +1,5 @@
 """Сессия Тильды: шифрование файла, права, блокировка учетки (Issue #124). Без Playwright: идут и в CI."""
+import hashlib
 import json
 import os
 import stat
@@ -15,13 +16,15 @@ from echo_api.publishers.tilda import HaltFlag, PostRef, TildaPublisher
 from echo_api.publishers.tilda_session import AccountBusy, AccountLock, SessionFileError, read_state, write_state
 
 ART = Article(key="echo-1-7", slug="kak-vybrat-kuhnyu", title="Как выбрать кухню", html="<p>x</p>",
-              published_on="2026-12-10")
+              published_on="2026-12-10", content_sha256=hashlib.sha256(b"<p>x</p>").hexdigest())
 STATE = {"cookies": [{"name": "sid", "value": "SECRET-COOKIE-VALUE", "domain": "tilda.ru", "path": "/"}], "origins": []}
 
 
 @pytest.fixture(autouse=True)
 def _enc_key(monkeypatch):
-    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # только для тестов: 32 нулевых байта
+    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # только для тестов: боевой ключ токенов; сессия им НЕ шифруется
+    monkeypatch.setenv("TILDA_SESSION_KEY", "C" * 43)  # отдельный ключ сессии Тильды
+    monkeypatch.setenv("TILDA_ACCOUNT_NAME", "main")
 
 
 def mode(p: Path) -> int:
@@ -126,13 +129,13 @@ def test_session_bound_to_account_and_key(tmp_path, monkeypatch):
     monkeypatch.setenv("TILDA_ACCOUNT_NAME", "other")
     with pytest.raises(SessionFileError):  # файл другой учетки не подходит
         read_state(p)
-    monkeypatch.delenv("TILDA_ACCOUNT_NAME")
-    monkeypatch.setenv("TOKEN_ENC_KEY", "B" * 43)
+    monkeypatch.setenv("TILDA_ACCOUNT_NAME", "main")
+    monkeypatch.setenv("TILDA_SESSION_KEY", "B" * 43)
     with pytest.raises(SessionFileError) as e:
         read_state(p)
     assert "SECRET" not in str(e.value)
-    monkeypatch.delenv("TOKEN_ENC_KEY")
-    with pytest.raises(SessionFileError, match="TOKEN_ENC_KEY") as e2:
+    monkeypatch.delenv("TILDA_SESSION_KEY")
+    with pytest.raises(SessionFileError, match="TILDA_SESSION_KEY") as e2:
         read_state(p)
     assert not e2.value.needs_login  # сбой настройки сервера, а не слетевший вход
     with pytest.raises(SessionFileError):
@@ -240,25 +243,37 @@ def test_lock_released_after_failure(tmp_path):
         pass
 
 
-def test_cli_builds_lock_next_to_session(tmp_path, monkeypatch):
-    from echo_api.publishers import cli
+def _account_env(monkeypatch, tmp_path):
+    d = tmp_path / "tilda"
+    monkeypatch.setenv("TILDA_STORAGE_STATE", str(d / "session.enc"))
+    monkeypatch.setenv("TILDA_ACCOUNT_LOCK", str(d / "account.lock"))
+    monkeypatch.setenv("TILDA_HALT_FLAG", str(d / "halt.flag"))
+    return d
 
-    state = tmp_path / "s.enc"
-    lock = cli._lock(state)()
-    assert isinstance(lock, ts.AccountLock) and lock.path == tmp_path / ts.LOCK_NAME
+
+def test_account_lock_comes_from_required_env(tmp_path, monkeypatch):
+    from echo_api.publishers.tilda_config import load_account
+
+    d = _account_env(monkeypatch, tmp_path)
+    lock = load_account().lock()
+    assert isinstance(lock, ts.AccountLock) and lock.path == d / "account.lock"
 
 
-def test_lock_path_is_one_for_all_projects_regardless_of_session_file(tmp_path, monkeypatch):
-    """Разные файлы сессий двух проектов одной учетки дают один путь блокировки: второй вызов занят."""
-    from echo_api.publishers import cli
+def test_all_projects_of_one_account_share_one_lock_and_session(tmp_path, monkeypatch):
+    """Два проекта одной учетки: один файл сессии, одна блокировка; второй вызов занят."""
+    from echo_api.publishers.tilda_config import load_account
+    from echo_api.publishing.channels import TildaChannelFactory
 
-    monkeypatch.delenv("TILDA_ACCOUNT_LOCK", raising=False)
-    a, b = tmp_path / "proj-a.enc", tmp_path / "proj-b.enc"
-    la, lb = cli._lock(a)(), cli._lock(b)()
+    _account_env(monkeypatch, tmp_path)
+    f = TildaChannelFactory(load_account(), lambda m: None)
+    a = f.channel("111", "https://project111.tilda.ws/feed?projectid=111")
+    b = f.channel("222", "https://project222.tilda.ws/feed?projectid=222")
+    la, lb = a._lock(), b._lock()
     assert la.path == lb.path
     with la:
         with pytest.raises(AccountBusy):
             lb.__enter__()
+        assert b.ready() == "tilda_busy"
 
 
 def test_lock_path_env_override_must_be_absolute(tmp_path, monkeypatch):

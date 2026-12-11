@@ -10,9 +10,13 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, install-api, sync-env, set-public, migrate, start-api, api-stop, verify-api, import-content]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, install-api, sync-env, set-public, migrate, start-api, api-stop, verify-api, import-content]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
+        type: string
+        required: false
+      restored_db:
+        description: 'backup-token-check: имя базы, восстановленной командой echo-backup restore (например echo_restored); не echo'
         type: string
         required: false
       public_name:
@@ -44,6 +48,7 @@ jobs:
       ACTION: ${{ inputs.action }}
       RELEASE: ${{ inputs.release }}
       PUBLIC_NAME: ${{ inputs.public_name }}
+      RESTORED_DB: ${{ inputs.restored_db }}
       PUBLIC_VALUE: ${{ inputs.public_value }}
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +92,12 @@ jobs:
             status)        ssh $SSH_OPTS echo "$ctl status" 2>&1 | ops/redact-status.sh ;;
             backup-run)    ssh $SSH_OPTS echo "$ctl backup-run" ;;
             backup-verify) ssh $SSH_OPTS echo "$ctl backup-verify" ;;
+            # защита копий от удаления (только чтение настроек бакета; код 0 блокировка, 2 частичная, 1 нет, 3 нет данных)
+            backup-protect) ssh $SSH_OPTS echo "$ctl backup-protect" ;;
+            # токены восстановленной базы читаются ключом сервера? (только чтение; код 0 да, 1 нет, 2 нет ключа, 3 нет данных)
+            backup-token-check)
+              [[ "$RESTORED_DB" =~ ^[a-z][a-z0-9_]{2,40}$ && "$RESTORED_DB" != echo && "$RESTORED_DB" != postgres && "$RESTORED_DB" != template* ]] || { echo "::error::restored_db: имя восстановленной базы (не echo)"; exit 1; }
+              ssh $SSH_OPTS echo "$ctl backup-token-check $RESTORED_DB" ;;
             install-api)   ssh $SSH_OPTS echo "$ctl api-install $REL" ;;
             sync-env)      ssh $SSH_OPTS echo "$ctl sync-env" ;;
             set-public)

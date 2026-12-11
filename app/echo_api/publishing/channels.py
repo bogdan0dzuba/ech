@@ -62,13 +62,16 @@ class TildaChannel:
     channel = "site"
     auto_reconcile = False
 
-    def __init__(self, driver_factory, halt, project_id: str, lock):
+    def __init__(self, driver_factory, halt, project_id: str, lock, notify=None):
         """lock: вызов без аргументов, дающий блокировку учетки (tilda_session.AccountLock);
-        занято: publish это NotSentFree (попытка строки не тратится)."""
+        занято: publish это NotSentFree (попытка строки не тратится).
+        notify: оповещение владельцу для событий, которые публикатор не видит (ready(): небезопасная блокировка,
+        учетка занята дольше 30 минут). Рабочая сборка передает его всегда (TildaChannelFactory)."""
         from echo_api.publishers.tilda import TildaPublisher
 
         self._halt = halt
         self._lock = lock
+        self._notify = notify or (lambda _message: None)
         self._project = str(project_id)
         # оповещает публикатор: адаптеру отдаем пустую функцию, иначе на один сбой придет два сообщения
         self._publisher = TildaPublisher(driver_factory, halt, lambda _message: None, lock)
@@ -77,14 +80,17 @@ class TildaChannel:
         return "tilda:" + self._project
 
     def ready(self) -> str:
-        from echo_api.publishers.tilda_session import AccountBusy, SessionFileError
+        from echo_api.publishers.tilda_session import AccountBusy, SessionFileError, clear_busy_alert
 
         if self._halt.is_set():
             return "tilda_halted"
+        lk = None
         try:
-            with self._lock():  # занята (человек входит в Тильду): строки не берем, попытки не тратим
+            lk = self._lock()
+            with lk:  # занята (человек входит в Тильду): строки не берем, попытки не тратим
                 pass
         except AccountBusy:
+            self._busy_alert(lk)
             return "tilda_busy"
         except SessionFileError:  # небезопасная настройка: одна остановка вместо сгоревших по одной статей
             try:
@@ -92,14 +98,45 @@ class TildaChannel:
             except OSError:
                 pass
             print("tilda: небезопасный каталог или файл блокировки учетки, публикация остановлена", file=sys.stderr)
+            self._safe_notify("Тильда: публикация остановлена, небезопасный каталог или файл блокировки учетки "
+                              "(владелец, ссылка или права). Исправьте и снимите флаг остановки.")
             return "tilda_halted"
+        path = getattr(lk, "path", None)
+        if path is not None:
+            clear_busy_alert(path)  # учетка свободна: следующая долгая занятость оповестит снова
         return ""
+
+    def _safe_notify(self, message: str) -> bool:
+        try:
+            self._notify(message)
+            return True
+        except Exception:  # оповещение не должно ронять проверку готовности
+            return False
+
+    def _busy_alert(self, lk) -> None:
+        """Учетка занята дольше 30 минут (зависший вход или вызов): одно оповещение на один период занятости."""
+        from echo_api.publishers import tilda_session as ts
+
+        path = getattr(lk, "path", None)
+        if path is None:
+            return
+        try:
+            due = ts.busy_alert_due(path)
+            if due is None:
+                return
+            since, purpose = due
+            if self._safe_notify("Тильда: учетка занята более %d минут (%s), публикации стоят. Проверьте окно входа "
+                                 "или зависший процесс публикатора." % (ts.BUSY_ALERT_S // 60, purpose)):
+                ts.mark_busy_alerted(path, since)
+        except Exception:  # подсказка вторична: сбой чтения или записи отметки не меняет ответ «занято»
+            pass
 
     @staticmethod
     def _article(item: Outgoing):
         from echo_api.publishers.base import Article
 
-        return Article(key=item.key, slug=item.slug, title=item.title, html=item.body, published_on=item.published_on)
+        return Article(key=item.key, slug=item.slug, title=item.title, html=item.body, published_on=item.published_on,
+                       content_sha256=item.content_sha256)
 
     def publish(self, item: Outgoing) -> Published:
         from echo_api.publishers.base import Status
@@ -118,6 +155,7 @@ class TildaChannel:
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         from echo_api.publishers.base import Match
+        from echo_api.publishers.tilda import DriverError, Halted
         from echo_api.publishers.tilda_session import AccountBusy, SessionFileError
 
         try:
@@ -126,6 +164,10 @@ class TildaChannel:
             raise ReconcileError("tilda: учетка занята другим вызовом") from None
         except SessionFileError:
             raise ReconcileError("tilda: небезопасный каталог или файл блокировки учетки") from None
+        except Halted:
+            raise ReconcileError("tilda: остановлено флагом") from None
+        except DriverError as e:  # предел времени, смена интерфейса, сессия слетела: «нет записи» отсюда не делаем
+            raise ReconcileError("tilda: сверка не удалась (%s)" % type(e).__name__) from None
         if found.match is Match.FOUND:
             return Reconciled(FOUND, Published(found.external_id or "", found.url or "", "publish"))
         if found.match is Match.ABSENT:
@@ -134,6 +176,45 @@ class TildaChannel:
 
     def close(self) -> None:
         pass
+
+
+class TildaChannelFactory:
+    """Рабочая сборка каналов Тильды (Issue 243, п. 2): одна учетка соавтора на всех клиентов.
+
+    Все каналы фабрики используют один файл сессии, одну блокировку и один флаг остановки учетки (по построению), а настройка
+    проверяется целиком: имя учетки, абсолютные пути, отдельный ключ сессии, адрес потока. Один project_id не получает двух разных
+    адресов потока. Любая неточность: TildaConfigError, публикатор не стартует. Живых подключений к публикатору пока нет."""
+
+    def __init__(self, account, notify):
+        from echo_api.publishers.tilda_config import check_accounts
+
+        check_accounts([account])
+        self._account = account
+        self._notify = notify
+        self._feeds: dict[str, str] = {}
+
+    @classmethod
+    def from_env(cls, notify):
+        from echo_api.publishers.tilda_config import load_account
+
+        return cls(load_account(), notify)
+
+    def channel(self, project_id: str, feed_url: str) -> TildaChannel:
+        from echo_api.publishers.tilda import HaltFlag
+        from echo_api.publishers.tilda_config import TildaConfigError, check_project
+
+        project_id = str(project_id)
+        check_project(project_id, feed_url)
+        if self._feeds.setdefault(project_id, feed_url) != feed_url:
+            raise TildaConfigError("project_id Тильды уже подключен с другим адресом потока")
+        acc = self._account
+
+        def driver_factory():
+            from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
+
+            return PlaywrightTildaDriver(feed_url, project_id, acc.session_path, executable_path=acc.chromium)
+
+        return TildaChannel(driver_factory, HaltFlag(acc.halt_path), project_id, acc.lock, notify=self._notify)
 
 
 class TelegramChannel:

@@ -10,7 +10,7 @@ STATE=$T/state
 trap 'rm -rf "$T"' EXIT
 CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 [[ "$CONTENT_ID" =~ ^[0-9]+$ ]] || { echo "в echo-ctl нет CONTENT_ID"; exit 1; }
-for fn in check_content_tree content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+for fn in check_content_tree id_taken content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -76,7 +76,7 @@ ok same "файл с точкой и подчеркиванием отвергн
 echo "echo-ctl content: все проверки прошли"
 
 # ---- Issue 252: копирование под числовым идентификатором без учетной записи и отметка импорта ----
-[[ -z "$(getent passwd "$CONTENT_ID")" && -z "$(getent group "$CONTENT_ID")" ]] || fail "идентификатор $CONTENT_ID занят на этой машине"
+! id_taken "$CONTENT_ID" || fail "идентификатор $CONTENT_ID занят на этой машине"
 [[ "$(content_id)" == "$CONTENT_ID" ]] || fail "content_id не вернул идентификатор"
 for f in /etc/passwd /etc/group /etc/shadow; do cp "$f" "$T/inv-$(basename "$f")"; done
 mk own; (snapshot_content "$T/own/content" "$T/out-own") >/dev/null 2>&1 || fail "снимок под числовым идентификатором не создан"
@@ -90,8 +90,13 @@ mkdir -m 0700 "$T/rootonly"; : > "$T/rootonly/f"
 ! as_content touch "$T/leak" 2>/dev/null || fail "идентификатор пишет в каталог $T"
 ! as_content sh -c "echo x > '$T/out-good/kuhni/2026-12/01-kak-vybrat.md'" 2>/dev/null || fail "идентификатор переписывает принятый снимок"
 # занятый идентификатор останавливает копирование
-(getent() { [[ $1 == passwd ]] && echo "x:x:$CONTENT_ID" || true; }; content_id >/dev/null 2>&1) && fail "занятый uid принят"
-(getent() { [[ $1 == group ]] && echo "x:x:$CONTENT_ID" || true; }; content_id >/dev/null 2>&1) && fail "занятая группа принята"
+# занятый номер или ИМЯ-число (запись «58420» с другим uid, в том числе 0) останавливает копирование
+for db in passwd group; do
+  for line in "x:x:$CONTENT_ID:" "$CONTENT_ID:x:0:" "$CONTENT_ID:x:1234:"; do
+    (getent() { [[ $1 == "$db" ]] && echo "$line"; return 0; }; content_id >/dev/null 2>&1) && fail "занятый $db ($line) принят"
+  done
+done
+(getent() { echo "root:x:0:"; echo "daemon:x:1:"; }; content_id >/dev/null 2>&1) || fail "свободный номер отвергнут"
 # отметка
 [[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})

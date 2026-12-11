@@ -102,12 +102,19 @@ check_content_tree() {  # check_content_tree DIR
   size=$(du -sb "$d" | cut -f1)
   [[ "$size" =~ ^[0-9]+$ && $size -le 52428800 ]] || die "content: больше 50 МБ"
 }
+id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись или группа с таким uid/gid ИЛИ с таким ИМЕНЕМ (setpriv ищет имя раньше номера)
+  local db
+  for db in passwd group; do
+    getent "$db" | awk -F: -v id="$1" '$1 == id || $3 == id { f = 1 } END { exit !f }' && return 0
+  done
+  return 1
+}
 content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой
-  [[ -z "$(getent passwd "$CONTENT_ID")" && -z "$(getent group "$CONTENT_ID")" ]] || die "числовой идентификатор $CONTENT_ID копирования content занят учетной записью или группой: сменить CONTENT_ID в echo-ctl"
+  ! id_taken "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content занят учетной записью или группой (по номеру или по имени): сменить CONTENT_ID в echo-ctl"
   printf '%s' "$CONTENT_ID"
 }
 as_content() {  # as_content КОМАНДА...: от идентификатора копирования, без дополнительных групп и без новых привилегий
-  setpriv --reuid="$CONTENT_ID" --regid="$CONTENT_ID" --clear-groups --no-new-privs -- "$@"
+  env -i PATH=/usr/bin:/bin LC_ALL=C setpriv --reuid="$CONTENT_ID" --regid="$CONTENT_ID" --clear-groups --no-new-privs -- "$@"
 }
 # Отметка последнего импортированного релиза (только для показа в status, импорт по ней не пропускается: клиента могли завести
 # после импорта, база могла быть восстановлена из копии; импорт идемпотентен, неизмененные файлы дают unchanged). Каталог $STATE
@@ -189,7 +196,7 @@ case "$cmd" in
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
-    echo "идентификатор копирования content: $CONTENT_ID ($([[ -z "$(getent passwd "$CONTENT_ID")" && -z "$(getent group "$CONTENT_ID")" ]] && echo свободен || echo ЗАНЯТ))"
+    echo "идентификатор копирования content: $CONTENT_ID ($(id_taken "$CONTENT_ID" && echo ЗАНЯТ || echo свободен))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"

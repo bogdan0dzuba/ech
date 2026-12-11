@@ -1,11 +1,12 @@
 #!/bin/bash
 # Резервные копии Echo AI (Issue #18, решения 21 и 22). Запускается от root: таймером systemd и через echo-ctl.
 # Команды:
-#   run                 копия базы echo и каталога /var/lib/echo/clients, шифрование age, отправка в Beget S3, ротация
+#   run                 копия базы echo и каталогов /var/lib/echo/clients и /var/lib/echo/admin (выписки, если есть), шифрование age, отправка в Beget S3, ротация
 #   verify-remote       проверка, что свежая копия лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
 #   gate                условие миграций: восстановление проверено для текущего ключа и владелец подтвердил, что сохранил ключ
 #   confirm-key         отметить, что владелец сохранил приватный ключ (вызывает launch-setup.sh после сверки)
+#   protect-check       защита копий от удаления в хранилище: версионирование и блокировка объектов (только чтение, ничего не меняет)
 #   restore FILE KEYFILE DBNAME   восстановить копию в НОВУЮ базу (существующую и echo не трогает)
 # Параметр --conf FILE (первым): другой файл настроек, только root:root 0600; нужен launch-setup.sh до подтверждения ключа.
 # Приватный ключ age на сервере не хранится: KEYFILE нужен только владельцу при проверке и восстановлении.
@@ -21,6 +22,7 @@ LOCKDIR=/run/echo
 DIR=/var/backups/echo
 CLIENTS_ROOT=/var/lib/echo
 MAX_AGE_H=36
+CURL=/usr/bin/curl
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
@@ -81,11 +83,12 @@ dump_db() {  # база -> зашифрованный файл; открытый
   [[ -s "$out" ]] || die "пустой файл копии базы"
 }
 
-table_digest() {  # сверка содержимого: для каждой таблицы public строки и md5 всех строк
+table_digest() {  # сверка содержимого: для каждой таблицы каждой пользовательской схемы (public, finance и др.) строки и md5 всех строк
   local db=$1 t
-  for t in $(pg psql -X -qAt -d "$db" -c "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1"); do
-    printf '%s %s\n' "$t" "$(pg psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM \"$t\" x")"
-  done
+  while IFS= read -r t; do
+    [[ -n "$t" ]] || continue
+    printf '%s %s\n' "$t" "$(pg psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM $t x")"
+  done < <(pg psql -X -qAt -d "$db" -c "SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1")
 }
 
 restore_into() {  # зашифрованный файл + ключ -> новая база; владелец объектов echo_app (роль приложения), как в боевой базе
@@ -127,8 +130,14 @@ case "$cmd" in
     dump_db echo "$db"
     # Каталог принадлежит пользователю echo (служба в интернете): root его не создает и не меняет, по симлинку не идет.
     [[ -d "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT" ]] || die "$CLIENTS_ROOT/clients отсутствует или является симлинком"
+    # Выписки админки (docs/ADMIN.md, раздел 3: /var/lib/echo/admin/finance, ПДн плательщиков) входят в копию, пока каталог есть: тот же запрет на симлинк.
+    members=(clients)
+    if [[ -e "$CLIENTS_ROOT/admin" || -L "$CLIENTS_ROOT/admin" ]]; then
+      [[ -d "$CLIENTS_ROOT/admin" && ! -L "$CLIENTS_ROOT/admin" ]] || die "$CLIENTS_ROOT/admin является симлинком или не каталогом"
+      members+=(admin)
+    fi
     # Каталог живой: tar может сообщить «файл изменился при чтении» (код 1), это не сбой копии; код 2 и больше или сбой age это сбой.
-    set +e; tar -cf - -C "$CLIENTS_ROOT" clients | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
+    set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
@@ -169,6 +178,9 @@ case "$cmd" in
 CREATE TABLE canary(id int PRIMARY KEY, note text, at timestamptz DEFAULT '2026-12-09 12:00+00');
 INSERT INTO canary(id, note) SELECT g, 'строка ' || g || ' ежик ъ' FROM generate_series(1, 5000) g;
 CREATE TABLE canary_empty(id int);
+CREATE SCHEMA finance;
+CREATE TABLE finance.canary_fin(id int PRIMARY KEY, amount bigint, note text);
+INSERT INTO finance.canary_fin SELECT g, g * 100, 'платеж ' || g FROM generate_series(1, 50) g;
 SQL
     table_digest "$src" > "$tmp/before"
     dump_db "$src" "$tmp/$ts.dump.age"
@@ -199,10 +211,56 @@ SQL
     printf '%s key=confirmed rcpt=%s\n' "$(date -u +%FT%TZ)" "$rc" > "$DIR/key-confirmed.tmp"
     mv -T "$DIR/key-confirmed.tmp" "$DIR/key-confirmed"
     log "ключ подтвержден" ;;
+  protect-check)  # только запросы чтения настроек бакета; значение ключей в аргументы и журнал не попадает
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    for k in BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_KEY_ID BACKUP_S3_SECRET; do [[ -n "${C[$k]:-}" ]] || die "нет данных: в $CONF нет $k (хранилище не S3)"; done
+    s3q() {  # s3q ПОДРЕСУРС: печатает тело ответа, последней строкой код HTTP; ключи через stdin (-K -), подпись AWS v4
+      printf 'user = "%s:%s"\n' "${C[BACKUP_S3_KEY_ID]}" "${C[BACKUP_S3_SECRET]}" | \
+        "$CURL" -sS -m 30 -K - --aws-sigv4 "aws:amz:${C[BACKUP_S3_REGION]:-us-east-1}:s3" \
+          -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
+          -w '\n%{http_code}' "${C[BACKUP_S3_ENDPOINT]}/${C[BACKUP_S3_BUCKET]}/?$1" 2>/dev/null || printf '\n000'
+    }
+    xml_of() {  # xml_of ТЕГ ТЕЛО: значение первого тега из безопасного набора символов, иначе пусто
+      local v; v=$(sed -n "s#.*<$1>\([A-Za-z0-9_-]\{1,40\}\)</$1>.*#\1#p" <<< "$2" | head -n 1); printf '%s' "$v"
+    }
+    q=$(s3q versioning); vcode=${q##*$'\n'}; vbody=${q%$'\n'*}
+    case "$vcode" in
+      200) vs=$(xml_of Status "$vbody"); case "$vs" in Enabled|Suspended) ;; "") if [[ "$vbody" == *"<Status>"* ]]; then vs="нет данных (неожиданный ответ)"; else vs=off; fi ;; *) vs="нет данных (неожиданный ответ)" ;; esac ;;
+      *) vs="нет данных (код $vcode $(xml_of Code "$vbody"))" ;;
+    esac
+    lfull=0
+    q=$(s3q object-lock); lcode=${q##*$'\n'}; lbody=${q%$'\n'*}
+    case "$lcode" in
+      200) lk=$(xml_of ObjectLockEnabled "$lbody")
+        case "$lk" in
+          Enabled)
+            lmode=$(xml_of Mode "$lbody"); ldays=$(xml_of Days "$lbody"); lyears=$(xml_of Years "$lbody")
+            lk="Enabled режим=${lmode:-нет} дней=${ldays:-0} лет=${lyears:-0}"
+            # полная защита только COMPLIANCE со сроком по умолчанию: без правила объекты кладутся без срока, GOVERNANCE снимает ключ с BypassGovernanceRetention
+            if [[ "$lmode" == COMPLIANCE && ( "$ldays" =~ ^[1-9][0-9]*$ || "$lyears" =~ ^[1-9][0-9]*$ ) ]]; then lfull=1; fi ;;
+          "") if [[ "$lbody" == *"<ObjectLockEnabled>"* ]]; then lk="нет данных (неожиданный ответ)"; else lk=off; fi ;;
+          *) lk="нет данных (неожиданный ответ)" ;;
+        esac ;;
+      404) [[ "$(xml_of Code "$lbody")" == ObjectLockConfigurationNotFoundError ]] && lk=off || lk="нет данных (код 404 $(xml_of Code "$lbody"))" ;;
+      *) lk="нет данных (код $lcode $(xml_of Code "$lbody"))" ;;
+    esac
+    if (( lfull )); then level=full
+    elif [[ "$lk" == Enabled* || "$vs" == Enabled ]]; then level=partial
+    elif [[ "$vs" == *"нет данных"* || "$lk" == *"нет данных"* ]]; then level=nodata
+    else level=none; fi
+    printf '%s level=%s versioning=%s lock=%s\n' "$(date -u +%FT%TZ)" "$level" "${vs// /_}" "${lk// /_}" > "$DIR/protect.tmp"
+    mv -T "$DIR/protect.tmp" "$DIR/protect"
+    log "защита от удаления: версионирование: $vs; блокировка объектов: $lk; уровень: $level"
+    case "$level" in
+      full) log "защита есть: блокировка объектов COMPLIANCE со сроком по умолчанию"; exit 0 ;;
+      partial) log "ЧАСТИЧНАЯ защита: версионирование без блокировки, либо блокировка без срока по умолчанию или в режиме GOVERNANCE (ключ с правом обхода или удаления версий сотрет копии); полная защита: COMPLIANCE со сроком по умолчанию или отдельный ключ без права удаления"; exit 2 ;;
+      nodata) log "нет данных: хранилище не ответило о защите (возможно, не поддерживает), считать копии НЕ защищенными"; exit 3 ;;
+      *) log "ВНИМАНИЕ: защиты от удаления нет: взлом сервера означает потерю копий (решение 22)"; exit 1 ;;
+    esac ;;
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
     restore_into "$2" "$3" "$4"
     table_digest "$4"
     log "восстановлено в базу $4" ;;
-  *) die "команды: run | verify-remote | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
+  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
 esac

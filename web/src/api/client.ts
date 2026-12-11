@@ -342,6 +342,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logout: async () => {
       await call("POST", "/auth/logout");
     },
+    logoutAll: async () => {
+      await call("POST", "/auth/logout-all");
+    },
     startConnect: async () => {
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);

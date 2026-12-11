@@ -18,6 +18,9 @@ export default function Settings() {
   const api = useApi();
   const { refresh } = useSession();
   const [confirm, setConfirm] = useState(false);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [allBusy, setAllBusy] = useState(false);
+  const [allError, setAllError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
@@ -75,6 +78,18 @@ export default function Settings() {
       await beginConnect(api);
     } catch (e) {
       setError(errorText(e));
+    }
+  }
+
+  async function logoutAll() {
+    setAllBusy(true);
+    setAllError(null);
+    try {
+      await api.logoutAll();
+      await refresh(); // сессии больше нет: экран входа
+    } catch (e) {
+      setAllError(errorText(e));
+      setAllBusy(false);
     }
   }
 
@@ -157,6 +172,32 @@ export default function Settings() {
           >
             <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
           </EmailCodeForm>
+        )}
+      </section>
+      <section className="card stack" aria-labelledby="sess-h">
+        <div className="panel-title">
+          <h2 id="sess-h">Сессии</h2>
+        </div>
+        <p className="small muted">Если вы входили с чужого или потерянного устройства, закройте все сессии: везде придется войти заново.</p>
+        {allError && <Banner kind="crit">{allError}</Banner>}
+        {!confirmAll ? (
+          <div className="row">
+            <button className="btn" onClick={() => setConfirmAll(true)}>
+              Выйти на всех устройствах
+            </button>
+          </div>
+        ) : (
+          <Banner kind="warn">
+            <b>Закрыть все сессии?</b> Вы выйдете и здесь.
+            <span className="row" style={{ marginTop: 10 }}>
+              <button className="btn danger sm" onClick={() => void logoutAll()} disabled={allBusy}>
+                {allBusy ? "Закрываем…" : "Да, выйти везде"}
+              </button>
+              <button className="btn ghost sm" onClick={() => setConfirmAll(false)} disabled={allBusy}>
+                Отмена
+              </button>
+            </span>
+          </Banner>
         )}
       </section>
       <section className="card stack" aria-labelledby="ya-h">

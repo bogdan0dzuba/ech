@@ -422,6 +422,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signedIn = false;
       save();
     },
+    async logoutAll() {
+      await delay(80);
+      state.signedIn = false;
+      save();
+    },
     async startConnect() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);

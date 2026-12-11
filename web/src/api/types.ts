@@ -373,6 +373,8 @@ export interface Api {
   linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
   logout(): Promise<void>;
+  /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
+  logoutAll(): Promise<void>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;

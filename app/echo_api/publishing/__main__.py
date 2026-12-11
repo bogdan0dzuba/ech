@@ -1,6 +1,6 @@
 """Запуск публикатора: `python -m echo_api.publishing status|run|import` (таймер echo-publisher, ARCHITECTURE.md).
 
-`import <клиент> <путь> [--merge-sha SHA] [--pr N] [--main-ref REF] [--no-git-check] [--dry-run]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
+`import <клиент> <путь> [--merge-sha SHA] [--pr N] [--main-ref REF] [--dry-run [--no-git-check]]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
 импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
 2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен): нужен человек.
 
@@ -67,15 +67,18 @@ def import_cmd(argv) -> int:
     ap.add_argument("path", type=Path, help="файл статьи, каталог месяца или каталог клиента")
     ap.add_argument("--merge-sha", default=os.environ.get("ECHO_MERGE_SHA", ""),
                     help="коммит main, из которого берутся файлы (по умолчанию HEAD репозитория пути)")
-    ap.add_argument("--pr", type=int, default=None, help="номер PR статьи")
+    ap.add_argument("--pr", type=int, default=None, help="номер PR статьи (только если путь это один файл статьи)")
     ap.add_argument("--main-ref", default="origin/main", help="ветка main для проверки происхождения коммита")
     ap.add_argument("--no-git-check", action="store_true",
-                    help="не проверять рабочую копию (чистая, HEAD равен --merge-sha, коммит в main); только для проб")
+                    help="не проверять рабочую копию; только вместе с --dry-run (в базу пишется лишь проверенное происхождение)")
     ap.add_argument("--dry-run", action="store_true", help="разобрать и проверить, в базе ничего не менять")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:  # --help: 0, неверные аргументы: 2
         return int(e.code or 0)
+    if args.no_git_check and not args.dry_run:
+        print("import: --no-git-check допустим только с --dry-run", file=sys.stderr)
+        return 2
     try:
         sha = args.merge_sha or head_sha(args.path)
         if not args.no_git_check:

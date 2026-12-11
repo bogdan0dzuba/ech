@@ -93,7 +93,7 @@ def test_parse_article_fields_and_hash(tmp_path):
     assert a.slug == "kak-vybrat" and a.status == "published" and a.channels == ("site",)
     assert a.content_sha256 == hashlib.sha256(p.read_bytes()).hexdigest()
     assert a.brief_sha == "abcdef123456"
-    assert "<h2>Раздел</h2>" in a.html and "<table>" in a.html and "<li>пункт один</li>" in a.html
+    assert '<h2 id="razdel">Раздел</h2>' in a.html and "<table>" in a.html and "tablewrap" in a.html and "<li>пункт один</li>" in a.html
     # дата календаря: начало дня 15.12 по Москве = 14.12 21:00 UTC
     assert a.publish_after == datetime(2026, 12, 14, 21, 0, tzinfo=UTC)
 
@@ -128,7 +128,7 @@ def test_markdown_does_not_pass_raw_html_or_unsafe_links():
     assert "<script" not in html and "<div" not in html
     assert 'href="https://a.ru/x"' in html and "href=" + '"//evil.ru' not in html and "javascript" not in html.split("href=")[0].replace("[x](javascript:alert(1))", "")
     assert html.count("<a ") == 1  # опасные адреса остались текстом, ссылкой стала одна
-    assert "<strong>жирный</strong>" in html and "<s>нет</s>" in html
+    assert "<strong>жирный</strong>" in html and "<del>нет</del>" in html
     assert "&lt;script&gt;" in html
     # детерминирован: один вход, один выход
     assert render_markdown(BODY) == render_markdown(BODY)
@@ -137,8 +137,10 @@ def test_markdown_does_not_pass_raw_html_or_unsafe_links():
 # ---------- импорт в базу ----------
 
 def test_import_creates_article_with_publication_and_calendar(db, cid, tmp_path):
-    write(tmp_path)
-    (r,) = run_import(tmp_path, pr_number=7)
+    p = write(tmp_path)
+    from echo_api.database import session_factory
+
+    (r,) = import_tree(session_factory(), "kuhni", p, merge_sha=MERGE, now=NOW, pr_number=7)
     assert (r.status, r.slug) == ("created", "kak-vybrat")
     a = art(db)
     assert a.client_id == cid and a.status == "in_review" and a.source == "import" and a.merge_sha == MERGE
@@ -314,26 +316,76 @@ def test_month_dir_and_single_file(db, cid, tmp_path):
 
 # ---------- CLI ----------
 
-def test_cli_exit_codes_and_report(db, cid, tmp_path, capsys):
-    write(tmp_path)
-    root = str(tmp_path / "content" / "kuhni")
-    assert cli.main(["import", "kuhni", root, "--merge-sha", MERGE, "--no-git-check"]) == 0
+def commit(root, msg="правка"):
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", msg)
+    return git(root, "rev-parse", "HEAD")
+
+
+def test_cli_exit_codes_and_report(db, cid, repo, capsys):
+    root, sha = repo
+    d = str(root / "content" / "kuhni")
+    base = ["import", "kuhni", d, "--main-ref", "main"]
+    assert cli.main(base) == 0
     assert "created\t2026-12/01-kak-vybrat.md\tkak-vybrat" in capsys.readouterr().out
-    assert cli.main(["import", "kuhni", root, "--merge-sha", MERGE, "--no-git-check"]) == 0
+    assert cli.main(base) == 0
     assert "unchanged 1" in capsys.readouterr().out
-    write(tmp_path, name="02-bad.md", date="нет")
-    assert cli.main(["import", "kuhni", root, "--merge-sha", MERGE, "--no-git-check"]) == 1
-    (tmp_path / "content" / "kuhni" / "2026-12" / "02-bad.md").unlink()
+    write(root, name="02-bad.md", date="нет")
+    commit(root)
+    assert cli.main(base) == 1
+    (root / "content" / "kuhni" / "2026-12" / "02-bad.md").unlink()
+    commit(root)
     a = art(db)
     approve(db, cid, a.id)
     db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="unknown"))
     db.commit()
-    write(tmp_path, body="другой текст\n")
-    assert cli.main(["import", "kuhni", root, "--merge-sha", MERGE, "--no-git-check"]) == 3
-    assert cli.main(["import", "kuhni", root, "--merge-sha", "zzz", "--no-git-check"]) == 1
+    write(root, body="другой текст\n")
+    commit(root)
+    assert cli.main(base) == 3
+    assert cli.main([*base, "--merge-sha", "zzz"]) == 1
     assert cli.main(["import"]) == 2
     assert cli.main(["import", "--help"]) == 0
-    assert cli.main(["import", "kuhni", root, "--merge-sha", MERGE]) == 1  # не git-репозиторий: происхождение не проверить
+
+
+def test_cli_no_git_check_only_with_dry_run(db, cid, tmp_path, capsys):
+    write(tmp_path)
+    d = str(tmp_path / "content" / "kuhni")
+    assert cli.main(["import", "kuhni", d, "--merge-sha", MERGE, "--no-git-check"]) == 2
+    assert "--dry-run" in capsys.readouterr().err and db.query(Article).count() == 0
+    assert cli.main(["import", "kuhni", d, "--merge-sha", MERGE]) == 1  # не git-репозиторий: происхождение не проверить
+    assert cli.main(["import", "kuhni", d, "--merge-sha", MERGE, "--no-git-check", "--dry-run"]) == 0
+    assert db.query(Article).count() == 0
+
+
+def test_pr_number_only_for_single_file(db, cid, tmp_path):
+    write(tmp_path)
+    write(tmp_path, name="02-vtoraya.md", title="Вторая статья про кухни: таблица материалов и цен 2026")
+    from echo_api.database import session_factory
+
+    with pytest.raises(c.ContentError, match="--pr"):
+        import_tree(session_factory(), "kuhni", tmp_path / "content" / "kuhni", merge_sha=MERGE, pr_number=9)
+    assert db.query(Article).count() == 0
+    one = import_tree(session_factory(), "kuhni", tmp_path / "content" / "kuhni" / "2026-12" / "01-kak-vybrat.md",
+                      merge_sha=MERGE, pr_number=9)
+    assert one[0].status == "created" and art(db).pr_number == 9
+
+
+def test_lone_cr_is_refused(db, cid, tmp_path):
+    p = write(tmp_path)
+    p.write_bytes(p.read_bytes().replace(b"ymyl: \xd0\xbd\xd0\xb5\xd1\x82\n", b"ymyl: \xd0\xbd\xd0\xb5\xd1\x82\rslug: evil\n", 1))
+    assert b"\rslug: evil" in p.read_bytes()
+    (r,) = run_import(tmp_path)
+    assert r.status == "error" and "управляющие" in r.reason and db.query(Article).count() == 0
+
+
+def test_symlinked_file_outside_client_is_not_read_for_duplicate_check(db, cid, tmp_path):
+    outside = tmp_path / "secret.md"
+    outside.write_text(card(slug="kak-vybrat") + BODY, encoding="utf-8")
+    write(tmp_path)
+    (tmp_path / "content" / "kuhni" / "2026-12" / "02-ssylka.md").symlink_to(outside)
+    got = {r.path: r for r in run_import(tmp_path)}
+    assert got["2026-12/01-kak-vybrat.md"].status == "created"  # ссылка не стала «дублем» и не прочитана
+    assert got["2026-12/02-ssylka.md"].status == "error" and "ссылк" in got["2026-12/02-ssylka.md"].reason
 
 
 # ---------- связка с публикатором: согласовано + дата наступила ----------
@@ -355,7 +407,7 @@ def test_publisher_takes_only_approved_article_whose_date_has_come(db, cid, tmp_
     published = db.scalar(select(Publication).where(Publication.article_id == a.id).execution_options(populate_existing=True))
     assert published.status == "published" and published.published_sha256
     item = src.channels["site"].items[0]
-    assert item.slug == "kak-vybrat" and "<h2>Раздел</h2>" in item.body
+    assert item.slug == "kak-vybrat" and '<h2 id="razdel">Раздел</h2>' in item.body
     assert item.published_on  # дата записи для площадок, которым она нужна
 
 
@@ -513,7 +565,7 @@ def test_provenance_refuses_commit_outside_main_and_non_git(repo, tmp_path_facto
     (root / "x.txt").write_text("x", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "вне main")
-    with pytest.raises(c.ContentError, match="не входит"):
+    with pytest.raises(c.ContentError, match="вершине"):
         check_provenance(root / "content" / "kuhni", git(root, "rev-parse", "HEAD"), "main")
     with pytest.raises(c.ContentError, match="не в git"):
         check_provenance(tmp_path_factory.mktemp("plain"), MERGE, "main")
@@ -536,3 +588,38 @@ def test_markdown_link_bypasses_stay_text(vec):
 
     for url in re.findall(r'(?:href|src)="([^"]*)"', render_markdown(vec)):
         assert re.match(r"^(?:https?://|mailto:|tel:|/(?![/\\]|%09|%0a|%0d|%5c)|#)", url, re.I), url
+
+
+def test_provenance_refuses_old_main_commit(repo):
+    root, old = repo
+    art_file = root / "content" / "kuhni" / "2026-12" / "01-kak-vybrat.md"
+    art_file.write_text(art_file.read_text(encoding="utf-8") + "\nНовый абзац.\n", encoding="utf-8")
+    new = commit(root)
+    git(root, "checkout", "-q", old)  # старый коммит main: чистая копия, HEAD равен SHA, коммит достижим из main
+    with pytest.raises(c.ContentError, match="вершине"):
+        check_provenance(root / "content" / "kuhni", old, "main")
+    git(root, "checkout", "-q", "main")
+    check_provenance(root / "content" / "kuhni", new, "main")
+
+
+# ---------- рендер как в блоге (site/lib/blog.mjs, marked) ----------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "markdown"
+
+
+def _flat(html):
+    import re
+
+    return re.sub(r">\s+<", "><", html.strip())
+
+
+def test_render_matches_blog_on_sample():
+    got = render_markdown((FIXTURES / "sample.md").read_text(encoding="utf-8"))
+    assert _flat(got) == _flat((FIXTURES / "sample.html").read_text(encoding="utf-8"))
+
+
+def test_render_bare_urls_become_links_and_unsafe_link_keeps_text():
+    html = render_markdown("Смотри https://a.ru/x и www.b.ru, а [текст](javascript:alert(1)) и example.com без схемы.")
+    assert '<a href="https://a.ru/x">https://a.ru/x</a>' in html and '<a href="http://www.b.ru">www.b.ru</a>' in html
+    assert "<p>Смотри" in html and "текст и example.com без схемы" in html and "javascript" not in html
+    assert html.count("<a ") == 2

@@ -138,7 +138,7 @@ class Client:
 
 # управляющие символы и скрытые разделители строк (NEL, VT, FF, U+2028, U+2029): их видят по-разному разборщики
 # (splitlines в Python режет по ним, blog.mjs и GitHub нет), поэтому файл с ними не принимается (Issue #226)
-BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]")
+BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]|\r(?!\n)")  # одиночный CR blog.mjs не принимает
 
 
 def parse_front_matter(text: str):
@@ -279,6 +279,10 @@ def load_client(cdir: Path, errors: list) -> Client:
     for month in sorted(d for d in cdir.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}", d.name)):
         for p, bucket in [(f, c.articles) for f in md_files(month)] + [(f, c.variants) for f in md_files(month / "channels")]:
             rel = p.relative_to(ROOT).as_posix() if ROOT in p.parents else str(p)
+            raw = p.read_bytes()
+            if re.search(rb"\r(?!\n)", raw):  # read_text превратил бы одиночный CR в перевод строки, а blog.mjs файл отклоняет
+                errors.append(Finding("error", rel, "front-matter", "в файле одиночный символ CR (\\r без \\n)"))
+                continue
             text = p.read_text(encoding="utf-8")
             try:
                 meta, body = parse_front_matter(text)
@@ -393,6 +397,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             head = stems(tokens(title))[: len(qs) + 3]
             if qs and not all(s in head for s in qs):
                 err("title-key", f"ключ «{q}» должен стоять в начале title (первые {len(qs) + 3} слов)")
+    if re.search(r"[<>]", title + meta.get("description", "")):
+        err("title", "в title и description не должно быть знаков < и > (заголовок уходит на площадку как есть, импорт такой файл отклонит)")
     if "description" not in meta or not meta["description"]:
         err("description", "нет description")
     elif len(meta["description"]) > cfg["description"]["max"]:

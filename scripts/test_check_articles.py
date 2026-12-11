@@ -132,6 +132,14 @@ class ArticleCard(Base):
         self.r.write("2026-12/01-x.md", "без карточки")
         self.assertIn("front-matter", codes(self.r.run()))
 
+    def test_lone_cr_and_angle_brackets_in_title_are_refused(self):
+        # одиночный CR: Python видит одну строку, blog.mjs отклоняет файл; < и > в title это разметка на площадке
+        text = self.r.art().read_text(encoding="utf-8")
+        self.r.write("2026-12/01-seo-price.md", text.replace("ymyl: нет", "ymyl: нет\rslug: evil", 1))
+        self.assertIn("front-matter", codes(self.r.run()))
+        self.r.write("2026-12/01-seo-price.md", text.replace("title: ", "title: <b>", 1))
+        self.assertIn("title", codes(self.r.run()))
+
     def test_hidden_line_separators_in_front_matter_are_refused(self):
         # NEL, VT, FF, U+2028: GitHub показывает одну строку, splitlines режет на две и подменяет поле (Issue #226)
         for sep in ("\x85", "\x0b", "\x0c", "\u2028", "\u2029", "\x00"):

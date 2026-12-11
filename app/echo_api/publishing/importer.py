@@ -15,7 +15,7 @@
   (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
 - Файл с управляющими символами и скрытыми разделителями строк (NEL, VT, FF, U+2028, U+2029) не принимается; строки
   front matter делятся только по `\\r?\\n`, как в blog.mjs.
-- Происхождение: `check_provenance` (чистая рабочая копия, HEAD равен коммиту импорта, коммит в main).
+- Происхождение: `check_provenance` (чистая рабочая копия, HEAD равен коммиту импорта, это вершина main).
 """
 import hashlib
 import os
@@ -43,7 +43,7 @@ from .mdrender import render_markdown
 
 MAX_FILE = 1_000_000
 # как scripts/check_articles.py: управляющие и скрытые разделители строк (Python splitlines режет по ним, GitHub и blog.mjs нет)
-BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]")
+BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]|\r(?!\n)")  # одиночный CR blog.mjs не принимает
 MOSCOW = timezone(timedelta(hours=3))
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _FRONT = re.compile(r"^﻿?---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.S)
@@ -196,7 +196,7 @@ def article_files(root: Path) -> list[Path]:
         return [root]
     months = [root] if MONTH_RE.match(root.name) else sorted(d for d in root.iterdir() if d.is_dir()
                                                               and not d.is_symlink() and MONTH_RE.match(d.name))
-    return [p for m in months for p in sorted(m.glob("*.md")) if p.is_file()]
+    return [p for m in months for p in sorted(m.glob("*.md")) if p.is_file() or p.is_symlink()]  # ссылка попадет в отчет ошибкой
 
 
 def client_root_of(path: Path) -> Path:
@@ -216,7 +216,7 @@ def head_sha(path: Path) -> str:
 
 def check_provenance(path: Path, merge_sha: str, main_ref: str = "origin/main") -> None:
     """Файлы на диске совпадают с коммитом из main: рабочая копия чистая (без правок, неотслеживаемых и игнорируемых
-    файлов в каталоге пути), HEAD равен merge_sha, коммит достижим из main_ref. Иначе ContentError."""
+    файлов в каталоге пути), HEAD равен merge_sha, и это вершина main_ref (старый коммит main вернул бы прежний текст). Иначе ContentError."""
     base = path if path.is_dir() else path.parent
 
     def git(*args):
@@ -230,8 +230,11 @@ def check_provenance(path: Path, merge_sha: str, main_ref: str = "origin/main") 
     dirty = git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", ".")
     if dirty.returncode != 0 or dirty.stdout.strip():
         raise ContentError("рабочая копия не чистая: есть правки, неотслеживаемые или игнорируемые файлы")
-    if git("merge-base", "--is-ancestor", merge_sha, main_ref).returncode != 0:
-        raise ContentError("коммит не входит в %s" % main_ref)
+    tip = git("rev-parse", main_ref)
+    if tip.returncode != 0:
+        raise ContentError("нет ветки %s: проверить, что коммит последний в main, нельзя" % main_ref)
+    if tip.stdout.strip() != merge_sha:  # старый коммит main вернул бы прежний текст поверх нового
+        raise ContentError("коммит не равен вершине %s (импорт только последнего коммита main)" % main_ref)
 
 
 @dataclass(frozen=True)
@@ -242,11 +245,14 @@ class FileReport:
     slug: str = ""
 
 
-def _slug_of(path: Path) -> str | None:
-    """Slug файла для проверки дублей; нечитаемый файл дублем не считается (он и так ошибка при своем импорте)."""
+def _slug_of(path: Path, client_root: Path) -> str | None:
+    """Slug файла для проверки дублей; нечитаемый, большой или ссылочный файл дублем не считается (он и так ошибка
+    при своем импорте), вне каталога клиента ничего не читается."""
     try:
-        raw = path.read_bytes()[:MAX_FILE]
-        meta, _ = parse_front_matter(raw.decode("utf-8"))
+        assert_inside(path, client_root)
+        if not path.is_file() or path.stat().st_size > MAX_FILE:
+            return None
+        meta, _ = parse_front_matter(path.read_bytes().decode("utf-8"))
     except (OSError, UnicodeDecodeError, ImportFileError):
         return None
     return meta.get("slug") or re.sub(r"^\d+-", "", path.stem)
@@ -256,7 +262,7 @@ def _duplicate_slugs(client_root: Path) -> dict[str, list[str]]:
     """slug -> относительные пути файлов клиента (все месяцы), которых больше одного."""
     seen: dict[str, list[str]] = {}
     for path in article_files(client_root):
-        slug = _slug_of(path)
+        slug = _slug_of(path, client_root)
         if slug:
             seen.setdefault(slug, []).append(path.relative_to(client_root).as_posix())
     return {k: v for k, v in seen.items() if len(v) > 1}
@@ -273,6 +279,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     if client_root.name != client_slug:
         raise ContentError("каталог content/%s не принадлежит клиенту %s" % (client_root.name, client_slug))
     assert_inside(root if root.is_dir() else root.parent, client_root)
+    if pr_number is not None and not root.is_file():
+        raise ContentError("--pr только для одного файла статьи: номер записался бы всем статьям каталога")
     with sessions() as db:
         client_id = db.scalar(select(Client.id).where(Client.slug == client_slug))
     if client_id is None:

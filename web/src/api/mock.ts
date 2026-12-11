@@ -49,11 +49,19 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClientList,
+  type PublishingState,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
 const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
+let pausedAt: PublishingState["paused"] = null;
+const publishingView = (): PublishingState => ({
+  site: { url: "https://echo-ai.tech", engine: "unknown" },
+  paused: pausedAt,
+  limits: { site_per_day: 2, channel_per_day: 1 },
+  channels: [{ channel: "site", counts: { published: 1, pending: 2 } }],
+});
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 interface State {
@@ -467,6 +475,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       state.signedIn = false;
       save();
+    },
+    async getPublishing(): Promise<PublishingState> {
+      need();
+      await delay(100);
+      return publishingView();
+    },
+    async pausePublishing(reason: string): Promise<PublishingState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!reason.trim()) throw new ApiRequestError("reason_required", 400);
+      await delay(100);
+      pausedAt = { at: NOW, reason: reason.trim(), by: "client" };
+      return publishingView();
+    },
+    async resumePublishing(): Promise<PublishingState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(100);
+      pausedAt = null;
+      return publishingView();
     },
     async startConnect() {
       need();

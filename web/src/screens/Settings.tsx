@@ -10,6 +10,7 @@ import { GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
+import { PublishingCard } from "./PublishingCard";
 
 export default function Settings() {
   const me = useMe();
@@ -174,6 +175,7 @@ export default function Settings() {
           </EmailCodeForm>
         )}
       </section>
+      <PublishingCard />
       <section className="card stack" aria-labelledby="sess-h">
         <div className="panel-title">
           <h2 id="sess-h">Сессии</h2>

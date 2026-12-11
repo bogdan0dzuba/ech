@@ -144,12 +144,13 @@ def test_request_revision_and_reject_need_comment(owner, db):
         assert (r.status_code, r.json()) == (400, {"error": "comment_required"})
     assert decide(web, aid, "reject", "я" * 2001).json() == {"error": "comment_too_long"}
     assert decide(web, aid, "reject", "a\x00b").json() == {"error": "invalid_comment"}  # NUL: 400, не 500
+    assert decide(web, aid, "reject", "a\x07b").json() == {"error": "invalid_comment"}
     assert decide(web, aid, "bogus").status_code == 422
     assert db.get(Article, aid, populate_existing=True).status == "in_review"
 
-    r = decide(web, aid, "request_revision", "Добавьте цены")
+    r = decide(web, aid, "request_revision", "Добавьте\nцены\tсейчас")  # перевод строки и табуляция разрешены
     assert r.status_code == 200
-    assert (r.json()["status"], r.json()["client_comment"]) == ("revision_requested", "Добавьте цены")
+    assert (r.json()["status"], r.json()["client_comment"]) == ("revision_requested", "Добавьте\nцены\tсейчас")
     r = decide(web, aid, "reject", "Не подходит")
     assert (r.json()["status"], r.json()["client_comment"]) == ("rejected", "Не подходит")
     # отклоненную не согласовать и не вернуть на правки

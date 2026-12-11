@@ -3,6 +3,7 @@ ArticleSummary, ArticleDetail и ArticleDecision в web/src/api/types.ts.
 
 Клиент берется из сессии, не из запроса: чужая статья отвечает так же, как несуществующая (404). Читают все участники
 клиента, решение принимает только владелец. Данных, которых нет в базе, не выдумываем: пустая дата публикации = null."""
+import re
 import uuid
 from html.parser import HTMLParser
 from typing import Literal
@@ -21,6 +22,7 @@ from echo_api.publishing import content
 router = APIRouter(prefix="/api/articles")
 
 MAX_COMMENT = 2000
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # как в брифе (brief.py): без управляющих символов
 
 
 def _error(code: str, status: int) -> JSONResponse:
@@ -190,8 +192,8 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     if not body.content_sha256:
         return _error("version_required", 400)  # решение только по версии, которую клиент видел
     comment = (body.comment or "").strip()
-    if "\x00" in comment:
-        return _error("invalid_comment", 400)  # PostgreSQL не хранит NUL: без проверки был бы 500
+    if _CONTROL.search(comment):
+        return _error("invalid_comment", 400)  # NUL PostgreSQL не хранит (был бы 500); прочие управляющие как в брифе
     if body.decision != "approve" and not comment:
         return _error("comment_required", 400)
     if len(comment) > MAX_COMMENT:

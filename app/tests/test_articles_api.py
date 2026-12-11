@@ -25,9 +25,9 @@ def sha(s):
 
 def add_article(db, client, slug="kak-vybrat", html=HTML, title="Как выбрать кухню: таблица размеров",
                 description=""):
-    r = c.import_article(db, client.id, c.ImportedArticle(slug=slug, title=title, html=html, meta_description=description,
-                                                         content_sha256=sha(slug + html + description),
-                                                         merge_sha=MERGE), now=T0)
+    item = c.ImportedArticle(slug=slug, title=title, html=html, meta_description=description,
+                             content_sha256=sha(slug + html + description), merge_sha=MERGE)
+    r = c.import_article(db, client.id, item, now=T0)
     db.commit()
     return r.article_id
 

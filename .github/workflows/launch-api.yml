@@ -82,7 +82,7 @@ jobs:
           set -o pipefail
           ctl="sudo -n /opt/echo/bin/echo-ctl"
           case "$ACTION" in
-            status)        ssh $SSH_OPTS echo "$ctl status" | ops/redact-status.sh ;;
+            status)        ssh $SSH_OPTS echo "$ctl status" 2>&1 | ops/redact-status.sh ;;
             backup-run)    ssh $SSH_OPTS echo "$ctl backup-run" ;;
             backup-verify) ssh $SSH_OPTS echo "$ctl backup-verify" ;;
             install-api)   ssh $SSH_OPTS echo "$ctl api-install $REL" ;;

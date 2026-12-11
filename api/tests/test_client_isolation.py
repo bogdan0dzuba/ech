@@ -64,6 +64,13 @@ class T(unittest.TestCase):
         self.c.execute('CREATE TABLE "client-data"(x TEXT)')
         self.assertIn('client-data', tables_missing_client_id(self.c))
 
+    def test_finance_schema_tables_are_never_allowed(self):
+        """Финансы компании (схема finance, docs/ADMIN.md раздел 3): ни одна таблица fin_* не доступна через ScopedDb."""
+        for table in ('fin_account', 'fin_transaction', 'fin_import', 'finance.fin_account', 'finance.fin_transaction'):
+            for call in (lambda t=table: self.db.select(t, 'A'), lambda t=table: self.db.insert(t, 'A', {'x': 1})):
+                with self.assertRaises(IsolationError):
+                    call()
+
 
 if __name__ == '__main__':
     unittest.main()

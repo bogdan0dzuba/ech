@@ -1,0 +1,152 @@
+"""Финансы компании: схема PostgreSQL `finance`, таблицы fin_* (docs/ADMIN.md, раздел 4; Issue #67).
+
+Это данные компании, а не клиента: client_id в fin_transaction только метка «чей платеж», не граница изоляции.
+Деньги целым числом в минимальных единицах (копейки), валюта кодом. Доступ только через finance_db.py из маршрутов
+с разделом «finance». Выписки содержат ПДн плательщиков: в журналы и логи их содержимое не пишем."""
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from echo_api.database import Base
+from echo_api.models import _id, _ts, now
+
+SCHEMA = "finance"
+_T = {"schema": SCHEMA}
+
+
+class FinAccount(Base):
+    __tablename__ = "fin_account"
+    __table_args__ = (
+        CheckConstraint("kind IN ('bank', 'cash', 'payment_system')", name="ck_fin_account_kind"),
+        _T,
+    )
+    id: Mapped[uuid.UUID] = _id()
+    name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(16))
+    currency: Mapped[str] = mapped_column(String(3), default="RUB", server_default="RUB")
+    opening_balance_minor: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    opening_date: Mapped[date | None] = mapped_column(Date, nullable=True)  # нет даты = «нет данных»
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+class FinCategory(Base):
+    __tablename__ = "fin_category"
+    __table_args__ = (
+        CheckConstraint("direction IN ('in', 'out', 'transfer')", name="ck_fin_category_direction"),
+        CheckConstraint("dds_section IN ('operating', 'investing', 'financing')", name="ck_fin_category_section"),
+        _T,
+    )
+    id: Mapped[uuid.UUID] = _id()
+    name: Mapped[str] = mapped_column(String(200))
+    direction: Mapped[str] = mapped_column(String(16))  # transfer: перевод между своими счетами, в итоги не идет
+    dds_section: Mapped[str] = mapped_column(String(16))
+    sort: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+class FinImport(Base):
+    __tablename__ = "fin_import"
+    __table_args__ = (
+        UniqueConstraint("sha256", name="uq_fin_import_sha256"),
+        CheckConstraint("status IN ('parsed', 'confirmed', 'rejected')", name="ck_fin_import_status"),
+        CheckConstraint("source IN ('file', 'api')", name="ck_fin_import_source"),
+        _T,
+    )
+    id: Mapped[uuid.UUID] = _id()
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("finance.fin_account.id"))
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    uploaded_at: Mapped[datetime] = _ts(default=now)
+    filename: Mapped[str] = mapped_column(String(300))
+    sha256: Mapped[str] = mapped_column(String(64))
+    format_profile: Mapped[str] = mapped_column(String(64), default="")
+    period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    rows_total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rows_new: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rows_duplicate: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rows_error: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[str] = mapped_column(String(16), default="parsed", server_default="parsed")
+    stored_path: Mapped[str] = mapped_column(String(500), default="")  # /var/lib/echo/admin/finance/, режим 0600
+    source: Mapped[str] = mapped_column(String(8), default="file", server_default="file")
+
+
+class FinTransaction(Base):
+    """Операция по счету. Сумма, дата и направление загруженной операции не редактируются (раздел 4)."""
+
+    __tablename__ = "fin_transaction"
+    __table_args__ = (
+        UniqueConstraint("account_id", "dedup_key", name="uq_fin_transaction_dedup"),
+        CheckConstraint("direction IN ('in', 'out')", name="ck_fin_transaction_direction"),
+        CheckConstraint("amount_minor > 0", name="ck_fin_transaction_amount"),
+        CheckConstraint("status IN ('new', 'categorized', 'confirmed')", name="ck_fin_transaction_status"),
+        Index("ix_fin_transaction_account_date", "account_id", "occurred_on"),
+        Index("ix_fin_transaction_client", "client_id"),
+        _T,
+    )
+    id: Mapped[uuid.UUID] = _id()
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("finance.fin_account.id"))
+    import_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("finance.fin_import.id"), nullable=True)
+    occurred_on: Mapped[date] = mapped_column(Date)
+    direction: Mapped[str] = mapped_column(String(3))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3), default="RUB", server_default="RUB")
+    counterparty_name: Mapped[str] = mapped_column(String(300), default="")
+    counterparty_inn: Mapped[str] = mapped_column(String(12), default="")
+    purpose: Mapped[str] = mapped_column(Text, default="")
+    bank_ref: Mapped[str] = mapped_column(String(120), default="")
+    category_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("finance.fin_category.id"), nullable=True)
+    # метка «чей платеж», не граница изоляции; клиента могут удалить, платеж остается
+    client_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="new", server_default="new")
+    note: Mapped[str] = mapped_column(Text, default="")
+    is_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    dedup_key: Mapped[str] = mapped_column(String(64))
+    deleted_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class FinCounterpartyRule(Base):
+    """Подсказка «этот плательщик это клиент X»: применяется как предложение, подтверждает человек."""
+
+    __tablename__ = "fin_counterparty_rule"
+    __table_args__ = _T
+    id: Mapped[uuid.UUID] = _id()
+    match_inn: Mapped[str] = mapped_column(String(12), default="")
+    match_name: Mapped[str] = mapped_column(String(300), default="")
+    category_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("finance.fin_category.id"), nullable=True)
+    client_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class FinBalanceCheck(Base):
+    """Сверка остатка выписки с расчетом. Расхождение показывается красным и не скрывается."""
+
+    __tablename__ = "fin_balance_check"
+    __table_args__ = _T
+    id: Mapped[uuid.UUID] = _id()
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("finance.fin_account.id"))
+    as_of: Mapped[date] = mapped_column(Date)
+    statement_balance_minor: Mapped[int] = mapped_column(BigInteger)
+    computed_minor: Mapped[int] = mapped_column(BigInteger)
+    diff_minor: Mapped[int] = mapped_column(BigInteger)
+
+
+FINANCE_TABLES = ("fin_account", "fin_balance_check", "fin_category", "fin_counterparty_rule", "fin_import",
+                  "fin_transaction")

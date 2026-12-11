@@ -21,7 +21,7 @@ function Body({ a }: { a: ArticleDetail }) {
   );
 }
 
-function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void }) {
   const api = useApi();
   const [mode, setMode] = useState<"idle" | "revision" | "reject">("idle");
   const [comment, setComment] = useState("");
@@ -33,13 +33,15 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
     setBusy(true);
     setError(null);
     try {
-      const next = await api.decideArticle(a.id, d);
+      // Решение привязано к версии, которую читал клиент: если текст успел измениться, сервер откажет.
+      const next = await api.decideArticle(a.id, a.content_sha256 ? { ...d, content_sha256: a.content_sha256 } : d);
       toast(done);
       onDone(next);
     } catch (e) {
-      if (e instanceof ApiRequestError && e.code === "not_in_review") {
-        setError("Статья уже не ждет решения. Обновляем.");
-        onStale();
+      if (e instanceof ApiRequestError && e.code === "stale_version") {
+        onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
+      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review")) {
+        onStale("Статья уже не ждет решения. Мы обновили данные.");
       } else setError(errorText(e));
     } finally {
       setBusy(false);
@@ -98,6 +100,7 @@ export default function ArticleView() {
   const api = useApi();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
   const shown = override && override.id === id ? override : null;
 
@@ -119,12 +122,13 @@ export default function ArticleView() {
       <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{a.publish_at ? `Дата: ${fmtDate(a.publish_at)}` : `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to="/articles">К списку</Link>
       </PageHead>
+      {notice && <Banner kind="warn">{notice}</Banner>}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
       <section className="card">
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {a.status === "in_review" && <Decision a={a} onDone={setOverride} onStale={() => { setOverride(null); q.retry(); }} />}
+      {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNotice(null); setOverride(n); }} onStale={(m) => { setNotice(m); setOverride(null); q.retry(); }} />}
     </>
   );
 }

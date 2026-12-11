@@ -3,11 +3,18 @@ import {
   type ApiErrorData,
   type AdminGrantResult,
   type AdminInvite,
+  type AdminInviteMailStatus,
   type AdminTeam,
   type AdminSection,
   type AdminUser,
   type Api,
   type ArticleDecision,
+  type AuditEntry,
+  type AuditPage,
+  type AuditQuery,
+  type AuditValue,
+  type AdminClient,
+  type AdminClientList,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -154,7 +161,9 @@ export function normalizeAdminSection(raw: unknown): AdminSection | null {
 }
 export function normalizeAdminInvite(raw: unknown): AdminInvite {
   const r = asObj(raw);
-  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at) };
+  const known: AdminInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "no_email", "inactive", "not_recorded"];
+  const status = known.find((x) => x === r.mail_status) ?? "not_recorded";
+  return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
   const r = asObj(raw);
@@ -186,6 +195,44 @@ export function normalizeSignup(raw: unknown): SignupSettings {
     server_allowlist_count: count,
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
     fresh_until: strOrNull(r.fresh_until),
+  };
+}
+
+const auditValue = (v: unknown): AuditValue => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null);
+export function normalizeAuditEntry(raw: unknown): AuditEntry {
+  const r = asObj(raw);
+  const detail: AuditEntry["detail"] = {};
+  if (r.detail && typeof r.detail === "object") {
+    for (const [k, v] of Object.entries(r.detail as Record<string, unknown>)) detail[k] = Array.isArray(v) ? v.map(auditValue) : auditValue(v);
+  }
+  return { id: reqId(r.id), at: str(r.at), actor_role: str(r.actor_role), actor_name: strOrNull(r.actor_name), action: str(r.action), object_id: str(r.object_id), detail };
+}
+export function normalizeAuditPage(raw: unknown): AuditPage {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return { items: r.items.map(normalizeAuditEntry), next_before: strOrNull(r.next_before) };
+}
+
+const countOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+export function normalizeAdminClients(raw: unknown): AdminClientList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const YA = ["connected", "action_required", "revoked"];
+  return {
+    total: countOr0(r.total),
+    with_site: countOr0(r.with_site),
+    yandex_connected: countOr0(r.yandex_connected),
+    items: r.items.map((x): AdminClient => {
+      const o = asObj(x);
+      return {
+        id: reqId(o.id),
+        name: str(o.name),
+        site_url: strOrNull(o.site_url),
+        created_at: str(o.created_at),
+        last_login_at: strOrNull(o.last_login_at),
+        yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+      };
+    }),
   };
 }
 
@@ -342,6 +389,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logout: async () => {
       await call("POST", "/auth/logout");
     },
+    logoutAll: async () => {
+      await call("POST", "/auth/logout-all");
+    },
     startConnect: async () => {
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
@@ -378,6 +428,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     notifyUnlinkChat: async (id: string) => {
       await call("DELETE", `/api/notify/telegram/chats/${encodeURIComponent(id)}`);
     },
+    listAudit: async (q: AuditQuery = {}) => {
+      const p = new URLSearchParams();
+      if (q.before) p.set("before", q.before);
+      if (q.action) p.set("action", q.action);
+      const qs = p.toString();
+      return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
+    },
+    listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

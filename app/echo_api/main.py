@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from echo_api import (
     admin_routes,
     api_routes,
+    articles_routes,
     audit_routes,
     auth_routes,
     clients_routes,
@@ -84,6 +85,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(articles_routes.router)
 app.include_router(webmaster_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется

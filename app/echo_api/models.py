@@ -286,6 +286,7 @@ class Article(Base):
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

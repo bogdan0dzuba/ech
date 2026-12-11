@@ -1,0 +1,22 @@
+{
+  "id": "max-2026-11-20-channel-story-sharing",
+  "platform": "max",
+  "category": "search_interface",
+  "event_date": "2026-11-20",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "minor",
+  "title": "MAX добавил возможность делиться постами каналов в историях",
+  "summary": "В новой версии Android пользователи могут размещать публикации каналов в своих историях.",
+  "echo_advice": "Создавать материалы, которыми аудитория может поделиться по собственной инициативе; не стимулировать искусственные действия.",
+  "what_to_measure": "Доступные просмотры, подписки и переходы из историй",
+  "interpretation_limit": "Появление дополнительного способа распространения не гарантирует охват.",
+  "audience": "Владельцы публичных каналов и редакторы",
+  "guide_id": "platform-recommendations",
+  "source_url": "https://max.ru/max_news/AaH4nQr0D7A",
+  "date_basis": "Дата официального сообщения MAX; точный часовой пояс не указан.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

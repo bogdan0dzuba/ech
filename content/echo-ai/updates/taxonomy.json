@@ -78,6 +78,125 @@
           "url": "https://yandex.ru/support/webmaster/ru/service/alice-answers"
         }
       ]
+    },
+    {
+      "id": "max",
+      "name": "MAX",
+      "group": "social",
+      "order": 40,
+      "title": "MAX: обновления поиска, каналов и видимости контента",
+      "description": "Хронология изменений площадки MAX: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления MAX",
+      "lead": "Подтвержденные события площадки MAX. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://max.ru/max_news/",
+        "https://dev.max.ru/docs-api/changelog-api/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://dev.max.ru/docs-api/changelog-api/"
+        }
+      ]
+    },
+    {
+      "id": "vk",
+      "name": "ВКонтакте",
+      "group": "social",
+      "order": 50,
+      "title": "ВКонтакте: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки ВКонтакте: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления ВКонтакте",
+      "lead": "Подтвержденные события площадки ВКонтакте. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://vk.company.ru/ru/press/releases/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://vk.company.ru/ru/press/releases/"
+        }
+      ]
+    },
+    {
+      "id": "vk-video",
+      "name": "VK Видео",
+      "group": "media",
+      "order": 60,
+      "title": "VK Видео: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки VK Видео: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления VK Видео",
+      "lead": "Подтвержденные события площадки VK Видео. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://vk.company.ru/ru/press/releases/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://vk.company.ru/ru/press/releases/"
+        }
+      ]
+    },
+    {
+      "id": "dzen",
+      "name": "Дзен",
+      "group": "media",
+      "order": 70,
+      "title": "Дзен: обновления поиска, рекомендаций и видимости контента",
+      "description": "Хронология изменений площадки Дзен: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления Дзен",
+      "lead": "Подтвержденные события площадки Дзен. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://t.me/s/zenforcreators",
+        "https://education.yandex.ru/knowledge/kak-nastroit-algoritm-rekomendatelnoi-sistemi-chtobi-podderzhat-novikh-avtorov"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://t.me/s/zenforcreators"
+        }
+      ]
+    },
+    {
+      "id": "rutube",
+      "name": "RUTUBE",
+      "group": "media",
+      "order": 80,
+      "title": "RUTUBE: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки RUTUBE: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления RUTUBE",
+      "lead": "Подтвержденные события площадки RUTUBE. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://rutube.ru/video/9f304dd5eed9f5cf5793da2a6549d267/",
+        "https://rutube.ru/info/recommendations/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://rutube.ru/info/recommendations/"
+        }
+      ]
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "group": "media",
+      "order": 90,
+      "title": "YouTube: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки YouTube: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления YouTube",
+      "lead": "Подтвержденные события площадки YouTube. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://blog.youtube/inside-youtube/",
+        "https://blog.youtube/news-and-events/",
+        "https://support.google.com/youtube/answer/9082582"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://blog.youtube/inside-youtube/"
+        }
+      ]
     }
   ],
   "categories": [

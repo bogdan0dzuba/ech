@@ -1,0 +1,22 @@
+{
+  "id": "rutube-2025-07-11-q2-shorts",
+  "platform": "rutube",
+  "category": "search_interface",
+  "event_date": "2025-07-11",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "RUTUBE сообщил об увеличении длительности Shorts до трех минут",
+  "summary": "Официальный обзор изменений за апрель–июнь 2025 года зафиксировал увеличение предельной длительности коротких роликов в Студии RUTUBE.",
+  "echo_advice": "Подбирать длительность ролика по задаче и удержанию аудитории; не увеличивать ее механически.",
+  "what_to_measure": "Время просмотра, досмотры и подписки по группам длительности",
+  "interpretation_limit": "Новый предел формата не означает, что длинные короткие видео ранжируются выше.",
+  "audience": "Авторы коротких видео",
+  "guide_id": "content",
+  "source_url": "https://rutube.ru/video/9f304dd5eed9f5cf5793da2a6549d267/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

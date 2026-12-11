@@ -1,0 +1,22 @@
+{
+  "id": "youtube-2025-03-31-shorts-views",
+  "platform": "youtube",
+  "category": "metric",
+  "event_date": "2025-03-31",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "YouTube изменил подсчет просмотров Shorts",
+  "summary": "С 31 марта просмотры Shorts учитывают начало воспроизведения и повторы без минимального времени. Прежняя метрика доступна как вовлеченные просмотры.",
+  "echo_advice": "Разрывать временной ряд публичных просмотров по дате изменения; для сопоставления применять прежний показатель там, где он доступен.",
+  "what_to_measure": "Просмотры и вовлеченные просмотры, среднее время просмотра",
+  "interpretation_limit": "Повышение просмотров после смены методики не доказывает рост реальной вовлеченности.",
+  "audience": "Авторы, аналитики и рекламодатели",
+  "guide_id": "data-quality",
+  "source_url": "https://support.google.com/youtube/answer/9082582?hl=en",
+  "date_basis": "Дата начала изменения, указанная в официальном сообщении.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

@@ -29,6 +29,7 @@ class Article:
     html: str  # тело статьи, один и тот же текст для людей и роботов
     published_on: str  # ГГГГ-ММ-ДД
     description: str = ""
+    content_sha256: str = ""  # sha256 согласованного html (hex, 64 знака); publish() сверяет его с sha256(html) и без него отказывает
 
 
 @dataclass(frozen=True)

@@ -372,7 +372,7 @@ class Publisher:
             if sha256_text(art.html) != art.html_sha256:  # текст в базе изменен мимо импорта: это не согласованная версия
                 return "html_hash_mismatch"
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
-                            published_on=published_on), art.html_sha256
+                            published_on=published_on, content_sha256=art.html_sha256), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None

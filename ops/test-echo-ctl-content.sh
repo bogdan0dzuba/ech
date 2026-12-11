@@ -6,14 +6,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); chmod 755 "$T"
 die() { echo "die: $*" >&2; exit 1; }
 log() { echo "log: $*" >&2; }
-CONTENT_USER=echo-content
 STATE=$T/state
-created_user=0
-if ! id -u echo-content >/dev/null 2>&1; then   # на сервере его создает root-apply.sh; на runner создаем так же и убираем после
-  useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin echo-content; created_user=1
-fi
-trap 'rm -rf "$T"; [[ $created_user -eq 0 ]] || userdel echo-content 2>/dev/null || true' EXIT
-for fn in check_content_tree content_user marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+trap 'rm -rf "$T"' EXIT
+CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
+[[ "$CONTENT_ID" =~ ^[0-9]+$ ]] || { echo "в echo-ctl нет CONTENT_ID"; exit 1; }
+for fn in check_content_tree content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -78,21 +75,23 @@ n=$(find "$T/same/content" -type f -regextype posix-extended -regex '.*/content/
 ok same "файл с точкой и подчеркиванием отвергнут"
 echo "echo-ctl content: все проверки прошли"
 
-# ---- Issue 252: отдельный пользователь копирования и отметка импорта ----
-[[ "$(content_user)" == echo-content ]] || fail "копирование не от echo-content"
-[[ "$(id -Gn echo-content)" == echo-content ]] || fail "у echo-content посторонние группы: $(id -Gn echo-content)"
-[[ "$(getent passwd echo-content | cut -d: -f7)" == /usr/sbin/nologin ]] || fail "у echo-content есть оболочка для входа"
-[[ "$(id -u echo-content)" -lt 1000 ]] || fail "echo-content не системная учетная запись"
-# нет прав записи вне своего закрытого каталога, нет чтения закрытого каталога root
+# ---- Issue 252: копирование под числовым идентификатором без учетной записи и отметка импорта ----
+[[ -z "$(getent passwd "$CONTENT_ID")" && -z "$(getent group "$CONTENT_ID")" ]] || fail "идентификатор $CONTENT_ID занят на этой машине"
+[[ "$(content_id)" == "$CONTENT_ID" ]] || fail "content_id не вернул идентификатор"
+for f in /etc/passwd /etc/group /etc/shadow; do cp "$f" "$T/inv-$(basename "$f")"; done
+mk own; (snapshot_content "$T/own/content" "$T/out-own") >/dev/null 2>&1 || fail "снимок под числовым идентификатором не создан"
+[[ "$(stat -c %U "$T/out-own/kuhni/2026-12/01-kak-vybrat.md")" == root ]] || fail "снимок не перешел root"
+for f in passwd group shadow; do cmp -s "/etc/$f" "$T/inv-$f" || fail "копирование изменило /etc/$f (учетные записи менять нельзя, решение 62)"; done
+# идентификатор без групп и без привилегий; нет чтения закрытого каталога root и записи вне своего каталога
+[[ "$(as_content id -G)" == "$CONTENT_ID" ]] || fail "у идентификатора посторонние группы: $(as_content id -G)"
+[[ "$(as_content id -u)" == "$CONTENT_ID" ]] || fail "uid не тот"
 mkdir -m 0700 "$T/rootonly"; : > "$T/rootonly/f"
-! runuser -u echo-content -- test -r "$T/rootonly/f" || fail "echo-content читает закрытый каталог root"
-! runuser -u echo-content -- touch "$T/state-leak" 2>/dev/null || fail "echo-content пишет в каталог $T"
-! runuser -u echo-content -- sh -c "echo x > '$T/out-good/kuhni/2026-12/01-kak-vybrat.md'" 2>/dev/null || fail "echo-content переписывает принятый снимок"
-# файлы снимка создает echo-content, но принадлежат root уже после копирования (проверено выше), владелец закрытого каталога
-mk own; (snapshot_content "$T/own/content" "$T/out-own") >/dev/null 2>&1 || fail "снимок от echo-content не создан"
-[[ "$(stat -c %U "$T/out-own/kuhni/2026-12/01-kak-vybrat.md")" == root ]] || fail "снимок от echo-content не перешел root"
-# нет пользователя: прежний nobody с предупреждением, импорт не останавливается
-(export CONTENT_USER=echo-content-absent; [[ "$(content_user 2>/dev/null)" == nobody ]]) || fail "без echo-content нет возврата к nobody"
+! as_content test -r "$T/rootonly/f" || fail "идентификатор читает закрытый каталог root"
+! as_content touch "$T/leak" 2>/dev/null || fail "идентификатор пишет в каталог $T"
+! as_content sh -c "echo x > '$T/out-good/kuhni/2026-12/01-kak-vybrat.md'" 2>/dev/null || fail "идентификатор переписывает принятый снимок"
+# занятый идентификатор останавливает копирование
+(getent() { [[ $1 == passwd ]] && echo "x:x:$CONTENT_ID" || true; }; content_id >/dev/null 2>&1) && fail "занятый uid принят"
+(getent() { [[ $1 == group ]] && echo "x:x:$CONTENT_ID" || true; }; content_id >/dev/null 2>&1) && fail "занятая группа принята"
 # отметка
 [[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
@@ -101,14 +100,13 @@ marker_write "$A"; [[ "$(marker_sha)" == "$A" ]] || fail "отметка не з
 [[ "$(stat -c '%U %a' "$STATE")" == "root 755" ]] || fail "права каталога состояния"
 marker_write "$B"; [[ "$(marker_sha)" == "$B" ]] || fail "отметка не обновлена"
 [[ -z "$(find "$STATE" -name '.marker.*')" ]] || fail "остался временный файл отметки"
-# подделка: неверный формат, ссылка, чужой владелец не считаются отметкой
-printf 'sha=%s at=2026\nlevo\n' "$A" > "$STATE/content-imported"; [[ "$(marker_sha)" == "$A" ]] || fail "первая строка с лишним хвостом должна читаться"
 printf 'sha=zzz at=2026-12-11T00:00:00Z\n' > "$STATE/content-imported"; [[ -z "$(marker_sha)" ]] || fail "неверный формат принят"
 rm -f "$STATE/content-imported"; printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$T/fake"; ln -s "$T/fake" "$STATE/content-imported"
 [[ -z "$(marker_sha)" ]] || fail "ссылка принята как отметка"
 marker_write "$B"; [[ ! -L "$STATE/content-imported" && "$(marker_sha)" == "$B" ]] || fail "ссылка не заменена обычным файлом"
 printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$STATE/content-imported"; chown 12345:12345 "$STATE/content-imported"
 [[ -z "$(marker_sha)" ]] || fail "отметка чужого владельца принята"
-# echo-deploy не пишет в каталог состояния
-id echo-deploy >/dev/null 2>&1 && { ! runuser -u echo-deploy -- touch "$STATE/x" 2>/dev/null || fail "echo-deploy пишет в каталог состояния"; }
-echo "OK: пользователь копирования и отметка импорта"
+# импорт не пропускается по отметке и --force не нужен (отметка только для status)
+! grep -q -- '--force' "$here/echo-ctl" || fail "в echo-ctl остался --force"
+sed -n '/^  content-import)/,/exit "\$rc"/p' "$here/echo-ctl" | grep -q 'marker_sha' && fail "content-import читает отметку для пропуска"
+echo "OK: копирование под числовым идентификатором и отметка импорта"

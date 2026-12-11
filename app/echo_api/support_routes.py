@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, StrictStr
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access
@@ -40,8 +41,12 @@ def start(body: StartIn, request: Request, response: Response, admin: Admin = De
     client = db.get(Client, cid)
     if client is None:
         raise HTTPException(404, "not_found")
-    raw = sup.start_session(db, admin.user, client)
-    db.commit()
+    try:
+        raw = sup.start_session(db, admin.user, client)
+        db.commit()
+    except IntegrityError:  # параллельный вход того же админа: индекс допускает одну сессию
+        db.rollback()
+        raise HTTPException(409, "support_busy") from None
     put_cookie(response, sup.COOKIE, raw, settings, "/", int(sup.TTL.total_seconds()))
     return {"client": {"id": str(client.id), "name": client.name},
             "expires_in": int(sup.TTL.total_seconds())}

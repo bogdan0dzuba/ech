@@ -133,3 +133,64 @@ def test_new_start_closes_previous(web, db, gw, monkeypatch):
     left = db.scalars(select(SupportSession).where(SupportSession.ended_at.is_(None))).all()
     assert len(left) == 1 and left[0].expires_at - left[0].created_at == timedelta(minutes=30)
     assert now() < left[0].expires_at
+
+
+def test_taking_clients_section_stops_support_at_once(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-2")
+    admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    own = olga.get("/api/me").json()["client"]["id"]
+    assert olga.post("/api/support/start", json={"client_id": cid}, headers=H).status_code == 200
+    assert olga.get("/api/me").json()["client"]["id"] == cid
+    admin.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
+    me = olga.get("/api/me").json()  # раздел отнят: кабинет клиента больше не открывается
+    assert me["client"]["id"] == own and me["support"] is None
+    assert olga.get("/api/brief").status_code == 200 and olga.get("/api/articles").json() == []
+
+
+def test_logout_closes_support_session_on_server_and_journals(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    token = admin.cookies.get("echo_support")
+    admin.post("/auth/logout", headers=H)
+    db.expire_all()
+    assert db.scalar(select(SupportSession.ended_at)) is not None
+    ends = db.scalars(select(PlatformAuditLog.action).where(PlatformAuditLog.action == "support.end")).all()
+    assert ends == ["support.end"]
+    gw.info = y.YandexUser("1001", "ivan", "Иван")
+    sign_in(admin, "code-9")
+    admin.cookies.set("echo_support", token)  # сохраненный токен после нового входа не работает
+    own = admin.get("/api/me").json()
+    assert own["client"]["id"] != cid and own["support"] is None
+
+
+def test_logout_all_closes_support_session(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    admin.post("/api/support/start", json={"client_id": cid}, headers=H)
+    assert admin.post("/auth/logout-all", headers=H).status_code == 200
+    db.expire_all()
+    assert db.scalar(select(SupportSession.ended_at)) is not None
+    detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "support.end"))
+    assert detail["reason"] == "logout"
+
+
+def test_parallel_start_gives_409_not_500(web, db, gw, monkeypatch):
+    import threading
+
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    codes = []
+
+    def go():
+        c = TestClient(app, follow_redirects=False)
+        c.cookies.update(admin.cookies)
+        codes.append(c.post("/api/support/start", json={"client_id": cid}, headers=H).status_code)
+
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert set(codes) <= {200, 409} and 200 in codes, codes
+    db.expire_all()
+    assert len(db.scalars(select(SupportSession).where(SupportSession.ended_at.is_(None))).all()) == 1

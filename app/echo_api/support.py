@@ -11,14 +11,16 @@ from fastapi import HTTPException, Request
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from echo_api import access
 from echo_api import auth_service as svc
 from echo_api.models import AppUser, AuditLog, Client, PlatformAuditLog, SupportSession, now
 
 COOKIE = "echo_support"
 TTL = timedelta(minutes=30)
 ADMIN_ROLES = ("admin", "super_admin")
-# Разрешенные GET клиентского кабинета. Подключения, способы входа, Telegram и Вебмастер (токены клиента) не входят.
-ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/brief", "/api/articles", "/api/publishing")
+# Разрешенные GET клиентского кабинета (новый маршрут добавляется сюда осознанно).
+# Подключения, способы входа, Telegram и Вебмастер (токены клиента) не входят.
+ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/brief", "/api/articles")
 
 
 def start_session(db: Session, admin: AppUser, client: Client) -> str:
@@ -47,6 +49,8 @@ def active(db: Session, request: Request, user: AppUser | None) -> SupportSessio
     sess = db.scalar(select(SupportSession).where(SupportSession.token_hash == svc.hash_token(raw)))
     if sess is None or sess.admin_user_id != user.id or sess.ended_at is not None:
         return None
+    if user.platform_role != "super_admin" and "clients" not in access.sections_of(db, user):
+        return None  # раздел «Клиенты» отнят: доступ к кабинету клиента прекращается сразу, не через 30 минут
     if svc._aware(sess.expires_at) <= now():
         return None
     return sess
@@ -71,3 +75,16 @@ def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser
                             object_id=str(sess.client_id),
                             detail={"support_session_id": str(sess.id), "method": request.method, "route": template}))
     db.commit()
+
+
+def end_open(db: Session, admin_user_id) -> int:
+    """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта) и пишет support.end. Без commit."""
+    admin = db.get(AppUser, admin_user_id)
+    rows = db.scalars(select(SupportSession).where(SupportSession.admin_user_id == admin_user_id,
+                                                   SupportSession.ended_at.is_(None))).all()
+    for sess in rows:
+        sess.ended_at = now()
+        db.add(PlatformAuditLog(actor_user_id=admin_user_id, actor_role=admin.platform_role if admin else "admin",
+                                action="support.end", object_id=str(sess.client_id),
+                                detail={"support_session_id": str(sess.id), "reason": "logout"}))
+    return len(rows)

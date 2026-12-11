@@ -5,12 +5,13 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, StrictBool
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import connections, crypto
+from echo_api import support as support_mod
 from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -234,7 +235,13 @@ def _finish_link(request, query, nonce, db, settings, gateway) -> Response:
 
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request, db: Session = Depends(get_db)):
-    svc.end_session(db, request.cookies.get(SESSION_COOKIE))
+    raw = request.cookies.get(SESSION_COOKIE)
+    owner_id = None
+    if raw:
+        owner_id = db.scalar(select(UserSession.user_id).where(UserSession.token_hash == svc.hash_token(raw)))
+    if owner_id is not None:
+        support_mod.end_open(db, owner_id)  # режим поддержки закрывается на сервере, не только в браузере
+    svc.end_session(db, raw)  # commit тут же
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
@@ -247,6 +254,7 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
     if found is None:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    support_mod.end_open(db, found[0].id)
     ended = db.execute(delete(UserSession).where(UserSession.user_id == found[0].id)).rowcount
     db.commit()
     response = JSONResponse({"ended": ended})

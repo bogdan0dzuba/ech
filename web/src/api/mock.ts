@@ -43,6 +43,9 @@ import {
   type SignupAllowItem,
   type SignupMode,
   type SignupSettings,
+  type AuditEntry,
+  type AuditPage,
+  type AuditQuery,
   type AdminClientList,
 } from "./types";
 
@@ -638,6 +641,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.invites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
       state.invites = state.invites.filter((i) => i.id !== inviteId);
       save();
+    },
+    async listAudit(q: AuditQuery = {}): Promise<AuditPage> {
+      await delay(150);
+      const seed: AuditEntry[] = [
+        { id: "3", at: "2026-12-10T12:05:00Z", actor_role: "super_admin", actor_name: "Иван", action: "signup.mode", object_id: "signup_mode", detail: { before: "closed", after: "allowlist" } },
+        { id: "2", at: "2026-12-10T12:01:00Z", actor_role: "super_admin", actor_name: "Иван", action: "admin.grant", object_id: "demo", detail: { sections: ["articles", "clients"] } },
+        { id: "1", at: "2026-12-09T09:00:00Z", actor_role: "system", actor_name: null, action: "role.grant_super_admin", object_id: "demo", detail: {} },
+      ];
+      const all = seed.filter((e) => !q.action || e.action === q.action || e.action.startsWith(`${q.action}.`));
+      return { items: all, next_before: null };
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

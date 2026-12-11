@@ -1,0 +1,83 @@
+name: Beget API (только чтение)
+
+# Issue 249, решение 67, docs/BEGET-API.md. Проверка доступа к API хостинга и облака Beget и операции чтения.
+# Инфраструктуру не меняет: scripts/beget_api.py исполняет только операции класса read, остальные отклоняет до сети.
+# Запуск только вручную и только из main: gh workflow run beget-api.yml -f action=probe
+# Журналы публичного репозитория видны всем, поэтому скрипт печатает только сводку по белому списку полей.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "probe: авторизация обоих API и все операции чтения; op: одна операция чтения"
+        type: choice
+        options: [probe, op]
+        default: probe
+      op:
+        description: "операция чтения для action=op"
+        type: choice
+        default: cloud.vps_list
+        options:
+          - hosting.account
+          - hosting.domains
+          - hosting.subdomains
+          - hosting.dns
+          - hosting.sites
+          - hosting.backup_files
+          - hosting.backup_mysql
+          - hosting.backup_log
+          - hosting.cron
+          - hosting.mysql
+          - hosting.ftp
+          - hosting.mail
+          - hosting.load_sites
+          - hosting.load_db
+          - cloud.vps_list
+          - cloud.vps_history
+          - cloud.vps_backups
+          - cloud.vps_snapshots
+          - cloud.vps_ssh_keys
+          - cloud.stat_cpu
+          - cloud.stat_memory
+          - cloud.stat_disk_usage
+          - cloud.stat_load
+          - cloud.stat_network
+          - cloud.services
+          - cloud.s3_quota
+
+permissions: {}
+
+concurrency:
+  group: beget-api
+  cancel-in-progress: false
+
+jobs:
+  read:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Без сторонних действий: в задании секреты Beget. Коммит берется напрямую из GitHub по GITHUB_SHA.
+      - name: Коммит из GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::получен не тот коммит"; exit 1; }
+      - name: Тесты скрипта (без секретов)
+        run: python3 -I -m unittest discover -s scripts -p 'test_beget_api.py' -q
+      - name: Beget API, ${{ inputs.action }}
+        env:
+          BEGET_API_LOGIN: ${{ secrets.BEGET_API_LOGIN }}
+          BEGET_LOGIN: ${{ secrets.BEGET_LOGIN }}
+          BEGET_API_PASSWORD: ${{ secrets.BEGET_API_PASSWORD }}
+          BEGET_CLOUD_PASSWORD: ${{ secrets.BEGET_CLOUD_PASSWORD }}
+          ACTION: ${{ inputs.action }}
+          OP: ${{ inputs.op }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/beget_api.py --action "$ACTION" --op "$OP" --summary-md "$GITHUB_STEP_SUMMARY"

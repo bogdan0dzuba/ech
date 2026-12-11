@@ -1,0 +1,32 @@
+name: Beget API, тесты
+
+# Тесты клиентов Beget API на заглушках, без секретов и без сети к Beget (docs/BEGET-API.md).
+on:
+  pull_request:
+    paths:
+      - 'scripts/beget_*.py'
+      - 'scripts/test_beget_*.py'
+      - '.github/workflows/beget-api.yml'
+      - '.github/workflows/beget-api-ci.yml'
+      - '.github/workflows/dns.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Тесты beget_api и beget_dns
+        run: |
+          python3 -I -m unittest discover -s scripts -p 'test_beget_api.py' -v
+          python3 -I -m unittest discover -s scripts -p 'test_beget_dns.py' -q
+      - name: Список чтения в workflow совпадает с реестром
+        run: |
+          want=$(python3 -I scripts/beget_api.py --action matrix | awk -F'\t' '$3=="read"{print $1}' | sort)
+          have=$(sed -n '/^        options:$/,/^$/p' .github/workflows/beget-api.yml | sed -n 's/^          - //p' | sort)
+          [ "$want" = "$have" ] || { echo "::error::список op в beget-api.yml не совпадает с реестром READ"; diff <(echo "$want") <(echo "$have"); exit 1; }

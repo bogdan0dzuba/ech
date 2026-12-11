@@ -228,19 +228,35 @@ SQL
       200) vs=$(xml_of Status "$vbody"); case "$vs" in Enabled|Suspended) ;; "") if [[ "$vbody" == *"<Status>"* ]]; then vs="нет данных (неожиданный ответ)"; else vs=off; fi ;; *) vs="нет данных (неожиданный ответ)" ;; esac ;;
       *) vs="нет данных (код $vcode $(xml_of Code "$vbody"))" ;;
     esac
+    lfull=0
     q=$(s3q object-lock); lcode=${q##*$'\n'}; lbody=${q%$'\n'*}
     case "$lcode" in
-      200) lk=$(xml_of ObjectLockEnabled "$lbody"); case "$lk" in Enabled) lk="Enabled режим=$(xml_of Mode "$lbody") дней=$(xml_of Days "$lbody")" ;; "") if [[ "$lbody" == *"<ObjectLockEnabled>"* ]]; then lk="нет данных (неожиданный ответ)"; else lk=off; fi ;; *) lk="нет данных (неожиданный ответ)" ;; esac ;;
+      200) lk=$(xml_of ObjectLockEnabled "$lbody")
+        case "$lk" in
+          Enabled)
+            lmode=$(xml_of Mode "$lbody"); ldays=$(xml_of Days "$lbody"); lyears=$(xml_of Years "$lbody")
+            lk="Enabled режим=${lmode:-нет} дней=${ldays:-0} лет=${lyears:-0}"
+            # полная защита только COMPLIANCE со сроком по умолчанию: без правила объекты кладутся без срока, GOVERNANCE снимает ключ с BypassGovernanceRetention
+            if [[ "$lmode" == COMPLIANCE && ( "$ldays" =~ ^[1-9][0-9]*$ || "$lyears" =~ ^[1-9][0-9]*$ ) ]]; then lfull=1; fi ;;
+          "") if [[ "$lbody" == *"<ObjectLockEnabled>"* ]]; then lk="нет данных (неожиданный ответ)"; else lk=off; fi ;;
+          *) lk="нет данных (неожиданный ответ)" ;;
+        esac ;;
       404) [[ "$(xml_of Code "$lbody")" == ObjectLockConfigurationNotFoundError ]] && lk=off || lk="нет данных (код 404 $(xml_of Code "$lbody"))" ;;
       *) lk="нет данных (код $lcode $(xml_of Code "$lbody"))" ;;
     esac
-    printf '%s versioning=%s lock=%s\n' "$(date -u +%FT%TZ)" "${vs// /_}" "${lk// /_}" > "$DIR/protect.tmp"
+    if (( lfull )); then level=full
+    elif [[ "$lk" == Enabled* || "$vs" == Enabled ]]; then level=partial
+    elif [[ "$vs" == *"нет данных"* || "$lk" == *"нет данных"* ]]; then level=nodata
+    else level=none; fi
+    printf '%s level=%s versioning=%s lock=%s\n' "$(date -u +%FT%TZ)" "$level" "${vs// /_}" "${lk// /_}" > "$DIR/protect.tmp"
     mv -T "$DIR/protect.tmp" "$DIR/protect"
-    log "защита от удаления: версионирование: $vs; блокировка объектов: $lk"
-    if [[ "$lk" == Enabled* ]]; then log "защита есть: блокировка объектов включена (срок и режим выше)"; exit 0; fi
-    if [[ "$vs" == Enabled ]]; then log "ЧАСТИЧНАЯ защита: версионирование включено, случайное удаление и ошибка ротации обратимы, но ключ с правом удалять версии может стереть и их; полная защита: блокировка объектов или отдельный ключ без этого права"; exit 2; fi
-    if [[ "$vs" == *"нет данных"* || "$lk" == *"нет данных"* ]]; then log "нет данных: хранилище не ответило о защите (возможно, не поддерживает), считать копии НЕ защищенными"; exit 3; fi
-    log "ВНИМАНИЕ: защиты от удаления нет: взлом сервера означает потерю копий (решение 22)"; exit 1 ;;
+    log "защита от удаления: версионирование: $vs; блокировка объектов: $lk; уровень: $level"
+    case "$level" in
+      full) log "защита есть: блокировка объектов COMPLIANCE со сроком по умолчанию"; exit 0 ;;
+      partial) log "ЧАСТИЧНАЯ защита: версионирование без блокировки, либо блокировка без срока по умолчанию или в режиме GOVERNANCE (ключ с правом обхода или удаления версий сотрет копии); полная защита: COMPLIANCE со сроком по умолчанию или отдельный ключ без права удаления"; exit 2 ;;
+      nodata) log "нет данных: хранилище не ответило о защите (возможно, не поддерживает), считать копии НЕ защищенными"; exit 3 ;;
+      *) log "ВНИМАНИЕ: защиты от удаления нет: взлом сервера означает потерю копий (решение 22)"; exit 1 ;;
+    esac ;;
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
     restore_into "$2" "$3" "$4"

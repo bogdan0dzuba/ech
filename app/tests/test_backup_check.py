@@ -91,3 +91,26 @@ def test_audit_contact_is_checked(db, monkeypatch, capsys):
     monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
     code, out = run_main(monkeypatch, capsys)
     assert code == 1 and "audit_contact: проверено 1, нечитаемых 1" in out
+
+
+def test_bad_key_on_empty_db_is_key_error(db, monkeypatch, capsys):
+    monkeypatch.setenv("TOKEN_ENC_KEY", "not a key")
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 2, out
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", "битый")
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 2, out
+
+
+def test_check_failure_is_not_unreadable(monkeypatch, capsys):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)
+    bad = sessionmaker(create_engine("postgresql+psycopg://nobody:SECRETPW@127.0.0.1:5432/nope"))
+    monkeypatch.setattr(backup_check, "session_factory", lambda: bad)
+    code = backup_check.main()
+    out = capsys.readouterr().out
+    assert code == 3 and "проверка не выполнена (OperationalError)" in out
+    assert "SECRETPW" not in out and "nobody" not in out

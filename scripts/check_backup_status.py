@@ -65,14 +65,19 @@ def evaluate(text, now=None):
             fail(f"{title}: отметка из будущего")
         else:
             msgs.append(f"ok: {title}: {(now - t) // 3600} ч назад")
+    nodata = 0
     for key, title in (("restore-verified", "проверка восстановления"), ("key-confirmed", "подтверждение ключа age")):
         v = d.get(key)
         if v is None or v == "нет" or iso_epoch(v) is None:
             fail(f"{title}: нет отметки")
         elif "(для текущего ключа: нет)" in v:
             fail(f"{title}: отметка относится к прежнему ключу age (gate откажет миграциям): нужен selftest и подтверждение ключа")
+        elif "(для текущего ключа: да)" in v:
+            msgs.append(f"ok: {title}: есть, для текущего ключа")
         else:
-            msgs.append(f"ok: {title}: есть")
+            # закрыто по умолчанию: старый echo-ctl признака не печатает, и без него нельзя утверждать, что отметка для текущего ключа
+            nodata += 1
+            msgs.append(f"нет данных: {title}: на сервере echo-ctl без признака «для текущего ключа» (нужно системное обновление)")
     timer = d.get("timer")
     if timer == "active":
         msgs.append("ok: таймер копий active")
@@ -83,12 +88,13 @@ def evaluate(text, now=None):
     if prot is None or prot == "нет":
         msgs.append("заметка: защита копий от удаления не проверялась (Запуск API, действие backup-protect)")
     else:
-        m = re.search(r"lock=(\S+)", prot)
-        if m and m.group(1).startswith("Enabled"):
-            msgs.append("ok: блокировка объектов в хранилище включена")
+        m = re.search(r"\blevel=(full|partial|none|nodata)\b", prot)
+        if m and m.group(1) == "full":
+            msgs.append("ok: блокировка объектов COMPLIANCE со сроком по умолчанию")
         else:
-            msgs.append("заметка: полной защиты от удаления нет (" + re.sub(r"^\S+ ", "", prot)[:80] + "), решение 22")
-    return (1 if bad else 0), msgs
+            lvl = {"partial": "частичная", "none": "нет", "nodata": "нет данных"}.get(m.group(1) if m else "", "нет данных")
+            msgs.append(f"заметка: полной защиты от удаления нет (уровень: {lvl}), решение 22")
+    return (1 if bad else (2 if nodata else 0)), msgs
 
 
 def main():

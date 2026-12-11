@@ -32,12 +32,24 @@ run() {  # run ОЖИДАЕМЫЙ_КОД ПРОВЕРОЧНОЕ_ИМЯ  (сце�
   [[ $rc == "$want" ]] || { cat "$T/err" >&2; fail "$name: код $rc, ожидался $want"; }
 }
 printf 'versioning=200|%s\nobject-lock=404|%s\n' "$VER_OFF" "$LOCK_NONE" > "$T/scn"
-run 1 "защиты нет"; grep -q 'versioning=off lock=off' "$T/dir/protect" || fail "отметка protect не записана: $(cat "$T/dir/protect")"
+run 1 "защиты нет"; grep -q 'level=none versioning=off lock=off' "$T/dir/protect" || fail "отметка protect не записана: $(cat "$T/dir/protect")"
 printf 'versioning=200|%s\nobject-lock=404|%s\n' "$VER_ON" "$LOCK_NONE" > "$T/scn"
-run 2 "версионирование без блокировки"; grep -q 'versioning=Enabled lock=off' "$T/dir/protect" || fail "versioning=Enabled не записано"
+run 2 "версионирование без блокировки"; grep -q 'level=partial versioning=Enabled lock=off' "$T/dir/protect" || fail "versioning=Enabled не записано"
 grep -q 'ЧАСТИЧНАЯ' "$T/err" || fail "нет предупреждения о частичной защите"
 printf 'versioning=200|%s\nobject-lock=200|%s\n' "$VER_ON" "$LOCK_ON" > "$T/scn"
-run 0 "блокировка включена"; grep -q 'lock=Enabled_режим=COMPLIANCE_дней=30' "$T/dir/protect" || fail "параметры блокировки не записаны: $(cat "$T/dir/protect")"
+run 0 "блокировка включена"; grep -q 'level=full .*lock=Enabled_режим=COMPLIANCE_дней=30_лет=0' "$T/dir/protect" || fail "параметры блокировки не записаны: $(cat "$T/dir/protect")"
+# приемка PR 269 («сломай»): блокировка без срока по умолчанию и GOVERNANCE НЕ полная защита (ключ сервера их снимает или объекты без срока)
+LOCK_NORULE='<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>'
+LOCK_GOV='<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>30</Days></DefaultRetention></Rule></ObjectLockConfiguration>'
+LOCK_YEARS='<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Years>1</Years></DefaultRetention></Rule></ObjectLockConfiguration>'
+LOCK_ZERO='<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>0</Days></DefaultRetention></Rule></ObjectLockConfiguration>'
+for c in "$LOCK_NORULE" "$LOCK_GOV" "$LOCK_ZERO"; do
+  printf 'versioning=200|%s\nobject-lock=200|%s\n' "$VER_OFF" "$c" > "$T/scn"
+  run 2 "блокировка не полная"; grep -q 'level=partial' "$T/dir/protect" || fail "level=partial не записан: $(cat "$T/dir/protect")"
+  grep -q 'ЧАСТИЧНАЯ' "$T/err" || fail "нет предупреждения о частичной защите"
+done
+printf 'versioning=200|%s\nobject-lock=200|%s\n' "$VER_OFF" "$LOCK_YEARS" > "$T/scn"
+run 0 "COMPLIANCE со сроком в годах"; grep -q 'level=full' "$T/dir/protect" || fail "срок в годах не засчитан"
 printf 'versioning=501|<Error><Code>NotImplemented</Code></Error>\nobject-lock=501|<Error><Code>NotImplemented</Code></Error>\n' > "$T/scn"
 run 3 "хранилище не поддерживает"; grep -q 'NotImplemented' "$T/err" || fail "код ошибки хранилища не показан"
 grep -q 'считать копии НЕ защищенными' "$T/err" || fail "«нет данных» не превращено в предупреждение"

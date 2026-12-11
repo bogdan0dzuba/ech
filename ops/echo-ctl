@@ -134,13 +134,14 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
 restored_db_name() {  # имя восстановленной базы (echo-backup restore): не боевая и не служебная
   [[ "${1:-}" =~ ^[a-z][a-z0-9_]{2,40}$ && "$1" != echo && "$1" != postgres && "$1" != template* ]] || die "недопустимое имя базы для проверки"
 }
-token_env() {  # печатает строки KEY=значение (только TOKEN_ENC_KEY и TOKEN_ENC_KEY_PREV) из token.env, остальное и неверный вид отвергает
-  local f=${TOKEN_ENV_FILE:-$ETC/token.env} line n=0
+load_token_env() {  # load_token_env ФАЙЛ: заполняет массив TENV строками TOKEN_ENC_KEY/TOKEN_ENC_KEY_PREV; любая другая строка = die (вызывать БЕЗ подоболочки)
+  local f=$1 line n=0
+  TENV=()
   [[ -f $f && ! -L $f ]] || die "нет $f"
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == \#* ]] && continue
-    [[ "$line" =~ ^(TOKEN_ENC_KEY|TOKEN_ENC_KEY_PREV)=[A-Za-z0-9_+/=-]{43,88}$ ]] || die "token.env: строка неожиданного вида"
-    printf '%s\n' "$line"; n=$((n+1))
+    [[ "$line" =~ ^(TOKEN_ENC_KEY|TOKEN_ENC_KEY_PREV)=[A-Za-z0-9_+/=-]{43,88}$ ]] || die "token.env: строка неожиданного вида (проверка остановлена, ключи не используются)"
+    TENV+=("$line"); n=$((n+1))
   done < "$f"
   (( n >= 1 )) || die "в token.env нет TOKEN_ENC_KEY"
 }
@@ -167,7 +168,7 @@ case "$cmd" in
     echo "== копии"
     cur_rc=""   # отпечаток ТЕКУЩЕГО публичного ключа age: сравнивается с отметками, сам не печатается (Issue 180)
     if [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]]; then
-      cur_rc=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ETC/backup.env" | head -n 1 | tr -d '\n' | sha256sum | cut -c1-16)
+      cur_rc=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ETC/backup.env" | tail -n 1 | tr -d '\n' | sha256sum | cut -c1-16)
     fi
     for f in last-ok remote-ok restore-verified key-confirmed protect; do
       if [[ -f $BKDIR/$f ]]; then
@@ -315,13 +316,14 @@ case "$cmd" in
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] || die "базы $rdb нет (сначала echo-backup restore)"
     url=$(db_url); url="${url%/echo}/$rdb"
-    tenv=(); while IFS= read -r l; do tenv+=("$l"); done < <(token_env)
+    load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
     # Только чтение (транзакция READ ONLY в самом модуле), значения не печатаются. Вывод в файл: обрыв SSH не должен оборвать отчет.
     out=$(mktemp); trap 'rm -f -- "$out"' EXIT
+    trap '' PIPE   # обрыв SSH не должен гасить отчет и запись в журнал
     rc=0
     # Ключ и пароль только в окружении процесса (export в подоболочке), не в аргументах: список процессов читают все пользователи.
     ( export DATABASE_URL="$url" PYTHONPATH="$api" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo
-      for l in "${tenv[@]}"; do export "${l?}"; done
+      for l in "${TENV[@]}"; do export "${l?}"; done
       exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$api" "$VENVS/$vid/bin/python" -m echo_api.backup_check ) >"$out" 2>&1 || rc=$?
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"

@@ -9,8 +9,8 @@ import check_backup_status as C  # noqa: E402
 NOW = 1_765_500_000  # любая фиксированная отметка
 
 
-def status(last=NOW - 3600, remote=NOW - 3600, restore="2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000",
-           key="2026-12-09T14:58:00Z key=confirmed", timer="active"):
+def status(last=NOW - 3600, remote=NOW - 3600, restore="2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000 (для текущего ключа: да)",
+           key="2026-12-09T14:58:00Z key=confirmed (для текущего ключа: да)", timer="active"):
     def row(name, v):
         return f"{name}: {v}" if v is not None else f"{name}: нет"
     return "\n".join([
@@ -57,18 +57,23 @@ class Check(unittest.TestCase):
         self.assertEqual(C.evaluate(status(last=None).replace("last-ok: нет", "last-ok: abc"), NOW)[0], 1)
         self.assertEqual(C.evaluate(status(restore="вчера"), NOW)[0], 1)
 
-    def test_old_key_marks_fail_but_missing_suffix_does_not(self):
-        # новый echo-ctl: «(для текущего ключа: нет)» = сбой; сервер со старым echo-ctl суффикса не печатает: не сбой
+    def test_old_key_marks_fail_and_missing_suffix_is_no_data(self):
+        # новый echo-ctl: «(для текущего ключа: нет)» = сбой; сервер со старым echo-ctl суффикса не печатает: нет данных (2)
         r = "2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000"
         k = "2026-12-09T14:58:00Z key=confirmed"
         self.assertEqual(C.evaluate(status(restore=r + " (для текущего ключа: да)", key=k + " (для текущего ключа: да)"), NOW)[0], 0)
+        # без признака (старый echo-ctl): закрыто по умолчанию, нет данных (2), не успех
+        self.assertEqual(C.evaluate(status(restore=r, key=k), NOW)[0], 2)
         self.assertEqual(C.evaluate(status(restore=r + " (для текущего ключа: нет)"), NOW)[0], 1)
         self.assertEqual(C.evaluate(status(key=k + " (для текущего ключа: нет)"), NOW)[0], 1)
 
     def test_protect_is_note_not_failure(self):
         base = status()
-        for extra, expect in (("", "не проверялась"), ("protect: 2026-12-11T10:00:00Z versioning=off lock=off", "полной защиты"),
-                              ("protect: 2026-12-11T10:00:00Z versioning=Enabled lock=Enabled_режим=COMPLIANCE", "блокировка объектов в хранилище включена")):
+        for extra, expect in (("", "не проверялась"), ("protect: 2026-12-11T10:00:00Z level=none versioning=off lock=off", "полной защиты"),
+                              ("protect: 2026-12-11T10:00:00Z level=partial versioning=off lock=Enabled_режим=нет_дней=0_лет=0", "уровень: частичная"),
+                              ("protect: 2026-12-11T10:00:00Z level=partial versioning=Enabled lock=Enabled_режим=GOVERNANCE_дней=30_лет=0", "уровень: частичная"),
+                              ("protect: 2026-12-11T10:00:00Z versioning=Enabled lock=Enabled_режим=COMPLIANCE", "уровень: нет данных"),
+                              ("protect: 2026-12-11T10:00:00Z level=full versioning=off lock=Enabled_режим=COMPLIANCE_дней=30_лет=0", "COMPLIANCE со сроком")):
             txt = base.replace("timer: active", extra + "\ntimer: active")
             code, msgs = C.evaluate(txt, NOW)
             self.assertEqual(code, 0, msgs)

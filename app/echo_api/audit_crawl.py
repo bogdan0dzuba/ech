@@ -336,7 +336,7 @@ def default_fetch(first_host, resolver=site_probe.resolve, connector=site_probe.
     return fetch
 
 
-_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789:_-")
+_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:_-")  # только ASCII: lower() у İ меняет длину строки
 _SPACE = frozenset(" \t\r\n\f\v\ufeff\xa0")
 
 
@@ -350,21 +350,20 @@ def _skip_space(text, pos, limit=200):
 def iter_locs(text, limit):
     """Содержимое тегов <loc> (с префиксом пространства имен и CDATA) без регулярных выражений: каждый шаг ограничен по
     длине, поэтому время растет линейно с размером карты (приемка PR 273: шаблон с `\\s*` подряд дал квадратичный рост)."""
-    low = text.lower()
     pos, found = 0, 0
     while found < limit:
-        i = low.find("<", pos)
+        i = text.find("<", pos)
         if i < 0:
             return
         pos = i + 1
         j = pos
-        while j < len(low) and j - pos < 24 and low[j] in _NAME_CHARS:
+        while j < len(text) and j - pos < 24 and text[j] in _NAME_CHARS:
             j += 1
-        name = low[pos:j]
+        name = text[pos:j].lower()
         if not (name == "loc" or name.endswith(":loc")):
             continue
-        gt = low.find(">", j, j + 101)
-        if gt < 0 or (gt > j and low[j] not in _SPACE) or "<" in low[j:gt]:
+        gt = text.find(">", j, j + 101)
+        if gt < 0 or (gt > j and text[j] not in _SPACE) or "<" in text[j:gt]:
             continue
         k = _skip_space(text, gt + 1)
         if text.startswith("<![CDATA[", k):

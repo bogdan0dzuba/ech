@@ -341,3 +341,8 @@ def test_sitemap_whitespace_around_loc_is_linear_and_still_parsed():
         "https://a.ru/x", "https://a.ru/y"]
     assert list(ac.iter_locs("<loc>" + "x" * 5000 + "</loc>", 10))[0] == "x" * 2048  # одна запись не длиннее 2048 знаков
     assert len(list(ac.iter_locs("<loc>a</loc>" * 100, 7))) == 7
+
+
+def test_sitemap_with_non_ascii_capitals_keeps_indexes_aligned():
+    text = "İİİİİİİİİİ<loc>https://a.ru/x</loc>ΣΣ<LOC>https://a.ru/y</LOC>"  # lower() у İ удлиняет строку: сдвиг индексов
+    assert list(ac.iter_locs(text, 10)) == ["https://a.ru/x", "https://a.ru/y"]

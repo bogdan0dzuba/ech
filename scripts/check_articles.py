@@ -328,7 +328,7 @@ def brief_channels(brief: str) -> set:
 # Адреса ссылок в markdown и HTML (Issue #234): разрешены http(s), относительные и «#»; javascript:, data:, vbscript: и
 # любая другая схема это ошибка (ссылка попала бы на сайт клиента), mailto: и tel: это список проверяющему (контакты только из брифа)
 _LINK_PATTERNS = [
-    re.compile(r"!?\[[^\]\n]*\]\(\s*<?([^)\s>]*(?:\s[^)]*)?)"),     # [текст](адрес "заголовок"), ![alt](адрес)
+    re.compile(r"\]\(\s*<?([^)\s>]*(?:\s[^)]*)?)"),                 # ...](адрес "заголовок"): с любыми вложенными скобками в тексте
     re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*<?(\S+)"),                # [метка]: адрес
     re.compile(r"<([a-zA-Z][a-zA-Z0-9+.-]*:[^<>\s]*)>"),                 # <схема:адрес>
     re.compile(r"""\b(?:href|src|action|formaction|xlink:href|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I),
@@ -349,7 +349,7 @@ def link_scheme(target: str) -> str | None:
     """Схема адреса после того, как ее разберет браузер: без пробелов и управляющих символов, с мнимыми сущностями и %-кодами."""
     t = target.strip()
     for _ in range(3):  # двойное кодирование
-        n = html.unescape(t)
+        n = re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", html.unescape(t))  # экранирование markdown: javascript\: это javascript:
         n = re.sub(r"%([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), n)
         if n == t:
             break

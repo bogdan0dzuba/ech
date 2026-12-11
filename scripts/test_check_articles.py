@@ -331,6 +331,7 @@ class LinkSchemes(Base):
         "[клик](javascript:alert(1))", "[клик](JaVaScRiPt:alert(1))", "[клик]( data:text/html;base64,AAAA )",
         "[клик](vbscript:msgbox)", "[клик](java&#x73;cript:alert(1))", "[клик](java%73cript:alert(1))",
         "[клик](&#106;avascript:alert(1))", "[клик](ja\tvascript:alert(1))", "[клик](<javascript:alert(1)>)",
+        "[клик](javascript\\:alert(1))", "[а [б]](javascript:alert(1))", "![а [б]](data:text/html;base64,AAAA)",
         "[клик][м]\n\n[м]: javascript:alert(1)", "<javascript:alert(1)>", "![к](data:image/svg+xml;base64,AAAA)",
         '<a href="javascript:alert(1)">клик</a>', "<a href='JAVASCRIPT:alert(1)'>клик</a>", "<a href=javascript:alert(1)>клик</a>",
         '<img src="data:image/gif;base64,AAAA">', "[файл](file:///etc/passwd)",

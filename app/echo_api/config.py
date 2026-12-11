@@ -36,6 +36,10 @@ class Settings:
     owner_login_source: str = ""  # env (переменная на сервере) | code (OWNER_YANDEX_LOGIN_SHA256) | off
     email_login: bool = True  # вход по коду из письма (решение 50): работает, когда настроен Postbox; off выключает
     api_origin: str = "https://api.echo-ai.tech"  # адрес API для webhook бота уведомлений Telegram (решение 51)
+    # бесплатный аудит с лендинга (решение 59): страницы, которым разрешен CORS открытого адреса /public/audit
+    audit_origins: tuple = ("https://echo-ai.tech", "https://www.echo-ai.tech")
+    # версия текста согласия на контакт; пусто = сбор контактов выключен (текст согласия утверждает юрист)
+    audit_consent_version: str = ""
 
 
 def get_settings() -> Settings:
@@ -50,6 +54,9 @@ def get_settings() -> Settings:
     version = os.getenv("ECHO_CONSENT_VERSION", "2026-12-08").strip()
     if not version or len(version) > 32 or "|" in version:
         raise ValueError("ECHO_CONSENT_VERSION: от 1 до 32 символов, без символа |")
+    audit_version = os.getenv("ECHO_AUDIT_CONSENT_VERSION", "").strip()
+    if len(audit_version) > 32 or "|" in audit_version:
+        raise ValueError("ECHO_AUDIT_CONSENT_VERSION: до 32 символов, без символа |")
     return Settings(
         app_origin=os.getenv("ECHO_APP_ORIGIN", "https://app.echo-ai.tech").rstrip("/"),
         cookie_secure=os.getenv("ECHO_COOKIE_SECURE", "1") != "0",
@@ -62,4 +69,10 @@ def get_settings() -> Settings:
         owner_login_source="off" if env_owner == OWNER_OFF else "env" if env_owner else "code",
         email_login=os.getenv("ECHO_EMAIL_LOGIN", "on").strip().lower() != "off",
         api_origin=os.getenv("ECHO_API_ORIGIN", "https://api.echo-ai.tech").strip().rstrip("/"),
+        audit_origins=tuple(
+            x.strip().rstrip("/")
+            for x in os.getenv("ECHO_AUDIT_ORIGINS", "https://echo-ai.tech,https://www.echo-ai.tech").split(",")
+            if x.strip()
+        ),
+        audit_consent_version=audit_version,
     )

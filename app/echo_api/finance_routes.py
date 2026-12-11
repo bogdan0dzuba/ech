@@ -7,7 +7,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, StrictInt, StrictStr
-from sqlalchemy import select, update
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -192,7 +192,10 @@ def reject(import_id: str, admin: Admin = Depends(require_finance), db: Session 
     if imp.status == "rejected":
         raise HTTPException(409, "already_rejected")
     removed = db.execute(update(FinTransaction).where(
-        FinTransaction.import_id == imp.id, FinTransaction.deleted_at.is_(None)).values(deleted_at=now())).rowcount
+        FinTransaction.import_id == imp.id, FinTransaction.deleted_at.is_(None)).values(
+            deleted_at=now(), dedup_key=func.concat("del:", cast(FinTransaction.id, String)))).rowcount
+    # ключи освобождаются: исправленный файл можно загрузить снова (уникальность полная, миграции расширяющие)
+    imp.sha256 = "rejected:" + imp.id.hex
     imp.status = "rejected"
     access.audit(db, admin.user, "finance.import_reject", imp.id, rows_removed=removed)
     db.commit()

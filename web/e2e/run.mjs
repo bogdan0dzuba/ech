@@ -28,7 +28,8 @@ async function shot(page, name) {
 }
 
 export async function walk(label, contextOpts, scenarios) {
-  const browser = await chromium.launch();
+  // E2E_CHANNEL=chrome: браузер Chrome, уже стоящий в образе runner (в CI), без загрузки Chromium и apt-зависимостей. Без переменной: Chromium Playwright.
+  const browser = await chromium.launch(process.env.E2E_CHANNEL ? { channel: process.env.E2E_CHANNEL } : {});
   try {
     for (const [name, fn] of Object.entries(scenarios)) {
       const ctx = await browser.newContext(contextOpts);

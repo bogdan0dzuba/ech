@@ -1,9 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { Api } from "../api/types";
 import { createMockApi } from "../api/mock";
 import { ApiProvider } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import ArticleView from "./ArticleView";
 
 function memoryStorage(): Storage {
@@ -11,8 +13,9 @@ function memoryStorage(): Storage {
   return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
 }
 
-function setup() {
-  const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+function setup(wrap?: (api: Api) => Api) {
+  const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+  const api = wrap ? wrap(base) : base;
   render(
     <ApiProvider api={api}>
       <MemoryRouter initialEntries={["/articles/a1"]}>
@@ -42,5 +45,35 @@ describe("статья на утверждение", () => {
     await userEvent.click(screen.getByRole("button", { name: "Попросить правки" }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить правки" }));
     expect(screen.getByRole("alert").textContent).toContain("комментарий");
+  });
+
+  it("решение уходит с версией текста из карточки", async () => {
+    const calls: unknown[] = [];
+    setup((api) => ({ ...api, decideArticle: vi.fn(async (id, d) => { calls.push(d); return api.decideArticle(id, d); }) }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
+    await screen.findAllByText("Утверждена");
+    expect(calls).toEqual([{ decision: "approve", content_sha256: "mock-a1-v1" }]);
+  });
+
+  it("устаревшая версия: сообщение и перезагрузка карточки", async () => {
+    let first = true;
+    setup((api) => ({
+      ...api,
+      decideArticle: async (id, d) => {
+        if (first) { first = false; throw new ApiRequestError("stale_version", 409); }
+        return api.decideArticle(id, d);
+      },
+    }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
+    expect((await screen.findByText(/Текст изменился/)).textContent).toContain("Текст изменился");
+    expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy(); // карточка осталась на решении
+  });
+
+  it("мок отклоняет решение по чужой версии", async () => {
+    const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+    await api.me();
+    await expect(api.decideArticle("a1", { decision: "approve", content_sha256: "old" })).rejects.toMatchObject({ code: "stale_version" });
   });
 });

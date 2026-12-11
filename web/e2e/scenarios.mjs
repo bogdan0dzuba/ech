@@ -398,9 +398,9 @@ export const scenarios = {
     check(true, "ключ удален после подтверждения");
   },
 
-  async adminReauth({ page, check, go, noYo, shot }) {
+  async adminReauth({ page, check, go, start, noYo, shot }) {
     // Изменения без свежего входа: плашка и кнопка входа через обычный вход кабинета
-    await go("/?mock=admin&mock_login=1&mock_reauth=1");
+    await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/ai-keys");
     await page.getByText("Для изменения ключей войдите заново.").first().waitFor();
     check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
@@ -493,9 +493,9 @@ export const scenarios = {
     await shot("25-admin-team-signup");
   },
 
-  async adminTeamReauth({ page, check, go, noYo, shot }) {
+  async adminTeamReauth({ page, check, go, start, noYo, shot }) {
     // Без свежего входа: плашка, а изменения дают reauth_required
-    await go("/?mock=admin&mock_login=1&mock_reauth=1");
+    await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/team");
     await page.getByText("Чтобы менять, войдите заново.").first().waitFor();
     check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
@@ -541,8 +541,8 @@ export const scenarios = {
     await shot("27-admin-staff-keys");
     // разделы, которые суперадмин не открыл: нет пункта «Финансы», прямой заход показывает «Раздел закрыт»
     await go("/admin");
-    await page.getByRole("heading", { name: "Ключи ИИ" }).waitFor();
-    check(page.url().endsWith("/admin/ai-keys"), "индекс /admin ведет на первый открытый раздел");
+    await page.getByRole("heading", { name: "Клиенты" }).waitFor();
+    check(page.url().endsWith("/admin/clients"), "индекс /admin ведет на первый открытый раздел");
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const menu = isMobile ? page.getByRole("dialog") : page.locator(".side");
     check((await menu.getByRole("link", { name: "Финансы" }).count()) === 0, "админ не видит «Финансы»");
@@ -639,7 +639,7 @@ export const scenarios = {
     await go("/admin/users");
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     await go("/admin/neizvestno");
-    await page.getByRole("heading", { name: "Финансы" }).waitFor();
+    await page.getByRole("heading", { name: "Клиенты" }).waitFor();
   },
 
   async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -750,8 +750,8 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Добавить бота" }).waitFor();
   },
 
-  async adminNotifyBotReauth({ page, check, go, noYo, shot }) {
-    await go("/?mock=admin&mock_login=1&mock_reauth=1");
+  async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
+    await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");
     await page.getByText("Для изменения токена войдите заново.").first().waitFor();
     await noYo("повторный вход для бота");

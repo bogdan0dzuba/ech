@@ -1,0 +1,22 @@
+{
+  "id": "telegram-2024-04-25-recommended",
+  "platform": "telegram",
+  "category": "discover",
+  "event_date": "2024-04-25",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Telegram расширил рекомендации каналов",
+  "summary": "Пользователи получили подборку каналов по темам уже читаемых каналов.",
+  "echo_advice": "Сравнивать источники подписок, насколько они доступны в статистике, и удержание аудитории. Не обещать включение в рекомендации.",
+  "source_url": "https://telegram.org/blog/my-profile-and-15-more",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "date_basis": "Дата официального сообщения Telegram; часовой пояс не уточнен.",
+  "what_to_measure": "Органические подписки, удержание аудитории; источники подписок, если доступны",
+  "interpretation_limit": "Наличие механизма не гарантирует показ конкретного канала.",
+  "audience": "Владельцы публичных каналов",
+  "guide_id": "content",
+  "published_at": "2026-12-12"
+}

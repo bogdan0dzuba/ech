@@ -1,0 +1,22 @@
+{
+  "id": "perplexity-2025-02-14-deep-research",
+  "platform": "perplexity",
+  "category": "ai_search",
+  "event_date": "2025-02-14",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Perplexity запустила режим Deep Research",
+  "summary": "Компания представила многошаговый режим исследования с поиском, анализом материалов и подготовкой отчета. Веб-версия стала доступна на момент объявления.",
+  "echo_advice": "Проверять полноту, актуальность и уникальную доказательную пользу экспертных страниц.",
+  "what_to_measure": "Источники по типовым исследовательским вопросам, точность цитирования",
+  "interpretation_limit": "Результат глубокого исследования не отражает автоматически результаты обычного поиска Perplexity.",
+  "audience": "Маркетологи и редакторы",
+  "guide_id": "ai-visibility",
+  "source_url": "https://www.perplexity.ai/en-GB/hub/blog/introducing-perplexity-deep-research",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

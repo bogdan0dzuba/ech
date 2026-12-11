@@ -78,6 +78,67 @@
           "url": "https://yandex.ru/support/webmaster/ru/service/alice-answers"
         }
       ]
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "group": "ai",
+      "order": 100,
+      "title": "ChatGPT: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений ChatGPT: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления ChatGPT",
+      "lead": "Подтвержденные события ChatGPT. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
+      "source_prefixes": [
+        "https://openai.com/index/"
+      ],
+      "sources": [
+        {
+          "label": "Официальные публикации",
+          "url": "https://openai.com/index/introducing-chatgpt-search/"
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "group": "ai",
+      "order": 110,
+      "title": "Gemini: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений Gemini: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления Gemini",
+      "lead": "Подтвержденные события Gemini. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
+      "source_prefixes": [
+        "https://blog.google/products-and-platforms/products/gemini/",
+        "https://blog.google/innovation-and-ai/products/gemini-app/",
+        "https://blog.google/innovation-and-ai/models-and-research/gemini-models/"
+      ],
+      "sources": [
+        {
+          "label": "Официальные публикации",
+          "url": "https://blog.google/products-and-platforms/products/gemini/"
+        }
+      ]
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity",
+      "group": "ai",
+      "order": 120,
+      "title": "Perplexity: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений Perplexity: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления Perplexity",
+      "lead": "Подтвержденные события Perplexity. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
+      "source_prefixes": [
+        "https://www.perplexity.ai/en-GB/hub/blog/",
+        "https://www.perplexity.ai/changelog/",
+        "https://www.perplexity.ai/en-GB/changelog/"
+      ],
+      "sources": [
+        {
+          "label": "Официальные публикации",
+          "url": "https://www.perplexity.ai/en-GB/hub/blog/"
+        }
+      ]
     }
   ],
   "categories": [

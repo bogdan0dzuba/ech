@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-2026-03-24-product-discovery",
+  "platform": "chatgpt",
+  "category": "search_interface",
+  "event_date": "2026-03-24",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "OpenAI расширила механизм поиска и представления товаров",
+  "summary": "OpenAI сообщила о расширении протокола Agentic Commerce Protocol для обнаружения товаров и предоставления более актуальной товарной информации в ChatGPT.",
+  "echo_advice": "Проверять качество товарных данных и доступность официальных способов передачи информации до разработки интеграции.",
+  "what_to_measure": "Актуальность цен, ассортимента и характеристик в товарных ответах",
+  "interpretation_limit": "Поддержка протокола не означает обязательное присутствие магазина или возможность покупки в каждом регионе.",
+  "audience": "Интернет-магазины, поставщики товарных данных",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/powering-product-discovery-in-chatgpt/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

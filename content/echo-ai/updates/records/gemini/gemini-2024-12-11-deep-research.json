@@ -1,0 +1,22 @@
+{
+  "id": "gemini-2024-12-11-deep-research",
+  "platform": "gemini",
+  "category": "ai_search",
+  "event_date": "2024-12-11",
+  "end_date": null,
+  "status": "rolling_out",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Google представила Deep Research в приложении Gemini",
+  "summary": "Режим собирает информацию из веб-источников по исследовательскому плану и формирует отчет со ссылками. Первоначальный запуск был ограничен Gemini Advanced и английским языком.",
+  "echo_advice": "Публиковать материалы, которые самостоятельно отвечают на конкретные вопросы, и показывать происхождение данных.",
+  "what_to_measure": "Цитируемые страницы в отчетах и точность извлеченных сведений",
+  "interpretation_limit": "Исторические ограничения запуска не описывают текущую доступность во всех странах.",
+  "audience": "Редакторы и специалисты по видимости в нейросетях",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/gemini/google-gemini-deep-research/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

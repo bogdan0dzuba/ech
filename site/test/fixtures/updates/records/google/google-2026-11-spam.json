@@ -1,0 +1,22 @@
+{
+  "category": "spam",
+  "end_date": "2026-11-16",
+  "status": "completed",
+  "scope": "unspecified",
+  "importance": "minor",
+  "summary": "Тестовое событие для проверки сборки справочника.",
+  "echo_advice": "Сравнить группы страниц до и после события.",
+  "what_to_measure": "Показы и клики по группам страниц",
+  "interpretation_limit": "Совпадение дат не доказывает причину.",
+  "audience": "SEO-специалисты",
+  "guide_id": "content",
+  "date_basis": "Дата официального сообщения.",
+  "checked_at": "2026-12-05",
+  "editorial_status": "published",
+  "published_at": "2026-12-05",
+  "id": "google-2026-11-spam",
+  "platform": "google",
+  "event_date": "2026-11-15",
+  "title": "Тестовое антиспам-обновление Google",
+  "source_url": "https://status.search.google.com/incidents/test2"
+}

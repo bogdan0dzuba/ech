@@ -55,6 +55,8 @@ export interface Me {
   site: Site | null;
   /** Ключи разделов админки, открытые пользователю (GET /api/me). super_admin: все, admin: открытые ему, client: пусто. */
   admin_sections: string[];
+  /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
+  support?: { expires_at: string } | null;
 }
 
 export interface MetrikaCounter {
@@ -455,6 +457,10 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
+  startSupport(clientId: string, reason: string): Promise<void>;
+  /** POST /api/support/end: выйти из режима поддержки. */
+  endSupport(): Promise<void>;
   /** GET /api/publishing: куда уходят статьи, пауза, пределы в сутки. */
   getPublishing(): Promise<PublishingState>;
   /** POST /api/publishing/pause (только владелец, причина обязательна). */

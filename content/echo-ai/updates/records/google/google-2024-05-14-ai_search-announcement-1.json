@@ -1,0 +1,22 @@
+{
+  "id": "google-2024-05-14-ai_search-announcement-1",
+  "platform": "google",
+  "category": "ai_search",
+  "event_date": "2024-05-14",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Google запустил AI Overviews",
+  "summary": "На Google I/O представлен запуск генеративных обзоров в поиске; первоначальное развертывание в США.",
+  "echo_advice": "Разделять показ обычной ссылки и цитирование в генеративном блоке; измерять доступность по региону.",
+  "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+  "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода.",
+  "audience": "Маркетологи, редакторы и специалисты по GEO",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/search/generative-ai-google-search-may-2024/",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

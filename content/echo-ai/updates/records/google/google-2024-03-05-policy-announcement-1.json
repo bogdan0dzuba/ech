@@ -1,0 +1,22 @@
+{
+  "id": "google-2024-03-05-policy-announcement-1",
+  "platform": "google",
+  "category": "policy",
+  "event_date": "2024-03-05",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Google объявил новые правила против поискового спама",
+  "summary": "Выделены злоупотребления массовой генерацией, просроченными доменами и репутацией сайта.",
+  "echo_advice": "Проверять цель и ценность публикации, а не только способ ее производства.",
+  "what_to_measure": "Соответствие страниц правилам, история публикаций, признаки нарушений",
+  "interpretation_limit": "Дата публикации правила может отличаться от начала его применения.",
+  "audience": "Владельцы сайтов, редакторы, разработчики",
+  "guide_id": "content",
+  "source_url": "https://developers.google.com/search/blog/2024/03/core-update-spam-policies",
+  "date_basis": "Дата официального сообщения; не дата публикации Echo AI. Если сообщение описывает прошлое событие или план, это отмечается в тексте.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

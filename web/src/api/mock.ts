@@ -464,6 +464,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: [state.connection],
         site: state.site,
+        support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
       };
     },
@@ -476,6 +477,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       state.signedIn = false;
       save();
+    },
+    async startSupport(): Promise<void> {
+      await delay(100); // демо: режим поддержки показывается только на настоящем сервере
+    },
+    async endSupport(): Promise<void> {
+      await delay(100);
     },
     async getPublishing(): Promise<PublishingState> {
       need();

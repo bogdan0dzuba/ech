@@ -1,6 +1,6 @@
 # Сайт echo-ai.tech (заглушка с блогом)
 
-Статический сайт: главная (лендинг в стиле AthenaHQ, `lib/home.mjs`, форма бесплатного аудита и переключатели в `assets/site.js`, шрифт Manrope в `assets/fonts`, лицензия OFL рядом), кейс lida-ai.ru, блог, кабинет (страница «скоро»), контакты, политика, демо кабинета. Решение 5 в docs/DECISIONS.md: собирается в Actions, Caddy раздает файлы, Node.js на сервере нет.
+Статический сайт: главная (лендинг в стиле AthenaHQ, `lib/home.mjs`, форма бесплатного аудита и переключатели в `assets/site.js`, шрифт Manrope в `assets/fonts`, лицензия OFL рядом), кейс lida-ai.ru, блог, справочник обновлений поиска, кабинет (страница «скоро»), контакты, политика, демо кабинета. Решение 5 в docs/DECISIONS.md: собирается в Actions, Caddy раздает файлы, Node.js на сервере нет.
 
 ## Сборка
 ```
@@ -34,6 +34,9 @@ status: published       # draft не публикуется
 
 ## Разметка
 JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
+
+## Справочник обновлений площадок: событие это файл
+Раздел `/obnovleniya/` (решение 63): страница раздела, страница каждой площадки с фильтрами (`assets/updates.js`), методика. Данные в `content/echo-ai/updates/` (формат и правила добавления в README.md там же), код в `lib/updates.mjs`. Сборка падает на ошибках формата: неизвестная площадка, тема или статус, источник или ссылка руководства не из разделов первоисточника (`source_prefixes`), будущее окончание, «ё», HTML или ссылки в тексте, дубль id. Черновики (`editorial_status: draft`) и записи с будущей `published_at` не публикуются. Каталог данных можно подменить переменной `UPDATES_DIR` (тесты: `test/fixtures/updates`).
 
 ## Блог клиента на его поддомене (Issue #105)
 Отдельный запуск, не часть сайта echo-ai.tech: `node client-blog.mjs --config client.json --articles <каталог статей клиента> --out <корень> [--today ГГГГ-ММ-ДД]`.

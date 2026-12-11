@@ -19,6 +19,7 @@ from echo_api import (
     email_routes,
     notify_routes,
     publishing_routes,
+    support_routes,
     team_routes,
     webmaster_routes,
 )
@@ -93,6 +94,7 @@ app.include_router(webmaster_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(admin_routes.router)
+app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
 app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга

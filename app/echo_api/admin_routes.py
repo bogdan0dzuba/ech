@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, ai_keys, crypto
 from echo_api import auth_service as svc
+from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -36,6 +37,14 @@ def require_admin(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Admin:
+    admin = admin_any_mode(request, response, db, settings)
+    if support_mod.active(db, request, admin.user) is not None:
+        raise HTTPException(403, "support_mode")  # контекст клиента и контекст админки не смешиваются (ADMIN.md 3а)
+    return admin
+
+
+def admin_any_mode(request: Request, response: Response, db: Session, settings: Settings) -> Admin:
+    """Админ по сессии, в том числе в режиме «поддержка» (нужно только для входа в режим и выхода из него)."""
     raw = request.cookies.get(SESSION_COOKIE)
     found = svc.user_for_session(db, raw, settings)
     if found is None:

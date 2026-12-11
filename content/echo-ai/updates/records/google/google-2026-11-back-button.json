@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-11-back-button",
+  "platform": "google",
+  "category": "policy",
+  "event_date": "2026-11-23",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Google уточнил правила о блокировании возврата в браузере",
+  "summary": "В документацию добавлены ответы о манипулировании историей браузера.",
+  "echo_advice": "Проверить попапы, рекламные скрипты и навигацию; не препятствовать уходу посетителя.",
+  "what_to_measure": "Соответствие страниц правилам, история публикаций, признаки нарушений",
+  "interpretation_limit": "Дата публикации правила может отличаться от начала его применения.",
+  "audience": "Владельцы сайтов, редакторы, разработчики",
+  "guide_id": "content",
+  "source_url": "https://developers.google.com/search/updates?hl=ru",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

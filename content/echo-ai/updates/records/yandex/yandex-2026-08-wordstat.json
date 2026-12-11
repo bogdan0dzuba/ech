@@ -1,0 +1,22 @@
+{
+  "id": "yandex-2026-08-wordstat",
+  "platform": "yandex",
+  "category": "analytics",
+  "event_date": "2026-08-24",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Яндекс обновил интерфейс Вордстата",
+  "summary": "Представлены новый интерфейс и помощник.",
+  "echo_advice": "Проверить инструменты подбора спроса; изменение интерфейса не означает изменение поисковых позиций или API.",
+  "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+  "interpretation_limit": "Новая метрика не является новым фактором ранжирования.",
+  "audience": "Маркетологи, SEO-аналитики",
+  "guide_id": "data-quality",
+  "source_url": "https://webmaster.yandex.ru/blog/wordstat-redesign",
+  "date_basis": "Дата официального сообщения Яндекса по первоисточнику; время и часовой пояс источник не указывает.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "published",
+  "published_at": "2026-12-11"
+}

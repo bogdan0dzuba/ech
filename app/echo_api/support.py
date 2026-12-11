@@ -1,0 +1,110 @@
+"""Режим «поддержка» (Issue #90, docs/ADMIN.md раздел 3а): админ смотрит кабинет клиента только на чтение.
+
+Сессия поддержки живет в своей cookie `echo_support` рядом с обычной сессией админа, в базе только sha256 токена.
+Проверки в одном месте: `current` (клиентские маршруты) вызывает `restrict`, `require_admin` отвечает 403
+`support_mode`. Записей в режиме нет, список разрешенных GET явный, каждый запрос идет в журнал (метод, шаблон
+маршрута; код ответа до записи неизвестен), содержимое ответов не пишется."""
+import re
+import secrets
+from datetime import timedelta
+
+from fastapi import HTTPException, Request
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from echo_api import access
+from echo_api import auth_service as svc
+from echo_api.models import AppUser, AuditLog, Client, PlatformAuditLog, SupportSession, now
+
+COOKIE = "echo_support"
+TTL = timedelta(minutes=30)
+ADMIN_ROLES = ("admin", "super_admin")
+# Разрешенные GET клиентского кабинета (новый маршрут добавляется сюда осознанно).
+# Подключения, способы входа, Telegram и Вебмастер (токены клиента) не входят.
+ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/brief", "/api/articles")
+
+
+def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:
+    """Закрывает прежнюю сессию админа, создает новую. Возвращает токен для cookie; commit делает вызывающий."""
+    moment = now()
+    db.execute(update(SupportSession).where(SupportSession.admin_user_id == admin.id,
+                                            SupportSession.ended_at.is_(None)).values(ended_at=moment))
+    raw = secrets.token_urlsafe(32)
+    sess = SupportSession(admin_user_id=admin.id, client_id=client.id, token_hash=svc.hash_token(raw), reason=reason,
+                          created_at=moment, expires_at=moment + TTL)
+    db.add(sess)
+    db.flush()
+    db.add(PlatformAuditLog(actor_user_id=admin.id, actor_role=admin.platform_role, action="support.start",
+                            object_id=str(client.id), detail={"support_session_id": str(sess.id), "reason": reason}))
+    # клиент видит, что поддержка смотрела кабинет (доступ к данным не должен быть тайным)
+    db.add(AuditLog(client_id=client.id, actor_user_id=admin.id, actor_role="admin", action="support.view",
+                    object_id=str(sess.id), detail={}, created_at=moment))
+    return raw
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_reason(text: str) -> str:
+    """Причина входа: пробелы схлопываются; пусто, длиннее 500, суррогат или управляющие символы дают 400."""
+    reason = " ".join(text.split())
+    if not reason:
+        raise HTTPException(400, "reason_required")
+    if len(reason) > 500:
+        raise HTTPException(400, "reason_too_long")
+    try:
+        reason.encode("utf-8")  # одиночный суррогат дал бы 500 в psycopg
+    except UnicodeEncodeError:
+        raise HTTPException(400, "invalid_reason") from None
+    if _CONTROL.search(reason):
+        raise HTTPException(400, "invalid_reason")
+    return reason
+
+
+def active(db: Session, request: Request, user: AppUser | None) -> SupportSession | None:
+    """Действующая сессия поддержки этого админа: токен из cookie, не завершена, не истекла, роль еще админская."""
+    raw = request.cookies.get(COOKIE)
+    if not raw or user is None or user.platform_role not in ADMIN_ROLES:
+        return None
+    sess = db.scalar(select(SupportSession).where(SupportSession.token_hash == svc.hash_token(raw)))
+    if sess is None or sess.admin_user_id != user.id or sess.ended_at is not None:
+        return None
+    if user.platform_role != "super_admin" and "clients" not in access.sections_of(db, user):
+        return None  # раздел «Клиенты» отнят: доступ к кабинету клиента прекращается сразу, не через 30 минут
+    if svc._aware(sess.expires_at) <= now():
+        return None
+    return sess
+
+
+def end_session(db: Session, sess: SupportSession, admin: AppUser) -> None:
+    sess.ended_at = now()
+    db.add(PlatformAuditLog(actor_user_id=admin.id, actor_role=admin.platform_role, action="support.end",
+                            object_id=str(sess.client_id), detail={"support_session_id": str(sess.id)}))
+
+
+def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser) -> None:
+    """Только чтение и только разрешенные маршруты; каждый пропущенный запрос пишется в журнал."""
+    if request.method not in ("GET", "HEAD"):
+        raise HTTPException(403, "support_read_only")
+    path = request.url.path.rstrip("/") or "/"
+    if not any(path == p or path.startswith(p + "/") for p in ALLOWED_GET):
+        raise HTTPException(403, "support_forbidden")
+    route = request.scope.get("route")
+    template = getattr(route, "path", path)  # шаблон маршрута: идентификаторы статей в журнал не попадают
+    db.add(PlatformAuditLog(actor_user_id=admin.id, actor_role=admin.platform_role, action="support.request",
+                            object_id=str(sess.client_id),
+                            detail={"support_session_id": str(sess.id), "method": request.method, "route": template}))
+    db.commit()
+
+
+def end_open(db: Session, admin_user_id) -> int:
+    """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта) и пишет support.end. Без commit."""
+    admin = db.get(AppUser, admin_user_id)
+    rows = db.scalars(select(SupportSession).where(SupportSession.admin_user_id == admin_user_id,
+                                                   SupportSession.ended_at.is_(None))).all()
+    for sess in rows:
+        sess.ended_at = now()
+        db.add(PlatformAuditLog(actor_user_id=admin_user_id, actor_role=admin.platform_role if admin else "admin",
+                                action="support.end", object_id=str(sess.client_id),
+                                detail={"support_session_id": str(sess.id), "reason": "logout"}))
+    return len(rows)

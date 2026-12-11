@@ -69,6 +69,7 @@ class ImportedArticle:
     pr_number: int | None = None
     meta_description: str = ""  # description из front matter (до 300 символов); часть файла, значит часть content_sha256
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
+    publish_after: datetime | None = None  # дата календаря (`date` статьи, начало дня по Москве); пусто: как позволит предел
 
     def __post_init__(self):
         if not SLUG_RE.match(self.slug) or len(self.slug) > MAX_SLUG:
@@ -79,6 +80,8 @@ class ImportedArticle:
             raise ContentError("описание длиннее 300 символов")
         if not SHA_RE.match(self.content_sha256) or not GIT_SHA_RE.match(self.merge_sha):
             raise ContentError("хеш статьи или коммита")
+        if self.publish_after is not None and self.publish_after.tzinfo is None:
+            raise ContentError("дата публикации без часового пояса")
         channels = [v.channel for v in self.variants]
         if len(set(channels)) != len(channels):
             raise ContentError("канал повторяется")
@@ -111,7 +114,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
                       meta_description=item.meta_description,
-                      pr_number=item.pr_number, merge_sha=item.merge_sha, source="import", created_at=now,
+                      pr_number=item.pr_number, merge_sha=item.merge_sha, source="import",
+                      publish_after=item.publish_after, created_at=now,
                       updated_at=now)
         db.add(art)
         db.flush()
@@ -136,6 +140,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+        art.publish_after = item.publish_after
         art.status, art.updated_at = "in_review", now
     refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed)
     if article_changed:

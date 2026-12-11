@@ -13,9 +13,11 @@
 """
 import logging
 import math
+import re
+import sys
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -48,7 +50,7 @@ SOURCES = {
         "metrics": [
             ("impressions", "Показы", "шт.", True, 0, 10**12),
             ("clicks", "Клики", "шт.", True, 0, 10**12),
-            ("avg_position", "Средняя позиция по данным Вебмастера", "", False, 0, 10_000),
+            ("avg_position", "Средняя позиция по данным Вебмастера", "", False, 1, 10_000),
         ],
     },
     "goals": {
@@ -75,6 +77,7 @@ SOURCES = {
     },
 }
 MAX_ERROR = 32
+ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 PROBE_FRESH_DAYS = 14
 CONNECTION_FRESH_DAYS = 3  # ежедневная проверка живости токена (token_health)
 FIXED_TITLES = {
@@ -117,12 +120,39 @@ def _clean(source: str, data: dict) -> dict:
     return out
 
 
-def record(db: Session, client_id, source: str, data: dict, period_from: datetime | None = None,
+FUTURE_SLACK = timedelta(minutes=5)
+
+
+def subject_of(source: str, site: Site) -> str | None:
+    """К чему относятся числа: сайт Вебмастера, счетчик Метрики или адрес сайта. Сменился объект: числа прежнего
+    не показываются для нового (docs/CABINET.md). None = объект не выбран."""
+    needs = SOURCES[source]["needs"]
+    if needs == "webmaster":
+        return site.webmaster_host_id or None
+    if needs == "metrika":
+        return str(site.metrika_counter_id) if site.metrika_counter_id else None
+    return site.url.rstrip("/").lower()
+
+
+def record(db: Session, client_id, source: str, subject: str, data: dict, period_from: datetime | None = None,
            period_to: datetime | None = None, fetched_at: datetime | None = None) -> None:
-    """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент."""
+    """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент.
+    subject: объект измерения, см. subject_of. Более старая запись не затирает более новую."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
+    if not isinstance(subject, str) or not subject or len(subject) > 300:
+        raise MetricError("bad_subject")
     clean = _clean(source, data)
+    if all(v is None for v in clean.values()):
+        raise MetricError("no_numbers")  # пустая запись не «свежие данные»
+    if source == "indexing":
+        pub, late = clean.get("articles_published"), clean.get("articles_not_in_search_14d")
+        if pub is not None and late is not None and late > pub:
+            raise MetricError("inconsistent")
+    moment = now()
+    if (fetched_at and _aware(fetched_at) > moment + FUTURE_SLACK) or (
+            period_to and _aware(period_to) > moment + timedelta(days=1)):
+        raise MetricError("future_date")
     if source == "indexing":
         pub, found = clean.get("articles_published"), clean.get("articles_in_search")
         if pub is not None and found is not None and found > pub:
@@ -133,23 +163,33 @@ def record(db: Session, client_id, source: str, data: dict, period_from: datetim
             raise MetricError("inconsistent")
     if period_from and period_to and period_from > period_to:
         raise MetricError("bad_period")
-    values = {"client_id": client_id, "source": source, "status": "ok", "data": clean, "period_from": period_from,
-              "period_to": period_to, "fetched_at": fetched_at or now(), "error": None}
+    values = {"client_id": client_id, "source": source, "subject": subject, "status": "ok", "data": clean,
+              "period_from": period_from, "period_to": period_to, "fetched_at": fetched_at or moment, "error": None}
     stmt = insert(SiteMetric).values(**values)
     db.execute(stmt.on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
-        set_={k: v for k, v in values.items() if k not in ("client_id", "source")}))
+        set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
+        where=SiteMetric.fetched_at <= values["fetched_at"]))
     db.commit()
 
 
-def record_error(db: Session, client_id, source: str, code: str) -> None:
-    """Сбор не удался: прежние числа и их дата остаются, строка получает статус error с кодом (не текстом Яндекса)."""
+def record_error(db: Session, client_id, source: str, subject: str, code: str) -> None:
+    """Сбор не удался: прежние числа и их дата остаются (если объект измерения тот же), строка получает статус error
+    с кодом (не текстом Яндекса)."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
-    code = "".join(c for c in code if c.isalnum() or c == "_")[:MAX_ERROR] or "error"
-    values = {"client_id": client_id, "source": source, "status": "error", "error": code, "fetched_at": now()}
+    if not isinstance(subject, str) or not subject or len(subject) > 300:
+        raise MetricError("bad_subject")
+    # только короткий код из белого вида: текст исключения или кусок токена кодом не станет
+    code = code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else "error"
+    values = {"client_id": client_id, "source": source, "subject": subject, "status": "error", "error": code,
+              "fetched_at": now()}
+    same = SiteMetric.subject == subject
     db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
-        index_elements=[SiteMetric.client_id, SiteMetric.source], set_={"status": "error", "error": code}))
+        index_elements=[SiteMetric.client_id, SiteMetric.source],
+        set_={"status": "error", "error": code, "subject": subject,
+              "data": case((same, SiteMetric.data), else_=None),  # объект сменился: прежние числа не его
+              "fetched_at": case((same, SiteMetric.fetched_at), else_=now())}))
     db.commit()
 
 
@@ -272,10 +312,15 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) ->
     row = db.get(SiteMetric, (client_id, key))
     if row is None:
         return _source(key, title, origin, "no_data", reason="not_collected_yet")
+    if row.subject != subject_of(key, site):
+        return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
     try:
         data = _clean(key, row.data or {})
     except MetricError:
-        data = {}  # испорченные числа не показываем: лучше «нет данных», чем неверное число
+        # испорченные числа не показываем: лучше «нет данных», чем неверное число; статус не «свежо»
+        return _source(key, title, origin, "error", reason="data_unreadable")
+    if row.status == "ok" and all(v is None for v in data.values()):
+        return _source(key, title, origin, "no_data", reason="no_numbers")
     items = [
         {"key": k, "label": label, "value": data.get(k), "text": None, "unit": unit}
         for k, label, unit, _i, _lo, _hi in spec["metrics"]
@@ -305,13 +350,14 @@ def build(db: Session, client_id) -> dict:
         ("webmaster", lambda: _webmaster_source(site, conn)),
         *[(k, lambda k=k: _stored_source(db, client_id, k, site, conn)) for k in SOURCES],
     ]
+    site_url = site.url if site else None  # до цикла: откат в одном источнике не должен ронять весь ответ
     sources = []
     for key, make in makers:
         try:
             sources.append(make())
         except Exception:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
-            log.warning("здоровье сайта: источник %s не собран", key)
+            log.warning("здоровье сайта: источник %s не собран (%s)", key, type(sys.exc_info()[1]).__name__)
             db.rollback()
             title = SOURCES[key]["title"] if key in SOURCES else FIXED_TITLES[key]
             sources.append(_source(key, title, "", "error", reason="internal"))
-    return {"generated_at": _iso(now()), "site": site.url if site else None, "sources": sources}
+    return {"generated_at": _iso(now()), "site": site_url, "sources": sources}

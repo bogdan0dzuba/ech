@@ -35,6 +35,18 @@ def put_probe(db, url="https://example.ru", **over):
     db.commit()
 
 
+def rec(db, cid, source, data, *a, **kw):
+    """Как сборщик: объект измерения берется из текущего сайта клиента."""
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    subject = sh.subject_of(source, site) if site and source in sh.SOURCES else "x"
+    sh.record(db, cid, source, subject, data, *a, **kw)
+
+
+def rec_err(db, cid, source, code):
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record_error(db, cid, source, sh.subject_of(source, site) if site else "x", code)
+
+
 def src(body, key):
     return next(s for s in body["sources"] if s["key"] == key)
 
@@ -78,16 +90,21 @@ def test_without_site_every_source_says_no_data_not_zero(web, db, gw):
 def test_client_sees_only_own_numbers(web, db, gw):
     sign_in(web)
     make_site(db)
-    sh.record(db, client_id(db), "search", SEARCH)
+    rec(db, client_id(db), "search", SEARCH)
     gw.info = y.YandexUser("2002", "petr", "Петр")
     from fastapi.testclient import TestClient
 
     from echo_api.main import app
     other = TestClient(app, follow_redirects=False)
     sign_in(other)
+    other_id = other.get("/api/me").json()["client"]["id"]
+    # у второго клиента тот же сайт и те же выбранные хост и счетчик: чтение чисел должно идти строго по client_id
+    db.add(Site(client_id=other_id, url="https://example.ru", engine="wordpress", metrika_counter_id=114964106,
+                webmaster_host_id="https:example.ru:443"))
+    db.commit()
     body = other.get("/api/site/health").json()
-    assert body["site"] is None
-    assert all(not s["items"] for s in body["sources"] if s["key"] != "connection")
+    assert body["site"] == "https://example.ru"
+    assert src(body, "search")["reason"] == "not_collected_yet" and src(body, "search")["items"] == []
     assert "1200" not in json.dumps(body)
 
 
@@ -98,10 +115,10 @@ def test_stored_numbers_with_source_date_and_status(web, db, gw):
     make_site(db)
     cid = client_id(db)
     start, end = days_ago(31), days_ago(3)
-    sh.record(db, cid, "search", SEARCH, start, end)
-    sh.record(db, cid, "indexing", INDEXING)
-    sh.record(db, cid, "goals", GOALS, start, end)
-    sh.record(db, cid, "speed", SPEED)
+    rec(db, cid, "search", SEARCH, start, end)
+    rec(db, cid, "indexing", INDEXING)
+    rec(db, cid, "goals", GOALS, start, end)
+    rec(db, cid, "speed", SPEED)
     body = get(web)
     s = src(body, "search")
     assert s["status"] == "ok" and s["origin"] == "Яндекс Вебмастер" and s["observed_at"] is not None
@@ -116,7 +133,7 @@ def test_stored_numbers_with_source_date_and_status(web, db, gw):
 def test_missing_metric_is_null_not_zero(web, db, gw):
     sign_in(web)
     make_site(db)
-    sh.record(db, client_id(db), "search", {"impressions": 0, "clicks": None})
+    rec(db, client_id(db), "search", {"impressions": 0, "clicks": None})
     items = {i["key"]: i["value"] for i in src(get(web), "search")["items"]}
     assert items == {"impressions": 0, "clicks": None, "avg_position": None}  # 0 показов это измеренный ноль
 
@@ -125,9 +142,9 @@ def test_stale_by_source_schedule(web, db, gw):
     sign_in(web)
     make_site(db)
     cid = client_id(db)
-    sh.record(db, cid, "search", SEARCH, fetched_at=days_ago(4))  # раз в сутки: 4 дня это уже старое
-    sh.record(db, cid, "speed", SPEED, fetched_at=days_ago(10))  # раз в неделю: 10 дней еще свежее
-    sh.record(db, cid, "goals", GOALS, fetched_at=days_ago(20))
+    rec(db, cid, "search", SEARCH, fetched_at=days_ago(4))  # раз в сутки: 4 дня это уже старое
+    rec(db, cid, "speed", SPEED, fetched_at=days_ago(10))  # раз в неделю: 10 дней еще свежее
+    rec(db, cid, "goals", GOALS, fetched_at=days_ago(20))
     body = get(web)
     assert src(body, "search")["status"] == "stale"
     assert src(body, "speed")["status"] == "ok"
@@ -138,9 +155,9 @@ def test_one_failing_source_does_not_hide_the_others(web, db, gw):
     sign_in(web)
     make_site(db)
     cid = client_id(db)
-    sh.record(db, cid, "search", SEARCH)
-    sh.record(db, cid, "goals", GOALS)
-    sh.record_error(db, cid, "goals", "yandex_unavailable")
+    rec(db, cid, "search", SEARCH)
+    rec(db, cid, "goals", GOALS)
+    rec_err(db, cid, "goals", "yandex_unavailable")
     body = get(web)
     goals = src(body, "goals")
     assert goals["status"] == "error" and goals["reason"] == "yandex_unavailable"
@@ -151,7 +168,7 @@ def test_one_failing_source_does_not_hide_the_others(web, db, gw):
 def test_error_without_earlier_numbers_has_no_items_and_no_date(web, db, gw):
     sign_in(web)
     make_site(db)
-    sh.record_error(db, client_id(db), "speed", "psi_quota")
+    rec_err(db, client_id(db), "speed", "psi_quota")
     s = src(get(web), "speed")
     assert s["status"] == "error" and s["reason"] == "psi_quota" and s["items"] == [] and s["observed_at"] is None
 
@@ -159,7 +176,7 @@ def test_error_without_earlier_numbers_has_no_items_and_no_date(web, db, gw):
 def test_internal_failure_of_one_source_is_isolated(web, db, gw, monkeypatch):
     sign_in(web)
     make_site(db)
-    sh.record(db, client_id(db), "search", SEARCH)
+    rec(db, client_id(db), "search", SEARCH)
 
     def boom(*a, **k):
         raise RuntimeError("TOKEN-IN-ERROR " + TOKEN)
@@ -176,11 +193,12 @@ def test_internal_failure_of_one_source_is_isolated(web, db, gw, monkeypatch):
 def test_corrupted_stored_numbers_become_no_data(web, db, gw):
     sign_in(web)
     make_site(db)
-    sh.record(db, client_id(db), "search", SEARCH)
+    rec(db, client_id(db), "search", SEARCH)
     db.execute(text("UPDATE site_metric SET data = '{\"impressions\": \"много\", \"clicks\": -5, \"x\": 1}'"))
     db.commit()
     s = src(get(web), "search")
-    assert [i["value"] for i in s["items"]] == [None, None, None]
+    assert s["status"] == "error" and s["reason"] == "data_unreadable"  # не «данные свежие» с пустыми числами
+    assert s["items"] == []
 
 
 # ---- подключение и выбор сайта ----------------------------------------------------------------------------
@@ -189,8 +207,8 @@ def test_not_connected_hides_yandex_numbers(web, db, gw):
     sign_in(web)
     make_site(db)
     cid = client_id(db)
-    sh.record(db, cid, "search", SEARCH)
-    sh.record(db, cid, "speed", SPEED)
+    rec(db, cid, "search", SEARCH)
+    rec(db, cid, "speed", SPEED)
     db.execute(text("UPDATE connection SET status = 'revoked', revoked_at = now()"))
     db.commit()
     body = get(web)
@@ -202,7 +220,7 @@ def test_not_connected_hides_yandex_numbers(web, db, gw):
 def test_needs_action_connection_marks_yandex_sources(web, db, gw):
     sign_in(web)
     make_site(db)
-    sh.record(db, client_id(db), "search", SEARCH)
+    rec(db, client_id(db), "search", SEARCH)
     db.execute(text("UPDATE connection SET status = 'needs_action', reason = 'refresh_rejected'"))
     db.commit()
     body = get(web)
@@ -290,27 +308,27 @@ def test_webmaster_verification_states(web, db, gw):
 def test_record_rejects_bad_numbers(db, web, gw, source, data):
     sign_in(web)
     with pytest.raises(sh.MetricError):
-        sh.record(db, client_id(db), source, data)
+        rec(db, client_id(db), source, data)
     assert db.scalar(select(SiteMetric)) is None
 
 
 def test_record_replaces_and_error_keeps_numbers(db, web, gw):
     sign_in(web)
     cid = client_id(db)
-    sh.record(db, cid, "search", SEARCH)
-    sh.record(db, cid, "search", {"impressions": 5})
+    rec(db, cid, "search", SEARCH)
+    rec(db, cid, "search", {"impressions": 5})
     row = db.get(SiteMetric, (cid, "search"))
     assert row.data == {"impressions": 5} and row.status == "ok"
-    sh.record_error(db, cid, "search", "bad code!!")
+    rec_err(db, cid, "search", "bad code!!")
     db.expire_all()
     row = db.get(SiteMetric, (cid, "search"))
-    assert row.status == "error" and row.error == "badcode" and row.data == {"impressions": 5}
+    assert row.status == "error" and row.error == "error" and row.data == {"impressions": 5}
 
 
 def test_metrics_deleted_with_client(db, web, gw):
     sign_in(web)
     cid = client_id(db)
-    sh.record(db, cid, "speed", SPEED)
+    rec(db, cid, "speed", SPEED)
     db.execute(text("DELETE FROM client WHERE id = :c"), {"c": cid})
     db.commit()
     assert db.scalar(select(SiteMetric)) is None
@@ -323,7 +341,7 @@ def test_response_has_no_tokens_and_no_promises(web, db, gw):
     make_site(db)
     cid = client_id(db)
     for source, data in [("search", SEARCH), ("indexing", INDEXING), ("goals", GOALS), ("speed", SPEED)]:
-        sh.record(db, cid, source, data)
+        rec(db, cid, source, data)
     put_probe(db)
     r = web.get("/api/site/health")
     text_ = r.text
@@ -337,9 +355,99 @@ def test_response_has_no_tokens_and_no_promises(web, db, gw):
 def test_utc_dates_are_iso_with_timezone(web, db, gw):
     sign_in(web)
     make_site(db)
-    sh.record(db, client_id(db), "speed", SPEED)
+    rec(db, client_id(db), "speed", SPEED)
     stamp = src(get(web), "speed")["observed_at"]
     assert datetime.fromisoformat(stamp).tzinfo is not None and datetime.fromisoformat(stamp).astimezone(UTC)
+
+
+def test_numbers_of_previous_site_are_not_shown_for_new_one(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    for source, data in [("search", SEARCH), ("goals", GOALS), ("speed", SPEED), ("indexing", INDEXING)]:
+        rec(db, cid, source, data)
+    assert src(get(web), "search")["status"] == "ok"
+    db.execute(text("UPDATE site SET url = 'https://other-site.ru', metrika_counter_id = 5, "
+                    "webmaster_host_id = 'https:other-site.ru:443'"))
+    db.commit()
+    body = get(web)
+    for key in ("search", "goals", "speed", "indexing"):
+        s = src(body, key)
+        assert (s["status"], s["reason"], s["items"], s["observed_at"]) == ("no_data", "subject_changed", [], None), key
+
+
+def test_error_for_new_subject_drops_numbers_of_old_one(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    rec(db, cid, "search", SEARCH)
+    sh.record_error(db, cid, "search", "https:new.ru:443", "yandex_unavailable")
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "search"))
+    assert row.data is None and row.subject == "https:new.ru:443"
+
+
+@pytest.mark.parametrize("code", ["HTTPError: Bearer y0_AgAAAAAAxxxxAATuwQ rejected", "ошибка_токена",
+                                  "y0_AgAAAAAAxxxxAATuwQ", "A" * 5, "a" * 33, "", "bad code", None, 5])
+def test_error_code_never_carries_free_text_or_token_prefix(db, web, gw, code):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    rec_err(db, cid, "goals", code)
+    db.expire_all()
+    assert db.get(SiteMetric, (cid, "goals")).error == "error"
+    assert src(get(web), "goals")["reason"] == "error"
+
+
+def test_empty_or_all_null_record_is_rejected_and_status_never_ok_without_numbers(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    for data in ({}, {"impressions": None, "clicks": None}):
+        with pytest.raises(sh.MetricError):
+            rec(db, cid, "search", data)
+    db.add(SiteMetric(client_id=cid, source="speed", subject="https://example.ru", status="ok", data={},
+                      fetched_at=now()))
+    db.commit()
+    s = src(get(web), "speed")
+    assert s["status"] == "no_data" and s["reason"] == "no_numbers"
+
+
+def test_future_dates_and_wrong_order_are_rejected(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    with pytest.raises(sh.MetricError):
+        rec(db, cid, "search", SEARCH, fetched_at=now() + timedelta(days=3650))
+    with pytest.raises(sh.MetricError):
+        rec(db, cid, "search", SEARCH, now(), now() + timedelta(days=30))
+    rec(db, cid, "search", {"impressions": 7}, fetched_at=days_ago(0))
+    rec(db, cid, "search", {"impressions": 1}, fetched_at=days_ago(2))  # опоздавшая старая запись не затирает новую
+    assert db.get(SiteMetric, (cid, "search")).data == {"impressions": 7}
+
+
+@pytest.mark.parametrize("source,data", [
+    ("search", {"avg_position": 0}),
+    ("indexing", {"articles_published": 3, "articles_not_in_search_14d": 4}),
+])
+def test_more_consistency_rules(db, web, gw, source, data):
+    sign_in(web)
+    with pytest.raises(sh.MetricError):
+        rec(db, client_id(db), source, data)
+
+
+def test_failing_sql_in_one_source_rolls_back_and_leaves_others(web, db, gw, monkeypatch):
+    sign_in(web)
+    make_site(db)
+    rec(db, client_id(db), "speed", SPEED)
+
+    def bad_sql(db_, *a, **k):
+        db_.execute(text("SELECT * FROM table_that_does_not_exist"))
+
+    monkeypatch.setattr(sh, "_probe_source", bad_sql)
+    body = get(web)
+    assert src(body, "probe")["status"] == "error" and body["site"] == "https://example.ru"
+    assert src(body, "speed")["status"] == "ok" and src(body, "connection")["status"] != "error"
 
 
 def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):
@@ -356,7 +464,7 @@ def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):
     db.add(Site(client_id=pid, url="https://petr.example", engine="other", metrika_counter_id=1,
                 webmaster_host_id="https:petr.example:443"))
     db.commit()
-    sh.record(db, pid, "search", SEARCH)
+    rec(db, pid, "search", SEARCH)
     assert web.get("/api/site/health").json()["site"] != "https://petr.example"  # до режима видит свой кабинет
     r = web.post("/api/support/start", json={"client_id": pid, "reason": "проверка здоровья сайта"}, headers=H)
     assert r.status_code == 200, r.text
@@ -364,3 +472,9 @@ def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):
     assert body["site"] == "https://petr.example"
     assert {i["key"]: i["value"] for i in src(body, "search")["items"]} == SEARCH
     assert web.post("/api/site/health", json={}, headers=H).status_code in (403, 405)  # записи нет
+    r = web.put("/api/site", json={"url": "https://x.ru", "engine": "other", "metrika_counter_id": None,
+                                   "webmaster_host_id": None}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "support_read_only"})
+    logged = db.scalar(text("SELECT count(*) FROM platform_audit_log WHERE action = 'support.request' "
+                            "AND detail->>'route' = '/api/site/health'"))
+    assert logged >= 1

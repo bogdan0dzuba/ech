@@ -811,7 +811,7 @@ export const scenarios = {
     await probe.waitFor();
     check(await probe.getByText(/Адрес сайта не указан/).isVisible(), "без сайта причина названа");
     check(await probe.getByRole("link", { name: /Интеграции/ }).isVisible(), "ссылка на интеграции");
-    check((await page.getByText(/\b0 шт\./).count()) === 0, "нулей вместо «нет данных» нет");
+    check((await page.getByRole("article", { name: "Подключение Яндекса" }).getByText("Идет проверка").isVisible()), "подключение показано независимо от сайта");
     await noOverflow("здоровье без сайта");
     await noYo("здоровье без сайта");
     await shot("39-site-health-empty");

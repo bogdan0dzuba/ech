@@ -284,9 +284,12 @@ class SiteMetric(Base):
     __table_args__ = (
         CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
+        CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    # объект измерения: сайт Вебмастера, счетчик Метрики или адрес сайта; сменился объект: числа не показываются
+    subject: Mapped[str] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(8))
     data: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     period_from: Mapped[datetime | None] = _ts(nullable=True)  # за какие даты числа (не день записи)

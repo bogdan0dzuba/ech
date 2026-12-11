@@ -245,7 +245,8 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
       site: null,
       sources: [
         miss("probe", "Проверка сайта", "Проба Echo AI"),
-        miss("connection", "Подключение Яндекса", "Echo AI"),
+        // как у сервера: подключение показывается независимо от сайта, ежедневной проверки еще не было
+        src("connection", "Подключение Яндекса", "Echo AI", "pending", { reason: "not_checked_yet", items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
         miss("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер"),
         miss("indexing", "Индексация статей", "Яндекс Вебмастер"),
         miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),

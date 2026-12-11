@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -111,7 +112,10 @@ class SupportSession(Base):
     sha256 токена из cookie echo_support. Одна незавершенная сессия на админа (частичный уникальный индекс)."""
 
     __tablename__ = "support_session"
-    __table_args__ = (Index("ix_support_session_admin", "admin_user_id"),)
+    __table_args__ = (
+        Index("ix_support_session_admin", "admin_user_id"),
+        Index("ux_support_session_active", "admin_user_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+    )
     id: Mapped[uuid.UUID] = _id()
     admin_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))

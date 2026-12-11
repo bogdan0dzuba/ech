@@ -66,6 +66,7 @@ const SOON_NAV: { label: string; icon: ReactElement }[] = [
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
+  { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },

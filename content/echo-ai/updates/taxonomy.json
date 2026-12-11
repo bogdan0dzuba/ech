@@ -197,6 +197,50 @@
           "url": "https://blog.youtube/inside-youtube/"
         }
       ]
+    },
+    {
+      "id": "yandex-maps",
+      "name": "Яндекс Карты",
+      "group": "search",
+      "order": 130,
+      "title": "Яндекс Карты: обновления поиска и рекомендаций мест",
+      "description": "Хронология изменений Яндекс Карты: поиск организаций, рекомендации мест, карточки компаний и ограничения измерения локальной видимости.",
+      "heading": "Обновления Яндекс Карты",
+      "lead": "Подтвержденные события Яндекс Карты. Отдельно рассматриваем пользовательский поиск, персональные рекомендации, ответы помощников и программные интерфейсы.",
+      "source_prefixes": [
+        "https://yandex.ru/company/news/",
+        "https://ir.yandex.ru/press-releases"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://yandex.ru/company/news/"
+        }
+      ]
+    },
+    {
+      "id": "2gis",
+      "name": "2ГИС",
+      "group": "search",
+      "order": 140,
+      "title": "2ГИС: обновления поиска, карточек и рекомендаций мест",
+      "description": "Хронология изменений 2ГИС: поиск организаций, рекомендации мест, карточки компаний и ограничения измерения локальной видимости.",
+      "heading": "Обновления 2ГИС",
+      "lead": "Подтвержденные события 2ГИС. Отдельно рассматриваем пользовательский поиск, персональные рекомендации, ответы помощников и программные интерфейсы.",
+      "source_prefixes": [
+        "https://docs.2gis.com/api/search/places/",
+        "https://help.2gis.ru/question/po-kakomu-principu-sortiruyutsya-kompanii-v-poiskovoy-vydache",
+        "https://dostavili.2gis.ru/public/research/date/",
+        "https://dostavili.2gis.ru/public/0925/vibesearch/",
+        "https://dostavili.2gis.ru/public/1126/mcp/",
+        "https://dostavili.2gis.ru/public/0526/one-line/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://docs.2gis.com/api/search/places/releases"
+        }
+      ]
     }
   ],
   "categories": [

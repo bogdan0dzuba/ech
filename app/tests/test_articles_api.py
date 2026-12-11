@@ -259,7 +259,8 @@ def test_nested_lists_keep_all_text():
 def test_tables_and_link_addresses():
     html = ("<p>до</p><table><thead><tr><th>Размер</th><th>Цена</th></tr></thead><tbody><tr><td>85</td><td></td></tr>"
             '<tr><td>90 <a href="https://x.ru/a">см</a></td><td>2</td></tr></tbody></table>'
-            '<p>после <a href="https://y.ru">https://y.ru</a>, <a href="javascript:alert(1)">js</a>, <a>без адреса</a></p>')
+            '<p>после <a href="https://y.ru">https://y.ru</a>, <a href="javascript:alert(1)">js</a>, '
+            '<a>без адреса</a></p>')
     assert blocks_of(html) == [
         {"type": "p", "text": "до"},
         {"type": "table", "header": True,

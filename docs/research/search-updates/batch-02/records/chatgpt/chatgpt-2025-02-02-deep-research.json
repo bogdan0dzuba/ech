@@ -1,0 +1,21 @@
+{
+  "id": "chatgpt-2025-02-02-deep-research",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2025-02-02",
+  "end_date": null,
+  "status": "limited",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "OpenAI запустила режим глубокого исследования ChatGPT",
+  "summary": "Сервис получил отдельный режим многошагового веб-исследования с подготовкой отчета на основе источников. Изначально доступ был ограничен.",
+  "echo_advice": "Создавать проверяемые подробные материалы с датами, методикой, примерами и первичными данными, когда это полезно читателю.",
+  "what_to_measure": "Число цитируемых страниц, точность переданных фактов, тип запроса",
+  "interpretation_limit": "Обычный чат и глубокое исследование нельзя считать одним поисковым сценарием.",
+  "audience": "Эксперты, редакторы, исследователи рынка",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/introducing-deep-research/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

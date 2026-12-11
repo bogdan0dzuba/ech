@@ -1,0 +1,21 @@
+{
+  "id": "dzen-2023-12-25-new-authors-method",
+  "platform": "dzen",
+  "category": "documentation",
+  "event_date": "2023-12-25",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Опубликовано описание механизма рекомендаций для новых авторов Дзена",
+  "summary": "Руководитель команды машинного обучения Дзена описала механизм ранжирования, балансирующий интересы авторов и пользовательские показатели. Материал опубликован Яндекс Образованием.",
+  "echo_advice": "Измерять охват новых и зрелых каналов раздельно, проверять интерес аудитории к серии оригинальных публикаций.",
+  "what_to_measure": "Охват вне подписчиков, вовлеченность и динамика новых каналов",
+  "interpretation_limit": "Это дата публикации инженерного описания, а не доказанная дата внедрения алгоритма.",
+  "audience": "Авторы Дзена и исследователи рекомендаций",
+  "guide_id": "content",
+  "source_url": "https://education.yandex.ru/knowledge/kak-nastroit-algoritm-rekomendatelnoi-sistemi-chtobi-podderzhat-novikh-avtorov",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

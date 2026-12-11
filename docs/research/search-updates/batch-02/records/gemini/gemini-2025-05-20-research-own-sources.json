@@ -1,0 +1,21 @@
+{
+  "id": "gemini-2025-05-20-research-own-sources",
+  "platform": "gemini",
+  "category": "ai_search",
+  "event_date": "2025-05-20",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "Gemini добавила пользовательские источники в Deep Research",
+  "summary": "Google объявила о возможности совмещать в отчете общедоступные материалы и предоставленные пользователем файлы и изображения.",
+  "echo_advice": "Исключать собственные файлы компании из независимого измерения органической видимости; проверять цитаты без подсказки бренда.",
+  "what_to_measure": "Раздельные результаты открытого исследования и исследования с вложениями",
+  "interpretation_limit": "Ссылка на загруженный пользователем файл не является доказательством органической видимости.",
+  "audience": "Маркетологи и аналитики",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/gemini/gemini-app-updates-io-2025/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

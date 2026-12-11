@@ -1,0 +1,21 @@
+{
+  "id": "gemini-2025-03-13-research-expansion",
+  "platform": "gemini",
+  "category": "ai_search",
+  "event_date": "2025-03-13",
+  "end_date": null,
+  "status": "rolling_out",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Gemini расширила доступ к глубоким исследованиям",
+  "summary": "Google сообщила об обновлении Deep Research и начале расширения доступа на большее число пользователей и языков. Также представлена экспериментальная персонализация на основе сервисов Google.",
+  "echo_advice": "Фиксировать язык, режим исследования и параметры персонализации при сравнении ответов.",
+  "what_to_measure": "Доля упоминаний по фиксированным запросам в разных режимах",
+  "interpretation_limit": "Развертывание не означает доступность в каждой стране или на каждом типе аккаунта.",
+  "audience": "Маркетологи и исследователи",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/gemini/new-gemini-app-features-march-2025/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

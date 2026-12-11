@@ -1,0 +1,21 @@
+{
+  "id": "gemini-2024-07-25-related-content",
+  "platform": "gemini",
+  "category": "search_interface",
+  "event_date": "2024-07-25",
+  "end_date": null,
+  "status": "rolling_out",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Gemini начала добавлять ссылки на связанные материалы",
+  "summary": "Google объявила о добавлении ссылок на связанные материалы в ответы Gemini. Отдельная функция перепроверки использует Google Search для сопоставления утверждений с веб-источниками.",
+  "echo_advice": "При мониторинге разделять ссылки в первоначальном ответе и ссылки, появившиеся при перепроверке.",
+  "what_to_measure": "Наличие ссылки, режим получения ссылки, точность утверждения",
+  "interpretation_limit": "Ссылка при перепроверке не доказывает, что исходный ответ был построен на этой странице.",
+  "audience": "Маркетологи и владельцы сайтов",
+  "guide_id": "ai-visibility",
+  "source_url": "https://blog.google/products-and-platforms/products/gemini/google-gemini-new-features-july-2024/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

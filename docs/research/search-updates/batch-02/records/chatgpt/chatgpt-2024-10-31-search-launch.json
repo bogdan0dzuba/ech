@@ -1,0 +1,21 @@
+{
+  "id": "chatgpt-2024-10-31-search-launch",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2024-10-31",
+  "end_date": null,
+  "status": "limited",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "В ChatGPT появился встроенный поиск с источниками",
+  "summary": "OpenAI интегрировала веб-поиск в ChatGPT. На старте доступ предоставлялся определенным группам пользователей. Ответы могли сопровождаться ссылками.",
+  "echo_advice": "Проверять доступность публичных страниц для поискового робота OpenAI и точность фактов на страницах услуг.",
+  "what_to_measure": "Упоминания, ссылки на домен и переходы из ChatGPT по отдельности",
+  "interpretation_limit": "Разрешение обхода не гарантирует попадания в ответы; порядок источников не равен позиции в обычном поиске.",
+  "audience": "Владельцы сайтов и маркетологи",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/introducing-chatgpt-search/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

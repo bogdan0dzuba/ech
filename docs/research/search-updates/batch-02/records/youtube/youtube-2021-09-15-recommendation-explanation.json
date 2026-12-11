@@ -1,0 +1,21 @@
+{
+  "id": "youtube-2021-09-15-recommendation-explanation",
+  "platform": "youtube",
+  "category": "documentation",
+  "event_date": "2021-09-15",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "YouTube объяснил принципы своей системы рекомендаций",
+  "summary": "В официальной статье YouTube описал персонализированное распределение роликов и сигналы удовлетворенности зрителя, не сводящиеся к одному клику.",
+  "echo_advice": "Делать заголовки и обложки, соответствующие содержанию видео; измерять дальнейшее удержание и удовлетворенность доступными показателями.",
+  "what_to_measure": "Показы, кликабельность, удержание и реакции по источникам трафика",
+  "interpretation_limit": "Дата относится к объяснению системы; не считать ее датой внедрения всех перечисленных сигналов.",
+  "audience": "Авторы видео и маркетологи",
+  "guide_id": "content",
+  "source_url": "https://blog.youtube/inside-youtube/on-youtubes-recommendation-system/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

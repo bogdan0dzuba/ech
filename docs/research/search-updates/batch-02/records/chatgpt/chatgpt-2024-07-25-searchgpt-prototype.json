@@ -1,0 +1,21 @@
+{
+  "id": "chatgpt-2024-07-25-searchgpt-prototype",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2024-07-25",
+  "end_date": null,
+  "status": "limited",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "OpenAI представила прототип поискового сервиса SearchGPT",
+  "summary": "Ограниченный эксперимент с поиском в интернете и ответами со ссылками на источники предшествовал появлению поиска в ChatGPT.",
+  "echo_advice": "Рассматривать доступность для поисковых роботов отдельно от обучения моделей. Проверять ссылки на исходные материалы.",
+  "what_to_measure": "Доступность страниц и появление ссылок в проверяемых ответах",
+  "interpretation_limit": "Прототип не означает запуск функции для всех пользователей.",
+  "audience": "Редакторы сайтов и специалисты по поисковому продвижению",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/searchgpt-prototype/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-11",
+  "editorial_status": "draft"
+}

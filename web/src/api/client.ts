@@ -8,6 +8,8 @@ import {
   type AdminUser,
   type Api,
   type ArticleDecision,
+  type WebmasterMethod,
+  type WebmasterStatus,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -186,6 +188,31 @@ export function normalizeSignup(raw: unknown): SignupSettings {
     server_allowlist_count: count,
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
     fresh_until: strOrNull(r.fresh_until),
+  };
+}
+
+const WM_STATES = ["not_started", "checking", "verified", "failed", "yandex_error"] as const;
+export function normalizeWebmaster(raw: unknown): WebmasterStatus {
+  const r = asObj(raw);
+  const ins = r.instructions && typeof r.instructions === "object" ? (r.instructions as Record<string, Record<string, unknown>>) : null;
+  const pick = (o: Record<string, unknown> | undefined, keys: string[]) => (o ? Object.fromEntries(keys.map((k) => [k, str(o[k])])) : undefined);
+  return {
+    site: strOrNull(r.site),
+    host_id: strOrNull(r.host_id),
+    host_url: strOrNull(r.host_url),
+    host_mismatch: r.host_mismatch === true,
+    state: (WM_STATES as readonly unknown[]).includes(r.state) ? (r.state as WebmasterStatus["state"]) : null,
+    method: strOrNull(r.method),
+    fail_reason: strOrNull(r.fail_reason),
+    fail_text: strOrNull(r.fail_text),
+    checked_at: strOrNull(r.checked_at),
+    instructions: ins
+      ? ({
+          META_TAG: pick(ins.META_TAG, ["where", "code"]),
+          HTML_FILE: pick(ins.HTML_FILE, ["where", "file_name", "url", "content"]),
+          DNS: pick(ins.DNS, ["where", "record_type", "value"]),
+        } as WebmasterStatus["instructions"])
+      : null,
   };
 }
 
@@ -378,6 +405,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     notifyUnlinkChat: async (id: string) => {
       await call("DELETE", `/api/notify/telegram/chats/${encodeURIComponent(id)}`);
     },
+    webmasterStatus: async () => normalizeWebmaster(await must<unknown>("GET", "/api/site/webmaster")),
+    webmasterAdd: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/add")),
+    webmasterCheck: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/check")),
+    webmasterVerify: async (method: WebmasterMethod) => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/verify", { method })),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

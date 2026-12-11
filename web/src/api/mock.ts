@@ -43,6 +43,8 @@ import {
   type SignupAllowItem,
   type SignupMode,
   type SignupSettings,
+  type WebmasterMethod,
+  type WebmasterStatus,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -369,6 +371,40 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     return p.email;
   };
 
+
+  // Демо-состояние подтверждения прав в Вебмастере (в хранилище не сохраняется).
+  let wm: { host_id: string | null; step: "not_started" | "checking" | "verified"; method?: string } = { host_id: null, step: "not_started" };
+  const wmDone = () => {
+    wm.step = "verified";
+    if (state.site && wm.host_id) {
+      state.site.webmaster_host_id = wm.host_id;
+      save();
+    }
+  };
+  const wmView = (): WebmasterStatus => {
+    const site = state.site?.url ?? null;
+    const uin = "demo0123456789";
+    return {
+      site,
+      host_id: wm.host_id,
+      host_url: wm.host_id ? `https://${wm.host_id.split(":")[1]}` : null,
+      host_mismatch: false,
+      state: wm.host_id ? wm.step : null,
+      method: wm.method ?? null,
+      fail_reason: null,
+      fail_text: null,
+      checked_at: wm.host_id ? new Date().toISOString() : null,
+      instructions:
+        wm.host_id && wm.step !== "verified"
+          ? {
+              META_TAG: { where: "в блок head главной страницы", code: `<meta name="yandex-verification" content="${uin}" />` },
+              HTML_FILE: { where: "в корень сайта", file_name: `yandex_${uin}.html`, url: `${site ?? ""}/yandex_${uin}.html`, content: `<html><body>Verification: ${uin}</body></html>` },
+              DNS: { where: "TXT-запись домена", record_type: "TXT", value: `yandex-verification: ${uin}` },
+            }
+          : null,
+    };
+  };
+
   return {
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
@@ -430,6 +466,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
       save();
       return `${location.origin}/?connected=1`;
+    },
+    async webmasterStatus(): Promise<WebmasterStatus> {
+      need();
+      await delay(150);
+      return wmView();
+    },
+    async webmasterAdd(): Promise<WebmasterStatus> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(400);
+      const host = state.site.url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      wm = { host_id: `https:${host}:443`, step: "not_started" };
+      return wmView();
+    },
+    async webmasterCheck(): Promise<WebmasterStatus> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!wm.host_id) throw new ApiRequestError("no_host", 409);
+      await delay(300);
+      if (wm.step === "checking") wmDone();
+      return wmView();
+    },
+    async webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!wm.host_id) throw new ApiRequestError("no_host", 409);
+      await delay(300);
+      wm.step = "checking";
+      wm.method = method;
+      return wmView();
     },
     async discover() {
       need();

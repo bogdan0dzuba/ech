@@ -8,9 +8,13 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    admin_audit_routes,
     admin_routes,
     api_routes,
+    articles_routes,
+    audit_routes,
     auth_routes,
+    clients_routes,
     crypto,
     email_routes,
     notify_routes,
@@ -57,22 +61,40 @@ async def invalid_request(request: Request, exc: RequestValidationError):
     return JSONResponse({"error": "invalid_request"}, status_code=422)  # без разбора полей и значений
 
 
+class SplitCORS:
+    """CORS по пути: кабинет (/api, /auth) отвечает только своему адресу и с cookie; открытый /public/ (аудит с
+    лендинга, решение 59) только страницам лендинга и без cookie. Один слой на оба случая нельзя: предзапрос с адреса
+    лендинга к /public/ иначе получил бы отказ слоя кабинета."""
+
+    def __init__(self, app, cabinet_origin: str, public_origins: list[str]):
+        self.cabinet = CORSMiddleware(
+            app, allow_origins=[cabinet_origin], allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type"])
+        self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
+                                     allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
+                                     expose_headers=["Retry-After", "Content-Disposition"])
+
+    async def __call__(self, scope, receive, send):
+        is_public = scope["type"] == "http" and scope["path"].startswith("/public/")
+        await (self.public if is_public else self.cabinet)(scope, receive, send)
+
+
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[get_settings().app_origin],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type"],
+    SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)
 )
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(articles_routes.router)
 app.include_router(webmaster_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(admin_routes.router)
 app.include_router(team_routes.router)
+app.include_router(clients_routes.router)
+app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга
+app.include_router(admin_audit_routes.router)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

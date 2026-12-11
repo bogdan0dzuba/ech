@@ -115,7 +115,7 @@ def _admin_routes():
 
 def _call(c, route, headers=H):
     path, method = route
-    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}"):
+    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -123,7 +123,9 @@ def _call(c, route, headers=H):
 ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
               ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
               ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
-              ("/api/admin/clients", "GET")}  # список клиентов: раздел «Клиенты» (Issue #192)
+              ("/api/admin/clients", "GET"),
+              ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
+              ("/api/admin/clients/{client_id}/publishing/resume", "POST")}
 SUPER_ONLY = {
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),

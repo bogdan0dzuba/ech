@@ -6,6 +6,7 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictInt, StrictStr
 from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -29,6 +30,13 @@ def _uuid(value: str) -> uuid.UUID:
         raise HTTPException(404, "not_found") from None
 
 
+def _safe_text(value: str) -> str:
+    """Пробелы схлопнуты, управляющие символы (в том числе NUL) и суррогаты убраны: иначе запись в базу падает (500)."""
+    cleaned = "".join(ch for ch in value if ch.isprintable() or ch.isspace())
+    cleaned = cleaned.encode("utf-8", "ignore").decode("utf-8")
+    return " ".join(cleaned.split())
+
+
 def _account_view(a: FinAccount) -> dict:
     return {"id": str(a.id), "name": a.name, "kind": a.kind, "currency": a.currency, "is_active": a.is_active,
             "opening_date": a.opening_date.isoformat() if a.opening_date else None,
@@ -50,13 +58,15 @@ class AccountIn(BaseModel):
 
 @router.post("/finance/accounts", status_code=201)
 def create_account(body: AccountIn, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
-    name = " ".join(body.name.split())
+    name = _safe_text(body.name)
     if not name or len(name) > 200:
         raise HTTPException(400, "bad_name")
     if body.kind not in ("bank", "cash", "payment_system"):
         raise HTTPException(400, "bad_kind")
-    if len(body.currency) != 3 or not body.currency.isascii() or not body.currency.isupper():
+    if not importer._CURRENCY.match(body.currency):
         raise HTTPException(400, "bad_currency")
+    if abs(body.opening_balance_minor) >= 2**62:
+        raise HTTPException(400, "bad_balance")
     opened = None
     if body.opening_date is not None:
         try:
@@ -120,14 +130,14 @@ async def upload(request: Request, account_id: str, filename: str = "statement.c
         raise HTTPException(413, "too_large")
     same = db.scalar(select(FinImport).where(FinImport.sha256 == digest, FinImport.status != "rejected"))
     if same is not None:
-        raise HTTPException(409, "duplicate_file")  # тот же файл уже загружен: прежний импорт отклоняют сначала
+        return JSONResponse({"error": "duplicate_file", "import_id": str(same.id)}, status_code=409)
     try:
         parsed = importer.parse_csv(data)
     except importer.ImportRefused as refused:
         raise HTTPException(422, refused.code) from None
     existing = _existing_keys(db, acc.id, [r.dedup_key for r in parsed.rows])
     fresh = {r.dedup_key for r in parsed.rows} - existing
-    imp = FinImport(account_id=acc.id, uploaded_by=admin.user.id, filename=" ".join(filename.split())[:300] or "file",
+    imp = FinImport(account_id=acc.id, uploaded_by=admin.user.id, filename=_safe_text(filename)[:300] or "file",
                     sha256=digest, format_profile="template", period_from=parsed.period_from,
                     period_to=parsed.period_to, rows_total=parsed.total, rows_new=len(fresh),
                     rows_duplicate=len(parsed.rows) - len(fresh), rows_error=len(parsed.errors), status="parsed",
@@ -191,6 +201,12 @@ def reject(import_id: str, admin: Admin = Depends(require_finance), db: Session 
     imp = _load(db, import_id)
     if imp.status == "rejected":
         raise HTTPException(409, "already_rejected")
+    if imp.status == "confirmed":
+        later = db.scalar(select(FinImport.id).where(
+            FinImport.account_id == imp.account_id, FinImport.status == "confirmed",
+            FinImport.uploaded_at > imp.uploaded_at, FinImport.rows_duplicate > 0).limit(1))
+        if later is not None:  # строки позднего импорта могли быть пропущены как повторы этого: отмена их потеряла бы
+            return JSONResponse({"error": "later_import_overlaps", "import_id": str(later)}, status_code=409)
     removed = db.execute(update(FinTransaction).where(
         FinTransaction.import_id == imp.id, FinTransaction.deleted_at.is_(None)).values(
             deleted_at=now(), dedup_key=func.concat("del:", cast(FinTransaction.id, String)))).rowcount

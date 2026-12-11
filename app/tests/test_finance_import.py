@@ -72,7 +72,8 @@ def test_preview_does_not_write_and_confirm_is_one_step(boss, acct, db):
 def test_same_file_rejected_and_overlapping_period_has_no_duplicates(boss, acct, db):
     first = up(boss, acct, HEAD + ROW1 + ROW2).json()
     boss.post(f"{URL}/{first['id']}/confirm", headers=H)
-    assert up(boss, acct, HEAD + ROW1 + ROW2).json() == {"error": "duplicate_file"}
+    dup = up(boss, acct, HEAD + ROW1 + ROW2)
+    assert dup.status_code == 409 and dup.json() == {"error": "duplicate_file", "import_id": first["id"]}
     second = up(boss, acct, HEAD + ROW2 + ROW1 + ROW3, name="b.csv").json()  # пересекающийся период
     assert (second["rows_new"], second["rows_duplicate"]) == (1, 2)
     boss.post(f"{URL}/{second['id']}/confirm", headers=H)
@@ -171,3 +172,43 @@ def test_oversize_and_roles(boss, acct, gw, db, monkeypatch):
     assert TestClient(app).get(URL).status_code == 401
     assert "date,direction,amount" in boss.get("/api/admin/finance/template").text
     assert db.scalar(select(func.count()).select_from(FinAccount)) == 1
+
+
+def test_reject_blocked_when_later_import_skipped_rows_as_duplicates(boss, acct, db):
+    a = up(boss, acct, HEAD + ROW1 + ROW2).json()
+    boss.post(f"{URL}/{a['id']}/confirm", headers=H)
+    b = up(boss, acct, HEAD + ROW2 + ROW1 + ROW3, name="b.csv").json()
+    boss.post(f"{URL}/{b['id']}/confirm", headers=H)
+    r = boss.post(f"{URL}/{a['id']}/reject", headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "later_import_overlaps", "import_id": b["id"]}
+    assert len(txs(db)) == 3  # ничего не потеряно
+
+
+def test_huge_and_exotic_amounts_and_dates_are_row_errors(boss, acct):
+    bad = ("2026-12-01,in,1e30,RUB,A,,x,\n2026-12-01,in,100000000000000000000000000.00,RUB,A,,x,\n"
+           "2026-12-01,in,1_000,RUB,A,,x,\n20261201,in,5,RUB,A,,x,\n2026-12-01,in,10,RUB,A,,ok,\n")
+    r = up(boss, acct, HEAD + bad)
+    assert r.status_code == 201
+    p = r.json()
+    assert (p["rows_new"], p["rows_error"]) == (1, 4)
+
+
+def test_semicolon_file_with_commas_in_text(boss, acct):
+    body = ("date;direction;amount;currency;counterparty_name;counterparty_inn;purpose;bank_ref\n"
+            "2026-12-01;in;10,50;RUB;ООО А, Б;;оплата, счет 1, счет 2;\n")
+    assert up(boss, acct, body).json()["rows_new"] == 1
+
+
+def test_account_and_upload_validation_gives_4xx_not_500(boss, acct):
+    base = {"name": "Счет", "kind": "bank", "currency": "RUB"}
+    for patch, code in ((dict(currency="A1B"), "bad_currency"), (dict(currency="R1B"), "bad_currency"),
+                        (dict(opening_balance_minor=2**63), "bad_balance")):
+        r = boss.post("/api/admin/finance/accounts", json={**base, **patch}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": code})
+    r = boss.post("/api/admin/finance/accounts", json={**base, "name": "a\x00b"}, headers=H)
+    assert r.status_code == 201
+    raw = '{"name":"a\\ud800b","kind":"bank","currency":"RUB"}'.encode()  # одиночный суррогат в JSON
+    r = boss.post("/api/admin/finance/accounts", content=raw, headers={**H, "content-type": "application/json"})
+    assert r.status_code == 201
+    r = boss.post(f"{URL}?account_id={acct}&filename=a%00b.csv", content=(HEAD + ROW1).encode(), headers=H)
+    assert r.status_code == 201 and "\x00" not in r.json()["filename"]

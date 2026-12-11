@@ -60,9 +60,15 @@ class Parsed:
         return len(self.rows) + len(self.errors)
 
 
+_AMOUNT = re.compile(r"^\d+(\.\d+)?$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def to_minor(text: str) -> int:
     """'1234.56' -> 123456. Запятая как разделитель допустима. Больше двух знаков, ноль, минус, не число: ValueError."""
     raw = (text or "").strip().replace(" ", "").replace(" ", "").replace(",", ".")
+    if not _AMOUNT.match(raw) or len(raw) > 20:
+        raise ValueError("amount")
     try:
         value = Decimal(raw)
     except InvalidOperation:
@@ -97,8 +103,8 @@ def parse_csv(data: bytes) -> Parsed:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ImportRefused("bad_encoding") from None
-    sample = text[:4096]
-    delimiter = ";" if sample.count(";") > sample.count(",") else ","
+    first = text.split("\n", 1)[0]
+    delimiter = ";" if first.count(";") > first.count(",") else ","
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     try:
         header = [h.strip().lower() for h in next(reader)]
@@ -126,6 +132,8 @@ def parse_csv(data: bytes) -> Parsed:
                 inn = r["counterparty_inn"].strip()
                 if not _INN.match(inn):
                     raise ValueError("inn")
+                if not _DATE.match(r["date"].strip()):
+                    raise ValueError("date")
                 parsed.rows.append(Row(
                     line=line, occurred_on=date.fromisoformat(r["date"].strip()), direction=direction,
                     amount_minor=to_minor(r["amount"]), currency=currency,

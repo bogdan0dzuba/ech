@@ -11,6 +11,7 @@ from echo_api import (
     admin_routes,
     api_routes,
     auth_routes,
+    clients_routes,
     crypto,
     email_routes,
     notify_routes,
@@ -73,6 +74,7 @@ app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(admin_routes.router)
 app.include_router(team_routes.router)
+app.include_router(clients_routes.router)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

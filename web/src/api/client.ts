@@ -8,6 +8,8 @@ import {
   type AdminUser,
   type Api,
   type ArticleDecision,
+  type AdminClient,
+  type AdminClientList,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -186,6 +188,29 @@ export function normalizeSignup(raw: unknown): SignupSettings {
     server_allowlist_count: count,
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
     fresh_until: strOrNull(r.fresh_until),
+  };
+}
+
+const countOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+export function normalizeAdminClients(raw: unknown): AdminClientList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const YA = ["connected", "action_required", "revoked"];
+  return {
+    total: countOr0(r.total),
+    with_site: countOr0(r.with_site),
+    yandex_connected: countOr0(r.yandex_connected),
+    items: r.items.map((x): AdminClient => {
+      const o = asObj(x);
+      return {
+        id: reqId(o.id),
+        name: str(o.name),
+        site_url: strOrNull(o.site_url),
+        created_at: str(o.created_at),
+        last_login_at: strOrNull(o.last_login_at),
+        yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+      };
+    }),
   };
 }
 
@@ -378,6 +403,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     notifyUnlinkChat: async (id: string) => {
       await call("DELETE", `/api/notify/telegram/chats/${encodeURIComponent(id)}`);
     },
+    listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

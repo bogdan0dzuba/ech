@@ -1,0 +1,140 @@
+import { useCallback, useEffect, useState } from "react";
+import { useApi } from "../api/context";
+import type { AuditEntry, AuditValue } from "../api/types";
+import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
+import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
+import { aiKeyErrorText, fmtDateTime, isAdminOnly, isSectionClosed } from "./aiKeys";
+
+/** Понятные названия действий. Незнакомое действие показываем как есть: журнал не прячет записи. */
+export const ACTION_LABEL: Record<string, string> = {
+  "admin.grant": "Выданы права админа",
+  "admin.revoke": "Сняты права админа",
+  "admin.sections": "Изменены доступы админа",
+  "admin.invite": "Приглашение админа",
+  "admin.invite_cancel": "Приглашение отменено",
+  "admin.invite_used": "Приглашение использовано",
+  "role.grant_super_admin": "Выдана роль суперадмина",
+  "signup.mode": "Изменен режим регистрации",
+  "signup.allow_add": "Добавлен в список допуска",
+  "signup.allow_remove": "Убран из списка допуска",
+  "ai_key.create": "Добавлен ключ ИИ",
+  "ai_key.update": "Изменен ключ ИИ",
+  "ai_key.delete": "Удален ключ ИИ",
+  "ai_key.primary": "Сменен основной ключ ИИ",
+  "ai_key.check": "Проверка ключа ИИ",
+  "notify_bot.set": "Сохранен токен бота уведомлений",
+  "notify_bot.webhook": "Webhook бота уведомлений",
+  "notify_bot.remove": "Удален бот уведомлений",
+};
+
+const GROUPS = [
+  { id: "", label: "Все действия" },
+  { id: "admin", label: "Админы и доступы" },
+  { id: "signup", label: "Регистрация" },
+  { id: "ai_key", label: "Ключи ИИ" },
+  { id: "notify_bot", label: "Бот уведомлений" },
+  { id: "role", label: "Роли" },
+];
+
+const ROLE_LABEL: Record<string, string> = { super_admin: "суперадмин", admin: "админ", system: "система" };
+
+const showValue = (v: AuditValue): string => (v === null ? "нет данных" : v === true ? "да" : v === false ? "нет" : String(v));
+
+export function detailText(d: AuditEntry["detail"]): string {
+  const parts = Object.entries(d).map(([k, v]) => `${k}: ${Array.isArray(v) ? (v.length ? v.map(showValue).join(", ") : "пусто") : showValue(v)}`);
+  return parts.length ? parts.join("; ") : "нет данных";
+}
+
+export default function Audit() {
+  const api = useApi();
+  const [group, setGroup] = useState("");
+  const [items, setItems] = useState<AuditEntry[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState<unknown>(null);
+  const [more, setMore] = useState(false);
+
+  const load = useCallback(
+    async (before?: string) => {
+      if (before) setMore(true);
+      else setState("loading");
+      try {
+        const page = await api.listAudit({ action: group || undefined, before });
+        setItems((old) => (before ? [...old, ...page.items] : page.items));
+        setNext(page.next_before);
+        setState("ready");
+        setError(null);
+      } catch (e) {
+        setError(e);
+        if (!before) setState("error");
+        else setState("ready");
+      } finally {
+        setMore(false);
+      }
+    },
+    [api, group],
+  );
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (state === "error") {
+    if (isAdminOnly(error)) return <AdminOnlyNotice />;
+    if (isSectionClosed(error)) return <SectionClosedNotice />;
+  }
+  return (
+    <div className="stack-lg">
+      <PageHead title="Журнал действий" sub="Кто и что менял в админке: ключи, роли, допуск регистрации. Значений ключей, логинов и адресов здесь нет." />
+      <div className="field" style={{ maxWidth: 280 }}>
+        <label htmlFor="audit-group">Показать</label>
+        <select id="audit-group" className="input" value={group} onChange={(e) => setGroup(e.target.value)}>
+          {GROUPS.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {state === "loading" && <LoadingBlock rows={4} label="Загружаем журнал" />}
+      {state === "error" && <ErrorState title="Не удалось загрузить журнал" hint={aiKeyErrorText(error)} onRetry={() => void load()} />}
+      {state === "ready" && items.length === 0 && <EmptyState title="Нет данных">Записей по этому условию пока нет.</EmptyState>}
+      {state === "ready" && items.length > 0 && (
+        <div className="table-wrap">
+          <table className="t">
+            <thead>
+              <tr>
+                <th>Когда</th>
+                <th>Кто</th>
+                <th>Что</th>
+                <th>Подробности</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((e) => (
+                <tr key={e.id}>
+                  <td className="nowrap">{fmtDateTime(e.at)}</td>
+                  <td>
+                    {e.actor_name ?? "нет данных"} <span className="faint small">({ROLE_LABEL[e.actor_role] ?? e.actor_role})</span>
+                  </td>
+                  <td>
+                    {ACTION_LABEL[e.action] ?? e.action}
+                    <div className="faint small mono">{e.action}</div>
+                  </td>
+                  <td className="small">{detailText(e.detail)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {error !== null && state === "ready" && <Banner kind="crit">{aiKeyErrorText(error)}</Banner>}
+      {state === "ready" && next && (
+        <div>
+          <button className="btn" disabled={more} onClick={() => void load(next)}>
+            {more ? "Загружаем…" : "Показать более старые"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

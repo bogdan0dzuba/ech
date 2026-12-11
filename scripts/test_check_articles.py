@@ -1,0 +1,430 @@
+import contextlib
+import datetime as dt
+import io
+import random
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_articles as ca
+
+TODAY = dt.date(2026, 12, 10)
+
+BRIEF = """# Облачный бриф acme
+channels: site, tg
+domain: acme.example
+- Рынок: от 7 500 руб за 30 статей, 35-60 тыс руб за 40 статей. Рост показов 46%, страниц 32.
+- Проверено 03.12.2026.
+"""
+BRIEF_SHA = ca.hashlib.sha256(BRIEF.encode()).hexdigest()[:12]
+
+TITLE = "SEO продвижение сайта цена: состав работ и сроки 2026"  # 50-60 знаков, ключ в начале
+
+
+def words(seed: int, n: int) -> str:
+    rnd = random.Random(seed)
+    syl = ["ка", "ло", "ми", "ту", "ре", "на", "по", "ве", "ди", "со", "гу", "бе", "ша", "ли", "до", "ню"]
+    return " ".join("".join(rnd.choice(syl) for _ in range(rnd.randint(2, 4))) for _ in range(n))
+
+
+def card(**over) -> dict:
+    d = {
+        "title": TITLE, "description": "Что входит в продвижение и сколько это занимает по времени.",
+        "date": "2026-12-10", "status": "draft", "primary_query": "SEO продвижение сайта цена", "intent": "покупка",
+        "asset": "таблица состава работ с датой проверки", "decision": "новая", "closest": "нет", "demand": "нет данных",
+        "brief_sha": BRIEF_SHA, "ymyl": "нет",
+    }
+    d.update(over)
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def article(meta: dict, body: str) -> str:
+    return "---\n" + "\n".join(f"{k}: {v}" for k, v in meta.items()) + "\n---\n" + body
+
+
+GOOD_BODY = (
+    "Состав работ по этапам.\n\n| Этап | Срок |\n|---|---|\n| Аудит | 2 недели |\n\n" + words(1, 120) + "\n\n"
+    "Рынок: от 7 500 руб за 30 статей.\n"
+)
+
+
+class Repo:
+    """Временный каталог content/ с одним клиентом acme."""
+
+    def __init__(self, tc):
+        self.tmp = tempfile.TemporaryDirectory()
+        tc.addCleanup(self.tmp.cleanup)
+        self.content = Path(self.tmp.name) / "content"
+        self.client("acme")
+
+    def client(self, name, brief=BRIEF):
+        (self.content / name).mkdir(parents=True, exist_ok=True)
+        (self.content / name / "brief-public.md").write_text(brief, encoding="utf-8")
+
+    def write(self, rel, text, client="acme"):
+        p = self.content / client / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def art(self, name="01-seo-price.md", meta=None, body=GOOD_BODY, client="acme"):
+        return self.write(f"2026-12/{name}", article(meta or card(), body), client)
+
+    def run(self, **kw):
+        return ca.run(self.content, today=kw.pop("today", TODAY), **kw)
+
+
+def codes(findings, level="error"):
+    return sorted(f.code for f in findings if f.level == level)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+
+class ArticleCard(Base):
+    def test_title_fixture_in_range(self):
+        self.assertTrue(50 <= len(TITLE) <= 60, len(TITLE))
+
+    def test_good_article_passes(self):
+        self.r.art()
+        f = self.r.run()
+        self.assertEqual(codes(f), [], f)
+
+    def test_missing_primary_query_and_asset(self):
+        self.r.art(meta=card(primary_query=None, asset=None))
+        f = self.r.run()
+        self.assertEqual(codes(f).count("card-field"), 2)
+
+    def test_empty_asset_value_blocks(self):
+        self.r.art(meta=card(asset="нет"))
+        self.assertIn("asset", codes(self.r.run()))
+
+    def test_bad_enums_and_formats(self):
+        self.r.art(meta=card(intent="продажа", ymyl="еда", decision="потом", demand="много", brief_sha="xyz"))
+        c = codes(self.r.run())
+        self.assertGreaterEqual(c.count("card-format"), 5)
+
+    def test_demand_with_wordstat_ok(self):
+        self.r.art(meta=card(demand="1 200, Вордстат, Россия, 30 дней, 09.12.2026"))
+        self.assertEqual(codes(self.r.run()), [])
+
+    def test_title_length(self):
+        self.r.art(meta=card(title="SEO продвижение сайта цена"))
+        self.assertIn("title", codes(self.r.run()))
+
+    def test_title_key_not_at_start(self):
+        self.r.art(meta=card(title="Состав работ, сроки и этапы: SEO продвижение сайта цена"))
+        self.assertIn("title-key", codes(self.r.run()))
+
+    def test_title_key_in_other_word_forms_ok(self):
+        self.r.art(meta=card(title="SEO продвижения сайта: цены, состав работ и сроки 2026"))
+        self.assertNotIn("title-key", codes(self.r.run()))
+
+    def test_yo_and_h1_blocked(self):
+        self.r.art(body=GOOD_BODY + "\nЕщё один абзац.\n\n# Заголовок\n")
+        c = codes(self.r.run())
+        self.assertIn("yo", c)
+        self.assertIn("h1", c)
+
+    def test_broken_front_matter(self):
+        self.r.write("2026-12/01-x.md", "без карточки")
+        self.assertIn("front-matter", codes(self.r.run()))
+
+    def test_unknown_channel_and_channel_not_in_brief(self):
+        self.r.art(meta=card(channels="site, vk"))
+        self.assertIn("channels", codes(self.r.run()))
+        self.r.art(meta=card(channels="tg, site"))
+        self.assertIn("card-format", codes(self.r.run()))
+
+    def test_brief_sha_mismatch_goes_to_review(self):
+        self.r.art(meta=card(brief_sha="0" * 12))
+        f = self.r.run()
+        self.assertEqual(codes(f), [])
+        self.assertIn("brief-sha", codes(f, "review"))
+
+    def test_asset_table_without_table_goes_to_review(self):
+        self.r.art(body=words(2, 80))
+        self.assertIn("asset-missing", codes(self.r.run(), "review"))
+
+
+class Prices(Base):
+    def test_price_not_in_brief_blocks(self):
+        self.r.art(body=GOOD_BODY + "\nУслуга стоит 12 345 руб в месяц.\n")
+        self.assertIn("price", codes(self.r.run()))
+
+    def test_price_symbol_variants_blocked(self):
+        self.r.art(body=GOOD_BODY + "\nОт 99 000 ₽ и ₽ 55 000.\n")
+        f = [x for x in self.r.run() if x.code == "price"]
+        self.assertEqual(len(f), 2)
+
+    def test_price_from_brief_passes_in_other_spelling(self):
+        self.r.art(body=GOOD_BODY + "\nЕще вариант: 7500 ₽ или 35 тыс. руб и 60 000 рублей.\n")
+        self.assertNotIn("price", codes(self.r.run()))
+
+    def test_price_in_sources_line_passes(self):
+        body = GOOD_BODY + "\n## Источники\n- [Тарифы](https://example.com/p), проверено 01.12.2026: 12 345 руб\n"
+        self.r.art(body=body.replace("Рынок", "Рынок. Цена 12 345 руб. Рынок"))
+        self.assertNotIn("price", codes(self.r.run()))
+
+    def test_price_file_counts_as_brief(self):
+        self.r.write("prices.md", "Аудит: 20 000 руб")
+        self.r.art(body=GOOD_BODY + "\nАудит стоит 20 000 руб.\n")
+        self.assertNotIn("price", codes(self.r.run()))
+
+    def test_word_rubrika_is_not_a_price(self):
+        self.r.art(body=GOOD_BODY + "\nВ рубрике 500 статей. Рубрика 300 лучших.\n")
+        self.assertNotIn("price", codes(self.r.run()))
+
+
+class Queries(Base):
+    def test_price_vs_cost_same_client_conflicts(self):
+        self.r.art("01-a.md", card(primary_query="SEO продвижение сайта цена"))
+        self.r.art("02-b.md", card(primary_query="стоимость SEO продвижения сайта", title="Стоимость SEO продвижения сайта: сколько платят в 2026"), GOOD_BODY.replace(words(1, 120), words(7, 120)))
+        f = self.r.run()
+        self.assertEqual([x.file.split("/")[-1] for x in f if x.code == "query-conflict"], ["01-a.md", "02-b.md"])
+
+    def test_different_clients_do_not_conflict(self):
+        self.r.client("other")
+        self.r.art("01-a.md", card(primary_query="SEO продвижение сайта цена"))
+        self.r.art("01-a.md", card(primary_query="SEO продвижение сайта цена"), GOOD_BODY.replace(words(1, 120), words(9, 120)), client="other")
+        self.assertNotIn("query-conflict", codes(self.r.run()))
+
+    def test_geo_difference_conflicts(self):
+        self.r.art("01-a.md", card(primary_query="SEO продвижение сайта"))
+        self.r.art("02-b.md", card(primary_query="SEO продвижение сайта в Казани", title="SEO продвижение сайта в Казани: этапы работ и сроки 2026"), GOOD_BODY.replace(words(1, 120), words(7, 120)))
+        self.assertIn("query-conflict", codes(self.r.run()))
+
+    def test_plan_topic_conflicts_but_own_slug_does_not(self):
+        self.r.write("plan.tsv", "# slug\tquery\nseo-price\tSEO продвижение сайта цена\nother\tстоимость SEO продвижения сайта\n")
+        self.r.art("01-seo-price.md")
+        f = self.r.run()
+        msgs = [x.message for x in f if x.code == "query-conflict"]
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("тема плана other", msgs[0])
+
+    def test_site_page_conflicts_unless_update(self):
+        self.r.write("site-pages.tsv", "https://acme.example/seo/\tSEO продвижение сайта: цена\tSEO продвижение сайта цена\n")
+        self.r.art()
+        self.assertIn("query-conflict", codes(self.r.run()))
+        self.r.art(meta=card(decision="обновление https://acme.example/seo/", closest="https://acme.example/seo/"))
+        f = self.r.run()
+        self.assertNotIn("query-conflict", codes(f))
+        self.assertNotIn("update-target", codes(f))
+
+    def test_update_unknown_target_blocks(self):
+        self.r.art(meta=card(decision="обновление net-takoy"))
+        self.assertIn("update-target", codes(self.r.run()))
+
+    def test_similar_queries_go_to_review(self):
+        self.r.art("01-a.md", card(primary_query="SEO продвижение сайта малого бизнеса"))
+        self.r.art("02-b.md", card(primary_query="SEO продвижение сайта", title="SEO продвижение сайта: этапы, роли и сроки работ в 2026 году"), GOOD_BODY.replace(words(1, 120), words(7, 120)))
+        f = self.r.run()
+        self.assertNotIn("query-conflict", codes(f))
+        self.assertIn("query-similar", codes(f, "review"))
+
+    def test_stemming_helpers(self):
+        cfg = ca.load_config(Path("/nonexistent"))
+        self.assertEqual(ca.query_stemset("SEO продвижение сайта цена", cfg), ca.query_stemset("стоимость SEO продвижения сайта", cfg))
+        self.assertNotEqual(ca.query_stemset("SEO аудит сайта", cfg), ca.query_stemset("GEO аудит сайта", cfg))
+
+
+class TextSimilarity(Base):
+    def _two(self, body_b):
+        self.r.art("01-a.md", card(primary_query="SEO продвижение сайта цена"), GOOD_BODY)
+        self.r.art("02-b.md", card(primary_query="аудит сайта для малого бизнеса", title="Аудит сайта для малого бизнеса: чек-лист и сроки проверки 2026"), body_b)
+        return self.r.run()
+
+    def test_copy_with_ten_percent_replaced_blocks(self):
+        rnd = random.Random(5)
+        ws = GOOD_BODY.split(" ")
+        for i in rnd.sample(range(len(ws)), len(ws) // 10):
+            ws[i] = "заменено"
+        f = self._two(" ".join(ws))
+        self.assertIn("text-duplicate", codes(f))
+
+    def test_same_cluster_below_attention(self):
+        shared = " ".join(words(1, 120).split()[:12])
+        f = self._two("Другая таблица.\n\n| Этап | Срок |\n|---|---|\n| Проверка | 1 неделя |\n\n" + shared + " " + words(33, 120) + "\n")
+        self.assertNotIn("text-duplicate", codes(f))
+        self.assertNotIn("text-similar", codes(f, "review"))
+
+    def test_between_thresholds_goes_to_review(self):
+        base = GOOD_BODY.split(" ")
+        part = " ".join(base[: int(len(base) * 0.35)]) + " " + words(44, 90)
+        f = self._two(part)
+        self.assertNotIn("text-duplicate", codes(f))
+        self.assertIn("text-similar", codes(f, "review"))
+
+
+class Sources(Base):
+    def _body(self, line):
+        return GOOD_BODY + f"\n## Источники\n{line}\n"
+
+    def test_source_without_date_blocks(self):
+        self.r.art(body=self._body("- [Яндекс](https://yandex.ru/support)"))
+        self.assertIn("source-date", codes(self.r.run()))
+
+    def test_source_older_than_180_days_blocks(self):
+        self.r.art(body=self._body("- [Яндекс](https://yandex.ru/support), проверено 01.06.2026"))
+        self.assertIn("source-date", codes(self.r.run()))
+
+    def test_fresh_source_passes(self):
+        self.r.art(body=self._body("- [Яндекс](https://yandex.ru/support), проверено 01.12.2026"))
+        self.assertNotIn("source-date", codes(self.r.run()))
+
+    def test_future_and_impossible_dates_block(self):
+        self.r.art(body=self._body("- [A](https://a.example/), проверено 01.01.2027\n- [B](https://b.example/), проверено 31.02.2026"))
+        self.assertEqual(codes(self.r.run()).count("source-date"), 2)
+
+    def test_line_without_link_blocks(self):
+        self.r.art(body=self._body("- Яндекс, проверено 01.12.2026"))
+        self.assertIn("source-link", codes(self.r.run()))
+
+    def test_old_source_in_unchanged_file_is_ignored(self):
+        p = self.r.art(body=self._body("- [Яндекс](https://yandex.ru/support), проверено 01.06.2026"))
+        self.r.art("02-new.md", card(primary_query="аудит сайта для малого бизнеса", title="Аудит сайта для малого бизнеса: чек-лист и сроки проверки 2026"), words(55, 130) + "\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+        new = (self.r.content / "acme/2026-12/02-new.md")
+        f = ca.run(self.r.content, changed={str(new)}, today=TODAY)
+        self.assertNotIn("source-date", codes(f))
+        self.assertTrue(p.exists())
+
+
+class Review(Base):
+    def test_number_without_source_is_review_only(self):
+        self.r.art(body=GOOD_BODY + "\nРост составил 73%, 1 250 клиентов.\n")
+        f = self.r.run()
+        self.assertEqual(codes(f), [])
+        nums = [x.message for x in f if x.code == "number"]
+        self.assertTrue(any("73" in m for m in nums) and any("1250" in m for m in nums), nums)
+
+    def test_number_from_brief_not_listed(self):
+        self.r.art(body=GOOD_BODY + "\nРост показов 46%, страниц 32.\n")
+        self.assertFalse([x for x in self.r.run() if x.code == "number" and ("46" in x.message or " 32 " in x.message)])
+
+    def test_link_phrases_review_only(self):
+        self.r.art(body=GOOD_BODY + "\nИсследования показывают рост. Эксперты считают иначе. Статистика есть.\n")
+        f = self.r.run()
+        self.assertEqual(codes(f), [])
+        self.assertEqual(codes(f, "review").count("no-source-phrase"), 3)
+
+
+class Pii(Base):
+    def test_phone_blocks(self):
+        for s in ["+7 (999) 123-45-67", "8 999 123 45 67", "+79991234567"]:
+            self.r.art(body=GOOD_BODY + f"\nЗвоните {s}.\n")
+            self.assertIn("pii", codes(self.r.run()), s)
+
+    def test_email_blocks(self):
+        self.r.art(body=GOOD_BODY + "\nПишите ivan@mail.example.\n")
+        self.assertIn("pii", codes(self.r.run()))
+
+    def test_pii_in_front_matter_blocks(self):
+        self.r.art(meta=card(audience="пишите a.b@x.example"))
+        self.assertIn("pii", codes(self.r.run()))
+
+    def test_inn_snils_passport_address(self):
+        for s in ["ИНН 7707083893", "СНИЛС 112-233-445 95", "паспорт серия 45 12 номер 123456", "ул. Ленина, д. 5"]:
+            self.r.art(body=GOOD_BODY + f"\n{s}\n")
+            self.assertIn("pii", codes(self.r.run()), s)
+
+    def test_prices_and_years_are_not_phones(self):
+        self.r.art(body=GOOD_BODY + "\nС 8 500 000 штук в 2026 году, 7 500 руб.\n")
+        self.assertNotIn("pii", codes(self.r.run()))
+
+
+VARIANT_TG = (
+    "**Как посчитать SEO продвижение сайта: таблица этапов**\n\n"
+    "Внутри таблица состава работ по этапам и срокам. Аудит занимает 2 недели, затем идет план работ. "
+    "Таблица помогает сравнить объем работ у разных подрядчиков и понять, за что вы платите, не вчитываясь в договор. "
+    "Подходит владельцам малого бизнеса, которые выбирают между специалистом и агентством и хотят увидеть состав работ.\n\n"
+    "Читать: {{article_url}}\n\n#seo #сайт\n"
+)
+
+
+class Variants(Base):
+    def setUp(self):
+        super().setUp()
+        self.r.art(meta=card(channels="site, tg"))
+
+    def variant(self, body=VARIANT_TG, article="01-seo-price", channel="tg", name=None):
+        meta = f"---\narticle: {article}\nchannel: {channel}\n---\n"
+        return self.r.write(f"2026-12/channels/{name or article + '.' + channel}.md", meta + body)
+
+    def test_missing_variant_blocks(self):
+        self.assertIn("variant-missing", codes(self.r.run()))
+
+    def test_good_variant_passes(self):
+        self.variant()
+        f = self.r.run()
+        self.assertEqual(codes(f), [], f)
+
+    def test_orphan_variant_blocks(self):
+        self.r.art(meta=card())  # channels по умолчанию: только site
+        self.variant()
+        self.assertIn("variant-orphan", codes(self.r.run()))
+
+    def test_wrong_article_blocks(self):
+        self.variant(article="99-nope", name="01-seo-price.tg")
+        self.assertIn("variant-article", codes(self.r.run()))
+
+    def test_url_label_exactly_one_and_no_other_addresses(self):
+        for body in [VARIANT_TG.replace("{{article_url}}", ""), VARIANT_TG + "{{article_url}}",
+                     VARIANT_TG + "https://acme.example/x", VARIANT_TG + "t.me/acme", VARIANT_TG + "acme.example/x", VARIANT_TG + "www.acme.example"]:
+            self.variant(body)
+            self.assertIn("variant-url", codes(self.r.run()), body[-30:])
+
+    def test_length_limits(self):
+        self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")
+        self.assertIn("variant-length", codes(self.r.run()))
+        self.variant(VARIANT_TG + ("Слово " * 200))
+        self.assertIn("variant-length", codes(self.r.run()))
+
+    def test_price_buy_call_hashtags_numbers(self):
+        self.variant(VARIANT_TG + "\nЦена 7 500 руб. Закажите сейчас. Купить можно. Выросло на 99%. #a #b #c #d\n")
+        c = codes(self.r.run())
+        for want in ["variant-price", "variant-buy", "variant-number", "variant-hashtags"]:
+            self.assertIn(want, c)
+
+    def test_noun_zakaz_is_review_only(self):
+        self.variant(VARIANT_TG + "\nПорядок заказа описан в статье.\n")
+        f = self.r.run()
+        self.assertEqual(codes(f), [], f)
+        self.assertIn("variant-order-noun", codes(f, "review"))
+
+    def test_channel_mismatch_and_hook_length(self):
+        self.variant(body="**" + "Очень длинная зацепка " * 6 + "**\n\n" + VARIANT_TG, channel="vk", name="01-seo-price.tg")
+        c = codes(self.r.run())
+        self.assertIn("variant-meta", c)
+        self.assertIn("variant-hook", c)
+
+    def test_pii_and_yo_in_variant(self):
+        self.variant(VARIANT_TG + "\nЗвоните +7 999 123-45-67. Ещё раз.\n")
+        c = codes(self.r.run())
+        self.assertIn("pii", c)
+        self.assertIn("yo", c)
+
+
+class Config(Base):
+    def test_custom_thresholds_from_toml(self):
+        cfg = ca.load_config(Path(__file__).resolve().parent.parent / "content" / "quality.toml")
+        self.assertEqual(cfg["shingles"]["attention"], 0.25)
+        self.assertEqual(cfg["shingles"]["block"], 0.5)
+        self.assertEqual(cfg["sources"]["max_age_days"], 180)
+
+    def test_real_repo_content_passes_or_is_empty(self):
+        f = ca.run(today=TODAY)
+        self.assertEqual(codes(f), [], ca.report(f))
+
+    def test_cli_exit_code(self):
+        args = ["--content", str(self.r.content), "--today", "2026-12-10"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.r.art(meta=card(asset=None))
+            self.assertEqual(ca.main(args), 1)
+            self.r.art()
+            self.assertEqual(ca.main(args), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

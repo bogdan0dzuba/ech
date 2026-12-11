@@ -42,8 +42,8 @@ JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, Cont
 
 ## Форма бесплатного аудита
 Поле «Адрес вашего сайта» и кнопка «Проверить сайт бесплатно» на главной (первый экран и финальный блок). `assets/site.js` при заданном `AUDIT_API`:
-1. `POST /public/audit {url}`, затем опрос `GET /public/audit/{key}` (до 40 секунд), без cookie (`credentials: omit`).
-2. Показывает треть отчета (3 проверки и общее число проблем) и ссылку на PDF этой части.
+1. `POST /public/audit {url}`, затем опрос `GET /public/audit/{key}` (до 150 секунд, пока идет обход страниц), без cookie (`credentials: omit`).
+2. Диагностика SEO и GEO (API v2): оценки SEO и GEO с пояснением, ошибки и предупреждения, 3 главные проблемы, группы «GEO» и «Сайт целиком» (видна треть проверок), «SEO по страницам» (первые 10 страниц), прогресс обхода, ссылка на PDF открытой части.
 3. Окно «Полный отчет» (Telegram или телефон + согласие) открывается после скачивания PDF или по кнопке, и только если на сайте есть согласие (`SITE.auditConsent`, `auditConsentVersion`, `auditPrivacy` в config.mjs) и сервер отвечает `lead.open = true` с той же версией согласия. Затем `POST /public/audit/{key}/lead` и показ полного отчета.
 4. Ключ отчета хранится в localStorage (`echo-audit`), на главной появляется ссылка «Показать прошлый отчет».
 

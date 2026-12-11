@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-2025-02-05-search-no-signup",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2025-02-05",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Поиск ChatGPT стал доступен без регистрации",
+  "summary": "OpenAI сообщила, что поиск доступен без регистрации в регионах доступности ChatGPT.",
+  "echo_advice": "Не смешивать наблюдения с авторизацией и без нее, фиксировать географию.",
+  "what_to_measure": "Доля ссылок и упоминаний по одинаковым запросам",
+  "interpretation_limit": "Доступность поиска не гарантирует одинаковые ответы или позиции.",
+  "audience": "Владельцы сайтов и специалисты по видимости в нейросетях",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/introducing-chatgpt-search/",
+  "date_basis": "Дата обновления официальной публикации OpenAI.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

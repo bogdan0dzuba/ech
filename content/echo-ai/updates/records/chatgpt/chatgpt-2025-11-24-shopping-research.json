@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-2025-11-24-shopping-research",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2025-11-24",
+  "end_date": null,
+  "status": "rolling_out",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "ChatGPT получил отдельный режим исследования товаров",
+  "summary": "OpenAI объявила о начале развертывания функции подбора и сравнения товаров на основании потребностей пользователя и сведений о продукции из интернета.",
+  "echo_advice": "Поддерживать точные характеристики, наличие, варианты товара и условия покупки; проверять согласованность карточки и сайта продавца.",
+  "what_to_measure": "Корректность характеристик в ответах, упоминания товаров, переходы",
+  "interpretation_limit": "Доступность функции зависит от условий сервиса; наличие карточки не гарантирует рекомендацию.",
+  "audience": "Интернет-магазины и производители",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/chatgpt-shopping-research/",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

@@ -18,6 +18,8 @@
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
 | Админка (роли, финансы, журнал) | [ADMIN.md](ADMIN.md) | спецификация |
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
+| Аудит кабинетов (срез 11.12, разрывы с кодом) | [AUDIT-CABINETS.md](AUDIT-CABINETS.md) | срез состояния |
+| Скорость проверок CI (замеры) | [CI-SPEED.md](CI-SPEED.md) | доказательства |
 | Качество статей, допуск, чек-лист | [CONTENT-QUALITY.md](CONTENT-QUALITY.md) | правила |
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
@@ -47,7 +49,6 @@
 | COORDINATION.md, MISSING-FILES.md (координация сессий, решение 58) | #178 |
 | COORDINATOR.md (руководство координатора) | #182 |
 | INVENTORY-2026-12-11.md (инвентаризация) | #188 |
-| AUDIT-CABINETS.md (сквозной аудит кабинетов) | #190 |
 
 ## Правила содержания
 - У факта один дом: состояние в STATUS.md, решения в DECISIONS.md, остальное в тематическом документе. В других местах только ссылка.

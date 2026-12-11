@@ -63,6 +63,7 @@ def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None) -> dict:
     return {"id": str(user.id), "login": login,
             "display_name": user.display_name, "platform_role": user.platform_role,
             "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id,
+            "disabled": user.disabled_at is not None,
             "sections": access.sections_of(db, user) if sections is None else sections}
 
 
@@ -179,6 +180,40 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended)
     db.commit()
     return None
+
+
+def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db: Session):
+    """Отключить или включить вход админа (Issue #196). Роль и доступы остаются, сессии при отключении закрываются."""
+    uid = _uuid(user_id)
+    if uid == admin.user.id:
+        return _error(response, "cannot_change_self", 409)
+    user = db.scalar(select(AppUser).where(AppUser.id == uid).with_for_update())
+    if user is None:
+        raise HTTPException(404, "not_found")
+    if user.platform_role == "super_admin":
+        return _error(response, "cannot_change_super_admin", 409)
+    if user.platform_role != "admin":
+        return _error(response, "not_admin", 409)
+    if off == (user.disabled_at is not None):
+        return _error(response, "already_disabled" if off else "not_disabled", 409)
+    user.disabled_at = now() if off else None
+    ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount if off else 0
+    access.audit(db, admin.user, "admin.disable" if off else "admin.enable", uid, sessions_ended=ended)
+    db.commit()
+    return _admin_view(db, user, admin.user)
+
+
+@router.post("/admins/{user_id}/disable")
+def disable_admin(user_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
+                  db: Session = Depends(get_db)):
+    """Отключить вход админа: все его сессии закрываются, войти он не сможет, пока вход не включат."""
+    return _set_disabled(user_id, True, response, admin, db)
+
+
+@router.post("/admins/{user_id}/enable")
+def enable_admin(user_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
+                 db: Session = Depends(get_db)):
+    return _set_disabled(user_id, False, response, admin, db)
 
 
 @router.put("/admins/{user_id}/sections")

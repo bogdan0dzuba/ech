@@ -3,9 +3,14 @@
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(id -u) -eq 0 ]] || { echo "нужен root"; exit 1; }
-T=$(mktemp -d); chmod 755 "$T"; trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); chmod 755 "$T"
 die() { echo "die: $*" >&2; exit 1; }
-eval "$(sed -n '/^check_content_tree() {/,/^}/p' "$here/echo-ctl")"
+log() { echo "log: $*" >&2; }
+STATE=$T/state
+trap 'rm -rf "$T"' EXIT
+CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
+[[ "$CONTENT_ID" =~ ^[0-9]+$ ]] || { echo "в echo-ctl нет CONTENT_ID"; exit 1; }
+for fn in check_content_tree id_taken content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -69,3 +74,44 @@ n=$(find "$T/same/content" -type f -regextype posix-extended -regex '.*/content/
 [[ $n -eq 3 ]] || fail "find -regex не нашел три файла: $n"
 ok same "файл с точкой и подчеркиванием отвергнут"
 echo "echo-ctl content: все проверки прошли"
+
+# ---- Issue 252: копирование под числовым идентификатором без учетной записи и отметка импорта ----
+! id_taken "$CONTENT_ID" || fail "идентификатор $CONTENT_ID занят на этой машине"
+[[ "$(content_id)" == "$CONTENT_ID" ]] || fail "content_id не вернул идентификатор"
+for f in /etc/passwd /etc/group /etc/shadow; do cp "$f" "$T/inv-$(basename "$f")"; done
+mk own; (snapshot_content "$T/own/content" "$T/out-own") >/dev/null 2>&1 || fail "снимок под числовым идентификатором не создан"
+[[ "$(stat -c %U "$T/out-own/kuhni/2026-12/01-kak-vybrat.md")" == root ]] || fail "снимок не перешел root"
+for f in passwd group shadow; do cmp -s "/etc/$f" "$T/inv-$f" || fail "копирование изменило /etc/$f (учетные записи менять нельзя, решение 62)"; done
+# идентификатор без групп и без привилегий; нет чтения закрытого каталога root и записи вне своего каталога
+[[ "$(as_content id -G)" == "$CONTENT_ID" ]] || fail "у идентификатора посторонние группы: $(as_content id -G)"
+[[ "$(as_content id -u)" == "$CONTENT_ID" ]] || fail "uid не тот"
+mkdir -m 0700 "$T/rootonly"; : > "$T/rootonly/f"
+! as_content test -r "$T/rootonly/f" || fail "идентификатор читает закрытый каталог root"
+! as_content touch "$T/leak" 2>/dev/null || fail "идентификатор пишет в каталог $T"
+! as_content sh -c "echo x > '$T/out-good/kuhni/2026-12/01-kak-vybrat.md'" 2>/dev/null || fail "идентификатор переписывает принятый снимок"
+# занятый идентификатор останавливает копирование
+# занятый номер или ИМЯ-число (запись «58420» с другим uid, в том числе 0) останавливает копирование
+for db in passwd group; do
+  for line in "x:x:$CONTENT_ID:" "$CONTENT_ID:x:0:" "$CONTENT_ID:x:1234:"; do
+    (getent() { [[ $1 == "$db" ]] && echo "$line"; return 0; }; content_id >/dev/null 2>&1) && fail "занятый $db ($line) принят"
+  done
+done
+(getent() { echo "root:x:0:"; echo "daemon:x:1:"; }; content_id >/dev/null 2>&1) || fail "свободный номер отвергнут"
+# отметка
+[[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
+A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
+marker_write "$A"; [[ "$(marker_sha)" == "$A" ]] || fail "отметка не записана"
+[[ "$(stat -c '%U %a' "$STATE/content-imported")" == "root 644" ]] || fail "права отметки: $(stat -c '%U %a' "$STATE/content-imported")"
+[[ "$(stat -c '%U %a' "$STATE")" == "root 755" ]] || fail "права каталога состояния"
+marker_write "$B"; [[ "$(marker_sha)" == "$B" ]] || fail "отметка не обновлена"
+[[ -z "$(find "$STATE" -name '.marker.*')" ]] || fail "остался временный файл отметки"
+printf 'sha=zzz at=2026-12-11T00:00:00Z\n' > "$STATE/content-imported"; [[ -z "$(marker_sha)" ]] || fail "неверный формат принят"
+rm -f "$STATE/content-imported"; printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$T/fake"; ln -s "$T/fake" "$STATE/content-imported"
+[[ -z "$(marker_sha)" ]] || fail "ссылка принята как отметка"
+marker_write "$B"; [[ ! -L "$STATE/content-imported" && "$(marker_sha)" == "$B" ]] || fail "ссылка не заменена обычным файлом"
+printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$STATE/content-imported"; chown 12345:12345 "$STATE/content-imported"
+[[ -z "$(marker_sha)" ]] || fail "отметка чужого владельца принята"
+# импорт не пропускается по отметке и --force не нужен (отметка только для status)
+! grep -q -- '--force' "$here/echo-ctl" || fail "в echo-ctl остался --force"
+sed -n '/^  content-import)/,/exit "\$rc"/p' "$here/echo-ctl" | grep -q 'marker_sha' && fail "content-import читает отметку для пропуска"
+echo "OK: копирование под числовым идентификатором и отметка импорта"

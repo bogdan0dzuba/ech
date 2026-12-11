@@ -438,6 +438,8 @@ export interface LeadErase {
   erased: number;
   /** Сколько заявок не удалось прочитать ключом (только удаление по контакту). */
   unreadable: number;
+  /** Поиск по контакту остановлен предохранителем: просмотрены не все заявки, повторите поиск. */
+  incomplete: boolean;
   working_days: number;
   /** Прошло больше 10 рабочих дней с получения отзыва. */
   overdue: boolean;
@@ -454,7 +456,9 @@ export interface ConsentCheck {
 export interface AuditConsent {
   enabled: boolean;
   version: string | null;
-  source: "setting" | "env" | "none";
+  source: "setting" | "none";
+  /** Переменная окружения ECHO_AUDIT_CONSENT_VERSION задана, но сбор не включает. */
+  env_ignored: boolean;
   key_ready: boolean;
   retention_days: number;
   retention_last_run: string | null;

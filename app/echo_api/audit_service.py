@@ -428,11 +428,15 @@ def _reap_one(db: Session, row: AuditReport) -> None:
 # ---------------------------------------------------------------- вид отчета для посетителя
 
 def consent_version(db: Session, settings: Settings) -> str:
-    """Версия текста согласия, при которой сбор контактов включен; пусто: выключен. Настройка из кабинета важнее окружения."""
+    """Версия текста согласия, при которой сбор контактов включен; пусто: выключен. Только настройка из админки
+    (platform_setting, ее пишет audit_leads.set_consent после проверки условий). Переменная окружения
+    ECHO_AUDIT_CONSENT_VERSION сбор НЕ включает (Issue #202, приемка PR 277, Р1): иначе она обходила бы проверки
+    (очистка работает, список подтверждений, свежий вход, запись в журнал). Значение `off`, длиннее 32 знаков
+    или с `|` выключает сбор."""
     row = db.get(PlatformSetting, CONSENT_SETTING)
-    value = ((row.value if row is not None else settings.audit_consent_version) or "").strip()
+    value = ((row.value if row is not None else "") or "").strip()
     if value.lower() == "off" or len(value) > 32 or "|" in value:
-        return ""  # неверное значение настройки не включает сбор контактов (в окружении то же проверяет get_settings)
+        return ""  # неверное значение настройки не включает сбор контактов
     return value
 
 

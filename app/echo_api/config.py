@@ -39,7 +39,8 @@ class Settings:
     api_origin: str = "https://api.echo-ai.tech"  # адрес API для webhook бота уведомлений Telegram (решение 51)
     # бесплатный аудит с лендинга (решение 59): страницы, которым разрешен CORS открытого адреса /public/audit
     audit_origins: tuple = ("https://echo-ai.tech", "https://www.echo-ai.tech")
-    # версия текста согласия на контакт; пусто = сбор контактов выключен (текст согласия утверждает юрист)
+    # ECHO_AUDIT_CONSENT_VERSION сбор НЕ включает (Issue #202): версия согласия берется только из настройки админки;
+    # поле оставлено, чтобы экран показал «переменная задана и игнорируется»
     audit_consent_version: str = ""
 
 

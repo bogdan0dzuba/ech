@@ -32,6 +32,7 @@ const consent = (over: Partial<AuditConsent> = {}): AuditConsent => ({
   retention_days: 365,
   retention_last_run: "2026-12-11T01:20:00Z",
   retention_fresh: true,
+  env_ignored: false,
   checklist: [
     { key: "a", text: "Первое условие" },
     { key: "b", text: "Второе условие" },
@@ -95,7 +96,7 @@ describe("Заявки аудита", () => {
   });
 
   it("удаление заявки просит подтверждение и сообщает срок обработки отзыва", async () => {
-    const erase = vi.fn().mockResolvedValue({ erased: 1, unreadable: 0, working_days: 2, overdue: false });
+    const erase = vi.fn().mockResolvedValue({ erased: 1, unreadable: 0, incomplete: false, working_days: 2, overdue: false });
     const list = vi.fn().mockResolvedValue(page([lead("a")]));
     open({ listAuditLeads: list, getAuditConsent: vi.fn().mockResolvedValue(consent()), eraseAuditLead: erase });
     fireEvent.click(await screen.findByText("Удалить"));
@@ -109,7 +110,7 @@ describe("Заявки аудита", () => {
   });
 
   it("отзыв по контакту: подтверждение, итог и просрочка срока", async () => {
-    const byContact = vi.fn().mockResolvedValue({ erased: 2, unreadable: 1, working_days: 12, overdue: true });
+    const byContact = vi.fn().mockResolvedValue({ erased: 2, unreadable: 1, incomplete: true, working_days: 12, overdue: true });
     open({ listAuditLeads: vi.fn().mockResolvedValue(page([])), getAuditConsent: vi.fn().mockResolvedValue(consent()), eraseAuditLeadsByContact: byContact });
     fireEvent.change(await screen.findByLabelText("Контакт"), { target: { value: "@ivan_seo" } });
     fireEvent.click(screen.getByText("Найти и удалить"));
@@ -118,6 +119,7 @@ describe("Заявки аудита", () => {
     await waitFor(() => expect(byContact).toHaveBeenCalledWith("telegram", "@ivan_seo", todayIso()));
     const text = (await screen.findByText(/Удалено заявок: 2\./)).textContent ?? "";
     expect(text).toContain("Не удалось проверить заявок: 1");
+    expect(text).toContain("просмотрены не все заявки");
     expect(text).toContain("12 из 10: срок нарушен");
   });
 
@@ -177,9 +179,10 @@ describe("Сбор контактов: включение", () => {
     expect(await screen.findByText("Войти заново")).toBeTruthy();
   });
 
-  it("включен переменной окружения: предупреждение об обходе экрана", async () => {
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "env" })) });
-    expect(await screen.findByText(/в обход этого экрана/)).toBeTruthy();
+  it("переменная окружения задана: сообщаем, что она сбор не включает", async () => {
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ env_ignored: true })) });
+    expect(await screen.findByText(/она сбор не включает/)).toBeTruthy();
+    expect(screen.getByText("Выключен")).toBeTruthy();
   });
 
   it("выключение: вызывает сервер и показывает «Выключен»", async () => {
@@ -219,7 +222,7 @@ describe("разбор ответов и тексты", () => {
   });
   it("normalizeAuditConsent: пустой ответ значит «выключено»", () => {
     const c = normalizeAuditConsent({});
-    expect(c).toMatchObject({ enabled: false, version: null, source: "none", key_ready: false, retention_fresh: false, can_edit: false });
+    expect(c).toMatchObject({ enabled: false, version: null, source: "none", env_ignored: false, key_ready: false, retention_fresh: false, can_edit: false });
   });
   it("nextStatus, daysLeft, тексты ошибок", () => {
     expect(nextStatus("new")?.to).toBe("in_work");

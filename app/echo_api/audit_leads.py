@@ -30,7 +30,8 @@ ERASE_REASONS = ("revocation", "other")
 CONSENT_SETTING = "audit_consent_version"  # та же настройка читает audit_service.consent_version
 RETENTION_BEAT = "audit_retention_last_run"  # отметка последнего прогона очистки: updated_at строки platform_setting
 RETENTION_FRESH = timedelta(hours=48)  # сбор включается, только если очистка отработала не раньше
-SCAN_LIMIT = 50_000  # поиск по контакту просматривает не больше стольких заявок (хранение 365 дней)
+SCAN_LIMIT = 200_000  # предохранитель поиска по контакту: больше заявок за 365 дней не ожидается; при достижении ответ с incomplete
+SCAN_BATCH = 500
 VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKLIST = (
     ("consent_text", "Текст согласия и политика утверждены юристом, версия равна consent.version сайта"),
@@ -266,39 +267,61 @@ def erase_by_contact(db: Session, actor: AppUser, kind: str, value: str, receive
         raise LeadError("bad_contact", 422) from None
     day, worked = _received(received_on)
     found = unreadable = scanned = 0
-    rows = db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None), AuditReport.contact_kind == kind)
-                      .order_by(AuditReport.lead_at).limit(SCAN_LIMIT).with_for_update())
-    for row in rows:
-        scanned += 1
-        try:
-            # имя в Telegram без учета регистра: @Ivan_Seo и @ivan_seo один человек
-            same = crypto.decrypt(row.contact_enc, row.id, "audit", "contact").casefold() == wanted.casefold()
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise LeadError("key_unavailable", 503) from None
-        except crypto.CryptoError:
-            unreadable += 1
+    last = None
+    matched: list = []
+    incomplete = False
+    while True:  # просмотр пачками по id без блокировок: поиск не держит строки и не мешает посетителям
+        q = (select(AuditReport.id, AuditReport.contact_enc).where(
+            AuditReport.contact_enc.is_not(None), AuditReport.contact_kind == kind)
+            .order_by(AuditReport.id).limit(SCAN_BATCH))
+        if last is not None:
+            q = q.where(AuditReport.id > last)
+        batch = db.execute(q).all()
+        if not batch:
+            break
+        for rid, enc in batch:
+            last = rid
+            scanned += 1
+            try:
+                # имя в Telegram без учета регистра: @Ivan_Seo и @ivan_seo один человек
+                if crypto.decrypt(enc, rid, "audit", "contact").casefold() == wanted.casefold():
+                    matched.append(rid)
+            except crypto.KeyUnavailable:
+                db.rollback()
+                raise LeadError("key_unavailable", 503) from None
+            except crypto.CryptoError:
+                unreadable += 1
+        if scanned >= SCAN_LIMIT:
+            incomplete = True  # не молчим: менеджер увидит предупреждение и повторит поиск или удалит заявки из списка
+            break
+    for rid in matched:  # удаление под блокировкой строки с повторной сверкой: заявку могли заменить за время просмотра
+        row = db.scalar(select(AuditReport).where(AuditReport.id == rid).with_for_update()
+                        .execution_options(populate_existing=True))
+        if row is None or row.contact_enc is None:
             continue
+        try:
+            same = crypto.decrypt(row.contact_enc, row.id, "audit", "contact").casefold() == wanted.casefold()
+        except crypto.CryptoError:
+            same = False
         if same:
             _erase_row(db, row)
             found += 1
     _log(db, actor, "audit_lead.erase_by_contact", "", reason="revocation", kind=kind, count=found,
-         unreadable=unreadable, scanned=scanned, received_on=day.isoformat(), working_days=worked,
-         overdue=worked > REVOKE_WORKING_DAYS)
+         unreadable=unreadable, scanned=scanned, incomplete=incomplete, received_on=day.isoformat(),
+         working_days=worked, overdue=worked > REVOKE_WORKING_DAYS)
     db.commit()
-    return {"erased": found, "unreadable": unreadable, "scanned": scanned, "working_days": worked,
-            "overdue": worked > REVOKE_WORKING_DAYS}
+    return {"erased": found, "unreadable": unreadable, "scanned": scanned, "incomplete": incomplete,
+            "working_days": worked, "overdue": worked > REVOKE_WORKING_DAYS}
 
 
 # ---------------------------------------------------------------- версия согласия
 
 def consent_state(db: Session, settings: Settings) -> dict:
     """Что включено сейчас и чего не хватает для включения. Версию читает audit_service.consent_version по тем же
-    правилам: настройка из кабинета важнее окружения, `off` и неверное значение выключают сбор."""
+    правилам: только настройка из админки (окружение сбор не включает), `off` и неверное значение выключают сбор."""
     row = db.get(PlatformSetting, CONSENT_SETTING)
     setting = row.value.strip() if row is not None else None
-    env = (settings.audit_consent_version or "").strip()
-    raw = setting if setting is not None else env
+    raw = setting or ""
     enabled = bool(raw) and raw.lower() != "off" and len(raw) <= 32 and "|" not in raw
     try:
         crypto._key()
@@ -309,7 +332,8 @@ def consent_state(db: Session, settings: Settings) -> dict:
     return {
         "enabled": enabled,
         "version": raw if enabled else None,
-        "source": "setting" if setting is not None else ("env" if env else "none"),
+        "source": "setting" if setting is not None else "none",
+        "env_ignored": bool((settings.audit_consent_version or "").strip()),  # переменная окружения задана, но не действует
         "key_ready": key_ready,
         "retention_days": RETENTION_DAYS,
         "retention_last_run": at.isoformat() if at else None,

@@ -18,7 +18,8 @@ WorkingDirectory=/opt/echo/current/api
 EnvironmentFile=/etc/echo/database.env
 Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ExecStart=/bin/sh -c 'exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.audit_retention'
-RuntimeMaxSec=10min
+# oneshot: RuntimeMaxSec systemd игнорирует, предел времени задает TimeoutStartSec (приемка PR 277, Р3)
+TimeoutStartSec=10min
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true

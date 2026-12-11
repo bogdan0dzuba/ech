@@ -18,6 +18,7 @@ const FILTERS: { id: "" | LeadStatus; label: string }[] = [
 function eraseText(r: LeadErase, limit: number): string {
   const parts = [r.erased === 0 ? "Подходящих заявок не нашли." : `Удалено заявок: ${r.erased}.`];
   if (r.unreadable > 0) parts.push(`Не удалось проверить заявок: ${r.unreadable} (контакт не расшифровался): удалите их из списка вручную.`);
+  if (r.incomplete) parts.push("Поиск остановлен предохранителем: просмотрены не все заявки. Повторите поиск, пока ответ не придет без этого предупреждения.");
   parts.push(`С получения отзыва прошло рабочих дней: ${r.working_days} из ${limit}${r.overdue ? ": срок нарушен, запишите причину" : ""}.`);
   return parts.join(" ");
 }
@@ -74,12 +75,10 @@ function ConsentCard({ consent, onChanged, relogin }: { consent: AuditConsent; o
             ? `Очистка по сроку хранения работает: последний прогон ${fmtDateTime(consent.retention_last_run)}.`
             : `Очистка по сроку хранения не отрабатывала последние 48 часов (последний прогон: ${fmtDateTime(consent.retention_last_run)}).`}
         </li>
-        <li>Источник версии: {consent.source === "setting" ? "настройка в админке" : consent.source === "env" ? "переменная окружения сервера" : "не задана"}.</li>
+        <li>Версия согласия: {consent.source === "setting" ? "задана настройкой в админке" : "не задана"}.</li>
       </ul>
-      {consent.enabled && consent.source === "env" && (
-        <Banner kind="warn">
-          Сбор включен переменной окружения сервера в обход этого экрана: условия и журнал не проверялись. Выключить: кнопка «Выключить сбор» (суперадмин), настройка важнее переменной.
-        </Banner>
+      {consent.env_ignored && (
+        <Banner kind="info">На сервере задана переменная ECHO_AUDIT_CONSENT_VERSION: она сбор не включает, включение только здесь.</Banner>
       )}
       {!consent.can_edit && <Banner kind="info">Включать и выключать сбор контактов может только суперадмин.</Banner>}
       {consent.can_edit && (

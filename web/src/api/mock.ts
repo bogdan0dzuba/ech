@@ -349,6 +349,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     enabled: demoConsent.enabled,
     version: demoConsent.version,
     source: demoConsent.enabled ? "setting" : "none",
+    env_ignored: false,
     key_ready: true,
     retention_days: 365,
     retention_last_run: demoConsent.retention ? NOW : null,
@@ -834,7 +835,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const i = demoLeads.findIndex((x) => x.id === id);
       if (i < 0) throw new ApiRequestError("not_found", 404);
       demoLeads.splice(i, 1);
-      return { erased: 1, unreadable: 0, working_days: 0, overdue: false };
+      return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
     async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
       needAdmin();
@@ -848,7 +849,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           erased++;
         }
       }
-      return { erased, unreadable: 0, working_days: 0, overdue: false };
+      return { erased, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
     async getAuditConsent() {
       needAdmin();

@@ -293,14 +293,15 @@ export function normalizeLeadContact(raw: unknown): LeadContact {
 }
 export function normalizeLeadErase(raw: unknown): LeadErase {
   const r = asObj(raw);
-  return { erased: countOr0(r.erased), unreadable: countOr0(r.unreadable), working_days: countOr0(r.working_days), overdue: r.overdue === true };
+  return { erased: countOr0(r.erased), unreadable: countOr0(r.unreadable), incomplete: r.incomplete === true, working_days: countOr0(r.working_days), overdue: r.overdue === true };
 }
 export function normalizeAuditConsent(raw: unknown): AuditConsent {
   const r = asObj(raw);
   return {
     enabled: r.enabled === true,
     version: strOrNull(r.version),
-    source: r.source === "setting" || r.source === "env" ? r.source : "none",
+    source: r.source === "setting" ? "setting" : "none",
+    env_ignored: r.env_ignored === true,
     key_ready: r.key_ready === true,
     retention_days: countOr0(r.retention_days) || 365,
     retention_last_run: strOrNull(r.retention_last_run),

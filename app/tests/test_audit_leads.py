@@ -229,7 +229,8 @@ def test_status_moves_forward_only(boss, db):
 
 def test_processed_lead_is_not_replaced_by_visitor(db, boss, monkeypatch, caplog):
     """Заявку в работе посетитель уже не заменяет (контракт 59 сохранен после новых статусов)."""
-    monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", "2026-12-10")
+    db.add(PlatformSetting(key=audit_leads.CONSENT_SETTING, value="2026-12-10"))
+    db.commit()
     p = Prober()
     app.dependency_overrides[audit_service.get_prober] = lambda: p
     app.dependency_overrides[audit_service.get_runner] = lambda: audit_service.InlineRunner()
@@ -309,7 +310,7 @@ def test_erase_by_contact_reports_unreadable_and_bad_contact(boss, db, monkeypat
     make_lead(db, "a.ru", "telegram", "@ivan_seo")
     monkeypatch.setenv("TOKEN_ENC_KEY", "B" * 43)
     r = boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "telegram", "value": "@ivan_seo"}, headers=H)
-    assert r.json() == {"erased": 0, "unreadable": 1, "scanned": 1, "working_days": 0, "overdue": False}
+    assert r.json() == {"erased": 0, "unreadable": 1, "scanned": 1, "incomplete": False, "working_days": 0, "overdue": False}
     assert boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "email", "value": "a@b.ru"},
                      headers=H).json() == {"error": "bad_contact"}
     monkeypatch.delenv("TOKEN_ENC_KEY")
@@ -334,10 +335,10 @@ def test_consent_state_is_off_by_default(boss, db):
     assert [c["key"] for c in s["checklist"]] == ALL and s["counts"]["total"] == 0 and s["fresh_until"]
 
 
-def test_consent_state_reflects_environment(boss, db, monkeypatch):
+def test_environment_does_not_enable_and_is_reported_as_ignored(boss, db, monkeypatch):
     monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", "2026-12-10")
     s = boss.get("/api/admin/audit-consent").json()
-    assert (s["enabled"], s["version"], s["source"]) == (True, "2026-12-10", "env")
+    assert (s["enabled"], s["version"], s["source"], s["env_ignored"]) == (False, None, "none", True)
 
 
 def test_enable_needs_every_condition(boss, db, monkeypatch):
@@ -404,8 +405,28 @@ def test_consent_audit_entries_hold_no_secrets(boss, db):
     assert [i["action"] for i in shown] == ["audit_consent.off", "audit_consent.set"]
 
 
-def test_setting_off_overrides_environment(boss, db, monkeypatch):
+def test_off_after_on_keeps_collection_closed_even_with_environment(boss, db, monkeypatch):
+    ready(db)
+    put(boss)
     monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", "2026-12-10")
-    assert boss.get("/api/admin/audit-consent").json()["enabled"] is True
     off = boss.post("/api/admin/audit-consent/off", headers=H).json()
     assert off["enabled"] is False and off["source"] == "setting"
+
+
+def test_erase_by_contact_processes_every_lead_beyond_one_batch(boss, db, monkeypatch):
+    monkeypatch.setattr(audit_leads, "SCAN_BATCH", 2)
+    mine = [make_lead(db, "m%d.ru" % i, value="@ivan_seo", days=i + 1) for i in range(5)]
+    others = [make_lead(db, "o%d.ru" % i, value="@petr_%d_seo" % i) for i in range(3)]
+    r = boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "telegram", "value": "@ivan_seo"}, headers=H).json()
+    assert r["erased"] == 5 and r["scanned"] == 8 and r["incomplete"] is False
+    assert all(row(db, i) is None for i in mine) and all(row(db, i) is not None for i in others)
+
+
+def test_erase_by_contact_says_when_scan_was_cut_short(boss, db, monkeypatch):
+    monkeypatch.setattr(audit_leads, "SCAN_BATCH", 2)
+    monkeypatch.setattr(audit_leads, "SCAN_LIMIT", 2)
+    for i in range(4):
+        make_lead(db, "m%d.ru" % i, value="@ivan_seo", days=i + 1)
+    r = boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "telegram", "value": "@ivan_seo"}, headers=H).json()
+    assert r["incomplete"] is True and r["scanned"] == 2
+    assert log_rows(db)[-1].detail["incomplete"] is True

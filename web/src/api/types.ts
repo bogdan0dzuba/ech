@@ -359,6 +359,23 @@ export interface SignupSettings {
 }
 
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
+/** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
+export interface AdminClient {
+  id: string;
+  name: string;
+  site_url: string | null;
+  created_at: string;
+  last_login_at: string | null;
+  /** Подключение Яндекса: null, если подключения нет. */
+  yandex: "connected" | "action_required" | "revoked" | null;
+}
+export interface AdminClientList {
+  total: number;
+  with_site: number;
+  yandex_connected: number;
+  items: AdminClient[];
+}
+
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
@@ -376,6 +393,8 @@ export interface Api {
   linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
   logout(): Promise<void>;
+  /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
+  logoutAll(): Promise<void>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
@@ -414,6 +433,8 @@ export interface Api {
   notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat>;
   /** DELETE /api/notify/telegram/chats/{id}: отвязать. В чат ничего не пишется. */
   notifyUnlinkChat(id: string): Promise<void>;
+  /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
+  listClients(offset?: number): Promise<AdminClientList>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

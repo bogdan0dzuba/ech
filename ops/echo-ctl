@@ -91,11 +91,18 @@ case "$cmd" in
     for f in api.env api-public.env token.env database.env backup.env; do
       if [[ -f $ETC/$f ]]; then printf '%s %s: %s\n' "$(stat -c '%U:%G %a' "$ETC/$f")" "$f" "$(cut -d= -f1 "$ETC/$f" | grep -v '^#' | tr '\n' ' ')"; else echo "нет $f"; fi
     done
-    echo "== несекретные настройки (значения)"
-    [[ -f $ETC/api-public.env ]] && cat "$ETC/api-public.env" || echo "нет"
+    # Репозиторий публичный (Issue 180): значения, идентифицирующие людей (логины списка допуска), в журнал не идут.
+    echo "== несекретные настройки (режим и «задан/не задан», логины не печатаются)"
+    if [[ -f $ETC/api-public.env ]]; then
+      mode=$(sed -n 's/^ECHO_SIGNUP=//p' "$ETC/api-public.env" | tail -1)
+      echo "ECHO_SIGNUP: ${mode:-не задан}"
+      al=$(sed -n 's/^ECHO_SIGNUP_ALLOWLIST=//p' "$ETC/api-public.env" | tail -1)
+      if [[ -n "$al" ]]; then echo "ECHO_SIGNUP_ALLOWLIST: задан, записей: $(tr ',' '\n' <<< "$al" | grep -c .)"; else echo "ECHO_SIGNUP_ALLOWLIST: не задан"; fi
+      echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST)=|^#|^$' "$ETC/api-public.env" || true)"
+    else echo "нет"; fi
     echo "== копии"
     for f in last-ok remote-ok restore-verified key-confirmed; do
-      if [[ -f $BKDIR/$f ]]; then printf '%s: %s\n' "$f" "$(sed 's/ db_sha256=.*//' "$BKDIR/$f")"; else echo "$f: нет"; fi
+      if [[ -f $BKDIR/$f ]]; then printf '%s: %s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")"; else echo "$f: нет"; fi
     done
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"
@@ -203,7 +210,8 @@ case "$cmd" in
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
     { [[ -f $ETC/api-public.env ]] && grep -v "^$name=" "$ETC/api-public.env" || true; printf '%s=%s\n' "$name" "$value"; } > "$tmp"
     install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
-    log "set-public: $name=$value" ;;
+    # значение не печатаем: список допуска содержит логины (Issue 180)
+    if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
   *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | sync-env | set-public NAME | backup-run | backup-verify" ;;

@@ -16,7 +16,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
@@ -74,7 +74,8 @@ class FinCategory(Base):
 class FinImport(Base):
     __tablename__ = "fin_import"
     __table_args__ = (
-        UniqueConstraint("sha256", name="uq_fin_import_sha256"),
+        # тот же файл повторно нельзя, пока прежний импорт не отклонен (отклоненный можно загрузить исправленным)
+        Index("ux_fin_import_sha256", "sha256", unique=True, postgresql_where=text("status <> 'rejected'")),
         CheckConstraint("status IN ('parsed', 'confirmed', 'rejected')", name="ck_fin_import_status"),
         CheckConstraint("source IN ('file', 'api')", name="ck_fin_import_source"),
         _T,
@@ -103,7 +104,9 @@ class FinTransaction(Base):
 
     __tablename__ = "fin_transaction"
     __table_args__ = (
-        UniqueConstraint("account_id", "dedup_key", name="uq_fin_transaction_dedup"),
+        # повторная строка выписки отклоняется, пока прежняя не удалена (отмена импорта освобождает ключи)
+        Index("ux_fin_transaction_dedup", "account_id", "dedup_key", unique=True,
+              postgresql_where=text("deleted_at IS NULL")),
         CheckConstraint("direction IN ('in', 'out')", name="ck_fin_transaction_direction"),
         CheckConstraint("amount_minor > 0", name="ck_fin_transaction_amount"),
         CheckConstraint(CURRENCY_CHECK, name="ck_fin_transaction_currency"),

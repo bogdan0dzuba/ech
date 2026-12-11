@@ -67,11 +67,12 @@ def upgrade() -> None:
         sa.Column('status', sa.String(16), nullable=False, server_default='parsed'),
         sa.Column('stored_path', sa.String(500), nullable=False),
         sa.Column('source', sa.String(8), nullable=False, server_default='file'),
-        sa.UniqueConstraint('sha256', name='uq_fin_import_sha256'),
         sa.CheckConstraint("status IN ('parsed', 'confirmed', 'rejected')", name='ck_fin_import_status'),
         sa.CheckConstraint("source IN ('file', 'api')", name='ck_fin_import_source'),
         schema=S,
     )
+    op.create_index('ux_fin_import_sha256', 'fin_import', ['sha256'], unique=True, schema=S,
+                    postgresql_where=sa.text("status <> 'rejected'"))
     op.create_table(
         'fin_transaction', _id(),
         sa.Column('account_id', sa.Uuid(), sa.ForeignKey('finance.fin_account.id'), nullable=False),
@@ -92,13 +93,15 @@ def upgrade() -> None:
         sa.Column('dedup_key', sa.String(64), nullable=False),
         sa.Column('deleted_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
-        sa.UniqueConstraint('account_id', 'dedup_key', name='uq_fin_transaction_dedup'),
         sa.CheckConstraint("direction IN ('in', 'out')", name='ck_fin_transaction_direction'),
         sa.CheckConstraint('amount_minor > 0', name='ck_fin_transaction_amount'),
         sa.CheckConstraint("currency ~ '^[A-Z]{3}$'", name='ck_fin_transaction_currency'),
         sa.CheckConstraint("status IN ('new', 'categorized', 'confirmed')", name='ck_fin_transaction_status'),
         schema=S,
     )
+    # уникальность только среди действующих строк: отмена импорта освобождает ключи (docs/ADMIN.md, раздел 4)
+    op.create_index('ux_fin_transaction_dedup', 'fin_transaction', ['account_id', 'dedup_key'], unique=True,
+                    schema=S, postgresql_where=sa.text('deleted_at IS NULL'))
     op.create_index('ix_fin_transaction_account_date', 'fin_transaction', ['account_id', 'occurred_on'], schema=S)
     op.create_index('ix_fin_transaction_client', 'fin_transaction', ['client_id'], schema=S)
     op.create_table(

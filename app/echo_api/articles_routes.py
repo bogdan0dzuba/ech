@@ -141,8 +141,7 @@ def _detail(art: Article, site: Publication | None) -> dict:
     status = _status(art, site)
     return {
         **_summary(art, site),
-        # Отдельного поля описания в базе нет: «Нет данных» вместо выдуманного текста (пустая строка по типу API)
-        "meta_description": "",
+        "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks_of(art.html),
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки

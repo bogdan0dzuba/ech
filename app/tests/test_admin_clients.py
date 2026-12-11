@@ -1,7 +1,7 @@
 """Список клиентов для админов, только чтение (Issue #192)."""
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from echo_api import yandex_oauth as y
 from echo_api.main import app
@@ -53,14 +53,14 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
-    db.execute(__import__("sqlalchemy").text("DELETE FROM connection"))
+    db.execute(text("DELETE FROM connection"))
     db.commit()
     assert {i["yandex"] for i in b.get("/api/admin/clients").json()["items"]} == {None}  # нет подключения: null
 
 
 def test_paging_and_bad_params(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
-    assert b.get("/api/admin/clients?limit=1").json()["items"].__len__() == 1
+    assert len(b.get("/api/admin/clients?limit=1").json()["items"]) == 1
     assert b.get("/api/admin/clients?offset=5").json()["items"] == []
     assert b.get("/api/admin/clients?limit=0").status_code == 422
     assert b.get("/api/admin/clients?limit=201").status_code == 422

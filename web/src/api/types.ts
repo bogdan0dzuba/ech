@@ -161,15 +161,15 @@ export interface ArticleDetail extends ArticleSummary {
   blocks: { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }[];
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
-  /** Версия текста, которую видит клиент. Старый сервер может не отдавать: тогда решение уходит без сверки. */
-  content_sha256?: string;
+  /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
+  content_sha256: string;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
-export type ArticleDecision = (
+export type ArticleDecisionBody =
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }
-  | { decision: "reject"; comment: string }
-) & { content_sha256?: string };
+  | { decision: "reject"; comment: string };
+export type ArticleDecision = ArticleDecisionBody & { content_sha256: string };
 
 export interface ApiError {
   error: string;

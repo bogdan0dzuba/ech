@@ -574,7 +574,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
-      if (d.content_sha256 !== undefined && a.content_sha256 !== undefined && d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!d.content_sha256) throw new ApiRequestError("version_required", 400);
+      if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") a.status = "approved";
       else if (d.decision === "request_revision") {

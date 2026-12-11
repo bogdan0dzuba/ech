@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Оценка раздела «== копии» из вывода `echo-ctl status` (stdin). Только стандартная библиотека.
+
+Используется сценарием backup-watch.yml и руками: `echo-ctl status | python3 -I scripts/check_backup_status.py`.
+Код выхода: 0 все проверки прошли; 1 есть сбой; 2 нет данных (раздела «копии» нет, вывод пуст или не тот).
+Правило честности: нет данных = «нет данных», а не «все хорошо». Значения секретов и идентифицирующие данные не нужны
+и не печатаются: на входе только отметки времени и признаки.
+"""
+import re
+import sys
+import time
+
+MAX_AGE_H = 36  # тот же предел, что в echo-backup verify-remote и server-verify
+
+
+def parse(text):
+    """Раздел «== копии»: строки `имя: значение` до следующего «== »."""
+    out, inside = {}, False
+    for line in text.splitlines():
+        if line.startswith("== "):
+            inside = line.startswith("== копии")
+            continue
+        if not inside:
+            continue
+        m = re.match(r"^([a-z-]+): (.*)$", line.strip())
+        if m:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def epoch(value):
+    m = re.match(r"^(\d{9,11})(\s|$)", value or "")
+    return int(m.group(1)) if m else None
+
+
+def iso_epoch(value):
+    """Отметка вида 2026-12-09T14:56:00Z (restore-verified, key-confirmed) -> epoch или None."""
+    m = re.match(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z", value or "")
+    if not m:
+        return None
+    import calendar
+    return calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
+
+
+def evaluate(text, now=None):
+    now = int(time.time()) if now is None else now
+    d = parse(text)
+    if not d:
+        return 2, ["нет данных: в выводе нет раздела «копии»"]
+    msgs, bad = [], 0
+
+    def fail(m):
+        nonlocal bad
+        bad += 1
+        msgs.append("СБОЙ: " + m)
+
+    for key, title in (("last-ok", "последняя копия на сервере"), ("remote-ok", "проверка копии в хранилище")):
+        v = d.get(key)
+        t = epoch(v)
+        if v is None or v == "нет" or t is None:
+            fail(f"{title}: нет отметки")
+        elif now - t > MAX_AGE_H * 3600:
+            fail(f"{title}: старше {MAX_AGE_H} ч ({(now - t) // 3600} ч)")
+        elif t > now + 600:
+            fail(f"{title}: отметка из будущего")
+        else:
+            msgs.append(f"ok: {title}: {(now - t) // 3600} ч назад")
+    nodata = 0
+    for key, title in (("restore-verified", "проверка восстановления"), ("key-confirmed", "подтверждение ключа age")):
+        v = d.get(key)
+        if v is None or v == "нет" or iso_epoch(v) is None:
+            fail(f"{title}: нет отметки")
+        elif "(для текущего ключа: нет)" in v:
+            fail(f"{title}: отметка относится к прежнему ключу age (gate откажет миграциям): нужен selftest и подтверждение ключа")
+        elif "(для текущего ключа: да)" in v:
+            msgs.append(f"ok: {title}: есть, для текущего ключа")
+        else:
+            # закрыто по умолчанию: старый echo-ctl признака не печатает, и без него нельзя утверждать, что отметка для текущего ключа
+            nodata += 1
+            msgs.append(f"нет данных: {title}: на сервере echo-ctl без признака «для текущего ключа» (нужно системное обновление)")
+    timer = d.get("timer")
+    if timer == "active":
+        msgs.append("ok: таймер копий active")
+    else:
+        fail(f"таймер копий не active ({timer or 'нет данных'})")
+    # Защита от удаления (решение 22): пока владелец не решил, это заметка, а не сбой; ее видно в каждом отчете
+    prot = d.get("protect")
+    if prot is None or prot == "нет":
+        msgs.append("заметка: защита копий от удаления не проверялась (Запуск API, действие backup-protect)")
+    else:
+        m = re.search(r"\blevel=(full|partial|none|nodata)\b", prot)
+        if m and m.group(1) == "full":
+            msgs.append("ok: блокировка объектов COMPLIANCE со сроком по умолчанию")
+        else:
+            lvl = {"partial": "частичная", "none": "нет", "nodata": "нет данных"}.get(m.group(1) if m else "", "нет данных")
+            msgs.append(f"заметка: полной защиты от удаления нет (уровень: {lvl}), решение 22")
+    return (1 if bad else (2 if nodata else 0)), msgs
+
+
+def main():
+    code, msgs = evaluate(sys.stdin.read())
+    for m in msgs:
+        print(m)
+    print({0: "ИТОГ: копирование в порядке", 1: "ИТОГ: есть сбой копирования", 2: "ИТОГ: нет данных"}[code])
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

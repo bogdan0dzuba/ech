@@ -17,7 +17,11 @@
       "source_url": "https://status.search.google.com/incidents/heo3hA3QQ3rnMjqxFW5z",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "content",
+      "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+      "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+      "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно."
     },
     {
       "id": "google-2026-12-ai-docs",
@@ -34,7 +38,11 @@
       "source_url": "https://developers.google.com/search/updates?hl=ru",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "method",
+      "audience": "Редакторы, методологи и разработчики",
+      "what_to_measure": "Различия редакций документации, применимость к сайту, результаты контрольных проверок",
+      "interpretation_limit": "Обновление текста справки не доказывает изменение алгоритма в эту дату."
     },
     {
       "id": "yandex-2026-12-sitemap",
@@ -51,7 +59,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/webmaster-update",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Аналитики, пользователи Вебмастера и интеграций",
+      "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+      "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик."
     },
     {
       "id": "google-2026-12-ai-reports",
@@ -68,7 +80,11 @@
       "source_url": "https://developers.google.com/search/updates?hl=ru",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Маркетологи, SEO-аналитики",
+      "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+      "interpretation_limit": "Новая метрика не является новым фактором ранжирования."
     },
     {
       "id": "google-2026-11-ranking-docs",
@@ -85,7 +101,11 @@
       "source_url": "https://developers.google.com/search/updates?hl=ru",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "method",
+      "audience": "Редакторы, методологи и разработчики",
+      "what_to_measure": "Различия редакций документации, применимость к сайту, результаты контрольных проверок",
+      "interpretation_limit": "Обновление текста справки не доказывает изменение алгоритма в эту дату."
     },
     {
       "id": "google-2026-12-core",
@@ -102,7 +122,11 @@
       "source_url": "https://status.search.google.com/incidents/AXrqxXXdtSjj3672ux7X",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "diagnose",
+      "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+      "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+      "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта."
     },
     {
       "id": "google-2026-11-back-button",
@@ -119,7 +143,11 @@
       "source_url": "https://developers.google.com/search/updates?hl=ru",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "content",
+      "audience": "Владельцы сайтов, редакторы, разработчики",
+      "what_to_measure": "Соответствие страниц правилам, история публикаций, признаки нарушений",
+      "interpretation_limit": "Дата публикации правила может отличаться от начала его применения."
     },
     {
       "id": "yandex-2026-11-webmaster",
@@ -136,7 +164,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/webmaster-update",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Аналитики, пользователи Вебмастера и интеграций",
+      "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+      "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик."
     },
     {
       "id": "google-2026-11-referrer",
@@ -153,7 +185,11 @@
       "source_url": "https://developers.google.com/search/updates?hl=ru",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Маркетологи, SEO-аналитики",
+      "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+      "interpretation_limit": "Новая метрика не является новым фактором ранжирования."
     },
     {
       "id": "google-2026-11-core",
@@ -170,7 +206,11 @@
       "source_url": "https://status.search.google.com/incidents/WLxcJyC6jMWMfryxsKMc",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "diagnose",
+      "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+      "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+      "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта."
     },
     {
       "id": "yandex-2026-10-api",
@@ -187,7 +227,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/webmater-update",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Аналитики, пользователи Вебмастера и интеграций",
+      "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+      "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик."
     },
     {
       "id": "yandex-2026-10-recovery",
@@ -204,7 +248,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/yandeks-vebmaster-vosstanavlivaetsya",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Аналитики, пользователи Вебмастера и интеграций",
+      "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+      "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик."
     },
     {
       "id": "yandex-2026-10-outage",
@@ -221,7 +269,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/yandex-webmaster",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Аналитики, пользователи Вебмастера и интеграций",
+      "what_to_measure": "Свежесть выгрузки, доступность метода, пропуски дат, полнота отчета",
+      "interpretation_limit": "Недоступность отчета не означает прекращение индексации или нулевой трафик."
     },
     {
       "id": "google-2026-10-ai-content",
@@ -238,7 +290,11 @@
       "source_url": "https://developers.google.com/search/updates?hl=ru",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "method",
+      "audience": "Редакторы, методологи и разработчики",
+      "what_to_measure": "Различия редакций документации, применимость к сайту, результаты контрольных проверок",
+      "interpretation_limit": "Обновление текста справки не доказывает изменение алгоритма в эту дату."
     },
     {
       "id": "google-2026-09-spam",
@@ -255,7 +311,11 @@
       "source_url": "https://status.search.google.com/incidents/XhUDXP7A67iHCD2kmbVu",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "content",
+      "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+      "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+      "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно."
     },
     {
       "id": "yandex-2026-09-alice-model",
@@ -272,7 +332,11 @@
       "source_url": "https://yandex.ru/company/news/11-09-2026-01",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "ai-visibility",
+      "audience": "Маркетологи, редакторы и специалисты по GEO",
+      "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+      "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода."
     },
     {
       "id": "yandex-2026-08-wordstat",
@@ -289,7 +353,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/wordstat-redesign",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Маркетологи, SEO-аналитики",
+      "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+      "interpretation_limit": "Новая метрика не является новым фактором ранжирования."
     },
     {
       "id": "google-2026-08-spam",
@@ -306,7 +374,11 @@
       "source_url": "https://status.search.google.com/incidents/LEubPCm2octf2uMqCFKE",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "content",
+      "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+      "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+      "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно."
     },
     {
       "id": "yandex-2026-06-hourly",
@@ -323,7 +395,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/dannye-po-chasam-v-monitoringe-zaprosov",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Маркетологи, SEO-аналитики",
+      "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+      "interpretation_limit": "Новая метрика не является новым фактором ранжирования."
     },
     {
       "id": "google-2026-06-spam",
@@ -340,7 +416,11 @@
       "source_url": "https://status.search.google.com/incidents/YUX1peHev5a4fkxLDiUQ",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "content",
+      "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+      "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+      "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно."
     },
     {
       "id": "google-2026-05-core",
@@ -357,7 +437,11 @@
       "source_url": "https://status.search.google.com/incidents/wdAXJk6LRRihEjpzEeWE",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "diagnose",
+      "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+      "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+      "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта."
     },
     {
       "id": "yandex-2026-04-ai-blender",
@@ -374,7 +458,11 @@
       "source_url": "https://yandex.ru/company/news/07-04-2026-03",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "serp",
+      "audience": "SEO-специалисты и маркетологи",
+      "what_to_measure": "Типы блоков выдачи, показы, кликабельность, переходы и целевые действия",
+      "interpretation_limit": "Изменение состава выдачи не обязательно означает изменение алгоритма оценки конкретной страницы."
     },
     {
       "id": "yandex-2026-04-alice-dialog",
@@ -391,7 +479,11 @@
       "source_url": "https://yandex.ru/company/news/07-04-2026-02",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "ai-visibility",
+      "audience": "Маркетологи, редакторы и специалисты по GEO",
+      "what_to_measure": "Доля запросов с ответом ИИ, доля упоминаний, доля цитат со ссылкой, переходы",
+      "interpretation_limit": "Наличие ответа ИИ не гарантирует присутствия сайта, а упоминание не гарантирует перехода."
     },
     {
       "id": "yandex-2026-04-alice-visibility",
@@ -408,7 +500,11 @@
       "source_url": "https://yandex.ru/company/news/07-04-2026-01",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Маркетологи, SEO-аналитики",
+      "what_to_measure": "Определение показателя, охват, период, доступность и сопоставимость данных",
+      "interpretation_limit": "Новая метрика не является новым фактором ранжирования."
     },
     {
       "id": "google-2026-03-core",
@@ -425,7 +521,11 @@
       "source_url": "https://status.search.google.com/incidents/7eTbAa2jWdToLkraZj5y",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "diagnose",
+      "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+      "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+      "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта."
     },
     {
       "id": "google-2026-03-spam",
@@ -442,7 +542,11 @@
       "source_url": "https://status.search.google.com/incidents/VbnSXAH4SmEcxPtx4YSD",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "content",
+      "audience": "Редакторы, владельцы сетей сайтов, специалисты по продвижению",
+      "what_to_measure": "Динамика групп шаблонных страниц, покрытие индекса, ручные меры, история ссылок",
+      "interpretation_limit": "Падение трафика не равнозначно ручной санкции; конкретные признаки проверяются отдельно."
     },
     {
       "id": "yandex-2026-02-iks",
@@ -459,7 +563,11 @@
       "source_url": "https://webmaster.yandex.ru/blog/iks-update",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "data-quality",
+      "audience": "Владельцы сайтов и аналитики",
+      "what_to_measure": "Значения до и после изменения методики, независимые показатели трафика и конверсий",
+      "interpretation_limit": "Рост служебного индекса сам по себе не доказывает улучшение поисковых позиций."
     },
     {
       "id": "google-2026-02-discover",
@@ -476,7 +584,11 @@
       "source_url": "https://status.search.google.com/incidents/mYbNTqV1ytDc2fA8hUz4",
       "checked_at": "2026-12-11",
       "editorial_status": "draft",
-      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time."
+      "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+      "guide_id": "serp",
+      "audience": "Медиа, авторы и контент-команды",
+      "what_to_measure": "Показы и клики Discover отдельно от веб-поиска, регион и язык",
+      "interpretation_limit": "Результаты Discover не следует автоматически переносить на поисковую выдачу."
     }
   ]
 }

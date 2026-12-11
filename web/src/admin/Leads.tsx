@@ -76,6 +76,11 @@ function ConsentCard({ consent, onChanged, relogin }: { consent: AuditConsent; o
         </li>
         <li>Источник версии: {consent.source === "setting" ? "настройка в админке" : consent.source === "env" ? "переменная окружения сервера" : "не задана"}.</li>
       </ul>
+      {consent.enabled && consent.source === "env" && (
+        <Banner kind="warn">
+          Сбор включен переменной окружения сервера в обход этого экрана: условия и журнал не проверялись. Выключить: кнопка «Выключить сбор» (суперадмин), настройка важнее переменной.
+        </Banner>
+      )}
       {!consent.can_edit && <Banner kind="info">Включать и выключать сбор контактов может только суперадмин.</Banner>}
       {consent.can_edit && (
         <form className="stack" onSubmit={(e) => void enable(e)} aria-label="Включить сбор контактов">

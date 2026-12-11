@@ -177,6 +177,11 @@ describe("Сбор контактов: включение", () => {
     expect(await screen.findByText("Войти заново")).toBeTruthy();
   });
 
+  it("включен переменной окружения: предупреждение об обходе экрана", async () => {
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "env" })) });
+    expect(await screen.findByText(/в обход этого экрана/)).toBeTruthy();
+  });
+
   it("выключение: вызывает сервер и показывает «Выключен»", async () => {
     const off = vi.fn().mockResolvedValue(consent());
     open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "setting" })), disableAuditConsent: off });

@@ -8,9 +8,9 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    admin_audit_routes,
     admin_routes,
     api_routes,
-    admin_audit_routes,
     articles_routes,
     audit_routes,
     auth_routes,

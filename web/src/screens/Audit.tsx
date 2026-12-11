@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AuditCheck, type AuditCheckStatus, type AuditReportDetail, type AuditStatus, type AuditTotals } from "../api/types";
 import { useMe } from "../auth/session";
+import { SITE_URL } from "../brand";
 import { clearPendingKey, extractAuditKey, pendingKey } from "../auditKey";
 import { errorText } from "../errors";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, toast, useAsync, type Tone } from "../ui/kit";
@@ -80,7 +81,7 @@ function ClaimForm({ onClaimed }: { onClaimed: (id: string, claimed: boolean) =>
         <h2 id="claim-h">Привязать отчет</h2>
       </div>
       <p className="small muted">
-        Проверили сайт на echo-ai.tech? Вставьте ссылку на отчет или его ключ: отчет появится здесь целиком, с пояснениями и советами. Привязанный отчет видите только вы и участники вашего кабинета.
+        Проверили сайт на echo-ai.tech? Вставьте ссылку на отчет или его ключ: отчет появится здесь. Привязанный отчет видите только вы и участники вашего кабинета. Полный отчет с советами открывается после того, как вы оставите контакт для связи.
       </p>
       <label className="stack" style={{ gap: 6 }}>
         <span className="small">Ссылка или ключ отчета</span>
@@ -213,8 +214,10 @@ export function AuditReport() {
   }
   if (!data) return null;
   const full = data.full;
+  const teaser = data.preview;
   const problems = full ? full.checks.filter((c) => c.status === "problem") : [];
   const rest = full ? full.checks.filter((c) => c.status !== "problem") : [];
+  const totals = full?.totals ?? teaser?.totals ?? null;
   return (
     <>
       <PageHead title={data.domain_display} sub={data.checked_at ? `Состояние сайта на ${fmtDate(data.checked_at)}.` : "Проверка еще не закончена."}>
@@ -231,17 +234,41 @@ export function AuditReport() {
         {waiting && <Banner kind="info">Сайт проверяется, обычно это занимает меньше минуты. Страница обновится сама.</Banner>}
         {data.status === "failed" && <Banner kind="crit">{data.error?.message ?? "Не удалось проверить сайт."} Запустите проверку заново на echo-ai.tech и привяжите новый отчет.</Banner>}
         {data.site_status && SITE_NOTE[data.site_status] && <Banner kind="warn">{SITE_NOTE[data.site_status]}</Banner>}
+        {totals && (
+          <section className="card stack" aria-labelledby="sum-h">
+            <div className="panel-title">
+              <h2 id="sum-h">Итог</h2>
+            </div>
+            <p>
+              Проверок: {totals.checks}. Проблем: {totals.problems}, в порядке: {totals.ok}, нет данных: {totals.no_data}.
+            </p>
+            <p className="small muted">«Нет данных» значит, что проверить не удалось (например, сайт закрыт от проверки или счетчик подключен через тег-менеджер). Это не оценка «все хорошо» и не «все плохо».</p>
+          </section>
+        )}
+        {data.locked && teaser && (
+          <>
+            <section className="card stack" aria-labelledby="teaser-h">
+              <div className="panel-title">
+                <h2 id="teaser-h">Самое заметное</h2>
+              </div>
+              <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {teaser.checks.map((c) => <CheckItem key={c.id} c={c} />)}
+              </ul>
+            </section>
+            <Banner kind="info">
+              <b>Полный отчет с пояснениями и советами откроется, когда вы оставите контакт для связи.</b>{" "}
+              {data.lead.open ? (
+                <>
+                  Оставьте его в форме отчета на <a href={SITE_URL}>echo-ai.tech</a> (в том же браузере, где запускали проверку): отчет в кабинете откроется сам.
+                </>
+              ) : (
+                "Прием контактов сейчас выключен: полный отчет откроется, когда он включится."
+              )}
+            </Banner>
+          </>
+        )}
         {full && (
           <>
-            <section className="card stack" aria-labelledby="sum-h">
-              <div className="panel-title">
-                <h2 id="sum-h">Итог</h2>
-              </div>
-              <p>
-                Проверок: {full.totals.checks}. Проблем: {full.totals.problems}, в порядке: {full.totals.ok}, нет данных: {full.totals.no_data}.
-              </p>
-              <p className="small muted">«Нет данных» значит, что проверить не удалось (например, сайт закрыт от проверки или счетчик подключен через тег-менеджер). Это не оценка «все хорошо» и не «все плохо».</p>
-            </section>
             {problems.length > 0 && (
               <section className="card stack" aria-labelledby="prob-h">
                 <div className="panel-title">

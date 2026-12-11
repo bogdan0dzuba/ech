@@ -180,10 +180,16 @@ export interface AuditPending {
   id: string;
   title: string;
 }
-/** GET /api/audit/reports/{id}: полный отчет клиента. Ключа отчета и данных заявки в ответе нет. */
+/** GET /api/audit/reports/{id}: отчет клиента (полный только после заявки, иначе открытая треть). Ключа отчета и данных заявки в ответе нет. */
 export interface AuditReportDetail extends Omit<AuditReportSummary, "totals"> {
   error: { code: string; message: string } | null;
+  /** true, пока клиент не оставил контакт (решение 59 действует всегда): полного отчета нет, есть открытая треть. */
+  locked: boolean;
+  /** Открытая треть: самые заметные проверки без пояснений и советов; totals по всем проверкам. Только при status done. */
+  preview: { checks: AuditCheck[]; totals: AuditTotals & { shown?: number; hidden?: number } } | null;
   full: { checks: AuditCheck[]; pending: AuditPending[]; totals: AuditTotals } | null;
+  /** open: принимаются ли сейчас контакты (сбор может быть выключен до утверждения юридических текстов). */
+  lead: { open: boolean };
   poll_after_ms?: number;
 }
 /** POST /api/audit/claim: claimed=false, если отчет уже был привязан к этому клиенту. */

@@ -77,7 +77,8 @@ def test_csrf_claim_needs_cabinet_origin(owner, db):
     assert claim(web, key).status_code == 200
 
 
-def test_claim_then_list_and_full_detail(owner, db):
+def test_claim_then_list_and_locked_detail(owner, db):
+    """Решение 59 действует всегда: привязка полный отчет не открывает, клиент видит открытую треть."""
     web, client = owner
     row, key = report(db)
     r = claim(web, key)
@@ -91,14 +92,46 @@ def test_claim_then_list_and_full_detail(owner, db):
     assert web.get(LIST).json()[0]["id"] == str(row.id)
     d = web.get(f"{LIST}/{row.id}").json()
     assert d["status"] == "done" and d["domain"] == "example.ru" and d["claimed_at"]
-    assert len(d["full"]["checks"]) == 8 and all("fix" in c and "detail" in c for c in d["full"]["checks"])
-    assert d["full"]["totals"]["problems"] == 2
+    assert d["locked"] is True and d["full"] is None  # без контакта полного отчета нет
+    assert len(d["preview"]["checks"]) == 3 and all("fix" not in c and "detail" not in c for c in d["preview"]["checks"])
+    assert d["preview"]["totals"]["problems"] == 2 and d["lead"] == {"open": False}
     assert d["pdf_url"] == f"/api/audit/reports/{row.id}/pdf"
-    for name in ("key", "lead", "locked", "preview"):
-        assert name not in d, name
+    assert "key" not in d
     assert key not in json.dumps([body, d])  # ключ в ответах кабинета не возвращается
+    assert "fix" not in json.dumps(d)  # советов закрытой части нет нигде в ответе
     pdf = web.get(d["pdf_url"])
     assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf" and pdf.content[:4] == b"%PDF"
+    assert len(pdf.content) < len(unlocked_pdf(db))  # PDF без заявки короче полного
+
+
+def unlocked_pdf(db):
+    from echo_api import audit_checks, audit_pdf
+    row = db.scalar(select(AuditReport))
+    return audit_pdf.render("example.ru", "2026-12-09T10:00:00Z", row.site_status, audit_checks.full(row.result), True)
+
+
+def test_full_detail_and_pdf_only_after_lead(owner, db):
+    web, _ = owner
+    row, key = report(db, lead=True)
+    claim(web, key)
+    d = web.get(f"{LIST}/{row.id}").json()
+    assert d["locked"] is False and len(d["full"]["checks"]) == 8
+    assert all("fix" in c and "detail" in c for c in d["full"]["checks"])
+    assert d["lead"] == {"open": True} and "consent" not in json.dumps(d)
+    assert web.get(d["pdf_url"]).status_code == 200
+
+
+def test_lead_after_claim_unlocks_cabinet_report(owner, db):
+    """Клиент привязал отчет, потом оставил контакт на лендинге (тот же ключ): кабинет открывает полный отчет."""
+    web, _ = owner
+    row, key = report(db)
+    claim(web, key)
+    assert web.get(f"{LIST}/{row.id}").json()["full"] is None
+    db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
+    db.commit()
+    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.201", "telegram", SECRET_CONTACT, CONSENT,
+                              get_settings())
+    assert len(web.get(f"{LIST}/{row.id}").json()["full"]["checks"]) == 8
 
 
 def test_claim_is_logged_without_key_or_domain(owner, db):
@@ -189,7 +222,7 @@ def test_lead_contact_never_reaches_cabinet(owner, db):
     web, _ = owner
     row, key = report(db, lead=True)
     assert db.get(AuditReport, row.id, populate_existing=True).lead_status == "new"
-    answers = [claim(web, key), web.get(LIST), web.get(f"{LIST}/{row.id}")]
+    answers = [claim(web, key), web.get(LIST), web.get(f"{LIST}/{row.id}"), web.get(f"{LIST}/{row.id}/pdf")]
     for r in answers:
         assert r.status_code == 200
         text_ = r.text

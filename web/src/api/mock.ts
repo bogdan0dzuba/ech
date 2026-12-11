@@ -220,14 +220,20 @@ const AUDIT_CHECKS: AuditCheck[] = [
   { id: "sitemap", group: "site", title: "Карта сайта", status: "problem", summary: "Карта сайта sitemap.xml не найдена", detail: "По адресам /sitemap.xml и из robots.txt карта не открылась.", fix: "Создайте sitemap.xml и укажите ее в robots.txt." },
   { id: "metrika", group: "site", title: "Яндекс Метрика", status: "no_data", summary: "Счетчик в коде главной не найден", detail: "Счетчик мог быть подключен через тег-менеджер: такие скрипты проверка не видит.", fix: "Проверьте счетчик в кабинете Метрики." },
 ];
-function mockAuditReport(): AuditReportDetail {
+/** Второй демо-ключ: отчет, по которому контакт уже оставлен, поэтому открыт полностью. */
+export const MOCK_AUDIT_KEY_FULL = "demo-audit-full-000000000000000000000000000";
+function mockAuditReport(unlocked: boolean): AuditReportDetail {
+  const totals = { checks: 4, ok: 1, problems: 2, no_data: 1 };
+  const teaser = AUDIT_CHECKS.slice(0, 3).map(({ detail: _d, fix: _f, ...c }) => c);
   return {
-    id: "r1", domain: "ventprom.example", domain_display: "ventprom.example", status: "done", site_status: "ok",
+    id: unlocked ? "r2" : "r1", domain: "ventprom.example", domain_display: "ventprom.example", status: "done", site_status: "ok",
     created_at: "2026-12-10T09:00:00Z", checked_at: "2026-12-10T09:00:20Z", claimed_at: null, error: null,
-    full: { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals: { checks: 4, ok: 1, problems: 2, no_data: 1 } },
+    locked: !unlocked, lead: { open: true },
+    preview: unlocked ? null : { checks: teaser, totals: { ...totals, shown: 3, hidden: 1 } },
+    full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
   };
 }
-const auditSummary = ({ error: _e, full, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: full ? full.totals : null });
+const auditSummary = ({ error: _e, full, preview, locked: _l, lead: _ld, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: (full ?? preview)?.totals ?? null });
 
 function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
   if (scenario === "fresh" || scenario === "empty") return [];
@@ -667,10 +673,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new ApiRequestError("bad_key", 422);
-      const have = state.audit.find((x) => x.id === "r1");
-      if (key !== MOCK_AUDIT_KEY) throw new ApiRequestError("not_found", 404);
+      if (key !== MOCK_AUDIT_KEY && key !== MOCK_AUDIT_KEY_FULL) throw new ApiRequestError("not_found", 404);
+      const have = state.audit.find((x) => x.id === (key === MOCK_AUDIT_KEY ? "r1" : "r2"));
       if (have) return { claimed: false, report: auditSummary(have) };
-      const r = { ...mockAuditReport(), claimed_at: new Date().toISOString() };
+      const r = { ...mockAuditReport(key === MOCK_AUDIT_KEY_FULL), claimed_at: new Date().toISOString() };
       state.audit.unshift(r);
       save();
       return { claimed: true, report: auditSummary(r) };

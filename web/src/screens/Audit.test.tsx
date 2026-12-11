@@ -26,7 +26,7 @@ const summary: AuditReportSummary = {
   totals: { checks: 3, ok: 1, problems: 1, no_data: 1 },
 };
 const detail: AuditReportDetail = {
-  ...summary, error: null, totals: undefined,
+  ...summary, error: null, totals: undefined, locked: false, preview: null, lead: { open: true },
   full: {
     checks: [
       { id: "robots", group: "site", title: "robots.txt", status: "problem", summary: "Сайт закрыт", detail: "Disallow: /", fix: "Уберите Disallow" },
@@ -118,6 +118,25 @@ describe("Аудит сайта в кабинете", () => {
     expect(screen.getByText("Нет данных")).toBeTruthy();
     expect(screen.getByText(/Проверок: 3\. Проблем: 1/)).toBeTruthy();
     expect(screen.getByText(/Дописывается позже: Упоминают ли ваш сайт нейросети/)).toBeTruthy();
+  });
+
+  it("до контакта только открытая треть и объяснение, советов нет", async () => {
+    const locked = {
+      ...detail, locked: true, full: null,
+      preview: { checks: [{ id: "robots", group: "site", title: "robots.txt", status: "problem", summary: "Сайт закрыт" }], totals: { checks: 3, ok: 1, problems: 1, no_data: 1, shown: 1, hidden: 2 } },
+    };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue(locked) });
+    expect(await screen.findByText("Самое заметное")).toBeTruthy();
+    expect(screen.getByText(/Проверок: 3\. Проблем: 1/)).toBeTruthy();
+    expect(screen.getByText(/откроется, когда вы оставите контакт/)).toBeTruthy();
+    expect(screen.queryByText("Что исправить")).toBeNull();
+    expect(screen.queryByText(/Что сделать/)).toBeNull();
+  });
+
+  it("сбор контактов выключен: так и сказано", async () => {
+    const locked = { ...detail, locked: true, full: null, lead: { open: false }, preview: { checks: [], totals: { checks: 3, ok: 1, problems: 1, no_data: 1 } } };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue(locked) });
+    expect(await screen.findByText(/Прием контактов сейчас выключен/)).toBeTruthy();
   });
 
   it("чужой или несуществующий отчет: одно и то же сообщение", async () => {

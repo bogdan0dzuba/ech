@@ -1,8 +1,8 @@
 """Отчеты бесплатного аудита в кабинете клиента: /api/audit (Issue #203, docs/CABINET.md раздел «Аудит сайта»).
 
 Человек запускает проверку на лендинге и получает ключ отчета (docs/AUDIT-PUBLIC.md). Войдя в кабинет, он привязывает
-отчет к своему клиенту ключом (POST /claim): с этого момента отчет принадлежит клиенту, виден всем участникам клиента
-целиком (без заявки и контакта: регистрация и есть обмен) и не виден никому другому.
+отчет к своему клиенту ключом (POST /claim): с этого момента отчет принадлежит клиенту и виден всем участникам клиента,
+но не виден никому другому. Полный отчет, как на лендинге (решение 59), только после заявки с контактом: иначе открытая треть.
 
 Правила изоляции:
 - Клиент берется из сессии (api_routes.current), не из запроса. Чужой, неизвестный и неверный идентификатор отчета
@@ -10,7 +10,8 @@
 - Привязывает только владелец клиента; читают все участники. Режим «поддержка» (админ смотрит кабинет) сюда не допущен:
   /api/audit нет в support.ALLOWED_GET, а привязка это запись.
 - Ключ отчета в ответах кабинета не возвращается и в базе не хранится (только sha256): ссылки на отчет в кабинете
-  строятся по id. Контакт и согласие заявки (их читает только менеджер) в эти ответы не попадают ни в каком виде.
+  строятся по id. Контакт и согласие заявки (их читает только менеджер) в эти ответы не попадают ни в каком виде (только флаг
+  `locked` и `lead.open`).
 - Изменяющий запрос проходит проверку Origin кабинета в main.guard (CSRF), как весь /api.
 """
 import uuid
@@ -26,7 +27,7 @@ from echo_api.api_routes import Current, current, owner
 from echo_api.audit_service import AuditError, MemoryLimiter
 from echo_api.config import get_settings
 from echo_api.database import get_db
-from echo_api.models import AuditReport, now
+from echo_api.models import AuditReport
 
 router = APIRouter(prefix="/api/audit")
 
@@ -61,15 +62,17 @@ def summary(row: AuditReport) -> dict:
 
 
 def detail(db: Session, row: AuditReport) -> dict:
-    """Вид отчета для владельца: тот же, что у посетителя после заявки (audit_service.view, поэтому расширения
-    контракта доезжают сами), но без ключа и заявки. Строка отцепляется от сессии: изменения ниже в базу не пишутся."""
+    """Вид отчета для владельца: тот же, что у посетителя (audit_service.view, поэтому расширения контракта доезжают
+    сами), но без ключа и без данных заявки. Решение 59 действует всегда: полный отчет (`full`) только после того, как
+    оставлен контакт (`lead_at`), иначе открытая треть (`preview`) и `locked: true`. Привязка к кабинету полный отчет
+    не открывает: контакт нужен, чтобы с клиентом можно было связаться (решение 68). Строка отцепляется от сессии
+    перед правкой ключа: изменения в базу не пишутся."""
     db.refresh(row)  # после отката в _reap_one поля сброшены: читаем их до отцепления
     db.expunge(row)
     row.key = ""
-    row.lead_at = row.lead_at or now()  # вид «после заявки»: полный отчет открыт
     out = audit_service.view(row, db, get_settings())
-    for name in ("key", "lead", "locked", "preview", "pdf_url"):
-        out.pop(name, None)
+    out["lead"] = {"open": out["lead"]["open"]}  # версия согласия посетителю лендинга известна, кабинету не нужна
+    out.pop("key", None)
     out.update(id=str(row.id), claimed_at=audit_service._iso(row.claimed_at),
                pdf_url="/api/audit/reports/%s/pdf" % row.id)
     return out
@@ -128,8 +131,10 @@ def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = De
             raise AuditError("rate_limited", 429, retry_after=wait)
     except AuditError as exc:
         return _error(exc)
+    unlocked = row.lead_at is not None  # как у публичного PDF: до заявки только открытая треть
+    data = audit_checks.full(row.result) if unlocked else audit_checks.preview(row.result)
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at),
-                               row.site_status, audit_checks.full(row.result), True)
+                               row.site_status, data, unlocked)
     return Response(content, media_type="application/pdf", headers={
         "Content-Disposition": 'attachment; filename="echo-ai-audit-%s.pdf"' % row.host,
         "X-Content-Type-Options": "nosniff"})

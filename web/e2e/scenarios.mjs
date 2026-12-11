@@ -652,8 +652,15 @@ export const scenarios = {
   async auditFromLanding({ page, check, go, noYo }) {
     // Ссылка с лендинга: ключ во фрагменте, после запуска он убран из адреса и отчет привязан после входа.
     await go("/?mock=connected&mock_login=1#audit=demo-audit-key-0000000000000000000000000000");
-    await page.getByRole("heading", { name: "ventprom.example" }).waitFor();
+    await page.getByText("Привязать отчет аудита к кабинету?").waitFor();
     check(!page.url().includes("audit="), "ключа нет в адресе страницы");
+    check(await page.getByRole("region", { name: /Привязать отчет аудита/ }).getByText("ventprom.example").isVisible(), "в карточке виден домен отчета");
+    await noYo("аудит с лендинга: карточка");
+    await go("/audit");
+    await page.getByText("Отчетов пока нет").waitFor();
+    check(true, "без нажатия отчет не привязан (даже после перезагрузки: ключ ждет в этой вкладке)");
+    await page.getByRole("button", { name: "Привязать отчет" }).first().click();
+    await page.getByRole("heading", { name: "ventprom.example" }).waitFor();
     check(page.url().endsWith("/audit/r1"), "переход на привязанный отчет");
     await noYo("аудит с лендинга");
     await go("/audit");

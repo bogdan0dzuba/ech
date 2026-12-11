@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type AuditCheck, type AuditCheckStatus, type AuditReportDetail, type AuditStatus, type AuditTotals } from "../api/types";
+import { ApiRequestError, type AuditCheck, type AuditClaimCheck, type AuditCheckStatus, type AuditReportDetail, type AuditStatus, type AuditTotals } from "../api/types";
 import { useMe } from "../auth/session";
 import { SITE_URL } from "../brand";
 import { clearPendingKey, extractAuditKey, pendingKey } from "../auditKey";
@@ -302,39 +302,88 @@ export function AuditReport() {
 }
 
 /**
- * Ключ отчета, пришедший со ссылки лендинга (#audit=…) и дождавшийся входа: привязываем один раз после входа.
- * Попытка одна: при любом ответе сервера ключ из хранилища удаляется (повторять на каждый заход нельзя), при обрыве связи остается.
- * Привязывает только владелец: у участника ключ удаляется с пояснением (ключ чужого отчета в его хранилище не оставляем).
+ * Ключ отчета, пришедший со ссылки лендинга (#audit=…) и дождавшийся входа. Сам по себе ничего не привязывает:
+ * ссылку с чужим ключом мог прислать кто угодно, а привязка занимает место в кабинете навсегда. Поэтому после входа
+ * показываем карточку «Привязать отчет о сайте X?» (домен отдает сервер без записи) и привязываем только по нажатию.
+ * Отказ сервера и «Не привязывать» стирают ключ; обрыв связи оставляет его до следующего захода.
+ * Привязывает только владелец: у участника ключ удаляется с пояснением; в режиме «поддержка» ключ не трогаем.
  */
 export function AuditPendingClaim() {
   const api = useApi();
   const me = useMe();
   const nav = useNavigate();
-  const done = useRef(false);
+  const asked = useRef(false);
+  const [key, setKey] = useState<string | null>(() => pendingKey());
+  const [info, setInfo] = useState<AuditClaimCheck | null>(null);
+  const [busy, setBusy] = useState(false);
   const isOwner = me.membership_role === "owner" && !me.support;
+
   useEffect(() => {
-    if (done.current) return;
-    const key = pendingKey();
-    if (!key) return;
-    done.current = true;
-    if (me.support) return; // режим «поддержка»: админ ничего не привязывает, ключ клиента не трогаем
+    if (asked.current || !key || me.support) return;
+    asked.current = true;
     if (!isOwner) {
       clearPendingKey();
+      setKey(null);
       toast("Привязать отчет аудита может только владелец кабинета.");
       return;
     }
-    api.claimAuditReport(key).then(
+    api.checkAuditClaim(key).then(
       (r) => {
-        clearPendingKey();
-        toast(r.claimed ? "Отчет аудита привязан к вашему кабинету" : "Этот отчет уже в вашем кабинете");
-        nav(`/audit/${r.report.id}`, { replace: true });
+        if (r.already) {
+          clearPendingKey();
+          setKey(null);
+          toast("Этот отчет уже в вашем кабинете");
+          nav(`/audit`, { replace: true });
+        } else setInfo(r);
       },
       (e) => {
         if (!(e instanceof ApiRequestError && e.code === "network")) clearPendingKey();
-        else done.current = false;
+        else asked.current = false;
+        setKey(null);
         toast(auditErrorText(e));
       },
     );
-  }, [api, isOwner, me.support, nav]);
-  return null;
+  }, [api, key, isOwner, me.support, nav]);
+
+  if (!key || !info) return null;
+  const drop = () => {
+    clearPendingKey();
+    setKey(null);
+    setInfo(null);
+  };
+  async function confirm() {
+    if (!key) return;
+    setBusy(true);
+    try {
+      const r = await api.claimAuditReport(key);
+      drop();
+      toast(r.claimed ? "Отчет аудита привязан к вашему кабинету" : "Этот отчет уже в вашем кабинете");
+      nav(`/audit/${r.report.id}`, { replace: true });
+    } catch (e) {
+      if (!(e instanceof ApiRequestError && e.code === "network")) drop();
+      toast(auditErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card stack" role="region" aria-labelledby="pend-h" style={{ marginBottom: 16 }}>
+      <div className="panel-title">
+        <h2 id="pend-h">Привязать отчет аудита к кабинету?</h2>
+      </div>
+      <p>
+        По ссылке открыт отчет о сайте <b>{info.report.domain_display}</b>
+        {info.report.checked_at ? ` (проверка от ${fmtDate(info.report.checked_at)})` : ""}.
+      </p>
+      <p className="small muted">Привязывайте только отчет, который запускали вы или ваша команда: привязанный отчет остается в кабинете. Если вы не проверяли этот сайт, нажмите «Не привязывать».</p>
+      <div className="row">
+        <button className="btn primary" type="button" onClick={() => void confirm()} disabled={busy}>
+          {busy ? "Привязываем…" : "Привязать отчет"}
+        </button>
+        <button className="btn" type="button" onClick={drop} disabled={busy}>
+          Не привязывать
+        </button>
+      </div>
+    </section>
+  );
 }

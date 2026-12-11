@@ -12,6 +12,7 @@
 - Ключ отчета в ответах кабинета не возвращается и в базе не хранится (только sha256): ссылки на отчет в кабинете
   строятся по id. Контакт и согласие заявки (их читает только менеджер) в эти ответы не попадают ни в каком виде (только флаг
   `locked` и `lead.open`).
+- Привязка по ссылке только после подтверждения человеком: `/claim/check` ничего не пишет и показывает домен отчета.
 - Изменяющий запрос проходит проверку Origin кабинета в main.guard (CSRF), как весь /api.
 """
 import uuid
@@ -49,7 +50,9 @@ def _totals(row: AuditReport):
     """Итоги по всем проверкам или None, пока отчет не готов (нет данных не показываем нулем)."""
     if row.status != "done" or not row.result:
         return None
-    return audit_checks.full(row.result).get("totals")
+    # итоги закрытого отчета: те же, что в его карточке (`hidden`, `shown` считаются по открытой трети)
+    data = audit_checks.full(row.result) if row.lead_at is not None else audit_checks.preview(row.result)
+    return data.get("totals")
 
 
 def summary(row: AuditReport) -> dict:
@@ -102,6 +105,22 @@ def claim(body: ClaimBody, cur: Current = Depends(owner), db: Session = Depends(
     except AuditError as exc:
         return _error(exc)
     return {"claimed": claimed, "report": summary(row)}
+
+
+@router.post("/claim/check")
+def claim_check(body: ClaimBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Показать, какой отчет будет привязан, ничего не записывая: привязка по ссылке с лендинга выполняется только
+    после нажатия кнопки человеком (иначе чужая ссылка заняла бы слот в кабинете без его действия)."""
+    wait = claim_limiter.allow(str(cur.user.id))
+    if wait is not None:
+        return _error(AuditError("rate_limited", 429, retry_after=wait))
+    try:
+        row, mine = audit_service.peek(db, body.key.strip(), cur.client.id)
+    except AuditError as exc:
+        return _error(exc)
+    return {"already": mine, "report": {
+        "domain": row.host, "domain_display": audit_service.display_domain(row.host), "status": row.status,
+        "created_at": audit_service._iso(row.created_at), "checked_at": audit_service._iso(row.checked_at)}}
 
 
 @router.get("/reports")

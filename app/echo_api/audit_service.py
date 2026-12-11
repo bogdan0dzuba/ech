@@ -550,7 +550,9 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
     found = find(db, key)  # заодно оборвет зависшую проверку: клиент увидит честный сбой, а не вечное «идет»
     if found is None:
         raise AuditError("not_found", 404)
-    db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+    if db.execute(select(Client.id).where(Client.id == client_id).with_for_update()).first() is None:
+        db.rollback()  # клиент удален между проверкой сессии и привязкой: отказ, а не ошибка внешнего ключа
+        raise AuditError("not_found", 404)
     row = db.scalar(select(AuditReport).where(AuditReport.id == found.id).with_for_update()
                     .execution_options(populate_existing=True))
     if row is None or (row.client_id is not None and row.client_id != client_id):
@@ -568,6 +570,16 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
     db.commit()
     db.refresh(row)
     return row, True
+
+
+def peek(db: Session, key, client_id) -> tuple[AuditReport, bool]:
+    """Что будет привязано, без записи: показать человеку, какой отчет он привязывает, до его подтверждения.
+    Те же правила видимости, что у claim: неизвестный, неверный по форме и чужой ключ неразличимы (404). Возвращает
+    (отчет, уже_у_этого_клиента)."""
+    row = find(db, key) if isinstance(key, str) and KEY_RE.fullmatch(key) else None
+    if row is None or (row.client_id is not None and row.client_id != client_id):
+        raise AuditError("not_found", 404)
+    return row, row.client_id == client_id
 
 
 def rewrap_all(db: Session) -> tuple[int, int]:

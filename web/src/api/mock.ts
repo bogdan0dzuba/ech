@@ -668,6 +668,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!r) throw new ApiRequestError("not_found", 404);
       return r;
     },
+    async checkAuditClaim(key) {
+      need();
+      await delay(120);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (key !== MOCK_AUDIT_KEY && key !== MOCK_AUDIT_KEY_FULL) throw new ApiRequestError("not_found", 404);
+      const mine = state.audit.some((x) => x.id === (key === MOCK_AUDIT_KEY ? "r1" : "r2"));
+      return { already: mine, report: { domain: "ventprom.example", domain_display: "ventprom.example", status: "done", created_at: "2026-12-10T09:00:00Z", checked_at: "2026-12-10T09:00:20Z" } };
+    },
     async claimAuditReport(key) {
       need();
       await delay();

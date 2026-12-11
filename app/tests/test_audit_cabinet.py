@@ -347,3 +347,54 @@ def test_pasted_key_with_spaces_is_trimmed(owner, db):
     assert claim(web, "  %s\n" % key).status_code == 200
     with pytest.raises(audit_service.AuditError):  # сервисная функция строгая: пробелы срезает только маршрут
         audit_service.claim(db, key + "\n", client_of(db, "ivan").id)
+
+
+def test_list_totals_match_card_for_locked_report(owner, db):
+    web, _ = owner
+    row, key = report(db)
+    claim(web, key)
+    listed = web.get(LIST).json()[0]["totals"]
+    card = web.get(f"{LIST}/{row.id}").json()["preview"]["totals"]
+    assert listed == card and card["hidden"] == 5  # список не говорит «скрытого нет»
+
+
+CHECK = "/api/audit/claim/check"
+
+
+def test_claim_check_writes_nothing_and_shows_domain(owner, db):
+    web, client = owner
+    row, key = report(db, "visible.ru")
+    r = web.post(CHECK, json={"key": key}, headers=H)
+    assert r.status_code == 200 and r.json()["already"] is False
+    assert r.json()["report"]["domain"] == "visible.ru" and key not in r.text
+    db.expire_all()
+    assert db.get(AuditReport, row.id).client_id is None  # без нажатия «Привязать» ничего не привязано
+    assert web.get(LIST).json() == []
+    assert not list(db.scalars(select(AuditLog).where(AuditLog.client_id == client.id)))
+    claim(web, key)
+    assert web.post(CHECK, json={"key": key}, headers=H).json()["already"] is True
+
+
+def test_claim_check_hides_foreign_reports_and_obeys_rules(owner, db, gw):
+    web, _ = owner
+    row, key = report(db, "private.ru")
+    claim(web, key)
+    petr = web_user(gw, "2002", "petr")
+    foreign = petr.post(CHECK, json={"key": key}, headers=H)
+    unknown = petr.post(CHECK, json={"key": audit_service.new_key()}, headers=H)
+    assert (foreign.status_code, foreign.json()) == (404, {"error": "not_found"}) == (unknown.status_code, unknown.json())
+    assert "private" not in foreign.text
+    assert petr.post(CHECK, json={"key": "bad"}, headers=H).status_code == 404
+    assert TestClient(app).post(CHECK, json={"key": key}, headers=H).status_code == 401
+    assert web.post(CHECK, json={"key": key}).status_code == 403  # CSRF: без Origin кабинета нельзя
+    db.execute(text("UPDATE membership SET role = 'member' WHERE user_id IN (SELECT id FROM app_user WHERE yandex_login = 'ivan')"))
+    db.commit()
+    assert web.post(CHECK, json={"key": key}, headers=H).json() == {"error": "owner_only"}
+
+
+def test_claim_for_deleted_client_is_404_not_500(owner, db):
+    _, key = report(db)
+    with pytest.raises(audit_service.AuditError) as e:
+        audit_service.claim(db, key, uuid.uuid4())  # клиента нет (удален между проверкой сессии и привязкой)
+    assert (e.value.code, e.value.status) == ("not_found", 404)
+    assert db.scalar(select(AuditReport.client_id)) is None

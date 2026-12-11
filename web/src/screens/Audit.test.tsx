@@ -49,6 +49,7 @@ async function show(path: string, me: Me, over: Record<string, unknown> = {}) {
     authMethods: vi.fn().mockResolvedValue({ yandex: true, email: true }),
     listAuditReports: vi.fn().mockResolvedValue([summary]),
     getAuditReport: vi.fn().mockResolvedValue(detail),
+    checkAuditClaim: vi.fn().mockResolvedValue({ already: false, report: { domain: "example.ru", domain_display: "example.ru", status: "done", created_at: summary.created_at, checked_at: summary.checked_at } }),
     claimAuditReport: vi.fn().mockResolvedValue({ claimed: true, report: summary }),
     getAuditPdf: vi.fn(),
     ...over,
@@ -149,33 +150,60 @@ describe("Аудит сайта в кабинете", () => {
     expect(await screen.findByText(/Сайт не открылся/)).toBeTruthy();
   });
 
-  it("ключ из ссылки лендинга привязывается один раз после входа и стирается", async () => {
+  it("ключ из ссылки лендинга сам ничего не привязывает: сначала карточка, привязка только по кнопке", async () => {
     sessionStorage.setItem(PENDING_KEY, KEY);
     const api = await show("/audit", owner);
+    expect(await screen.findByText("Привязать отчет аудита к кабинету?")).toBeTruthy();
+    expect(screen.getAllByText("example.ru").length).toBeGreaterThan(0);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.checkAuditClaim).toHaveBeenCalledWith(KEY);
+    expect(api.claimAuditReport).not.toHaveBeenCalled(); // чужая ссылка не занимает место в кабинете без действия человека
+    expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
+    await userEvent.click(screen.getAllByRole("button", { name: "Привязать отчет" })[0]);
     await waitFor(() => expect(api.claimAuditReport).toHaveBeenCalledTimes(1));
     expect(api.claimAuditReport).toHaveBeenCalledWith(KEY);
     await waitFor(() => expect(sessionStorage.getItem(PENDING_KEY)).toBeNull());
     expect(await screen.findByRole("heading", { name: "example.ru" })).toBeTruthy();
   });
 
+  it("«Не привязывать» стирает ключ и ничего не отправляет", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    const api = await show("/audit", owner);
+    await userEvent.click(await screen.findByRole("button", { name: "Не привязывать" }));
+    expect(api.claimAuditReport).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Привязать отчет аудита к кабинету?")).toBeNull());
+  });
+
   it("участнику ключ не отправляется и из хранилища удаляется", async () => {
     sessionStorage.setItem(PENDING_KEY, KEY);
     const api = await show("/audit", member);
     expect(await screen.findByText("Привязать отчет аудита может только владелец кабинета.")).toBeTruthy();
+    expect(api.checkAuditClaim).not.toHaveBeenCalled();
     expect(api.claimAuditReport).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
   });
 
-  it("обрыв связи оставляет ключ для следующей попытки, отказ сервера стирает", async () => {
+  it("обрыв связи оставляет ключ для следующей попытки", async () => {
     sessionStorage.setItem(PENDING_KEY, KEY);
-    await show("/audit", owner, { claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    await show("/audit", owner, { checkAuditClaim: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
     await screen.findByText(/Нет связи с сервером/);
     expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
   });
-  it("отказ сервера стирает ключ", async () => {
+
+  it("отказ сервера (чужой или неизвестный ключ) стирает ключ", async () => {
     sessionStorage.setItem(PENDING_KEY, KEY);
-    await show("/audit", owner, { claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) });
+    const api = await show("/audit", owner, { checkAuditClaim: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) });
     await screen.findByText(/Такого отчета нет/);
+    expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+    expect(api.claimAuditReport).not.toHaveBeenCalled();
+  });
+
+  it("отчет уже в кабинете: без карточки", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    const api = await show("/audit", owner, { checkAuditClaim: vi.fn().mockResolvedValue({ already: true, report: { domain: "example.ru", domain_display: "example.ru", status: "done", created_at: summary.created_at, checked_at: null } }) });
+    await screen.findByText("Этот отчет уже в вашем кабинете");
+    expect(api.claimAuditReport).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
   });
 });

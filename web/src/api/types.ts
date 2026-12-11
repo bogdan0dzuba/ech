@@ -192,6 +192,11 @@ export interface AuditReportDetail extends Omit<AuditReportSummary, "totals"> {
   lead: { open: boolean };
   poll_after_ms?: number;
 }
+/** POST /api/audit/claim/check: что будет привязано (ничего не записывается). already: отчет уже в этом кабинете. */
+export interface AuditClaimCheck {
+  already: boolean;
+  report: { domain: string; domain_display: string; status: AuditStatus; created_at: string; checked_at: string | null };
+}
 /** POST /api/audit/claim: claimed=false, если отчет уже был привязан к этому клиенту. */
 export interface AuditClaim {
   claimed: boolean;
@@ -541,6 +546,8 @@ export interface Api {
   getAuditReport(id: string): Promise<AuditReportDetail>;
   /** POST /api/audit/claim (только владелец): привязать отчет по ключу. 404 not_found: ключ чужого и неизвестного отчета неразличимы. */
   claimAuditReport(key: string): Promise<AuditClaim>;
+  /** POST /api/audit/claim/check (только владелец): какой отчет привязывается, без записи. 404 not_found как у claim. */
+  checkAuditClaim(key: string): Promise<AuditClaimCheck>;
   /** GET /api/audit/reports/{id}/pdf: файл PDF полного отчета. */
   getAuditPdf(id: string): Promise<Blob>;
   /** GET /api/admin/ai-keys (admin, super_admin). */

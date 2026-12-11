@@ -26,6 +26,7 @@ import {
   type ArticleDetail,
   type ArticleSummary,
   type AuditClaim,
+  type AuditClaimCheck,
   type AuditReportDetail,
   type AuditReportSummary,
   type Brief,
@@ -482,6 +483,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
+    checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
     claimAuditReport: (key: string) => must<AuditClaim>("POST", "/api/audit/claim", { key }),
     getAuditPdf: async (id: string) => {
       let res: Response;

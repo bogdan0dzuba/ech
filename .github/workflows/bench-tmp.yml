@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  PW: '1.66.0'
+  PW: '1.66.0'  # второй круг: кеши уже есть
 jobs:
   A-baseline:
     runs-on: ubuntu-latest

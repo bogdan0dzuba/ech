@@ -158,13 +158,17 @@ export interface ArticleSummary {
 export interface ArticleDetail extends ArticleSummary {
   meta_description: string;
   /** Блоки: h2, h3, p, ul. Текст без разметки, экранируется при показе. */
-  blocks: { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }[];
+  blocks: ArticleBlock[];
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
   /** Версия текста, которую видит клиент. Старый сервер может не отдавать: тогда решение уходит без сверки. */
   content_sha256?: string;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
+/** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
+export type ArticleBlock =
+  | { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }
+  | { type: "table"; header: boolean; rows: string[][] };
 export type ArticleDecision = (
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }

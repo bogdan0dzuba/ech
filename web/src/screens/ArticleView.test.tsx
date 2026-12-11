@@ -76,4 +76,13 @@ describe("статья на утверждение", () => {
     await api.me();
     await expect(api.decideArticle("a1", { decision: "approve", content_sha256: "old" })).rejects.toMatchObject({ code: "stale_version" });
   });
+
+  it("таблица статьи показывается таблицей, адрес ссылки виден в ячейке", async () => {
+    setup();
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    const table = screen.getByRole("table");
+    expect(table.querySelectorAll("th").length).toBe(2);
+    expect(table.querySelectorAll("tbody tr").length).toBe(2);
+    expect(table.textContent).toContain("https://example.org/norms");
+  });
 });

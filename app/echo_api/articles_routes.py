@@ -35,7 +35,7 @@ class _Blocks(HTMLParser):
     Вложенные списки и абзацы внутри пунктов сводятся в один плоский список верхнего уровня в порядке чтения:
     текст не теряется (клиент согласует версию целиком)."""
 
-    BLOCK_TAGS = ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th")
+    BLOCK_TAGS = ("h1", "h2", "h3", "h4", "p", "li", "blockquote")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -45,11 +45,17 @@ class _Blocks(HTMLParser):
         self._list: list[str] | None = None
         self._depth = 0  # глубина вложенности ul и ol
         self._skip = 0
+        self._table: list[list[str]] | None = None  # строки текущей таблицы (вложенные таблицы идут в ту же)
+        self._header = False
+        self._href: str | None = None
 
     def _flush(self):
         text = " ".join("".join(self._buf).split())
         self._buf = []
         kind, self._kind = self._kind, None
+        if kind == "cell" and self._table:  # пустую ячейку сохраняем: иначе столбцы поедут
+            self._table[-1].append(text)
+            return
         if not text:
             return
         if self._depth > 0 and self._list is not None:
@@ -68,6 +74,22 @@ class _Blocks(HTMLParser):
             if self._depth == 0:
                 self._list = []
             self._depth += 1
+        elif tag == "table":
+            self._flush()
+            if self._table is None:
+                self._table, self._header = [], False
+        elif tag == "tr" and self._table is not None:
+            self._flush()
+            self._table.append([])
+        elif tag in ("td", "th") and self._table is not None:
+            self._flush()
+            if not self._table:
+                self._table.append([])
+            self._header = self._header or (tag == "th" and len(self._table) == 1)
+            self._kind = "cell"
+        elif tag == "a":
+            href = dict(attrs).get("href") or ""
+            self._href = href if href.lower().startswith(("http://", "https://")) else None
         elif tag == "br":
             self._buf.append(" ")
 
@@ -76,6 +98,19 @@ class _Blocks(HTMLParser):
             self._skip = max(0, self._skip - 1)
         elif tag in self.BLOCK_TAGS:
             self._flush()
+        elif tag in ("td", "th", "tr") and self._table is not None:
+            self._flush()
+        elif tag == "table" and self._table is not None:
+            self._flush()
+            rows = [r for r in self._table if any(r)]
+            if rows:
+                self.blocks.append({"type": "table", "header": self._header, "rows": rows})
+            self._table = None
+        elif tag == "a":
+            href, self._href = self._href, None
+            # адрес рядом с текстом: клиент видит, куда ведет ссылка (текст ссылки не равен адресу)
+            if href and href.rstrip("/") not in "".join(self._buf):
+                self._buf.append(f" ({href})")
         elif tag in ("ul", "ol") and self._depth > 0:
             self._flush()
             self._depth -= 1
@@ -94,6 +129,11 @@ class _Blocks(HTMLParser):
     def close(self):
         super().close()
         self._flush()
+        if self._table:  # таблица не закрыта в HTML: строки все равно показываем
+            rows = [r for r in self._table if any(r)]
+            if rows:
+                self.blocks.append({"type": "table", "header": self._header, "rows": rows})
+            self._table = None
         if self._depth > 0 and self._list:  # список не закрыт в HTML: текст все равно показываем
             self.blocks.append({"type": "ul", "text": self._list})
             self._list, self._depth = None, 0

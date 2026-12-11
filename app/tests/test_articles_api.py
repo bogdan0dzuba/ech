@@ -256,6 +256,20 @@ def test_nested_lists_keep_all_text():
     assert blocks_of("<ul><li>не закрыт") == [{"type": "ul", "text": ["не закрыт"]}]
 
 
+def test_tables_and_link_addresses():
+    html = ("<p>до</p><table><thead><tr><th>Размер</th><th>Цена</th></tr></thead><tbody><tr><td>85</td><td></td></tr>"
+            '<tr><td>90 <a href="https://x.ru/a">см</a></td><td>2</td></tr></tbody></table>'
+            '<p>после <a href="https://y.ru">https://y.ru</a>, <a href="javascript:alert(1)">js</a>, <a>без адреса</a></p>')
+    assert blocks_of(html) == [
+        {"type": "p", "text": "до"},
+        {"type": "table", "header": True, "rows": [["Размер", "Цена"], ["85", ""], ["90 см (https://x.ru/a)", "2"]]},
+        {"type": "p", "text": "после https://y.ru, js, без адреса"},
+    ]  # адрес показан, если его нет в тексте ссылки; не-http адреса и пустые ячейки не ломают таблицу
+    assert blocks_of("<table><tr><td>a</td></tr>") == [{"type": "table", "header": False, "rows": [["a"]]}]
+    assert blocks_of("<table><tr><td></td></tr></table>") == []
+    assert blocks_of("<table><tr><td><ul><li>в ячейке</li></ul></td></tr></table>")  # текст ячейки не теряется
+
+
 def test_html_is_text_only():
     html = "<p>a<script>alert(1)</script><b>b</b></p><style>x{}</style><p>&lt;i&gt;</p>"
     assert blocks_of(html) == [{"type": "p", "text": "ab"}, {"type": "p", "text": "<i>"}]

@@ -14,6 +14,24 @@ function Body({ a }: { a: ArticleDetail }) {
         // Текст показывается как текст: разметки из статьи в страницу не попадает.
         if (b.type === "h2") return <h2 key={i}>{b.text}</h2>;
         if (b.type === "h3") return <h3 key={i}>{b.text}</h3>;
+        if (b.type === "table") {
+          const head = b.header ? b.rows[0] : null;
+          const rest = b.header ? b.rows.slice(1) : b.rows;
+          return (
+            <div key={i} className="table-wrap" style={{ overflowX: "auto" }}>
+              <table className="table">
+                {head && (
+                  <thead>
+                    <tr>{head.map((c, j) => <th key={j} scope="col">{c}</th>)}</tr>
+                  </thead>
+                )}
+                <tbody>
+                  {rest.map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
         if (b.type === "ul") return <ul key={i}>{(Array.isArray(b.text) ? b.text : [b.text]).map((t, j) => <li key={j}>{t}</li>)}</ul>;
         return <p key={i}>{b.text}</p>;
       })}

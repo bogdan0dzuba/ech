@@ -89,7 +89,7 @@ case "$cmd" in
     echo "echo-api: active=$(systemctl is-active echo-api.service 2>&1 || true) enabled=$(systemctl is-enabled echo-api.service 2>&1 || true) флаг-запуска=$([[ -f $FLAG ]] && echo есть || echo нет)"
     echo "== окружение (только имена)"
     for f in api.env api-public.env token.env database.env backup.env; do
-      if [[ -f $ETC/$f ]]; then printf '%s %s: %s\n' "$(stat -c '%U:%G %a' "$ETC/$f")" "$f" "$(cut -d= -f1 "$ETC/$f" | grep -v '^#' | tr '\n' ' ')"; else echo "нет $f"; fi
+      if [[ -f $ETC/$f ]]; then printf '%s %s: %s\n' "$(stat -c '%U:%G %a' "$ETC/$f")" "$f" "$({ grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$ETC/$f" || true; } | tr -d '=' | tr '\n' ' ')"; else echo "нет $f"; fi
     done
     # Репозиторий публичный (Issue 180): значения, идентифицирующие людей (логины списка допуска), в журнал не идут.
     echo "== несекретные настройки (режим и «задан/не задан», логины не печатаются)"

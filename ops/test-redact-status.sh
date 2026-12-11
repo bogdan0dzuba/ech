@@ -33,4 +33,13 @@ for good in 'ECHO_SIGNUP: closed' 'ECHO_SIGNUP_ALLOWLIST: задан, запис
   grep -qxF "$good" <<< "$out3" || fail "закрытый раздел: потеряна строка «$good»"
 done
 [[ $(grep -c '^(строка скрыта)$' <<< "$out3") -eq 4 ]] || fail "закрытый раздел: ожидалось 4 скрытые строки"
+# Раздел «окружение»: строка env-файла без «=» (продолжение значения) у старой echo-ctl печаталась целиком; известные имена остаются
+in4=$'== окружение (только имена)\nroot:echo 640 api-public.env: ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST fakelogin10 fakelogin11 \nroot:root 600 backup.env: BACKUP_S3_KEY_ID BACKUP_AGE_RECIPIENT \nнет token.env\nстранная строка fakelogin12\n== копии\nx RCPT=dddd4444 backup_rcpt=eeee5555 y rcpt="ffff6666 gggg7777\n  Matching Defaults entries for echo-deploy on fake-host-4 :\n'
+out4=$("$here/redact-status.sh" <<< "$in4")
+for bad in fakelogin10 fakelogin11 fakelogin12 dddd4444 eeee5555 ffff6666 gggg7777 fake-host-4; do
+  grep -q "$bad" <<< "$out4" && fail "окружение: в выводе осталось $bad"
+done
+grep -qxF 'root:echo 640 api-public.env: ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST (имя скрыто) (имя скрыто) ' <<< "$out4" || fail "окружение: имена api-public.env"
+grep -qxF 'root:root 600 backup.env: BACKUP_S3_KEY_ID BACKUP_AGE_RECIPIENT ' <<< "$out4" || fail "окружение: имена backup.env"
+grep -qxF 'нет token.env' <<< "$out4" || fail "окружение: строка «нет token.env» потеряна"
 echo "redact-status: все проверки прошли"

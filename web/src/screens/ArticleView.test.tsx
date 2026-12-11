@@ -78,13 +78,23 @@ describe("статья на утверждение", () => {
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
     expect((await screen.findByText(/Текст изменился/)).textContent).toContain("Текст изменился");
-    expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy(); // карточка осталась на решении
+    // карточка перезагружается (на миг показывается загрузка): ждем кнопку, а не требуем ее мгновенно
+    expect(await screen.findByRole("button", { name: "Утвердить" })).toBeTruthy();
   });
 
   it("мок отклоняет решение по чужой версии", async () => {
     const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
     await api.me();
     await expect(api.decideArticle("a1", { decision: "approve", content_sha256: "old" })).rejects.toMatchObject({ code: "stale_version" });
+  });
+
+  it("таблица статьи показывается таблицей, адрес ссылки виден в ячейке", async () => {
+    setup();
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    const table = screen.getByRole("table");
+    expect(table.querySelectorAll("th").length).toBe(2);
+    expect(table.querySelectorAll("tbody tr").length).toBe(2);
+    expect(table.textContent).toContain("https://example.org/norms");
   });
 
   it("участник без роли владельца читает статью, но кнопок решения не видит", async () => {

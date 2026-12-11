@@ -93,7 +93,7 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$dir/known_hosts"
           ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" 'bash -s' <<'REMOTE' | ops/redact-status.sh
+            -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" 'bash -s' <<'REMOTE' 2>&1 | ops/redact-status.sh
           fail=0
           bad() { echo "ПРОВАЛ: $*"; fail=1; }
           want_mode() {  # путь владелец:группа режим

@@ -158,13 +158,17 @@ export interface ArticleSummary {
 export interface ArticleDetail extends ArticleSummary {
   meta_description: string;
   /** Блоки: h2, h3, p, ul. Текст без разметки, экранируется при показе. */
-  blocks: { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }[];
+  blocks: ArticleBlock[];
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
   content_sha256: string;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
+/** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
+export type ArticleBlock =
+  | { type: "h2" | "h3" | "p" | "ul"; text: string | string[] }
+  | { type: "table"; header: boolean; rows: string[][] };
 export type ArticleDecisionBody =
   | { decision: "approve" }
   | { decision: "request_revision"; comment: string }
@@ -309,6 +313,8 @@ export interface AdminUser {
   last_login_at: string | null;
   /** Это текущий пользователь: себе права менять нельзя. */
   is_me: boolean;
+  /** Вход отключен суперадмином: сессий нет, войти нельзя, роль и доступы сохранены. */
+  disabled: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
 }
@@ -500,6 +506,8 @@ export interface Api {
   setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
   /** DELETE /api/admin/admins/{user_id}: снять права админа. */
   revokeAdmin(userId: string): Promise<void>;
+  /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа (свежий вход). */
+  setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** GET /api/admin/signup. */

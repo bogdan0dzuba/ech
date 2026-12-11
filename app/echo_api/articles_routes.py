@@ -22,6 +22,8 @@ from echo_api.publishing import content
 router = APIRouter(prefix="/api/articles")
 
 MAX_COMMENT = 2000
+_SPACES = re.compile(r"[\x00-\x20\x7f]")
+UNSAFE_SCHEMES = ("javascript:", "data:", "vbscript:")  # такие ссылки в карточке помечаются явно (#184: запрет в CI)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # как в брифе (brief.py): без управляющих символов
 
 
@@ -35,7 +37,7 @@ class _Blocks(HTMLParser):
     Вложенные списки и абзацы внутри пунктов сводятся в один плоский список верхнего уровня в порядке чтения:
     текст не теряется (клиент согласует версию целиком)."""
 
-    BLOCK_TAGS = ("h1", "h2", "h3", "h4", "p", "li", "blockquote", "td", "th")
+    BLOCK_TAGS = ("h1", "h2", "h3", "h4", "p", "li", "blockquote")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -45,11 +47,18 @@ class _Blocks(HTMLParser):
         self._list: list[str] | None = None
         self._depth = 0  # глубина вложенности ul и ol
         self._skip = 0
+        self._table: list[list[str]] | None = None  # строки текущей таблицы (вложенные таблицы идут в ту же)
+        self._header = False
+        self._href: str | None = None
+        self._href_at = 0  # позиция буфера в начале ссылки: адрес сверяем только с текстом самой ссылки
 
     def _flush(self):
         text = " ".join("".join(self._buf).split())
         self._buf = []
         kind, self._kind = self._kind, None
+        if kind == "cell" and self._table:  # пустую ячейку сохраняем: иначе столбцы поедут
+            self._table[-1].append(text)
+            return
         if not text:
             return
         if self._depth > 0 and self._list is not None:
@@ -58,6 +67,9 @@ class _Blocks(HTMLParser):
             self.blocks.append({"type": "p" if kind in (None, "li") else kind, "text": text})
 
     def handle_starttag(self, tag, attrs):
+        if self._table is not None and self._kind == "cell" and tag in self.BLOCK_TAGS + ("ul", "ol", "br"):
+            self._buf.append(" ")  # абзацы, списки и переносы внутри ячейки остаются текстом ячейки
+            return
         if tag in ("script", "style"):
             self._skip += 1
         elif tag in self.BLOCK_TAGS:
@@ -68,14 +80,56 @@ class _Blocks(HTMLParser):
             if self._depth == 0:
                 self._list = []
             self._depth += 1
+        elif tag == "table":
+            self._flush()
+            if self._table is None:
+                self._table, self._header = [], False
+        elif tag == "tr" and self._table is not None:
+            self._flush()
+            self._table.append([])
+        elif tag in ("td", "th") and self._table is not None:
+            self._flush()
+            if not self._table:
+                self._table.append([])
+            self._header = self._header or (tag == "th" and len(self._table) == 1)
+            self._kind = "cell"
+        elif tag == "a":
+            href = " ".join((dict(attrs).get("href") or "").split())  # браузер обрезает пробелы и переводы строк
+            self._href = href if href and not href.startswith("#") else None  # якорь внутри страницы не показываем
+            self._href_at = len(self._buf)
+        elif tag == "img":
+            alt = " ".join((dict(attrs).get("alt") or "").split())
+            self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
         elif tag == "br":
             self._buf.append(" ")
 
     def handle_endtag(self, tag):
+        if self._table is not None and self._kind == "cell" and tag in self.BLOCK_TAGS + ("ul", "ol"):
+            self._buf.append(" ")
+            return
         if tag in ("script", "style"):
             self._skip = max(0, self._skip - 1)
         elif tag in self.BLOCK_TAGS:
             self._flush()
+        elif tag in ("td", "th", "tr") and self._table is not None:
+            self._flush()
+        elif tag == "table" and self._table is not None:
+            self._flush()
+            rows = [r for r in self._table if any(r)]
+            if rows:
+                self.blocks.append({"type": "table", "header": self._header, "rows": rows})
+            self._table = None
+        elif tag == "a":
+            href, self._href = self._href, None
+            link_text = " ".join("".join(self._buf[self._href_at:]).split())
+            # адрес рядом с текстом: клиент видит, куда ведет любая ссылка (в том числе mailto, tel, //сайт);
+            # скрываем его только когда текст ссылки совпадает с адресом целиком (без учета регистра и хвостового «/»),
+            # иначе «https://evil.ru.gosuslugi.ru» мог бы прикрыть ссылку на evil.ru
+            if href and link_text.rstrip("/").lower() != href.rstrip("/").lower():
+                # браузер выкидывает табуляции, переводы строк и пробелы внутри схемы: «java\tscript:» это javascript:
+                squeezed = _SPACES.sub("", href)
+                unsafe = squeezed.lower().startswith(UNSAFE_SCHEMES)
+                self._buf.append(f" (небезопасная ссылка: {squeezed[:200]})" if unsafe else f" ({href[:500]})")
         elif tag in ("ul", "ol") and self._depth > 0:
             self._flush()
             self._depth -= 1
@@ -94,6 +148,11 @@ class _Blocks(HTMLParser):
     def close(self):
         super().close()
         self._flush()
+        if self._table:  # таблица не закрыта в HTML: строки все равно показываем
+            rows = [r for r in self._table if any(r)]
+            if rows:
+                self.blocks.append({"type": "table", "header": self._header, "rows": rows})
+            self._table = None
         if self._depth > 0 and self._list:  # список не закрыт в HTML: текст все равно показываем
             self.blocks.append({"type": "ul", "text": self._list})
             self._list, self._depth = None, 0
@@ -141,8 +200,7 @@ def _detail(art: Article, site: Publication | None) -> dict:
     status = _status(art, site)
     return {
         **_summary(art, site),
-        # Отдельного поля описания в базе нет: «Нет данных» вместо выдуманного текста (пустая строка по типу API)
-        "meta_description": "",
+        "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks_of(art.html),
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки

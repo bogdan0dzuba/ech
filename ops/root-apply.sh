@@ -45,9 +45,10 @@ done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
 units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer)
-for f in echo-ctl Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
+for f in echo-ctl echo-backup Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/echo-ctl"
+bash -n "$src/echo-backup"
 bash -n "$src/echo-sysupdate"
 command -v python3 >/dev/null || fail "нет python3"
 command -v openssl >/dev/null || fail "нет openssl (проверка подписи обновлений)"
@@ -69,11 +70,11 @@ grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" || 
 if [[ -e /opt/echo/lib || -L /opt/echo/lib ]]; then
   [[ -d /opt/echo/lib && ! -L /opt/echo/lib && $(stat -c '%u' /opt/echo/lib) == 0 && $(stat -c '%a' /opt/echo/lib) =~ ^[0-7][0-5][0-5]$ ]] || fail "/opt/echo/lib должен быть каталогом root, закрытым для записи другим"
 fi
-for f in /opt/echo/bin/echo-ctl /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}"; do
+for f in /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}"; do
   [[ ! -L "$f" ]] || fail "симлинк на заменяемом файле: $f"
 done
 [[ -d "$src/systemd" && ! -L "$src/systemd" && $(stat -c '%u' "$src/systemd") == 0 && $(stat -c '%a' "$src/systemd") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src/systemd должен принадлежать root и быть закрыт для записи другим"
-for f in "$src/echo-ctl" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
+for f in "$src/echo-ctl" "$src/echo-backup" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
   [[ $(stat -c '%u' "$f") == 0 && $(stat -c '%a' "$f") =~ ^[0-7][0-5][0-5]$ ]] || fail "файл $f должен принадлежать root и быть закрыт для записи другим"
 done
 if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
@@ -91,7 +92,7 @@ if (( dry )); then
   cat <<'PLAN'
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
-- /opt/echo/bin/echo-ctl, unit-файлы echo-notify и echo-token-health в /etc/systemd/system (только если отличаются).
+- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; unit-файлы и таймер копий ставит launch-setup.sh), unit-файлы echo-notify и echo-token-health в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
@@ -101,6 +102,7 @@ if (( dry )); then
 PLAN
   if [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]]; then log "каталог блогов: $(stat -c '%U:%G %a' /var/lib/echo-blogs) (нужно echo-deploy:echo 2755; иное остановит запуск, права молча не меняются)"; elif [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then log "ВНИМАНИЕ: /var/lib/echo-blogs не каталог или симлинк: запуск остановится"; else log "каталог блогов будет создан"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
+  if cmp -s "$src/echo-backup" /opt/echo/bin/echo-backup 2>/dev/null; then log "без изменений: echo-backup"; else log "изменится: echo-backup"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
   cmp -s "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 2>/dev/null && log "без изменений: echo-sysupdate" || log "изменится: echo-sysupdate"
   cmp -s "$src/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py 2>/dev/null && log "без изменений: sysupdate_verify.py" || log "изменится: sysupdate_verify.py"
@@ -169,6 +171,9 @@ log "1/4. echo-ctl"
 ctl_changed=0
 cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl || ctl_changed=1
 put "$src/echo-ctl" /opt/echo/bin/echo-ctl 0755
+# echo-backup (Issue #18): новые команды копий (protect-check) должны доходить до сервера без консоли; файл заменяется атомарно,
+# запущенная копия дочитывает прежнюю версию; при отказе проверки после обновления снимок sysupdate возвращает и его (/opt/echo/bin).
+put "$src/echo-backup" /opt/echo/bin/echo-backup 0755
 restore_ctl() {  # возвращает прежний echo-ctl только если этот запуск его менял (копия своя, каталог уникален)
   if (( ctl_changed )) && [[ -s "$bk/echo-ctl" ]]; then
     atomic_install "$bk/echo-ctl" /opt/echo/bin/echo-ctl 0755 || fail "прежний echo-ctl не возвращен (копия $bk/echo-ctl): нужен агент"

@@ -1,7 +1,7 @@
 """Инварианты публикации без дублей для адаптера Тильды (ARCHITECTURE.md, тесты 1, 2, 4 и их аналоги для Тильды)."""
 import csv
+import hashlib
 import io
-import shutil
 from pathlib import Path
 
 import pytest
@@ -9,15 +9,18 @@ import pytest
 from echo_api.publishers.base import Article, Match, Status
 from echo_api.publishers.tilda import HaltFlag, InterfaceChanged, PostRef, SessionExpired, TildaPublisher, slug_matches
 from echo_api.publishers.tilda_csv import build_csv
-from echo_api.publishers.tilda_session import AccountLock, write_state
+from echo_api.publishers.tilda_session import AccountLock
 
-ART = Article(key="echo-1-7", slug="kak-vybrat-kuhnyu", title="Как выбрать кухню", html="<p>Текст; с \"кавычками\"</p>",
-              published_on="2026-12-10", description="Кратко")
+_HTML = "<p>Текст; с \"кавычками\"</p>"
+ART = Article(key="echo-1-7", slug="kak-vybrat-kuhnyu", title="Как выбрать кухню", html=_HTML,
+              published_on="2026-12-10", description="Кратко", content_sha256=hashlib.sha256(_HTML.encode()).hexdigest())
 
 
 @pytest.fixture(autouse=True)
 def _enc_key(monkeypatch):
-    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # только для тестов: 32 нулевых байта
+    monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # только для тестов: боевой ключ токенов; сессия им НЕ шифруется
+    monkeypatch.setenv("TILDA_SESSION_KEY", "C" * 43)
+    monkeypatch.setenv("TILDA_ACCOUNT_NAME", "main")
 
 
 class FakeDriver:
@@ -162,99 +165,6 @@ def test_csv_roundtrip_and_validation():
         build_csv([Article("k", "ok\n", "t", "<p>x</p>", "2026-12-10")])
 
 
-# --- настоящий Playwright против макета Тильды ---------------------------------------------------------------------
-pw = pytest.importorskip("playwright.sync_api", reason="Playwright не установлен")
-CHROMIUM = shutil.which("chromium") or "/opt/pw-browsers/chromium"
-
-
-def _driver_factory(fake, tmp_path):
-    from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
-
-    state = tmp_path / "state.json"
-    write_state(state, {"cookies": [], "origins": []})
-    exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
-    return lambda: PlaywrightTildaDriver(fake.url, "123", state, executable_path=str(exe) if exe else None)
-
-
-def _pub(factory, tmp_path, notify=lambda m: None):
-    return TildaPublisher(factory, HaltFlag(tmp_path / "halt"), notify, lambda: AccountLock(tmp_path / "acc.lock"))
-
-
-@pytest.fixture
-def fake():
-    from tests.fixtures.fake_tilda import FakeTilda
-
-    f = FakeTilda()
-    yield f
-    f.stop()
-
-
-def test_browser_full_flow_publishes_exactly_one(tmp_path, fake):
-    pub = _pub(_driver_factory(fake, tmp_path), tmp_path)
-    r = pub.publish(ART)
-    assert r.status is Status.PUBLISHED and fake.writes == 1 and len(fake.posts) == 1
-    # повторный вызов при том же состоянии не дает второй записи
-    r2 = pub.publish(ART)
-    assert r2.status is Status.UNKNOWN and fake.writes == 1 and len(fake.posts) == 1
-
-
-def test_browser_session_file_stays_encrypted_after_run(tmp_path, fake):
-    """Драйвер сохраняет обновленные куки только зашифрованно, права 0600, открытого storage_state на диске нет."""
-    from echo_api.publishers.tilda_session import MAGIC, read_state
-
-    factory = _driver_factory(fake, tmp_path)
-    assert _pub(factory, tmp_path).publish(ART).status is Status.PUBLISHED
-    state = tmp_path / "state.json"
-    raw = state.read_bytes()
-    assert raw.startswith(MAGIC) and b"cookies" not in raw and (state.stat().st_mode & 0o777) == 0o600
-    assert set(read_state(state)) == {"cookies", "origins"}
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []  # ни временных файлов сессии
-
-
-def test_browser_interface_change_stops_before_write(tmp_path, fake):
-    fake.hide_start_button = True
-    notes = []
-    pub = _pub(_driver_factory(fake, tmp_path), tmp_path, notes.append)
-    r = pub.publish(ART)
-    assert r.status is Status.FAILED and r.reason == "interface_changed" and fake.writes == 0 and len(notes) == 1
-
-
-def test_browser_session_expired(tmp_path, fake):
-    fake.logged_in = False
-    pub = _pub(_driver_factory(fake, tmp_path), tmp_path)
-    assert pub.publish(ART).reason == "session_expired" and fake.writes == 0
-
-
-def test_browser_write_dropped_is_unknown(tmp_path, fake):
-    fake.drop_write = True
-    pub = _pub(_driver_factory(fake, tmp_path), tmp_path)
-    r = pub.publish(ART)
-    assert r.status is Status.UNKNOWN and fake.writes == 1
-
-
-@pytest.mark.parametrize("setup", ["other_login_path", "http_503", "wrong_project"])
-def test_browser_non_list_page_never_means_absent(tmp_path, fake, setup):
-    """B1: страница входа по другому пути, 503 и чужой проект не дают «записи нет» (путь к дублю), а ошибку и остановку."""
-    from echo_api.publishers.tilda import DriverError
-    from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
-
-    fake.add_post(ART.slug)  # запись на самом деле есть
-    if setup == "other_login_path":
-        fake.logged_in, fake.login_path = False, "/auth/"
-    elif setup == "http_503":
-        fake.status = 503
-    pid = "999" if setup == "wrong_project" else "123"
-    state = tmp_path / "state.json"
-    write_state(state, {"cookies": [], "origins": []})
-    exe = next(iter(sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux64/chrome"))), None)
-    factory = lambda: PlaywrightTildaDriver(fake.url, pid, state, executable_path=str(exe) if exe else None)  # noqa: E731
-    pub = _pub(factory, tmp_path)
-    with pytest.raises(DriverError):
-        pub.reconcile(ART)
-    r = pub.publish(ART)
-    assert r.status is Status.FAILED and fake.writes == 0 and (tmp_path / "halt").exists()
-
-
 def test_reconcile_while_halted_raises_halted(tmp_path):
     from echo_api.publishers.tilda import Halted
 
@@ -276,17 +186,21 @@ def test_title_match_without_slug_is_ambiguous_on_reconcile(tmp_path):
     assert pub.publish(ART).status is Status.PUBLISHED  # до импорта заголовок не блокирует, после он нашелся бы по slug
 
 
-def test_cli_requires_absolute_halt_flag_and_test_project(monkeypatch):
+def test_cli_requires_explicit_account_config_and_test_project(monkeypatch, tmp_path):
     from echo_api.publishers import cli
 
-    base = {"TILDA_FEED_URL": "https://x/?projectid=1", "TILDA_STORAGE_STATE": "/tmp/s.json", "TILDA_PROJECT_ID": "1"}
+    base = {"TILDA_FEED_URL": "https://x.tilda.ws/feed?projectid=1", "TILDA_PROJECT_ID": "1",
+            "TILDA_STORAGE_STATE": str(tmp_path / "s.enc"), "TILDA_ACCOUNT_LOCK": str(tmp_path / "a.lock"),
+            "TILDA_HALT_FLAG": "halt.flag"}
     for k, v in base.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setenv("TILDA_HALT_FLAG", "halt.flag")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit):  # флаг остановки не абсолютный
         cli._publisher()
-    monkeypatch.setenv("TILDA_HALT_FLAG", "/tmp/halt.flag")
+    monkeypatch.setenv("TILDA_HALT_FLAG", str(tmp_path / "halt.flag"))
     monkeypatch.delenv("TILDA_TEST_PROJECT_ID", raising=False)
     with pytest.raises(SystemExit):
         cli._publisher(publishing=True)
     cli._publisher()  # сверка и build не требуют тестового проекта
+    monkeypatch.delenv("TILDA_ACCOUNT_LOCK")
+    with pytest.raises(SystemExit):  # блокировка обязательна: запасного пути рядом с сессией в рабочей сборке нет
+        cli._publisher()

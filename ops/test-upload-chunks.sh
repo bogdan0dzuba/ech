@@ -18,6 +18,7 @@ exec bash -c "$1"
 S
 chmod +x "$T/fakessh"
 export FAKE_LOG="$T/log" FAKE_FAIL="$T/failonce"
+export UPLOAD_DIR_RE='^/.*/up$'
 export UPLOAD_SSH="$T/fakessh" CHUNK_BYTES=100000 CHUNK_TRIES=3
 rd="$T/srv/up"   # путь подходит под шаблон ^/[A-Za-z0-9._/-]+$
 
@@ -61,8 +62,19 @@ chmod +x "$T/failssh"
 UPLOAD_SSH="$T/failssh" bash "$here/upload-chunks.sh" "$T/f" "$rd" > "$T/out" 2>&1; rc=$?
 chk '[[ $rc == 1 ]] && grep -q "не передан за 3 попыток" "$T/out"' "постоянный сбой: код 1"
 
+# 6б. поздний .part от оборванной попытки не мешает и не попадает в сверку
+rm -rf "$rd"; mkdir -p "$rd"; echo late > "$rd/p.0003.part"
+bash "$here/upload-chunks.sh" "$T/f" "$rd" > "$T/out" 2>&1; rc=$?
+chk '[[ $rc == 0 ]]' "лишний .part игнорируется"
+
 # 7. недопустимый каталог и нет файла
 bash "$here/upload-chunks.sh" "$T/f" "/tmp/a b; rm" > /dev/null 2>&1; chk '[[ $? == 2 ]]' "каталог с пробелом и ; отвергнут"
+for bad in / /opt/echo/releases /opt/echo/releases/.. /home/echo-deploy/.ssh "/opt/echo/releases/$(printf 'g%.0s' {1..40}).up-123456789abc" "/opt/echo/releases/$(printf '0%.0s' {1..40}).up-123456789abc/../x" "/opt/echo/releases/$(printf '0%.0s' {1..40}).up-123456789ab"; do
+  UPLOAD_DIR_RE='' bash "$here/upload-chunks.sh" "$T/f" "$bad" > /dev/null 2>&1; chk '[[ $? == 2 ]]' "строгий шаблон отвергает $bad"
+done
+d40=$(printf '0%.0s' {1..40})
+re=$(sed -n "s/^dir_re=\${UPLOAD_DIR_RE:-'\(.*\)'}\$/\1/p" "$here/upload-chunks.sh")
+chk '[[ "/opt/echo/releases/$d40.up-123456789abc" =~ $re ]]' "боевой каталог кусков подходит под шаблон"
 bash "$here/upload-chunks.sh" "$T/нет" "$rd" > /dev/null 2>&1; chk '[[ $? == 2 ]]' "нет файла: код 2"
 
 exit $fail

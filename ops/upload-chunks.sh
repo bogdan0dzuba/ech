@@ -4,7 +4,7 @@
 # короткие соединения шли на 7 МБ/с. Куски по 2 МБ идут отдельными соединениями; удачные куски на сервере не повторяются.
 #
 # Использование: UPLOAD_SSH='ssh -o ... echo' ops/upload-chunks.sh ФАЙЛ УДАЛЕННЫЙ_КАТАЛОГ
-# Итог: на сервере в каталоге лежат куски p.0000, p.0001, ...; их конкатенация равна файлу (проверено sha256 на сервере).
+# Итог: на сервере в каталоге лежат куски p.0000, p.0001, ... (временные .part не в счет); их конкатенация равна файлу (проверено sha256 на сервере).
 # Ничего не распаковывает и не запускает на сервере, кроме mkdir, cat, stat, mv, sha256sum в указанном каталоге.
 set -euo pipefail
 
@@ -15,7 +15,10 @@ chunk=${CHUNK_BYTES:-2097152}
 tries=${CHUNK_TRIES:-6}
 chunk_timeout=${CHUNK_TIMEOUT:-240}
 
-[[ "$rdir" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "upload-chunks: недопустимый каталог" >&2; exit 2; }
+# При несовпадении хэша каталог удаляется целиком, поэтому по умолчанию допустим только каталог кусков релиза (без «..», без «/»).
+# UPLOAD_DIR_RE переопределяют только тесты.
+dir_re=${UPLOAD_DIR_RE:-'^/opt/echo/releases/[0-9a-f]{40}\.up-[0-9a-f]{12}$'}
+[[ "$rdir" =~ $dir_re ]] || { echo "upload-chunks: недопустимый каталог" >&2; exit 2; }
 [[ -f "$file" ]] || { echo "upload-chunks: нет файла $file" >&2; exit 2; }
 
 work=$(mktemp -d)
@@ -41,7 +44,7 @@ ctl "mkdir -p '$rdir'" || { echo "upload-chunks: не удалось созда�
 declare -A have=()
 while read -r size name; do
   [[ "$name" =~ ^p\.[0-9]{4}$ ]] && have[$name]=$size
-done < <(remote "cd '$rdir' && stat -c '%s %n' p.* 2>/dev/null || true" < /dev/null)
+done < <(remote "cd '$rdir' && stat -c '%s %n' p.[0-9][0-9][0-9][0-9] 2>/dev/null || true" < /dev/null)
 
 n=0; sent=0; skipped=0
 for part in "$work"/p.*; do
@@ -64,7 +67,7 @@ done
 
 # На сервере не должно быть лишних кусков (остались от другого файла): сверка набора и общего хэша.
 got=$(ctl_out=$(mktemp) && for ((t = 1; t <= tries; t++)); do
-  if remote "cd '$rdir' && cat p.* | sha256sum | cut -d' ' -f1" < /dev/null > "$ctl_out"; then cat "$ctl_out"; break; fi
+  if remote "cd '$rdir' && cat p.[0-9][0-9][0-9][0-9] | sha256sum | cut -d' ' -f1" < /dev/null > "$ctl_out"; then cat "$ctl_out"; break; fi
   sleep $((t * 2))
 done; rm -f "$ctl_out")
 if [[ "$got" != "$want" ]]; then

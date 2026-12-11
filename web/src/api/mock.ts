@@ -178,6 +178,7 @@ function articles(): ArticleDetail[] {
     updated_at: NOW,
     meta_description: "Как выбрать приточную вентиляцию для склада: расчет воздухообмена, шаблон таблицы и частые ошибки.",
     client_comment: null,
+    content_sha256: `mock-${id}-v1`,
     blocks: [
       { type: "p", text: "Демо-текст статьи. Реальные факты в статьях берутся только из брифа клиента, цены только из файла цен." },
       { type: "h2", text: "Как посчитать воздухообмен" },
@@ -506,7 +507,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
-      if (a.status !== "in_review") throw new ApiRequestError("not_in_review", 409);
+      if (d.content_sha256 !== undefined && a.content_sha256 !== undefined && d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
+      if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") a.status = "approved";
       else if (d.decision === "request_revision") {
         a.status = "revision_requested";

@@ -294,7 +294,7 @@
       var parts = [];
       if (hiddenChecks) parts.push(hiddenChecks + ' ' + plural(hiddenChecks, 'проверка', 'проверки', 'проверок'));
       if (hiddenPages) parts.push(hiddenPages + ' ' + plural(hiddenPages, 'страница', 'страницы', 'страниц'));
-      cardL.appendChild(el('b', '', 'Еще ' + parts.join(' и ') + ', что исправить и упоминают ли вас нейросети'));
+      cardL.appendChild(el('b', '', 'Еще ' + parts.join(' и ') + ', что исправить на сайте'));
       if (leadOpen) {
         cardL.appendChild(el('span', '', 'Оставьте Telegram или телефон, пришлем полный отчет.'));
         var get = el('button', 'btn btn-accent', 'Получить полный отчет');

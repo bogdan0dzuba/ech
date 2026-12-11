@@ -68,7 +68,8 @@ describe("статья на утверждение", () => {
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
     expect((await screen.findByText(/Текст изменился/)).textContent).toContain("Текст изменился");
-    expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy(); // карточка осталась на решении
+    // карточка перезагружается (на миг показывается загрузка): ждем кнопку, а не требуем ее мгновенно
+    expect(await screen.findByRole("button", { name: "Утвердить" })).toBeTruthy();
   });
 
   it("мок отклоняет решение по чужой версии", async () => {

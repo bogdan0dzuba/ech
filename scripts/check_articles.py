@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import html
 import os
 import re
 import subprocess
@@ -324,6 +325,53 @@ def brief_channels(brief: str) -> set:
 
 # ---------- проверки статьи ----------
 
+# Адреса ссылок в markdown и HTML (Issue #234): разрешены http(s), относительные и «#»; javascript:, data:, vbscript: и
+# любая другая схема это ошибка (ссылка попала бы на сайт клиента), mailto: и tel: это список проверяющему (контакты только из брифа)
+_LINK_PATTERNS = [
+    re.compile(r"!?\[[^\]\n]*\]\(\s*<?([^)\s>]*(?:\s[^)]*)?)"),     # [текст](адрес "заголовок"), ![alt](адрес)
+    re.compile(r"(?m)^\s{0,3}\[[^\]\n]+\]:\s*<?(\S+)"),                # [метка]: адрес
+    re.compile(r"<([a-zA-Z][a-zA-Z0-9+.-]*:[^<>\s]*)>"),                 # <схема:адрес>
+    re.compile(r"""\b(?:href|src|action|formaction|xlink:href|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I),
+]
+_SAFE_SCHEMES = {"http", "https"}
+_CONTACT_SCHEMES = {"mailto", "tel"}
+
+
+def link_targets(text: str) -> list:
+    out = []
+    for rx in _LINK_PATTERNS:
+        for m in rx.finditer(text):
+            out.append(next(g for g in m.groups() if g is not None) if any(g is not None for g in m.groups()) else "")
+    return out
+
+
+def link_scheme(target: str) -> str | None:
+    """Схема адреса после того, как ее разберет браузер: без пробелов и управляющих символов, с мнимыми сущностями и %-кодами."""
+    t = target.strip()
+    for _ in range(3):  # двойное кодирование
+        n = html.unescape(t)
+        n = re.sub(r"%([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), n)
+        if n == t:
+            break
+        t = n
+    t = re.sub(r"[\x00-\x20\x7f-\x9f\u200b-\u200f\u2028\u2029\ufeff]", "", t).lower()
+    m = re.match(r"([a-z][a-z0-9+.-]*):", t)
+    return m.group(1) if m else None
+
+
+def check_link_schemes(doc: "Doc", out: list):
+    for target in link_targets(doc.body):
+        scheme = link_scheme(target)
+        if scheme is None or scheme in _SAFE_SCHEMES:
+            continue
+        if scheme in _CONTACT_SCHEMES:
+            out.append(Finding("review", doc.rel, "link-contact",
+                               f"ссылка {scheme}: {target.strip()[:60]}: контакт только из брифа клиента, сверить"))
+        else:
+            out.append(Finding("error", doc.rel, "link-scheme",
+                               f"небезопасная схема ссылки «{scheme}:» ({target.strip()[:60]}): разрешены http(s), относительные адреса и #"))
+
+
 def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
@@ -469,6 +517,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)
 
+    check_link_schemes(doc, out)
+
     # 6. ПДн
     for name in pii_findings(doc.text):
         err("pii", f"в тексте или front matter найдены персональные данные ({name})")
@@ -585,6 +635,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
+    check_link_schemes(doc, out)
     if re.search(r"ё", doc.text, re.I):
         err("yo", "буква «ё» не используется")
     for name in pii_findings(doc.text):

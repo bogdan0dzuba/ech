@@ -126,6 +126,8 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients", "GET"),
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST")}
+# маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
+FINANCE = {("/api/admin/finance", "GET")}  # счета (Issue #67)
 SUPER_ONLY = {
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
@@ -152,7 +154,7 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
     """Каждый маршрут /api/admin/*: аноним 401, клиент 403 admin_only, admin проходит только чтение ключей,
     остальное 403 super_admin_only; super_admin проходит проверку роли везде."""
     routes = _admin_routes()
-    assert set(routes) == ADMIN_READ | SUPER_ONLY, "новый маршрут админки: добавьте его в матрицу и в тест"
+    assert set(routes) == ADMIN_READ | SUPER_ONLY | FINANCE, "новый маршрут админки: добавьте его в матрицу и в тест"
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)
     staff = staff_user(gw, db)
@@ -167,6 +169,8 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
         r = _call(staff, route)
         if route in SUPER_ONLY:
             assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        elif route in FINANCE:
+            assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
         else:
             assert r.status_code not in (401, 403), route
         assert _call(admin, route).status_code not in (401, 403), route
@@ -620,6 +624,8 @@ def test_route_matrix_plain_admin_role(admin, db, gw):
         r = _call(admin, route)
         if route in SUPER_ONLY:
             assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        elif route in FINANCE:
+            assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
         else:
             assert r.status_code not in (401, 403), route
     assert create(admin).json() == {"error": "super_admin_only"}

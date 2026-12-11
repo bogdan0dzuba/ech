@@ -49,7 +49,7 @@ def test_admin_routes_closed_in_support_mode_and_end_restores(web, db, gw, monke
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     own = admin.get("/api/me").json()["client"]["id"]
     admin.post("/api/support/start", json=go(cid), headers=H)
-    for path in ("/api/admin/clients", "/api/admin/audit", "/api/admin/admins"):
+    for path in ("/api/admin/clients", "/api/admin/audit", "/api/admin/admins", "/api/admin/finance"):
         assert admin.get(path).json() == {"error": "support_mode"}, path
     assert admin.post("/api/support/end", headers=H).json() == {"ended": True}
     assert admin.get("/api/me").json()["client"]["id"] == own

@@ -1,6 +1,9 @@
 """Каждая таблица приложения принадлежит клиенту (client_id NOT NULL) или явно названа платформенной."""
 from echo_api import models  # noqa: F401
 from echo_api.database import Base
+from echo_api.finance import models as finance_models  # noqa: F401
+
+FINANCE_SCHEMA = "finance"  # финансы компании: схема исключается по имени схемы, не по префиксу (ADMIN.md, раздел 3)
 
 # Платформенные таблицы: люди, сессии, согласия, служебное. Новая таблица сюда попадает только решением в PR.
 PLATFORM_TABLES = {
@@ -16,7 +19,7 @@ PLATFORM_TABLES = {
 def test_every_table_is_client_scoped_or_explicitly_platform():
     unscoped = []
     for name, table in Base.metadata.tables.items():
-        if name in PLATFORM_TABLES:
+        if name in PLATFORM_TABLES or table.schema == FINANCE_SCHEMA:
             continue
         col = table.columns.get("client_id")
         if col is None or col.nullable:
@@ -26,3 +29,11 @@ def test_every_table_is_client_scoped_or_explicitly_platform():
 
 def test_platform_list_has_no_stale_names():
     assert PLATFORM_TABLES <= set(Base.metadata.tables)
+
+
+def test_finance_exemption_is_by_schema_not_by_name():
+    """Таблица с именем fin_* в схеме public не освобождается от client_id; освобождены только таблицы схемы finance."""
+    fin = [t for t in Base.metadata.tables.values() if t.schema == FINANCE_SCHEMA]
+    assert fin and all(t.name.startswith("fin_") for t in fin)
+    assert not [n for n in Base.metadata.tables if n.startswith("fin_")]  # в public таких таблиц нет
+    assert not [n for n in PLATFORM_TABLES if n.startswith("fin")]  # и в список платформенных они не вписаны

@@ -623,3 +623,65 @@ def test_render_bare_urls_become_links_and_unsafe_link_keeps_text():
     assert '<a href="https://a.ru/x">https://a.ru/x</a>' in html and '<a href="http://www.b.ru">www.b.ru</a>' in html
     assert "<p>Смотри" in html and "текст и example.com без схемы" in html and "javascript" not in html
     assert html.count("<a ") == 2
+
+
+# ---------- релиз на сервере: import-release (echo-ctl content-import) ----------
+
+def test_import_release_imports_known_clients_and_skips_unknown(db, cid, tmp_path):
+    from echo_api.database import session_factory
+    from echo_api.publishing.importer import import_release
+
+    write(tmp_path)
+    other = tmp_path / "content" / "neznakomyy" / "2026-12"
+    other.mkdir(parents=True)
+    (other / "01-x.md").write_text(card() + BODY, encoding="utf-8")
+    got = import_release(session_factory(), tmp_path / "content", merge_sha=MERGE, now=NOW)
+    assert [r.status for r in got["kuhni"]] == ["created"]
+    assert [(r.status, r.reason) for r in got["neznakomyy"]] == [("skipped", "client_missing")]
+    assert db.query(Article).count() == 1
+    again = import_release(session_factory(), tmp_path / "content", merge_sha=MERGE, now=NOW)
+    assert [r.status for r in again["kuhni"]] == ["unchanged"]
+
+
+def test_import_release_one_client_failure_does_not_stop_others(db, cid, tmp_path):
+    from echo_api.database import session_factory
+    from echo_api.publishing.importer import import_release
+
+    make_client(db, slug="vtoroy")
+    write(tmp_path)
+    bad = tmp_path / "content" / "vtoroy" / "2026-12"
+    bad.mkdir(parents=True)
+    (bad / "01-x.md").write_text("без карточки", encoding="utf-8")
+    got = import_release(session_factory(), tmp_path / "content", merge_sha=MERGE, now=NOW)
+    assert got["kuhni"][0].status == "created" and got["vtoroy"][0].status == "error"
+
+
+def test_import_release_requires_content_dir_and_sha(db, cid, tmp_path):
+    from echo_api.database import session_factory
+    from echo_api.publishing.importer import import_release
+
+    with pytest.raises(c.ContentError, match="content/"):
+        import_release(session_factory(), tmp_path, merge_sha=MERGE)
+    (tmp_path / "content").mkdir()
+    got = import_release(session_factory(), tmp_path / "content", merge_sha=MERGE)
+    assert got == {}
+
+
+def test_cli_import_release_exit_codes(db, cid, tmp_path, capsys):
+    write(tmp_path)
+    d = str(tmp_path / "content")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    out = capsys.readouterr().out
+    assert "created\tkuhni\t2026-12/01-kak-vybrat.md\tkak-vybrat" in out and "итого: created 1" in out
+    assert cli.main(["import-release", d, "--merge-sha", "zzz"]) == 1
+    write(tmp_path, name="02-bad.md", date="нет")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 1
+    (tmp_path / "content" / "kuhni" / "2026-12" / "02-bad.md").unlink()
+    a = art(db)
+    approve(db, cid, a.id)
+    db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="unknown"))
+    db.commit()
+    write(tmp_path, body="другой текст\n")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 3
+    assert cli.main(["import-release", d, "--merge-sha", MERGE, "--dry-run"]) == 3
+    assert cli.main(["import-release"]) == 2

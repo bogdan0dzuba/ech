@@ -8,11 +8,17 @@
 - Хеш статьи и варианта: sha256 файла целиком (решение 61: правка описания или даты тоже новая версия для согласования).
 - Дата публикации (`date` из front matter, уже обязательна в CI) становится `article.publish_after`: начало этого дня
   по Москве. Публикатор берет согласованную статью, когда дата наступила (`publish_after <= now`) и предел позволяет.
-- `status: draft` не импортируется. Если такая статья уже в базе, строка не меняется: действует прежняя согласованная
-  версия (отозвать ее можно «отказом» в кабинете или паузой клиента).
-- Файлы только своего клиента: каталог `content/<имя>` должен совпадать с slug клиента в базе.
+- `status: draft` не импортируется. Если такая статья уже в базе и публикация не начата, согласование снимается
+  (`content.withdraw_article`): в main этой версии больше нет. Начатая публикация не трогается (отказ, решает человек).
+  Удаление файла из main импорт не видит: снять статью можно статусом draft, отказом в кабинете или паузой клиента.
+- Файлы только своего клиента: путь обязан лежать в `content/<имя>`, имя совпадает со slug клиента в базе; ссылки
+  (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
+- Файл с управляющими символами и скрытыми разделителями строк (NEL, VT, FF, U+2028, U+2029) не принимается; строки
+  front matter делятся только по `\\r?\\n`, как в blog.mjs.
+- Происхождение: `check_provenance` (чистая рабочая копия, HEAD равен коммиту импорта, коммит в main).
 """
 import hashlib
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -24,11 +30,20 @@ from sqlalchemy import select
 from echo_api.models import Client
 
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
-from .content import GIT_SHA_RE, ContentError, ImportedArticle, ImportedVariant, import_article
+from .content import (
+    GIT_SHA_RE,
+    ContentError,
+    ImportedArticle,
+    ImportedVariant,
+    import_article,
+    withdraw_article,
+)
 from .marker import ARTICLE_URL_MARK
 from .mdrender import render_markdown
 
 MAX_FILE = 1_000_000
+# как scripts/check_articles.py: управляющие и скрытые разделители строк (Python splitlines режет по ним, GitHub и blog.mjs нет)
+BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]")
 MOSCOW = timezone(timedelta(hours=3))
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _FRONT = re.compile(r"^﻿?---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.S)
@@ -66,7 +81,7 @@ def parse_front_matter(text: str) -> tuple[dict, str]:
     if not m:
         raise ImportFileError("нет front matter")
     meta = {}
-    for line in m.group(1).splitlines():
+    for line in re.split(r"\r?\n", m.group(1)):
         if not line.strip() or line.strip().startswith("#"):
             continue
         kv = _KEY.match(line)
@@ -79,16 +94,35 @@ def parse_front_matter(text: str) -> tuple[dict, str]:
     return meta, m.group(2)
 
 
-def _read(path: Path) -> tuple[bytes, str]:
-    if path.is_symlink() or not path.is_file():
+def assert_inside(path: Path, client_root: Path) -> None:
+    """Путь лежит внутри каталога клиента, и ни один компонент от каталога клиента до файла не ссылка."""
+    try:
+        rel = path.relative_to(client_root)
+    except ValueError:
+        raise ImportFileError("файл вне каталога клиента") from None
+    cur = client_root
+    for part in ("",) + rel.parts:
+        cur = cur / part if part else cur
+        if cur.is_symlink():
+            raise ImportFileError("ссылка в пути файла")
+    if ".." in rel.parts:
+        raise ImportFileError("файл вне каталога клиента")
+
+
+def _read(path: Path, client_root: Path) -> tuple[bytes, str]:
+    assert_inside(path, client_root)
+    if not path.is_file():
         raise ImportFileError("не обычный файл")
     raw = path.read_bytes()
     if len(raw) > MAX_FILE:
         raise ImportFileError("файл больше 1 МБ")
     try:
-        return raw, raw.decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise ImportFileError("файл не в UTF-8") from None
+    if BAD_CHARS.search(text):
+        raise ImportFileError("в файле управляющие символы или скрытые разделители строк")
+    return raw, text
 
 
 def _valid_date(value: str) -> date:
@@ -100,8 +134,8 @@ def _valid_date(value: str) -> date:
         raise ImportFileError("date: несуществующая дата") from None
 
 
-def parse_variant(path: Path, article_stem: str, channel: str) -> ImportedVariant:
-    raw, text = _read(path)
+def parse_variant(path: Path, client_root: Path, article_stem: str, channel: str) -> ImportedVariant:
+    raw, text = _read(path, client_root)
     meta, body = parse_front_matter(text)
     if meta.get("article") != article_stem or meta.get("channel") != channel:
         raise ImportFileError("вариант %s: article и channel не совпадают с именем файла" % channel)
@@ -111,8 +145,8 @@ def parse_variant(path: Path, article_stem: str, channel: str) -> ImportedVarian
     return ImportedVariant(channel=channel, body=body, content_sha256=hashlib.sha256(raw).hexdigest())
 
 
-def parse_article(path: Path) -> ParsedArticle:
-    raw, text = _read(path)
+def parse_article(path: Path, client_root: Path) -> ParsedArticle:
+    raw, text = _read(path, client_root)
     meta, body = parse_front_matter(text)
     stem = path.stem
     slug = meta.get("slug") or re.sub(r"^\d+-", "", stem)
@@ -124,6 +158,8 @@ def parse_article(path: Path) -> ParsedArticle:
     description = meta.get("description", "").strip()
     if not description or len(description) > 300:
         raise ImportFileError("description: пусто или длиннее 300 знаков")
+    if re.search(r"[<>]", title + description):  # заголовок уходит площадке как есть: разметка в нем это XSS
+        raise ImportFileError("title и description без знаков < и >")
     day = _valid_date(meta.get("date", ""))
     status = meta.get("status", "")
     if status not in ("published", "draft"):
@@ -139,11 +175,12 @@ def parse_article(path: Path) -> ParsedArticle:
     variants = []
     if status == "published":  # у черновика варианты не читаем
         extra = path.parent / "channels"
+        assert_inside(extra, client_root)
         wanted = set(channels) - {"site"}
         found = {p.name[len(stem) + 1:-3] for p in extra.glob(stem + ".*.md")} if extra.is_dir() else set()
         if found != wanted:
             raise ImportFileError("варианты каналов не совпадают с полем channels")
-        variants = [parse_variant(extra / ("%s.%s.md" % (stem, ch)), stem, ch) for ch in sorted(wanted)]
+        variants = [parse_variant(extra / ("%s.%s.md" % (stem, ch)), client_root, stem, ch) for ch in sorted(wanted)]
     return ParsedArticle(path=path, slug=slug, stem=stem, title=title, description=description, date=day,
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
                          content_sha256=hashlib.sha256(raw).hexdigest(), html=html, variants=tuple(variants))
@@ -162,13 +199,13 @@ def article_files(root: Path) -> list[Path]:
     return [p for m in months for p in sorted(m.glob("*.md")) if p.is_file()]
 
 
-def client_dir_name(path: Path) -> str | None:
-    """Имя каталога клиента, если путь лежит в `content/<имя>/...`."""
-    parts = path.resolve().parts
+def client_root_of(path: Path) -> Path:
+    """`content/<имя>` для пути вида .../content/<имя>/...; без него импорт отказывает (привязки к клиенту нет)."""
+    parts = Path(os.path.abspath(path)).parts
     for i in range(len(parts) - 2, -1, -1):
         if parts[i] == "content":
-            return parts[i + 1]
-    return None
+            return Path(*parts[: i + 2])
+    raise ContentError("путь должен лежать в content/<клиент>")
 
 
 def head_sha(path: Path) -> str:
@@ -177,12 +214,52 @@ def head_sha(path: Path) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+def check_provenance(path: Path, merge_sha: str, main_ref: str = "origin/main") -> None:
+    """Файлы на диске совпадают с коммитом из main: рабочая копия чистая (без правок, неотслеживаемых и игнорируемых
+    файлов в каталоге пути), HEAD равен merge_sha, коммит достижим из main_ref. Иначе ContentError."""
+    base = path if path.is_dir() else path.parent
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(base), *args], capture_output=True, text=True, check=False)
+
+    head = git("rev-parse", "HEAD")
+    if head.returncode != 0:
+        raise ContentError("путь не в git-репозитории: проверить происхождение файлов нельзя")
+    if head.stdout.strip() != merge_sha:
+        raise ContentError("HEAD рабочей копии не равен коммиту импорта")
+    dirty = git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", ".")
+    if dirty.returncode != 0 or dirty.stdout.strip():
+        raise ContentError("рабочая копия не чистая: есть правки, неотслеживаемые или игнорируемые файлы")
+    if git("merge-base", "--is-ancestor", merge_sha, main_ref).returncode != 0:
+        raise ContentError("коммит не входит в %s" % main_ref)
+
+
 @dataclass(frozen=True)
 class FileReport:
     path: str
-    status: str   # created, updated, unchanged, refused, skipped, error
+    status: str   # created, updated, unchanged, refused, withdrawn, skipped, error
     reason: str = ""
     slug: str = ""
+
+
+def _slug_of(path: Path) -> str | None:
+    """Slug файла для проверки дублей; нечитаемый файл дублем не считается (он и так ошибка при своем импорте)."""
+    try:
+        raw = path.read_bytes()[:MAX_FILE]
+        meta, _ = parse_front_matter(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ImportFileError):
+        return None
+    return meta.get("slug") or re.sub(r"^\d+-", "", path.stem)
+
+
+def _duplicate_slugs(client_root: Path) -> dict[str, list[str]]:
+    """slug -> относительные пути файлов клиента (все месяцы), которых больше одного."""
+    seen: dict[str, list[str]] = {}
+    for path in article_files(client_root):
+        slug = _slug_of(path)
+        if slug:
+            seen.setdefault(slug, []).append(path.relative_to(client_root).as_posix())
+    return {k: v for k, v in seen.items() if len(v) > 1}
 
 
 def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_number: int | None = None,
@@ -191,39 +268,45 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     if not GIT_SHA_RE.match(merge_sha or ""):
         raise ContentError("нужен коммит main из 40 знаков hex (--merge-sha)")
     now = now or datetime.now(UTC)
-    dirname = client_dir_name(root)
-    if dirname is not None and dirname != client_slug:
-        raise ContentError("каталог content/%s не принадлежит клиенту %s" % (dirname, client_slug))
+    root = Path(os.path.abspath(root))
+    client_root = client_root_of(root)
+    if client_root.name != client_slug:
+        raise ContentError("каталог content/%s не принадлежит клиенту %s" % (client_root.name, client_slug))
+    assert_inside(root if root.is_dir() else root.parent, client_root)
     with sessions() as db:
         client_id = db.scalar(select(Client.id).where(Client.slug == client_slug))
     if client_id is None:
         raise ContentError("клиента нет в базе")
+    dups = _duplicate_slugs(client_root)
     reports = []
     for path in article_files(root):
-        name = path.name
+        rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
-            parsed = parse_article(path)
+            parsed = parse_article(path, client_root)
         except (ImportFileError, ValueError) as e:  # ValueError: ImportedVariant и др. проверки формы
-            reports.append(FileReport(name, "error", str(e)))
+            reports.append(FileReport(rel, "error", str(e)))
             continue
-        if parsed.status == "draft":
-            reports.append(FileReport(name, "skipped", "draft", parsed.slug))
+        if parsed.slug in dups:
+            others = [x for x in dups[parsed.slug] if x != rel]
+            reports.append(FileReport(rel, "error", "slug %s есть и в файле %s" % (parsed.slug, ", ".join(others)),
+                                      parsed.slug))
             continue
         try:
-            item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
-                                   content_sha256=parsed.content_sha256, merge_sha=merge_sha,
-                                   brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
-                                   meta_description=parsed.description,
-                                   publish_after=parsed.publish_after)
             with sessions() as db:
-                result = import_article(db, client_id, item, now=now)
+                if parsed.status == "draft":
+                    result = withdraw_article(db, client_id, parsed.slug, now=now)
+                else:
+                    item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
+                                           content_sha256=parsed.content_sha256, merge_sha=merge_sha,
+                                           brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
+                                           meta_description=parsed.description, publish_after=parsed.publish_after)
+                    result = import_article(db, client_id, item, now=now)
                 if dry_run:
                     db.rollback()
                 else:
                     db.commit()
             reason = result.reason + (" " + ",".join(result.refused_channels) if result.refused_channels else "")
-            reports.append(FileReport(name, result.status, reason.strip(), parsed.slug))
+            reports.append(FileReport(rel, result.status, reason.strip(), parsed.slug))
         except Exception as e:  # один сбой не останавливает остальные файлы; текст ошибки может нести данные: только тип
-            reports.append(FileReport(name, "error", type(e).__name__, parsed.slug))
+            reports.append(FileReport(rel, "error", type(e).__name__, parsed.slug))
     return reports
-

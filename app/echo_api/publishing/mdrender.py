@@ -11,11 +11,12 @@ from markdown_it import MarkdownIt
 
 _SAFE_URL = re.compile(r"^(?:https?://|mailto:|tel:|/|#)", re.I)
 _PROTOCOL_RELATIVE = re.compile(r"^/[/\\]")
+_HIDDEN = re.compile(r"%0[9aAdD]|%5[cC]|[\\\x00-\x20\x7f]")  # табуляция, переводы строк, пробелы, обратная косая черта в адресе
 
 
 def safe_url(url: str) -> bool:
     u = url.strip()
-    return bool(_SAFE_URL.match(u)) and not _PROTOCOL_RELATIVE.match(u)
+    return bool(_SAFE_URL.match(u)) and not _PROTOCOL_RELATIVE.match(u) and not _HIDDEN.search(u)
 
 
 def _make() -> MarkdownIt:

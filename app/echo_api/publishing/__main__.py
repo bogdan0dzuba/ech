@@ -1,6 +1,6 @@
 """Запуск публикатора: `python -m echo_api.publishing status|run|import` (таймер echo-publisher, ARCHITECTURE.md).
 
-`import <клиент> <путь> [--merge-sha SHA] [--pr N] [--dry-run]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
+`import <клиент> <путь> [--merge-sha SHA] [--pr N] [--main-ref REF] [--no-git-check] [--dry-run]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
 импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
 2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен): нужен человек.
 
@@ -60,7 +60,7 @@ def import_cmd(argv) -> int:
     from collections import Counter
 
     from .content import ContentError
-    from .importer import ImportFileError, head_sha, import_tree
+    from .importer import ImportFileError, check_provenance, head_sha, import_tree
 
     ap = argparse.ArgumentParser(prog="python -m echo_api.publishing import", add_help=True)
     ap.add_argument("client", help="slug клиента в базе (совпадает с каталогом content/<клиент>)")
@@ -68,14 +68,20 @@ def import_cmd(argv) -> int:
     ap.add_argument("--merge-sha", default=os.environ.get("ECHO_MERGE_SHA", ""),
                     help="коммит main, из которого берутся файлы (по умолчанию HEAD репозитория пути)")
     ap.add_argument("--pr", type=int, default=None, help="номер PR статьи")
+    ap.add_argument("--main-ref", default="origin/main", help="ветка main для проверки происхождения коммита")
+    ap.add_argument("--no-git-check", action="store_true",
+                    help="не проверять рабочую копию (чистая, HEAD равен --merge-sha, коммит в main); только для проб")
     ap.add_argument("--dry-run", action="store_true", help="разобрать и проверить, в базе ничего не менять")
     try:
         args = ap.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as e:  # --help: 0, неверные аргументы: 2
+        return int(e.code or 0)
     try:
-        reports = import_tree(session_factory(), args.client, args.path, merge_sha=args.merge_sha or head_sha(args.path),
-                              pr_number=args.pr, dry_run=args.dry_run)
+        sha = args.merge_sha or head_sha(args.path)
+        if not args.no_git_check:
+            check_provenance(args.path, sha, args.main_ref)
+        reports = import_tree(session_factory(), args.client, args.path, merge_sha=sha, pr_number=args.pr,
+                              dry_run=args.dry_run)
     except (ContentError, ImportFileError) as e:
         print("import: %s" % e, file=sys.stderr)
         return 1

@@ -136,13 +136,20 @@ class Client:
 
 # ---------- разбор ----------
 
+# управляющие символы и скрытые разделители строк (NEL, VT, FF, U+2028, U+2029): их видят по-разному разборщики
+# (splitlines в Python режет по ним, blog.mjs и GitHub нет), поэтому файл с ними не принимается (Issue #226)
+BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def parse_front_matter(text: str):
-    """Как site/lib/blog.mjs: строки «ключ: значение», значение может быть в кавычках."""
+    """Как site/lib/blog.mjs: строки «ключ: значение», значение может быть в кавычках. Строки делятся только по \\r?\\n."""
+    if BAD_CHARS.search(text):
+        raise ValueError("в файле управляющие символы или скрытые разделители строк (NEL, VT, FF, U+2028, U+2029)")
     m = re.match(r"^﻿?---\r?\n(.*?)\r?\n---\r?\n?(.*)$", text, re.S)
     if not m:
         raise ValueError("нет front matter (--- в начале файла)")
     meta = {}
-    for line in m.group(1).splitlines():
+    for line in re.split(r"\r?\n", m.group(1)):
         if not line.strip() or line.strip().startswith("#"):
             continue
         kv = re.match(r"^([a-z_]+):\s*(.*)$", line)

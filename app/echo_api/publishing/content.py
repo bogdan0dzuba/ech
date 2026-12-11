@@ -149,6 +149,31 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
                         "variant_started" if refused else "", refused)
 
 
+def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:
+    """В main у статьи `status: draft`: прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
+    не начата, согласование статьи и ее вариантов снимается (статья в in_review, событие в журнале), так что публикатор ее
+    не берет. Начатую публикацию не трогаем: отказ с причиной, дальше решает человек. Нет строки: ничего."""
+    lock_client(db, client_id)
+    art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == slug))
+    if art is None:
+        return ImportResult("skipped", None, "draft")
+    site = _pub(db, art.id, "site")
+    if _started(site):
+        return ImportResult("refused", art.id, "draft_article_%s" % site.status)
+    variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
+                if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
+    if art.approved_sha256 is None and art.status != "approved" and not variants:
+        return ImportResult("skipped", art.id, "draft")
+    art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+    if art.status == "approved":
+        art.status = "in_review"
+    art.updated_at = now
+    for v in variants:
+        v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
+    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main")
+    return ImportResult("withdrawn", art.id, "draft")
+
+
 def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[str, ...]:
     refused = []
     current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}

@@ -8,15 +8,19 @@
 set -euo pipefail
 awk '
   /^== / { sec = ($0 ~ /^== несекретные настройки/) ? 1 : 0 }
-  sec && /^[A-Z][A-Z0-9_]*=/ {
-    i = index($0, "="); n = substr($0, 1, i - 1); v = substr($0, i + 1)
+  sec && /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ {
+    line = $0
+    sub(/^[[:space:]]*(export[[:space:]]+)?/, "", line)
+    i = index(line, "="); n = substr(line, 1, i - 1); v = substr(line, i + 1)
+    gsub(/[[:space:]]+/, "", n)
+    gsub(/^[[:space:]"\x27]+|[[:space:]"\x27]+$/, "", v)
     if (n == "ECHO_SIGNUP" && (v == "allowlist" || v == "closed")) print n ": " v
     else print n ": задан"
     next
   }
   {
-    gsub(/ rcpt=[0-9A-Za-z]+/, "")
-    gsub(/ db_sha256=[0-9A-Za-z]+/, "")
+    gsub(/[[:space:]]+rcpt[[:space:]]*=[[:space:]]*("[^"]*"|\x27[^\x27]*\x27|[^[:space:]]*)/, "")
+    gsub(/[[:space:]]+db_sha256[[:space:]]*=[[:space:]]*("[^"]*"|\x27[^\x27]*\x27|[^[:space:]]*)/, "")
     if ($0 ~ /may run the following commands on /) sub(/ on [^ :]+:?$/, ":")
     print
   }'

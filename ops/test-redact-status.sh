@@ -14,4 +14,12 @@ grep -q '^restore-verified: 2026-01-01T00:00:00Z selftest=ok' <<< "$out" || fail
 grep -q '^key-confirmed: [0-9]' <<< "$out" || fail "key-confirmed испорчен"
 grep -q 'NOPASSWD: /opt/echo/bin/deploy-switch' <<< "$out" || fail "правило sudo потеряно"
 grep -q 'may run the following commands on' <<< "$out" && fail "остался хвост «on хост»"
+# Обходы: пробелы вокруг «=», отступ, export, rcpt после табуляции и в кавычках (вымышленные значения)
+in2=$'== несекретные настройки (значения)\n  ECHO_SIGNUP_ALLOWLIST = fakelogin3\n\texport ECHO_SIGNUP_ALLOWLIST="fakelogin4"\nECHO_SIGNUP = "allowlist"\n== копии\nkey-confirmed: 2026-01-01T00:00:00Z key=confirmed\trcpt=fedcba9876543210\nrestore-verified: 2026-01-01T00:00:00Z selftest=ok rcpt="fedcba9876543210" db_sha256 = zz99\n'
+out2=$("$here/redact-status.sh" <<< "$in2")
+for bad in fakelogin3 fakelogin4 fedcba9876543210 zz99; do
+  grep -q "$bad" <<< "$out2" && fail "обход: в выводе осталось $bad"
+done
+grep -qx 'ECHO_SIGNUP: allowlist' <<< "$out2" || fail "обход: режим ECHO_SIGNUP с пробелами и кавычками потерян"
+grep -q '^key-confirmed: 2026-01-01T00:00:00Z key=confirmed' <<< "$out2" || fail "обход: key-confirmed испорчен"
 echo "redact-status: все проверки прошли"

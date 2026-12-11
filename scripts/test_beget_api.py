@@ -399,6 +399,53 @@ class LeakTests(unittest.TestCase):
         self.assertIn("::add-mask::line-two\n", out.getvalue())
 
 
+class LeakTests3(unittest.TestCase):
+    """Б3 приемки PR 251: status_details и поля сервера с данными, коды из одних цифр."""
+
+    def test_b3_cloud_and_vps_values(self):
+        class Odd(FakeBeget):
+            def open(self, req, timeout=None):
+                if req.full_url.endswith("/v1/cloud"):
+                    self.reqs.append({"method": "GET", "url": req.full_url, "body": "", "headers": {}})
+                    return Resp(200, {"service": [
+                        {"type": "S_3", "status": "SUSPENDED", "status_details": "client-secret-shop.ru +79991234567"},
+                        {"type": "client-secret-shop.ru", "status": "79991234567"},
+                        {"type": "S_3", "status": "SUSPENDED", "status_details": "SUSPENDED_INSUFFICIENT_FUNDS"}]})
+                if req.full_url.endswith("/v1/vps/server/list"):
+                    self.reqs.append({"method": "GET", "url": req.full_url, "body": "", "headers": {}})
+                    return Resp(200, {"vps": [{"id": ECHO_ID, "ip_address": "159.194.252.11",
+                                               "status": "client-secret-shop.ru", "region": "+7 999 123-45-67",
+                                               "disk_used": "client-secret-shop.ru", "disk_left": "12.5 GB",
+                                               "rescue_mode": "79991234567",
+                                               "configuration": {"cpu_count": "79991234567", "memory": 6144}}]})
+                return super().open(req, timeout)
+        with tempfile.TemporaryDirectory() as d:
+            j, m = os.path.join(d, "j"), os.path.join(d, "m")
+            rc, out = run_main(["--action", "probe", "--journal", j, "--summary-md", m], Odd())
+            text = out + Path(j).read_text() + Path(m).read_text()
+        for leak in ("client-secret-shop", "79991234567", "999 123", ECHO_ID):
+            self.assertNotIn(leak, text)
+        self.assertIn("S_3:SUSPENDED:SUSPENDED_INSUFFICIENT_FUNDS", text)
+        self.assertIn("12.5 GB", text)
+        self.assertIn("скрыто", text)
+
+    def test_b3_digit_only_codes_rejected(self):
+        self.assertEqual(B.safe_code("79991234567"), "UNRECOGNIZED")
+        self.assertEqual(B.safe_code(404), "UNRECOGNIZED")
+        self.assertEqual(B.safe_code("_X"), "UNRECOGNIZED")
+        self.assertEqual(B.safe_code("METHOD_FAILED"), "METHOD_FAILED")
+        self.assertEqual(B.safe_code("HTTP_404"), "HTTP_404")
+
+        class NumErr(FakeBeget):
+            def open(self, req, timeout=None):
+                if req.full_url.endswith("/cron/getList"):
+                    return Resp(200, {"status": "success", "answer": {"status": "error", "errors": [
+                        {"error_code": "79991234567", "error_text": "x"}]}})
+                return super().open(req, timeout)
+        rc, out = run_main(["--action", "probe"], NumErr())
+        self.assertNotIn("79991234567", out)
+
+
 class SecretsTests(unittest.TestCase):
     def test_missing_secrets(self):
         fake = FakeBeget()

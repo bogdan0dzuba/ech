@@ -46,7 +46,7 @@ READ, CHANGE, RISKY = "read", "change", "risky"
 ALLOWED_CLASSES = frozenset({READ})  # меняется только PR с решением владельца (docs/BEGET-API.md)
 
 
-CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,39}$")
+CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,39}$")  # начинается с буквы: строка из цифр (телефон, сумма) не код
 
 # Журналы публичные: наружу идут только код (свой или код Beget по CODE_RE) и фиксированное сообщение отсюда.
 # Тексты ошибок Beget и все, что собрано из ответа, остаются внутри исключения и не печатаются.
@@ -367,10 +367,34 @@ def s_vps_list(res, ctx):
     v = echo_vps(res)
     out = {"серверов": len(items), "сервер Echo AI найден": v is not None}
     if v:
-        out.update({k: v.get(k) for k in VPS_FIELDS if k in v})
+        for k in VPS_FIELDS:  # значения только ожидаемого вида, иначе «скрыто»
+            if k in v:
+                out[k] = safe_value(k, v[k])
         c = v.get("configuration") if isinstance(v.get("configuration"), dict) else {}
-        out.update({f"конфигурация.{k}": c.get(k) for k in ("cpu_count", "memory", "disk_size") if k in c})
+        out.update({f"конфигурация.{k}": safe_value(k, c[k]) for k in ("cpu_count", "memory", "disk_size") if k in c})
     return out
+
+
+REGION_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
+SIZE_RE = re.compile(r"^[0-9]{1,9}(\.[0-9]{1,3})?( ?[KMGT]?i?B)?$")
+CLOUD_STATUS_DETAILS = frozenset({"SUSPENDED_INSUFFICIENT_FUNDS", "SUSPENDED_SERVICE_MAINTENANCE"})  # из OpenAPI Beget
+
+
+def safe_value(key, value):
+    """Значение поля сервера печатается, только если оно ожидаемого вида: флаг, число, код статуса, регион, размер."""
+    if isinstance(value, bool) or value is None:
+        return value
+    if key in ("cpu_count", "memory", "disk_size"):
+        return value if isinstance(value, int) else "скрыто"
+    if key == "status":
+        return safe_code(value, "скрыто")
+    if key == "region":
+        return value if isinstance(value, str) and REGION_RE.match(value) else "скрыто"
+    if key in ("disk_used", "disk_left"):
+        if isinstance(value, (int, float)):
+            return value
+        return value if isinstance(value, str) and SIZE_RE.match(value) else "скрыто"
+    return "скрыто"  # остальные поля VPS_FIELDS флаги: не флаг значит неожиданный вид
 
 
 def s_cloud_services(res, ctx):
@@ -378,7 +402,10 @@ def s_cloud_services(res, ctx):
     by = {}
     for s in items:
         if isinstance(s, dict):
-            key = f"{s.get('type')}:{s.get('status')}" + (f":{s.get('status_details')}" if s.get("status_details") not in (None, "", "_") else "")
+            # тип и статус только как коды; status_details только из известного набора OpenAPI, иначе не печатается
+            key = f"{safe_code(s.get('type'), 'скрыто')}:{safe_code(s.get('status'), 'скрыто')}"
+            if s.get("status_details") in CLOUD_STATUS_DETAILS:
+                key += f":{s['status_details']}"
             by[key] = by.get(key, 0) + 1
     return {"служб": len(items), "тип:статус": by}
 

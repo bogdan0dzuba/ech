@@ -38,7 +38,7 @@ def _detail(raw) -> dict:
 def audit_list(
     before: int | None = Query(None, ge=1, description="id записи: вернуть более старые"),
     limit: int = Query(50, ge=1, le=MAX_LIMIT),
-    action: str | None = Query(None, max_length=64, description="точное действие или префикс до точки, например signup"),
+    action: str | None = Query(None, max_length=64, description="точное действие или префикс до точки (signup)"),
     admin: Admin = Depends(require_audit),
     db: Session = Depends(get_db),
 ):
@@ -47,7 +47,8 @@ def audit_list(
         query = query.where(PlatformAuditLog.id < before)
     if action:
         like = action.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        query = query.where((PlatformAuditLog.action == action) | PlatformAuditLog.action.like(like + ".%", escape="\\"))
+        prefix = PlatformAuditLog.action.like(like + ".%", escape="\\")
+        query = query.where((PlatformAuditLog.action == action) | prefix)
     rows = list(db.scalars(query))
     more = len(rows) > limit
     rows = rows[:limit]

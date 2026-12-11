@@ -355,7 +355,6 @@ export interface SignupSettings {
   fresh_until: string | null;
 }
 
-/** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 /** Журнал действий админки (GET /api/admin/audit, раздел audit). detail: только короткие значения, секретов и логинов нет. */
 export type AuditValue = string | number | boolean | null;
 export interface AuditEntry {
@@ -378,6 +377,7 @@ export interface AuditQuery {
   action?: string;
 }
 
+/** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;

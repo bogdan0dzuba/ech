@@ -1,10 +1,9 @@
 """Чтение журнала действий админки (Issue #191): раздел audit, пагинация, фильтр, формы значений."""
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select
-
-from echo_api.main import app
-from echo_api.models import AppUser, PlatformAuditLog
 from test_admin_team import actions, login_as
+
+from echo_api.models import AppUser, PlatformAuditLog
 
 H = {"Origin": ORIGIN}
 
@@ -58,8 +57,8 @@ def test_listing_order_paging_and_filter(web, db, gw, monkeypatch):
 
 def test_detail_keeps_only_plain_values(web, db, gw, monkeypatch):
     boss = boss_client(web, monkeypatch)
-    db.add(PlatformAuditLog(actor_role="system", action="x.test", object_id="1",
-                            detail={"ok": True, "n": 3, "s": "я" * 500, "l": ["a", 1, {"k": "v"}], "d": {"secret": "zzz"}}))
+    detail = {"ok": True, "n": 3, "s": "я" * 500, "l": ["a", 1, {"k": "v"}], "d": {"secret": "zzz"}}
+    db.add(PlatformAuditLog(actor_role="system", action="x.test", object_id="1", detail=detail))
     db.commit()
     item = boss.get("/api/admin/audit?action=x.test").json()["items"][0]
     assert item["actor_name"] is None

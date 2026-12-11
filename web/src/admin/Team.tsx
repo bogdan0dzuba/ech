@@ -100,6 +100,7 @@ export default function Team() {
   const [granting, setGranting] = useState(false);
   const [allowing, setAllowing] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [disablingId, setDisablingId] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [busyInvite, setBusyInvite] = useState<string | null>(null);
   const [busyAllow, setBusyAllow] = useState<string | null>(null);
@@ -187,6 +188,24 @@ export default function Team() {
       return false;
     } finally {
       if (alive.current) setGranting(false);
+    }
+  }
+
+  async function toggleDisabled(u: AdminUser) {
+    setDisablingId(u.id);
+    setAdminNotice(null);
+    try {
+      const next = await api.setAdminDisabled(u.id, !u.disabled);
+      if (!alive.current) return;
+      setReauth(false);
+      setAdmins((xs) => xs.map((x) => (x.id === u.id ? { ...x, disabled: next.disabled } : x)));
+      toast(next.disabled ? "Вход отключен, сессии закрыты" : "Вход включен");
+    } catch (e) {
+      if (!alive.current) return;
+      const text = failure(e);
+      if (text) setAdminNotice({ kind: "crit", text });
+    } finally {
+      if (alive.current) setDisablingId(null);
     }
   }
 
@@ -363,7 +382,13 @@ export default function Team() {
                   </div>
                   <span className="row" style={{ gap: 8 }}>
                     {u.is_me && <Badge plain>это вы</Badge>}
+                    {u.disabled && <Badge tone="warn">Вход отключен</Badge>}
                     <Badge tone={u.platform_role === "super_admin" ? "accent" : undefined}>{u.platform_role === "super_admin" ? "Суперадмин" : "Админ"}</Badge>
+                    {canRevoke && (
+                      <button className="btn sm" disabled={disablingId !== null} onClick={() => void toggleDisabled(u)} aria-label={`${u.disabled ? "Включить" : "Отключить"} вход у «${u.login}»`}>
+                        {disablingId === u.id ? "Сохраняем…" : u.disabled ? "Включить вход" : "Отключить вход"}
+                      </button>
+                    )}
                     {canRevoke && confirmId !== u.id && (
                       <button className="btn sm danger" onClick={() => setConfirmId(u.id)} aria-label={`Снять права у «${u.login}»`}>
                         Снять права

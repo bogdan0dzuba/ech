@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, StrictBool
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
+from echo_api.models import UserSession
 
 router = APIRouter()
 SESSION_COOKIE = "echo_session"
@@ -237,3 +239,15 @@ def logout(request: Request, db: Session = Depends(get_db)):
     response.delete_cookie(SESSION_COOKIE, path="/")
     return response
 
+
+@router.post("/auth/logout-all")
+def logout_all(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    """Выход со всех устройств: закрывает все сессии человека, включая эту (Issue #195). Без входа 401."""
+    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    if found is None:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    ended = db.execute(delete(UserSession).where(UserSession.user_id == found[0].id)).rowcount
+    db.commit()
+    response = JSONResponse({"ended": ended})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response

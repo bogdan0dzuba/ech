@@ -6,6 +6,7 @@ import { ADMIN_NAV } from "../screens/Layout";
 import { Banner, EmptyState, InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import Clients from "./Clients";
 import NotifyBot from "./NotifyBot";
 import Team from "./Team";
 
@@ -126,6 +127,14 @@ export default function AdminApp() {
         <Route path="ai-keys" element={<AiKeysRoute />} />
         <Route path="telegram-bot" element={<NotifyBotRoute />} />
       </Route>
+      <Route
+        path="clients/*"
+        element={
+          <Gate section="clients">
+            <Clients />
+          </Gate>
+        }
+      />
       <Route path="team" element={<TeamRoute />} />
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       {ADMIN_SCREENS.map((p) => (

@@ -1,0 +1,67 @@
+"""Тесты scripts/check_backup_status.py: python3 -I -m unittest discover -s scripts -p 'test_check_backup_status.py'"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_backup_status as C  # noqa: E402
+
+NOW = 1_765_500_000  # любая фиксированная отметка
+
+
+def status(last=NOW - 3600, remote=NOW - 3600, restore="2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000",
+           key="2026-12-09T14:58:00Z key=confirmed", timer="active"):
+    def row(name, v):
+        return f"{name}: {v}" if v is not None else f"{name}: нет"
+    return "\n".join([
+        "== служба", "echo-api: active=inactive enabled=disabled флаг-запуска=нет",
+        "== копии",
+        row("last-ok", None if last is None else f"{last} db=db-x.dump.age files=files-x.tar.age"),
+        row("remote-ok", remote), row("restore-verified", restore), row("key-confirmed", key),
+        f"timer: {timer}",
+        "== релиз и окружение python", "текущий релиз: нет"])
+
+
+class Check(unittest.TestCase):
+    def test_all_good(self):
+        code, msgs = C.evaluate(status(), NOW)
+        self.assertEqual(code, 0, msgs)
+
+    def test_no_section_is_no_data_not_ok(self):
+        self.assertEqual(C.evaluate("", NOW)[0], 2)
+        self.assertEqual(C.evaluate("== служба\necho-api: active=active\n", NOW)[0], 2)
+
+    def test_stale_last_ok(self):
+        code, msgs = C.evaluate(status(last=NOW - 37 * 3600), NOW)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("старше 36" in m for m in msgs))
+
+    def test_stale_remote_ok(self):
+        self.assertEqual(C.evaluate(status(remote=NOW - 40 * 3600), NOW)[0], 1)
+
+    def test_boundary_36h_still_ok(self):
+        self.assertEqual(C.evaluate(status(last=NOW - 36 * 3600, remote=NOW - 36 * 3600), NOW)[0], 0)
+
+    def test_missing_marks(self):
+        for kw in ({"last": None}, {"remote": None}, {"restore": None}, {"key": None}):
+            self.assertEqual(C.evaluate(status(**kw), NOW)[0], 1, kw)
+
+    def test_timer_not_active(self):
+        for t in ("inactive", "failed", "unknown", ""):
+            self.assertEqual(C.evaluate(status(timer=t), NOW)[0], 1, t)
+
+    def test_future_timestamp_rejected(self):
+        self.assertEqual(C.evaluate(status(remote=NOW + 7200), NOW)[0], 1)
+
+    def test_garbage_values_rejected(self):
+        self.assertEqual(C.evaluate(status(last=None).replace("last-ok: нет", "last-ok: abc"), NOW)[0], 1)
+        self.assertEqual(C.evaluate(status(restore="вчера"), NOW)[0], 1)
+
+    def test_other_sections_do_not_leak_in(self):
+        # строка remote-ok вне раздела «копии» не считается
+        txt = status(remote=None) + "\nremote-ok: %d\n" % (NOW - 10)
+        self.assertEqual(C.evaluate(txt, NOW)[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

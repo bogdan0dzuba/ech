@@ -27,11 +27,11 @@
       "description": "Основные обновления, антиспам, обзоры и ИИ в поиске Google по официальной панели статуса и документации: даты, статус и что проверить на сайте.",
       "heading": "Обновления Google",
       "lead": "События поиска Google по официальной панели статуса и документации для разработчиков. Дата начала по тихоокеанскому времени, как в панели Google.",
-      "source_hosts": [
-        "status.search.google.com",
-        "developers.google.com",
-        "blog.google",
-        "support.google.com"
+      "source_prefixes": [
+        "https://status.search.google.com/",
+        "https://developers.google.com/search/",
+        "https://blog.google/products-and-platforms/products/search/",
+        "https://blog.google/products/search/"
       ],
       "sources": [
         {
@@ -57,11 +57,12 @@
       "description": "Изменения поиска Яндекса, Вебмастера и ответов Алисы по официальным сообщениям: даты, статус, первоисточник и что проверить на сайте.",
       "heading": "Обновления Яндекса",
       "lead": "Изменения поиска, Вебмастера и ответов Алисы по официальным сообщениям Яндекса. Полного публичного календаря обновлений ранжирования у Яндекса нет, поэтому закрытые алгоритмы мы не додумываем.",
-      "source_hosts": [
-        "webmaster.yandex.ru",
-        "yandex.ru",
-        "www.yandex.ru",
-        "ir.yandex.ru"
+      "source_prefixes": [
+        "https://webmaster.yandex.ru/blog/",
+        "https://yandex.ru/company/news/",
+        "https://www.yandex.ru/company/news/",
+        "https://ir.yandex.ru/press-releases",
+        "https://yandex.ru/support/webmaster/"
       ],
       "sources": [
         {

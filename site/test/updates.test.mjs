@@ -87,7 +87,7 @@ test('новая площадка добавляется только данны
     title: 'Обновления Telegram для бизнеса: каналы, поиск и реклама',
     description: 'Изменения Telegram, важные для каналов компаний: поиск, рекомендации, статистика. Даты, статус и первоисточник у каждого события.',
     heading: 'Обновления Telegram', lead: 'Изменения Telegram по официальным сообщениям.',
-    source_hosts: ['telegram.org'], sources: [{ label: 'Блог Telegram', url: 'https://telegram.org/blog' }],
+    source_prefixes: ['https://telegram.org/blog/'], sources: [{ label: 'Блог Telegram', url: 'https://telegram.org/blog/' }],
   });
   writeFileSync(join(dir, 'taxonomy.json'), JSON.stringify(t));
   mkdirSync(join(dir, 'records', 'telegram'));
@@ -113,7 +113,17 @@ test('проверка формата: ошибки записи роняют с
     [(r) => ({ ...r, category: 'magic' }), /category «magic» не описана/],
     [(r) => ({ ...r, status: 'done' }), /status «done» не описан/],
     [(r) => ({ ...r, source_url: 'http://status.search.google.com/x' }), /только https/],
-    [(r) => ({ ...r, source_url: 'https://seo-blog.example.com/news' }), /не из source_hosts/],
+    [(r) => ({ ...r, source_url: 'https://seo-blog.example.com/news' }), /не из source_prefixes/],
+    [(r) => ({ ...r, source_url: 'https://support.google.com/webmasters/thread/123' }), /не из source_prefixes/],
+    [(r) => ({ ...r, source_url: 'https://developers.google.com/search-console-forum/x' }), /не из source_prefixes/],
+    [(r) => ({ ...r, source_url: 'https://developers.google.com/community/search/x' }), /не из source_prefixes/],
+    [(r) => ({ ...r, source_url: 'https://evil.status.search.google.com/incidents/x' }), /не из source_prefixes/],
+    [(r) => ({ ...r, source_url: 'https://developers.google.com/search/../community/x' }), /не из source_prefixes/],
+    [(r) => ({ ...r, id: 42 }), /id: нужна строка/],
+    [(r) => ({ ...r, end_date: 5 }), /end_date: нужна строка или null/],
+    [(r) => ({ ...r, summary: 'Невидимый\u200bсимвол внутри текста события' }), /невидимые или управляющие/],
+    [(r) => ({ ...r, summary: 'Смена направления \u202e текста внутри события' }), /невидимые или управляющие/],
+    [(r) => ({ ...r, echo_advice: 'Подробности и скидки на evil-seo.com/promo для всех' }), /адреса сайтов только в source_url/],
     [(r) => ({ ...r, end_date: '2026-12-07', checked_at: '2026-12-05' }), /будущее окончание/],
     [(r) => ({ ...r, end_date: '2026-11-01' }), /end_date раньше event_date/],
     [(r) => ({ ...r, status: 'announced' }), /end_date только у завершенных/],
@@ -121,7 +131,7 @@ test('проверка формата: ошибки записи роняют с
     [(r) => ({ ...r, event_date: '2026-02-30' }), /event_date: существующая дата/],
     [(r) => ({ ...r, title: 'Ещё одно обновление ранжирования' }), /буква «ё»/],
     [(r) => ({ ...r, summary: 'Подробнее <script>alert(1)</script> тут' }), /HTML не допускается/],
-    [(r) => ({ ...r, echo_advice: 'Читайте подробности на https://example.com прямо сейчас' }), /ссылки только в source_url/],
+    [(r) => ({ ...r, echo_advice: 'Читайте подробности на https://example.com прямо сейчас' }), /ссылки и адреса сайтов только в source_url/],
     [(r) => ({ ...r, guide_id: 'nope' }), /нет файла guides\/nope\.md/],
     [(r) => ({ ...r, extra: 1 }), /неизвестное поле «extra»/],
     [(r) => { const x = { ...r }; delete x.summary; return x; }, /нет поля «summary»/],
@@ -165,8 +175,26 @@ test('проверка формата: taxonomy, руководства и те�
   assert.match(err, /order: целое число/);
   assert.match(err, /короче 100 символов/);
   dir = copyFixtures();
+  writeFileSync(join(dir, 'guides', 'diagnose.md'), readFileSync(join(dir, 'guides', 'diagnose.md'), 'utf8') + '\nСм. [разбор](https://seo-blog.example.com/x) и [форум](https://support.google.com/webmasters/thread/1).\n');
+  err = buildError(dir);
+  assert.match(err, /ссылка https:\/\/seo-blog\.example\.com\/x не на раздел первоисточника/);
+  assert.match(err, /ссылка https:\/\/support\.google\.com\/webmasters\/thread\/1 не на раздел/);
+  dir = copyFixtures();
+  const t2 = JSON.parse(readFileSync(join(dir, 'taxonomy.json'), 'utf8'));
+  t2.platforms[0].source_prefixes = ['http://status.search.google.com/', 'https://developers.google.com/search/?x=1'];
+  writeFileSync(join(dir, 'taxonomy.json'), JSON.stringify(t2));
+  err = buildError(dir);
+  assert.match(err, /source_prefixes: «http:\/\/status\.search\.google\.com\/» нужен https-адрес/);
+  assert.match(err, /source_prefixes: «https:\/\/developers\.google\.com\/search\/\?x=1»/);
+  dir = copyFixtures();
   writeFileSync(join(dir, 'section.md'), readFileSync(join(dir, 'section.md'), 'utf8').replace(/^title: .*$/m, 'title: "Справочник"'));
   assert.match(buildError(dir), /section\.md: title 10 символов/);
+});
+
+test('без JavaScript панель фильтров и сообщение о пустом результате скрыты стилем', () => {
+  const css = readFileSync(join(root, 'assets', 'styles.css'), 'utf8');
+  assert.match(css, /\.upd-filters\[hidden\],\.upd-empty\[hidden\][^{]*\{display:none\}/);
+  assert.ok(css.indexOf('.upd-filters[hidden]') < css.indexOf('.upd-filters{'), 'правило hidden объявлено до стиля панели и не перебивается');
 });
 
 test('updates.js: фильтры, счетчик, пустой результат, без «ё»', () => {

@@ -23,6 +23,11 @@ function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file}: не разобран JSON: ${e.message}`); }
 }
 
+// Невидимые и управляющие символы: перевод строки, удаление, нулевая ширина, смена направления текста, BOM.
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+// Адрес сайта без протокола в тексте (example.com/promo): ссылки и адреса только в source_url.
+const BARE_DOMAIN = /(^|[^a-z0-9@.-])[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*\.(ru|com|net|org|io|tech|info|biz|me|su|pro|online|site|shop|xyz|top|ai|app|dev|рф)(?![a-z0-9-])/i;
+
 function textErrors(v, [min, max]) {
   const out = [];
   if (typeof v !== 'string' || !v.trim()) return ['пустое или не строка'];
@@ -30,13 +35,49 @@ function textErrors(v, [min, max]) {
   if (v.length < min || v.length > max) out.push(`длина ${v.length}, нужно ${min}-${max}`);
   if (/ё/i.test(v)) out.push('буква «ё» не используется');
   if (/[<>]/.test(v)) out.push('HTML не допускается');
-  if (/https?:\/\/|www\./i.test(v)) out.push('ссылки только в source_url');
-  if (/[\u0000-\u001f]/.test(v)) out.push('управляющие символы');
+  if (/https?:\/\/|www\./i.test(v) || BARE_DOMAIN.test(v)) out.push('ссылки и адреса сайтов только в source_url');
+  if (INVISIBLE.test(v)) out.push('невидимые или управляющие символы');
   return out;
 }
 
-function hostAllowed(host, hosts) {
-  return hosts.some((h) => host === h || host.endsWith('.' + h));
+// Адрес разрешен, если начинается с одного из префиксов первоисточника площадки: тот же домен (точно, без поддоменов)
+// и путь внутри раздела. Домен целиком не разрешаем: на официальных доменах есть форумы и пользовательские страницы.
+export function prefixAllowed(url, prefixes) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+  return prefixes.some((p) => {
+    const q = new URL(p);
+    if (u.hostname !== q.hostname) return false;
+    const base = q.pathname.endsWith('/') ? q.pathname : q.pathname + '/';
+    return u.pathname === q.pathname || u.pathname.startsWith(base);
+  });
+}
+
+function prefixErrors(prefixes) {
+  if (!Array.isArray(prefixes) || !prefixes.length) return ['source_prefixes: непустой список адресов разделов первоисточников'];
+  const out = [];
+  for (const p of prefixes) {
+    let q = null;
+    try { q = new URL(p); } catch { /* ниже */ }
+    if (typeof p !== 'string' || !q || q.protocol !== 'https:' || q.username || q.password || q.port || q.search || q.hash || q.href !== p) {
+      out.push(`source_prefixes: «${p}» нужен https-адрес без параметров, в нормальной записи`);
+    }
+  }
+  return out;
+}
+
+// Ссылки внутри markdown руководств и текстов раздела: внутренние (/...) или на разделы первоисточников площадок.
+function linkErrors(body, prefixes) {
+  const out = [];
+  for (const m of body.matchAll(/\]\(\s*<?([^)\s>]+)/g)) {
+    const href = m[1];
+    if (href.startsWith('/') && !href.startsWith('//')) continue;
+    if (href.startsWith('#')) continue;
+    if (!prefixAllowed(href, prefixes)) out.push(`ссылка ${href} не на раздел первоисточника из source_prefixes`);
+  }
+  if (/<https?:|(^|\s)https?:\/\//m.test(body.replace(/\]\([^)]*\)/g, ''))) out.push('адрес без оформления ссылкой [текст](адрес)');
+  return out;
 }
 
 export function checkTaxonomy(t, file = 'taxonomy.json') {
@@ -60,12 +101,12 @@ export function checkTaxonomy(t, file = 'taxonomy.json') {
     if (typeof p.title !== 'string' || p.title.length < 50 || p.title.length > 60 || /ё/i.test(p.title)) pe(`title ${p.title ? p.title.length : 0} символов, нужно 50-60, без «ё»`);
     if (typeof p.description !== 'string' || p.description.length < 70 || p.description.length > 160 || /ё/i.test(p.description)) pe('description 70-160 символов, без «ё»');
     if (!Number.isInteger(p.order)) pe('order: целое число (порядок в списке)');
-    if (!Array.isArray(p.source_hosts) || !p.source_hosts.length || p.source_hosts.some((h) => !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(h))) pe('source_hosts: список доменов первоисточников');
+    for (const m of prefixErrors(p.source_prefixes)) pe(m);
     if (!Array.isArray(p.sources)) pe('sources: список {label, url}');
-    for (const s of p.sources || []) {
-      let u;
-      try { u = new URL(s.url); } catch { u = null; }
-      if (!s.label || /ё/i.test(s.label) || !u || u.protocol !== 'https:' || !hostAllowed(u.hostname, p.source_hosts || [])) pe(`sources: «${s.label}» нужен label и https-адрес с домена из source_hosts`);
+    for (const s of Array.isArray(p.sources) ? p.sources : []) {
+      if (!s || typeof s.label !== 'string' || !s.label.trim() || /ё/i.test(s.label) || !prefixAllowed(s.url, Array.isArray(p.source_prefixes) ? p.source_prefixes : [])) {
+        pe(`sources: «${s && s.label}» нужен label и https-адрес из source_prefixes`);
+      }
     }
   }
   if (errors.length) throw new Error(`${file}: ${errors.join('; ')}`);
@@ -79,6 +120,9 @@ export function recordErrors(r, ctx) {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return ['запись должна быть объектом JSON'];
   for (const k of Object.keys(r)) if (!REQUIRED.includes(k) && !OPTIONAL.includes(k)) e(`неизвестное поле «${k}»`);
   for (const k of REQUIRED) if (!(k in r)) e(`нет поля «${k}»`);
+  for (const k of [...REQUIRED, ...OPTIONAL]) {
+    if (k in r && typeof r[k] !== 'string' && !(k === 'end_date' && r[k] === null)) e(`${k}: нужна строка${k === 'end_date' ? ' или null' : ''}`);
+  }
   if (errors.length) return errors;
 
   const platform = t.platforms.find((p) => p.id === r.platform);
@@ -119,12 +163,13 @@ export function recordErrors(r, ctx) {
   if (u) {
     if (u.protocol !== 'https:') e('source_url: только https');
     if (u.username || u.password || u.port) e('source_url: без логина, пароля и порта');
-    if (platform && !hostAllowed(u.hostname, platform.source_hosts)) e(`source_url: домен ${u.hostname} не из source_hosts площадки (первоисточник)`);
+    if (INVISIBLE.test(r.source_url) || /\s/.test(r.source_url)) e('source_url: пробелы и невидимые символы');
+    if (platform && !prefixAllowed(r.source_url, platform.source_prefixes)) e(`source_url: адрес не из source_prefixes площадки (раздел первоисточника)`);
   }
   return errors;
 }
 
-function loadGuides(dir) {
+function loadGuides(dir, prefixes) {
   const gdir = join(dir, 'guides');
   const guides = new Map();
   if (!existsSync(gdir)) throw new Error(`${gdir}: нет каталога руководств`);
@@ -138,13 +183,14 @@ function loadGuides(dir) {
     if (/ё/i.test(body)) errors.push('буква «ё» не используется');
     if (/^#{1,2}\s/m.test(body)) errors.push('заголовки # и ## в тексте руководства не используются (заголовок это title)');
     if (body.trim().length < 100) errors.push('текст короче 100 символов');
+    errors.push(...linkErrors(body, prefixes));
     if (errors.length) throw new Error(`guides/${f}: ${errors.join('; ')}`);
     guides.set(id, { id, title: meta.title, order: Number(meta.order), html: renderMarkdown(body) });
   }
   return guides;
 }
 
-function loadPage(dir, name) {
+function loadPage(dir, name, prefixes) {
   const file = join(dir, name);
   const { meta, body } = parseFrontMatter(readFileSync(file, 'utf8'), name);
   const errors = [];
@@ -153,6 +199,7 @@ function loadPage(dir, name) {
   if (meta.description && (meta.description.length < 70 || meta.description.length > 160)) errors.push(`description ${meta.description.length} символов, нужно 70-160`);
   if (/ё/i.test(JSON.stringify(meta) + body)) errors.push('буква «ё» не используется');
   if (/^#\s/m.test(body)) errors.push('заголовок первого уровня в тексте не используется');
+  errors.push(...linkErrors(body, prefixes));
   if (errors.length) throw new Error(`${name}: ${errors.join('; ')}`);
   return { ...meta, html: body.trim() ? renderMarkdown(body) : '' };
 }
@@ -163,9 +210,10 @@ export function loadUpdates(dir, { today } = {}) {
   if (!existsSync(dir)) return null;
   const taxonomy = readJson(join(dir, 'taxonomy.json'));
   checkTaxonomy(taxonomy);
-  const guides = loadGuides(dir);
-  const section = loadPage(dir, 'section.md');
-  const method = loadPage(dir, 'method.md');
+  const prefixes = taxonomy.platforms.flatMap((p) => p.source_prefixes);
+  const guides = loadGuides(dir, prefixes);
+  const section = loadPage(dir, 'section.md', prefixes);
+  const method = loadPage(dir, 'method.md', prefixes);
   const rdir = join(dir, 'records');
   const all = [];
   const errors = [];

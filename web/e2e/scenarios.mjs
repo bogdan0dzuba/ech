@@ -541,8 +541,8 @@ export const scenarios = {
     await shot("27-admin-staff-keys");
     // разделы, которые суперадмин не открыл: нет пункта «Финансы», прямой заход показывает «Раздел закрыт»
     await go("/admin");
-    await page.getByRole("heading", { name: "Ключи ИИ" }).waitFor();
-    check(page.url().endsWith("/admin/ai-keys"), "индекс /admin ведет на первый открытый раздел");
+    await page.getByRole("heading", { name: "Клиенты" }).waitFor();
+    check(page.url().endsWith("/admin/clients"), "индекс /admin ведет на первый открытый раздел");
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
     const menu = isMobile ? page.getByRole("dialog") : page.locator(".side");
     check((await menu.getByRole("link", { name: "Финансы" }).count()) === 0, "админ не видит «Финансы»");
@@ -639,7 +639,7 @@ export const scenarios = {
     await go("/admin/users");
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     await go("/admin/neizvestno");
-    await page.getByRole("heading", { name: "Финансы" }).waitFor();
+    await page.getByRole("heading", { name: "Клиенты" }).waitFor();
   },
 
   async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {

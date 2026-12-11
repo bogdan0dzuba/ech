@@ -41,7 +41,7 @@ if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   runuser -u postgres -- createdb echo
   trap 'runuser -u postgres -- dropdb --if-exists echo; runuser -u postgres -- dropdb --if-exists echo_restored >/dev/null 2>&1 || true; cleanup_role; rm -rf "$T"' EXIT
   "$T/eb" run 2>/dev/null || fail "run на пустой базе"
-  runuser -u postgres -- psql -X -q -d echo -c "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g;"
+  runuser -u postgres -- psql -X -q -d echo -c "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g; CREATE SCHEMA finance; CREATE TABLE finance.fin_x(id int, amount bigint); INSERT INTO finance.fin_x VALUES (1,100),(2,200),(3,300);"
   "$T/eb" run 2>/dev/null || fail "run"
   # B2: каталог clients подменен симлинком: root не идет по нему и не меняет владельца цели
   mkdir "$T/victim"; chown 12345:12345 "$T/victim"; mv "$T/clients/clients" "$T/clients/clients.real"; ln -s "$T/victim" "$T/clients/clients"
@@ -49,6 +49,16 @@ if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   [[ "$(stat -c %u "$T/victim")" == 12345 ]] || fail "владелец цели симлинка изменен"
   rm "$T/clients/clients"; mv "$T/clients/clients.real" "$T/clients/clients"
   [[ -s "$T/dir/last-ok" ]] || fail "нет last-ok"
+  # выписки админки (docs/ADMIN.md, раздел 3) входят в копию файлов; симлинк вместо каталога admin отвергается
+  mkdir -p "$T/clients/admin/finance"; echo "выписка" > "$T/clients/admin/finance/stmt.csv"
+  "$T/eb" run 2>/dev/null || fail "run с каталогом admin"
+  fnew=$(ls -1 "$T/remote/files"/*.tar.age | tail -n1)
+  age -d -i "$T/key" "$fnew" | tar -tf - > "$T/members" || fail "архив файлов не читается"
+  grep -q '^admin/finance/stmt.csv$' "$T/members" || fail "выписка не вошла в копию файлов"
+  grep -q '^clients/c1/a.txt$' "$T/members" || fail "файлы клиентов не вошли в копию файлов"
+  mv "$T/clients/admin" "$T/clients/admin.real"; ln -s "$T/victim" "$T/clients/admin"
+  "$T/eb" run 2>/dev/null && fail "run принял симлинк вместо каталога admin" || true
+  rm "$T/clients/admin"; mv "$T/clients/admin.real" "$T/clients/admin"
   ls "$T/remote/db"/*.age >/dev/null || fail "копия базы не в хранилище"
   ls "$T/remote/files"/*.age >/dev/null || fail "копия клиентов не в хранилище"
   "$T/eb" verify-remote 2>/dev/null || fail "verify-remote"
@@ -56,7 +66,9 @@ if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   newest=$(ls -1 "$T/remote/db"/*.dump.age | tail -n1)
   ! grep -aq 'x42' "$newest" || fail "в копии виден открытый текст"
   # восстановление в новую базу и сверка
-  "$T/eb" restore "$newest" "$T/key" echo_restored 2>/dev/null | grep -q '^t 100 ' || fail "восстановленная таблица t не 100 строк"
+  rest=$("$T/eb" restore "$newest" "$T/key" echo_restored 2>/dev/null) || fail "restore"
+  grep -q '^public.t 100 ' <<< "$rest" || fail "восстановленная таблица t не 100 строк"
+  grep -q '^finance.fin_x 3 ' <<< "$rest" || fail "таблица схемы finance не видна в сверке восстановления"
   [[ "$(pgq "SELECT 1")" == 1 ]]; [[ "$(runuser -u postgres -- psql -X -qAt -d echo_restored -c "SELECT tableowner FROM pg_tables WHERE tablename='t'")" == echo_app ]] || fail "таблицы после restore не у echo_app"
   # поверх существующей и в echo восстановить нельзя
   "$T/eb" restore "$newest" "$T/key" echo_restored 2>/dev/null && fail "восстановление поверх существующей базы" || true

@@ -4,7 +4,8 @@
 (`echo-ctl backup-token-check ИМЯ_БАЗЫ`). Только чтение: транзакция READ ONLY, ничего не перешифровывается и не
 записывается, значения токенов и ключей не печатаются, только счетчики по видам.
 Копия базы без ключа бесполезна (клиенты подключают Яндекс заново), поэтому проверка восстановления на боевых данных
-должна расшифровать реальные значения тем же ключом, что стоит на сервере.
+должна расшифровать реальные значения (токены Яндекса, ключи ИИ, токен бота, контакты заявок аудита)
+тем же ключом, что стоит на сервере.
 Коды выхода: 0 все прочитано и данные были; 1 есть нечитаемые поля; 2 ключа нет или он неверной формы;
 3 нет данных для проверки (в базе нет зашифрованных значений): это не «все хорошо».
 """
@@ -15,14 +16,14 @@ from sqlalchemy import select, text
 from echo_api import ai_keys, crypto
 from echo_api.connections import PROVIDER
 from echo_api.database import session_factory
-from echo_api.models import Connection, PlatformSecret
+from echo_api.models import AuditReport, Connection, PlatformSecret
 from echo_api.notify import bot as notify_bot
 
 
 def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
-    out = {"yandex": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0]}
+    out = {"yandex": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
         out[kind][0] += 1
@@ -38,6 +39,8 @@ def check(db) -> dict:
             blob = getattr(conn, attr)
             if blob is not None:
                 probe("yandex", blob, conn.client_id, PROVIDER, field)
+    for rep in db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None))):  # контакты заявок аудита
+        probe("audit_contact", rep.contact_enc, rep.id, "audit", "contact")
     for row in db.scalars(select(PlatformSecret)):
         if row.kind == ai_keys.KIND:
             probe("ai_gateway", row.key_enc, ai_keys.AAD_CLIENT, ai_keys.KIND, ai_keys._field(row.id, row.base_url))

@@ -69,6 +69,8 @@ def evaluate(text, now=None):
         v = d.get(key)
         if v is None or v == "нет" or iso_epoch(v) is None:
             fail(f"{title}: нет отметки")
+        elif "(для текущего ключа: нет)" in v:
+            fail(f"{title}: отметка относится к прежнему ключу age (gate откажет миграциям): нужен selftest и подтверждение ключа")
         else:
             msgs.append(f"ok: {title}: есть")
     timer = d.get("timer")

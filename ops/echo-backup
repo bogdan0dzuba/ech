@@ -1,7 +1,7 @@
 #!/bin/bash
 # Резервные копии Echo AI (Issue #18, решения 21 и 22). Запускается от root: таймером systemd и через echo-ctl.
 # Команды:
-#   run                 копия базы echo и каталога /var/lib/echo/clients, шифрование age, отправка в Beget S3, ротация
+#   run                 копия базы echo и каталогов /var/lib/echo/clients и /var/lib/echo/admin (выписки, если есть), шифрование age, отправка в Beget S3, ротация
 #   verify-remote       проверка, что свежая копия лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
 #   gate                условие миграций: восстановление проверено для текущего ключа и владелец подтвердил, что сохранил ключ
@@ -83,11 +83,12 @@ dump_db() {  # база -> зашифрованный файл; открытый
   [[ -s "$out" ]] || die "пустой файл копии базы"
 }
 
-table_digest() {  # сверка содержимого: для каждой таблицы public строки и md5 всех строк
+table_digest() {  # сверка содержимого: для каждой таблицы каждой пользовательской схемы (public, finance и др.) строки и md5 всех строк
   local db=$1 t
-  for t in $(pg psql -X -qAt -d "$db" -c "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1"); do
-    printf '%s %s\n' "$t" "$(pg psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM \"$t\" x")"
-  done
+  while IFS= read -r t; do
+    [[ -n "$t" ]] || continue
+    printf '%s %s\n' "$t" "$(pg psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM $t x")"
+  done < <(pg psql -X -qAt -d "$db" -c "SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1")
 }
 
 restore_into() {  # зашифрованный файл + ключ -> новая база; владелец объектов echo_app (роль приложения), как в боевой базе
@@ -129,8 +130,14 @@ case "$cmd" in
     dump_db echo "$db"
     # Каталог принадлежит пользователю echo (служба в интернете): root его не создает и не меняет, по симлинку не идет.
     [[ -d "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT" ]] || die "$CLIENTS_ROOT/clients отсутствует или является симлинком"
+    # Выписки админки (docs/ADMIN.md, раздел 3: /var/lib/echo/admin/finance, ПДн плательщиков) входят в копию, пока каталог есть: тот же запрет на симлинк.
+    members=(clients)
+    if [[ -e "$CLIENTS_ROOT/admin" || -L "$CLIENTS_ROOT/admin" ]]; then
+      [[ -d "$CLIENTS_ROOT/admin" && ! -L "$CLIENTS_ROOT/admin" ]] || die "$CLIENTS_ROOT/admin является симлинком или не каталогом"
+      members+=(admin)
+    fi
     # Каталог живой: tar может сообщить «файл изменился при чтении» (код 1), это не сбой копии; код 2 и больше или сбой age это сбой.
-    set +e; tar -cf - -C "$CLIENTS_ROOT" clients | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
+    set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
@@ -171,6 +178,9 @@ case "$cmd" in
 CREATE TABLE canary(id int PRIMARY KEY, note text, at timestamptz DEFAULT '2026-12-09 12:00+00');
 INSERT INTO canary(id, note) SELECT g, 'строка ' || g || ' ежик ъ' FROM generate_series(1, 5000) g;
 CREATE TABLE canary_empty(id int);
+CREATE SCHEMA finance;
+CREATE TABLE finance.canary_fin(id int PRIMARY KEY, amount bigint, note text);
+INSERT INTO finance.canary_fin SELECT g, g * 100, 'платеж ' || g FROM generate_series(1, 50) g;
 SQL
     table_digest "$src" > "$tmp/before"
     dump_db "$src" "$tmp/$ts.dump.age"

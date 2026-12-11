@@ -1,4 +1,6 @@
 """Расшифровка токенов в восстановленной базе (Issue #18, echo_api.backup_check): только чтение, без значений."""
+import uuid
+
 import pytest
 from notify_support import make_client
 from sqlalchemy import select, text
@@ -6,7 +8,7 @@ from sqlalchemy import select, text
 from echo_api import backup_check, connections, crypto
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
-from echo_api.models import Connection
+from echo_api.models import AuditReport, Connection, now
 
 SECRET_ACCESS, SECRET_REFRESH = "y0_access_SECRET_VALUE", "1:refresh_SECRET_VALUE"
 
@@ -76,3 +78,16 @@ def test_platform_bot_token_is_checked(db, bot, monkeypatch, capsys):
     monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
     code, out = run_main(monkeypatch, capsys)
     assert code == 1 and "telegram_notify: проверено 1, нечитаемых 1" in out
+
+
+def test_audit_contact_is_checked(db, monkeypatch, capsys):
+    rid = uuid.uuid4()
+    db.add(AuditReport(id=rid, key_sha256="a" * 64, host="example.test", url="https://example.test/",
+                       contact_kind="phone", consent_version="v1", lead_at=now(),
+                       contact_enc=crypto.encrypt("+70000000000", rid, "audit", "contact")))
+    db.commit()
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0 and "audit_contact: проверено 1, нечитаемых 0" in out and "+70000000000" not in out
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 1 and "audit_contact: проверено 1, нечитаемых 1" in out

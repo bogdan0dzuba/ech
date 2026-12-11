@@ -165,8 +165,19 @@ case "$cmd" in
       echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     echo "== копии"
+    cur_rc=""   # отпечаток ТЕКУЩЕГО публичного ключа age: сравнивается с отметками, сам не печатается (Issue 180)
+    if [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]]; then
+      cur_rc=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ETC/backup.env" | head -n 1 | tr -d '\n' | sha256sum | cut -c1-16)
+    fi
     for f in last-ok remote-ok restore-verified key-confirmed protect; do
-      if [[ -f $BKDIR/$f ]]; then printf '%s: %s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")"; else echo "$f: нет"; fi
+      if [[ -f $BKDIR/$f ]]; then
+        mark=""
+        # после смены ключа age отметки прежнего ключа не считаются (gate откажет миграциям): показываем это, контроль копий тоже
+        if [[ $f == restore-verified || $f == key-confirmed ]]; then
+          if [[ -n $cur_rc ]] && grep -q "rcpt=$cur_rc\$" "$BKDIR/$f"; then mark=" (для текущего ключа: да)"; else mark=" (для текущего ключа: нет)"; fi
+        fi
+        printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
+      else echo "$f: нет"; fi
     done
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"

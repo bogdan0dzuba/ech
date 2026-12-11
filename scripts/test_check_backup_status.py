@@ -57,6 +57,14 @@ class Check(unittest.TestCase):
         self.assertEqual(C.evaluate(status(last=None).replace("last-ok: нет", "last-ok: abc"), NOW)[0], 1)
         self.assertEqual(C.evaluate(status(restore="вчера"), NOW)[0], 1)
 
+    def test_old_key_marks_fail_but_missing_suffix_does_not(self):
+        # новый echo-ctl: «(для текущего ключа: нет)» = сбой; сервер со старым echo-ctl суффикса не печатает: не сбой
+        r = "2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000"
+        k = "2026-12-09T14:58:00Z key=confirmed"
+        self.assertEqual(C.evaluate(status(restore=r + " (для текущего ключа: да)", key=k + " (для текущего ключа: да)"), NOW)[0], 0)
+        self.assertEqual(C.evaluate(status(restore=r + " (для текущего ключа: нет)"), NOW)[0], 1)
+        self.assertEqual(C.evaluate(status(key=k + " (для текущего ключа: нет)"), NOW)[0], 1)
+
     def test_protect_is_note_not_failure(self):
         base = status()
         for extra, expect in (("", "не проверялась"), ("protect: 2026-12-11T10:00:00Z versioning=off lock=off", "полной защиты"),

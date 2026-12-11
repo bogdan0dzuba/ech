@@ -27,6 +27,7 @@ USER_AGENT = 'EchoAI-SiteProbe/1.0 (+https://echo-ai.tech/)'
 ALLOWED_PORTS = {'http': 80, 'https': 443}
 MAX_URL = 2048
 MAX_REDIRECTS = 5
+PUBLIC_MAX_REDIRECTS = 3  # открытая проба (аудит с лендинга): меньше переходов на каждый запрос
 MAX_ADDRESSES = 4  # сколько адресов из DNS пробуем при соединении
 CONNECT_TIMEOUT = 5.0
 TOTAL_TIMEOUT = 25.0  # весь запуск probe
@@ -72,6 +73,12 @@ def is_public_ip(value):
         if ip in _SIX_TO_FOUR:
             return is_public_ip(ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF))
     return ip.is_global and not ip.is_multicast
+
+
+def site_hosts(host):
+    """Имена одного сайта для открытой пробы: адрес без www и с www. Другие поддомены и чужие домены это другой сайт."""
+    base = host[4:] if host.startswith('www.') else host
+    return frozenset((base, 'www.' + base))
 
 
 def parse_url(url):
@@ -227,12 +234,16 @@ class Response:
 class Fetcher:
     """Один запуск пробы: общий срок и проверка адресов на каждом переходе."""
 
-    def __init__(self, resolver=resolve, connector=connect, context=None, clock=time.monotonic):
+    def __init__(self, resolver=resolve, connector=connect, context=None, clock=time.monotonic,
+                 allowed_hosts=None, max_redirects=MAX_REDIRECTS):
+        """allowed_hosts: только эти имена (запрос и каждый редирект); None: любые публичные (закрытая проба кабинета)."""
         self.resolver = resolver
         self.connector = connector
         self.context = context or ssl.create_default_context()
         self.clock = clock
         self.deadline = clock() + TOTAL_TIMEOUT
+        self.allowed_hosts = allowed_hosts
+        self.max_redirects = max_redirects
 
     def left(self):
         remaining = self.deadline - self.clock()
@@ -271,13 +282,16 @@ class Fetcher:
             raise ValueError('заголовки только без перехода по редиректам')
         started = self.clock()
         chain = []
-        for hop in range(MAX_REDIRECTS + 1):
+        for hop in range(self.max_redirects + 1):
             try:
                 scheme, host, port, path = parse_url(url)
             except ProbeError as error:
                 if hop == 0:
                     raise
                 raise ProbeError('blocked_redirect', 'Редирект на запрещенный адрес: ' + error.message) from None
+            if self.allowed_hosts is not None and host not in self.allowed_hosts:
+                # открытая проба ходит только на введенный сайт: чужой хост (редирект, sitemap) не запрашиваем
+                raise ProbeError('foreign_host', 'Адрес ведет на другой сайт: проверяется только введенный')
             try:
                 ips = self.checked_ips(host, port)
             except ProbeError as error:
@@ -553,17 +567,26 @@ def _origin(url):
     return '%s://%s' % (scheme, host)
 
 
-def probe(url, resolver=resolve, connector=connect, context=None, clock=time.monotonic, now=None):
+def probe(url, resolver=resolve, connector=connect, context=None, clock=time.monotonic, now=None,
+          same_site_only=False):
     """Проба сайта. Не бросает исключений на недоступный сайт: возвращает «нет данных» с причиной.
-    Неверный адрес (ProbeError до сети) тоже возвращается как status 'rejected'."""
+    Неверный адрес (ProbeError до сети) тоже возвращается как status 'rejected'.
+    same_site_only: открытая проба без входа (аудит с лендинга): запросы и редиректы только на введенный сайт
+    (с www и без), до PUBLIC_MAX_REDIRECTS переходов, sitemap только с этого же сайта. Иначе проба стала бы
+    усилителем запросов на чужие сайты."""
     checked_at = (now or dt.datetime.now(dt.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')
     result = {'checked_at': checked_at, 'url': url[:MAX_URL] if isinstance(url, str) else None}
     try:
-        parse_url(url)
+        _scheme, first_host, _port, _path = parse_url(url)
     except ProbeError as error:
         return dict(result, status='rejected', reason_code=error.code, reason=error.message)
     try:
-        return _probe(url, result, Fetcher(resolver, connector, context, clock))
+        if same_site_only:
+            fetcher = Fetcher(resolver, connector, context, clock,
+                              allowed_hosts=site_hosts(first_host), max_redirects=PUBLIC_MAX_REDIRECTS)
+        else:
+            fetcher = Fetcher(resolver, connector, context, clock)
+        return _probe(url, result, fetcher)
     except ProbeError as error:
         code, message = error.code, error.message
     except Exception:  # noqa: BLE001 - последняя страховка: проба не бросает исключений
@@ -664,6 +687,12 @@ def _sitemap(fetcher, origin, robots):
     for value in (robots.get('sitemaps') or [])[:MAX_SITEMAPS]:
         address = urllib.parse.urljoin(origin + '/', value)
         if address.lower().startswith(('http://', 'https://')):
+            if getattr(fetcher, "allowed_hosts", None) is not None:
+                try:
+                    if parse_url(address)[1] not in fetcher.allowed_hosts:
+                        continue  # sitemap на чужом хосте не запрашиваем (открытая проба)
+                except ProbeError:
+                    continue
             candidates.append(address)
     from_robots = bool(candidates)
     fallback = origin + '/sitemap.xml'

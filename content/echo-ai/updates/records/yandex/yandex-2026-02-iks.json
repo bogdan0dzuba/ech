@@ -15,7 +15,7 @@
   "audience": "Владельцы сайтов и аналитики",
   "guide_id": "data-quality",
   "source_url": "https://webmaster.yandex.ru/blog/iks-update",
-  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "date_basis": "Дата официального сообщения Яндекса по первоисточнику; время и часовой пояс источник не указывает.",
   "checked_at": "2026-12-11",
   "editorial_status": "published",
   "published_at": "2026-12-11"

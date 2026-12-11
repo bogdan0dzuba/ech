@@ -15,7 +15,7 @@
   "audience": "SEO-специалисты и маркетологи",
   "guide_id": "serp",
   "source_url": "https://yandex.ru/company/news/07-04-2026-03",
-  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "date_basis": "Дата официального сообщения Яндекса по первоисточнику; время и часовой пояс источник не указывает.",
   "checked_at": "2026-12-11",
   "editorial_status": "published",
   "published_at": "2026-12-11"

@@ -385,6 +385,27 @@ export interface AuditQuery {
 }
 
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
+/** Подтверждение прав в Вебмастере (GET|POST /api/site/webmaster, docs/CABINET.md). state null: проверок еще не было, нет данных. */
+export type WebmasterState = "not_started" | "checking" | "verified" | "failed" | "yandex_error";
+export type WebmasterMethod = "META_TAG" | "HTML_FILE" | "DNS";
+export interface WebmasterInstructions {
+  META_TAG?: { where: string; code: string };
+  HTML_FILE?: { where: string; file_name: string; url: string; content: string };
+  DNS?: { where: string; record_type: string; value: string };
+}
+export interface WebmasterStatus {
+  site: string | null;
+  host_id: string | null;
+  host_url: string | null;
+  host_mismatch: boolean;
+  state: WebmasterState | null;
+  method: string | null;
+  fail_reason: string | null;
+  fail_text: string | null;
+  checked_at: string | null;
+  instructions: WebmasterInstructions | null;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -459,6 +480,14 @@ export interface Api {
   notifyPatchChat(id: string, patch: NotifyChatPatch): Promise<NotifyChat>;
   /** DELETE /api/notify/telegram/chats/{id}: отвязать. В чат ничего не пишется. */
   notifyUnlinkChat(id: string): Promise<void>;
+  /** GET /api/site/webmaster: что мы знаем о подтверждении прав (Яндекс не вызывается). */
+  webmasterStatus(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/add (владелец): добавить сайт в Вебмастер клиента и получить код подтверждения. */
+  webmasterAdd(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/check (владелец): прочитать состояние подтверждения у Яндекса. */
+  webmasterCheck(): Promise<WebmasterStatus>;
+  /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
+  webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */

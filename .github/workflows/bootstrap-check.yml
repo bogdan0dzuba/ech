@@ -1,14 +1,47 @@
 name: Проверка настройки сервера
+# Проверка «bootstrap» обязательна для main, поэтому она должна появляться на КАЖДОМ PR.
+# Фильтр paths на уровне workflow не годится: при нем проверка не создается и PR без правок ops/
+# не может слиться. Поэтому workflow запускается всегда, а тяжелая проверка пропускается
+# (задание «bootstrap» получает статус «Skipped», что для обязательных проверок считается успехом),
+# если ни ops/, ни этот файл не менялись. При правках ops/ проверка выполняется полностью.
 on:
   pull_request:
-    paths:
-      - 'ops/**'
-      - '.github/workflows/bootstrap-check.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  changes:
+    name: Что изменено
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      ops: ${{ steps.diff.outputs.ops }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        run: |
+          # Запуск вручную и любая неясность: считаем, что менялось (полная проверка).
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "ops=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Коммит слияния PR: первый родитель это main, второй это ветка PR.
+          if ! files=$(git diff --name-only HEAD^1 HEAD); then
+            echo "Не удалось получить список файлов, запускаю полную проверку"
+            echo "ops=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "Изменены файлы:"; echo "$files"
+          if printf '%s\n' "$files" | grep -Eq '^(ops/|\.github/workflows/bootstrap-check\.yml$)'; then
+            echo "ops=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ops=false" >> "$GITHUB_OUTPUT"
+            echo "ops/ и bootstrap-check.yml не менялись: проверка bootstrap пропущена"
+          fi
   bootstrap:
+    needs: changes
+    if: needs.changes.outputs.ops == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:

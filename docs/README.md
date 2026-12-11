@@ -37,6 +37,7 @@
 | Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | прототип |
 | Сервер: состояние и доступ | [server-setup.md](server-setup.md) | справка |
 | DNS через Beget | [dns-beget.md](dns-beget.md) | процедура |
+| Beget API: два API, матрица операций, только чтение (решение 67) | [BEGET-API.md](BEGET-API.md) | процедура |
 | Ввод секретов на сервере | [set-secret.md](set-secret.md) | процедура |
 | Практики владельца: что применено и что нет (решение 61) | [PRACTICES.md](PRACTICES.md) | справка |
 | Аудит публичного репозитория (#180) | [security/PUBLIC-REPO-AUDIT-180.md](security/PUBLIC-REPO-AUDIT-180.md) | доказательства |

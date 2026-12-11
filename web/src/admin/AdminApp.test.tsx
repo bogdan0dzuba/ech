@@ -72,7 +72,7 @@ describe("закрытые разделы админки", () => {
   it("ключи ИИ открыты админу с ai_keys", async () => {
     const api = await open("/admin/ai-keys", "admin", ["ai_keys"]);
     await screen.findByRole("heading", { name: "Ключи ИИ" });
-    expect(api.listAiKeys).toHaveBeenCalled();
+    await waitFor(() => expect(api.listAiKeys).toHaveBeenCalled()); // заголовок рисуется раньше запроса из эффекта
   });
 
   it("индекс /admin ведет на первый доступный раздел в порядке меню", async () => {

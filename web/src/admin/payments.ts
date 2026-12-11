@@ -1,0 +1,137 @@
+// Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
+// Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
+import { ApiRequestError, type ClientPayment, type ClientStatus, type PaymentState } from "../api/types";
+import { aiKeyErrorText } from "./aiKeys";
+
+export const STATUS_LABEL: Record<ClientStatus, string> = {
+  trial: "Пробный",
+  active: "Активен",
+  suspended: "Приостановлен",
+  closed: "Закрыт",
+};
+export const STATUSES = Object.keys(STATUS_LABEL) as ClientStatus[];
+
+/** Сумма в рублях из поля ввода в копейки. «1 500», «1500,5», «1500.50». Больше двух знаков после запятой, минус,
+ * буквы: null (не округляем). Считается строками, без чисел с плавающей точкой. */
+export function parseRubles(text: string): number | null {
+  const t = text.replace(/[\s  ]/g, "").replace(",", ".");
+  const m = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(t);
+  if (!m) return null;
+  const minor = Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+  return minor > 0 && Number.isSafeInteger(minor) ? minor : null;
+}
+
+/** Копейки в «1 500,50 ₽»; для другой валюты код валюты («12,00 USD»): пересчета нет. */
+export function fmtMoney(minor: number, currency: string): string {
+  const sign = minor < 0 ? "-" : "";
+  const abs = Math.abs(minor);
+  const whole = Math.floor(abs / 100)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const kop = String(abs % 100).padStart(2, "0");
+  return `${sign}${whole},${kop} ${currency === "RUB" ? "₽" : currency}`;
+}
+
+/** «2026-12-01» в «01.12.2026» без перевода часовых поясов. Нет даты: «нет данных». */
+export function fmtDay(iso: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? "");
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : "нет данных";
+}
+
+export function plusMonthsMinusDay(from: string, months: number): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(from);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1 + months;
+  const day = Number(m[3]);
+  const ty = y + Math.floor(mo / 12);
+  const tm = mo % 12;
+  const last = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+  const d = new Date(Date.UTC(ty, tm, Math.min(day, last)) - 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Действующие оплаты, чей период пересекается с введенным: показать до отправки и спросить подтверждение. */
+export function overlapping(payments: ClientPayment[], from: string, to: string): ClientPayment[] {
+  return payments.filter((p) => !p.voided_at && p.period_from <= to && p.period_to >= from);
+}
+
+export function stateText(s: PaymentState): { label: string; tone?: "ok" | "warn" | "crit" } {
+  switch (s.state) {
+    case "paid":
+      return { label: `Оплачен до ${fmtDay(s.period_to)}`, tone: "ok" };
+    case "expiring":
+      return { label: s.days_left === 0 ? "Истекает сегодня" : `Истекает через ${s.days_left ?? "?"} дн.`, tone: "warn" };
+    case "upcoming":
+      return { label: `Оплачен с ${fmtDay(s.period_from)}` };
+    case "expired":
+      return { label: `Просрочен с ${fmtDay(nextDay(s.period_to))}`, tone: "crit" };
+    default:
+      return { label: "Нет данных" };
+  }
+}
+
+function nextDay(iso: string | null): string | null {
+  if (!iso) return null;
+  const t = Date.parse(`${iso}T00:00:00Z`);
+  return Number.isNaN(t) ? null : new Date(t + 86_400_000).toISOString().slice(0, 10);
+}
+
+export const LINK_LABEL: Record<ClientPayment["link"], string> = {
+  none: "Ждет выписки",
+  ok: "Подтверждена выпиской",
+  mismatch: "Расхождение с выпиской",
+  deleted: "Операция удалена, ждет выписки",
+};
+
+export function paymentErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    switch (e.code) {
+      case "section_closed":
+        return "Раздел «ДДС и финансы» вам не открыт. Его открывает суперадмин в «Команде».";
+      case "invalid_amount":
+        return "Сумма: больше нуля, в рублях, не больше двух знаков после запятой.";
+      case "invalid_currency":
+        return "Валюта: код из трех латинских заглавных букв, например RUB.";
+      case "invalid_period":
+        return "Период: даты «с» и «по», «по» не раньше «с», не длиннее трех лет, не раньше 2020 года.";
+      case "invalid_paid_on":
+        return "Дата оплаты указана неверно.";
+      case "paid_on_in_future":
+        return "Дата оплаты в будущем. Оплату вносим, когда она уже прошла.";
+      case "period_overlap":
+        return "Период пересекается с другой оплатой клиента. Проверьте и подтвердите пересечение.";
+      case "invalid_product_label":
+        return "Метка продукта: до 200 символов в одну строку.";
+      case "invalid_note":
+        return "В заметке есть недопустимые символы.";
+      case "invalid_status":
+        return "Такого статуса нет.";
+      case "status_unchanged":
+        return "У клиента уже этот статус.";
+      case "reason_required":
+        return "Укажите причину аннулирования.";
+      case "invalid_reason":
+        return "Причина: до 500 символов в одну строку.";
+      case "already_voided":
+        return "Оплата уже аннулирована. Обновите страницу.";
+      case "payment_voided":
+        return "Аннулированную оплату нельзя связать с выпиской.";
+      case "already_linked":
+        return "Оплата уже связана с операцией. Чтобы исправить связь, аннулируйте запись и внесите новую.";
+      case "transaction_taken":
+        return "Эта операция уже связана с другой оплатой.";
+      case "transaction_not_found":
+        return "Операция выписки не найдена.";
+      case "transaction_deleted":
+        return "Операция удалена (импорт выписки отменен).";
+      case "transaction_not_income":
+        return "Это расход, а не поступление.";
+      case "client_mismatch":
+        return "Операция отмечена другим клиентом.";
+      case "not_found":
+        return "Запись не найдена. Обновите страницу.";
+    }
+  }
+  return aiKeyErrorText(e);
+}

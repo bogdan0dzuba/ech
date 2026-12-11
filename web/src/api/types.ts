@@ -440,6 +440,92 @@ export interface AdminClientList {
   items: AdminClient[];
 }
 
+/** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
+export type ClientStatus = "trial" | "active" | "suspended" | "closed";
+/** paid: оплачен; expiring: 14 дней и меньше; upcoming: оплачен только будущий период; expired: просрочен; no_data: оплат нет. */
+export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
+export interface PaymentState {
+  state: PaymentStateKind;
+  period_from: string | null;
+  period_to: string | null;
+  days_left: number | null;
+  days_overdue: number | null;
+  last: { amount_minor: number; currency: string; paid_on: string } | null;
+}
+export interface FinClient {
+  id: string;
+  name: string;
+  site_url: string | null;
+  /** null: статус не задан (не «активен»). */
+  status: ClientStatus | null;
+  status_changed_at: string | null;
+  created_at: string;
+  last_login_at: string | null;
+  payment: PaymentState;
+}
+export interface FinClientList {
+  total: number;
+  active: number;
+  status_unset: number;
+  paid_now: number;
+  expiring: number;
+  expired: number;
+  upcoming: number;
+  no_data: number;
+  today: string;
+  items: FinClient[];
+}
+export interface FinTx {
+  id: string;
+  occurred_on: string;
+  amount_minor: number;
+  currency: string;
+  deleted: boolean;
+}
+export interface ClientPayment {
+  id: string;
+  client_id: string;
+  amount_minor: number;
+  currency: string;
+  paid_on: string;
+  period_from: string;
+  period_to: string;
+  product_label: string | null;
+  note: string;
+  created_at: string;
+  voided_at: string | null;
+  void_reason: string | null;
+  /** Справочная помесячная раскладка, в ДДС не участвует. */
+  monthly: { from: string; to: string; amount_minor: number }[];
+  /** none: нет операции; ok; mismatch: сумма или валюта не совпали; deleted: операция удалена отменой импорта. */
+  link: "none" | "ok" | "mismatch" | "deleted";
+  transaction: FinTx | null;
+  client_name?: string;
+}
+export interface FinClientCard extends Omit<FinClient, "payment"> {
+  payment: PaymentState;
+  payments: ClientPayment[];
+  /** Приходы с меткой этого клиента без записи оплаты: их можно привязать. */
+  candidates: FinTx[];
+  today: string;
+}
+export interface PaymentInput {
+  amount_minor: number;
+  currency: string;
+  paid_on: string;
+  period_from: string;
+  period_to: string;
+  product_label: string | null;
+  note: string;
+  fin_transaction_id?: string;
+  allow_overlap: boolean;
+}
+export interface Reconciliation {
+  waiting: { total: number; items: ClientPayment[] };
+  no_period: { total: number; items: (FinTx & { client_id: string; client_name: string })[] };
+  mismatch: { total: number; items: ClientPayment[] };
+}
+
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
@@ -523,6 +609,20 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
+  /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
+  listPaymentClients(offset?: number): Promise<FinClientList>;
+  /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */
+  getPaymentClient(clientId: string): Promise<FinClientCard>;
+  /** POST /api/admin/finance/clients/{id}/status (свежий вход). */
+  setClientStatus(clientId: string, status: ClientStatus): Promise<void>;
+  /** POST /api/admin/finance/clients/{id}/payments (свежий вход). Пересечение без подтверждения: 409 period_overlap. */
+  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment>;
+  /** POST /api/admin/finance/payments/{id}/void: аннулировать с причиной (удаления нет). */
+  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment>;
+  /** POST /api/admin/finance/payments/{id}/link: связать с операцией выписки. */
+  linkClientPayment(paymentId: string, transactionId: string): Promise<ClientPayment>;
+  /** GET /api/admin/finance/reconciliation: очереди сверки. */
+  getReconciliation(): Promise<Reconciliation>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

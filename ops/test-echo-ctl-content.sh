@@ -20,10 +20,15 @@ mk good;   ok good "нормальный каталог отвергнут"
 # ссылка с именем *.md: tar либо кладет ее в снимок обычным файлом с текстом пути (так делает GNU tar для ссылок наружу), либо
 # проверка снимка ее отвергает; содержимое файла, на который она указывает, в снимок попасть не должно, ссылок в снимке нет
 mk link;   ln -s /etc/hostname "$T/link/content/kuhni/2026-12/02-x.md"
-(snapshot_content "$T/link/content" "$T/out-link") >/dev/null 2>&1 || true
-[[ -z "$(find "$T/out-link" -type l -print 2>/dev/null)" ]] || fail "ссылка попала в снимок"
-if [[ -e $T/out-link/kuhni/2026-12/02-x.md ]]; then
-  cmp -s /etc/hostname "$T/out-link/kuhni/2026-12/02-x.md" && fail "содержимое /etc/hostname попало в снимок по ссылке" || true
+# успешный снимок не должен содержать ссылок и содержимого файла, на который она указывала (при отказе промежуточный каталог
+# остается закрытым для всех, кроме nobody и root, его удаляет trap echo-ctl вместе с рабочим каталогом)
+if (snapshot_content "$T/link/content" "$T/out-link") >/dev/null 2>&1; then
+  [[ -z "$(find "$T/out-link" -type l -print 2>/dev/null)" ]] || fail "ссылка попала в принятый снимок"
+  if [[ -e $T/out-link/kuhni/2026-12/02-x.md ]]; then
+    ! cmp -s /etc/hostname "$T/out-link/kuhni/2026-12/02-x.md" || fail "содержимое /etc/hostname попало в снимок по ссылке"
+  fi
+else
+  [[ "$(stat -c %a "$T/out-link")" == 700 ]] || fail "после отказа каталог снимка открыт для чтения"
 fi
 mk dlink;  ln -s /etc "$T/dlink/content/kuhni/2026-12/channels2";                      bad dlink "ссылка на каталог принята"
 mk clink;  ln -s /etc "$T/clink/content/drugoy";                                        bad clink "ссылка вместо клиента принята"

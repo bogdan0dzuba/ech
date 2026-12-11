@@ -1,0 +1,78 @@
+"""Расшифровка токенов в восстановленной базе (Issue #18, echo_api.backup_check): только чтение, без значений."""
+import pytest
+from notify_support import make_client
+from sqlalchemy import select, text
+
+from echo_api import backup_check, connections, crypto
+from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
+from echo_api.models import Connection
+
+SECRET_ACCESS, SECRET_REFRESH = "y0_access_SECRET_VALUE", "1:refresh_SECRET_VALUE"
+
+
+@pytest.fixture
+def conn(db):
+    client, user = make_client(db)
+    tokens = y.Tokens(SECRET_ACCESS, SECRET_REFRESH, 4102444800, " ".join(y.SCOPES))
+    return connections.save_tokens(db, client.id, user.id, "uid-1", tokens)
+
+
+def run_main(monkeypatch, capsys):
+    monkeypatch.setattr(backup_check, "session_factory", session_factory)
+    code = backup_check.main()
+    return code, capsys.readouterr().out
+
+
+def test_readable_tokens_pass(db, conn, monkeypatch, capsys):
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0, out
+    assert "yandex: проверено 2, нечитаемых 0" in out
+    assert SECRET_ACCESS not in out and SECRET_REFRESH not in out  # значения не печатаются
+
+
+def test_wrong_key_is_unreadable_not_ok(db, conn, monkeypatch, capsys):
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())  # ключ другой сервера: копия без ключа бесполезна
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 1 and "нечитаемых 2" in out
+
+
+def test_previous_key_still_reads(db, conn, monkeypatch, capsys):
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", "A" * 43)
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0, out  # смена ключа с PREV читается; rewrap делает отдельная команда
+
+
+def test_no_encrypted_data_is_no_data_not_ok(db, monkeypatch, capsys):
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 3 and "нет данных" in out
+
+
+def test_missing_key_is_distinct_error(db, conn, monkeypatch, capsys):
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 2
+
+
+def test_read_only_transaction_changes_nothing(db, conn, monkeypatch, capsys):
+    before = db.execute(text("SELECT access_token_enc, refresh_token_enc, updated_at FROM connection")).all()
+    run_main(monkeypatch, capsys)
+    db.rollback()
+    after = db.execute(text("SELECT access_token_enc, refresh_token_enc, updated_at FROM connection")).all()
+    assert before == after
+    with session_factory()() as s:
+        backup_check.check(s)
+        with pytest.raises(Exception):
+            s.execute(text("UPDATE connection SET status = status"))
+        s.rollback()
+    assert db.scalar(select(Connection.id)) is not None
+
+
+def test_platform_bot_token_is_checked(db, bot, monkeypatch, capsys):
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0, out
+    assert "telegram_notify: проверено 1, нечитаемых 0" in out
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 1 and "telegram_notify: проверено 1, нечитаемых 1" in out

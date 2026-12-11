@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - name: Синтаксис и тесты скриптов
         run: |
-          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/root-apply.sh ops/check-api.sh ops/test-echo-api-unit.sh ops/test-echo-ctl-snapshot.sh ops/echo-sysupdate ops/pack-ops.sh ops/test-echo-sysupdate.sh ops/test-sysupdate-oidc.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh
+          bash -n ops/bootstrap.sh ops/deploy-switch ops/check-health.sh ops/fix-sudoers.sh ops/launch-setup.sh ops/echo-ctl ops/echo-backup ops/root-apply.sh ops/check-api.sh ops/test-echo-api-unit.sh ops/test-echo-ctl-snapshot.sh ops/echo-sysupdate ops/pack-ops.sh ops/test-echo-sysupdate.sh ops/test-sysupdate-oidc.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh
           visudo -cf ops/sudoers-echo-deploy
           systemd-analyze verify --man=no ops/echo-backup.service ops/echo-backup.timer || true
           ops/test-deploy-switch.sh
@@ -69,9 +69,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends age rclone postgresql shellcheck
           sudo systemctl start postgresql
-          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh
+          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh
           ops/test-redact-status.sh
           sudo ops/test-echo-backup.sh
+          sudo ops/test-echo-backup-protect.sh
+          ops/test-echo-ctl-tokencheck.sh
           sudo ops/test-echo-ctl-snapshot.sh
           sudo ops/test-echo-ctl-content.sh
       - name: 'Системные обновления (решение 62): проверка подписи, песочница применения и отката, настоящий токен GitHub'

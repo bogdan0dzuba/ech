@@ -57,6 +57,15 @@ class Check(unittest.TestCase):
         self.assertEqual(C.evaluate(status(last=None).replace("last-ok: нет", "last-ok: abc"), NOW)[0], 1)
         self.assertEqual(C.evaluate(status(restore="вчера"), NOW)[0], 1)
 
+    def test_protect_is_note_not_failure(self):
+        base = status()
+        for extra, expect in (("", "не проверялась"), ("protect: 2026-12-11T10:00:00Z versioning=off lock=off", "полной защиты"),
+                              ("protect: 2026-12-11T10:00:00Z versioning=Enabled lock=Enabled_режим=COMPLIANCE", "блокировка объектов в хранилище включена")):
+            txt = base.replace("timer: active", extra + "\ntimer: active")
+            code, msgs = C.evaluate(txt, NOW)
+            self.assertEqual(code, 0, msgs)
+            self.assertTrue(any(expect in m for m in msgs), (extra, msgs))
+
     def test_other_sections_do_not_leak_in(self):
         # строка remote-ok вне раздела «копии» не считается
         txt = status(remote=None) + "\nremote-ok: %d\n" % (NOW - 10)

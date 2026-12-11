@@ -76,6 +76,16 @@ def evaluate(text, now=None):
         msgs.append("ok: таймер копий active")
     else:
         fail(f"таймер копий не active ({timer or 'нет данных'})")
+    # Защита от удаления (решение 22): пока владелец не решил, это заметка, а не сбой; её видно в каждом отчете
+    prot = d.get("protect")
+    if prot is None or prot == "нет":
+        msgs.append("заметка: защита копий от удаления не проверялась (Запуск API, действие backup-protect)")
+    else:
+        m = re.search(r"lock=(\S+)", prot)
+        if m and m.group(1).startswith("Enabled"):
+            msgs.append("ok: блокировка объектов в хранилище включена")
+        else:
+            msgs.append("заметка: полной защиты от удаления нет (" + re.sub(r"^\S+ ", "", prot)[:80] + "), решение 22")
     return (1 if bad else 0), msgs
 
 

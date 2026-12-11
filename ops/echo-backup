@@ -6,6 +6,7 @@
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
 #   gate                условие миграций: восстановление проверено для текущего ключа и владелец подтвердил, что сохранил ключ
 #   confirm-key         отметить, что владелец сохранил приватный ключ (вызывает launch-setup.sh после сверки)
+#   protect-check       защита копий от удаления в хранилище: версионирование и блокировка объектов (только чтение, ничего не меняет)
 #   restore FILE KEYFILE DBNAME   восстановить копию в НОВУЮ базу (существующую и echo не трогает)
 # Параметр --conf FILE (первым): другой файл настроек, только root:root 0600; нужен launch-setup.sh до подтверждения ключа.
 # Приватный ключ age на сервере не хранится: KEYFILE нужен только владельцу при проверке и восстановлении.
@@ -21,6 +22,7 @@ LOCKDIR=/run/echo
 DIR=/var/backups/echo
 CLIENTS_ROOT=/var/lib/echo
 MAX_AGE_H=36
+CURL=/usr/bin/curl
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
@@ -199,10 +201,40 @@ SQL
     printf '%s key=confirmed rcpt=%s\n' "$(date -u +%FT%TZ)" "$rc" > "$DIR/key-confirmed.tmp"
     mv -T "$DIR/key-confirmed.tmp" "$DIR/key-confirmed"
     log "ключ подтвержден" ;;
+  protect-check)  # только запросы чтения настроек бакета; значение ключей в аргументы и журнал не попадает
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    for k in BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_KEY_ID BACKUP_S3_SECRET; do [[ -n "${C[$k]:-}" ]] || die "нет данных: в $CONF нет $k (хранилище не S3)"; done
+    s3q() {  # s3q ПОДРЕСУРС: печатает тело ответа, последней строкой код HTTP; ключи через stdin (-K -), подпись AWS v4
+      printf 'user = "%s:%s"\n' "${C[BACKUP_S3_KEY_ID]}" "${C[BACKUP_S3_SECRET]}" | \
+        "$CURL" -sS -m 30 -K - --aws-sigv4 "aws:amz:${C[BACKUP_S3_REGION]:-us-east-1}:s3" \
+          -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
+          -w '\n%{http_code}' "${C[BACKUP_S3_ENDPOINT]}/${C[BACKUP_S3_BUCKET]}/?$1" 2>/dev/null || printf '\n000'
+    }
+    xml_of() {  # xml_of ТЕГ ТЕЛО: значение первого тега из безопасного набора символов, иначе пусто
+      local v; v=$(sed -n "s#.*<$1>\([A-Za-z0-9_-]\{1,40\}\)</$1>.*#\1#p" <<< "$2" | head -n 1); printf '%s' "$v"
+    }
+    q=$(s3q versioning); vcode=${q##*$'\n'}; vbody=${q%$'\n'*}
+    case "$vcode" in
+      200) vs=$(xml_of Status "$vbody"); case "$vs" in Enabled|Suspended) ;; "") if [[ "$vbody" == *"<Status>"* ]]; then vs="нет данных (неожиданный ответ)"; else vs=off; fi ;; *) vs="нет данных (неожиданный ответ)" ;; esac ;;
+      *) vs="нет данных (код $vcode $(xml_of Code "$vbody"))" ;;
+    esac
+    q=$(s3q object-lock); lcode=${q##*$'\n'}; lbody=${q%$'\n'*}
+    case "$lcode" in
+      200) lk=$(xml_of ObjectLockEnabled "$lbody"); case "$lk" in Enabled) lk="Enabled режим=$(xml_of Mode "$lbody") дней=$(xml_of Days "$lbody")" ;; "") if [[ "$lbody" == *"<ObjectLockEnabled>"* ]]; then lk="нет данных (неожиданный ответ)"; else lk=off; fi ;; *) lk="нет данных (неожиданный ответ)" ;; esac ;;
+      404) [[ "$(xml_of Code "$lbody")" == ObjectLockConfigurationNotFoundError ]] && lk=off || lk="нет данных (код 404 $(xml_of Code "$lbody"))" ;;
+      *) lk="нет данных (код $lcode $(xml_of Code "$lbody"))" ;;
+    esac
+    printf '%s versioning=%s lock=%s\n' "$(date -u +%FT%TZ)" "${vs// /_}" "${lk// /_}" > "$DIR/protect.tmp"
+    mv -T "$DIR/protect.tmp" "$DIR/protect"
+    log "защита от удаления: версионирование: $vs; блокировка объектов: $lk"
+    if [[ "$lk" == Enabled* ]]; then log "защита есть: блокировка объектов включена (срок и режим выше)"; exit 0; fi
+    if [[ "$vs" == Enabled ]]; then log "ЧАСТИЧНАЯ защита: версионирование включено, случайное удаление и ошибка ротации обратимы, но ключ с правом удалять версии может стереть и их; полная защита: блокировка объектов или отдельный ключ без этого права"; exit 2; fi
+    if [[ "$vs" == *"нет данных"* || "$lk" == *"нет данных"* ]]; then log "нет данных: хранилище не ответило о защите (возможно, не поддерживает), считать копии НЕ защищенными"; exit 3; fi
+    log "ВНИМАНИЕ: защиты от удаления нет: взлом сервера означает потерю копий (решение 22)"; exit 1 ;;
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
     restore_into "$2" "$3" "$4"
     table_digest "$4"
     log "восстановлено в базу $4" ;;
-  *) die "команды: run | verify-remote | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
+  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
 esac

@@ -97,6 +97,42 @@ def import_cmd(argv) -> int:
     return 3 if counts["refused"] else 0
 
 
+def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
+    from collections import Counter
+
+    counts = Counter()
+    for client, reports in reports_by_client.items():
+        for r in reports:
+            counts[r.status] += 1
+            print("%s\t%s\t%s\t%s\t%s" % (r.status, client, r.path, r.slug, r.reason))
+    print("итого: " + (", ".join("%s %d" % kv for kv in sorted(counts.items())) or "нет файлов")
+          + (" (проба, база не менялась)" if dry_run else ""))
+    if counts["error"]:
+        return 1
+    return 3 if counts["refused"] else 0
+
+
+def import_release_cmd(argv) -> int:
+    """`import-release <каталог content релиза> --merge-sha SHA [--dry-run]`: все клиенты каталога (сервер, echo-ctl)."""
+    from .content import ContentError
+    from .importer import ImportFileError, import_release
+
+    ap = argparse.ArgumentParser(prog="python -m echo_api.publishing import-release")
+    ap.add_argument("content", type=Path, help="каталог content/ релиза")
+    ap.add_argument("--merge-sha", required=True, help="коммит main, из которого собран релиз (40 hex)")
+    ap.add_argument("--dry-run", action="store_true")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
+    try:
+        reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run)
+    except (ContentError, ImportFileError) as e:
+        print("import-release: %s" % e, file=sys.stderr)
+        return 1
+    return _print_reports(reports, args.dry_run)
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv == ["status"]:
@@ -105,7 +141,9 @@ def main(argv=None) -> int:
         return run()
     if argv and argv[0] == "import":
         return import_cmd(argv[1:])
-    print("python -m echo_api.publishing status|run|import", file=sys.stderr)
+    if argv and argv[0] == "import-release":
+        return import_release_cmd(argv[1:])
+    print("python -m echo_api.publishing status|run|import|import-release", file=sys.stderr)
     return 2
 
 

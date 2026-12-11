@@ -32,7 +32,9 @@ def test_tables_live_only_in_finance_schema(db):
     every = db.execute(text("SELECT table_schema, table_name FROM information_schema.tables")).all()
     rows = [r for r in every if r[1].startswith("fin_")]
     assert {r[0] for r in rows} == {"finance"}  # в public ни одной таблицы fin_*
-    assert {r[1] for r in rows} == set(FINANCE_TABLES)
+    inside = {r[1] for r in every if r[0] == "finance"}
+    assert inside == set(FINANCE_TABLES)  # client_payment (Issue #93) тоже в схеме finance
+    assert not [r for r in every if r[1] == "client_payment" and r[0] != "finance"]
 
 
 def test_money_and_dedup_constraints(db):

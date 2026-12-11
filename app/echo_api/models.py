@@ -44,6 +44,8 @@ class Client(Base):
         CheckConstraint("channel_daily_limit BETWEEN 0 AND 2", name="ck_client_channel_daily_limit"),
         CheckConstraint("publishing_paused_role IS NULL OR publishing_paused_role IN ('client', 'admin')",
                         name="ck_client_paused_role"),
+        CheckConstraint("status IS NULL OR status IN ('trial', 'active', 'suspended', 'closed')",
+                        name="ck_client_status"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -57,6 +59,10 @@ class Client(Base):
     publishing_paused_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
     site_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=2, server_default="2")
     channel_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
+    # статус аккаунта (docs/ADMIN.md, раздел 4а; Issue #93): меняет админ с разделом «finance». NULL: не задан,
+    # это не «активен» и не «пробный». Пока только отметка для учета: доступ клиента статус не ограничивает.
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class AppUser(Base):

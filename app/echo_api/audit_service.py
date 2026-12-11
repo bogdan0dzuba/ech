@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from echo_api import audit_checks, audit_crawl, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
-from echo_api.models import AuditHit, AuditReport, PlatformSetting
+from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
 
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
 WORKERS = 3  # одновременных проверок сайтов этого процесса
@@ -597,6 +597,54 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     locked.lead_at, locked.lead_status = func.now(), "new"
     db.commit()
     db.refresh(row)
+
+
+# ---------------------------------------------------------------- привязка отчета к клиенту кабинета
+
+MAX_CLAIMED = 20  # отчетов в кабинете одного клиента: чужой ключ не раздувает хранение (привязанный отчет не удаляется)
+
+
+def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]:
+    """Привязать отчет к клиенту кабинета (Issue #203). Ключ знает только тот, кто сам запускал проверку (в базе его нет,
+    только sha256). Один отчет = один клиент: чужой, неизвестный и неверный по форме ключ не различаются (404).
+    Повтор тем же клиентом безвреден. Возвращает (отчет, привязан_сейчас). Строка отчета и строка клиента блокируются:
+    два клиента с одним ключом получат один успех и один 404, а лимит MAX_CLAIMED не обходится параллельными запросами.
+    Заявку (контакт, согласие, lead_status) не трогаем: ее ведет менеджер."""
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):  # fullmatch: «$» пропускал бы перевод строки в конце
+        raise AuditError("bad_key")
+    found = find(db, key)  # заодно оборвет зависшую проверку: клиент увидит честный сбой, а не вечное «идет»
+    if found is None:
+        raise AuditError("not_found", 404)
+    if db.execute(select(Client.id).where(Client.id == client_id).with_for_update()).first() is None:
+        db.rollback()  # клиент удален между проверкой сессии и привязкой: отказ, а не ошибка внешнего ключа
+        raise AuditError("not_found", 404)
+    row = db.scalar(select(AuditReport).where(AuditReport.id == found.id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if row is None or (row.client_id is not None and row.client_id != client_id):
+        db.rollback()
+        raise AuditError("not_found", 404)
+    if row.client_id == client_id:
+        db.rollback()
+        return row, False
+    if db.scalar(select(func.count()).select_from(AuditReport).where(AuditReport.client_id == client_id)) >= MAX_CLAIMED:
+        db.rollback()
+        raise AuditError("limit_reached", 409)
+    row.client_id, row.claimed_at = client_id, func.now()
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="audit_claimed",
+                    object_id=str(row.id), detail={}))  # без ключа, домена и контакта: в журнал клиента ПДн не идут
+    db.commit()
+    db.refresh(row)
+    return row, True
+
+
+def peek(db: Session, key, client_id) -> tuple[AuditReport, bool]:
+    """Что будет привязано, без записи: показать человеку, какой отчет он привязывает, до его подтверждения.
+    Те же правила видимости, что у claim: неизвестный, неверный по форме и чужой ключ неразличимы (404). Возвращает
+    (отчет, уже_у_этого_клиента)."""
+    row = find(db, key) if isinstance(key, str) and KEY_RE.fullmatch(key) else None
+    if row is None or (row.client_id is not None and row.client_id != client_id):
+        raise AuditError("not_found", 404)
+    return row, row.client_id == client_id
 
 
 def rewrap_all(db: Session) -> tuple[int, int]:

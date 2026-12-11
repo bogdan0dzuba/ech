@@ -1,0 +1,22 @@
+name: Живые проверки без входа владельца
+
+# Issue 264, docs/LIVE-CHECKS-CABINET.md: только запросы без сессии к открытым адресам (без секретов, без записи).
+# Результат: таблица в сводке запуска. Пункты с входом владельца (Яндекс ID, Postbox, Telegram) здесь не проверяются.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Пробы без входа
+        run: |
+          set -o pipefail
+          scripts/live_checks_public.sh | tee -a "$GITHUB_STEP_SUMMARY"

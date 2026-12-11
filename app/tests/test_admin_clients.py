@@ -1,0 +1,66 @@
+"""Список клиентов для админов, только чтение (Issue #192)."""
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select, text
+
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import AppUser, Site
+
+H = {"Origin": ORIGIN}
+
+
+def boss(web, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    return web
+
+
+def test_requires_admin_and_open_section(web, db, gw, monkeypatch):
+    assert web.get("/api/admin/clients").status_code == 401
+    b = boss(web, monkeypatch)
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-2")
+    assert olga.get("/api/admin/clients").json() == {"error": "admin_only"}
+    b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    r = olga.get("/api/admin/clients")  # «Клиенты» открыт админу по умолчанию
+    assert r.status_code == 200
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    b.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
+    assert olga.get("/api/admin/clients").json() == {"error": "section_closed"}
+
+
+def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    client_id = petr.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=client_id, url="https://petr.example", engine="other"))
+    db.commit()
+    r = b.get("/api/admin/clients")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total"] == 2 and data["with_site"] == 2 and data["yandex_connected"] == 2
+    by_site = {i["site_url"]: i for i in data["items"]}
+    assert by_site["https://petr.example"]["yandex"] == "connected"
+    assert all(i["last_login_at"] is not None for i in data["items"])  # оба человека входили
+    for item in data["items"]:  # только перечисленные поля: ни токенов, ни почт, ни логинов людей
+        assert set(item) == {"id", "name", "site_url", "created_at", "last_login_at", "yandex"}
+    assert "@" not in r.text and "token" not in r.text
+
+
+def test_no_connection_is_null(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    db.execute(text("DELETE FROM connection"))
+    db.commit()
+    assert {i["yandex"] for i in b.get("/api/admin/clients").json()["items"]} == {None}  # нет подключения: null
+
+
+def test_paging_and_bad_params(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    assert len(b.get("/api/admin/clients?limit=1").json()["items"]) == 1
+    assert b.get("/api/admin/clients?offset=5").json()["items"] == []
+    assert b.get("/api/admin/clients?limit=0").status_code == 422
+    assert b.get("/api/admin/clients?limit=201").status_code == 422

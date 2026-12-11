@@ -12,6 +12,8 @@ import {
   type AuditPage,
   type AuditQuery,
   type AuditValue,
+  type AdminClient,
+  type AdminClientList,
   type AiKey,
   type AiKeyCheck,
   type AiKeyInput,
@@ -208,6 +210,29 @@ export function normalizeAuditPage(raw: unknown): AuditPage {
   return { items: r.items.map(normalizeAuditEntry), next_before: strOrNull(r.next_before) };
 }
 
+const countOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+export function normalizeAdminClients(raw: unknown): AdminClientList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const YA = ["connected", "action_required", "revoked"];
+  return {
+    total: countOr0(r.total),
+    with_site: countOr0(r.with_site),
+    yandex_connected: countOr0(r.yandex_connected),
+    items: r.items.map((x): AdminClient => {
+      const o = asObj(x);
+      return {
+        id: reqId(o.id),
+        name: str(o.name),
+        site_url: strOrNull(o.site_url),
+        created_at: str(o.created_at),
+        last_login_at: strOrNull(o.last_login_at),
+        yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+      };
+    }),
+  };
+}
+
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
@@ -361,6 +386,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logout: async () => {
       await call("POST", "/auth/logout");
     },
+    logoutAll: async () => {
+      await call("POST", "/auth/logout-all");
+    },
     startConnect: async () => {
       const r = await must<{ url?: unknown }>("POST", "/api/connections/yandex/start");
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
@@ -404,6 +432,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
     },
+    listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

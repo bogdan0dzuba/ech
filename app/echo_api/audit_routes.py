@@ -1,71 +1,122 @@
-"""Журнал действий админки: чтение platform_audit_log (docs/ADMIN.md, раздел 1; Issue #191).
+"""Открытый адрес бесплатного аудита для лендинга echo-ai.tech (решение 59): /public/audit. Без входа и без cookie.
 
-Только чтение, раздел «audit» (admin с открытым разделом и super_admin). Запись делают сами действия (ключи ИИ,
-бот, роли, допуск). В журнале нет значений секретов, логинов и адресов (access.audit): сюда они не попадают и при
-выдаче; значения detail отдаются только короткими строками, числами, флагами и списками таких значений.
+Защита: CORS только страницы лендинга (main.SplitCORS); запрос с чужим Origin отклоняется до работы; лимиты по
+посетителю, по сайту и общий потолок (audit_service); ключ отчета 256 бит, неверный ключ = 404 без подробностей;
+ответы не кэшируются и не передают адрес страницы дальше (Referrer-Policy). Журнал доступа службы выключен, но ключ
+в адресе, а общий журнал ошибок Caddy пишет адрес запроса: правка Caddy еще не сделана (docs/AUDIT-PUBLIC.md,
+«Не сделано»).
 """
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from echo_api.admin_routes import Admin, require_admin, require_section
+from echo_api import audit_pdf, audit_service
+from echo_api.audit_service import AuditError, Prober
+from echo_api.config import get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, PlatformAuditLog
 
-router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
-require_audit = require_section("audit")
-MAX_LIMIT = 100
+router = APIRouter(prefix="/public/audit")
+HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
 
 
-def _scalar(v):
-    if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
-        return v
-    return v[:200] if isinstance(v, str) else None
+class CreateBody(BaseModel):
+    url: str = Field(max_length=300)
 
 
-def _detail(raw) -> dict:
-    """Только безопасные по форме значения: строка до 200 знаков, число, флаг, список таких значений."""
-    out = {}
-    for key, v in (raw if isinstance(raw, dict) else {}).items():
-        if isinstance(v, (list, tuple)):
-            out[str(key)[:64]] = [_scalar(x) for x in v[:50] if not isinstance(x, (dict, list, tuple))]
-        elif not isinstance(v, dict):
-            out[str(key)[:64]] = _scalar(v)
-    return out
+class Contact(BaseModel):
+    kind: str = Field(max_length=16)
+    value: str = Field(max_length=64)
 
 
-@router.get("/audit")
-def audit_list(
-    before: int | None = Query(None, ge=1, description="id записи: вернуть более старые"),
-    limit: int = Query(50, ge=1, le=MAX_LIMIT),
-    action: str | None = Query(None, max_length=64, description="точное действие или префикс до точки (signup)"),
-    admin: Admin = Depends(require_audit),
-    db: Session = Depends(get_db),
-):
-    query = select(PlatformAuditLog).order_by(PlatformAuditLog.id.desc()).limit(limit + 1)
-    if before is not None:
-        query = query.where(PlatformAuditLog.id < before)
-    if action:
-        like = action.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        prefix = PlatformAuditLog.action.like(like + ".%", escape="\\")
-        query = query.where((PlatformAuditLog.action == action) | prefix)
-    rows = list(db.scalars(query))
-    more = len(rows) > limit
-    rows = rows[:limit]
-    ids = {r.actor_user_id for r in rows if r.actor_user_id}
-    names = dict(db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(ids))).all()) if ids else {}
-    return {
-        "items": [
-            {
-                "id": str(r.id),
-                "at": r.created_at.isoformat(),
-                "actor_role": r.actor_role,
-                "actor_name": names.get(r.actor_user_id),
-                "action": r.action,
-                "object_id": r.object_id,
-                "detail": _detail(r.detail),
-            }
-            for r in rows
-        ],
-        "next_before": str(rows[-1].id) if more and rows else None,
-    }
+class Consent(BaseModel):
+    version: str = Field(max_length=32)
+
+
+class LeadBody(BaseModel):
+    contact: Contact
+    consent: Consent | None = None
+
+
+def client_ip(request: Request) -> str | None:
+    """Адрес посетителя. Службу отдает Caddy на 127.0.0.1: uvicorn подставляет адрес из заголовка прокси только от
+    доверенного адреса 127.0.0.1 (forwarded-allow-ips по умолчанию), Caddy чужой X-Forwarded-For переписывает."""
+    return request.client.host if request.client else None
+
+
+def reply(body, status: int = 200, headers: dict | None = None) -> JSONResponse:
+    return JSONResponse(body, status_code=status, headers={**HEADERS, **(headers or {})})
+
+
+def error(exc: AuditError) -> JSONResponse:
+    headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+    return reply({"error": exc.code, **exc.extra}, exc.status, headers)
+
+
+def origin_ok(request: Request) -> bool:
+    """Браузер всегда шлет Origin на POST: чужая страница не проходит. Без Origin (curl, сервер) допустимо:
+    защиту дают лимиты, а не заголовок."""
+    origin = request.headers.get("origin")
+    return origin is None or origin in get_settings().audit_origins
+
+
+def load(db: Session, request: Request, key: str):
+    wait = audit_service.reads.allow(audit_service.visitor_subject(client_ip(request)))
+    if wait is not None:
+        raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "visitor"})
+    row = audit_service.find(db, key)
+    if row is None:
+        raise AuditError("not_found", 404)
+    return row
+
+
+@router.post("")
+def create(body: CreateBody, request: Request, db: Session = Depends(get_db),
+           prober: Prober = Depends(audit_service.get_prober), runner=Depends(audit_service.get_runner)):
+    if not origin_ok(request):
+        return reply({"error": "forbidden_origin"}, 403)
+    try:
+        row = audit_service.create(db, body.url, client_ip(request), prober, runner)
+    except AuditError as exc:
+        return error(exc)
+    return reply(audit_service.view(row, db, get_settings()), 200 if row.status == "done" else 202)
+
+
+@router.get("/{key}")
+def get(key: str, request: Request, db: Session = Depends(get_db)):
+    try:
+        row = load(db, request, key)
+    except AuditError as exc:
+        return error(exc)
+    return reply(audit_service.view(row, db, get_settings()), 200)
+
+
+@router.post("/{key}/lead")
+def lead(key: str, body: LeadBody, request: Request, db: Session = Depends(get_db)):
+    if not origin_ok(request):
+        return reply({"error": "forbidden_origin"}, 403)
+    try:
+        row = load(db, request, key)
+        audit_service.submit_lead(db, row, client_ip(request), body.contact.kind, body.contact.value,
+                                  body.consent.version if body.consent else None, get_settings())
+    except AuditError as exc:
+        return error(exc)
+    return reply(audit_service.view(row, db, get_settings()), 200)
+
+
+@router.get("/{key}/pdf")
+def pdf(key: str, request: Request, db: Session = Depends(get_db)):
+    try:
+        row = load(db, request, key)
+        if row.status != "done" or not row.result:
+            raise AuditError("not_ready", 409)
+        audit_service.check_hit(db, "pdf", audit_service.visitor_subject(client_ip(request)),
+                                audit_service.LIMIT_PDF, scope="visitor")
+    except AuditError as exc:
+        return error(exc)
+    unlocked = row.lead_at is not None
+    data = audit_service.audit_checks.full(row.result) if unlocked else audit_service.audit_checks.preview(row.result)
+    content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status, data, unlocked)
+    name = "echo-ai-audit-%s.pdf" % row.host
+    return Response(content, media_type="application/pdf",
+                    headers={**HEADERS, "Content-Disposition": 'attachment; filename="%s"' % name})

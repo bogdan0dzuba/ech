@@ -7,6 +7,7 @@ import { Banner, EmptyState, InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
 import Audit from "./Audit";
+import Clients from "./Clients";
 import NotifyBot from "./NotifyBot";
 import Team from "./Team";
 
@@ -124,6 +125,14 @@ export default function AdminApp() {
         element={
           <Gate section="audit">
             <Audit />
+          </Gate>
+        }
+      />
+      <Route
+        path="clients/*"
+        element={
+          <Gate section="clients">
+            <Clients />
           </Gate>
         }
       />

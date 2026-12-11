@@ -43,6 +43,7 @@ import {
   type SignupAllowItem,
   type SignupMode,
   type SignupSettings,
+  type AdminClientList,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -637,6 +638,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.invites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
       state.invites = state.invites.filter((i) => i.id !== inviteId);
       save();
+    },
+    async listClients(): Promise<AdminClientList> {
+      await delay(150);
+      return {
+        total: 2,
+        with_site: 2,
+        yandex_connected: 1,
+        items: [
+          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected" },
+          { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null },
+        ],
+      };
     },
     async getSignup(): Promise<SignupSettings> {
       needSuper();

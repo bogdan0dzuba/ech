@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -104,6 +105,25 @@ class UserSession(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     last_seen_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
+
+
+class SupportSession(Base):
+    """Режим «поддержка» (Issue #90): админ смотрит кабинет клиента только на чтение, ограниченное время. В базе только
+    sha256 токена из cookie echo_support. Одна незавершенная сессия на админа (частичный уникальный индекс)."""
+
+    __tablename__ = "support_session"
+    __table_args__ = (
+        Index("ix_support_session_admin", "admin_user_id"),
+        Index("ux_support_session_active", "admin_user_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    admin_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    reason: Mapped[str] = mapped_column(String(500))  # причина входа обязательна (решение 31)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    ended_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class OAuthNonce(Base):

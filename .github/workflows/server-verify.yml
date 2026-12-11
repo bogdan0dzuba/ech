@@ -2,6 +2,7 @@ name: Независимая проверка сервера
 
 # Только чтение. Часть 1 по HTTPS из интернета (без секретов). Часть 2 по SSH под echo-deploy:
 # службы, порты, права каталогов, ограниченный sudo. Ничего не устанавливает, значения секретов не читает.
+# Репозиторий публичный (Issue 180): вывод части 2 проходит через ops/redact-status.sh (логины, отпечаток rcpt, имя хоста не печатаются).
 on:
   workflow_dispatch:
 
@@ -73,6 +74,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Проверить службы, порты, права, sudo
         shell: bash
         env:
@@ -89,7 +93,7 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$dir/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$dir/known_hosts"
           ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" 'bash -s' <<'REMOTE'
+            -o UserKnownHostsFile="$dir/known_hosts" -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" 'bash -s' <<'REMOTE' | ops/redact-status.sh
           fail=0
           bad() { echo "ПРОВАЛ: $*"; fail=1; }
           want_mode() {  # путь владелец:группа режим

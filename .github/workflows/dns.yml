@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - name: Тесты скрипта
         working-directory: scripts
-        run: python3 -I -m unittest discover -s . -q
+        run: python3 -I -m unittest discover -s . -p 'test_beget_*.py' -q   # тесты статей требуют своих зависимостей
       - name: ${{ inputs.action }}
         env:
           BEGET_LOGIN: ${{ secrets.BEGET_LOGIN }}

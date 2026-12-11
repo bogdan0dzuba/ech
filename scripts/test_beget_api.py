@@ -65,7 +65,7 @@ class FakeBeget:
                 return Resp(200, b"<html><script>document.cookie='beget=begetok'+'; expires=1'; location.reload();</script></html>")
             f = dict(urllib.parse.parse_qsl(body))
             method = u.path[len("/api/"):]
-            if not self.hosting_ok or f.get("passwd") != PW:
+            if not self.hosting_ok or f.get("passwd") != PW or f.get("login") != LOGIN:
                 txt = "Username/password incorrect"
                 if self.echo_password_in_error:
                     txt += f" for {f.get('login')} with {f.get('passwd')}"
@@ -444,6 +444,41 @@ class LeakTests3(unittest.TestCase):
                 return super().open(req, timeout)
         rc, out = run_main(["--action", "probe"], NumErr())
         self.assertNotIn("79991234567", out)
+
+
+class AltLoginTests(unittest.TestCase):
+    """Логины BEGET_API_LOGIN и BEGET_LOGIN различаются: одна запасная попытка с BEGET_LOGIN в каждом API."""
+
+    def test_alt_login_used_when_main_wrong(self):
+        fake = FakeBeget()
+        rc, out = run_main(["--action", "probe"], fake, env={"BEGET_API_LOGIN": "wrong-login", "BEGET_LOGIN": LOGIN})
+        self.assertIn("различаются", out)
+        self.assertIn("Авторизация хостинга: ok (логин BEGET_LOGIN)", out)
+        self.assertIn("Авторизация облака: ok (логин BEGET_LOGIN)", out)
+        self.assertIn("сервер Echo AI найден", out)
+        self.assertNotIn("wrong-login", out)
+        assert_no_secrets(self, out)
+        auths = [r for r in fake.reqs if r["url"].endswith("/v1/auth")]
+        self.assertEqual(len(auths), 2)
+
+    def test_no_alt_attempt_when_same_or_absent(self):
+        fake = FakeBeget(hosting_ok=False, cloud_ok=False)
+        rc, out = run_main(["--action", "probe"], fake, env={"BEGET_LOGIN": LOGIN})
+        self.assertIn("совпадают", out)
+        self.assertEqual(len([r for r in fake.reqs if "cp.beget.com" in r["url"]]), 2)
+        self.assertEqual(len([r for r in fake.reqs if r["url"].endswith("/v1/auth")]), 1)
+
+    def test_no_second_cloud_attempt_on_2fa(self):
+        class TwoFA(FakeBeget):
+            def open(self, req, timeout=None):
+                if req.full_url.endswith("/v1/auth"):
+                    self.reqs.append({"method": "POST", "url": req.full_url, "body": "", "headers": {}})
+                    return Resp(200, {"error": "CODE_REQUIRED_SMS"})
+                return super().open(req, timeout)
+        fake = TwoFA()
+        rc, out = run_main(["--action", "probe"], fake, env={"BEGET_API_LOGIN": "wrong-login", "BEGET_LOGIN": LOGIN})
+        self.assertIn("Авторизация облака: CODE_REQUIRED_SMS", out)
+        self.assertEqual(len([r for r in fake.reqs if r["url"].endswith("/v1/auth")]), 1)
 
 
 class SecretsTests(unittest.TestCase):

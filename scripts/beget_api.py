@@ -535,7 +535,7 @@ class Runner:
             self.sleep(PAUSE)
         self.calls += 1
 
-    def run(self, name):
+    def run(self, name, **extra):
         op = OPS_BY_NAME.get(name)
         if op is None:
             raise Forbidden("неизвестная операция", "UNKNOWN_OP")
@@ -547,13 +547,13 @@ class Runner:
             res = self._exec(op)
             summary = op.summary(res, self.ctx)
             return self.journal.write(api=op.api, op=op.name, cls=op.cls, outcome="ok",
-                                      ms=int((time.monotonic() - t0) * 1000), summary=summary)
+                                      ms=int((time.monotonic() - t0) * 1000), summary=summary, **extra)
         except Forbidden:
             raise
         except BegetError as e:
             return self.journal.write(api=op.api, op=op.name, cls=op.cls, outcome="error", code=e.code,
                                       http=e.http, ms=int((time.monotonic() - t0) * 1000),
-                                      message=MESSAGES.get(e.code, ""))
+                                      message=MESSAGES.get(e.code, ""), **extra)
 
     def _exec(self, op):
         if op.api == "hosting":
@@ -592,7 +592,16 @@ SECRET_NAMES = ("BEGET_API_LOGIN", "BEGET_LOGIN", "BEGET_API_PASSWORD", "BEGET_C
 
 
 def secrets_report():
-    return {n: ("задан" if _env(n) else "не задан") for n in SECRET_NAMES}
+    r = {n: ("задан" if _env(n) else "не задан") for n in SECRET_NAMES}
+    if _env("BEGET_API_LOGIN") and _env("BEGET_LOGIN"):  # сравнение без вывода значений
+        r["BEGET_API_LOGIN и BEGET_LOGIN"] = "совпадают" if _env("BEGET_API_LOGIN") == _env("BEGET_LOGIN") else "различаются"
+    return r
+
+
+def alt_login():
+    """BEGET_LOGIN, если он задан и отличается от основного логина BEGET_API_LOGIN (одна запасная попытка входа)."""
+    main, alt = _env("BEGET_API_LOGIN"), _env("BEGET_LOGIN")
+    return alt if main and alt and alt != main else ""
 
 
 def probe(runner, journal, ops=None, cloud_pw_source="BEGET_API_PASSWORD"):
@@ -609,29 +618,45 @@ def probe(runner, journal, ops=None, cloud_pw_source="BEGET_API_PASSWORD"):
         ok = [e for e in entries if e["outcome"] == "ok"]
         result["hosting_auth"] = "ok" if ok else (entries[0].get("code") or "ERROR")
         done = set(first)
+        if result["hosting_auth"] == "AUTH_ERROR" and alt_login():
+            # логины в секретах различаются: одна попытка с BEGET_LOGIN (его использует dns.yml)
+            runner.hosting.login = alt_login()
+            e = runner.run("hosting.domains", login="BEGET_LOGIN")
+            if e["outcome"] == "ok":
+                result["hosting_auth"] = "ok (логин BEGET_LOGIN)"
+            else:
+                runner.hosting.login = _env("BEGET_API_LOGIN")
     else:
         done = set()
     if want_c:
-        t0 = time.monotonic()
-        try:
-            runner._pace()
-            runner.cloud.auth()
-            journal.write(api="cloud", op="cloud.auth", cls=READ, outcome="ok", password=cloud_pw_source,
-                          ms=int((time.monotonic() - t0) * 1000))
-            result["cloud_auth"] = "ok"
-        except BegetError as e:
-            journal.write(api="cloud", op="cloud.auth", cls=READ, outcome="error", code=e.code, http=e.http,
-                          password=cloud_pw_source, message=MESSAGES.get(e.code, ""))
-            result["cloud_auth"] = e.code
+        attempts = [("основной", runner.cloud.login)]
+        if alt_login():
+            attempts.append(("BEGET_LOGIN", alt_login()))
+        for src, login in attempts:
+            t0 = time.monotonic()
+            runner.cloud.login = login
+            try:
+                runner._pace()
+                runner.cloud.auth()
+                journal.write(api="cloud", op="cloud.auth", cls=READ, outcome="ok", password=cloud_pw_source,
+                              login=src, ms=int((time.monotonic() - t0) * 1000))
+                result["cloud_auth"] = "ok" if src == "основной" else "ok (логин BEGET_LOGIN)"
+                break
+            except BegetError as e:
+                journal.write(api="cloud", op="cloud.auth", cls=READ, outcome="error", code=e.code, http=e.http,
+                              password=cloud_pw_source, login=src, message=MESSAGES.get(e.code, ""))
+                result["cloud_auth"] = e.code
+                if e.code != "INCORRECT_CREDENTIALS":  # блокировка, двухфакторный вход: вторую попытку не делаем
+                    break
     try:
         for name in ops:
             op = OPS_BY_NAME[name]
             if name in done:
                 continue
-            if op.api == "hosting" and result["hosting_auth"] != "ok":
+            if op.api == "hosting" and not str(result["hosting_auth"]).startswith("ok"):
                 journal.write(api="hosting", op=name, cls=op.cls, outcome="skipped", code="NO_AUTH")
                 continue
-            if op.api == "cloud" and result["cloud_auth"] != "ok":
+            if op.api == "cloud" and not str(result["cloud_auth"]).startswith("ok"):
                 journal.write(api="cloud", op=name, cls=op.cls, outcome="skipped", code="NO_AUTH")
                 continue
             runner.run(name)

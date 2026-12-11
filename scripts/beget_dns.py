@@ -176,12 +176,33 @@ def get_state(fqdn):
 
 
 def auth_answers(fqdn):
-    """A-записи имени по ns1/ns2.beget.com. Без dig или без ответа: пустой список (план тогда опирается на API)."""
+    """A-записи имени по ns1/ns2.beget.com; пустой список только если оба сервера ответили NXDOMAIN или NOERROR
+    без записей. Нет dig, таймаут, иной статус или непонятный ответ: DnsError (план останавливается, ничего
+    не создается). Любая запись не типа A (CNAME и т.п.) возвращается как «?» и дает конфликт."""
     if not shutil.which("dig"):
-        return []
+        raise DnsError("нет dig: не проверить, существует ли имя на ns1/ns2.beget.com; план остановлен")
     found = set()
-    for s in AUTH_NS:
-        found.update(dig(s, fqdn) or [])
+    for server in AUTH_NS:
+        try:
+            r = subprocess.run(["dig", "+time=5", "+tries=2", "+noall", "+comments", "+answer", f"@{server}", fqdn, "A"],
+                               capture_output=True, text=True, timeout=30)
+        except Exception as e:  # noqa: BLE001 - таймаут, нет процесса
+            raise DnsError(f"dig @{server} {fqdn}: не выполнен ({type(e).__name__}); план остановлен")
+        m = re.search(r"status: ([A-Z]+)", r.stdout)
+        if r.returncode != 0 or not m:
+            raise DnsError(f"dig @{server} {fqdn}: нет ответа (код {r.returncode}); план остановлен")
+        if m.group(1) == "NXDOMAIN":
+            continue
+        if m.group(1) != "NOERROR":
+            raise DnsError(f"dig @{server} {fqdn}: статус {m.group(1)}; план остановлен")
+        for line in r.stdout.splitlines():
+            if not line.strip() or line.startswith(";"):
+                continue
+            parts = line.split()
+            if len(parts) >= 5 and parts[3] == "A" and re.match(r"^\d+\.\d+\.\d+\.\d+$", parts[4]):
+                found.add(parts[4])
+            else:
+                found.add("?")  # CNAME или иная запись: имя существует
     return sorted(found)
 
 

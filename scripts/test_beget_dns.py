@@ -73,6 +73,49 @@ class Outside(unittest.TestCase):
         self.assertFalse(any(m == "domain/addSubdomainVirtual" for m, _ in f.log))
 
 
+class Dig(unittest.TestCase):
+    """auth_answers: любой сбой проверки останавливает план (приемка PR 255)."""
+
+    def _run(self, outs, which="/usr/bin/dig"):
+        it = iter(outs)
+
+        def fake_run(cmd, **kw):
+            o = next(it)
+            if isinstance(o, Exception):
+                raise o
+            return mock.Mock(returncode=o[0], stdout=o[1])
+        with mock.patch.object(b.shutil, "which", lambda n: which), mock.patch.object(b.subprocess, "run", fake_run):
+            return b.auth_answers("app.echo-ai.tech")
+
+    NX = (0, ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n")
+    OK_A = (0, ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\napp.echo-ai.tech. 600 IN A 159.194.252.11\n")
+    OK_CNAME = (0, ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\napp.echo-ai.tech. 600 IN CNAME x.ru.\n")
+
+    def test_absent_only_on_nxdomain_from_both(self):
+        self.assertEqual(self._run([self.NX, self.NX]), [])
+
+    def test_answers(self):
+        self.assertEqual(self._run([self.NX, self.OK_A]), [IP])
+        self.assertEqual(self._run([self.OK_CNAME, self.NX]), ["?"])
+
+    def test_failures_stop(self):
+        for outs in ([(9, ";; connection timed out; no servers could be reached\n")],
+                     [(0, "")],
+                     [(0, ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1\n")],
+                     [b.subprocess.TimeoutExpired("dig", 30)],
+                     [self.NX, (9, "")]):
+            with self.assertRaises(b.DnsError):
+                self._run(outs)
+        with self.assertRaises(b.DnsError):
+            self._run([], which=None)
+
+    def test_plan_stops_without_dig(self):
+        f = Fake()
+        with mock.patch.object(b, "call", f), mock.patch.object(b.shutil, "which", lambda n: None):
+            self.assertEqual(b.main(["--action", "apply", "--names", "app"]), 1)
+        self.assertFalse(any(m == "domain/addSubdomainVirtual" for m, _ in f.log))
+
+
 class T(unittest.TestCase):
     def test_validate_rejects(self):
         for bad in ["", "@", "a.b", "-x", "A_b", "echo-ai.tech"]:

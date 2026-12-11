@@ -1,0 +1,135 @@
+"""Отчеты бесплатного аудита в кабинете клиента: /api/audit (Issue #203, docs/CABINET.md раздел «Аудит сайта»).
+
+Человек запускает проверку на лендинге и получает ключ отчета (docs/AUDIT-PUBLIC.md). Войдя в кабинет, он привязывает
+отчет к своему клиенту ключом (POST /claim): с этого момента отчет принадлежит клиенту, виден всем участникам клиента
+целиком (без заявки и контакта: регистрация и есть обмен) и не виден никому другому.
+
+Правила изоляции:
+- Клиент берется из сессии (api_routes.current), не из запроса. Чужой, неизвестный и неверный идентификатор отчета
+  отвечают одинаково: 404 not_found. То же для привязки: ключ чужого отчета не отличить от несуществующего.
+- Привязывает только владелец клиента; читают все участники. Режим «поддержка» (админ смотрит кабинет) сюда не допущен:
+  /api/audit нет в support.ALLOWED_GET, а привязка это запись.
+- Ключ отчета в ответах кабинета не возвращается и в базе не хранится (только sha256): ссылки на отчет в кабинете
+  строятся по id. Контакт и согласие заявки (их читает только менеджер) в эти ответы не попадают ни в каком виде.
+- Изменяющий запрос проходит проверку Origin кабинета в main.guard (CSRF), как весь /api.
+"""
+import uuid
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import audit_checks, audit_pdf, audit_service
+from echo_api.api_routes import Current, current, owner
+from echo_api.audit_service import AuditError, MemoryLimiter
+from echo_api.config import get_settings
+from echo_api.database import get_db
+from echo_api.models import AuditReport, now
+
+router = APIRouter(prefix="/api/audit")
+
+# приблизительные лимиты в памяти процесса (как опрос на лендинге): привязка и PDF на пользователя в час
+claim_limiter = MemoryLimiter(window=3600, maximum=20)
+pdf_limiter = MemoryLimiter(window=3600, maximum=30)
+
+
+class ClaimBody(BaseModel):
+    key: str = Field(max_length=200)
+
+
+def _error(exc: AuditError) -> JSONResponse:
+    headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+    return JSONResponse({"error": exc.code, **exc.extra}, status_code=exc.status, headers=headers)
+
+
+def _totals(row: AuditReport):
+    """Итоги по всем проверкам или None, пока отчет не готов (нет данных не показываем нулем)."""
+    if row.status != "done" or not row.result:
+        return None
+    return audit_checks.full(row.result).get("totals")
+
+
+def summary(row: AuditReport) -> dict:
+    return {
+        "id": str(row.id), "domain": row.host, "domain_display": audit_service.display_domain(row.host),
+        "status": row.status, "site_status": row.site_status,
+        "created_at": audit_service._iso(row.created_at), "checked_at": audit_service._iso(row.checked_at),
+        "claimed_at": audit_service._iso(row.claimed_at), "totals": _totals(row),
+    }
+
+
+def detail(db: Session, row: AuditReport) -> dict:
+    """Вид отчета для владельца: тот же, что у посетителя после заявки (audit_service.view, поэтому расширения
+    контракта доезжают сами), но без ключа и заявки. Строка отцепляется от сессии: изменения ниже в базу не пишутся."""
+    db.refresh(row)  # после отката в _reap_one поля сброшены: читаем их до отцепления
+    db.expunge(row)
+    row.key = ""
+    row.lead_at = row.lead_at or now()  # вид «после заявки»: полный отчет открыт
+    out = audit_service.view(row, db, get_settings())
+    for name in ("key", "lead", "locked", "preview", "pdf_url"):
+        out.pop(name, None)
+    out.update(id=str(row.id), claimed_at=audit_service._iso(row.claimed_at),
+               pdf_url="/api/audit/reports/%s/pdf" % row.id)
+    return out
+
+
+def _own(db: Session, cur: Current, report_id: str) -> AuditReport:
+    try:
+        rid = uuid.UUID(report_id)
+    except ValueError:
+        raise AuditError("not_found", 404) from None
+    row = db.scalar(select(AuditReport).where(AuditReport.id == rid, AuditReport.client_id == cur.client.id))
+    if row is None:
+        raise AuditError("not_found", 404)  # чужой отчет и несуществующий неразличимы
+    if row.status in ("queued", "running"):
+        audit_service._reap_one(db, row)  # зависшую проверку честно показываем как сбой
+    return row
+
+
+@router.post("/claim")
+def claim(body: ClaimBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Привязать отчет по ключу. 200 {report, claimed}: claimed=false, если отчет уже был у этого клиента."""
+    wait = claim_limiter.allow(str(cur.user.id))
+    if wait is not None:
+        return _error(AuditError("rate_limited", 429, retry_after=wait))
+    try:
+        row, claimed = audit_service.claim(db, body.key.strip(), cur.client.id, cur.user.id)
+    except AuditError as exc:
+        return _error(exc)
+    return {"claimed": claimed, "report": summary(row)}
+
+
+@router.get("/reports")
+def reports(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    rows = db.scalars(select(AuditReport).where(AuditReport.client_id == cur.client.id)
+                      .order_by(AuditReport.claimed_at.desc(), AuditReport.id))
+    return [summary(r) for r in rows]
+
+
+@router.get("/reports/{report_id}")
+def report(report_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    try:
+        row = _own(db, cur, report_id)
+    except AuditError as exc:
+        return _error(exc)
+    return detail(db, row)
+
+
+@router.get("/reports/{report_id}/pdf")
+def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    try:
+        row = _own(db, cur, report_id)
+        if row.status != "done" or not row.result:
+            raise AuditError("not_ready", 409)
+        wait = pdf_limiter.allow(str(cur.user.id))
+        if wait is not None:
+            raise AuditError("rate_limited", 429, retry_after=wait)
+    except AuditError as exc:
+        return _error(exc)
+    content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at),
+                               row.site_status, audit_checks.full(row.result), True)
+    return Response(content, media_type="application/pdf", headers={
+        "Content-Disposition": 'attachment; filename="echo-ai-audit-%s.pdf"' % row.host,
+        "X-Content-Type-Options": "nosniff"})

@@ -18,9 +18,9 @@ const catalog: AdminSection[] = [
   { key: "finance", label: "ДДС и финансы", hint: "Остатки и выписки", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Только суперадмин", default_for_admin: false, grantable: false },
 ];
-const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, sections: ["clients", "articles", "ai_keys", "finance", "team"] };
-const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, sections: ["clients", "articles"] };
-const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, sections: [] };
+const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, sections: ["clients", "articles", "ai_keys", "finance", "team"] };
+const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, sections: ["clients", "articles"] };
+const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: [] };
 const invite: AdminInvite = { id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" };
 const signup: SignupSettings = {
   mode: "allowlist",
@@ -33,13 +33,14 @@ const signup: SignupSettings = {
   fresh_until: FUTURE(),
 };
 
-type Mocked = Record<"listAdmins" | "setAdminSections" | "grantAdmin" | "revokeAdmin" | "cancelAdminInvite" | "getSignup" | "setSignupMode" | "addSignupLogin" | "removeSignupLogin" | "startLogin" | "me", Mock>;
+type Mocked = Record<"setAdminDisabled" | "listAdmins" | "setAdminSections" | "grantAdmin" | "revokeAdmin" | "cancelAdminInvite" | "getSignup" | "setSignupMode" | "addSignupLogin" | "removeSignupLogin" | "startLogin" | "me", Mock>;
 function makeApi(over: Record<string, unknown> = {}, fresh: string | null = FUTURE(), sg: Partial<SignupSettings> = {}): Api & Mocked {
   return {
     listAdmins: vi.fn().mockResolvedValue({ items: [boss, anna, maksim], invites: [invite], catalog, fresh_until: fresh }),
     setAdminSections: vi.fn(),
     grantAdmin: vi.fn(),
     revokeAdmin: vi.fn().mockResolvedValue(undefined),
+    setAdminDisabled: vi.fn(),
     cancelAdminInvite: vi.fn().mockResolvedValue(undefined),
     getSignup: vi.fn().mockResolvedValue({ ...signup, ...sg, fresh_until: fresh }),
     setSignupMode: vi.fn(),
@@ -91,7 +92,7 @@ describe("экран «Команда»: админы", () => {
 
   it("логин существующего пользователя: «Права выданы, действуют сразу», админ появляется в списке", async () => {
     const api = makeApi();
-    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, sections: [] };
+    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: [] };
     api.grantAdmin.mockResolvedValue({ result: "granted", item });
     await show(api);
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "  Existing.User@yandex.ru  ");
@@ -521,5 +522,25 @@ describe("маршрут /admin/team", () => {
     const api = await route("super_admin");
     await screen.findByText("anna.sidorova");
     expect(api.listAdmins).toHaveBeenCalled();
+  });
+});
+
+
+describe("отключение входа админа", () => {
+  it("отключает и включает вход, метка видна, сервер получает нужное значение", async () => {
+    const api = makeApi();
+    api.setAdminDisabled.mockResolvedValueOnce({ ...anna, disabled: true }).mockResolvedValueOnce({ ...anna, disabled: false });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Отключить вход у «anna.sidorova»" }));
+    expect(api.setAdminDisabled).toHaveBeenLastCalledWith("u2", true);
+    expect(await screen.findByText("Вход отключен")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Включить вход у «anna.sidorova»" }));
+    expect(api.setAdminDisabled).toHaveBeenLastCalledWith("u2", false);
+    await waitFor(() => expect(screen.queryByText("Вход отключен")).toBeNull());
+  });
+
+  it("у себя и у суперадмина кнопки нет", async () => {
+    await show(makeApi());
+    expect(screen.queryByRole("button", { name: /вход у «ivan.petrov»/ })).toBeNull();
   });
 });

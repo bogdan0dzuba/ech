@@ -150,6 +150,7 @@ export function normalizeAdminUser(raw: unknown): AdminUser {
     platform_role: r.platform_role === "super_admin" ? "super_admin" : "admin",
     last_login_at: strOrNull(r.last_login_at),
     is_me: r.is_me === true,
+    disabled: r.disabled === true,
     sections: stringList(r.sections),
   };
 }
@@ -439,6 +440,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
+    setAdminDisabled: async (userId: string, disabled: boolean) =>
+      normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/${disabled ? "disable" : "enable"}`)),
     revokeAdmin: async (userId: string) => {
       await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
     },

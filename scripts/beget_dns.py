@@ -176,9 +176,10 @@ def get_state(fqdn):
 
 
 def auth_answers(fqdn):
-    """A-записи имени по ns1/ns2.beget.com; пустой список только если оба сервера ответили NXDOMAIN или NOERROR
-    без записей. Нет dig, таймаут, иной статус или непонятный ответ: DnsError (план останавливается, ничего
-    не создается). Любая запись не типа A (CNAME и т.п.) возвращается как «?» и дает конфликт."""
+    """A-записи имени по ns1/ns2.beget.com; пустой список только если оба сервера авторитетно (флаг aa) ответили
+    NXDOMAIN. Нет dig, таймаут, иной статус, ответ без aa или непонятный ответ: DnsError (план останавливается,
+    ничего не создается). NOERROR без записи A (NODATA: у имени есть записи других типов) и запись не типа A
+    (CNAME и т.п.) возвращаются как «?» и дают конфликт."""
     if not shutil.which("dig"):
         raise DnsError("нет dig: не проверить, существует ли имя на ns1/ns2.beget.com; план остановлен")
     found = set()
@@ -191,18 +192,25 @@ def auth_answers(fqdn):
         m = re.search(r"status: ([A-Z]+)", r.stdout)
         if r.returncode != 0 or not m:
             raise DnsError(f"dig @{server} {fqdn}: нет ответа (код {r.returncode}); план остановлен")
+        fl = re.search(r"flags:([a-z ]*);", r.stdout)
+        if not fl or "aa" not in fl.group(1).split():
+            raise DnsError(f"dig @{server} {fqdn}: ответ не авторитетный (нет флага aa); план остановлен")
         if m.group(1) == "NXDOMAIN":
             continue
         if m.group(1) != "NOERROR":
             raise DnsError(f"dig @{server} {fqdn}: статус {m.group(1)}; план остановлен")
+        answered = False
         for line in r.stdout.splitlines():
             if not line.strip() or line.startswith(";"):
                 continue
+            answered = True
             parts = line.split()
             if len(parts) >= 5 and parts[3] == "A" and re.match(r"^\d+\.\d+\.\d+\.\d+$", parts[4]):
                 found.add(parts[4])
             else:
                 found.add("?")  # CNAME или иная запись: имя существует
+        if not answered:
+            found.add("?")  # NODATA: имя существует с записями других типов
     return sorted(found)
 
 

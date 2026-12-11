@@ -87,9 +87,12 @@ class Dig(unittest.TestCase):
         with mock.patch.object(b.shutil, "which", lambda n: which), mock.patch.object(b.subprocess, "run", fake_run):
             return b.auth_answers("app.echo-ai.tech")
 
-    NX = (0, ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n")
-    OK_A = (0, ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\napp.echo-ai.tech. 600 IN A 159.194.252.11\n")
-    OK_CNAME = (0, ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\napp.echo-ai.tech. 600 IN CNAME x.ru.\n")
+    H = ";; ->>HEADER<<- opcode: QUERY, status: {st}, id: 1\n;; flags: qr {fl}; QUERY: 1, ANSWER: 0\n"
+    NX = (0, H.format(st="NXDOMAIN", fl="aa rd"))
+    OK_A = (0, H.format(st="NOERROR", fl="aa rd") + "app.echo-ai.tech. 600 IN A 159.194.252.11\n")
+    OK_CNAME = (0, H.format(st="NOERROR", fl="aa rd") + "app.echo-ai.tech. 600 IN CNAME x.ru.\n")
+    NODATA = (0, H.format(st="NOERROR", fl="aa rd"))
+    NOT_AA = (0, H.format(st="NXDOMAIN", fl="rd ra"))
 
     def test_absent_only_on_nxdomain_from_both(self):
         self.assertEqual(self._run([self.NX, self.NX]), [])
@@ -97,6 +100,13 @@ class Dig(unittest.TestCase):
     def test_answers(self):
         self.assertEqual(self._run([self.NX, self.OK_A]), [IP])
         self.assertEqual(self._run([self.OK_CNAME, self.NX]), ["?"])
+
+    def test_nodata_is_conflict_and_non_authoritative_stops(self):
+        self.assertEqual(self._run([self.NODATA, self.NX]), ["?"])
+        with self.assertRaises(b.DnsError):
+            self._run([self.NOT_AA])
+        with self.assertRaises(b.DnsError):
+            self._run([self.NX, self.NOT_AA])
 
     def test_failures_stop(self):
         for outs in ([(9, ";; connection timed out; no servers could be reached\n")],

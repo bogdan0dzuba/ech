@@ -1,0 +1,413 @@
+"""Здоровье сайта клиента (Issue #114): один ответ из независимых источников.
+
+Правила (docs/CABINET.md, AGENTS.md «Честность»):
+- у каждого источника свой статус, дата и происхождение; сбой или отсутствие одного не прячет и не меняет другие
+  (каждый источник собирается под своим try, ошибка превращается в статус error без текста и значений);
+- нет данных = null и статус no_data, ноль и пустая строка вместо этого не ставятся;
+- позиции только из Вебмастера клиента (источник search), выдачу сами не снимаем;
+- обещаний позиций и трафика здесь нет: только то, что измерено, с датой.
+
+Числа от сборщиков (Вебмастер, Метрика, PageSpeed) приходят через record(): значения проверяются по каталогу SOURCES,
+токены и ответы Яндекса в базу не пишутся. Сами сборщики (Issue #35, #36, #38) в этом модуле не живут и платных
+запросов не делают.
+"""
+import logging
+import math
+import sys
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import case, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from echo_api import connections as conns
+from echo_api import site_check
+from echo_api import webmaster as wm
+from echo_api.models import Site, SiteMetric, now
+
+log = logging.getLogger("echo_api.site_health")
+
+# метрика: (ключ, подпись, единица, целое ли, наименьшее, наибольшее)
+SOURCES = {
+    "indexing": {
+        "title": "Индексация статей",
+        "origin": "Яндекс Вебмастер",
+        "fresh_days": 3,  # сбор раз в сутки (docs/SEO-INTEGRATIONS.md, раздел 7), запас на выходные
+        "needs": "webmaster",
+        "metrics": [
+            ("articles_published", "Статей опубликовано", "шт.", True, 0, 100_000),
+            ("articles_in_search", "Из них в поиске", "шт.", True, 0, 100_000),
+            ("articles_not_in_search_14d", "Не в поиске дольше 14 дней", "шт.", True, 0, 100_000),
+            ("pages_in_search", "Страниц сайта в поиске", "шт.", True, 0, 100_000_000),
+        ],
+    },
+    "search": {
+        "title": "Показы и клики в Яндексе",
+        "origin": "Яндекс Вебмастер",
+        "fresh_days": 3,
+        "needs": "webmaster",
+        "metrics": [
+            ("impressions", "Показы", "шт.", True, 0, 10**12),
+            ("clicks", "Клики", "шт.", True, 0, 10**12),
+            ("avg_position", "Средняя позиция по данным Вебмастера", "", False, 1, 10_000),
+        ],
+    },
+    "goals": {
+        "title": "Цели и визиты",
+        "origin": "Яндекс Метрика",
+        "fresh_days": 3,
+        "needs": "metrika",
+        "metrics": [
+            ("visits", "Визиты на сайт (все источники)", "шт.", True, 0, 10**12),
+            ("goal_reaches", "Достижения целей", "шт.", True, 0, 10**12),
+        ],
+    },
+    "speed": {
+        "title": "Скорость главной страницы",
+        "origin": "Google PageSpeed Insights",
+        "fresh_days": 14,  # сбор раз в неделю
+        "needs": None,
+        "metrics": [
+            ("perf_mobile", "Оценка скорости на телефоне", "из 100", True, 0, 100),
+            ("perf_desktop", "Оценка скорости на компьютере", "из 100", True, 0, 100),
+            ("lcp_ms", "Загрузка главного блока (LCP)", "мс", True, 0, 600_000),
+            ("cls", "Сдвиг макета (CLS)", "", False, 0, 100),
+        ],
+    },
+}
+MAX_ERROR = 32
+# Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
+# кусок токена, кода подтверждения, секрета приложения) превращается в «error».
+ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
+                         "quota_exceeded", "not_found", "forbidden"})
+PROBE_FRESH_DAYS = 14
+PERIOD_LAG_DAYS = 4  # данные Вебмастера и Метрики приходят с задержкой (SEO-INTEGRATIONS, раздел 7)
+CONNECTION_FRESH_DAYS = 3  # ежедневная проверка живости токена (token_health)
+FIXED_TITLES = {
+    "probe": "Проверка сайта",
+    "connection": "Подключение Яндекса",
+    "webmaster": "Права на сайт в Вебмастере",
+}
+ENGINE_TEXT = {"wordpress": "WordPress", "tilda": "Tilda", "bitrix": "Битрикс", "unknown": "Не определился"}
+
+
+class MetricError(ValueError):
+    """Сборщик передал неверные числа: запись не делается."""
+
+
+def _number(value, integer: bool, low, high):
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise MetricError("not_a_number")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise MetricError("not_finite")
+    if integer:
+        if isinstance(value, float):
+            if value != int(value):
+                raise MetricError("not_integer")
+            value = int(value)
+    if not low <= value <= high:
+        raise MetricError("out_of_range")
+    return value
+
+
+def _clean(source: str, data: dict) -> dict:
+    """Оставить только известные ключи с допустимыми числами; None = «нет данных» по этому числу."""
+    spec = SOURCES[source]
+    known = {m[0]: m for m in spec["metrics"]}
+    if not isinstance(data, dict) or set(data) - set(known):
+        raise MetricError("unknown_key")
+    out = {}
+    for key, value in data.items():
+        _, _, _, integer, low, high = known[key]
+        out[key] = None if value is None else _number(value, integer, low, high)
+    return out
+
+
+FUTURE_SLACK = timedelta(minutes=5)
+
+
+def norm_subject(value: str) -> str:
+    """Один вид записи объекта и при записи, и при чтении: без пробелов и косой черты на конце, в нижнем регистре."""
+    return value.strip().rstrip("/").lower()
+
+
+def subject_of(source: str, site: Site) -> str | None:
+    """К чему относятся числа: сайт Вебмастера, счетчик Метрики или адрес сайта. Сменился объект: числа прежнего
+    не показываются для нового (docs/CABINET.md). None = объект не выбран."""
+    needs = SOURCES[source]["needs"]
+    if needs == "webmaster":
+        return norm_subject(site.webmaster_host_id) if site.webmaster_host_id else None
+    if needs == "metrika":
+        return str(site.metrika_counter_id) if site.metrika_counter_id else None
+    return norm_subject(site.url)
+
+
+def _check_time(value: datetime | None, moment: datetime, slack: timedelta) -> None:
+    if value is None:
+        return
+    if value.tzinfo is None:
+        raise MetricError("naive_time")  # время без пояса база положила бы по настройке сессии
+    if value > moment + slack:
+        raise MetricError("future_date")
+
+
+def _check_consistency(source: str, c: dict) -> None:
+    def num(key):
+        return c.get(key)
+
+    if source == "indexing":
+        pub, found, late, pages = (num("articles_published"), num("articles_in_search"),
+                                   num("articles_not_in_search_14d"), num("pages_in_search"))
+        if pub is not None and found is not None and found > pub:
+            raise MetricError("inconsistent")
+        if pub is not None and late is not None and late > pub:
+            raise MetricError("inconsistent")
+        if pub is not None and found is not None and late is not None and found + late > pub:
+            raise MetricError("inconsistent")
+        if pages is not None and found is not None and pages < found:
+            raise MetricError("inconsistent")
+    if source == "search":
+        shows, clicks, pos = num("impressions"), num("clicks"), num("avg_position")
+        if shows is not None and clicks is not None and clicks > shows:
+            raise MetricError("inconsistent")
+        if shows == 0 and pos is not None:
+            raise MetricError("inconsistent")  # позиции без показов не бывает
+
+
+def record(db: Session, client_id, source: str, subject: str, data: dict, period_from: datetime | None = None,
+           period_to: datetime | None = None, fetched_at: datetime | None = None) -> bool:
+    """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент.
+
+    subject: объект измерения (см. subject_of), приводится к общему виду. Время только с поясом. Возвращает False,
+    если запись не легла, потому что в базе уже более новая: сборщик об этом должен знать."""
+    if source not in SOURCES:
+        raise MetricError("unknown_source")
+    if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
+        raise MetricError("bad_subject")
+    clean = _clean(source, data)
+    if all(v is None for v in clean.values()):
+        raise MetricError("no_numbers")  # пустая запись не «свежие данные»
+    _check_consistency(source, clean)
+    moment = now()
+    _check_time(fetched_at, moment, FUTURE_SLACK)
+    _check_time(period_to, moment, timedelta(days=1))
+    _check_time(period_from, moment, timedelta(days=1))
+    if period_from and period_to and period_from > period_to:
+        raise MetricError("bad_period")
+    stamp = fetched_at or moment
+    values = {"client_id": client_id, "source": source, "subject": norm_subject(subject), "status": "ok",
+              "data": clean, "period_from": period_from, "period_to": period_to, "fetched_at": stamp, "error": None}
+    result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
+        index_elements=[SiteMetric.client_id, SiteMetric.source],
+        set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
+        where=SiteMetric.fetched_at <= stamp).returning(SiteMetric.client_id))
+    written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
+    db.commit()
+    return written
+
+
+def record_error(db: Session, client_id, source: str, subject: str, code: str,
+                 started_at: datetime | None = None) -> bool:
+    """Сбор не удался: прежние числа и их дата остаются (если объект измерения тот же), строка получает статус error
+    с кодом из закрытого списка ERROR_CODES (иное становится «error»). started_at: когда начался прогон сборщика;
+    сбой более старого прогона, чем уже записанные числа, не перекрывает их. Возвращает False, если запись не легла."""
+    if source not in SOURCES:
+        raise MetricError("unknown_source")
+    if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
+        raise MetricError("bad_subject")
+    code = code if isinstance(code, str) and code in ERROR_CODES else "error"
+    moment = now()
+    _check_time(started_at, moment, FUTURE_SLACK)
+    stamp = started_at or moment
+    subj = norm_subject(subject)
+    values = {"client_id": client_id, "source": source, "subject": subj, "status": "error", "error": code,
+              "fetched_at": stamp}
+    same = SiteMetric.subject == subj
+    result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
+        index_elements=[SiteMetric.client_id, SiteMetric.source],
+        set_={"status": "error", "error": code, "subject": subj,
+              "data": case((same, SiteMetric.data), else_=None),  # объект сменился: прежние числа не его
+              "period_from": case((same, SiteMetric.period_from), else_=None),
+              "period_to": case((same, SiteMetric.period_to), else_=None),
+              "fetched_at": case((same, SiteMetric.fetched_at), else_=stamp)},
+        where=SiteMetric.fetched_at <= stamp).returning(SiteMetric.client_id))
+    written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
+    db.commit()
+    return written
+
+
+# ---------- ответ ----------
+
+def _iso(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat()
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _source(key: str, title: str, origin: str, status: str, **over) -> dict:
+    base = {"key": key, "title": title, "origin": origin, "status": status, "reason": None, "note": None,
+            "observed_at": None, "period": None, "items": []}
+    base.update(over)
+    return base
+
+
+def _old(moment: datetime, days: int) -> bool:
+    return now() - _aware(moment) > timedelta(days=days)
+
+
+def _probe_source(site: Site | None, db: Session, client_id) -> dict:
+    title, origin = "Проверка сайта", "Проба Echo AI"
+    if site is None:
+        return _source("probe", title, origin, "no_data", reason="site_missing")
+    view = site_check.last(db, client_id)
+    if view is None:
+        return _source("probe", title, origin, "no_data", reason="not_checked_yet")
+    if (view.get("url") or "").rstrip("/").lower() != site.url.rstrip("/").lower():
+        return _source("probe", title, origin, "no_data", reason="other_site")  # проба прежнего адреса
+    observed = view.get("checked_at")
+    if view.get("status") != "ok":
+        return _source("probe", title, origin, "no_data", reason="site_unreachable", note=view.get("reason"),
+                       observed_at=_iso(observed))
+    engine = view.get("engine")
+    counters = view.get("counters") or {}
+    chosen = str(site.metrika_counter_id) if site.metrika_counter_id else None
+    kind = counters.get("status")
+    if kind == "found":
+        match = "Счетчик в коде главной совпадает с выбранным" if chosen in (counters.get("ids") or []) else (
+            "В коде главной другой счетчик" if chosen else "Счетчик найден, в кабинете не выбран")
+    elif kind == "not_in_html":
+        match = "В коде главной не найден (скрипты и теги-менеджеры не читались)"
+    elif kind == "not_determined":
+        match = "Определить не удалось (тег-менеджер или страница прочитана не полностью)"
+    else:
+        match = None
+    items = [
+        {"key": "engine", "label": "Платформа сайта", "value": None, "text": ENGINE_TEXT.get(engine), "unit": ""},
+        {"key": "metrika_in_code", "label": "Метрика в коде главной", "value": None, "text": match, "unit": ""},
+    ]
+    stale = observed is None or _old(datetime.fromisoformat(str(observed).replace("Z", "+00:00")), PROBE_FRESH_DAYS)
+    return _source("probe", title, origin, "stale" if stale else "ok", observed_at=_iso(observed), items=items)
+
+
+def _connection_source(conn) -> dict:
+    title, origin = "Подключение Яндекса", "Echo AI"
+    if conn is None or conn.status == "revoked":
+        return _source("connection", title, origin, "not_connected")
+    if conn.status == "needs_action":
+        return _source("connection", title, origin, "action_required", reason=conn.reason or "unknown",
+                       observed_at=_iso(conn.checked_at))
+    item = [{"key": "access", "label": "Доступ к Метрике и Вебмастеру", "value": None, "text": "Подключено",
+             "unit": ""}]
+    if conn.checked_at is None:
+        return _source("connection", title, origin, "no_data", reason="not_checked_yet", items=item)
+    if conn.check_result not in (None, "ok", "expiring"):
+        # последняя проверка не удалась (сеть, Яндекс, наш сбой): «работает» не утверждаем, статус клиента не менялся
+        return _source("connection", title, origin, "error", reason="last_check_failed",
+                       observed_at=_iso(conn.checked_at))
+    stale = _old(conn.checked_at, CONNECTION_FRESH_DAYS)
+    return _source("connection", title, origin, "stale" if stale else "ok", observed_at=_iso(conn.checked_at),
+                   items=item)
+
+
+def _webmaster_source(site: Site | None, conn) -> dict:
+    title, origin = "Права на сайт в Вебмастере", "Яндекс Вебмастер"
+    if site is None:
+        return _source("webmaster", title, origin, "no_data", reason="site_missing")
+    if conn is None or conn.status == "revoked":
+        return _source("webmaster", title, origin, "not_connected")
+    v = wm.view(site)
+    state = v["state"]
+    if v["host_mismatch"]:
+        return _source("webmaster", title, origin, "action_required", reason="host_mismatch")
+    if state is None:
+        return _source("webmaster", title, origin, "no_data", reason="not_checked_yet")
+    observed = v["checked_at"]
+    if state == "verified":
+        stale = site.wm_checked_at is not None and _old(site.wm_checked_at, 30)  # права меняются редко
+        return _source("webmaster", title, origin, "stale" if stale else "ok", observed_at=observed,
+                       items=[{"key": "verified", "label": "Права на сайт", "value": None, "text": "Подтверждены",
+                               "unit": ""}])
+    if state in ("not_started", "failed"):
+        return _source("webmaster", title, origin, "action_required",
+                       reason="verification_failed" if state == "failed" else "verification_needed",
+                       note=v["fail_text"], observed_at=observed)
+    if state == "checking":
+        return _source("webmaster", title, origin, "pending", reason="verification_running", observed_at=observed)
+    return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=observed)
+
+
+def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) -> dict:
+    spec = SOURCES[key]
+    title, origin = spec["title"], spec["origin"]
+    if site is None:
+        return _source(key, title, origin, "no_data", reason="site_missing")
+    needs = spec["needs"]
+    yandex = needs is not None
+    if yandex and (conn is None or conn.status == "revoked"):
+        return _source(key, title, origin, "not_connected")
+    if needs == "webmaster" and not site.webmaster_host_id:
+        return _source(key, title, origin, "no_data", reason="host_not_selected")
+    if needs == "metrika" and not site.metrika_counter_id:
+        return _source(key, title, origin, "no_data", reason="counter_not_selected")
+    row = db.get(SiteMetric, (client_id, key))
+    if row is None:
+        return _source(key, title, origin, "no_data", reason="not_collected_yet")
+    if row.subject != subject_of(key, site):
+        return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
+    try:
+        data = _clean(key, row.data or {})
+    except MetricError:
+        # испорченные числа не показываем: лучше «нет данных», чем неверное число; статус не «свежо»
+        return _source(key, title, origin, "error", reason="data_unreadable")
+    if row.status == "ok" and all(v is None for v in data.values()):
+        return _source(key, title, origin, "no_data", reason="no_numbers")
+    items = [
+        {"key": k, "label": label, "value": data.get(k), "text": None, "unit": unit}
+        for k, label, unit, _i, _lo, _hi in spec["metrics"]
+    ]
+    period = None
+    if row.period_from and row.period_to:
+        period = {"from": _iso(row.period_from), "to": _iso(row.period_to)}
+    # fetched_at у строки со сбоем без прежних чисел это время неудачной попытки, а не данных
+    has_data = bool(row.data)
+    common = {"observed_at": _iso(row.fetched_at) if has_data else None, "period": period,
+              "items": items if has_data else []}
+    if yandex and conn is not None and conn.status == "needs_action":
+        return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
+    if row.status == "error":
+        return _source(key, title, origin, "error", reason=row.error or "error", **common)
+    # устарели и сами сборы, и данные: период, закончившийся давно, не «свежий» даже при недавнем сборе
+    old = _old(row.fetched_at, spec["fresh_days"]) or (
+        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+    return _source(key, title, origin, "stale" if old else "ok", **common)
+
+
+def build(db: Session, client_id) -> dict:
+    """Ответ GET /api/site/health. Каждый источник собирается отдельно: исключение одного не трогает остальные."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    conn = conns.get(db, client_id)
+    makers = [
+        ("probe", lambda: _probe_source(site, db, client_id)),
+        ("connection", lambda: _connection_source(conn)),
+        ("webmaster", lambda: _webmaster_source(site, conn)),
+        *[(k, lambda k=k: _stored_source(db, client_id, k, site, conn)) for k in SOURCES],
+    ]
+    site_url = site.url if site else None  # до цикла: откат в одном источнике не должен ронять весь ответ
+    sources = []
+    for key, make in makers:
+        try:
+            sources.append(make())
+        except Exception:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
+            log.warning("здоровье сайта: источник %s не собран (%s)", key, type(sys.exc_info()[1]).__name__)
+            db.rollback()
+            title = SOURCES[key]["title"] if key in SOURCES else FIXED_TITLES[key]
+            sources.append(_source(key, title, "", "error", reason="internal"))
+    return {"generated_at": _iso(now()), "site": site_url, "sources": sources}

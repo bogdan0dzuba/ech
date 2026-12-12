@@ -6,6 +6,9 @@ import {
   type AdminInviteMailStatus,
   type AdminTeam,
   type AdminSection,
+  type HealthSource,
+  type HealthStatus,
+  type SiteHealth,
   type AdminUser,
   type Api,
   type ArticleDecision,
@@ -421,6 +424,37 @@ export function normalizeNotifyChat(raw: unknown): NotifyChat {
   };
 }
 
+const HEALTH_STATUSES: HealthStatus[] = ["ok", "pending", "stale", "no_data", "error", "action_required", "not_connected"];
+const finiteOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** Ответ здоровья сайта. Неизвестный статус = no_data (ничего не придумываем), число не число = null, не ноль. */
+export function normalizeSiteHealth(raw: unknown): SiteHealth {
+  const r = asObj(raw);
+  if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  // Битый элемент пропускается, а не роняет всю страницу: остальные источники остаются.
+  const sources: HealthSource[] = r.sources.filter(isObj).map((o) => {
+    const period = isObj(o.period) ? o.period : null;
+    const known = HEALTH_STATUSES.includes(o.status as HealthStatus);
+    return {
+      key: str(o.key),
+      title: str(o.title),
+      origin: str(o.origin),
+      status: known ? (o.status as HealthStatus) : "no_data",
+      reason: strOrNull(o.reason),
+      note: strOrNull(o.note),
+      observed_at: known ? strOrNull(o.observed_at) : null,
+      period: known && period && typeof period.from === "string" && typeof period.to === "string" ? { from: period.from, to: period.to } : null,
+      // неизвестный статус: числа не показываем рядом с «Нет данных»
+      items:
+        known && Array.isArray(o.items)
+          ? o.items.filter(isObj).map((it) => ({ key: str(it.key), label: str(it.label), value: finiteOrNull(it.value), text: strOrNull(it.text), unit: str(it.unit) }))
+          : [],
+    };
+  });
+  return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
+}
+
 export function normalizeNotifyOverview(raw: unknown): NotifyOverview {
   const r = asObj(raw);
   const kinds = Array.isArray(r.kinds)
@@ -541,6 +575,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
+    getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     revokeYandex: async () => {
       await call("DELETE", "/api/connections/yandex");
     },

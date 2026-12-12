@@ -274,6 +274,31 @@ class SiteProbe(Base):
     running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
+class SiteMetric(Base):
+    """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
+
+    Пишет только сборщик (echo_api.site_health.record), значения проверяются по каталогу SOURCES. Нет строки или
+    нет ключа в data = «нет данных», в ноль это не превращается. Токенов и ответов Яндекса здесь нет, только числа."""
+
+    __tablename__ = "site_metric"
+    __table_args__ = (
+        CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_metric_source"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
+        CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
+        CheckConstraint("status = 'error' OR data IS NOT NULL", name="ck_site_metric_ok_data"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    # объект измерения: сайт Вебмастера, счетчик Метрики или адрес сайта; сменился объект: числа не показываются
+    subject: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(8))
+    data: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    period_from: Mapped[datetime | None] = _ts(nullable=True)  # за какие даты числа (не день записи)
+    period_to: Mapped[datetime | None] = _ts(nullable=True)
+    fetched_at: Mapped[datetime] = _ts(default=now)  # когда сборщик получил числа; по нему считается свежесть
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)  # код сбоя сбора, не текст Яндекса
+
+
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------
 
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"
@@ -626,12 +651,12 @@ class AuditReport(Base):
         CheckConstraint(
             "(contact_kind IS NULL) = (contact_enc IS NULL) AND (contact_kind IS NULL) = (consent_version IS NULL) "
             "AND (contact_kind IS NULL) = (lead_at IS NULL)", name="ck_audit_report_lead_whole"),
-        # статус заявки из известного набора или пусто (миграция 0020)
+        # статус заявки из известного набора или пусто (миграция 0023)
         CheckConstraint("lead_status IS NULL OR lead_status IN %s" % AUDIT_LEAD_STATUSES,
                         name="ck_audit_report_lead_status"),
         Index("ix_audit_report_host", "host", "finished_at"),
         Index("ix_audit_report_created", "created_at"),
-        # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0020)
+        # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0023)
         Index("ix_audit_report_lead_at", "lead_at", postgresql_where=text("lead_at IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()

@@ -20,6 +20,15 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type ClientPayment,
+  type ClientStatus,
+  type FinClientCard,
+  type FinClientList,
+  type FinTx,
+  type PaymentInput,
+  type PaymentState,
+  type PaymentStateKind,
+  type Reconciliation,
   type PublishingState,
   type AiKey,
   type AiKeyCheck,
@@ -277,6 +286,120 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
           : null,
       };
     }),
+  };
+}
+
+/** Деньги из ответа: только целое число копеек. Иное это сбой ответа, а не ноль (сумму не выдумываем). */
+const minor = (v: unknown): number => {
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) throw new ApiRequestError("bad_response", 502);
+  return v;
+};
+const intOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : null);
+const CLIENT_STATUSES: ClientStatus[] = ["trial", "active", "suspended", "closed"];
+const PAY_STATES: PaymentStateKind[] = ["paid", "expiring", "upcoming", "expired", "no_data"];
+const LINKS: ClientPayment["link"][] = ["none", "ok", "mismatch", "deleted"];
+
+function normalizePaymentState(raw: unknown): PaymentState {
+  const o = asObj(raw);
+  const last = o.last ? asObj(o.last) : null;
+  return {
+    // неизвестное состояние показываем как «нет данных», а не «оплачен»
+    state: PAY_STATES.includes(o.state as PaymentStateKind) ? (o.state as PaymentStateKind) : "no_data",
+    period_from: strOrNull(o.period_from),
+    period_to: strOrNull(o.period_to),
+    days_left: intOrNull(o.days_left),
+    days_overdue: intOrNull(o.days_overdue),
+    next_from: strOrNull(o.next_from),
+    next_to: strOrNull(o.next_to),
+    last: last ? { amount_minor: minor(last.amount_minor), currency: str(last.currency), paid_on: str(last.paid_on) } : null,
+  };
+}
+const clientStatus = (v: unknown): ClientStatus | null => (CLIENT_STATUSES.includes(v as ClientStatus) ? (v as ClientStatus) : null);
+
+export function normalizeFinTx(raw: unknown): FinTx {
+  const o = asObj(raw);
+  return { id: reqId(o.id), occurred_on: str(o.occurred_on), amount_minor: minor(o.amount_minor), currency: str(o.currency), deleted: o.deleted === true };
+}
+
+export function normalizeClientPayment(raw: unknown): ClientPayment {
+  const o = asObj(raw);
+  return {
+    id: reqId(o.id),
+    client_id: str(o.client_id),
+    amount_minor: minor(o.amount_minor),
+    currency: str(o.currency),
+    paid_on: str(o.paid_on),
+    period_from: str(o.period_from),
+    period_to: str(o.period_to),
+    product_label: strOrNull(o.product_label),
+    note: str(o.note),
+    created_at: str(o.created_at),
+    voided_at: strOrNull(o.voided_at),
+    void_reason: strOrNull(o.void_reason),
+    monthly: Array.isArray(o.monthly) ? o.monthly.map((m) => ({ from: str(asObj(m).from), to: str(asObj(m).to), amount_minor: minor(asObj(m).amount_minor) })) : [],
+    link: LINKS.includes(o.link as ClientPayment["link"]) ? (o.link as ClientPayment["link"]) : "none",
+    transaction: o.transaction ? normalizeFinTx(o.transaction) : null,
+    ...(typeof o.client_name === "string" ? { client_name: o.client_name } : {}),
+  };
+}
+
+function normalizeFinClientBase(o: Record<string, unknown>) {
+  return {
+    id: reqId(o.id),
+    name: str(o.name),
+    site_url: strOrNull(o.site_url),
+    status: clientStatus(o.status),
+    status_changed_at: strOrNull(o.status_changed_at),
+    created_at: str(o.created_at),
+    last_login_at: strOrNull(o.last_login_at),
+    payment: normalizePaymentState(o.payment),
+  };
+}
+
+export function normalizeFinClients(raw: unknown): FinClientList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return {
+    total: countOr0(r.total),
+    active: countOr0(r.active),
+    status_unset: countOr0(r.status_unset),
+    paid_now: countOr0(r.paid_now),
+    expiring: countOr0(r.expiring),
+    expired: countOr0(r.expired),
+    upcoming: countOr0(r.upcoming),
+    no_data: countOr0(r.no_data),
+    today: str(r.today),
+    items: r.items.map((x) => normalizeFinClientBase(asObj(x))),
+  };
+}
+
+export function normalizeFinClientCard(raw: unknown): FinClientCard {
+  const r = asObj(raw);
+  if (!Array.isArray(r.payments)) throw new ApiRequestError("bad_response", 502);
+  return {
+    ...normalizeFinClientBase(r),
+    payments: r.payments.map(normalizeClientPayment),
+    candidates: Array.isArray(r.candidates) ? r.candidates.map(normalizeFinTx) : [],
+    today: str(r.today),
+  };
+}
+
+export function normalizeReconciliation(raw: unknown): Reconciliation {
+  const r = asObj(raw);
+  const part = (v: unknown) => {
+    const o = asObj(v);
+    return { total: countOr0(o.total), items: Array.isArray(o.items) ? o.items : [] };
+  };
+  const waiting = part(r.waiting);
+  const noPeriod = part(r.no_period);
+  const mismatch = part(r.mismatch);
+  return {
+    waiting: { total: waiting.total, items: waiting.items.map(normalizeClientPayment) },
+    no_period: {
+      total: noPeriod.total,
+      items: noPeriod.items.map((x) => ({ ...normalizeFinTx(x), client_id: str(asObj(x).client_id), client_name: str(asObj(x).client_name) })),
+    },
+    mismatch: { total: mismatch.total, items: mismatch.items.map(normalizeClientPayment) },
   };
 }
 
@@ -577,6 +700,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
+    listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
+    getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),
+    setClientStatus: async (clientId: string, status: ClientStatus) => {
+      await call("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/status`, { status });
+    },
+    addClientPayment: async (clientId: string, input: PaymentInput) =>
+      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
+    voidClientPayment: async (paymentId: string, reason: string) =>
+      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
+    linkClientPayment: async (paymentId: string, transactionId: string) =>
+      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/link`, { transaction_id: transactionId })),
+    getReconciliation: async () => normalizeReconciliation(await must<unknown>("GET", "/api/admin/finance/reconciliation")),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

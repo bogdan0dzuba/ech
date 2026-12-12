@@ -11,7 +11,7 @@ const YANDEX: Record<NonNullable<AdminClient["yandex"]>, { label: string; tone?:
   revoked: { label: "Отозван" },
 };
 
-/** Список клиентов (Issue #192) и вход в кабинет клиента на просмотр (Issue #90). Оплат и статусов аккаунта пока нет: их не показываем. */
+/** Список клиентов (Issue #192) и вход в кабинет клиента на просмотр (Issue #90). Статусы и оплаты в разделе «ДДС и финансы» (Issue #93). */
 export default function Clients() {
   const api = useApi();
   const [page, setPage] = useState(0);
@@ -62,7 +62,7 @@ export default function Clients() {
     <div className="stack-lg">
       {head}
       <Banner kind="admin">
-        Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Данных об оплате нет: это не «просрочено» и не «оплачено».
+        Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов» (нужен раздел «ДДС и финансы»).
       </Banner>
       {openError && <Banner kind="crit">{openError}</Banner>}
       {items.length === 0 ? (

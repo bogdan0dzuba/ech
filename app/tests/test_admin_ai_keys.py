@@ -140,6 +140,12 @@ SUPER_ONLY = {
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
 }
+# статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
+PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
+            ("/api/admin/finance/clients/{client_id}/status", "POST"),
+            ("/api/admin/finance/clients/{client_id}/payments", "POST"),
+            ("/api/admin/finance/payments/{payment_id}/void", "POST"),
+            ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET")}
 
 
 def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "clients")):
@@ -157,7 +163,8 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
     """Каждый маршрут /api/admin/*: аноним 401, клиент 403 admin_only, admin проходит только чтение ключей,
     остальное 403 super_admin_only; super_admin проходит проверку роли везде."""
     routes = _admin_routes()
-    assert set(routes) == ADMIN_READ | SUPER_ONLY | FINANCE, "новый маршрут админки: добавьте его в матрицу и в тест"
+    assert set(routes) == ADMIN_READ | SUPER_ONLY | FINANCE | PAYMENTS, \
+        "новый маршрут админки: добавьте его в матрицу и в тест"
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)
     staff = staff_user(gw, db)
@@ -172,7 +179,7 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
         r = _call(staff, route)
         if route in SUPER_ONLY:
             assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
-        elif route in FINANCE:
+        elif route in FINANCE or route in PAYMENTS:
             assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
         else:
             assert r.status_code not in (401, 403), route
@@ -627,7 +634,7 @@ def test_route_matrix_plain_admin_role(admin, db, gw):
         r = _call(admin, route)
         if route in SUPER_ONLY:
             assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
-        elif route in FINANCE:
+        elif route in FINANCE or route in PAYMENTS:
             assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
         else:
             assert r.status_code not in (401, 403), route

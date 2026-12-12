@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type AuditCheck, type AuditClaimCheck, type AuditCheckStatus, type AuditReportDetail, type AuditStatus, type AuditTotals } from "../api/types";
+import { ApiRequestError, type AuditCheck, type AuditClaimCheck, type AuditPages, type AuditScore, type AuditSeverity, type AuditSummary, type AuditCheckStatus, type AuditReportDetail, type AuditStatus, type AuditTotals } from "../api/types";
 import { useMe } from "../auth/session";
 import { SITE_URL } from "../brand";
 import { clearPendingKey, extractAuditKey, pendingKey } from "../auditKey";
@@ -37,6 +37,116 @@ const SITE_NOTE: Record<string, string> = {
   bot_check: "Сайт закрыт проверкой от роботов: часть проверок выполнить не удалось.",
   unavailable: "Сайт не открылся: результаты нельзя считать «проблем нет».",
 };
+
+const SEVERITY: Record<AuditSeverity, { label: string; tone?: Tone }> = {
+  error: { label: "Ошибка", tone: "crit" },
+  warning: { label: "Предупреждение", tone: "warn" },
+  info: { label: "Справка" },
+};
+
+/** Имя сайта для людей, а у кириллического домена рядом адрес в punycode: так видно, что это за адрес на самом деле (похожие по виду домены). */
+function DomainNote({ domain, shown }: { domain: string; shown: string }) {
+  return domain !== shown ? <span className="small muted"> (в латинской записи: {domain})</span> : null;
+}
+
+function ScoreLine({ name, s }: { name: string; s: AuditScore }) {
+  return (
+    <li className="list-item" style={{ cursor: "default", alignItems: "flex-start" }}>
+      <div className="grow stack" style={{ gap: 4 }}>
+        <div className="title">{name}</div>
+        {s.value === null && <div className="small">Нет данных: оценку поставить нельзя.</div>}
+        <ul className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
+          {s.explain.map((t, i) => <li key={i}>{t}</li>)}
+        </ul>
+      </div>
+      <b style={{ fontSize: 22 }}>{s.value === null ? "нет данных" : `${s.value} из 100`}</b>
+    </li>
+  );
+}
+
+/** Оценки SEO и GEO, число ошибок и главное. Оценка Echo AI по перечню проверок: не оценка Google или Яндекса, позиций не обещает. */
+function SummaryCard({ s }: { s: AuditSummary }) {
+  return (
+    <section className="card stack" aria-labelledby="score-h">
+      <div className="panel-title">
+        <h2 id="score-h">Оценки</h2>
+      </div>
+      {!s.final && <p className="small muted">Оценка предварительная: страницы сайта еще проверяются.</p>}
+      <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        <ScoreLine name="SEO" s={s.scores.seo} />
+        <ScoreLine name="GEO (видимость для нейросетей: только проверяемые факты)" s={s.scores.geo} />
+      </ul>
+      <p className="small">
+        Найдено: ошибок {s.counts.errors}, предупреждений {s.counts.warnings}, справок {s.counts.info}.
+      </p>
+      {s.top_problems.length > 0 && (
+        <div className="small">
+          <b>Главное, что мешает:</b> {s.top_problems.map((p) => p.title).join(", ")}.
+        </div>
+      )}
+      <p className="small muted">{s.note}</p>
+    </section>
+  );
+}
+
+const STOP: Record<string, string> = {
+  cap: "достигнут потолок в 100 страниц",
+  budget: "вышло время обхода",
+  limited: "сайт ограничил запросы (ответ 403 или 429)",
+  errors: "сайт несколько раз подряд ответил ошибкой",
+  delay: "сайт просит делать запросы реже, чем мы можем",
+  robots: "файл robots.txt недоступен",
+};
+
+function PagesCard({ p, locked }: { p: AuditPages; locked: boolean }) {
+  if (p.status === "no_data") {
+    return (
+      <section className="card stack" aria-labelledby="pages-h">
+        <div className="panel-title">
+          <h2 id="pages-h">Страницы сайта</h2>
+        </div>
+        <p className="small">Нет данных: {p.reason ?? "страницы не проверялись"}.</p>
+      </section>
+    );
+  }
+  return (
+    <section className="card stack" aria-labelledby="pages-h">
+      <div className="panel-title">
+        <h2 id="pages-h">Страницы сайта</h2>
+      </div>
+      <p>
+        {p.scope === "first_10" ? `Проверено страниц: ${p.total}. В открытой части первые ${p.checked} из ${p.total} проверенных.` : `Проверено страниц: ${p.checked}${p.total > p.checked ? ` из ${p.total} найденных` : ""}.`}
+        {p.partial && p.stop && STOP[p.stop] ? ` Обход остановлен: ${STOP[p.stop]}, поэтому часть страниц не проверена.` : ""}
+      </p>
+      {locked && p.scope === "first_10" && <p className="small muted">В открытой части показаны проблемы первых 10 страниц без адресов. Остальное откроется, когда вы оставите контакт.</p>}
+      {locked && p.scope === "all" && <p className="small muted">Адреса страниц и советы откроются, когда вы оставите контакт.</p>}
+      {p.issues.length === 0 ? (
+        <p className="small muted">Проблем на проверенных страницах не найдено.</p>
+      ) : (
+        <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {p.issues.map((i) => (
+            <li key={i.id} className="list-item" style={{ cursor: "default", alignItems: "flex-start" }}>
+              <div className="grow stack" style={{ gap: 4 }}>
+                <div className="title">{i.title}</div>
+                <div className="small muted">
+                  Страниц: {i.count}
+                  {i.of ? ` из ${i.of}` : ""}
+                </div>
+                {i.pages && i.pages.length > 0 && <div className="small muted mono">{i.pages.join(", ")}</div>}
+                {i.fix && (
+                  <div className="small">
+                    <b>Что сделать:</b> {i.fix}
+                  </div>
+                )}
+              </div>
+              <Badge tone={SEVERITY[i.severity]?.tone}>{SEVERITY[i.severity]?.label ?? i.severity}</Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 function TotalsLine({ t }: { t: AuditTotals | null }) {
   if (!t) return <span className="small muted">Нет данных: проверка не закончена.</span>;
@@ -125,9 +235,17 @@ export default function Audit() {
                 <li key={r.id}>
                   <Link className="list-item row-link" to={`/audit/${r.id}`}>
                     <div className="grow">
-                      <div className="title">{r.domain_display}</div>
+                      <div className="title">
+                        {r.domain_display}
+                        <DomainNote domain={r.domain} shown={r.domain_display} />
+                      </div>
                       <div className="small muted">{r.checked_at ? `Проверка: ${fmtDate(r.checked_at)}` : `Запущена: ${fmtDate(r.created_at)}`}</div>
                       <TotalsLine t={r.totals} />
+                      {r.scores && (
+                        <div className="small muted">
+                          SEO: {r.scores.seo.value === null ? "нет данных" : `${r.scores.seo.value} из 100`}, GEO: {r.scores.geo.value === null ? "нет данных" : `${r.scores.geo.value} из 100`}
+                        </div>
+                      )}
                     </div>
                     <Badge tone={STATUS[r.status].tone}>{STATUS[r.status].label}</Badge>
                   </Link>
@@ -142,7 +260,7 @@ export default function Audit() {
 }
 
 function CheckItem({ c }: { c: AuditCheck }) {
-  const st = CHECK[c.status];
+  const st = c.status === "problem" && c.severity && SEVERITY[c.severity] ? SEVERITY[c.severity] : CHECK[c.status];
   return (
     <li className="list-item" style={{ cursor: "default", alignItems: "flex-start" }}>
       <div className="grow stack" style={{ gap: 4 }}>
@@ -220,7 +338,15 @@ export function AuditReport() {
   const totals = full?.totals ?? teaser?.totals ?? null;
   return (
     <>
-      <PageHead title={data.domain_display} sub={data.checked_at ? `Состояние сайта на ${fmtDate(data.checked_at)}.` : "Проверка еще не закончена."}>
+      <PageHead
+        title={data.domain_display}
+        sub={
+          <>
+            {data.checked_at ? `Состояние сайта на ${fmtDate(data.checked_at)}.` : "Проверка еще не закончена."}
+            {data.domain !== data.domain_display && ` Адрес в латинской записи: ${data.domain}.`}
+          </>
+        }
+      >
         <Link className="btn" to="/audit">
           Все отчеты
         </Link>
@@ -231,7 +357,13 @@ export function AuditReport() {
         )}
       </PageHead>
       <div className="stack-lg">
-        {waiting && <Banner kind="info">Сайт проверяется, обычно это занимает меньше минуты. Страница обновится сама.</Banner>}
+        {waiting && (
+          <Banner kind="info">
+            {data.progress?.stage === "pages"
+              ? `Проверки сайта готовы, проверяем страницы${data.progress.pages_total && data.progress.pages_checked !== null ? `: ${data.progress.pages_checked} из ${data.progress.pages_total}` : ""}. Это может занять около двух минут. Страница обновится сама.`
+              : "Сайт проверяется, обычно это занимает меньше минуты. Страница обновится сама."}
+          </Banner>
+        )}
         {data.status === "failed" && <Banner kind="crit">{data.error?.message ?? "Не удалось проверить сайт."} Запустите проверку заново на echo-ai.tech и привяжите новый отчет.</Banner>}
         {data.site_status && SITE_NOTE[data.site_status] && <Banner kind="warn">{SITE_NOTE[data.site_status]}</Banner>}
         {totals && (
@@ -245,6 +377,8 @@ export function AuditReport() {
             <p className="small muted">«Нет данных» значит, что проверить не удалось (например, сайт закрыт от проверки или счетчик подключен через тег-менеджер). Это не оценка «все хорошо» и не «все плохо».</p>
           </section>
         )}
+        {data.summary && <SummaryCard s={data.summary} />}
+        {data.pages && <PagesCard p={data.pages} locked={data.locked} />}
         {data.locked && teaser && (
           <>
             <section className="card stack" aria-labelledby="teaser-h">
@@ -373,6 +507,7 @@ export function AuditPendingClaim() {
       </div>
       <p>
         По ссылке открыт отчет о сайте <b>{info.report.domain_display}</b>
+        <DomainNote domain={info.report.domain} shown={info.report.domain_display} />
         {info.report.checked_at ? ` (проверка от ${fmtDate(info.report.checked_at)})` : ""}.
       </p>
       <p className="small muted">Привязывайте только отчет, который запускали вы или ваша команда: привязанный отчет остается в кабинете. Если вы не проверяли этот сайт, нажмите «Не привязывать».</p>

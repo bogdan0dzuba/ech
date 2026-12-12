@@ -55,12 +55,19 @@ def _totals(row: AuditReport):
     return data.get("totals")
 
 
+def _scores(row: AuditReport):
+    """Оценки SEO и GEO (контракт v2) для списка; None, пока отчет не готов. Оценка по всем проверкам, как в карточке."""
+    if row.status != "done" or not row.result:
+        return None
+    return audit_checks.summary(row.result, row.lead_at is not None)["scores"]
+
+
 def summary(row: AuditReport) -> dict:
     return {
         "id": str(row.id), "domain": row.host, "domain_display": audit_service.display_domain(row.host),
         "status": row.status, "site_status": row.site_status,
         "created_at": audit_service._iso(row.created_at), "checked_at": audit_service._iso(row.checked_at),
-        "claimed_at": audit_service._iso(row.claimed_at), "totals": _totals(row),
+        "claimed_at": audit_service._iso(row.claimed_at), "totals": _totals(row), "scores": _scores(row),
     }
 
 
@@ -152,8 +159,10 @@ def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = De
         return _error(exc)
     unlocked = row.lead_at is not None  # как у публичного PDF: до заявки только открытая треть
     data = audit_checks.full(row.result) if unlocked else audit_checks.preview(row.result)
+    # контракт v2 (решение 71): оценки и страницы в PDF те же, что у публичного PDF этого отчета
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at),
-                               row.site_status, data, unlocked)
+                               row.site_status, data, unlocked, summary=audit_checks.summary(row.result, unlocked),
+                               pages=audit_checks.pages(row.result, unlocked))
     return Response(content, media_type="application/pdf", headers={
         "Content-Disposition": 'attachment; filename="echo-ai-audit-%s.pdf"' % row.host,
         "X-Content-Type-Options": "nosniff"})

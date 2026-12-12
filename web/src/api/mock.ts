@@ -230,11 +230,25 @@ function mockAuditReport(unlocked: boolean): AuditReportDetail {
     id: unlocked ? "r2" : "r1", domain: "ventprom.example", domain_display: "ventprom.example", status: "done", site_status: "ok",
     created_at: "2026-12-10T09:00:00Z", checked_at: "2026-12-10T09:00:20Z", claimed_at: null, error: null,
     locked: !unlocked, lead: { open: true },
+    summary: {
+      scores: { seo: { value: 72, basis: "site+pages", explain: ["Проверок сайта с данными: 3 из 4, проблем: 2 (снижение на 21)", "Проверено страниц: 30, видов проблем на страницах: 2 (снижение на 7, не больше 40)", "Проверки без данных в оценку не входят"] }, geo: { value: null, basis: null, explain: ["Нет данных: проверок GEO с данными меньше трех"] } },
+      counts: { errors: 3, warnings: 2, info: 0 },
+      top_problems: [{ id: "robots", title: "robots.txt", severity: "error" }, { id: "sitemap", title: "Карта сайта", severity: "warning" }],
+      note: "Оценка Echo AI по перечню проверок, не оценка Google или Яндекса и не прогноз позиций в поиске",
+      final: true,
+    },
+    pages: {
+      status: "ok", reason: null, stop: null, scope: unlocked ? "all" : "first_10", checked: unlocked ? 30 : 10, total: 30, partial: false,
+      issues: unlocked
+        ? [{ id: "no_title", title: "Нет title", severity: "error", count: 3, of: 30, pages: ["/catalog/", "/about/", "/contacts/"], fix: "Добавьте тег title длиной 30-60 знаков." }, { id: "no_alt", title: "У картинок нет alt", severity: "warning", count: 12, of: 30, pages: ["/catalog/"], fix: "Опишите картинки в атрибуте alt." }]
+        : [{ id: "no_title", title: "Нет title", severity: "error", count: 1, of: 10 }],
+    },
+    progress: null,
     preview: unlocked ? null : { checks: teaser, totals: { ...totals, shown: 3, hidden: 1 } },
     full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
   };
 }
-const auditSummary = ({ error: _e, full, preview, locked: _l, lead: _ld, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: (full ?? preview)?.totals ?? null });
+const auditSummary = ({ error: _e, full, preview, summary, pages: _pg, progress: _pr, locked: _l, lead: _ld, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: (full ?? preview)?.totals ?? null, scores: summary?.scores ?? null });
 
 function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
   if (scenario === "fresh" || scenario === "empty") return [];

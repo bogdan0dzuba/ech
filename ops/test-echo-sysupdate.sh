@@ -119,7 +119,7 @@ bundle() {
   cp -a "$repo/ops" "$stage/ops"
   (cd "$stage" && for e in "$@"; do eval "$e"; done)
   printf 'commit=%s\ncommit_time=%s\n' "$(printf "$c%.0s" {1..40})" "$t" > "$stage/ops/BUILD"
-  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/echo-ctl ops/Caddyfile \
+  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/echo-ctl ops/echo-backup ops/Caddyfile \
     ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer)
   install -m 600 -o echo-deploy -g echo-deploy "$S/$name.tar" /home/echo-deploy/sysupdate/echo-ops.tar
   mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})" "${BMODE:-apply}"
@@ -156,6 +156,7 @@ bundle v2 b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl'
 ctl sysupdate-apply
 chk '[[ $rc == 0 ]] && grep -q "ГОТОВО" "$ST/out"' "apply rc=0, ГОТОВО"
 chk 'tail -1 /opt/echo/bin/echo-ctl | grep -q "# v2"' "echo-ctl из архива установлен"
+chk 'cmp -s "$repo/ops/echo-backup" /opt/echo/bin/echo-backup && [[ "$(stat -c %U:%a /opt/echo/bin/echo-backup)" == root:755 ]]' "echo-backup из архива установлен (Issue 18: protect-check доходит до сервера)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка примененного коммита"
 chk '[[ ! -e /var/backups/echo-sysupdate/*/in/token ]] 2>/dev/null; ! ls /var/backups/echo-sysupdate/*/in/token >/dev/null 2>&1' "копия токена удалена после применения"
 chk 'grep -q "проверено: коммит bbbb" /var/log/echo/sysupdate.log' "журнал на сервере"

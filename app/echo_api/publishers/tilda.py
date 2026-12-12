@@ -49,6 +49,12 @@ class InterfaceChanged(DriverError):
     """Не нашли элемент интерфейса Тильды, который ждали: интерфейс изменился или страница другая."""
 
 
+class FeedIncomplete(DriverError):
+    """Список потока не удалось прочитать до конца (большой блог, подгрузка не закончилась в срок). Интерфейс не менялся, поэтому
+    общий флаг остановки не ставится: `failed` этой статьи и оповещение, остальные клиенты публикуются. «Записи нет» отсюда
+    делать нельзя (путь к дублю)."""
+
+
 CALL_BUDGET_S = 120.0  # общий предел одного вызова (ARCHITECTURE.md, правило 3 публикации без дублей)
 COMMIT_RESERVE_S = 40.0  # до необратимой кнопки должно остаться время на ожидание итога и сверку списка
 
@@ -250,6 +256,10 @@ class TildaPublisher:
                     return self._fail(article, "post_already_exists", Status.UNKNOWN)
                 driver.import_csv(path, commit)
                 after = self._classify(article, driver.list_posts())
+            except FeedIncomplete:
+                if committed:
+                    return self._fail(article, "feed_incomplete_after_commit", Status.UNKNOWN)
+                return self._fail(article, "feed_incomplete", Status.FAILED)
             except (SessionExpired, InterfaceChanged) as e:
                 reason = "session_expired" if isinstance(e, SessionExpired) else "interface_changed"
                 if committed:

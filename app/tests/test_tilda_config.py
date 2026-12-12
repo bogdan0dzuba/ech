@@ -27,7 +27,7 @@ def _env(monkeypatch, tmp_path):
     d = tmp_path / "tilda"
     monkeypatch.setenv("TILDA_STORAGE_STATE", str(d / "session.enc"))
     monkeypatch.setenv("TILDA_ACCOUNT_LOCK", str(d / "account.lock"))
-    monkeypatch.setenv("TILDA_HALT_FLAG", str(d / "halt.flag"))
+    monkeypatch.setenv("TILDA_HALT_FLAG", str(tmp_path / "state" / "halt.flag"))
     monkeypatch.delenv("TILDA_CHROMIUM", raising=False)
 
 
@@ -144,7 +144,7 @@ def test_load_account_key_problems_and_no_values_in_message(monkeypatch):
 def test_check_accounts_same_name_same_paths_ok_and_conflicts_refused(tmp_path):
     a = load_account()
     check_accounts([a, a, load_account()])  # один и тот же набор: все проекты одной учетки делят файлы
-    other_lock = type(a)(a.name, a.session_path, tmp_path / "other.lock", a.halt_path)
+    other_lock = type(a)(a.name, a.session_path, tmp_path / "other" / "other.lock", a.halt_path)
     with pytest.raises(TildaConfigError, match="разные файл сессии, блокировка или флаг"):
         check_accounts([a, other_lock])
     second = type(a)("second", tmp_path / "x.enc", a.lock_path, tmp_path / "x.halt")
@@ -155,12 +155,14 @@ def test_check_accounts_same_name_same_paths_ok_and_conflicts_refused(tmp_path):
 
 
 @pytest.mark.parametrize("project,url,ok", [
-    ("123", "https://project123.tilda.ws/feed?projectid=123", True),
+    ("123", "https://tilda.cc/projects/feeds/?projectid=123", True),
     ("123", "http://127.0.0.1:8000/feed?projectid=123", True),
-    ("123", "http://tilda.example/feed?projectid=123", False),  # не https и не локальный макет
-    ("123", "https://t.example/feed?projectid=124", False),
-    ("123", "https://t.example/feed", False),
-    ("12a", "https://t.example/feed?projectid=12a", False),
+    ("123", "http://tilda.cc/feed?projectid=123", False),  # не https и не локальный макет
+    ("123", "https://evil.example/?projectid=123", False),  # не хост админки Тильды
+    ("١٢٣", "https://tilda.cc/?projectid=١٢٣", False),  # не ASCII-цифры
+    ("123", "https://tilda.cc/feed?projectid=124", False),
+    ("123", "https://tilda.cc/feed", False),
+    ("12a", "https://tilda.cc/feed?projectid=12a", False),
     ("123", "javascript:alert(1)", False),
 ])
 def test_check_project(project, url, ok):
@@ -175,10 +177,39 @@ def test_factory_conflicting_feed_for_same_project_refused():
     from echo_api.publishing.channels import TildaChannelFactory
 
     f = TildaChannelFactory(load_account(), lambda m: None)
-    f.channel("5", "https://a.example/feed?projectid=5")
-    f.channel("5", "https://a.example/feed?projectid=5")  # то же самое: можно
+    f.channel("5", "https://tilda.cc/feed?projectid=5", "client-a")
+    f.channel("5", "https://tilda.cc/feed?projectid=5", "client-a")  # то же самое: можно
+    with pytest.raises(TildaConfigError, match="другим адресом"):
+        f.channel("5", "https://tilda.ru/feed?projectid=5", "client-a")
+
+
+def test_factory_one_project_for_two_clients_refused(tmp_path):
+    """Н2 приемки PR 279: опечатка в подключении клиента Б не отправляет его статьи в блог клиента А."""
+    from echo_api.publishing.channels import TildaChannelFactory
+
+    f = TildaChannelFactory(load_account(), lambda m: None)
+    f.channel("5", "https://tilda.cc/feed?projectid=5", "client-a")
+    with pytest.raises(TildaConfigError, match="другого клиента"):
+        f.channel("5", "https://tilda.cc/feed?projectid=5", "client-b")
+    with pytest.raises(TildaConfigError, match="client_id"):
+        f.channel("6", "https://tilda.cc/feed?projectid=6", None)
+    f.channel("6", "https://tilda.cc/feed?projectid=6", "client-b")  # другой проект другого клиента: можно
+
+
+def test_extra_feed_hosts_from_env(monkeypatch):
+    url = "https://admin.tilda.example/feed?projectid=7"
     with pytest.raises(TildaConfigError):
-        f.channel("5", "https://b.example/feed?projectid=5")
+        check_project("7", url)
+    monkeypatch.setenv("TILDA_FEED_HOSTS", "admin.tilda.example, other.example")
+    check_project("7", url)
+
+
+def test_halt_flag_must_not_share_directory_with_lock(monkeypatch, tmp_path):
+    """Н4: сломанный каталог блокировки не лишает возможности поставить флаг (иначе оповещение на каждом запуске)."""
+    d = tmp_path / "tilda"
+    monkeypatch.setenv("TILDA_HALT_FLAG", str(d / "halt.flag"))
+    with pytest.raises(TildaConfigError, match="другом каталоге"):
+        load_account()
 
 
 def test_factory_from_env_requires_valid_config(monkeypatch):
@@ -472,6 +503,8 @@ def test_cli_login_busy_gives_hint_not_traceback(monkeypatch, capsys):
         raise AccountBusy("x")
 
     monkeypatch.setenv("TILDA_LOGIN_URL", "https://tilda.ru/login/")
+    monkeypatch.setenv("TILDA_FEED_URL", "https://tilda.cc/projects/feeds/?projectid=1")
+    monkeypatch.setenv("TILDA_PROJECT_ID", "1")
     monkeypatch.setattr(tb, "interactive_login", busy)
     assert cli.main(["login"]) == 1
     assert "занята" in capsys.readouterr().err

@@ -12,8 +12,13 @@
   TILDA_SESSION_KEY    отдельный ключ шифрования сессии (32 байта base64url), НЕ равен TOKEN_ENC_KEY
   TILDA_SESSION_KEY_PREV (необязательно, при смене ключа)
   TILDA_CHROMIUM       (необязательно) абсолютный путь к Chromium
+  TILDA_FEED_HOSTS     (необязательно) дополнительные хосты админки потока через запятую; по умолчанию tilda.cc и tilda.ru
+                       (хосты не проверены вживую: нет данных до проверки на тестовом проекте)
+Флаг остановки лежит в ДРУГОМ каталоге, чем блокировка: сломанный каталог блокировки не должен лишать нас возможности
+поставить флаг (иначе оповещение уходило бы на каждом запуске таймера).
 """
 import os
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +71,8 @@ def load_account() -> TildaAccount:
     paths = [p for p in (session, lock, halt) if p is not None]
     if len(set(paths)) != len(paths):
         problems.append("TILDA_STORAGE_STATE, TILDA_ACCOUNT_LOCK и TILDA_HALT_FLAG должны быть разными файлами")
+    if lock is not None and halt is not None and lock.parent == halt.parent:
+        problems.append("TILDA_HALT_FLAG должен лежать в другом каталоге, чем TILDA_ACCOUNT_LOCK")
     try:
         crypto._named_key(ts.KEY_ENV)
     except crypto.KeyUnavailable:
@@ -101,13 +108,25 @@ def check_accounts(accounts: Iterable[TildaAccount]) -> None:
                 raise TildaConfigError("учетки «%s» и «%s» делят один путь (сессия, блокировка или флаг)" % (owner_of[p], a.name))
 
 
+DEFAULT_FEED_HOSTS = ("tilda.cc", "tilda.ru")
+
+
+def feed_hosts() -> tuple[str, ...]:
+    extra = tuple(h.strip().lower() for h in os.environ.get("TILDA_FEED_HOSTS", "").split(",") if h.strip())
+    return DEFAULT_FEED_HOSTS + extra
+
+
 def check_project(project_id: str, feed_url: str) -> None:
-    """Адрес потока ведет на https (на 127.0.0.1 для проверки на макете допускается http) и содержит projectid, равный project_id."""
-    if not str(project_id).isdigit():
-        raise TildaConfigError("project_id Тильды: только цифры")
+    """Адрес потока ведет на https-хост админки Тильды (tilda.cc, tilda.ru, TILDA_FEED_HOSTS; на 127.0.0.1 для проверки на
+    макете допускается http) и содержит projectid, равный project_id (только ASCII-цифры)."""
+    if not re.fullmatch(r"[0-9]{1,12}", str(project_id)):
+        raise TildaConfigError("project_id Тильды: только цифры 0-9")
     u = urlsplit(feed_url)
-    loopback = u.hostname in ("127.0.0.1", "localhost")
-    if not u.hostname or (u.scheme != "https" and not (u.scheme == "http" and loopback)):
+    host = (u.hostname or "").lower()
+    loopback = host in ("127.0.0.1", "localhost")
+    if not host or (u.scheme != "https" and not (u.scheme == "http" and loopback)):
         raise TildaConfigError("адрес потока Тильды: нужен https")
+    if not loopback and host not in feed_hosts():
+        raise TildaConfigError("адрес потока Тильды: хост не из списка админки Тильды (tilda.cc, tilda.ru, TILDA_FEED_HOSTS)")
     if parse_qs(u.query).get("projectid", [None])[0] != str(project_id):
         raise TildaConfigError("адрес потока Тильды: projectid не равен project_id")

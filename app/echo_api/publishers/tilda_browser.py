@@ -7,13 +7,25 @@
 Открытого storage_state на диске нет: Playwright получает словарь из памяти. Блокировку учетки держит вызывающий (TildaPublisher).
 Логин и пароль в скрипте не используются: вход делает человек командой `login` (почта, код, капча), робот их не проходит.
 """
+import os
 import re
 import select
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
-from .tilda import Budget, BudgetExceeded, DriverError, InterfaceChanged, PostRef, SessionExpired, SetupError
+from .tilda import (
+    Budget,
+    BudgetExceeded,
+    DriverError,
+    FeedIncomplete,
+    InterfaceChanged,
+    PostRef,
+    SessionExpired,
+    SetupError,
+)
 from .tilda_session import SessionFileError, read_state, write_state
 
 LABELS = {
@@ -29,8 +41,40 @@ LOGIN_URL_PART = re.compile(r"/(login|signin)", re.I)
 STEP_TIMEOUT_MS = 20_000
 DONE_TIMEOUT_MS = 60_000  # ожидание итога импорта; всегда урезается остатком общего предела вызова (Budget)
 LAUNCH_TIMEOUT_MS = 30_000
-SCROLL_MAX_S = 15.0  # прокрутка списка не дольше (и не дольше остатка предела)
+SCROLL_MAX_S = 30.0  # прокрутка списка не дольше (и не дольше остатка предела)
+CLOSE_TIMEOUT_S = 10.0  # закрытие (запись сессии, браузер, Playwright) не входит в предел вызова, но ограничено отдельно
 LOGIN_TIMEOUT_S = 15 * 60  # login не держит учетку дольше: публикации не должны стоять молча (Issue 243, п. 3)
+
+
+def _verify_list_url(resp, page_url: str, feed_url: str, project_id: str) -> None:
+    """Страница после перехода это список НАШЕГО потока: код 200, не страница входа, тот же сайт, projectid равен ожидаемому.
+    Общая проверка драйвера и входа человеком (login): запись сессии только с подтвержденного списка."""
+    from urllib.parse import parse_qs, urlsplit
+
+    now, want = urlsplit(page_url), urlsplit(feed_url)
+    if resp is None or not resp.ok:
+        raise InterfaceChanged(f"http_{resp.status if resp else 'none'}")
+    if LOGIN_URL_PART.search(now.path) or now.netloc != want.netloc:
+        raise SessionExpired("страница входа или другой сайт")
+    if parse_qs(now.query).get("projectid", [None])[0] != project_id:
+        raise InterfaceChanged("wrong_project")  # учетка соавтора одна на всех клиентов: чужой блог не трогаем
+
+
+def _bounded(seconds: float, fn):
+    """Вызывает fn не дольше seconds (SIGALRM, только в главном потоке; иначе без ограничения). Превышение: TimeoutError."""
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "setitimer"):
+        return fn()
+
+    def on_alarm(signum, frame):
+        raise TimeoutError("close_timeout")
+
+    old = signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        return fn()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 class PlaywrightTildaDriver:
@@ -82,8 +126,6 @@ class PlaywrightTildaDriver:
     def _open_list(self) -> None:
         """Открывает список потока и ПОЛОЖИТЕЛЬНО подтверждает, что это он: код 200, тот же сайт, наш проект, кнопка «Ещё».
         Любая другая страница (вход по другому адресу, 503, чужой проект) не дает пустой список, а останавливает работу."""
-        from urllib.parse import parse_qs, urlsplit
-
         from playwright.sync_api import TimeoutError as PwTimeout
 
         ms = self._step_ms()
@@ -93,13 +135,7 @@ class PlaywrightTildaDriver:
             if ms < STEP_TIMEOUT_MS:  # остановил общий предел, а не сайт
                 raise BudgetExceeded("open_feed") from None
             raise
-        now, want = urlsplit(self._page.url), urlsplit(self._feed_url)
-        if resp is None or not resp.ok:
-            raise InterfaceChanged(f"http_{resp.status if resp else 'none'}")
-        if LOGIN_URL_PART.search(now.path) or now.netloc != want.netloc:
-            raise SessionExpired("страница входа или другой сайт")
-        if parse_qs(now.query).get("projectid", [None])[0] != self._project_id:
-            raise InterfaceChanged("wrong_project")  # учетка соавтора одна на всех клиентов: чужой блог не трогаем
+        _verify_list_url(resp, self._page.url, self._feed_url, self._project_id)
         self._need(self._page.get_by_text(LABELS["more"]), "feed_marker")
 
     def open_feed(self) -> None:
@@ -115,7 +151,7 @@ class PlaywrightTildaDriver:
             seen.setdefault(href, PostRef(url=href, title=(a.inner_text() or "").strip()))
         return list(seen.values())
 
-    def _scroll_to_end(self, max_rounds: int = 30) -> None:
+    def _scroll_to_end(self, max_rounds: int = 60) -> None:
         count = -1
         started = time.monotonic()
         for _ in range(max_rounds):
@@ -125,11 +161,11 @@ class PlaywrightTildaDriver:
                 return
             if time.monotonic() - started > SCROLL_MAX_S:
                 # список мог не догрузиться: «записи нет» отсюда делать нельзя (путь к дублю)
-                raise InterfaceChanged("scroll_not_finished")
+                raise FeedIncomplete("scroll_not_finished")
             count = now
             self._page.mouse.wheel(0, 100_000)
             self._page.wait_for_timeout(min(500, self._step_ms()))
-        raise InterfaceChanged("scroll_not_finished")  # раунды кончились, а список все растет: не считаем его полным
+        raise FeedIncomplete("scroll_not_finished")  # раунды кончились, а список все растет: не считаем его полным
 
     def import_csv(self, path: Path, commit_callback) -> None:
         p = self._page
@@ -160,17 +196,24 @@ class PlaywrightTildaDriver:
 
     session_save_error: str | None = None  # тип ошибки сохранения сессии, без текста
 
+    def _save_and_close_browser(self) -> None:
+        try:  # обновленные куки сессии сохраняем (зашифрованно), иначе вход слетает раньше срока
+            write_state(self._storage_state, self._ctx.storage_state())
+        except Exception as e:  # содержимое исключения не берем: в нем может быть путь или часть сессии
+            self.session_save_error = type(e).__name__
+        self._browser.close()
+
     def close(self) -> None:
+        """Закрытие не входит в общий предел вызова, но каждое из двух действий ограничено CLOSE_TIMEOUT_S: зависший браузер
+        не держит учетку бесконечно. Сбой закрытия итог вызова не меняет."""
         try:
-            try:  # обновленные куки сессии сохраняем (зашифрованно), иначе вход слетает раньше срока
-                write_state(self._storage_state, self._ctx.storage_state())
-            except Exception as e:  # содержимое исключения не берем: в нем может быть путь или часть сессии
-                self.session_save_error = type(e).__name__
-            self._browser.close()
+            _bounded(CLOSE_TIMEOUT_S, self._save_and_close_browser)
+        except Exception as e:
+            self.session_save_error = self.session_save_error or type(e).__name__
+        try:
+            _bounded(CLOSE_TIMEOUT_S, self._pw.stop)
         except Exception:
             pass
-        finally:
-            self._pw.stop()
 
 
 class LoginError(Exception):
@@ -178,31 +221,61 @@ class LoginError(Exception):
 
 
 def wait_for_enter(prompt: str, timeout_s: float) -> bool:
-    """Ждет Enter не дольше timeout_s. True: человек подтвердил; False: время вышло или ввод закрыт."""
+    """Ждет Enter не дольше timeout_s (общий срок, а не на строку). True: человек подтвердил полной строкой; False: время вышло,
+    ввод закрыт или не файл. Читает порциями os.read: неполная строка без перевода не держит чтение дольше срока."""
     print(prompt, end="", flush=True)
     try:
-        ready, _, _ = select.select([sys.stdin], [], [], timeout_s)
-    except (OSError, ValueError):
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
         return False
-    return bool(ready) and sys.stdin.readline() != ""  # пустая строка без перевода: конец ввода, не подтверждение
+    end = time.monotonic() + timeout_s
+    buf = b""
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        try:
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                return False
+            chunk = os.read(fd, 1024)
+        except (OSError, ValueError):
+            return False
+        if not chunk:
+            return False  # конец ввода без Enter не подтверждение
+        buf = (buf + chunk)[-4096:]
+        if b"\n" in buf:
+            return True
 
 
 def interactive_login(login_url: str, storage_state: Path, lock, executable_path: str | None = None, *,
-                      wait=wait_for_enter, timeout_s: float = LOGIN_TIMEOUT_S, headless: bool = False) -> None:
+                      feed_url: str, project_id: str, wait=wait_for_enter, timeout_s: float = LOGIN_TIMEOUT_S,
+                      headless: bool = False) -> None:
     """Открывает окно браузера: человек сам входит (почта, код, капча), затем нажимает Enter в консоли. Пароль скрипт не видит.
 
     Пока человек входит, учетка занята (публикации стоят): ждем не дольше timeout_s (15 минут), потом закрываем окно и
-    отпускаем учетку БЕЗ записи сессии. Без куки записывать нечего: тоже отказ. lock: вызов, дающий AccountLock(wait_s=...)."""
+    отпускаем учетку БЕЗ записи сессии. Перед записью окно открывает список потока тестового проекта (feed_url, project_id):
+    не список (страница входа, чужой сайт, чужой проект, нет кнопки «Ещё») или нет куки это отказ, рабочий файл сессии не
+    меняется (иначе Enter без входа заменил бы рабочую сессию гостевой). lock: вызов, дающий AccountLock(wait_s=...)."""
+    from playwright.sync_api import TimeoutError as PwTimeout
     from playwright.sync_api import sync_playwright
 
     with lock(), sync_playwright() as pw:
         browser = pw.chromium.launch(headless=headless, executable_path=executable_path, timeout=LAUNCH_TIMEOUT_MS)
         try:
             ctx = browser.new_context()
-            ctx.new_page().goto(login_url)
+            page = ctx.new_page()
+            page.goto(login_url)
             if not wait("Войдите в Тильду учеткой Echo AI, затем нажмите Enter здесь (ждем до %d мин): " % (timeout_s // 60),
                         timeout_s):
                 raise LoginError("вход не подтвержден за %d мин: окно закрыто, сессия не записана" % (timeout_s // 60))
+            try:
+                resp = page.goto(feed_url, wait_until="domcontentloaded", timeout=STEP_TIMEOUT_MS)
+                _verify_list_url(resp, page.url, feed_url, project_id)
+                page.get_by_text(LABELS["more"]).first.wait_for(state="visible", timeout=STEP_TIMEOUT_MS)
+            except (DriverError, PwTimeout) as e:
+                raise LoginError("вход не подтвержден: открыт не список потока (%s); окно закрыто, сессия не записана"
+                                 % type(e).__name__) from None
             state = ctx.storage_state()
             if not state.get("cookies"):
                 raise LoginError("в браузере нет куки: вход не выполнен, сессия не записана")

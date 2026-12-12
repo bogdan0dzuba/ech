@@ -40,6 +40,7 @@ class FakeTilda:
         self.status = 200  # 503 и т.п. вместо страницы
         self.writes = 0
         self.fail_after_write = False  # ответ /write обрывается после записи
+        self.set_cookie = True  # страницы выдают куки сессии; False: «вошли без куки»
         self.delay_s = 0.0  # страницы отвечают с задержкой (проверка общего предела времени)
         self.write_delay_s = 0.0  # запись «Начать запись данных» отвечает с задержкой после приема данных
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -80,7 +81,8 @@ class FakeTilda:
                     body = (PAGE % {"posts": posts, "selects": selects, "start": start}).encode()
                 self.send_response(outer.status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Set-Cookie", "sid=fake-session; Path=/")  # вход «состоялся»: в сессии есть куки
+                if outer.set_cookie:
+                    self.send_header("Set-Cookie", "sid=fake-session; Path=/")  # вход «состоялся»: в сессии есть куки
                 self.end_headers()
                 self.wfile.write(body)
 

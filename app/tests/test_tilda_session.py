@@ -247,7 +247,7 @@ def _account_env(monkeypatch, tmp_path):
     d = tmp_path / "tilda"
     monkeypatch.setenv("TILDA_STORAGE_STATE", str(d / "session.enc"))
     monkeypatch.setenv("TILDA_ACCOUNT_LOCK", str(d / "account.lock"))
-    monkeypatch.setenv("TILDA_HALT_FLAG", str(d / "halt.flag"))
+    monkeypatch.setenv("TILDA_HALT_FLAG", str(tmp_path / "state" / "halt.flag"))
     return d
 
 
@@ -266,8 +266,8 @@ def test_all_projects_of_one_account_share_one_lock_and_session(tmp_path, monkey
 
     _account_env(monkeypatch, tmp_path)
     f = TildaChannelFactory(load_account(), lambda m: None)
-    a = f.channel("111", "https://project111.tilda.ws/feed?projectid=111")
-    b = f.channel("222", "https://project222.tilda.ws/feed?projectid=222")
+    a = f.channel("111", "https://tilda.cc/projects/feeds/?projectid=111", "client-a")
+    b = f.channel("222", "https://tilda.cc/projects/feeds/?projectid=222", "client-b")
     la, lb = a._lock(), b._lock()
     assert la.path == lb.path
     with la:

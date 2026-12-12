@@ -1,5 +1,8 @@
 """Тильда: общий предел 2 минуты на вызов и вторая защита по sha256 (Issue #125). Без Playwright: идут и в CI."""
 import hashlib
+import os
+import sys
+import time
 
 import pytest
 
@@ -208,3 +211,141 @@ def test_channel_reconcile_driver_errors_become_reconcile_error(tmp_path):
                     published_on="2026-12-10")
     with pytest.raises(ReconcileError, match="BudgetExceeded"):
         ch.reconcile(item, attempt_started_at=None, now=None)
+
+
+# --- находки приемки «сломай» PR 279 ---------------------------------------------------------------------------------
+def test_feed_incomplete_fails_this_article_without_halting_the_account(tmp_path):
+    """Н3: большой блог одного клиента не ставит общий флаг остановки: failed этой статьи и оповещение."""
+    from echo_api.publishers.tilda import FeedIncomplete
+
+    class Drv:
+        def open_feed(self):
+            pass
+
+        def list_posts(self):
+            raise FeedIncomplete("scroll_not_finished")
+
+        def close(self):
+            pass
+
+    notes = []
+    halt = HaltFlag(tmp_path / "halt")
+    lock = lambda: AccountLock(tmp_path / "acc.lock")  # noqa: E731
+    r = TildaPublisher(lambda: Drv(), halt, notes.append, lock).publish(ART)
+    assert r.status is Status.FAILED and r.reason == "feed_incomplete" and r.needs_human and len(notes) == 1
+    assert not halt.is_set()
+
+
+def test_feed_incomplete_after_commit_is_unknown_not_halting(tmp_path):
+    from echo_api.publishers.tilda import FeedIncomplete
+
+    class Drv:
+        calls = 0
+
+        def open_feed(self):
+            pass
+
+        def list_posts(self):
+            type(self).calls += 1
+            if type(self).calls == 2:  # список после записи не дочитан
+                raise FeedIncomplete("scroll_not_finished")
+            return []
+
+        def import_csv(self, path, commit_callback):
+            commit_callback()
+
+        def close(self):
+            pass
+
+    halt = HaltFlag(tmp_path / "halt")
+    lock = lambda: AccountLock(tmp_path / "acc.lock")  # noqa: E731
+    r = TildaPublisher(lambda: Drv(), halt, lambda m: None, lock).publish(ART)
+    assert r.status is Status.UNKNOWN and r.reason == "feed_incomplete_after_commit" and not halt.is_set()
+
+
+class _Loc:
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        self.page.n += 7  # ленивая подгрузка: каждый раз есть еще записи
+        return self.page.n
+
+
+class _Mouse:
+    def wheel(self, *a):
+        pass
+
+
+class _Page:
+    n = 0
+    mouse = _Mouse()
+
+    def locator(self, _sel):
+        return _Loc(self)
+
+    def wait_for_timeout(self, _ms):
+        pass
+
+    def set_default_timeout(self, _ms):
+        pass
+
+
+def test_endless_scroll_raises_feed_incomplete_not_interface_changed():
+    from echo_api.publishers.tilda import FeedIncomplete, InterfaceChanged
+    from echo_api.publishers.tilda_browser import PlaywrightTildaDriver
+
+    drv = object.__new__(PlaywrightTildaDriver)
+    drv._page, drv._budget = _Page(), Budget()
+    with pytest.raises(FeedIncomplete) as e:
+        drv._scroll_to_end()
+    assert not isinstance(e.value, InterfaceChanged)
+
+
+def test_close_is_bounded_and_keeps_going(monkeypatch):
+    """Н7: зависшее закрытие браузера не держит учетку: каждое действие закрытия ограничено."""
+    from echo_api.publishers import tilda_browser as tb
+
+    monkeypatch.setattr(tb, "CLOSE_TIMEOUT_S", 0.3)
+
+    class Hang:
+        def close(self):
+            time.sleep(5)
+
+        def stop(self):
+            time.sleep(5)
+
+        def storage_state(self):
+            return {"cookies": [], "origins": []}
+
+    drv = object.__new__(tb.PlaywrightTildaDriver)
+    drv._browser, drv._pw, drv._ctx, drv._storage_state = Hang(), Hang(), Hang(), "/nonexistent/x"
+    t0 = time.monotonic()
+    drv.close()
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_wait_for_enter_partial_line_does_not_hold_past_timeout(monkeypatch):
+    """Н6: неполная строка без перевода в трубе не держит ожидание дольше срока."""
+    import io
+
+    from echo_api.publishers.tilda_browser import wait_for_enter
+
+    r, w = os.pipe()
+    os.write(w, b"abc")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.FileIO(r, "r")))
+    t0 = time.monotonic()
+    assert wait_for_enter("", 0.4) is False
+    assert time.monotonic() - t0 < 1.5
+    os.write(w, b"def\n")
+    assert wait_for_enter("", 1.0) is True  # а полная строка подтверждает
+    os.close(w)
+
+
+def test_wait_for_enter_without_fileno_is_not_confirmation(monkeypatch):
+    import io
+
+    from echo_api.publishers.tilda_browser import wait_for_enter
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    assert wait_for_enter("", 0.1) is False

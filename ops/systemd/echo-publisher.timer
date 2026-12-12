@@ -1,12 +1,13 @@
 # Раз в 5 минут, без пачек: суточный предел и пауза клиента проверяет сам публикатор (publisher.py).
-# Не Persistent: пропущенные во время простоя запуски не догоняются пачкой.
+# Не Persistent: пропущенные во время простоя запуски не догоняются пачкой. OnCalendar, а не OnUnitActiveSec: при остановленном API
+# (условие запуска не выполнено) отсчет от последнего запуска не теряется, после api-start таймер срабатывает на ближайшей границе.
 [Unit]
 Description=Echo AI: публикатор статей каждые 5 минут
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=5min
+OnCalendar=*:0/5
 RandomizedDelaySec=30s
+Persistent=false
 
 [Install]
 WantedBy=timers.target

@@ -13,7 +13,7 @@
 | `ops/echo-backup.service/.timer` | ежедневно 02:30, после копии проверка хранилища |
 | `ops/launch-setup.sh` | разовый запуск владельцем от root: пакеты age и rclone, скрипты (в том числе `deploy-switch` из репозитория), unit-файлы, sudo, настройка S3 (ключи скрытым вводом), проверка круга копия-восстановление, TOKEN_ENC_KEY, логин владельца. Оба ключа показываются один раз и подтверждаются обратным вводом; до подтверждения ничего не остается (прерывание убирает все следы) |
 | `ops/check-api.sh`, правка `deploy.yml` | релиз несет `api/` (код и wheelhouse; если окружение python с тем же хэшем requirements.lock уже есть на сервере, wheelhouse уходит пустым, `deploy.yml` шаг «Загрузить релиз», при любом сбое проверки уходит полный), выкат кладет окружение; если API уже работает, перед переключением идут копия и миграции, после переключения проверяется версия в `/health`, при сбое откат |
-| `.github/workflows/launch-api.yml` | действия: status, backup-run, backup-verify, install-api, sync-env, set-public (только ECHO_SIGNUP), migrate, start-api, verify-api, import-content |
+| `.github/workflows/launch-api.yml` | действия: status, backup-run, backup-verify, install-api, sync-env, publisher-init (секрет ключа повтора публикатора, один раз), set-public (только ECHO_SIGNUP), migrate, start-api, verify-api, import-content |
 | `server-verify.yml` | после запуска проверяет права ключей, таймер, отметку восстановления, чистоту `api.env`, миграции на head |
 
 ## Порядок запуска

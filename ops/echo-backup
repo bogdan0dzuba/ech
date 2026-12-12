@@ -140,12 +140,16 @@ case "$cmd" in
     # Каталог живой: tar может сообщить «файл изменился при чтении» (код 1), это не сбой копии; код 2 и больше или сбой age это сбой.
     # Секрет ключа повтора публикатора (ECHO_MARKER_SECRET, решение 39) лежит в /etc/echo/publisher.env и входит в ту же зашифрованную
     # копию отдельным членом publisher.env (его создает echo-ctl publisher-init); без него опубликованные посты не опознать после восстановления.
-    extra=()
+    extra=(); stage=""
     if [[ -e "$SECRET_DIR/publisher.env" || -L "$SECRET_DIR/publisher.env" ]]; then
       [[ -f "$SECRET_DIR/publisher.env" && ! -L "$SECRET_DIR/publisher.env" && ! -L "$SECRET_DIR" ]] || die "$SECRET_DIR/publisher.env является симлинком или не файлом"
-      extra=(-C "$SECRET_DIR" publisher.env)
+      # Копия идет через обычный файл в закрытом каталоге root: подмена между проверкой и tar не положит в архив симлинк вместо секрета
+      stage=$(mktemp -d "$DIR/.stage.XXXXXX")
+      cat -- "$SECRET_DIR/publisher.env" > "$stage/publisher.env" && [[ -s "$stage/publisher.env" && ! -L "$stage/publisher.env" ]] || { rm -rf -- "$stage"; die "publisher.env не прочитан"; }
+      extra=(-C "$stage" publisher.env)
     fi
     set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" "${extra[@]}" | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
+    [[ -z "$stage" ]] || rm -rf -- "$stage"
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"

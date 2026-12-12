@@ -42,4 +42,5 @@ done
 grep -qxF 'root:echo 640 api-public.env: ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST (имя скрыто) (имя скрыто) ' <<< "$out4" || fail "окружение: имена api-public.env"
 grep -qxF 'root:root 600 backup.env: BACKUP_S3_KEY_ID BACKUP_AGE_RECIPIENT ' <<< "$out4" || fail "окружение: имена backup.env"
 grep -qxF 'нет token.env' <<< "$out4" || fail "окружение: строка «нет token.env» потеряна"
+grep -qxF "нет publisher.env" <<< "$(printf "== окружение (только имена)\nнет publisher.env\n== копии\n" | ops/redact-status.sh)" || fail "окружение: строка «нет publisher.env» скрыта"
 echo "redact-status: все проверки прошли"

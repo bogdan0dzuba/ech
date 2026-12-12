@@ -218,6 +218,8 @@ chk '[[ ! -e /etc/sudoers.d/zz-evil && "$(sha256sum < /etc/sudoers.d/echo-deploy
 echo "== 11. автоматика не передает решения владельца и не меняет политику"
 rc=0; bash "$inst/ops/root-apply.sh" --from-sysupdate --enable-token-health > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc != 0 ]] && grep -q "решения владельца" "$ST/out"' "--from-sysupdate с --enable-token-health отвергнут"
+rc=0; bash "$inst/ops/root-apply.sh" --from-sysupdate --enable-publisher > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc != 0 ]] && grep -q "решения владельца" "$ST/out"' "--from-sysupdate с --enable-publisher отвергнут"
 rc=0; bash "$inst/ops/root-apply.sh" --from-sysupdate --replace-trust-policy > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc != 0 ]]' "--from-sysupdate с --replace-trust-policy отвергнут"
 ctl sysupdate-apply extra

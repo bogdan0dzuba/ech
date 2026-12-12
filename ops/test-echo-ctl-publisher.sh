@@ -40,4 +40,13 @@ grep -q 'коротко' "$f" || fail "испорченный файл пере�
 rm "$f"; echo цель > "$T/target"; ln -s "$T/target" "$f"
 ( publisher_init "$T/etc" "$grp" ) >/dev/null 2>&1 && fail "симлинк принят" || true
 [[ "$(cat "$T/target")" == цель ]] || fail "цель симлинка изменена"
+# 6. лишняя строка после верной (systemd возьмет последнюю): файл отвергается
+rm -f "$f"; printf 'ECHO_MARKER_SECRET=%s\nECHO_MARKER_SECRET=short\n' "$sec" > "$f"; chmod 640 "$f"
+( publisher_init "$T/etc" "$grp" ) >/dev/null 2>&1 && fail "файл с лишней строкой принят" || true
+
+# 7. сбой при записи (нет такой группы): временный файл с секретом не остается, publisher.env не создан
+rm -f "$f"
+( publisher_init "$T/etc" "нет_такой_группы_$$" ) >/dev/null 2>&1 && fail "создание с неверной группой прошло" || true
+[[ ! -e "$f" ]] || fail "publisher.env создан при сбое"
+[[ "$(find "$T/etc" -mindepth 1 | wc -l)" == 0 ]] || fail "после сбоя остался временный файл: $(ls -A "$T/etc")"
 echo "OK: publisher-init"

@@ -64,7 +64,9 @@ if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   age -d -i "$T/key" "$fnew" | tar -tf - > "$T/members" || fail "архив файлов не читается (publisher.env)"
   grep -q '^publisher.env$' "$T/members" || fail "publisher.env не вошел в копию файлов"
   age -d -i "$T/key" "$fnew" | tar -xOf - publisher.env | grep -qE '^ECHO_MARKER_SECRET=[A-Za-z0-9_-]{43}$' || fail "в копии publisher.env искажен"
-  ! grep -aq 'ECHO_MARKER_SECRET' "$fnew" || fail "в зашифрованной копии виден открытый текст секрета"
+  secval=$(cut -d= -f2 "$T/etc/publisher.env")
+  ! grep -aqF "$secval" "$fnew" || fail "в зашифрованной копии виден открытый текст секрета"
+  [[ -z "$(find "$T/dir" -maxdepth 1 -name '.stage.*' -print -quit)" ]] || fail "после копии остался промежуточный каталог с секретом"
   mv "$T/etc/publisher.env" "$T/etc/publisher.real"; ln -s "$T/etc/publisher.real" "$T/etc/publisher.env"
   "$T/eb" run 2>/dev/null && fail "run принял симлинк вместо publisher.env" || true
   rm "$T/etc/publisher.env"; mv "$T/etc/publisher.real" "$T/etc/publisher.env"

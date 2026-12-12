@@ -26,6 +26,7 @@ from .tilda import (
     SessionExpired,
     SetupError,
 )
+from .tilda_config import single_projectid
 from .tilda_session import SessionFileError, read_state, write_state
 
 LABELS = {
@@ -43,20 +44,21 @@ DONE_TIMEOUT_MS = 60_000  # ожидание итога импорта; всег
 LAUNCH_TIMEOUT_MS = 30_000
 SCROLL_MAX_S = 30.0  # прокрутка списка не дольше (и не дольше остатка предела)
 CLOSE_TIMEOUT_S = 10.0  # закрытие (запись сессии, браузер, Playwright) не входит в предел вызова, но ограничено отдельно
+LOGIN_SETTLE_MS = 1500  # пауза перед повторной проверкой адреса при входе
 LOGIN_TIMEOUT_S = 15 * 60  # login не держит учетку дольше: публикации не должны стоять молча (Issue 243, п. 3)
 
 
 def _verify_list_url(resp, page_url: str, feed_url: str, project_id: str) -> None:
     """Страница после перехода это список НАШЕГО потока: код 200, не страница входа, тот же сайт, projectid равен ожидаемому.
     Общая проверка драйвера и входа человеком (login): запись сессии только с подтвержденного списка."""
-    from urllib.parse import parse_qs, urlsplit
+    from urllib.parse import urlsplit
 
     now, want = urlsplit(page_url), urlsplit(feed_url)
     if resp is None or not resp.ok:
         raise InterfaceChanged(f"http_{resp.status if resp else 'none'}")
     if LOGIN_URL_PART.search(now.path) or now.netloc != want.netloc:
         raise SessionExpired("страница входа или другой сайт")
-    if parse_qs(now.query).get("projectid", [None])[0] != project_id:
+    if single_projectid(now.query) != project_id:
         raise InterfaceChanged("wrong_project")  # учетка соавтора одна на всех клиентов: чужой блог не трогаем
 
 
@@ -137,6 +139,7 @@ class PlaywrightTildaDriver:
             raise
         _verify_list_url(resp, self._page.url, self._feed_url, self._project_id)
         self._need(self._page.get_by_text(LABELS["more"]), "feed_marker")
+        _verify_list_url(resp, self._page.url, self._feed_url, self._project_id)  # страницу могли увести после проверки
 
     def open_feed(self) -> None:
         self._open_list()
@@ -196,24 +199,21 @@ class PlaywrightTildaDriver:
 
     session_save_error: str | None = None  # тип ошибки сохранения сессии, без текста
 
-    def _save_and_close_browser(self) -> None:
+    def _save_state(self) -> None:
         try:  # обновленные куки сессии сохраняем (зашифрованно), иначе вход слетает раньше срока
             write_state(self._storage_state, self._ctx.storage_state())
         except Exception as e:  # содержимое исключения не берем: в нем может быть путь или часть сессии
             self.session_save_error = type(e).__name__
-        self._browser.close()
 
     def close(self) -> None:
-        """Закрытие не входит в общий предел вызова, но каждое из двух действий ограничено CLOSE_TIMEOUT_S: зависший браузер
-        не держит учетку бесконечно. Сбой закрытия итог вызова не меняет."""
-        try:
-            _bounded(CLOSE_TIMEOUT_S, self._save_and_close_browser)
-        except Exception as e:
-            self.session_save_error = self.session_save_error or type(e).__name__
-        try:
-            _bounded(CLOSE_TIMEOUT_S, self._pw.stop)
-        except Exception:
-            pass
+        """Закрытие не входит в общий предел вызова, но КАЖДОЕ из трех действий (запись сессии, закрытие браузера, остановка
+        Playwright) ограничено своим сроком CLOSE_TIMEOUT_S: зависший браузер не держит учетку бесконечно, а сбой одного шага
+        не лишает срока следующий. Сбой закрытия итог вызова не меняет."""
+        for step in (self._save_state, self._browser.close, self._pw.stop):
+            try:
+                _bounded(CLOSE_TIMEOUT_S, step)
+            except Exception as e:
+                self.session_save_error = self.session_save_error or type(e).__name__
 
 
 class LoginError(Exception):
@@ -273,6 +273,9 @@ def interactive_login(login_url: str, storage_state: Path, lock, executable_path
                 resp = page.goto(feed_url, wait_until="domcontentloaded", timeout=STEP_TIMEOUT_MS)
                 _verify_list_url(resp, page.url, feed_url, project_id)
                 page.get_by_text(LABELS["more"]).first.wait_for(state="visible", timeout=STEP_TIMEOUT_MS)
+                page.wait_for_load_state("load", timeout=STEP_TIMEOUT_MS)
+                page.wait_for_timeout(LOGIN_SETTLE_MS)  # поздний переход скриптом (на вход) успевает случиться до проверки
+                _verify_list_url(resp, page.url, feed_url, project_id)  # после ожидания страницу могли увести (вход, чужой проект)
             except (DriverError, PwTimeout) as e:
                 raise LoginError("вход не подтвержден: открыт не список потока (%s); окно закрыто, сессия не записана"
                                  % type(e).__name__) from None

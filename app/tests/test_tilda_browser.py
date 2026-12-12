@@ -267,3 +267,18 @@ def test_login_wrong_project_is_refused(tmp_path, fake):
         interactive_login(fake.url, tmp_path / "login-state.enc", lock, CHROME, wait=lambda p, t: True, headless=True,
                           feed_url=fake.url, project_id="999")
     assert not (tmp_path / "login-state.enc").exists()
+
+
+def test_login_late_redirect_to_login_keeps_working_session(tmp_path, fake):
+    """О2 приемки PR 288: страница потока 200 с маркером, затем скрипт уводит на вход (где тоже есть «Ещё»): адрес
+    перепроверяется после ожидания маркера, рабочая сессия не заменяется гостевой."""
+    from echo_api.publishers.tilda_browser import LoginError
+
+    good = {"cookies": [{"name": "sid", "value": "WORKING", "domain": "127.0.0.1", "path": "/"}], "origins": []}
+    p = tmp_path / "login-state.enc"
+    write_state(p, good)
+    before = p.read_bytes()
+    fake.late_login_redirect = True
+    with pytest.raises(LoginError, match="не список потока"):
+        _login(fake, tmp_path, lambda prompt, t: True)
+    assert p.read_bytes() == before and read_state(p) == good

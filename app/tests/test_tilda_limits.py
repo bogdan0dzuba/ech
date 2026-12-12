@@ -325,6 +325,34 @@ def test_close_is_bounded_and_keeps_going(monkeypatch):
     assert time.monotonic() - t0 < 2.0
 
 
+def test_close_each_step_has_its_own_bound(monkeypatch):
+    """О1 приемки PR 288: зависшая запись сессии не лишает срока закрытие браузера и остановку Playwright."""
+    from echo_api.publishers import tilda_browser as tb
+
+    monkeypatch.setattr(tb, "CLOSE_TIMEOUT_S", 0.3)
+    calls = []
+
+    class Hang:
+        def close(self):
+            calls.append("close")
+            time.sleep(5)
+
+        def stop(self):
+            calls.append("stop")
+            time.sleep(5)
+
+        def storage_state(self):
+            calls.append("state")
+            time.sleep(5)
+
+    drv = object.__new__(tb.PlaywrightTildaDriver)
+    drv._browser, drv._pw, drv._ctx, drv._storage_state = Hang(), Hang(), Hang(), "/nonexistent/x"
+    t0 = time.monotonic()
+    drv.close()
+    assert time.monotonic() - t0 < 2.0 and calls == ["state", "close", "stop"]
+    assert drv.session_save_error == "TimeoutError"
+
+
 def test_wait_for_enter_partial_line_does_not_hold_past_timeout(monkeypatch):
     """Н6: неполная строка без перевода в трубе не держит ожидание дольше срока."""
     import io

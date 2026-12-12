@@ -41,6 +41,7 @@ class FakeTilda:
         self.writes = 0
         self.fail_after_write = False  # ответ /write обрывается после записи
         self.set_cookie = True  # страницы выдают куки сессии; False: «вошли без куки»
+        self.late_login_redirect = False  # страница потока скриптом уводит на вход через 50 мс (после проверки адреса)
         self.delay_s = 0.0  # страницы отвечают с задержкой (проверка общего предела времени)
         self.write_delay_s = 0.0  # запись «Начать запись данных» отвечает с задержкой после приема данных
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -79,6 +80,8 @@ class FakeTilda:
                         + "</select>" for c in cols)
                     start = "" if outer.hide_start_button else '<button id="start">Start writing data</button>'
                     body = (PAGE % {"posts": posts, "selects": selects, "start": start}).encode()
+                    if outer.late_login_redirect:
+                        body += f"<script>setTimeout(()=>location='{outer.login_path}',50)</script>".encode()
                 self.send_response(outer.status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 if outer.set_cookie:

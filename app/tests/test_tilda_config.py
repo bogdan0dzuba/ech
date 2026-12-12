@@ -164,6 +164,16 @@ def test_check_accounts_same_name_same_paths_ok_and_conflicts_refused(tmp_path):
     ("123", "https://tilda.cc/feed", False),
     ("12a", "https://tilda.cc/feed?projectid=12a", False),
     ("123", "javascript:alert(1)", False),
+    ("5", "https://tilda.cc/feed?projectid=5&projectid=6", False),  # два projectid: админка может взять любой
+    ("5", "https://tilda.cc/feed?projectid=6&projectid=5", False),
+    ("5", "https://tilda.cc/feed?projectid=05", False),  # ведущий ноль
+    ("05", "https://tilda.cc/feed?projectid=05", False),
+    ("5", "https://tilda.cc/feed?projectid=", False),
+    ("123", "https://evil.example\\@tilda.cc/?projectid=123", False),  # обратная косая: Chromium идет на evil.example
+    ("123", "https://tilda.cc\\.evil.example/?projectid=123", False),
+    ("123", "https://user:pw@tilda.cc/?projectid=123", False),
+    ("123", "https://tilda.cc:8443/?projectid=123", False),
+    ("123", "https://tilda.cc/feed?projectid=123 ", False),
 ])
 def test_check_project(project, url, ok):
     if ok:

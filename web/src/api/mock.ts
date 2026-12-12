@@ -24,6 +24,9 @@ import {
   type Api,
   type ArticleDecision,
   type ArticleDetail,
+  type AuditCheck,
+  type AuditReportDetail,
+  type AuditReportSummary,
   type Brief,
   type BriefData,
   type Connection,
@@ -73,6 +76,8 @@ interface State {
   site: Site | null;
   brief: Brief;
   articles: ArticleDetail[];
+  /** Отчеты аудита этого клиента (демо). */
+  audit: AuditReportDetail[];
   aiKeys: AiKey[];
   reauth: boolean;
   /** Кто вошел: почта (если привязана) и привязан ли Яндекс ID. */
@@ -208,6 +213,29 @@ function articles(): ArticleDetail[] {
   ];
 }
 
+/** Ключ демо-отчета: «на лендинге» посетитель получил бы такой (43 знака). В демо привязывается именно он. */
+export const MOCK_AUDIT_KEY = "demo-audit-key-0000000000000000000000000000";
+const AUDIT_CHECKS: AuditCheck[] = [
+  { id: "robots", group: "site", title: "robots.txt", status: "problem", summary: "Сайт закрыт от индексации в robots.txt", detail: "В robots.txt есть правило Disallow: / для всех роботов.", fix: "Уберите правило Disallow: / или ограничьте его служебными разделами." },
+  { id: "noindex", group: "site", title: "Запрет индексации на главной", status: "ok", summary: "Главная не закрыта от индексации", detail: "Метатег robots и заголовок X-Robots-Tag запрета не содержат.", fix: "Действий не требуется." },
+  { id: "sitemap", group: "site", title: "Карта сайта", status: "problem", summary: "Карта сайта sitemap.xml не найдена", detail: "По адресам /sitemap.xml и из robots.txt карта не открылась.", fix: "Создайте sitemap.xml и укажите ее в robots.txt." },
+  { id: "metrika", group: "site", title: "Яндекс Метрика", status: "no_data", summary: "Счетчик в коде главной не найден", detail: "Счетчик мог быть подключен через тег-менеджер: такие скрипты проверка не видит.", fix: "Проверьте счетчик в кабинете Метрики." },
+];
+/** Второй демо-ключ: отчет, по которому контакт уже оставлен, поэтому открыт полностью. */
+export const MOCK_AUDIT_KEY_FULL = "demo-audit-full-000000000000000000000000000";
+function mockAuditReport(unlocked: boolean): AuditReportDetail {
+  const totals = { checks: 4, ok: 1, problems: 2, no_data: 1 };
+  const teaser = AUDIT_CHECKS.slice(0, 3).map(({ detail: _d, fix: _f, ...c }) => c);
+  return {
+    id: unlocked ? "r2" : "r1", domain: "ventprom.example", domain_display: "ventprom.example", status: "done", site_status: "ok",
+    created_at: "2026-12-10T09:00:00Z", checked_at: "2026-12-10T09:00:20Z", claimed_at: null, error: null,
+    locked: !unlocked, lead: { open: true },
+    preview: unlocked ? null : { checks: teaser, totals: { ...totals, shown: 3, hidden: 1 } },
+    full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
+  };
+}
+const auditSummary = ({ error: _e, full, preview, locked: _l, lead: _ld, poll_after_ms: _p, ...s }: AuditReportDetail): AuditReportSummary => ({ ...s, totals: (full ?? preview)?.totals ?? null });
+
 function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
   if (scenario === "fresh" || scenario === "empty") return [];
   return [
@@ -312,6 +340,7 @@ function initial(scenario: MockScenario): State {
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
       : { data: {}, updated_at: null },
     articles: articles(),
+    audit: [],
     aiKeys: scenario === "admin" || scenario === "staff" ? aiKeysInitial() : [],
     reauth: false,
     account: { email: null, yandexLinked: true },
@@ -371,6 +400,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   if (!state || (asked && SCENARIOS.includes(asked) && asked !== state.scenario)) {
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
+  state.audit ??= [];
   state.aiKeys ??= state.scenario === "admin" || state.scenario === "staff" ? aiKeysInitial() : [];
   state.admins ??= adminsInitial();
   // Состояние из старой сессии без разделов: берем набор по умолчанию.
@@ -697,6 +727,44 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       a.updated_at = new Date().toISOString();
       save();
       return a;
+    },
+    async listAuditReports() {
+      need();
+      await delay(150);
+      return state.audit.map(auditSummary);
+    },
+    async getAuditReport(id) {
+      need();
+      await delay(150);
+      const r = state.audit.find((x) => x.id === id);
+      if (!r) throw new ApiRequestError("not_found", 404);
+      return r;
+    },
+    async checkAuditClaim(key) {
+      need();
+      await delay(120);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (key !== MOCK_AUDIT_KEY && key !== MOCK_AUDIT_KEY_FULL) throw new ApiRequestError("not_found", 404);
+      const mine = state.audit.some((x) => x.id === (key === MOCK_AUDIT_KEY ? "r1" : "r2"));
+      return { already: mine, report: { domain: "ventprom.example", domain_display: "ventprom.example", status: "done", created_at: "2026-12-10T09:00:00Z", checked_at: "2026-12-10T09:00:20Z" } };
+    },
+    async claimAuditReport(key) {
+      need();
+      await delay();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new ApiRequestError("bad_key", 422);
+      if (key !== MOCK_AUDIT_KEY && key !== MOCK_AUDIT_KEY_FULL) throw new ApiRequestError("not_found", 404);
+      const have = state.audit.find((x) => x.id === (key === MOCK_AUDIT_KEY ? "r1" : "r2"));
+      if (have) return { claimed: false, report: auditSummary(have) };
+      const r = { ...mockAuditReport(key === MOCK_AUDIT_KEY_FULL), claimed_at: new Date().toISOString() };
+      state.audit.unshift(r);
+      save();
+      return { claimed: true, report: auditSummary(r) };
+    },
+    async getAuditPdf() {
+      need();
+      await delay(150);
+      return new Blob(["Демо: в боевой версии здесь PDF отчета."], { type: "text/plain" });
     },
     async listAiKeys() {
       needAdmin();

@@ -131,6 +131,13 @@ load_snapshot() {
   api_before=$(<"$snap/api")
 }
 
+applied_files_ok() {  # только после применения: установленные echo-ctl и echo-backup совпадают с проверенным архивом (обрезка или порча после замены, Н1)
+  local f
+  for f in echo-ctl echo-backup; do
+    cmp -s "$src/ops/$f" "/opt/echo/bin/$f" || { echo "$f на сервере не совпадает с проверенным архивом"; return 1; }
+  done
+}
+
 health() {  # печатает первую найденную проблему; код 0 = все в порядке
   local u en ac
   systemctl is-active --quiet caddy.service || { echo "caddy не работает"; return 1; }
@@ -143,6 +150,8 @@ health() {  # печатает первую найденную проблему;
   local eb=/opt/echo/bin/echo-backup
   [[ -f $eb && ! -L $eb && -s $eb && -x $eb && "$(head -n 1 "$eb")" == '#!/bin/bash' ]] && /bin/bash -n "$eb" 2>/dev/null \
     || { echo "echo-backup отсутствует, пуст, не исполняемый, не bash или не проходит bash -n"; return 1; }
+  # root запускает его по таймеру: владелец root, права ровно 755 (приемка «сломай» PR 297, Н2)
+  [[ "$(stat -c '%u:%a' "$eb")" == 0:755 ]] || { echo "echo-backup: владелец не root или права не 755"; return 1; }
   timeout 120 env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 /usr/bin/python3 -I "$VERIFY" selftest "$POLICY" >/dev/null 2>&1 || { echo "канал обновлений сломан: самопроверка sysupdate_verify.py не прошла"; return 1; }
   if [[ "$api_before" == active ]]; then systemctl is-active --quiet echo-api.service || { echo "echo-api была active, стала нет"; return 1; }; fi
   while read -r u en ac; do
@@ -243,7 +252,7 @@ if pre=$(health); then log "apply: до обновления проверка п
 set +e +E
 rc=0
 run_entry; rc=$?
-if (( rc == 0 )) && problem=$(sleep 2; health); then
+if (( rc == 0 )) && problem=$(sleep 2; health && applied_files_ok); then
   rm -f -- "$INPROGRESS"   # проверено: до записи отметки, иначе SIGKILL между ними откатил бы проверенное обновление (Р9)
   if printf 'commit=%s\ncommit_time=%s\nrun_id=%s\nat=%s\n' "$commit" "$commit_time" "$run_id" "$(date -u +%FT%TZ)" > "$STATE.tmp" \
      && mv -fT "$STATE.tmp" "$STATE"; then

@@ -23,7 +23,7 @@ for url in "$@"; do
     -d "$(jq -cn --arg u "$url" '{url:$u}')" "$API/public/audit" 2>/dev/null || true)
   code=${resp##*$'\n'}; json=${resp%$'\n'*}
   if [[ "$code" != 200 && "$code" != 202 ]]; then
-    err=$(printf '%s' "$json" | jq -r '.error // "нет"' 2>/dev/null | head -c 40)
+    err=$(printf '%s' "$json" | jq -r '.error // "нет"' 2>/dev/null | tr -d '|<>&' | head -c 40)
     echo "| $url | не создан | | | код $code, ошибка: ${err:-нет} |"; fails=$((fails + 1)); continue
   fi
   key=$(printf '%s' "$json" | jq -r '.key // empty' 2>/dev/null)
@@ -34,23 +34,27 @@ for url in "$@"; do
     status=$(printf '%s' "$json" | jq -r '.status // empty' 2>/dev/null)
   done
   took=$(( $(date +%s) - start ))
-  site=$(printf '%s' "$json" | jq -r '.site_status // "нет"' 2>/dev/null | head -c 60)
+  site=$(printf '%s' "$json" | jq -r '.site_status // "нет"' 2>/dev/null | tr -d '|<>&' | head -c 60)
   if [[ "$status" != "done" ]]; then
-    ec=$(printf '%s' "$json" | jq -r '.error.code // "нет"' 2>/dev/null | head -c 60)
+    ec=$(printf '%s' "$json" | jq -r '.error.code // "нет"' 2>/dev/null | tr -d '|<>&' | head -c 60)
     echo "| $url | не готово (${status:-нет ответа}) | $took | $site | код ошибки: $ec |"; fails=$((fails + 1)); continue
   fi
-  checks=$(printf '%s' "$json" | jq -r '.preview.totals.checks // "нет данных"' 2>/dev/null | head -c 40)
-  problems=$(printf '%s' "$json" | jq -r '.preview.totals.problems // "нет данных"' 2>/dev/null | head -c 40)
-  checked=$(printf '%s' "$json" | jq -r '.pages.checked // empty' 2>/dev/null | head -c 40)
-  total=$(printf '%s' "$json" | jq -r '.pages.total // "нет данных"' 2>/dev/null | head -c 40)
-  stop=$(printf '%s' "$json" | jq -r '.pages.stop // "нет"' 2>/dev/null | head -c 60)
-  partial=$(printf '%s' "$json" | jq -c '.pages.partial // "нет"' 2>/dev/null | tr -d '|' | head -c 80)
-  at=$(printf '%s' "$json" | jq -r '.checked_at // empty' 2>/dev/null | head -c 25)
+  checks=$(printf '%s' "$json" | jq -r '.preview.totals.checks // "нет данных"' 2>/dev/null | tr -d '|<>&' | head -c 40)
+  problems=$(printf '%s' "$json" | jq -r '.preview.totals.problems // "нет данных"' 2>/dev/null | tr -d '|<>&' | head -c 40)
+  checked=$(printf '%s' "$json" | jq -r '.pages.checked // empty' 2>/dev/null | tr -d '|<>&' | head -c 40)
+  total=$(printf '%s' "$json" | jq -r '.pages.total // "нет данных"' 2>/dev/null | tr -d '|<>&' | head -c 40)
+  scope=$(printf '%s' "$json" | jq -r '.pages.scope // "нет"' 2>/dev/null | tr -d '|<>&' | head -c 20)
+  stop=$(printf '%s' "$json" | jq -r '.pages.stop // "нет"' 2>/dev/null | tr -d '|<>&' | head -c 60)
+  partial=$(printf '%s' "$json" | jq -c '.pages.partial // "нет"' 2>/dev/null | tr -d '|<>&' | head -c 80)
+  at=$(printf '%s' "$json" | jq -r '.checked_at // empty' 2>/dev/null | tr -d '|<>&' | head -c 25)
   at_epoch=$(date -u -d "$at" +%s 2>/dev/null || echo 0)
-  det="проверок: $checks, проблем: $problems, страниц проверено: ${checked:-нет данных} из $total, остановка: $stop, частично: $partial"
+  # Без контакта отчет закрытый: при scope=first_10 разобраны первые 10 страниц (checked=10), а total это сколько страниц проверено всего;
+  # при scope=all (до 10 страниц) checked это проверено, total это найдено.
+  if [[ "$scope" == "first_10" ]]; then pg="страниц проверено всего: $total (разбор первых 10)"; else pg="страниц проверено: ${checked:-нет данных} из найденных $total"; fi
+  det="проверок: $checks, проблем: $problems, $pg, остановка: $stop, частично: $partial"
   if [[ "$site" == "unavailable" || -z "$checked" || "$checked" == 0 ]]; then
     echo "| $url | не подтверждено (нет обхода) | $took | $site | $det |"; fails=$((fails + 1))
-  elif (( at_epoch < start )); then
+  elif (( at_epoch < start - 5 )); then  # запас 5 с на расхождение часов
     echo "| $url | из кэша, не доказательство | $took | $site | отчет от $at; $det |"; fails=$((fails + 1))
   else
     echo "| $url | готово | $took | $site | $det |"

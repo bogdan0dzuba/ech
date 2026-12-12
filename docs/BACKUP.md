@@ -1,6 +1,6 @@
 # Резервное копирование Echo AI: расписание, проверки, восстановление
 
-Обновлено: 11.12.2026, Claude. Issue #18, решения 21, 22, 46. Код: `ops/echo-backup` (root), таймер `ops/echo-backup.timer`, команды `echo-ctl backup-run|backup-verify|backup-protect|backup-token-check|status`, `app/echo_api/backup_check.py`, внешний контроль `.github/workflows/backup-watch.yml`. Порядок запуска и ввода ключей: docs/LAUNCH-CABINET.md. `echo-ctl` и `echo-backup` на сервер доставляет системное обновление (docs/SYSUPDATE.md, `root-apply.sh`), консоль root для этого не нужна. Текущее состояние: docs/STATUS.md.
+Обновлено: 12.12.2026, Claude. Issue #18, решения 21, 22, 46. Код: `ops/echo-backup` (root), таймер `ops/echo-backup.timer`, команды `echo-ctl backup-run|backup-verify|backup-protect|backup-token-check|status`, `app/echo_api/backup_check.py`, внешний контроль `.github/workflows/backup-watch.yml`. Порядок запуска и ввода ключей: docs/LAUNCH-CABINET.md. `echo-ctl` и `echo-backup` на сервер доставляет системное обновление (docs/SYSUPDATE.md, `root-apply.sh`), консоль root для этого не нужна. Текущее состояние: docs/STATUS.md.
 
 ## Что копируется
 | Что | Как | Куда |

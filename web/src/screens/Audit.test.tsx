@@ -228,7 +228,7 @@ describe("Аудит сайта: контракт v2", () => {
 
   it("закрытая часть страниц: без адресов, с объяснением", async () => {
     await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, locked: true, full: null, preview: { checks: [], totals: { checks: 3, ok: 1, problems: 1, no_data: 1 } }, ...v2 }) });
-    expect(await screen.findByText(/Проверено страниц: 10 из 30 найденных/)).toBeTruthy();
+    expect(await screen.findByText(/Проверено страниц: 30. В открытой части первые 10 из 30 проверенных/)).toBeTruthy();
     expect(screen.getByText(/первых 10 страниц без адресов/)).toBeTruthy();
     expect(screen.queryByText(/Что сделать/)).toBeNull();
   });
@@ -262,6 +262,19 @@ describe("Аудит сайта: контракт v2", () => {
   it("кириллический домен: рядом латинская запись", async () => {
     await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, domain: "xn--e1afmkfd.xn--p1ai", domain_display: "пример.рф" }) });
     expect(await screen.findByText(/Адрес в латинской записи: xn--e1afmkfd\.xn--p1ai/)).toBeTruthy();
+  });
+
+  it("карточка привязки: у кириллического домена из ссылки видна латинская запись", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    await show("/audit", owner, { checkAuditClaim: vi.fn().mockResolvedValue({ already: false, report: { domain: "xn--e1afmkfd.xn--p1ai", domain_display: "пример.рф", status: "done", created_at: summary.created_at, checked_at: null } }) });
+    expect(await screen.findByText("Привязать отчет аудита к кабинету?")).toBeTruthy();
+    expect(screen.getByText(/в латинской записи: xn--e1afmkfd\.xn--p1ai/)).toBeTruthy();
+  });
+
+  it("ход обхода: неизвестное число страниц не выдается нулем", async () => {
+    const running = { ...detail, status: "running", locked: true, full: null, pages: null, poll_after_ms: 1500, progress: { stage: "pages", pages_checked: null, pages_total: 30 }, preview: { checks: [], totals: { checks: 3, ok: 1, problems: 1, no_data: 1 } }, summary: { ...v2.summary, final: false } };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue(running) });
+    expect(await screen.findByText(/проверяем страницы\. Это может занять около двух минут/)).toBeTruthy();
   });
 
   it("список: оценки или «нет данных»", async () => {

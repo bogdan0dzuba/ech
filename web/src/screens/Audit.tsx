@@ -95,7 +95,7 @@ const STOP: Record<string, string> = {
   limited: "сайт ограничил запросы (ответ 403 или 429)",
   errors: "сайт несколько раз подряд ответил ошибкой",
   delay: "сайт просит делать запросы реже, чем мы можем",
-  robots: "robots.txt закрывает страницы от проверки",
+  robots: "файл robots.txt недоступен",
 };
 
 function PagesCard({ p, locked }: { p: AuditPages; locked: boolean }) {
@@ -115,11 +115,11 @@ function PagesCard({ p, locked }: { p: AuditPages; locked: boolean }) {
         <h2 id="pages-h">Страницы сайта</h2>
       </div>
       <p>
-        Проверено страниц: {p.checked}
-        {p.total > p.checked ? ` из ${p.total} найденных` : ""}.
+        {p.scope === "first_10" ? `Проверено страниц: ${p.total}. В открытой части первые ${p.checked} из ${p.total} проверенных.` : `Проверено страниц: ${p.checked}${p.total > p.checked ? ` из ${p.total} найденных` : ""}.`}
         {p.partial && p.stop && STOP[p.stop] ? ` Обход остановлен: ${STOP[p.stop]}, поэтому часть страниц не проверена.` : ""}
       </p>
-      {p.scope === "first_10" && locked && <p className="small muted">В открытой части показаны проблемы первых 10 страниц без адресов. Остальное откроется, когда вы оставите контакт.</p>}
+      {locked && p.scope === "first_10" && <p className="small muted">В открытой части показаны проблемы первых 10 страниц без адресов. Остальное откроется, когда вы оставите контакт.</p>}
+      {locked && p.scope === "all" && <p className="small muted">Адреса страниц и советы откроются, когда вы оставите контакт.</p>}
       {p.issues.length === 0 ? (
         <p className="small muted">Проблем на проверенных страницах не найдено.</p>
       ) : (
@@ -360,7 +360,7 @@ export function AuditReport() {
         {waiting && (
           <Banner kind="info">
             {data.progress?.stage === "pages"
-              ? `Проверки сайта готовы, проверяем страницы${data.progress.pages_total ? `: ${data.progress.pages_checked ?? 0} из ${data.progress.pages_total}` : ""}. Это может занять до полутора минут. Страница обновится сама.`
+              ? `Проверки сайта готовы, проверяем страницы${data.progress.pages_total && data.progress.pages_checked !== null ? `: ${data.progress.pages_checked} из ${data.progress.pages_total}` : ""}. Это может занять около двух минут. Страница обновится сама.`
               : "Сайт проверяется, обычно это занимает меньше минуты. Страница обновится сама."}
           </Banner>
         )}
@@ -507,6 +507,7 @@ export function AuditPendingClaim() {
       </div>
       <p>
         По ссылке открыт отчет о сайте <b>{info.report.domain_display}</b>
+        <DomainNote domain={info.report.domain} shown={info.report.domain_display} />
         {info.report.checked_at ? ` (проверка от ${fmtDate(info.report.checked_at)})` : ""}.
       </p>
       <p className="small muted">Привязывайте только отчет, который запускали вы или ваша команда: привязанный отчет остается в кабинете. Если вы не проверяли этот сайт, нажмите «Не привязывать».</p>

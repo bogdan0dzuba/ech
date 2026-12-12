@@ -167,7 +167,7 @@ def test_poll_does_not_reap_other_reports_or_write(pub, db, prober):
     app.dependency_overrides[audit_service.get_runner] = lambda: queue
     stale = start(other("198.51.100.1"), "stale.ru").json()["key"]
     live = start(other("198.51.100.2"), "live.ru").json()["key"]
-    db.execute(text("UPDATE audit_report SET created_at = now() - interval '10 minutes' WHERE host = 'stale.ru'"))
+    db.execute(text("UPDATE audit_report SET created_at = now() - interval '20 minutes' WHERE host = 'stale.ru'"))
     db.commit()
     before = db.scalar(select(func.txid_current()))
     for _ in range(3):  # неизвестный ключ и ключ живой проверки: ни одной записи

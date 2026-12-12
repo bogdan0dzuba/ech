@@ -1,0 +1,549 @@
+"""Обход страниц сайта для бесплатного аудита (решение 71, Issue 200). Только введенный сайт, мало запросов, честные потолки.
+
+Защита и нагрузка на чужие сайты (AGENTS.md: не усилитель запросов):
+- запросы идут через site_probe.Fetcher с allowed_hosts = введенное имя и его вариант с www: чужой хост (ссылка, sitemap,
+  редирект) не запрашивается и не разрешается через DNS; каждый адрес проверяется на публичность, как в пробе;
+- не больше MAX_PAGES страниц, один запрос за раз, пауза между запросами не меньше PAUSE (и Crawl-delay сайта; больше 10 с: только главная),
+  общий срок BUDGET секунд, страница не больше PAGE_LIMIT байт, ответ не дольше PAGE_TIMEOUT секунд;
+- правила robots.txt сайта (Disallow для нашего робота и для всех) соблюдаются: закрытые страницы не запрашиваются;
+- ограничение со стороны сайта (403, 429 или пять ошибок подряд) останавливает обход: проверено N страниц, остальное
+  «нет данных», а не «в порядке».
+Сеть берется через fetch(url, limit): в тестах подставляется поддельная, в бою это site_probe.Fetcher.
+"""
+import html.parser
+import json
+import re
+import ssl
+import time
+import urllib.parse
+
+from echo_api import site_probe
+from echo_api.site_probe import ProbeError
+
+MAX_PAGES = 100
+PAGE_LIMIT = 512 * 1024
+PAGE_TIMEOUT = 10.0
+PAUSE = 0.4
+MAX_DELAY = 10.0  # Crawl-delay сайта больше: страницы не обходим (только главная), пауза не короче просимой
+MAX_RULE = 600  # длина правила robots.txt и пути (вместе с запросом) при сопоставлении, знаков, после %-кодирования
+MAX_PATH = 1024
+MAX_ATTEMPTS_FACTOR = 2  # запросов страниц не больше чем max_pages * 2 (файлы без расширения тоже считаются)
+ROBOT_AGENTS = ("echoai", "echoai-siteprobe")  # имя в User-Agent EchoAI-SiteProbe/1.0 (RFC 9309, 2.2.1)
+MAX_RULES = 500  # правил robots.txt, дальше игнорируются
+BUDGET = 90.0  # весь обход, секунд; поверх срока пробы главной
+MAX_SITEMAP_URLS = 1000
+MAX_LINKS_PER_PAGE = 300
+MAX_ERRORS_IN_ROW = 5
+LIMIT_SITEMAP = 1024 * 1024
+_INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
+SKIP_EXT = frozenset(
+    "jpg jpeg png gif webp svg ico bmp avif pdf zip rar 7z gz tar doc docx xls xlsx ppt pptx csv txt xml json rss atom "
+    "mp3 mp4 avi mov webm wav woff woff2 ttf eot css js map exe dmg apk".split())
+TRACKING = re.compile(r"^(utm_|yclid$|gclid$|fbclid$|_openstat$|ysclid$|roistat)", re.I)
+
+# ИИ-роботы, которых владельцы сайтов закрывают в robots.txt: только факт закрытия, без оценки намерений владельца.
+AI_BOTS = ("gptbot", "oai-searchbot", "chatgpt-user", "claudebot", "claude-searchbot", "claude-web", "perplexitybot",
+           "google-extended", "yandexadditional", "yandexadditionalbot", "ccbot")
+
+
+# ---------------------------------------------------------------- robots.txt: правила для обхода и факты об ИИ-ботах
+
+def canon(value):
+    """Правило и путь к одному виду (RFC 9309, 2.2.2): знаки вне ASCII в %-кодировании UTF-8, шестнадцатеричные цифры
+    заглавными. Иначе `Disallow: /каталог` не совпадет с адресом `/%D0%BA...`."""
+    value = urllib.parse.quote(value, safe="/*$?=&%:@!,;~+-._()'[]")
+    return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m.group(0).upper(), value)
+
+
+class Rules:
+    """Группы robots.txt. allowed(path) для нашего робота (своя группа, иначе `*`), blocked_agents для ИИ-ботов."""
+
+    def __init__(self, text):
+        self.groups = []  # [агенты, [(Allow/Disallow, шаблон)], crawl_delay]
+        current = None
+        previous_agent = False
+        rules = 0
+        for raw in (text or "").lstrip("\ufeff").splitlines()[:5000]:
+            line = raw.split("#", 1)[0].strip()
+            if ":" not in line:
+                continue
+            key, value = (p.strip() for p in line.split(":", 1))
+            key = key.lower()
+            if key == "user-agent":
+                if not previous_agent:
+                    current = [[], [], None]
+                    self.groups.append(current)
+                current[0].append(value.lower())
+                previous_agent = True
+                continue
+            previous_agent = False
+            if current is None:
+                continue
+            if key in ("allow", "disallow"):
+                rules += 1
+                if rules <= MAX_RULES:
+                    current[1].append((key, canon(value)[:MAX_RULE]))
+            elif key == "crawl-delay":
+                try:
+                    delay = float(value)
+                except ValueError:
+                    continue
+                current[2] = delay if 0 <= delay < 86400 else None  # nan, inf и отрицательные значения игнорируются
+
+    def _group(self, agent):
+        names = ROBOT_AGENTS if agent == "echoai" else (agent,)
+        specific = [g for g in self.groups if any(a in names for a in g[0])]
+        return specific or [g for g in self.groups if "*" in g[0]]
+
+    def allowed(self, path, agent="echoai"):
+        """Longest match как у Google: побеждает самое длинное правило, при равенстве Allow."""
+        path = canon(path)
+        best_len, verdict = -1, True
+        for g in self._group(agent):
+            for kind, pattern in g[1]:
+                if not pattern:
+                    continue  # пустой Disallow разрешает все
+                if _match(pattern, path) and (len(pattern) > best_len or (len(pattern) == best_len and kind == "allow")):
+                    best_len, verdict = len(pattern), kind == "allow"
+        return verdict
+
+    def delay(self, agent="echoai"):
+        delays = [g[2] for g in self._group(agent) if g[2] is not None]
+        return max(delays) if delays else 0.0
+
+    def ai_report(self):
+        """{blocked: [имена ИИ-роботов, закрытых целиком по имени], star_blocks_all: bool}. Закрытие всех роботов (`*`)
+        отдельная проверка сайта, здесь только ИИ-роботы, названные в файле."""
+        blocked = []
+        for bot in AI_BOTS:
+            groups = [g for g in self.groups if bot in g[0]]
+            if not groups:
+                continue
+            shut = any(r == ("disallow", "/") or r == ("disallow", "/*") for g in groups for r in g[1])
+            reopened = any(r in (("allow", "/"), ("allow", "/*")) for g in groups for r in g[1])
+            if shut and not reopened:
+                blocked.append(bot)
+        return {"blocked": blocked}
+
+
+def _match(pattern, path):
+    """Правило robots.txt (`*` любые знаки, `$` конец адреса) без регулярных выражений: куски между звездочками ищутся
+    слева направо через str.find. Время ограничено длиной правила и пути (MAX_RULE, MAX_PATH), перебора нет: правило
+    сайта пишет его владелец, то есть любой посетитель бесплатного аудита."""
+    pattern, path = pattern[:MAX_RULE], path[:MAX_PATH]
+    anchored = pattern.endswith("$")
+    if anchored:
+        pattern = pattern[:-1]
+    parts = pattern.split("*")
+    if not path.startswith(parts[0]):
+        return False
+    if len(parts) == 1:
+        return path == parts[0] if anchored else True
+    pos = len(parts[0])
+    for mid in parts[1:-1]:
+        if mid:
+            at = path.find(mid, pos)
+            if at < 0:
+                return False
+            pos = at + len(mid)
+    last = parts[-1]
+    if anchored:
+        return path.endswith(last) and len(path) - len(last) >= pos
+    return not last or path.find(last, pos) >= 0
+
+
+# ---------------------------------------------------------------- разбор страницы
+
+class PageParser(html.parser.HTMLParser):
+    """Один проход по HTML: заголовок, описание, h1/h2, canonical, robots, картинки, разметка, текст, ссылки."""
+
+    SKIP = ("script", "style", "noscript", "template", "svg")
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title = None
+        self._in_title = False
+        self.meta = {}
+        self.canonical = None
+        self.h1 = []
+        self.h2 = 0
+        self._h = None
+        self.imgs = self.imgs_no_alt = 0
+        self.ld_raw = []
+        self._ld = None
+        self.microdata = False
+        self.links = []
+        self.tel = self.mail = False
+        self.words = 0
+        self.lang = None
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "html":
+            self.lang = a.get("lang") or None
+        elif tag == "title" and self.title is None:
+            self._in_title, self.title = True, ""
+        elif tag == "meta" and a.get("name"):
+            self.meta.setdefault(a["name"].lower(), a.get("content", ""))
+        elif tag == "link" and "canonical" in a.get("rel", "").lower().split() and self.canonical is None:
+            self.canonical = a.get("href", "")
+        elif tag in ("h1", "h2"):
+            self._h = [tag, ""]
+        elif tag == "img":
+            self.imgs += 1
+            if not a.get("alt", "").strip():
+                self.imgs_no_alt += 1
+        elif tag == "a" and a.get("href"):
+            href = a["href"].strip()
+            low = href.lower()
+            if low.startswith("tel:"):
+                self.tel = True
+            elif low.startswith("mailto:"):
+                self.mail = True
+            elif len(self.links) < MAX_LINKS_PER_PAGE:
+                self.links.append(href)
+        if tag == "script" and "ld+json" in a.get("type", "").lower():
+            self._ld = []
+        if "itemscope" in a or a.get("itemtype", "").startswith(("http://schema.org", "https://schema.org")):
+            self.microdata = True
+        if tag in self.SKIP:
+            self._skip += 1
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        elif tag in ("h1", "h2") and self._h and self._h[0] == tag:
+            if tag == "h1":
+                self.h1.append(self._h[1].strip())
+            else:
+                self.h2 += 1
+            self._h = None
+        elif tag == "script" and self._ld is not None:
+            if len(self.ld_raw) < 10:
+                self.ld_raw.append("".join(self._ld)[:65536])
+            self._ld = None
+        if tag in self.SKIP and self._skip:
+            self._skip -= 1
+
+    def handle_data(self, data):
+        if self._in_title and self.title is not None and len(self.title) < 500:
+            self.title += data
+        if self._ld is not None:
+            if sum(len(x) for x in self._ld) < 65536:
+                self._ld.append(data)
+            return
+        if self._h is not None and len(self._h[1]) < 500:
+            self._h[1] += data
+        if not self._skip:
+            self.words += len(data.split())
+
+
+def _ld_types(raws):
+    """Типы schema.org из JSON-LD (до 20), контакты в разметке. Битый JSON пропускается."""
+    types, contacts = [], False
+
+    def walk(node, depth):
+        nonlocal contacts
+        if depth > 6 or len(types) >= 20:
+            return
+        if isinstance(node, list):
+            for x in node[:50]:
+                walk(x, depth + 1)
+        elif isinstance(node, dict):
+            t = node.get("@type")
+            for name in ([t] if isinstance(t, str) else t if isinstance(t, list) else []):
+                if isinstance(name, str) and name[:60] not in types:
+                    types.append(name[:60])
+            if any(k in node for k in ("telephone", "email", "address", "contactPoint")):
+                contacts = True
+            for v in list(node.values())[:50]:
+                if isinstance(v, (dict, list)):
+                    walk(v, depth + 1)
+
+    for raw in raws:
+        try:
+            walk(json.loads(raw), 0)
+        except (ValueError, RecursionError):
+            continue
+    return types, contacts
+
+
+def parse_page(url, response):
+    """Ответ -> словарь признаков страницы (без текста страницы: хранится только то, что нужно проверкам)."""
+    text = response.text
+    parser = PageParser()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (ValueError, AssertionError):
+        pass
+    robots_meta = parser.meta.get("robots", "").lower()
+    x_robots = " ".join(response.header("x-robots-tag")).lower()
+    types, ld_contacts = _ld_types(parser.ld_raw)
+    return {
+        "url": url, "status": response.status, "elapsed_ms": response.elapsed_ms, "truncated": response.truncated,
+        "title": re.sub(r"\s+", " ", parser.title).strip() if parser.title is not None else None,
+        "description": re.sub(r"\s+", " ", parser.meta["description"]).strip() if "description" in parser.meta else None,
+        "h1": len(parser.h1), "h1_text": parser.h1[0][:120] if parser.h1 else None, "h2": parser.h2,
+        "canonical": parser.canonical, "noindex": "noindex" in robots_meta or "noindex" in x_robots,
+        "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
+        "words": parser.words, "ld_types": types, "microdata": parser.microdata,
+        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
+    }
+
+
+# ---------------------------------------------------------------- адреса
+
+def normalize(base, href, hosts, home_host):
+    """Ссылка -> адрес страницы того же сайта или None. Хост приводится к хосту главной (www и без это один сайт)."""
+    href = href.strip()
+    if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(urllib.parse.urljoin(base, href))
+        host = (parts.hostname or "").lower().rstrip(".")
+        parts.port  # noqa: B018 - проверка номера порта
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or host not in hosts or parts.username or parts.password:
+        return None
+    if parts.port not in (None, 80, 443):
+        return None
+    path = parts.path or "/"
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
+    if ext in SKIP_EXT or path.count("/") > 7:
+        return None
+    query = [p for p in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if not TRACKING.match(p[0])]
+    if len(query) > 2:
+        return None  # фильтры и поиск: бесконечное число адресов
+    q = urllib.parse.urlencode(query)
+    return "%s://%s%s%s" % (parts.scheme, home_host, urllib.parse.quote(path, safe="/%:@!$&'()*+,;=~"), "?" + q if q else "")
+
+
+def default_fetch(first_host, resolver=site_probe.resolve, connector=site_probe.connect, context=None,
+                  clock=time.monotonic):
+    """Запрос страницы через Fetcher: только введенное имя сайта (с www и без), свой срок на каждый запрос."""
+    hosts = site_probe.site_hosts(first_host)
+    ctx = context or ssl.create_default_context()
+
+    def fetch(url, limit):
+        fetcher = site_probe.Fetcher(resolver, connector, ctx, clock, allowed_hosts=hosts,
+                                     max_redirects=site_probe.PUBLIC_MAX_REDIRECTS)
+        fetcher.deadline = clock() + PAGE_TIMEOUT
+        return fetcher.get(url, limit)
+
+    return fetch
+
+
+_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:_-")  # только ASCII: lower() у İ меняет длину строки
+_SPACE = frozenset(" \t\r\n\f\v\ufeff\xa0")
+
+
+def _skip_space(text, pos, limit=200):
+    end = min(len(text), pos + limit)
+    while pos < end and text[pos] in _SPACE:
+        pos += 1
+    return pos
+
+
+def iter_locs(text, limit):
+    """Содержимое тегов <loc> (с префиксом пространства имен и CDATA) без регулярных выражений: каждый шаг ограничен по
+    длине, поэтому время растет линейно с размером карты (приемка PR 273: шаблон с `\\s*` подряд дал квадратичный рост)."""
+    pos, found = 0, 0
+    while found < limit:
+        i = text.find("<", pos)
+        if i < 0:
+            return
+        pos = i + 1
+        j = pos
+        while j < len(text) and j - pos < 24 and text[j] in _NAME_CHARS:
+            j += 1
+        name = text[pos:j].lower()
+        if not (name == "loc" or name.endswith(":loc")):
+            continue
+        gt = text.find(">", j, j + 101)
+        if gt < 0 or (gt > j and text[j] not in _SPACE) or "<" in text[j:gt]:
+            continue
+        k = _skip_space(text, gt + 1)
+        if text.startswith("<![CDATA[", k):
+            k = _skip_space(text, k + 9)
+        end = k
+        while end < len(text) and end - k < 2048 and text[end] not in _SPACE and text[end] not in "<]":
+            end += 1
+        if end > k:
+            yield text[k:end]
+            found += 1
+        pos = max(pos, end)
+
+
+def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
+    """Адреса страниц из sitemap (и до двух вложенных карт). XML-парсера нет (защита от «миллиарда смехов»): линейный разбор тегов loc, iter_locs."""
+    urls, queue, seen, have = [], [sitemap_url], 0, set()
+    while queue and seen < 3 and len(urls) < MAX_SITEMAP_URLS:
+        address = queue.pop(0)
+        seen += 1
+        try:
+            response = fetch(address, LIMIT_SITEMAP)
+        except ProbeError:
+            continue
+        if response.status != 200 or response.body[:2] == b"\x1f\x8b":
+            continue
+        text = response.text
+        locs = list(iter_locs(text, MAX_SITEMAP_URLS * 3))  # линейный разбор без регулярных выражений
+        if _INDEX.search(text):
+            for loc in locs[:2]:
+                n = normalize(address, loc, hosts, home_host)
+                if n:
+                    queue.append(n)
+            continue
+        for loc in locs:
+            n = normalize(address, loc, hosts, home_host)
+            if n and n not in have:
+                have.add(n)
+                urls.append(n)
+            if len(urls) >= MAX_SITEMAP_URLS:
+                break
+    return urls
+
+
+# ---------------------------------------------------------------- обход
+
+def _target(url):
+    """Путь с запросом для сверки с правилами robots.txt (`/list?sort=asc`)."""
+    parts = urllib.parse.urlsplit(url)
+    return (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
+
+def _no_data(reason, stop=None):
+    return {"status": "no_data", "reason": reason, "pages": [], "found": 0, "stop": stop, "robots": {"status": "no_data"}}
+
+
+def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, progress=None, budget=BUDGET,
+          max_pages=MAX_PAGES):
+    """Обойти до max_pages страниц. Не бросает исключений. Результат:
+    {status: ok|no_data, reason, pages[], found (сколько страниц известно), stop (почему остановились или None), robots}.
+    progress(checked, total) вызывается по ходу (запись прогресса для опроса)."""
+    if not isinstance(probe_result, dict) or probe_result.get("status") != "ok":
+        return _no_data("главная сайта не открылась, страницы не проверялись")
+    response = probe_result.get("response") or {}
+    if not isinstance(response.get("status"), int) or response["status"] >= 400:
+        return _no_data("главная ответила ошибкой, страницы не проверялись")
+    try:
+        _scheme, home_host, _p, _path = site_probe.parse_url(probe_result.get("final_url") or probe_result.get("url"))
+    except ProbeError:
+        return _no_data("адрес главной не разобран")
+    hosts = site_probe.site_hosts(home_host)
+    if fetch is None:
+        fetch = default_fetch(home_host)
+    started = clock()
+    scheme = (probe_result.get("final_url") or "https://").split("://")[0]
+    home = "%s://%s/" % (scheme, home_host)
+    try:
+        return _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages)
+    except ProbeError as error:
+        return _no_data(error.message, "error")
+    except Exception:  # noqa: BLE001 - последняя страховка: обход не роняет отчет
+        return _no_data("внутренняя ошибка обхода", "internal")
+
+
+def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages):
+    robots = {"status": "no_data"}
+    rules = Rules("")
+    unavailable = False
+    for attempt in range(2):  # robots.txt читается дважды при сбое: временная ошибка не должна лишать отчет страниц
+        try:
+            r = fetch("%s://%s/robots.txt" % (home.split("://")[0], home_host), site_probe.LIMIT_ROBOTS)
+        except ProbeError:
+            unavailable = True
+            continue
+        unavailable = r.status >= 500
+        if unavailable:
+            continue
+        if r.status == 200 and "html" not in (r.header("content-type") or [""])[0].lower():
+            rules = Rules(r.text)
+            robots = {"status": "ok", "exists": True, "ai": rules.ai_report()}
+        elif r.status < 500:  # 404, 410, прочие 4xx и страница-заглушка вместо файла: ограничений нет (RFC 9309, 2.3.1.3)
+            robots = {"status": "ok", "exists": False, "ai": {"blocked": []}}
+        break
+    if unavailable:
+        # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой соединения): сайт считается закрытым для обхода
+        return _no_data("robots.txt сайта недоступен (ошибка сервера или сбой), по правилам роботов страницы не проверялись", "robots")
+    delay = rules.delay()
+    pause = max(PAUSE, delay)
+    slow_site = delay > MAX_DELAY  # сайт просит редких запросов: обходить страницы нельзя, проверяем только главную
+
+    sitemap = probe_result.get("sitemap") if isinstance(probe_result.get("sitemap"), dict) else {}
+    known = [home]
+    if sitemap.get("status") == "ok" and sitemap.get("exists") and sitemap.get("url"):
+        for u in _sitemap_urls(fetch, sitemap["url"], hosts, home_host):
+            if u not in known:
+                known.append(u)
+    entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
+    queued = set(known)
+    pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
+    i = 0
+    while i < len(known) and len(pages) < max_pages:
+        if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
+            stop = "cap"
+            break
+        if slow_site and pages:
+            stop = "delay"
+            break
+        if clock() - started >= budget:
+            stop = "budget"
+            break
+        url = known[i]
+        i += 1
+        if not rules.allowed(_target(url)):
+            skipped_robots += 1
+            continue
+        if attempts:
+            sleep(pause)
+        attempts += 1
+        try:
+            response = fetch(url, PAGE_LIMIT)
+        except ProbeError as error:
+            errors_in_row += 1
+            pages.append({"url": url, "status": None, "error": error.code})
+            if errors_in_row >= MAX_ERRORS_IN_ROW:
+                stop = "errors"
+                break
+            continue
+        if response.status in (403, 429) and len(pages) >= 1:
+            pages.append({"url": url, "status": response.status, "error": "limited"})
+            stop = "limited"
+            break
+        if response.status >= 500 or response.status == 408:
+            errors_in_row += 1  # перегруженный сайт: серия 5xx останавливает обход, как серия сбоев соединения
+        else:
+            errors_in_row = 0
+        kind = (response.header("content-type") or [""])[0].lower()
+        if response.status < 400 and kind and "html" not in kind:
+            continue  # не страница (файл по адресу без расширения): не считаем
+        if response.url != url and not rules.allowed(_target(response.url)):
+            skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
+            continue
+        page = parse_page(response.url, response)
+        links = page.pop("links")
+        pages.append(page)
+        if errors_in_row >= MAX_ERRORS_IN_ROW:
+            stop = "errors"
+            break
+        if len(known) < max(MAX_SITEMAP_URLS, max_pages) and response.status < 400:
+            for href in links:
+                n = normalize(response.url, href, hosts, home_host)
+                if n and n not in queued:
+                    queued.add(n)
+                    known.append(n)
+        if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
+            progress(len(pages), min(max(len(known) - skipped_robots, len(pages)), max_pages))
+    if stop is None and i < len(known) and len(pages) >= max_pages:
+        stop = "cap"
+    found = max(len(known) - skipped_robots, entries, len(pages))
+    if progress is not None:
+        progress(len(pages), min(found, max_pages) if stop in (None, "cap") else len(pages))
+    return {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
+                                                  else "страницы не открылись"),
+            "pages": pages, "found": found, "stop": stop, "robots": robots,
+            "skipped_by_robots": skipped_robots}

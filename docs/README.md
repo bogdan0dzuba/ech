@@ -32,6 +32,7 @@
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | SEO-интеграции (Яндекс, Google, IndexNow) | [SEO-INTEGRATIONS.md](SEO-INTEGRATIONS.md) | справка |
 | Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
+| Бесплатный аудит: видимость в нейросетях (каркас, платный режим выключен) | [AUDIT-AI.md](AUDIT-AI.md) | проект решения |
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |
 | Бот уведомлений Telegram: сводки клиенту, привязка чата (один бот с публикацией, решение 54) | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
 | Публикация в Telegram-канал клиента (адаптер публикатора; токен и общий бот см. выше) | [TELEGRAM.md](TELEGRAM.md) | справка |

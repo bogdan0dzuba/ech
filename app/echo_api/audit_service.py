@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_checks, crypto, site_probe
+from echo_api import audit_checks, audit_crawl, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
@@ -30,7 +30,8 @@ from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSet
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
 WORKERS = 3  # одновременных проверок сайтов этого процесса
 MAX_PENDING = 12  # ждущих и идущих проверок всего: больше busy (худшее ожидание около 4 проб по 25 секунд)
-STALE_SECONDS = 300  # дольше этого проверка оборвана (худшее ожидание в очереди ~200 с; перезапуск службы теряет очередь)
+STALE_SECONDS = 720  # дольше этого проверка оборвана: проба до ~50 с + обход до ~110 с (бюджет 90 с вместе с robots.txt и картами, плюс последняя страница) = ~160 с на проверку, до 4 кругов очереди по 3 потока (640 с); перезапуск службы теряет очередь
+CRAWL_LOCK_WAIT = 60  # секунд ждать, пока другой отчет закончит обход того же домена (один обход домена за раз)
 FRESH_SECONDS = 15 * 60  # свежую проверку того же сайта другому посетителю отдаем без нового обхода сайта
 CONSENT_SETTING = "audit_consent_version"
 
@@ -273,8 +274,29 @@ def run_probe(url: str) -> dict:
     return site_probe.probe(url, same_site_only=True)
 
 
+def run_crawl(result: dict, progress=None) -> dict:
+    """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там."""
+    return audit_crawl.crawl(result, progress=progress)
+
+
+run_probe.crawl = run_crawl  # у подставных проб в тестах атрибута нет: страницы не обходятся, сети нет
+
+
 def get_prober() -> Prober:
     return run_probe
+
+
+_domain_locks: dict[str, threading.Lock] = {}
+_domain_locks_guard = threading.Lock()
+
+
+def _domain_lock(host: str) -> threading.Lock:
+    key = registrable_domain(host)
+    with _domain_locks_guard:
+        if len(_domain_locks) > 5000:
+            for k in [k for k, v in _domain_locks.items() if not v.locked()][:2500]:
+                del _domain_locks[k]
+        return _domain_locks.setdefault(key, threading.Lock())
 
 
 def reap(db: Session) -> None:
@@ -308,8 +330,33 @@ def maybe_housekeeping(db: Session) -> None:
         housekeeping(db)
 
 
+def _save_progress(report_id, checked: int, total: int) -> None:
+    """Прогресс обхода для опроса: своя короткая транзакция, ошибка записи обход не останавливает."""
+    try:
+        with session_factory()() as db:
+            db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
+                       .values(progress={"stage": "pages", "pages_checked": int(checked), "pages_total": int(total)}))
+            db.commit()
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _crawl_pages(report_id, host: str, result: dict, crawler) -> dict:
+    """Обход страниц под замком домена (один обход одного домена за раз). Любой сбой: «нет данных», отчет не падает."""
+    lock = _domain_lock(host)
+    if not lock.acquire(timeout=CRAWL_LOCK_WAIT):
+        return {"status": "no_data", "reason": "этот сайт уже проверяется другим отчетом, страницы не проверялись", "pages": []}
+    try:
+        return crawler(result, progress=lambda done, total: _save_progress(report_id, done, total))
+    except Exception:  # noqa: BLE001
+        return {"status": "no_data", "reason": "внутренняя ошибка обхода страниц", "pages": [], "stop": "internal"}
+    finally:
+        lock.release()
+
+
 def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None:
-    """Тело задачи: проверить сайт и записать результат. Своя сессия базы, исключений наружу не бросает."""
+    """Тело задачи: проверить сайт, при необходимости обойти страницы, записать результат. Своя сессия базы, исключений
+    наружу не бросает. Два этапа: сначала проверки сайта (отчет уже показывается, страницы «проверяются»), потом страницы."""
     try:
         with session_factory()() as db:
             claimed = db.execute(
@@ -318,17 +365,30 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
             db.commit()
             if claimed is None:
                 return  # оборвана reap() или уже взята
+            crawler = getattr(prober, "crawl", None)
             try:
                 result = prober(url)
                 if (not explicit_scheme and isinstance(result, dict) and result.get("status") == "unavailable"
                         and result.get("reason_code") == "connection" and url.startswith("https://")):
                     result = prober("http://" + url[len("https://"):])  # сайт без https: смотрим по http
-                stored = audit_checks.build(result)
                 checked = _parse_time((result or {}).get("checked_at") if isinstance(result, dict) else None)
-                values = dict(status="done", site_status=stored["site_status"], result=stored,
-                              checked_at=checked, finished_at=func.now())
+                if crawler is None or not isinstance(result, dict) or result.get("status") != "ok":
+                    stored = audit_checks.build(result, crawl=None if crawler is None else crawler(result))
+                    values = dict(status="done", site_status=stored["site_status"], result=stored,
+                                  checked_at=checked, finished_at=func.now(), progress=None)
+                else:
+                    first = audit_checks.build(result, final=False)
+                    db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
+                               .values(site_status=first["site_status"], result=first, checked_at=checked,
+                                       progress={"stage": "pages", "pages_checked": 0, "pages_total": None}))
+                    db.commit()
+                    host = db.scalar(select(AuditReport.host).where(AuditReport.id == report_id)) or ""
+                    crawl = _crawl_pages(report_id, host, result, crawler)
+                    stored = audit_checks.build(result, crawl=crawl)
+                    values = dict(status="done", site_status=stored["site_status"], result=stored,
+                                  checked_at=checked, finished_at=func.now(), progress=None)
             except Exception:  # noqa: BLE001 - проба не бросает, но страховка нужна: отчет получает честный сбой
-                values = dict(status="failed", error_code="internal", finished_at=func.now())
+                values = dict(status="failed", error_code="internal", finished_at=func.now(), progress=None)
             db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
                        .values(**values))
             db.commit()
@@ -446,10 +506,15 @@ def view(row: AuditReport, db: Session, settings: Settings) -> dict:
         "pdf_url": "/public/audit/%s/pdf" % row.key,
         "error": None,
     }
-    if row.status == "done" and row.result:
+    out["summary"] = out["pages"] = out["progress"] = None
+    if row.result and row.status in ("running", "done"):  # проверки сайта видны, пока страницы еще проверяются (v2)
         out["preview"] = audit_checks.preview(row.result)
-        if unlocked:
+        out["summary"] = audit_checks.summary(row.result, unlocked and row.status == "done")
+        out["pages"] = audit_checks.pages(row.result, unlocked and row.status == "done")
+        if unlocked and row.status == "done":
             out["full"] = audit_checks.full(row.result)
+    if row.status == "running" and isinstance(row.progress, dict):
+        out["progress"] = {k: row.progress.get(k) for k in ("stage", "pages_checked", "pages_total")}
     if row.status == "failed":
         out["error"] = {"code": row.error_code or "internal",
                         "message": "Проверка не уложилась во время" if row.error_code == "timeout"

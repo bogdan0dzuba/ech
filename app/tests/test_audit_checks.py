@@ -87,7 +87,7 @@ def test_preview_reveals_most_noticeable_third_without_details():
     assert s["preview_ids"] == ["noindex", "sitemap", "robots"]  # проблемы по весу (10, 6), затем самая заметная из «в порядке»
     p = ac.preview(s)
     assert [c["id"] for c in p["checks"]] == s["preview_ids"]
-    assert all(set(c) == {"id", "group", "title", "status", "summary"} for c in p["checks"])
+    assert all(set(c) == {"id", "group", "title", "status", "summary", "severity"} for c in p["checks"])
     assert p["totals"]["problems"] == 2 and p["totals"]["shown"] == 3 and p["totals"]["hidden"] == 5
     text = json.dumps(p, ensure_ascii=False)
     assert "speed" not in text and "weight" not in text and "detail" not in text and "fix" not in text

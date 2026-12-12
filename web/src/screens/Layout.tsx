@@ -33,6 +33,7 @@ export const ICONS = {
   diag: I("M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3zM9 12l2 2 4-4"),
   ai: I("M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"),
   user: I("M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"),
+  heart: I("M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21.2l7.7-7.7 1.1-1.1a5.5 5.5 0 0 0 0-7.8z"),
   out: I("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"),
 };
 
@@ -55,6 +56,7 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
   { to: "/articles", label: "Статьи", icon: ICONS.blog },
   { to: "/connect", label: "Интеграции", icon: ICONS.plug },
+  { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
   { to: "/brief", label: "О компании", icon: ICONS.brief },
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
 ];

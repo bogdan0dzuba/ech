@@ -7,10 +7,11 @@
 #   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
-#   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3
+#   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
-#   backup-run | backup-verify
+#   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
+#   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
 set +x
 set -Eeuo pipefail
@@ -26,6 +27,11 @@ FLAG=/var/lib/echo/api-enabled
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
 LOGDIR=/var/log/echo
 LOG=$LOGDIR/ctl.log
+STATE=/var/lib/echo-ctl                 # состояние echo-ctl: только root (echo-deploy и служба API сюда не пишут)
+# Копирование content идет под фиксированным числовым uid и gid БЕЗ записи в passwd и group (Issue 252): учетные записи
+# автообновления менять не могут (решение 62), а такой идентификатор не дает ни входа, ни групп, ни домашнего каталога.
+# Перед каждым использованием проверяется, что uid и gid никто не занял.
+CONTENT_ID=58420
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -75,8 +81,8 @@ snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
   [[ "$(<"$dest/requirements.lock")" == *'--hash=sha256:'* ]] || die "в requirements.lock нет хэшей"
 }
 # Статьи релиза (content/<клиент>/<ГГГГ-ММ>[/channels]/*.md). Каталог релиза пишет echo-deploy, поэтому root его содержимому
-# не доверяет: копирование делает НЕПРИВИЛЕГИРОВАННЫЙ пользователь nobody в закрытый каталог (подмена content ссылкой на
-# каталог root ничего не отдаст: у nobody нет прав), состав проверяется уже в копии, и только после проверки копия
+# не доверяет: копирование делает НЕПРИВИЛЕГИРОВАННЫЙ числовой идентификатор (CONTENT_ID, без учетной записи) в закрытый каталог (подмена content ссылкой на
+# каталог root ничего не отдаст: у этого идентификатора нет прав), состав проверяется уже в копии, и только после проверки копия
 # переходит root и открывается для чтения пользователю echo. Допустимо: каталоги и обычные файлы *.md по шаблону имен
 # (тот же, что в deploy.yml, find -regex), без ссылок и жестких ссылок, не больше 5000 файлов, 1 МБ на файл и 50 МБ всего.
 # Доверие к тексту равно доверию к каналу echo-deploy; происхождение (релиз равен вершине main) проверяет workflow.
@@ -97,14 +103,47 @@ check_content_tree() {  # check_content_tree DIR
   size=$(du -sb "$d" | cut -f1)
   [[ "$size" =~ ^[0-9]+$ && $size -le 52428800 ]] || die "content: больше 50 МБ"
 }
-snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен nobody (режим 711); до проверки DEST не существует
-  local src=$1 dest=$2 nb hold=$2.hold
+id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись или группа с таким uid/gid ИЛИ с таким ИМЕНЕМ (setpriv ищет имя раньше номера)
+  local db
+  for db in passwd group; do
+    getent "$db" | awk -F: -v id="$1" '$1 == id || $3 == id { f = 1 } END { exit !f }' && return 0
+  done
+  return 1
+}
+content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой
+  ! id_taken "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content занят учетной записью или группой (по номеру или по имени): сменить CONTENT_ID в echo-ctl"
+  printf '%s' "$CONTENT_ID"
+}
+as_content() {  # as_content КОМАНДА...: от идентификатора копирования, без дополнительных групп и без новых привилегий
+  env -i PATH=/usr/bin:/bin LC_ALL=C setpriv --reuid="$CONTENT_ID" --regid="$CONTENT_ID" --clear-groups --no-new-privs -- "$@"
+}
+# Отметка последнего импортированного релиза (только для показа в status, импорт по ней не пропускается: клиента могли завести
+# после импорта, база могла быть восстановлена из копии; импорт идемпотентен, неизмененные файлы дают unchanged). Каталог $STATE
+# принадлежит root и нужен только echo-ctl, поэтому echo-deploy (пишет релиз и content) отметку подделать не может. Формат: одна строка «sha=<40 hex> at=<время UTC>».
+marker_file() { printf '%s' "$STATE/content-imported"; }
+marker_sha() {  # печатает релиз из отметки или пусто (нет файла, ссылка, чужой владелец или неверный формат)
+  local f line; f=$(marker_file)
+  [[ -f $f && ! -L $f && $(stat -c '%u' "$f") == 0 ]] || return 0
+  IFS= read -r line < "$f" || true
+  [[ "$line" =~ ^sha=([0-9a-f]{40})\ at=[0-9TZ:-]+$ ]] && printf '%s' "${BASH_REMATCH[1]}"
+  return 0
+}
+marker_write() {  # marker_write SHA; запись целиком через временный файл и переименование
+  local f t; f=$(marker_file)
+  install -d -m 0755 -o root -g root "$STATE"
+  [[ ! -L $f ]] || rm -f -- "$f"
+  t=$(mktemp "$STATE/.marker.XXXXXX")
+  printf 'sha=%s at=%s\n' "$1" "$(date -u +%FT%TZ)" > "$t"
+  chmod 0644 "$t"; mv -T -- "$t" "$f"
+}
+snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен идентификатору копирования (режим 711); до проверки DEST не существует
+  local src=$1 dest=$2 hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
   [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"
-  nb=$(id -gn nobody)
-  install -d -m 0700 -o nobody -g "$nb" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
-  runuser -u nobody -- mkdir "$hold/d"
-  runuser -u nobody -- tar -C "$src" -cf - . | runuser -u nobody -- tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
+  cu=$(content_id)
+  install -d -m 0700 -o "$cu" -g "$cu" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
+  as_content mkdir "$hold/d"
+  as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
   check_content_tree "$hold/d"
   chown -R -h root:root "$hold/d"
@@ -130,6 +169,21 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
 
+restored_db_name() {  # имя восстановленной базы (echo-backup restore): не боевая и не служебная
+  [[ "${1:-}" =~ ^[a-z][a-z0-9_]{2,40}$ && "$1" != echo && "$1" != postgres && "$1" != template* ]] || die "недопустимое имя базы для проверки"
+}
+load_token_env() {  # load_token_env ФАЙЛ: заполняет массив TENV строками TOKEN_ENC_KEY/TOKEN_ENC_KEY_PREV; любая другая строка = die (вызывать БЕЗ подоболочки)
+  local f=$1 line n=0
+  TENV=()
+  [[ -f $f && ! -L $f ]] || die "нет $f"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" =~ ^(TOKEN_ENC_KEY|TOKEN_ENC_KEY_PREV)=[A-Za-z0-9_+/=-]{43,88}$ ]] || die "token.env: строка неожиданного вида (проверка остановлена, ключи не используются)"
+    TENV+=("$line"); n=$((n+1))
+  done < "$f"
+  (( n >= 1 )) || die "в token.env нет TOKEN_ENC_KEY"
+}
+
 cmd=${1:-}
 case "$cmd" in
   status)
@@ -150,13 +204,26 @@ case "$cmd" in
       echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     echo "== копии"
-    for f in last-ok remote-ok restore-verified key-confirmed; do
-      if [[ -f $BKDIR/$f ]]; then printf '%s: %s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")"; else echo "$f: нет"; fi
+    cur_rc=""   # отпечаток ТЕКУЩЕГО публичного ключа age: сравнивается с отметками, сам не печатается (Issue 180)
+    if [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]]; then
+      cur_rc=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ETC/backup.env" | tail -n 1 | tr -d '\n' | sha256sum | cut -c1-16)
+    fi
+    for f in last-ok remote-ok restore-verified key-confirmed protect; do
+      if [[ -f $BKDIR/$f ]]; then
+        mark=""
+        # после смены ключа age отметки прежнего ключа не считаются (gate откажет миграциям): показываем это, контроль копий тоже
+        if [[ $f == restore-verified || $f == key-confirmed ]]; then
+          if [[ -n $cur_rc ]] && grep -q "rcpt=$cur_rc\$" "$BKDIR/$f"; then mark=" (для текущего ключа: да)"; else mark=" (для текущего ключа: нет)"; fi
+        fi
+        printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
+      else echo "$f: нет"; fi
     done
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
+    echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
+    echo "идентификатор копирования content: $CONTENT_ID ($(id_taken "$CONTENT_ID" && echo ЗАНЯТ || echo свободен))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"
@@ -238,7 +305,7 @@ case "$cmd" in
     heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
     [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $sha"
     work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
-    chmod 711 "$work"   # nobody проходит к своему каталогу снимка, но не видит список
+    chmod 711 "$work"   # идентификатор копирования проходит к своему каталогу снимка, но не видит список
     snapshot_content "$ROOT/releases/$sha/content" "$work/content"
     # Вывод идет в файл, а потом в канал: обрыв SSH (SIGPIPE) не должен убить импорт на середине отчета.
     trap '' PIPE
@@ -246,6 +313,8 @@ case "$cmd" in
     run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | tee -a "$LOG" || true
     log "content-import $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации)"
+    # Отметка для status только после полного успеха (код 0); повторный запуск всегда идет в импорт: он идемпотентен
+    if [[ $rc -eq 0 ]]; then marker_write "$sha" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта записать не удалось"; fi
     exit "$rc" ;;
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
@@ -281,5 +350,25 @@ case "$cmd" in
     if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$value"; fi ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | set-public NAME | backup-run | backup-verify | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  backup-protect) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" protect-check ;;
+  backup-token-check)
+    [[ $# -eq 2 ]] || die "нужно имя восстановленной базы (echo-backup restore ... ИМЯ)"
+    rdb=$2; restored_db_name "$rdb"
+    sha=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)"); api=$(release_api "$sha"); vid=$(lock_id "$api")
+    [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
+    [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] || die "базы $rdb нет (сначала echo-backup restore)"
+    url=$(db_url); url="${url%/echo}/$rdb"
+    load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
+    # Только чтение (транзакция READ ONLY в самом модуле), значения не печатаются. Вывод в файл: обрыв SSH не должен оборвать отчет.
+    out=$(mktemp); trap 'rm -f -- "$out"' EXIT
+    trap '' PIPE   # обрыв SSH не должен гасить отчет и запись в журнал
+    rc=0
+    # Ключ и пароль только в окружении процесса (export в подоболочке), не в аргументах: список процессов читают все пользователи.
+    ( export DATABASE_URL="$url" PYTHONPATH="$api" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo
+      for l in "${TENV[@]}"; do export "${l?}"; done
+      exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$api" "$VENVS/$vid/bin/python" -m echo_api.backup_check ) >"$out" 2>&1 || rc=$?
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
+    log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
+    exit "$rc" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

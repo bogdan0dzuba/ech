@@ -115,7 +115,7 @@ def _admin_routes():
 
 def _call(c, route, headers=H):
     path, method = route
-    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}"):
+    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -127,7 +127,10 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
-FINANCE = {("/api/admin/finance", "GET")}  # счета (Issue #67)
+FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
+           ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
+           ("/api/admin/finance/imports", "GET"), ("/api/admin/finance/imports/{import_id}/confirm", "POST"),
+           ("/api/admin/finance/imports/{import_id}/reject", "POST")}  # счета и выписки (Issues #67, #68)
 SUPER_ONLY = {
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),

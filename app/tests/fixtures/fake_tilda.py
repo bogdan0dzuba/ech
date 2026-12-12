@@ -3,7 +3,8 @@ import csv
 import io
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PAGE = """<!doctype html><html><body>
 <h1>Feed</h1>
@@ -39,7 +40,10 @@ class FakeTilda:
         self.status = 200  # 503 и т.п. вместо страницы
         self.writes = 0
         self.fail_after_write = False  # ответ /write обрывается после записи
-        self._server = HTTPServer(("127.0.0.1", 0), self._handler())
+        self.delay_s = 0.0  # страницы отвечают с задержкой (проверка общего предела времени)
+        self.write_delay_s = 0.0  # запись «Начать запись данных» отвечает с задержкой после приема данных
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self._server.daemon_threads = True  # зависший ответ не держит остановку макета
         self.url = f"http://127.0.0.1:{self._server.server_port}/feed?projectid=123"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
@@ -57,6 +61,8 @@ class FakeTilda:
                 pass
 
             def do_GET(self):
+                if outer.delay_s:
+                    time.sleep(outer.delay_s)
                 if not outer.logged_in and not self.path.startswith(outer.login_path):
                     self.send_response(302)
                     self.send_header("Location", outer.login_path)
@@ -74,6 +80,7 @@ class FakeTilda:
                     body = (PAGE % {"posts": posts, "selects": selects, "start": start}).encode()
                 self.send_response(outer.status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Set-Cookie", "sid=fake-session; Path=/")  # вход «состоялся»: в сессии есть куки
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -86,6 +93,8 @@ class FakeTilda:
                         if any(s == slug for _, s in outer.posts):
                             slug += "-2"  # Тильда при коллизии slug, по гипотезе, добавляет суффикс (не проверено)
                         outer.add_post(slug)
+                if outer.write_delay_s:
+                    time.sleep(outer.write_delay_s)
                 if outer.fail_after_write:
                     self.connection.close()
                     return

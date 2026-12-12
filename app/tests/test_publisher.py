@@ -855,7 +855,8 @@ def _out(channel="site"):
     from echo_api.publishing.base import Outgoing
 
     return Outgoing(key="echo-%s-%s" % (uuid.uuid4(), uuid.uuid4()), channel=channel, slug="kak-vybrat",
-                    title="Заголовок", body="<p>x</p>", published_on="2026-12-10")
+                    title="Заголовок", body="<p>x</p>", published_on="2026-12-10",
+                    content_sha256=hashlib.sha256(b"<p>x</p>").hexdigest())
 
 
 def test_wordpress_channel_passes_payload_and_reconcile_time():

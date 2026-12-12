@@ -34,6 +34,10 @@ import {
   type AiKeyPatch,
   type ArticleDetail,
   type ArticleSummary,
+  type AuditClaim,
+  type AuditClaimCheck,
+  type AuditReportDetail,
+  type AuditReportSummary,
   type Brief,
   type BriefData,
   type DiscoverResponse,
@@ -600,6 +604,30 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
+    getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
+    checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
+    claimAuditReport: (key: string) => must<AuditClaim>("POST", "/api/audit/claim", { key }),
+    getAuditPdf: async (id: string) => {
+      let res: Response;
+      try {
+        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, { credentials: "include" });
+      } catch {
+        throw new ApiRequestError("network", 0);
+      }
+      if (res.status === 401) emitUnauthorized();
+      if (!res.ok) {
+        let code = `http_${res.status}`;
+        try {
+          const j = (await res.json()) as { error?: unknown };
+          if (typeof j.error === "string") code = j.error;
+        } catch {
+          /* тело не JSON */
+        }
+        throw new ApiRequestError(code, res.status);
+      }
+      return res.blob();
+    },
     listAiKeys: async () => normalizeAiKeyList(await must<unknown>("GET", "/api/admin/ai-keys")),
     createAiKey: async (input: AiKeyInput) => normalizeAiKey(await must<unknown>("POST", "/api/admin/ai-keys", input)),
     updateAiKey: async (id: string, patch: AiKeyPatch) => normalizeAiKey(await must<unknown>("PATCH", `/api/admin/ai-keys/${encodeURIComponent(id)}`, patch)),

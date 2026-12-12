@@ -186,7 +186,8 @@ load_token_env() {  # load_token_env ФАЙЛ: заполняет массив T
 }
 
 publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publisher.env создается один раз; существующий не перезаписывается (потеря секрета оставляет посты в unknown)
-  local dir=$1 grp=$2 f=$1/publisher.env tmp="" sec
+  local dir=$1 grp=$2 f=$1/publisher.env sec
+  PUB_TMP=""   # глобальная: ловушка EXIT срабатывает уже после выхода из функции
   if [[ -e $f || -L $f ]]; then
     [[ -f $f && ! -L $f ]] || die "publisher.env не обычный файл"
     # ровно одна строка с корректным секретом: systemd берет ПОСЛЕДНЕЕ значение имени, лишняя строка подменила бы секрет
@@ -198,11 +199,12 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
   sec=$(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=')
   [[ "$sec" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "не удалось получить 32 случайных байта"
   # временный файл с секретом не должен остаться ни при каком сбое (chown, нет места)
-  tmp=$(mktemp "$dir/.publisher.XXXXXX") || die "не удалось создать временный файл в $dir"
-  if ! { printf 'ECHO_MARKER_SECRET=%s\n' "$sec" > "$tmp" && chown root:"$grp" "$tmp" && chmod 0640 "$tmp"; }; then rm -f -- "$tmp"; die "не удалось записать временный файл секрета"; fi
+  PUB_TMP=$(mktemp "$dir/.publisher.XXXXXX") || die "не удалось создать временный файл в $dir"
+  trap '[[ -z "${PUB_TMP:-}" ]] || rm -f -- "$PUB_TMP"' EXIT HUP TERM INT   # секрет во временном файле не остается и при сигнале
+  if ! { printf 'ECHO_MARKER_SECRET=%s\n' "$sec" > "$PUB_TMP" && chown root:"$grp" "$PUB_TMP" && chmod 0640 "$PUB_TMP"; }; then rm -f -- "$PUB_TMP"; die "не удалось записать временный файл секрета"; fi
   # link вместо mv: если файл появился между проверкой и записью, он не затирается
-  if ln -T "$tmp" "$f" 2>/dev/null; then rm -f -- "$tmp"; log "publisher-init: publisher.env создан (секрет не печатается; он входит в зашифрованную копию age при следующей копии)"
-  else rm -f -- "$tmp"; die "publisher.env появился во время записи, не перезаписан"; fi
+  if ln -T "$PUB_TMP" "$f" 2>/dev/null; then rm -f -- "$PUB_TMP"; PUB_TMP=""; log "publisher-init: publisher.env создан (секрет не печатается; он входит в зашифрованную копию age при следующей копии)"
+  else rm -f -- "$PUB_TMP"; die "publisher.env появился во время записи, не перезаписан"; fi
 }
 
 cmd=${1:-}

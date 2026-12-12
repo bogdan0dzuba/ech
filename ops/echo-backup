@@ -145,11 +145,12 @@ case "$cmd" in
       [[ -f "$SECRET_DIR/publisher.env" && ! -L "$SECRET_DIR/publisher.env" && ! -L "$SECRET_DIR" ]] || die "$SECRET_DIR/publisher.env является симлинком или не файлом"
       # Копия идет через обычный файл в закрытом каталоге root: подмена между проверкой и tar не положит в архив симлинк вместо секрета
       stage=$(mktemp -d "$DIR/.stage.XXXXXX")
+      trap '[[ -z "$stage" ]] || rm -rf -- "$stage"' EXIT HUP TERM INT   # секрет в промежуточном каталоге не остается ни при сбое, ни при сигнале
       cat -- "$SECRET_DIR/publisher.env" > "$stage/publisher.env" && [[ -s "$stage/publisher.env" && ! -L "$stage/publisher.env" ]] || { rm -rf -- "$stage"; die "publisher.env не прочитан"; }
       extra=(-C "$stage" publisher.env)
     fi
     set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" "${extra[@]}" | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
-    [[ -z "$stage" ]] || rm -rf -- "$stage"
+    [[ -z "$stage" ]] || rm -rf -- "$stage"; stage=""
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"

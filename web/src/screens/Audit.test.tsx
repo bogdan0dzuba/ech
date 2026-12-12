@@ -207,3 +207,65 @@ describe("Аудит сайта в кабинете", () => {
     expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
   });
 });
+
+const score = (value: number | null) => ({ value, basis: value === null ? null : "site+pages", explain: ["Проверок сайта с данными: 3 из 4"] });
+const v2 = {
+  summary: { scores: { seo: score(72), geo: score(null) }, counts: { errors: 3, warnings: 2, info: 0 }, top_problems: [{ id: "robots", title: "robots.txt", severity: "error" }], note: "Оценка Echo AI, не оценка Google или Яндекса", final: true },
+  pages: { status: "ok", reason: null, stop: null, scope: "first_10", checked: 10, total: 30, partial: false, issues: [{ id: "no_title", title: "Нет title", severity: "error", count: 1, of: 10 }] },
+  progress: null,
+};
+
+describe("Аудит сайта: контракт v2", () => {
+  beforeEach(() => sessionStorage.clear());
+
+  it("оценки: число, «нет данных» вместо нуля, примечание о природе оценки", async () => {
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, ...v2 }) });
+    expect(await screen.findByText("72 из 100")).toBeTruthy();
+    expect(screen.getByText("нет данных")).toBeTruthy(); // GEO без данных
+    expect(screen.getByText(/Найдено: ошибок 3, предупреждений 2/)).toBeTruthy();
+    expect(screen.getByText("Оценка Echo AI, не оценка Google или Яндекса")).toBeTruthy();
+  });
+
+  it("закрытая часть страниц: без адресов, с объяснением", async () => {
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, locked: true, full: null, preview: { checks: [], totals: { checks: 3, ok: 1, problems: 1, no_data: 1 } }, ...v2 }) });
+    expect(await screen.findByText(/Проверено страниц: 10 из 30 найденных/)).toBeTruthy();
+    expect(screen.getByText(/первых 10 страниц без адресов/)).toBeTruthy();
+    expect(screen.queryByText(/Что сделать/)).toBeNull();
+  });
+
+  it("после контакта у вида проблемы страницы и совет", async () => {
+    const pages = { ...v2.pages, scope: "all", checked: 30, issues: [{ id: "no_title", title: "Нет title", severity: "error", count: 3, of: 30, pages: ["/catalog/", "/about/"], fix: "Добавьте title" }] };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, ...v2, pages }) });
+    expect(await screen.findByText("/catalog/, /about/")).toBeTruthy();
+    expect(screen.getByText(/Добавьте title/)).toBeTruthy();
+  });
+
+  it("обход не удался: нет данных, причина названа, нули не рисуются", async () => {
+    const pages = { status: "no_data", reason: "главная ответила ошибкой, страницы не проверялись", stop: null, scope: "first_10", checked: 0, total: 0, partial: false, issues: [] };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, ...v2, pages }) });
+    expect(await screen.findByText(/Нет данных: главная ответила ошибкой/)).toBeTruthy();
+  });
+
+  it("обход остановлен: сказано, что часть страниц не проверена", async () => {
+    const pages = { ...v2.pages, partial: true, stop: "limited" };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, ...v2, pages }) });
+    expect(await screen.findByText(/Обход остановлен: сайт ограничил запросы/)).toBeTruthy();
+  });
+
+  it("идет проверка страниц: проверки сайта уже видны, ход обхода показан, оценка предварительная", async () => {
+    const running = { ...detail, status: "running", locked: true, full: null, pages: null, poll_after_ms: 1500, progress: { stage: "pages", pages_checked: 5, pages_total: 30 }, preview: { checks: [], totals: { checks: 3, ok: 1, problems: 1, no_data: 1 } }, summary: { ...v2.summary, final: false } };
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue(running) });
+    expect(await screen.findByText(/проверяем страницы: 5 из 30/)).toBeTruthy();
+    expect(screen.getByText(/Оценка предварительная/)).toBeTruthy();
+  });
+
+  it("кириллический домен: рядом латинская запись", async () => {
+    await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, domain: "xn--e1afmkfd.xn--p1ai", domain_display: "пример.рф" }) });
+    expect(await screen.findByText(/Адрес в латинской записи: xn--e1afmkfd\.xn--p1ai/)).toBeTruthy();
+  });
+
+  it("список: оценки или «нет данных»", async () => {
+    await show("/audit", owner, { listAuditReports: vi.fn().mockResolvedValue([{ ...summary, scores: { seo: score(72), geo: score(null) } }]) });
+    expect(await screen.findByText(/SEO: 72 из 100, GEO: нет данных/)).toBeTruthy();
+  });
+});

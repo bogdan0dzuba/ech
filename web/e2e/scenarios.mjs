@@ -629,7 +629,10 @@ export const scenarios = {
     await page.getByText("Самое заметное").waitFor();
     check((await page.getByText("Что исправить").count()) === 0, "до контакта полного отчета нет");
     check((await page.getByText(/Что сделать:/).count()) === 0, "до контакта советов нет");
-    check(await page.getByText(/откроется, когда вы оставите контакт/).isVisible(), "объяснено, как открыть полный отчет");
+    check(await page.getByText(/откроется, когда вы оставите контакт/).first().isVisible(), "объяснено, как открыть полный отчет");
+    check(await page.getByText("Оценки", { exact: true }).isVisible(), "оценки SEO и GEO показаны");
+    check(await page.getByText("нет данных", { exact: true }).first().isVisible(), "GEO без данных: «нет данных», не ноль");
+    check(await page.getByText(/первых 10 страниц без адресов/).isVisible(), "закрытая часть страниц объяснена");
     await noOverflow("аудит: треть");
     await noYo("аудит: треть");
     await shot("15-audit-locked");
@@ -637,6 +640,7 @@ export const scenarios = {
     await field.fill("demo-audit-full-000000000000000000000000000");
     await page.getByRole("button", { name: "Привязать отчет" }).click();
     await page.getByText("Что исправить").waitFor();
+    check(await page.getByText("/catalog/, /about/, /contacts/").isVisible(), "после контакта у вида проблемы страницы видны адреса");
     check(await page.getByText(/Что сделать:/).first().isVisible(), "после контакта у проблемы есть совет");
     check(await page.getByText("Нет данных", { exact: true }).first().isVisible(), "нет данных не выдано за «в порядке»");
     await noOverflow("аудит: полный отчет");

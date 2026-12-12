@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, install-api, sync-env, set-public, migrate, start-api, api-stop, verify-api, import-content]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, install-api, sync-env, publisher-init, set-public, migrate, start-api, api-stop, verify-api, import-content]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -100,6 +100,7 @@ jobs:
               ssh $SSH_OPTS echo "$ctl backup-token-check $RESTORED_DB" ;;
             install-api)   ssh $SSH_OPTS echo "$ctl api-install $REL" ;;
             sync-env)      ssh $SSH_OPTS echo "$ctl sync-env" ;;
+  publisher-init) ssh $SSH_OPTS echo "$ctl publisher-init" ;;
             set-public)
               # Список допуска (логины) через workflow не задается: значение входа workflow_dispatch и env шагов видны в публичном журнале (Issue 180); только консоль root
               [[ "$PUBLIC_NAME" == ECHO_SIGNUP ]] || { echo "::error::через workflow задается только ECHO_SIGNUP; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1; }

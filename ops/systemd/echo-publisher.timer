@@ -1,0 +1,12 @@
+# Раз в 5 минут, без пачек: суточный предел и пауза клиента проверяет сам публикатор (publisher.py).
+# Не Persistent: пропущенные во время простоя запуски не догоняются пачкой.
+[Unit]
+Description=Echo AI: публикатор статей каждые 5 минут
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

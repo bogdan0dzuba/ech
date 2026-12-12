@@ -5,6 +5,7 @@
 # Безопасно повторять: файл без изменений не перезаписывается. Запускает владелец от root: `bash ops/root-apply.sh`
 # (одна короткая команда из «Передать ops на сервер», хэш архива сверяется до запуска). `--dry-run`: только план.
 # `--enable-token-health`: дополнительно включить таймер проверки токенов Яндекса (по умолчанию он только устанавливается).
+# `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher (решение владельца; сначала `echo-ctl publisher-init`).
 # Ставит и обновляет механизм автоматических системных обновлений (решение 62, docs/SYSUPDATE.md): echo-sysupdate,
 # sysupdate_verify.py и политику доверия (только если ее нет). После первой установки этот скрипт запускает echo-sysupdate
 # из проверенного архива с `--from-sysupdate`; в этом режиме политика доверия не меняется никогда.
@@ -21,19 +22,20 @@ log() { printf '%s\n' "$*"; }
 bk=''
 trap 'printf "Остановлено на строке %s.%s Можно запустить снова.\n" "$LINENO" "${bk:+ Прежние файлы лежат в $bk.}" >&2' ERR
 
-dry=0 th=0 fs=0 rp=0 ci=0
+dry=0 th=0 pb=0 fs=0 rp=0 ci=0
 for a in "$@"; do
   case "$a" in
     --dry-run) dry=1 ;;
     --enable-token-health) th=1 ;;
+    --enable-publisher) pb=1 ;;
     --from-sysupdate) fs=1 ;;
     --replace-trust-policy) rp=1 ;;
     --clear-interrupted) ci=1 ;;
     *) fail "неизвестный параметр" ;;
   esac
 done
-[[ $# -le 4 ]] || fail "лишние параметры"
-(( !(fs && (rp || th || ci)) )) || fail "в автоматическом режиме политика доверия и решения владельца (--enable-token-health) не меняются"
+[[ $# -le 5 ]] || fail "лишние параметры"
+(( !(fs && (rp || th || pb || ci)) )) || fail "в автоматическом режиме политика доверия и решения владельца (--enable-token-health, --enable-publisher) не меняются"
 [[ $(id -u) -eq 0 ]] || fail "нужен root"
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 ]] || fail "требуется Ubuntu 26.04"
@@ -44,7 +46,7 @@ for d in /opt/echo /opt/echo/bin; do
 done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
-units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer)
+units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-publisher.service echo-publisher.timer)
 for f in echo-ctl echo-backup Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/echo-ctl"
@@ -96,6 +98,7 @@ if (( dry )); then
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
+- echo-publisher.{service,timer} кладутся; таймер включается только с параметром --enable-publisher после `echo-ctl publisher-init` (секрет ключа повтора).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
 - Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;
   политика доверия /etc/echo/sysupdate-policy кладется, только если ее нет (замена только вручную --replace-trust-policy).
@@ -255,6 +258,11 @@ if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer
 fi
+if (( pb )); then
+  [[ -f /etc/echo/publisher.env && ! -L /etc/echo/publisher.env ]] || fail "нет /etc/echo/publisher.env: сначала действие publisher-init в «Запуск API» (echo-ctl publisher-init)"
+  systemctl enable --now echo-publisher.timer || fail "не удалось включить echo-publisher.timer"
+  check_timer echo-publisher.timer
+fi
 systemctl is-active --quiet caddy.service || fail "caddy не работает"
 live_ok || fail "сайты не отвечают по HTTPS в конце запуска: нужен агент"
 # Отметка примененного коммита для запрета отката версии (приемка PR 223, Р4): ручной запуск тоже ее продвигает,
@@ -272,5 +280,6 @@ fi
 if (( ci )) && [[ -e $interrupted ]]; then rm -f -- "$interrupted"; log "отметка прерванного автообновления снята (--clear-interrupted)"; fi
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
+if (( pb )); then pbmsg="echo-publisher.timer включен"; else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher)"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi
-log "Готово. Службы: caddy active, $apimsg, $notifymsg, $thmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."
+log "Готово. Службы: caddy active, $apimsg, $notifymsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

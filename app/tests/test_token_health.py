@@ -857,3 +857,23 @@ def test_webmaster_calls_use_new_mark_contract():
 
     src = inspect.getsource(webmaster_routes)
     assert "mark_needs_action(db, conn)" not in src and "access_token(" not in src
+
+
+def test_unexpected_errors_never_put_token_values_in_log_or_output(web, db, gw, api, caplog, capsys):
+    """Issue #111 и #114: даже если исключение несет значение токена (чужой код, ответ Яндекса), ни журнал, ни вывод
+    прогона, ни сообщение нам его не содержат; прогон идет дальше и ставит «ошибка», а не меняет статус клиента."""
+    sign_in(web)
+    refresh_with(gw, fresh())
+    notes = Notes()
+
+    def boom(token):
+        raise RuntimeError("Bearer %s REFRESH-TOKEN-456 NEW-ACCESS-TOKEN" % token)
+
+    api.answer = boom
+    with caplog.at_level(logging.DEBUG):
+        counts = run(gw, api, notes)
+    out = capsys.readouterr()
+    assert counts["error"] == 1
+    for place in (caplog.text, out.out, out.err, " ".join(notes.sent)):
+        assert TOKEN not in place and "REFRESH-TOKEN" not in place and "NEW-ACCESS-TOKEN" not in place
+    assert conn_row(db).status == "active"

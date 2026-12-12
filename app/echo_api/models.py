@@ -280,6 +280,31 @@ class SiteProbe(Base):
     running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
+class SiteMetric(Base):
+    """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
+
+    Пишет только сборщик (echo_api.site_health.record), значения проверяются по каталогу SOURCES. Нет строки или
+    нет ключа в data = «нет данных», в ноль это не превращается. Токенов и ответов Яндекса здесь нет, только числа."""
+
+    __tablename__ = "site_metric"
+    __table_args__ = (
+        CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_metric_source"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
+        CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
+        CheckConstraint("status = 'error' OR data IS NOT NULL", name="ck_site_metric_ok_data"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    # объект измерения: сайт Вебмастера, счетчик Метрики или адрес сайта; сменился объект: числа не показываются
+    subject: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(8))
+    data: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    period_from: Mapped[datetime | None] = _ts(nullable=True)  # за какие даты числа (не день записи)
+    period_to: Mapped[datetime | None] = _ts(nullable=True)
+    fetched_at: Mapped[datetime] = _ts(default=now)  # когда сборщик получил числа; по нему считается свежесть
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)  # код сбоя сбора, не текст Яндекса
+
+
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------
 
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"

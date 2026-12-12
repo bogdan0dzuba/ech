@@ -20,8 +20,9 @@ COOKIE = "echo_support"
 TTL = timedelta(minutes=30)
 ADMIN_ROLES = ("admin", "super_admin")
 # Разрешенные GET клиентского кабинета (новый маршрут добавляется сюда осознанно).
-# Подключения, способы входа, Telegram и Вебмастер (токены клиента) не входят.
-ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/brief", "/api/articles")
+# Подключения, способы входа, Telegram и маршруты Вебмастера (код подтверждения, токены клиента) не входят;
+# /api/site/health отдает только состояние и числа, без кодов и токенов.
+ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/brief", "/api/articles")
 
 
 def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:

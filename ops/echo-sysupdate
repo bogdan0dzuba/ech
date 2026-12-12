@@ -138,6 +138,8 @@ health() {  # печатает первую найденную проблему;
   timeout 300 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1 || { echo "echo-ctl status не проходит от echo-deploy"; return 1; }
   # сам канал обновлений: команда echo-ctl и проверка подписи после обновления должны работать (приемка 1, Б3)
   timeout 60 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl sysupdate-status >/dev/null 2>&1 || { echo "канал обновлений сломан: echo-ctl sysupdate-status не проходит"; return 1; }
+  # echo-backup (Issue #18) работает от root по таймеру: испорченный файл не должен остаться после обновления
+  [[ -f /opt/echo/bin/echo-backup && ! -L /opt/echo/bin/echo-backup ]] && /bin/bash -n /opt/echo/bin/echo-backup 2>/dev/null || { echo "echo-backup отсутствует или не проходит bash -n"; return 1; }
   timeout 120 env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 /usr/bin/python3 -I "$VERIFY" selftest "$POLICY" >/dev/null 2>&1 || { echo "канал обновлений сломан: самопроверка sysupdate_verify.py не прошла"; return 1; }
   if [[ "$api_before" == active ]]; then systemctl is-active --quiet echo-api.service || { echo "echo-api была active, стала нет"; return 1; }; fi
   while read -r u en ac; do

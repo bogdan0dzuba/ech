@@ -200,7 +200,7 @@ def test_stuck_check_becomes_honest_failure(pub, db, prober):
     queue = Deferred()
     app.dependency_overrides[audit_service.get_runner] = lambda: queue
     key = start(pub, "stuck.ru").json()["key"]
-    db.execute(text("UPDATE audit_report SET created_at = now() - interval '10 minutes'"))
+    db.execute(text("UPDATE audit_report SET created_at = now() - interval '20 minutes'"))
     db.commit()
     body = pub.get("/public/audit/" + key).json()
     assert body["status"] == "failed" and body["error"]["code"] == "timeout" and body["preview"] is None

@@ -541,6 +541,40 @@ export interface AdminClientList {
   items: AdminClient[];
 }
 
+/**
+ * Здоровье сайта (GET /api/site/health, Issue #114): независимые источники, у каждого свой статус, дата и происхождение.
+ * Нет данных = value null и status no_data, не ноль. reason: код причины, текст подбирает экран.
+ */
+export type HealthStatus = "ok" | "pending" | "stale" | "no_data" | "error" | "action_required" | "not_connected";
+export interface HealthItem {
+  key: string;
+  label: string;
+  /** Число. null = нет данных. */
+  value: number | null;
+  /** Готовый текст для не числовых значений (платформа сайта). null = нет данных. */
+  text: string | null;
+  unit: string;
+}
+export interface HealthSource {
+  key: string;
+  title: string;
+  /** Откуда данные: «Яндекс Вебмастер», «Яндекс Метрика», «Google PageSpeed Insights», «Проба Echo AI». */
+  origin: string;
+  status: HealthStatus;
+  reason: string | null;
+  note: string | null;
+  /** Когда получены данные (ISO). null = нет данных. */
+  observed_at: string | null;
+  /** За какие даты числа. null = период не передан. */
+  period: { from: string; to: string } | null;
+  items: HealthItem[];
+}
+export interface SiteHealth {
+  generated_at: string;
+  site: string | null;
+  sources: HealthSource[];
+}
+
 export interface Api {
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
@@ -578,6 +612,8 @@ export interface Api {
   probeSite(url: string): Promise<SiteProbe>;
   /** GET /api/site/probe: последняя проба или null, если сайт еще не проверяли. */
   getProbe(): Promise<SiteProbe | null>;
+  /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
+  getSiteHealth(): Promise<SiteHealth>;
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;

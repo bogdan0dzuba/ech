@@ -41,6 +41,7 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Site,
+  type SiteHealth,
   type SiteInput,
   type SiteProbe,
   type SignupAllowItem,
@@ -271,6 +272,72 @@ function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
 const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
+
+/** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
+function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
+  const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
+  const src = (key: string, title: string, origin: string, status: SiteHealth["sources"][number]["status"], over: Partial<SiteHealth["sources"][number]> = {}) => ({
+    key, title, origin, status, reason: null, note: null, observed_at: null, period: null, items: [], ...over,
+  });
+  const gen = new Date().toISOString();
+  if (!site) {
+    const miss = (key: string, title: string, origin: string) => src(key, title, origin, "no_data", { reason: "site_missing" });
+    return {
+      generated_at: gen,
+      site: null,
+      sources: [
+        miss("probe", "Проверка сайта", "Проба Echo AI"),
+        // как у сервера: подключение показывается независимо от сайта, ежедневной проверки еще не было
+        src("connection", "Подключение Яндекса", "Echo AI", "no_data", { reason: "not_checked_yet", items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
+        miss("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер"),
+        miss("indexing", "Индексация статей", "Яндекс Вебмастер"),
+        miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),
+        miss("goals", "Цели и визиты", "Яндекс Метрика"),
+        miss("speed", "Скорость главной страницы", "Google PageSpeed Insights"),
+      ],
+    };
+  }
+  const expired = scenario === "expired";
+  const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
+  return {
+    generated_at: gen,
+    site: site.url,
+    sources: [
+      probe
+        ? src("probe", "Проверка сайта", "Проба Echo AI", probe.status === "ok" ? "ok" : "no_data", {
+            observed_at: probe.checked_at,
+            reason: probe.status === "ok" ? null : "site_unreachable",
+            note: probe.reason,
+            items: [item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился")],
+          })
+        : src("probe", "Проверка сайта", "Проба Echo AI", "no_data", { reason: "not_checked_yet" }),
+      state_conn === "revoked"
+        ? src("connection", "Подключение Яндекса", "Echo AI", "not_connected")
+        : expired
+        ? src("connection", "Подключение Яндекса", "Echo AI", "action_required", { reason: "refresh_rejected", observed_at: NOW })
+        : src("connection", "Подключение Яндекса", "Echo AI", "ok", { observed_at: NOW, items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
+      src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
+      src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
+        reason: expired ? "refresh_rejected" : null,
+        observed_at: "2026-12-01T03:00:00Z",
+        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null)],
+      }),
+      src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
+        reason: expired ? "refresh_rejected" : null,
+        observed_at: "2026-12-04T03:00:00Z",
+        period,
+        items: [item("impressions", "Показы", 1200, "шт."), item("clicks", "Клики", 34, "шт."), item("avg_position", "Средняя позиция по данным Вебмастера", 12.4)],
+      }),
+      src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
+        reason: "yandex_unavailable",
+        observed_at: "2026-12-02T03:00:00Z",
+        period,
+        items: [item("visits", "Визиты", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
+      }),
+      src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
+    ],
+  };
+}
 
 function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
@@ -617,6 +684,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(100);
       return state.probe;
+    },
+    async getSiteHealth() {
+      need();
+      await delay(150);
+      return healthFor(state.scenario, state.site, state.probe, state.connection.status);
     },
     async revokeYandex() {
       need();

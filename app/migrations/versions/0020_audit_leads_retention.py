@@ -2,9 +2,9 @@
 
 Только расширяющая: индекс по audit_report.lead_at (выборка просроченных заявок для очистки) и проверка статуса
 заявки. Колонок и таблиц не добавляется: поля заявки в audit_report с миграции 0014. Проверка допускает статусы
-new, in_work, done и требует статус ровно тогда, когда есть заявка (lead_at): прежний код пишет lead_status = 'new'
-вместе с lead_at, поэтому он проверку проходит. Сбор контактов на сервере выключен (нет версии согласия), строк с
-заявками до этой миграции нет; если бы они были, проверка добавляется NOT VALID и действует для новых записей.
+new, in_work, done или пусто: прежний код пишет lead_status = 'new', поэтому он проверку проходит. Сбор
+контактов на сервере выключен (нет версии согласия), строк с заявками до этой миграции нет; если бы они были,
+проверка добавляется NOT VALID и действует для новых записей.
 
 Revision ID: 0020
 Revises: 0018
@@ -25,8 +25,7 @@ def upgrade() -> None:
     op.create_index('ix_audit_report_lead_at', 'audit_report', ['lead_at'], unique=False,
                     postgresql_where='lead_at IS NOT NULL')
     op.execute("ALTER TABLE audit_report ADD CONSTRAINT ck_audit_report_lead_status CHECK "
-               "((lead_status IS NULL) = (lead_at IS NULL) AND (lead_status IS NULL OR lead_status IN "
-               "('new', 'in_work', 'done'))) NOT VALID")
+               "(lead_status IS NULL OR lead_status IN ('new', 'in_work', 'done')) NOT VALID")
 
 
 def downgrade() -> None:

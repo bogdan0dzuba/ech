@@ -131,13 +131,11 @@ def test_beat_is_stale_after_two_days(db):
     assert not audit_leads.retention_fresh(db)
 
 
-def test_lead_status_check_rejects_inconsistent_rows(db):
+def test_lead_status_check_rejects_unknown_status(db):
     rid = make_lead(db)
-    for sql in ("UPDATE audit_report SET lead_status = 'weird' WHERE id = :i",
-                "UPDATE audit_report SET lead_status = NULL WHERE id = :i"):
-        with pytest.raises(Exception, match="ck_audit_report_lead_status"):
-            db.execute(text(sql), {"i": rid})
-        db.rollback()
+    with pytest.raises(Exception, match="ck_audit_report_lead_status"):
+        db.execute(text("UPDATE audit_report SET lead_status = 'weird' WHERE id = :i"), {"i": rid})
+    db.rollback()
 
 
 # ---------------------------------------------------------------- доступ

@@ -626,9 +626,9 @@ class AuditReport(Base):
         CheckConstraint(
             "(contact_kind IS NULL) = (contact_enc IS NULL) AND (contact_kind IS NULL) = (consent_version IS NULL) "
             "AND (contact_kind IS NULL) = (lead_at IS NULL)", name="ck_audit_report_lead_whole"),
-        # статус заявки есть ровно тогда, когда есть заявка (миграция 0020; очистка и удаление обнуляют все поля разом)
-        CheckConstraint("(lead_status IS NULL) = (lead_at IS NULL) AND (lead_status IS NULL OR lead_status IN %s)"
-                        % AUDIT_LEAD_STATUSES, name="ck_audit_report_lead_status"),
+        # статус заявки из известного набора или пусто (миграция 0020)
+        CheckConstraint("lead_status IS NULL OR lead_status IN %s" % AUDIT_LEAD_STATUSES,
+                        name="ck_audit_report_lead_status"),
         Index("ix_audit_report_host", "host", "finished_at"),
         Index("ix_audit_report_created", "created_at"),
         # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0020)

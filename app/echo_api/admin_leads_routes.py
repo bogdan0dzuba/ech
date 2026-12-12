@@ -1,0 +1,139 @@
+"""Заявки бесплатного аудита в админке (Issue #202): список, показ контакта, статус, удаление по отзыву, версия
+согласия. Не путать с admin_audit_routes.py (журнал действий админки) и audit_routes.py (публичный аудит сайта).
+
+Доступ: раздел «leads» (admin с открытым разделом и super_admin); включение и выключение сбора контактов только
+super_admin (включение еще и со свежим входом). Контакт посетителя персональные данные: список отдает его
+только замаскированным (@iv***), целиком контакт отдает отдельное действие, которое пишется в platform_audit_log
+(без значения). Ответы не кэшируются. Все изменения пишутся в platform_audit_log (audit_leads).
+"""
+import uuid
+from datetime import date
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, StrictStr
+from sqlalchemy.orm import Session
+
+from echo_api import audit_leads
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
+from echo_api.audit_leads import LeadError
+from echo_api.config import Settings, get_settings
+from echo_api.database import get_db
+
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
+require_leads = require_section("leads")
+MAX_LIMIT = 100
+NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+class StatusIn(BaseModel):
+    status: StrictStr = Field(max_length=12)
+
+
+class EraseIn(BaseModel):
+    reason: StrictStr = Field("revocation", max_length=16)
+    received_on: date | None = None  # дата получения отзыва (по умолчанию сегодня): от нее считаются 10 рабочих дней
+
+
+class EraseByContactIn(BaseModel):
+    kind: StrictStr = Field(max_length=16)
+    value: StrictStr = Field(max_length=64)
+    received_on: date | None = None
+
+
+class ConsentIn(BaseModel):
+    version: StrictStr = Field(max_length=32)
+    confirmed: list[StrictStr] = Field(max_length=16)
+
+
+def reply(body, status: int = 200) -> JSONResponse:
+    return JSONResponse(body, status_code=status, headers=NO_STORE)
+
+
+def fail(exc: LeadError) -> JSONResponse:
+    return reply({"error": exc.code}, exc.status)
+
+
+def _id(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise LeadError("not_found", 404) from None
+
+
+@router.get("/audit-leads")
+def leads_list(
+    status: str | None = Query(None, max_length=12),
+    before: str | None = Query(None, max_length=80, description="курсор next_before: вернуть более старые"),
+    limit: int = Query(50, ge=1, le=MAX_LIMIT),
+    admin: Admin = Depends(require_leads),
+    db: Session = Depends(get_db),
+):
+    try:
+        page = audit_leads.list_leads(db, status, before, limit)
+    except LeadError as exc:
+        return fail(exc)
+    return reply({**page, "counts": audit_leads.counts(db), "retention_days": audit_leads.RETENTION_DAYS,
+                  "revoke_working_days": audit_leads.REVOKE_WORKING_DAYS})
+
+
+@router.post("/audit-leads/erase-by-contact")
+def leads_erase_by_contact(body: EraseByContactIn, admin: Admin = Depends(require_leads),
+                           db: Session = Depends(get_db)):
+    try:
+        return reply(audit_leads.erase_by_contact(db, admin.user, body.kind, body.value, body.received_on))
+    except LeadError as exc:
+        return fail(exc)
+
+
+@router.post("/audit-leads/{report_id}/contact")
+def lead_contact(report_id: str, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    try:
+        return reply(audit_leads.reveal(db, admin.user, _id(report_id)))
+    except LeadError as exc:
+        return fail(exc)
+
+
+@router.post("/audit-leads/{report_id}/status")
+def lead_status(report_id: str, body: StatusIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    try:
+        return reply(audit_leads.set_status(db, admin.user, _id(report_id), body.status))
+    except LeadError as exc:
+        return fail(exc)
+
+
+@router.post("/audit-leads/{report_id}/erase")
+def lead_erase(report_id: str, body: EraseIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    try:
+        return reply(audit_leads.erase(db, admin.user, _id(report_id), body.reason, body.received_on))
+    except LeadError as exc:
+        return fail(exc)
+
+
+def _consent(db: Session, settings: Settings, admin: Admin) -> dict:
+    until = fresh_until(admin.session)
+    return {**audit_leads.consent_state(db, settings), "fresh_until": until.isoformat() if until else None,
+            "can_edit": admin.user.platform_role == "super_admin"}
+
+
+@router.get("/audit-consent")
+def consent_get(admin: Admin = Depends(require_leads), db: Session = Depends(get_db),
+                settings: Settings = Depends(get_settings)):
+    return reply(_consent(db, settings, admin))
+
+
+@router.put("/audit-consent")
+def consent_set(body: ConsentIn, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+                settings: Settings = Depends(get_settings)):
+    try:
+        audit_leads.set_consent(db, admin.user, settings, body.version, body.confirmed)
+    except LeadError as exc:
+        return fail(exc)
+    return reply(_consent(db, settings, admin))
+
+
+@router.post("/audit-consent/off")
+def consent_off(admin: Admin = Depends(require_super), db: Session = Depends(get_db),
+                settings: Settings = Depends(get_settings)):
+    audit_leads.disable_consent(db, admin.user, settings)
+    return reply(_consent(db, settings, admin))

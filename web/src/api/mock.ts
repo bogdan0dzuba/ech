@@ -57,7 +57,10 @@ import {
   type SignupSettings,
   type WebmasterMethod,
   type WebmasterStatus,
+  type AuditConsent,
   type AuditEntry,
+  type AuditLead,
+  type AuditLeadPage,
   type AuditPage,
   type AuditQuery,
   type AdminClientList,
@@ -130,6 +133,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
+  { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },
   { key: "settings", label: "Настройки платформы", hint: "Общие настройки кабинета", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Люди, роли, доступы и регистрация: только суперадмин", default_for_admin: false, grantable: false },
 ];
@@ -466,6 +470,38 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (params.get("mock_login") === "0") state.signedIn = false;
   const save = () => storage.setItem(KEY, JSON.stringify(state));
+  // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
+  const demoLeads: (AuditLead & { value: string })[] = [
+    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
+    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
+  ];
+  const leadCounts = () => ({
+    new: demoLeads.filter((l) => l.status === "new").length,
+    in_work: demoLeads.filter((l) => l.status === "in_work").length,
+    done: demoLeads.filter((l) => l.status === "done").length,
+    total: demoLeads.length,
+  });
+  const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
+  const demoConsent = { enabled: false, version: null as string | null, retention: true };
+  const consentView = (): AuditConsent => ({
+    enabled: demoConsent.enabled,
+    version: demoConsent.version,
+    source: demoConsent.enabled ? "setting" : "none",
+    env_ignored: false,
+    key_ready: true,
+    retention_days: 365,
+    retention_last_run: demoConsent.retention ? NOW : null,
+    retention_fresh: demoConsent.retention,
+    checklist: [
+      { key: "consent_text", text: "Текст согласия и политика утверждены юристом, версия равна consent.version сайта" },
+      { key: "operator", text: "Уведомление РКН подано, реквизиты оператора опубликованы на сайте" },
+      { key: "caddy_log", text: "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)" },
+      { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву (экран «Заявки аудита»)" },
+    ],
+    counts: leadCounts(),
+    fresh_until: freshUntil(),
+    can_edit: state.scenario === "admin",
+  });
   save();
 
   const need = () => {
@@ -968,6 +1004,72 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       ];
       const all = seed.filter((e) => !q.action || e.action === q.action || e.action.startsWith(`${q.action}.`));
       return { items: all, next_before: null };
+    },
+    async listAuditLeads(q = {}): Promise<AuditLeadPage> {
+      needAdmin();
+      await delay(150);
+      const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
+      return { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 };
+    },
+    async revealAuditLead(id: string) {
+      needAdmin();
+      await delay(120);
+      const l = demoLeads.find((x) => x.id === id);
+      if (!l) throw new ApiRequestError("not_found", 404);
+      return { id, kind: l.contact_kind ?? "", value: l.value };
+    },
+    async setAuditLeadStatus(id: string, status: "in_work" | "done") {
+      needAdmin();
+      await delay(120);
+      const l = demoLeads.find((x) => x.id === id);
+      if (!l) throw new ApiRequestError("not_found", 404);
+      const order = { new: 0, in_work: 1, done: 2 };
+      if (order[status] <= order[l.status ?? "new"]) throw new ApiRequestError("bad_transition", 409);
+      l.status = status;
+      return publicLead(l);
+    },
+    async eraseAuditLead(id: string) {
+      needAdmin();
+      await delay(150);
+      const i = demoLeads.findIndex((x) => x.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      demoLeads.splice(i, 1);
+      return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
+    },
+    async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
+      needAdmin();
+      await delay(150);
+      const v = value.trim().toLowerCase().replace(/^@/, "");
+      let erased = 0;
+      for (let i = demoLeads.length - 1; i >= 0; i--) {
+        const l = demoLeads[i];
+        if (l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
+          demoLeads.splice(i, 1);
+          erased++;
+        }
+      }
+      return { erased, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
+    },
+    async getAuditConsent() {
+      needAdmin();
+      await delay(120);
+      return consentView();
+    },
+    async setAuditConsent(version: string, confirmed: string[]) {
+      needFresh();
+      await delay(200);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(version)) throw new ApiRequestError("bad_version", 422);
+      if (confirmed.length !== 4) throw new ApiRequestError("checklist_incomplete", 422);
+      demoConsent.enabled = true;
+      demoConsent.version = version;
+      return consentView();
+    },
+    async disableAuditConsent() {
+      needSuper();
+      await delay(150);
+      demoConsent.enabled = false;
+      demoConsent.version = null;
+      return consentView();
     },
     async pauseClientPublishing(): Promise<void> {
       await delay(100);

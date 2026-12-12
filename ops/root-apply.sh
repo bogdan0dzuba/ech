@@ -46,7 +46,7 @@ for d in /opt/echo /opt/echo/bin; do
 done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
-units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-publisher.service echo-publisher.timer)
+units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-publisher.service echo-publisher.timer)
 for f in echo-ctl echo-backup Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/echo-ctl"
@@ -90,13 +90,18 @@ fi
 notify_keep_off=0
 if (( fs )) && [[ -f /etc/systemd/system/echo-notify.timer ]] && ! systemctl is-enabled --quiet echo-notify.timer 2>/dev/null; then notify_keep_off=1; fi
 
+# То же для очистки заявок аудита (Issue #202): определяется до установки unit-файлов, иначе новый (еще не включенный) таймер принимался бы за выключенный владельцем.
+audit_keep_off=0
+if (( fs )) && [[ -f /etc/systemd/system/echo-audit-retention.timer ]] && ! systemctl is-enabled --quiet echo-audit-retention.timer 2>/dev/null; then audit_keep_off=1; fi
+
 if (( dry )); then
   cat <<'PLAN'
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
-- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; unit-файлы и таймер копий ставит launch-setup.sh), unit-файлы echo-notify и echo-token-health в /etc/systemd/system (только если отличаются).
+- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; unit-файлы и таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
+- Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
 - echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
 - echo-publisher.{service,timer} кладутся; таймер включается только с параметром --enable-publisher после `echo-ctl publisher-init` (секрет ключа повтора).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
@@ -107,6 +112,7 @@ PLAN
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
   if cmp -s "$src/echo-backup" /opt/echo/bin/echo-backup 2>/dev/null; then log "без изменений: echo-backup"; else log "изменится: echo-backup"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
+  if (( audit_keep_off )); then log "echo-audit-retention.timer выключен владельцем: автоматика его не включает"; fi
   cmp -s "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 2>/dev/null && log "без изменений: echo-sysupdate" || log "изменится: echo-sysupdate"
   cmp -s "$src/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py 2>/dev/null && log "без изменений: sysupdate_verify.py" || log "изменится: sysupdate_verify.py"
   if [[ ! -f "$policy" ]]; then log "будет создана: политика доверия $policy"
@@ -254,6 +260,15 @@ else
   check_timer echo-notify.timer
   notifymsg="таймер echo-notify включен"
 fi
+# Очистка заявок по сроку хранения (Issue #202): включается всегда; автоматика не включает ее повторно, если владелец выключил таймер.
+if (( audit_keep_off )); then
+  log "echo-audit-retention.timer выключен владельцем: не включаю (автоматический режим)"
+  auditmsg="таймер echo-audit-retention выключен владельцем и не тронут"
+else
+  systemctl enable --now echo-audit-retention.timer || fail "не удалось включить echo-audit-retention.timer"
+  check_timer echo-audit-retention.timer
+  auditmsg="таймер echo-audit-retention включен"
+fi
 if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer
@@ -282,4 +297,4 @@ rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ни�
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( pb )); then pbmsg="echo-publisher.timer включен"; else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher)"; fi
 if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi
-log "Готово. Службы: caddy active, $apimsg, $notifymsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."
+log "Готово. Службы: caddy active, $apimsg, $notifymsg, $auditmsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

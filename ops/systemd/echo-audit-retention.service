@@ -1,0 +1,36 @@
+# Очистка заявок бесплатного аудита по сроку хранения (Issue #202, app/echo_api/audit_retention.py). Запускает таймер
+# echo-audit-retention.timer раз в сутки: заявки старше 365 дней обнуляются (контакт, согласие, статус), отчеты без заявки
+# старше 30 дней удаляются, пишется отметка прогона (без нее админка не даст включить сбор контактов).
+# Окружение и выбор venv как у echo-notify.service, но без /etc/echo/token.env: очистке ключ шифрования не нужен (контакты не читаются).
+# Второй одновременный запуск выходит сразу (pg_try_advisory_lock). Код выхода 1, если после прогона остались просроченные заявки.
+[Unit]
+Description=Echo AI: очистка заявок бесплатного аудита по сроку хранения
+After=postgresql.service
+Wants=postgresql.service
+ConditionPathExists=/var/lib/echo/api-enabled
+ConditionPathExists=/opt/echo/current/api
+
+[Service]
+Type=oneshot
+User=echo
+Group=echo
+WorkingDirectory=/opt/echo/current/api
+EnvironmentFile=/etc/echo/database.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/bin/sh -c 'exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.audit_retention'
+# oneshot: RuntimeMaxSec systemd игнорирует, предел времени задает TimeoutStartSec (приемка PR 277, Р3)
+TimeoutStartSec=10min
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=256M
+TasksMax=50

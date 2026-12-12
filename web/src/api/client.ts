@@ -14,8 +14,16 @@ import {
   type ArticleDecision,
   type WebmasterMethod,
   type WebmasterStatus,
+  type AuditConsent,
   type AuditEntry,
+  type AuditLead,
+  type AuditLeadCounts,
+  type AuditLeadPage,
   type AuditPage,
+  type LeadContact,
+  type LeadErase,
+  type LeadEraseInput,
+  type LeadStatus,
   type AuditQuery,
   type AuditValue,
   type AdminClient,
@@ -260,6 +268,66 @@ export function normalizeAuditPage(raw: unknown): AuditPage {
 }
 
 const countOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+
+const LEAD_STATUSES = ["new", "in_work", "done"];
+export function normalizeAuditLead(raw: unknown): AuditLead {
+  const r = asObj(raw);
+  return {
+    id: reqId(r.id),
+    domain: str(r.domain),
+    lead_at: strOrNull(r.lead_at),
+    expires_at: strOrNull(r.expires_at),
+    status: LEAD_STATUSES.includes(r.status as string) ? (r.status as LeadStatus) : null,
+    contact_kind: r.contact_kind === "telegram" || r.contact_kind === "phone" ? r.contact_kind : null,
+    contact_masked: strOrNull(r.contact_masked),
+    contact_readable: typeof r.contact_readable === "boolean" ? r.contact_readable : null,
+    consent_version: strOrNull(r.consent_version),
+    report_status: str(r.report_status),
+    checked_at: strOrNull(r.checked_at),
+    claimed: r.claimed === true,
+  };
+}
+export function normalizeLeadCounts(raw: unknown): AuditLeadCounts {
+  const r = asObj(raw);
+  return { new: countOr0(r.new), in_work: countOr0(r.in_work), done: countOr0(r.done), total: countOr0(r.total) };
+}
+export function normalizeAuditLeadPage(raw: unknown): AuditLeadPage {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return {
+    items: r.items.map(normalizeAuditLead),
+    next_before: strOrNull(r.next_before),
+    counts: normalizeLeadCounts(r.counts),
+    retention_days: countOr0(r.retention_days) || 365,
+    revoke_working_days: countOr0(r.revoke_working_days) || 10,
+  };
+}
+export function normalizeLeadContact(raw: unknown): LeadContact {
+  const r = asObj(raw);
+  if (typeof r.value !== "string") throw new ApiRequestError("bad_response", 502);
+  return { id: reqId(r.id), kind: str(r.kind), value: r.value };
+}
+export function normalizeLeadErase(raw: unknown): LeadErase {
+  const r = asObj(raw);
+  return { erased: countOr0(r.erased), unreadable: countOr0(r.unreadable), incomplete: r.incomplete === true, working_days: countOr0(r.working_days), overdue: r.overdue === true };
+}
+export function normalizeAuditConsent(raw: unknown): AuditConsent {
+  const r = asObj(raw);
+  return {
+    enabled: r.enabled === true,
+    version: strOrNull(r.version),
+    source: r.source === "setting" ? "setting" : "none",
+    env_ignored: r.env_ignored === true,
+    key_ready: r.key_ready === true,
+    retention_days: countOr0(r.retention_days) || 365,
+    retention_last_run: strOrNull(r.retention_last_run),
+    retention_fresh: r.retention_fresh === true,
+    checklist: Array.isArray(r.checklist) ? r.checklist.map((x) => ({ key: str(asObj(x).key), text: str(asObj(x).text) })) : [],
+    counts: normalizeLeadCounts(r.counts ?? {}),
+    fresh_until: strOrNull(r.fresh_until),
+    can_edit: r.can_edit === true,
+  };
+}
 export function normalizeAdminClients(raw: unknown): AdminClientList {
   const r = asObj(raw);
   if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
@@ -693,6 +761,23 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
     },
+    listAuditLeads: async (q = {}) => {
+      const p = new URLSearchParams();
+      if (q.status) p.set("status", q.status);
+      if (q.before) p.set("before", q.before);
+      const qs = p.toString();
+      return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
+    },
+    revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
+    setAuditLeadStatus: async (id: string, status: "in_work" | "done") =>
+      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status })),
+    eraseAuditLead: async (id: string, input: LeadEraseInput = {}) =>
+      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, input)),
+    eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
+      normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
+    getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
+    setAuditConsent: async (version: string, confirmed: string[]) => normalizeAuditConsent(await must<unknown>("PUT", "/api/admin/audit-consent", { version, confirmed })),
+    disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });
     },

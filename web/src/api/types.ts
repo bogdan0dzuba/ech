@@ -449,6 +449,83 @@ export interface AuditQuery {
   action?: string;
 }
 
+/** Заявки бесплатного аудита (Issue #202, раздел «leads»). Контакт в списке только замаскирован (@iv***); целиком он
+ * приходит отдельным действием «Показать» и в журнал не попадает. */
+export type LeadStatus = "new" | "in_work" | "done";
+export interface AuditLead {
+  id: string;
+  domain: string;
+  lead_at: string | null;
+  /** Когда заявка будет удалена по сроку хранения (365 дней). */
+  expires_at: string | null;
+  status: LeadStatus | null;
+  contact_kind: "telegram" | "phone" | null;
+  contact_masked: string | null;
+  /** false: ключ шифрования не подошел, контакт показать нельзя, заявку удалить можно. */
+  contact_readable: boolean | null;
+  consent_version: string | null;
+  report_status: string;
+  checked_at: string | null;
+  /** Отчет привязан к клиенту: при удалении убирается только заявка, отчет остается. */
+  claimed: boolean;
+}
+export interface AuditLeadCounts {
+  new: number;
+  in_work: number;
+  done: number;
+  total: number;
+}
+export interface AuditLeadPage {
+  items: AuditLead[];
+  next_before: string | null;
+  counts: AuditLeadCounts;
+  retention_days: number;
+  revoke_working_days: number;
+}
+export interface AuditLeadQuery {
+  status?: LeadStatus;
+  before?: string;
+}
+export interface LeadContact {
+  id: string;
+  kind: string;
+  value: string;
+}
+export interface LeadErase {
+  erased: number;
+  /** Сколько заявок не удалось прочитать ключом (только удаление по контакту). */
+  unreadable: number;
+  /** Поиск по контакту остановлен предохранителем: просмотрены не все заявки, повторите поиск. */
+  incomplete: boolean;
+  working_days: number;
+  /** Прошло больше 10 рабочих дней с получения отзыва. */
+  overdue: boolean;
+}
+export interface LeadEraseInput {
+  reason?: "revocation" | "other";
+  /** ГГГГ-ММ-ДД: когда пришел отзыв. Пусто = сегодня. */
+  received_on?: string;
+}
+export interface ConsentCheck {
+  key: string;
+  text: string;
+}
+export interface AuditConsent {
+  enabled: boolean;
+  version: string | null;
+  source: "setting" | "none";
+  /** Переменная окружения ECHO_AUDIT_CONSENT_VERSION задана, но сбор не включает. */
+  env_ignored: boolean;
+  key_ready: boolean;
+  retention_days: number;
+  retention_last_run: string | null;
+  retention_fresh: boolean;
+  checklist: ConsentCheck[];
+  counts: AuditLeadCounts;
+  fresh_until: string | null;
+  can_edit: boolean;
+}
+
 /** Интерфейс, который реализуют и боевой клиент (fetch), и демо (mock). Экраны знают только его. */
 /** Подтверждение прав в Вебмастере (GET|POST /api/site/webmaster, docs/CABINET.md). state null: проверок еще не было, нет данных. */
 export type WebmasterState = "not_started" | "checking" | "verified" | "failed" | "yandex_error";
@@ -708,6 +785,22 @@ export interface Api {
   webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
+  /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
+  listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
+  /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
+  revealAuditLead(id: string): Promise<LeadContact>;
+  /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
+  setAuditLeadStatus(id: string, status: "in_work" | "done"): Promise<AuditLead>;
+  /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
+  eraseAuditLead(id: string, input?: LeadEraseInput): Promise<LeadErase>;
+  /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
+  eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
+  /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
+  getAuditConsent(): Promise<AuditConsent>;
+  /** PUT /api/admin/audit-consent (только super_admin со свежим входом): включить сбор для версии согласия. */
+  setAuditConsent(version: string, confirmed: string[]): Promise<AuditConsent>;
+  /** POST /api/admin/audit-consent/off (только super_admin): выключить сбор контактов. */
+  disableAuditConsent(): Promise<AuditConsent>;
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(offset?: number): Promise<AdminClientList>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */

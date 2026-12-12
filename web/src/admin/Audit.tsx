@@ -25,6 +25,13 @@ export const ACTION_LABEL: Record<string, string> = {
   "notify_bot.set": "Сохранен токен бота уведомлений",
   "notify_bot.webhook": "Webhook бота уведомлений",
   "notify_bot.remove": "Удален бот уведомлений",
+  "audit_lead.reveal": "Показан контакт заявки аудита",
+  "audit_lead.status": "Изменен статус заявки аудита",
+  "audit_lead.erase": "Удалена заявка аудита",
+  "audit_lead.erase_by_contact": "Удалены заявки аудита по контакту (отзыв согласия)",
+  "audit_lead.expire": "Заявки аудита удалены по сроку хранения",
+  "audit_consent.set": "Включен сбор контактов аудита",
+  "audit_consent.off": "Выключен сбор контактов аудита",
 };
 
 const GROUPS = [
@@ -33,6 +40,8 @@ const GROUPS = [
   { id: "signup", label: "Регистрация" },
   { id: "ai_key", label: "Ключи ИИ" },
   { id: "notify_bot", label: "Бот уведомлений" },
+  { id: "audit_lead", label: "Заявки аудита" },
+  { id: "audit_consent", label: "Согласие на сбор контактов" },
   { id: "role", label: "Роли" },
 ];
 

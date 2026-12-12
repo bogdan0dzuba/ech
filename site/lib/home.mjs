@@ -13,7 +13,7 @@ function blogTeaser(posts) {
 // Скрипт /site.js запускает проверку на SITE.auditApi, показывает треть отчета и PDF; остальное после контакта
 // (окно #lead), и только если на сайте есть согласие (SITE.auditConsentVersion) и сервер принимает заявки.
 function auditForm(id) {
-  return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-api="${SITE.auditApi}" data-consent="${SITE.auditConsentVersion}" data-mail="${SITE.contact.email}">
+  return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-api="${SITE.auditApi}" data-app="${SITE.auditApi ? SITE.appUrl : ''}" data-consent="${SITE.auditConsentVersion}" data-mail="${SITE.contact.email}">
 <div class="audit-row">
 <label class="sr" for="${id}-url">Адрес вашего сайта</label>
 <input id="${id}-url" data-f="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required placeholder="Адрес вашего сайта, например vash-sait.ru">

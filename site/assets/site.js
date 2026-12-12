@@ -320,6 +320,17 @@
       if (!full && leadOpen) a.addEventListener('click', function () { setTimeout(function () { openLead(state); }, 600); });
       acts.appendChild(a);
     }
+    // Привязка отчета к кабинету (Issue #203, docs/CABINET.md раздел 4а): ключ уходит только во фрагмент адреса (#audit=),
+    // фрагмент браузер не отправляет на сервер и в журналы; noreferrer: кабинет не узнает адрес этой страницы.
+    var app = form.getAttribute('data-app') || '';
+    if (!running && d.status === 'done' && /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(app) && /^[A-Za-z0-9_-]{43}$/.test(state.key || '')) {
+      var cab = el('a', 'btn btn-ghost', 'Сохранить отчет в кабинете');
+      cab.setAttribute('data-act', 'cabinet');
+      cab.href = app + '/login#audit=' + state.key;
+      cab.target = '_blank'; // страница с отчетом не закрывается
+      cab.rel = 'noopener noreferrer';
+      acts.appendChild(cab);
+    }
     if (acts.childNodes.length) rep.appendChild(acts);
     out.appendChild(rep);
     if (refocus) { var f = out.querySelector('[data-act="' + refocus + '"]'); if (f) f.focus({ preventScroll: true }); }

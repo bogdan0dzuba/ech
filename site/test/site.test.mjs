@@ -185,3 +185,14 @@ test('с текстом согласия: страница /soglasie/ с title 5
     [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy] = keep;
   }
 });
+
+test('кнопка «Сохранить отчет в кабинете»: адрес кабинета только при включенной проверке, ключ только во фрагменте, без referrer', () => {
+  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
+  assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
+  assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
+  const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
+  assert.match(js, /app \+ '\/login#audit=' \+ state\.key/); // фрагмент, не параметр запроса: на сервер не уходит
+  assert.ok(!/login\?[^']*audit/.test(js));
+  assert.match(js, /cab\.rel = 'noopener noreferrer'/);
+  assert.match(js, /\^\[A-Za-z0-9_-\]\{43\}\$\/\.test\(state\.key/); // ключ неверной формы в адрес не попадает
+});

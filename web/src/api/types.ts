@@ -584,6 +584,7 @@ export interface Reconciliation {
   waiting: { total: number; items: ClientPayment[] };
   no_period: { total: number; items: (FinTx & { client_id: string; client_name: string })[] };
   mismatch: { total: number; items: ClientPayment[] };
+}
 /**
  * Здоровье сайта (GET /api/site/health, Issue #114): независимые источники, у каждого свой статус, дата и происхождение.
  * Нет данных = value null и status no_data, не ноль. reason: код причины, текст подбирает экран.

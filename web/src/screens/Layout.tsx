@@ -8,6 +8,7 @@ import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText } from "../errors";
 import { reconnectNotice } from "../setup";
+import { AuditPendingClaim } from "./Audit";
 import { Banner, DemoTag, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
@@ -55,6 +56,7 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/articles", label: "Статьи", icon: ICONS.blog },
   { to: "/connect", label: "Интеграции", icon: ICONS.plug },
   { to: "/brief", label: "О компании", icon: ICONS.brief },
+  { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
 ];
 
 /** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */
@@ -317,6 +319,7 @@ export default function Layout() {
         <div className="content">
           <SupportBanner />
           <ReconnectBanner />
+          <AuditPendingClaim />
           <Outlet />
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { RequireAdmin, RequireAuth } from "./auth/session";
+import Audit, { AuditReport } from "./screens/Audit";
 import ArticleView from "./screens/ArticleView";
 import Articles from "./screens/Articles";
 import Brief from "./screens/Brief";
@@ -26,6 +27,8 @@ export default function App() {
             <Route index element={<Home />} />
             <Route path="articles" element={<Articles />} />
             <Route path="articles/:id" element={<ArticleView />} />
+            <Route path="audit" element={<Audit />} />
+            <Route path="audit/:id" element={<AuditReport />} />
             <Route path="connect" element={<Connect />} />
             <Route path="brief" element={<Brief />} />
             <Route path="notifications" element={<Notify />} />

@@ -13,6 +13,7 @@ from echo_api import (
     admin_routes,
     api_routes,
     articles_routes,
+    audit_cabinet_routes,
     audit_routes,
     auth_routes,
     clients_routes,
@@ -101,6 +102,7 @@ app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
 app.include_router(finance_routes.router)
+app.include_router(audit_cabinet_routes.router)  # /api/audit: отчеты аудита клиента (Issue #203)
 app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)

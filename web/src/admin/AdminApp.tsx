@@ -10,11 +10,12 @@ import Audit from "./Audit";
 import Clients from "./Clients";
 import Leads from "./Leads";
 import NotifyBot from "./NotifyBot";
+import Payments, { Reconciliation } from "./Payments";
 import Team from "./Team";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
-// Финансы пока заглушка: серверной части нет (docs/AUDIT-CABINETS.md).
+// Финансы: вкладки «Обзор» (заглушка до экрана счетов и выписок), «Оплаты клиентов» и «Сверка оплат» (Issue #93).
 
 interface Plan {
   path: string;
@@ -30,7 +31,7 @@ export const ADMIN_SCREENS: Plan[] = [
   {
     path: "finance",
     section: "finance",
-    title: "Финансы",
+    title: "Обзор финансов",
     sub: "Остатки по счетам, ДДС текущего месяца, очередь «Разметить», дата последней выписки.",
     planned: ["ДДС за месяц, квартал, год", "Приходы по клиентам", "Операции и разметка", "Загрузка выписок: предпросмотр, дубли, сверка остатка", "Счета, категории, правила контрагентов"],
     needs: "серверная часть финансов (схема, импорт выписок)",
@@ -99,6 +100,31 @@ function KeysAndBots() {
   );
 }
 
+const FINANCE_TABS = [
+  { to: "/admin/finance", label: "Обзор", end: true },
+  { to: "/admin/finance/payments", label: "Оплаты клиентов", end: false },
+  { to: "/admin/finance/reconciliation", label: "Сверка оплат", end: false },
+];
+
+/** «Финансы» с вкладками; раздел «finance» проверяет Gate, данные решает сервер на каждом запросе. */
+function Finance() {
+  return (
+    <div className="stack-lg">
+      <PageHead title="Финансы" />
+      <nav className="tabs" aria-label="Финансы">
+        {FINANCE_TABS.map((t) => (
+          <NavLink key={t.to} to={t.to} end={t.end}>
+            {t.label}
+          </NavLink>
+        ))}
+      </nav>
+      <InTabs.Provider value={true}>
+        <Outlet />
+      </InTabs.Provider>
+    </div>
+  );
+}
+
 /** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
 function AdminIndex() {
   const me = useMe();
@@ -147,17 +173,19 @@ export default function AdminApp() {
       />
       <Route path="team" element={<TeamRoute />} />
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
-      {ADMIN_SCREENS.map((p) => (
-        <Route
-          key={p.path}
-          path={`${p.path}/*`}
-          element={
-            <Gate section={p.section}>
-              <Stub plan={p} />
-            </Gate>
-          }
-        />
-      ))}
+      <Route
+        path="finance"
+        element={
+          <Gate section="finance">
+            <Finance />
+          </Gate>
+        }
+      >
+        <Route index element={<Stub plan={ADMIN_SCREENS[0]} />} />
+        <Route path="payments/*" element={<Payments />} />
+        <Route path="reconciliation" element={<Reconciliation />} />
+        <Route path="*" element={<Navigate to="/admin/finance" replace />} />
+      </Route>
       <Route path="*" element={<Navigate to="/admin" replace />} />
     </Routes>
   );

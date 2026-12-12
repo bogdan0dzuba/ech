@@ -6,17 +6,17 @@ new, in_work, done или пусто: прежний код пишет lead_stat
 контактов на сервере выключен (нет версии согласия), строк с заявками до этой миграции нет; если бы они были,
 проверка добавляется NOT VALID и действует для новых записей.
 
-Revision ID: 0023
-Revises: 0022
+Revision ID: 0024
+Revises: 0023
 Create Date: 2026-12-11
 """
 from typing import Sequence, Union
 
 from alembic import op
 
-revision: str = '0023'
-# цепочка: 0019 (Issue #200), 0022 (Issue #114), затем эта; номер 0021 за финансами (Issue #93, PR 281)
-down_revision = '0022'
+revision: str = '0024'
+# цепочка: 0019 (Issue #200), 0022 (Issue #114), 0023 (Issue #93), затем эта
+down_revision = '0023'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

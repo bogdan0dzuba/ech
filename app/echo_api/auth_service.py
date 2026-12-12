@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
+from echo_api.finance.finance_db import client_has_payments
 from echo_api.models import (
     AppUser,
     Article,
@@ -273,6 +274,12 @@ def _droppable(db: Session, user: AppUser) -> bool:
     db.execute(select(Client.id).where(Client.id == cid).with_for_update())
     members = db.execute(select(Membership.user_id, Membership.role).where(Membership.client_id == cid)).all()
     if len(members) != 1 or members[0].role != "owner":
+        return False
+    if db.scalar(select(Client.status).where(Client.id == cid)) is not None:
+        return False  # статус аккаунта задан админом (Issue #93): учет компании при слиянии не теряем
+    # оплаты клиента (Issue #93): учет компании, такой клиент не пустой. Единственное разрешенное обращение к finance
+    # вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение записано в test_only_finance_package_touches_...)
+    if client_has_payments(db, cid):
         return False
     for model in (Site, Brief, Article, NotifyChat):  # привязанный чат Telegram (решение 51) при слиянии не теряем
         if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:

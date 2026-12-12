@@ -30,6 +30,7 @@ from echo_api import (
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
+from echo_api.finance import payment_routes as finance_payment_routes
 from echo_api.notify import webhook as notify_webhook
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
@@ -104,6 +105,7 @@ app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
 app.include_router(finance_routes.router)
+app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(audit_cabinet_routes.router)  # /api/audit: отчеты аудита клиента (Issue #203)
 app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга
 app.include_router(admin_audit_routes.router)

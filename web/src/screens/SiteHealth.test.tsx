@@ -1,0 +1,148 @@
+import { render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { normalizeSiteHealth } from "../api/client";
+import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
+import SiteHealthScreen from "./SiteHealth";
+import { itemValue, needsConnectLink, reasonText } from "./siteHealth";
+
+const src = (over: Partial<HealthSource> = {}): HealthSource => ({
+  key: "search",
+  title: "Показы и клики в Яндексе",
+  origin: "Яндекс Вебмастер",
+  status: "ok",
+  reason: null,
+  note: null,
+  observed_at: "2026-12-04T03:00:00Z",
+  period: { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" },
+  items: [
+    { key: "impressions", label: "Показы", value: 1200, text: null, unit: "шт." },
+    { key: "clicks", label: "Клики", value: 0, text: null, unit: "шт." },
+    { key: "avg_position", label: "Средняя позиция по данным Вебмастера", value: null, text: null, unit: "" },
+  ],
+  ...over,
+});
+const health = (sources: HealthSource[]): SiteHealth => ({ generated_at: "2026-12-11T10:00:00Z", site: "https://example.ru", sources });
+
+function show(data: SiteHealth | Error) {
+  const getSiteHealth = vi.fn().mockImplementation(() => (data instanceof Error ? Promise.reject(data) : Promise.resolve(data)));
+  render(
+    <MemoryRouter>
+      <ApiProvider api={{ getSiteHealth } as unknown as Api}>
+        <SiteHealthScreen />
+      </ApiProvider>
+    </MemoryRouter>,
+  );
+  return getSiteHealth;
+}
+
+describe("Здоровье сайта", () => {
+  it("у источника есть происхождение, дата и период; ноль показывается нулем, а нет данных словами", async () => {
+    show(health([src()]));
+    const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
+    expect(within(card).getByText(/Источник: Яндекс Вебмастер/)).toBeTruthy();
+    expect(within(card).getByText(/Данные на 04\.12\.2026/)).toBeTruthy();
+    expect(within(card).getByText(/за период 05\.11\.2026 - 03\.12\.2026/)).toBeTruthy();
+    expect(within(card).getByText("1 200 шт.")).toBeTruthy();
+    expect(within(card).getByText("0 шт.")).toBeTruthy();
+    expect(within(card).getByText("нет данных")).toBeTruthy();
+  });
+
+  it("сбой одного источника не прячет другие", async () => {
+    show(
+      health([
+        src({ key: "goals", title: "Цели и визиты", origin: "Яндекс Метрика", status: "error", reason: "yandex_unavailable" }),
+        src(),
+      ]),
+    );
+    const bad = await screen.findByRole("article", { name: "Цели и визиты" });
+    expect(within(bad).getByText("Сбой сбора данных")).toBeTruthy();
+    const good = screen.getByRole("article", { name: "Показы и клики в Яндексе" });
+    expect(within(good).getByText("Данные свежие")).toBeTruthy();
+  });
+
+  it("нет подключения: объяснение и ссылка на «Интеграции»", async () => {
+    show(health([src({ status: "not_connected", items: [], observed_at: null, period: null })]));
+    const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
+    expect(within(card).getByText(/Подключите Яндекс/)).toBeTruthy();
+    expect(within(card).getByRole("link", { name: /Интеграции/ }).getAttribute("href")).toBe("/connect");
+    expect(within(card).getByText(/Данных пока нет/)).toBeTruthy();
+  });
+
+  it("не обещает позиции и трафик и не снимает выдачу", async () => {
+    show(health([src()]));
+    await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
+    const page = document.body.textContent ?? "";
+    expect(page).toMatch(/поисковую выдачу мы сами не снимаем/);
+    expect(page).toMatch(/позиции не обещаем/);
+    expect(page).not.toMatch(/гарант|рост трафика|топ-/i);
+    expect(page).not.toMatch(/\u0451/i);
+  });
+
+  it("ошибка загрузки показывает сообщение", async () => {
+    show(new ApiRequestError("network", 0));
+    expect(await screen.findByText("Не удалось загрузить страницу")).toBeTruthy();
+  });
+});
+
+describe("Подписи здоровья сайта", () => {
+  it("значения: ноль это ноль, нет данных это слова, текст как есть", () => {
+    expect(itemValue({ key: "a", label: "", value: 0, text: null, unit: "" })).toBe("0");
+    expect(itemValue({ key: "a", label: "", value: null, text: null, unit: "шт." })).toBe("нет данных");
+    expect(itemValue({ key: "a", label: "", value: null, text: "WordPress", unit: "" })).toBe("WordPress");
+    expect(itemValue({ key: "a", label: "", value: 12.4, text: null, unit: "" })).toBe("12,4");
+  });
+  it("незнакомая причина ошибки не выдумывается, код не показывается", () => {
+    expect(reasonText({ status: "error", reason: "weird_code_42" })).not.toMatch(/weird_code_42/);
+    expect(reasonText({ status: "ok", reason: null })).toBeNull();
+    expect(reasonText({ status: "no_data", reason: "weird" })).toBeNull();
+  });
+  it("причины сервера названы простыми словами, сбор не обещается", () => {
+    for (const reason of ["subject_changed", "no_numbers", "data_unreadable", "last_check_failed", "not_collected_yet"]) {
+      expect(reasonText({ status: "no_data", reason })).toBeTruthy();
+    }
+    expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
+    expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).not.toMatch(/по расписанию/);
+    expect(reasonText({ status: "stale", reason: null })).toMatch(/давно не обновлялись/);
+  });
+  it("ссылка на интеграции только там, где клиент может что-то сделать", () => {
+    expect(needsConnectLink({ status: "action_required", reason: "refresh_rejected" })).toBe(true);
+    expect(needsConnectLink({ status: "no_data", reason: "host_not_selected" })).toBe(true);
+    expect(needsConnectLink({ status: "no_data", reason: "not_collected_yet" })).toBe(false);
+    expect(needsConnectLink({ status: "ok", reason: null })).toBe(false);
+  });
+});
+
+describe("normalizeSiteHealth", () => {
+  it("неизвестный статус это no_data, число не число это null, а не ноль", () => {
+    const h = normalizeSiteHealth({
+      generated_at: "x",
+      site: null,
+      sources: [{ key: "k", title: "T", origin: "O", status: "ok", items: [{ key: "a", label: "A", value: "5", text: null, unit: "" }, { key: "b", label: "B", value: NaN }] }],
+    });
+    expect(h.sources[0].items.map((i) => i.value)).toEqual([null, null]);
+    expect(h.site).toBeNull();
+  });
+  it("без списка источников это ошибка ответа", () => {
+    expect(() => normalizeSiteHealth({ generated_at: "x" })).toThrow();
+    expect(() => normalizeSiteHealth(null)).toThrow();
+  });
+  it("битый элемент не роняет страницу, остальные источники остаются", () => {
+    const h = normalizeSiteHealth({ generated_at: "x", site: null, sources: [null, 5, { key: "a", title: "A", origin: "O", status: "ok", items: [null, { key: "i", label: "I", value: 3 }] }] });
+    expect(h.sources.length).toBe(1);
+    expect(h.sources[0].items.map((i) => i.value)).toEqual([3]);
+  });
+  it("неизвестный статус: числа и дата рядом с «Нет данных» не показываются", () => {
+    const h = normalizeSiteHealth({ generated_at: "x", site: null, sources: [{ key: "a", title: "A", origin: "O", status: "great", observed_at: "2026-12-01T00:00:00Z", items: [{ key: "i", label: "I", value: 3 }] }] });
+    expect(h.sources[0]).toMatchObject({ status: "no_data", observed_at: null, items: [] });
+  });
+  it("копирует только известные поля: лишнее (токен) не доходит до экрана", () => {
+    const h = normalizeSiteHealth({
+      generated_at: "x",
+      site: "https://a.ru",
+      sources: [{ key: "k", title: "T", origin: "O", status: "ok", access_token: "SECRET", items: [] }],
+    });
+    expect(JSON.stringify(h)).not.toContain("SECRET");
+  });
+});

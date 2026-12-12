@@ -428,3 +428,12 @@ def test_erase_by_contact_says_when_scan_was_cut_short(boss, db, monkeypatch):
     r = boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "telegram", "value": "@ivan_seo"}, headers=H).json()
     assert r["incomplete"] is True and r["scanned"] == 2
     assert log_rows(db)[-1].detail["incomplete"] is True
+
+
+@pytest.mark.parametrize("value", ["x" * 40, "2026|12", "  2026-12-10  "])
+def test_env_value_never_stops_the_service(monkeypatch, value):
+    """Переменная сбор не включает, поэтому любое значение не мешает запуску службы (приемка PR 277)."""
+    from echo_api import config
+
+    monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", value)
+    assert config.get_settings().audit_consent_version == value.strip()

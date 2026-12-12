@@ -56,9 +56,9 @@ def get_settings() -> Settings:
     version = os.getenv("ECHO_CONSENT_VERSION", "2026-12-08").strip()
     if not version or len(version) > 32 or "|" in version:
         raise ValueError("ECHO_CONSENT_VERSION: от 1 до 32 символов, без символа |")
+    # переменная сбор не включает и не проверяется: любое значение только показывает предупреждение на экране заявок,
+    # служба из-за него не должна отказываться запускаться (Issue #202, приемка PR 277)
     audit_version = os.getenv("ECHO_AUDIT_CONSENT_VERSION", "").strip()
-    if len(audit_version) > 32 or "|" in audit_version:
-        raise ValueError("ECHO_AUDIT_CONSENT_VERSION: до 32 символов, без символа |")
     return Settings(
         app_origin=os.getenv("ECHO_APP_ORIGIN", "https://app.echo-ai.tech").rstrip("/"),
         cookie_secure=os.getenv("ECHO_COOKIE_SECURE", "1") != "0",

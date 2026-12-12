@@ -268,6 +268,13 @@ before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl)
 bundle nochan 3 $((NOW-3)) 'sed -i "s/sysupdate-apply|sysupdate-check|sysupdate-status)/sysupdate-apply|sysupdate-check)/" ops/echo-ctl'
 ctl sysupdate-apply
 chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" ]] && grep -q "канал обновлений сломан" "$ST/out"' "echo-ctl без sysupdate-status откачен"
+before_b=$(sha256sum < /opt/echo/bin/echo-backup)
+bundle badbackup 3 $((NOW-2)) 'python3 - <<PY
+p = "ops/root-apply.sh"; s = open(p).read(); m = "log \"2/4. Unit-файлы\""
+open(p, "w").write(s.replace(m, "echo \"if then\" >> /opt/echo/bin/echo-backup\n" + m, 1))
+PY'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-backup)" == "$before_b" ]] && grep -q "echo-backup отсутствует или не проходит" "$ST/out"' "испорченный echo-backup откачен"
 bundle noverify 3 $((NOW-2)) 'sed -i "s/^def selftest(policy):/def selftest(policy):\n    raise SystemExit(3)/" ops/sysupdate_verify.py'
 before_v=$(sha256sum < /opt/echo/lib/sysupdate_verify.py)
 ctl sysupdate-apply

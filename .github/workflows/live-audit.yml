@@ -2,13 +2,16 @@ name: Живой прогон бесплатного аудита
 
 # Issue 264: бесплатный аудит (решение 59) на 1-3 публичных сайтах. Сервер сам читает страницы сайта (обычные GET);
 # здесь только создание отчета и опрос готовности. Без контактов, PDF и платных запросов, без секретов. Только вручную.
+# Успех строки и порядок записи результата: docs/LIVE-CHECKS-CABINET.md, раздел «Живой аудит».
 on:
   workflow_dispatch:
     inputs:
-      urls:
-        description: 'До трех адресов https://домен через пробел (только публичные сайты, чужие без нужды не проверять)'
+      site:
+        description: 'Какие сайты проверить (список зафиксирован: чужие сайты из публичного репозитория по ручному вводу не проверяем)'
+        type: choice
         required: true
-        default: 'https://example.com https://www.python.org https://echo-ai.tech'
+        default: all
+        options: [all, example.com, www.python.org, echo-ai.tech]
 
 permissions:
   contents: read
@@ -27,8 +30,12 @@ jobs:
           persist-credentials: false
       - name: Прогон
         env:
-          URLS: ${{ inputs.urls }}
+          SITE: ${{ inputs.site }}
         run: |
-          set -f; set -o pipefail  # -f: без раскрытия подстановочных знаков в списке адресов
-          # shellcheck disable=SC2086
-          scripts/live_audit.sh $URLS | tee -a "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          case "$SITE" in
+            all) set -- https://example.com https://www.python.org https://echo-ai.tech ;;
+            example.com|www.python.org|echo-ai.tech) set -- "https://$SITE" ;;
+            *) echo "недопустимый выбор" >&2; exit 2 ;;
+          esac
+          scripts/live_audit.sh "$@" | tee -a "$GITHUB_STEP_SUMMARY"

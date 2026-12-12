@@ -2,6 +2,8 @@
 # Живой прогон бесплатного аудита на нескольких публичных сайтах (Issue 264, решение 59). Только чтение чужих сайтов:
 # сервер сам делает несколько обычных GET страниц сайта; здесь только POST создания отчета и GET готовности.
 # Без контактов, без /lead, без PDF. Сайты идут по одному с паузой. Ключ отчета (доступ к нему) в журнал не печатается.
+# Успех строки: status=done, site_status не unavailable, проверено страниц больше 0 и отчет свежий (checked_at не раньше начала
+# прогона: повтор в течение 15 минут отдает прошлый отчет без обхода, это не доказательство).
 # Использование: scripts/live_audit.sh URL...   (API_URL переопределяет адрес API)
 set -uo pipefail
 API=${API_URL:-https://api.echo-ai.tech}
@@ -11,34 +13,49 @@ MAX_WAIT=${MAX_WAIT:-150}
 echo '| Сайт | Итог | Время, с | site_status | Подробности |'
 echo '|---|---|---|---|---|'
 fails=0
+n=0
 for url in "$@"; do
-  [[ "$url" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "| $url | отклонен скриптом | | | нужен адрес https://домен |"; fails=$((fails + 1)); continue; }
+  n=$((n + 1))
+  [[ "$url" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "| адрес $n | отклонен скриптом | | | нужен адрес https://домен |"; fails=$((fails + 1)); continue; }
+  (( n > 1 )) && sleep 10
   start=$(date +%s)
   resp=$(curl -sS -m 30 -w '\n%{http_code}' -X POST -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
     -d "$(jq -cn --arg u "$url" '{url:$u}')" "$API/public/audit" 2>/dev/null || true)
   code=${resp##*$'\n'}; json=${resp%$'\n'*}
   if [[ "$code" != 200 && "$code" != 202 ]]; then
     err=$(printf '%s' "$json" | jq -r '.error // "нет"' 2>/dev/null | head -c 40)
-    echo "| $url | не создан | | | код $code, ошибка: ${err:-нет} |"; fails=$((fails + 1)); sleep 5; continue
+    echo "| $url | не создан | | | код $code, ошибка: ${err:-нет} |"; fails=$((fails + 1)); continue
   fi
   key=$(printf '%s' "$json" | jq -r '.key // empty' 2>/dev/null)
   status=$(printf '%s' "$json" | jq -r '.status // empty' 2>/dev/null)
-  while [[ "$status" == queued || "$status" == running ]] && (( $(date +%s) - start < MAX_WAIT )); do
+  while [[ "$status" == "queued" || "$status" == "running" ]] && (( $(date +%s) - start < MAX_WAIT )); do
     sleep 3
     json=$(curl -sS -m 30 -H "Origin: $ORIGIN" "$API/public/audit/$key" 2>/dev/null || true)
     status=$(printf '%s' "$json" | jq -r '.status // empty' 2>/dev/null)
   done
   took=$(( $(date +%s) - start ))
-  site=$(printf '%s' "$json" | jq -r '.site_status // "нет"' 2>/dev/null | head -c 30)
-  if [[ "$status" == "done" ]]; then
-    det=$(printf '%s' "$json" | jq -r '[ "проверок: \((.preview // {} | if type=="object" then (.checks // [] | length) else 0 end))", "страниц: \((.pages // [] | length))", "замок: \(.locked)" ] | join(", ")' 2>/dev/null | head -c 120)
-    echo "| $url | готово | $took | $site | $det |"
-  else
-    ec=$(printf '%s' "$json" | jq -r '.error.code // "нет"' 2>/dev/null | head -c 30)
-    echo "| $url | не готово (${status:-нет ответа}) | $took | $site | код ошибки: $ec |"; fails=$((fails + 1))
+  site=$(printf '%s' "$json" | jq -r '.site_status // "нет"' 2>/dev/null | head -c 60)
+  if [[ "$status" != "done" ]]; then
+    ec=$(printf '%s' "$json" | jq -r '.error.code // "нет"' 2>/dev/null | head -c 60)
+    echo "| $url | не готово (${status:-нет ответа}) | $took | $site | код ошибки: $ec |"; fails=$((fails + 1)); continue
   fi
-  sleep 10
+  checks=$(printf '%s' "$json" | jq -r '.preview.totals.checks // "нет данных"' 2>/dev/null | head -c 40)
+  problems=$(printf '%s' "$json" | jq -r '.preview.totals.problems // "нет данных"' 2>/dev/null | head -c 40)
+  checked=$(printf '%s' "$json" | jq -r '.pages.checked // empty' 2>/dev/null | head -c 40)
+  total=$(printf '%s' "$json" | jq -r '.pages.total // "нет данных"' 2>/dev/null | head -c 40)
+  stop=$(printf '%s' "$json" | jq -r '.pages.stop // "нет"' 2>/dev/null | head -c 60)
+  partial=$(printf '%s' "$json" | jq -c '.pages.partial // "нет"' 2>/dev/null | tr -d '|' | head -c 80)
+  at=$(printf '%s' "$json" | jq -r '.checked_at // empty' 2>/dev/null | head -c 25)
+  at_epoch=$(date -u -d "$at" +%s 2>/dev/null || echo 0)
+  det="проверок: $checks, проблем: $problems, страниц проверено: ${checked:-нет данных} из $total, остановка: $stop, частично: $partial"
+  if [[ "$site" == "unavailable" || -z "$checked" || "$checked" == 0 ]]; then
+    echo "| $url | не подтверждено (нет обхода) | $took | $site | $det |"; fails=$((fails + 1))
+  elif (( at_epoch < start )); then
+    echo "| $url | из кэша, не доказательство | $took | $site | отчет от $at; $det |"; fails=$((fails + 1))
+  else
+    echo "| $url | готово | $took | $site | $det |"
+  fi
 done
 echo
-echo "не удалось: $fails"
+echo "не подтверждено: $fails"
 (( fails == 0 ))

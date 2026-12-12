@@ -186,7 +186,7 @@ test('с текстом согласия: страница /soglasie/ с title 5
   }
 });
 
-test('кнопка «Сохранить отчет в кабинете»: адрес кабинета только при включенной проверке, ключ только во фрагменте, без referrer', () => {
+test('кнопка «Уже есть кабинет?»: адрес кабинета только при включенной проверке, ключ только во фрагменте, без referrer', () => {
   const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
   assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
   assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
@@ -195,4 +195,12 @@ test('кнопка «Сохранить отчет в кабинете»: адр
   assert.ok(!/login\?[^']*audit/.test(js));
   assert.match(js, /cab\.rel = 'noopener noreferrer'/);
   assert.match(js, /\^\[A-Za-z0-9_-\]\{43\}\$\/\.test\(state\.key/); // ключ неверной формы в адрес не попадает
+});
+
+test('ссылки с ключом отчета не отдаются Метрике (trackLinks), подпись кнопки не обещает регистрацию', () => {
+  const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
+  assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', 'Уже есть кабинет\? Сохранить отчет в нем'\)/);
+  assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', full \?/); // ссылка PDF: ключ в пути
+  assert.ok(!/Сохранить отчет в кабинете/.test(js));
+  assert.ok(!/ё/i.test(js));
 });

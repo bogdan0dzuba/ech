@@ -311,7 +311,7 @@
     }
     var acts = el('div', 'arep-acts');
     if (!running && d.pdf_url && /^\/public\/audit\/[A-Za-z0-9_-]+\/pdf$/.test(d.pdf_url)) {
-      var a = el('a', 'btn btn-ghost', full ? 'Скачать полный отчет PDF' : 'Скачать эту часть PDF');
+      var a = el('a', 'btn btn-ghost ym-disable-tracklink', full ? 'Скачать полный отчет PDF' : 'Скачать эту часть PDF'); // ключ в пути: Метрике как загрузку файла не отдаем
       a.setAttribute('data-act', 'pdf');
       a.href = api + d.pdf_url;
       a.setAttribute('download', '');
@@ -322,16 +322,19 @@
     }
     // Привязка отчета к кабинету (Issue #203, docs/CABINET.md раздел 4а): ключ уходит только во фрагмент адреса (#audit=),
     // фрагмент браузер не отправляет на сервер и в журналы; noreferrer: кабинет не узнает адрес этой страницы.
-    var app = form.getAttribute('data-app') || '';
+    var app = form.getAttribute('data-app') || '', cabNote = null;
     if (!running && d.status === 'done' && /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(app) && /^[A-Za-z0-9_-]{43}$/.test(state.key || '')) {
-      var cab = el('a', 'btn btn-ghost', 'Сохранить отчет в кабинете');
+      // ym-disable-tracklink: счетчик Метрики (trackLinks) не должен получить адрес со ключом отчета как внешний переход.
+      var cab = el('a', 'btn btn-ghost ym-disable-tracklink', 'Уже есть кабинет? Сохранить отчет в нем');
       cab.setAttribute('data-act', 'cabinet');
       cab.href = app + '/login#audit=' + state.key;
       cab.target = '_blank'; // страница с отчетом не закрывается
       cab.rel = 'noopener noreferrer';
       acts.appendChild(cab);
+      cabNote = el('p', 'small muted arep-cab-note', 'Кабинет доступен клиентам Echo AI. Чтобы увидеть отчет, он не нужен.');
     }
     if (acts.childNodes.length) rep.appendChild(acts);
+    if (cabNote) rep.appendChild(cabNote);
     out.appendChild(rep);
     if (refocus) { var f = out.querySelector('[data-act="' + refocus + '"]'); if (f) f.focus({ preventScroll: true }); }
   }

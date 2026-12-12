@@ -867,3 +867,26 @@ def test_account_with_payment_is_not_dropped_on_merge(web, box, db):
     assert count(db, Client) == 2
     db.execute(text("TRUNCATE finance.client_payment"))
     db.commit()
+
+
+def test_empty_current_account_merges_into_paid_one(web, box, db):
+    """Текущий аккаунт пустой, у второго только оплата: удаляется пустой текущий, клиент с оплатой остается."""
+    from datetime import date
+
+    from sqlalchemy import text
+
+    from echo_api.finance.models import ClientPayment
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    paid = db.scalar(select(Membership.client_id))
+    db.add(ClientPayment(client_id=paid, amount_minor=100000, paid_on=date(2026, 12, 1), period_from=date(2026, 12, 1),
+                         period_to=date(2027, 2, 28)))
+    db.commit()
+    sign_in(web)
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 200, r.text
+    assert count(db, Client) == 1 and db.scalar(select(Client.id)) == paid
+    db.execute(text("TRUNCATE finance.client_payment"))
+    db.commit()

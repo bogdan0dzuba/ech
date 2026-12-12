@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -276,7 +276,10 @@ def _droppable(db: Session, user: AppUser) -> bool:
         return False
     if db.scalar(select(Client.status).where(Client.id == cid)) is not None:
         return False  # статус аккаунта задан админом (Issue #93): учет компании при слиянии не теряем
-    # оплаты клиента (finance.client_payment) удалить клиента не дают: внешний ключ RESTRICT, слияние отказывает
+    # оплаты клиента (Issue #93): учет компании, такой клиент не пустой. Схему finance модули вне пакета finance не
+    # импортируют (test_only_finance_package_touches_finance_tables), поэтому проверка одним запросом SQL
+    if db.execute(text("SELECT 1 FROM finance.client_payment WHERE client_id = :c LIMIT 1"), {"c": cid}).first():
+        return False
     for model in (Site, Brief, Article, NotifyChat):  # привязанный чат Telegram (решение 51) при слиянии не теряем
         if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:
             return False

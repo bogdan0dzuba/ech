@@ -442,7 +442,7 @@ export interface AdminClientList {
 
 /** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
 export type ClientStatus = "trial" | "active" | "suspended" | "closed";
-/** paid: оплачен; expiring: 14 дней и меньше; upcoming: оплачен только будущий период; expired: просрочен; no_data: оплат нет. */
+/** paid: оплачен; expiring: 14 дней и меньше; upcoming: прошлых оплат нет, оплачен только будущий период; expired: сегодня не оплачен после прошлой оплаты; no_data: оплат нет. */
 export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
 export interface PaymentState {
   state: PaymentStateKind;
@@ -450,6 +450,9 @@ export interface PaymentState {
   period_to: string | null;
   days_left: number | null;
   days_overdue: number | null;
+  /** Ближайший оплаченный будущий период, если есть (например, при просрочке с уже внесенной оплатой вперед). */
+  next_from: string | null;
+  next_to: string | null;
   last: { amount_minor: number; currency: string; paid_on: string } | null;
 }
 export interface FinClient {

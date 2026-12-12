@@ -6,6 +6,7 @@ Issue #93. Все маршруты только раздела «finance» (у a
 видит и admin без раздела «finance»).
 """
 import re
+import unicodedata
 import uuid
 from datetime import date, timedelta
 
@@ -89,9 +90,15 @@ def _date(raw: str, error: str) -> date:
     return day
 
 
+def _unsafe(text: str, allowed: str = "") -> bool:
+    """Управляющие (Cc, в том числе C1) и форматные (Cf: смена направления текста U+202E, невидимые) символы
+    искажают строку в админке. Допустимы только перечисленные в allowed (перевод строки и табуляция в заметке)."""
+    return any(ch not in allowed and unicodedata.category(ch) in ("Cc", "Cf") for ch in text)
+
+
 def _line(raw: str | None, limit: int, error: str) -> str:
     text = " ".join((raw or "").split())
-    if len(text) > limit or _CONTROL_LINE.search(text):
+    if len(text) > limit or _CONTROL_LINE.search(text) or _unsafe(text):
         raise HTTPException(400, error)
     return text
 
@@ -255,7 +262,7 @@ def create_payment(client_id: str, body: PaymentIn, admin: Admin = Depends(requi
         raise HTTPException(400, "paid_on_in_future")
     label = _line(body.product_label, 200, "invalid_product_label") or None
     note = body.note.strip()
-    if _CONTROL.search(note):
+    if _CONTROL.search(note) or _unsafe(note, "\n\t"):
         raise HTTPException(400, "invalid_note")
     client = _client(db, client_id, lock=True)  # параллельный ввод одному клиенту идет по очереди
     tx = _transaction_for(db, body.fin_transaction_id, client.id) if body.fin_transaction_id else None

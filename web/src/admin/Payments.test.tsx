@@ -6,7 +6,7 @@ import { normalizeClientPayment, normalizeFinClients } from "../api/client";
 import { ApiRequestError, type Api, type ClientPayment, type FinClientCard } from "../api/types";
 import Payments, { Reconciliation } from "./Payments";
 
-const noData = { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, last: null } as const;
+const noData = { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null } as const;
 const pay = (over: Partial<ClientPayment> = {}): ClientPayment => ({
   id: "p1", client_id: "c1", amount_minor: 4500000, currency: "RUB", paid_on: "2026-12-01", period_from: "2026-12-01", period_to: "2027-02-28",
   product_label: null, note: "", created_at: "2026-12-01T10:00:00Z", voided_at: null, void_reason: null, monthly: [], link: "none", transaction: null, ...over,

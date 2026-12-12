@@ -302,6 +302,8 @@ function normalizePaymentState(raw: unknown): PaymentState {
     period_to: strOrNull(o.period_to),
     days_left: intOrNull(o.days_left),
     days_overdue: intOrNull(o.days_overdue),
+    next_from: strOrNull(o.next_from),
+    next_to: strOrNull(o.next_to),
     last: last ? { amount_minor: minor(last.amount_minor), currency: str(last.currency), paid_on: str(last.paid_on) } : null,
   };
 }

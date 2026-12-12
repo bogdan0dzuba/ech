@@ -392,7 +392,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoState = (clientId: string): PaymentState => {
     const live = demoFin.payments.filter((p) => p.client_id === clientId && !p.voided_at).sort((a, b) => a.period_to.localeCompare(b.period_to));
     const last = live[live.length - 1];
-    if (!last) return { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, last: null };
+    if (!last) return { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null };
     const days = Math.round((Date.parse(last.period_to) - Date.parse(DEMO_TODAY)) / 86_400_000);
     return {
       state: days < 0 ? "expired" : days <= 14 ? "expiring" : "paid",
@@ -400,6 +400,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       period_to: last.period_to,
       days_left: days >= 0 ? days : null,
       days_overdue: days < 0 ? -days : null,
+      next_from: null,
+      next_to: null,
       last: { amount_minor: last.amount_minor, currency: last.currency, paid_on: last.paid_on },
     };
   };

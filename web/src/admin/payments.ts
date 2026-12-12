@@ -65,7 +65,7 @@ export function stateText(s: PaymentState): { label: string; tone?: "ok" | "warn
     case "upcoming":
       return { label: `Оплачен с ${fmtDay(s.period_from)}` };
     case "expired":
-      return { label: `Просрочен с ${fmtDay(nextDay(s.period_to))}`, tone: "crit" };
+      return { label: `Просрочен с ${fmtDay(nextDay(s.period_to))}${s.next_from ? `, оплачен снова с ${fmtDay(s.next_from)}` : ""}`, tone: "crit" };
     default:
       return { label: "Нет данных" };
   }

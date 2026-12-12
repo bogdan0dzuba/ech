@@ -177,6 +177,7 @@ def test_monthly_split_edge_dates():
     ({"period_to": "2030-12-31"}, 400), ({"period_from": "01.12.2026"}, 400), ({"period_from": "2026-02-30"}, 400),
     ({"paid_on": "2026-12-20"}, 400), ({"paid_on": "2019-12-31"}, 400), ({"paid_on": 20261201}, 422),
     ({"product_label": "a\x00b"}, 400), ({"note": "a\x1bb"}, 400), ({"amount": 100}, 422),
+    ({"note": "abc\u202edef"}, 400), ({"product_label": "a\x9fb"}, 400), ({"product_label": "a\u200bb"}, 400),
 ])
 def test_invalid_payment_is_rejected_not_rounded(boss, petr, db, over, code):
     r = add(boss, cid(petr), **over)
@@ -218,7 +219,7 @@ def state(boss, client_id):
 def test_no_payments_is_no_data_not_zero(boss, petr):
     s = state(boss, cid(petr))
     assert s == {"state": "no_data", "period_from": None, "period_to": None, "days_left": None, "days_overdue": None,
-                 "last": None}
+                 "next_from": None, "next_to": None, "last": None}
     data = boss.get("/api/admin/finance/clients").json()
     assert data["no_data"] == 2 and data["paid_now"] == 0 and data["expired"] == 0
 
@@ -346,3 +347,27 @@ def test_card_lists_candidates_and_history(boss, petr, db):
     assert card["payments"][0]["link"] == "none" and card["payments"][0]["note"] == "за три месяца"
     assert boss.get(f"/api/admin/finance/clients/{uuid.uuid4()}").status_code == 404
     assert boss.get("/api/admin/finance/clients/not-a-uuid").status_code == 404
+
+
+def test_gap_today_between_past_and_future_is_expired_not_upcoming(boss, petr):
+    """Оплачен ноябрь и февраль, сегодня 11 декабря: сейчас не оплачен, это просрочка, будущая оплата отдельно."""
+    a = cid(petr)
+    add(boss, a, paid_on="2026-11-01", period_from="2026-11-01", period_to="2026-11-30")
+    add(boss, a, period_from="2027-02-01", period_to="2027-02-28")
+    s = state(boss, a)
+    assert (s["state"], s["period_to"], s["days_overdue"]) == ("expired", "2026-11-30", 11)
+    assert (s["next_from"], s["next_to"]) == ("2027-02-01", "2027-02-28")
+    data = boss.get("/api/admin/finance/clients").json()
+    assert data["expired"] == 1 and data["upcoming"] == 0 and data["paid_now"] == 0
+    assert pay.state_of([(date(2027, 2, 1), date(2027, 2, 28))], TODAY)["state"] == "upcoming"  # прошлых нет
+
+
+def test_note_keeps_newlines_and_tabs(boss, petr):
+    r = add(boss, cid(petr), note="строка 1\nстрока\t2")
+    assert r.status_code == 200 and r.json()["note"] == "строка 1\nстрока\t2"
+
+
+def test_void_reason_rejects_bidi(boss, petr):
+    p = add(boss, cid(petr)).json()
+    r = boss.post(f"/api/admin/finance/payments/{p['id']}/void", json={"reason": "ошибка\u202e"}, headers=H)
+    assert r.json() == {"error": "invalid_reason"}

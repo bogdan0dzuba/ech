@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ClientPayment, PaymentState } from "../api/types";
 import { fmtDay, fmtMoney, overlapping, parseRubles, plusMonthsMinusDay, stateText } from "./payments";
 
-const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, last: null, ...over });
+const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
 
 describe("оплаты: разбор и форматы", () => {
   it("рубли в копейки без округления", () => {
@@ -32,6 +32,7 @@ describe("оплаты: разбор и форматы", () => {
     expect(stateText(st({ state: "paid", period_to: "2027-02-28" })).label).toBe("Оплачен до 28.02.2027");
     expect(stateText(st({ state: "expiring", days_left: 3 })).label).toBe("Истекает через 3 дн.");
     expect(stateText(st({ state: "expired", period_to: "2026-11-30" })).label).toBe("Просрочен с 01.12.2026");
+    expect(stateText(st({ state: "expired", period_to: "2026-11-30", next_from: "2027-02-01" })).label).toBe("Просрочен с 01.12.2026, оплачен снова с 01.02.2027");
   });
 
   it("пересечение только с действующими оплатами", () => {

@@ -63,24 +63,29 @@ def merged(periods) -> list[tuple[date, date]]:
 def state_of(periods, on: date) -> dict:
     """Состояние оплаты на дату по действующим (не аннулированным) периодам.
 
-    paid: сегодня внутри оплаченного отрезка, больше 14 дней до конца; expiring: 14 дней и меньше; upcoming: оплачен
-    только будущий период; expired: все оплаченное в прошлом; no_data: действующих оплат нет."""
+    paid: сегодня внутри оплаченного отрезка, больше 14 дней до конца; expiring: 14 дней и меньше; expired: сегодня
+    не оплачено, а прошлый оплаченный отрезок был (дни просрочки от его конца; будущая оплата, если есть, в next_*);
+    upcoming: прошлых оплат нет, оплачен только будущий период; no_data: действующих оплат нет."""
     spans = merged(periods)
+    out = {"state": "no_data", "period_from": None, "period_to": None, "days_left": None, "days_overdue": None,
+           "next_from": None, "next_to": None}
     if not spans:
-        return {"state": "no_data", "period_from": None, "period_to": None, "days_left": None, "days_overdue": None}
+        return out
+    future = [s for s in spans if s[0] > on]
+    if future:
+        out["next_from"], out["next_to"] = future[0][0].isoformat(), future[0][1].isoformat()
     for start, end in spans:
         if start <= on <= end:
             left = (end - on).days
-            return {"state": "expiring" if left <= EXPIRING_DAYS else "paid", "period_from": start.isoformat(),
-                    "period_to": end.isoformat(), "days_left": left, "days_overdue": None}
-    future = [s for s in spans if s[0] > on]
-    if future:
-        start, end = future[0]
-        return {"state": "upcoming", "period_from": start.isoformat(), "period_to": end.isoformat(),
-                "days_left": None, "days_overdue": None}
-    start, end = spans[-1]
-    return {"state": "expired", "period_from": start.isoformat(), "period_to": end.isoformat(), "days_left": None,
-            "days_overdue": (on - end).days}
+            return {**out, "state": "expiring" if left <= EXPIRING_DAYS else "paid", "period_from": start.isoformat(),
+                    "period_to": end.isoformat(), "days_left": left}
+    past = [s for s in spans if s[1] < on]
+    if past:
+        start, end = past[-1]
+        return {**out, "state": "expired", "period_from": start.isoformat(), "period_to": end.isoformat(),
+                "days_overdue": (on - end).days}
+    start, end = future[0]
+    return {**out, "state": "upcoming", "period_from": start.isoformat(), "period_to": end.isoformat()}
 
 
 def live_periods(db: Session, client_ids=None) -> dict[uuid.UUID, list[tuple[date, date]]]:

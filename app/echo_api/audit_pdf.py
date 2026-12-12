@@ -38,8 +38,13 @@ def _t(value) -> str:
     return escape(str(value if value is not None else ""))
 
 
-def render(host: str, checked_at: str | None, site_status: str | None, data: dict, full: bool) -> bytes:
-    """data: audit_checks.preview(...) или audit_checks.full(...). Возвращает байты PDF."""
+SEV = {"error": "ошибка", "warning": "предупреждение", "info": "справка"}
+
+
+def render(host: str, checked_at: str | None, site_status: str | None, data: dict, full: bool,
+           summary: dict | None = None, pages: dict | None = None) -> bytes:
+    """data: audit_checks.preview(...) или audit_checks.full(...); summary и pages: сводка и страницы контракта v2 (их
+    видимость уже решена вызывающим: открытая часть без адресов страниц и советов). Возвращает байты PDF."""
     _fonts()
     h1 = ParagraphStyle("h1", fontName="Echo-Bold", fontSize=18, leading=22, spaceAfter=4)
     meta = ParagraphStyle("meta", fontName="Echo", fontSize=9, leading=12, textColor=colors.HexColor("#555555"))
@@ -53,10 +58,20 @@ def render(host: str, checked_at: str | None, site_status: str | None, data: dic
     story = [Paragraph("Аудит сайта %s" % _t(host), h1),
              Paragraph("Дата проверки: %s (UTC). Проверка одной страницы и служебных файлов сайта, один запрос с сервера "
                        "Echo AI." % _t(checked_at or "нет данных"), meta), Spacer(1, 6 * mm)]
-    summary = "Проверок: %d. В порядке: %d. Проблем: %d. Нет данных: %d." % (t["checks"], t["ok"], t["problems"], t["no_data"])
-    story.append(Paragraph(_t(summary), body))
+    totals_line = "Проверок: %d. В порядке: %d. Проблем: %d. Нет данных: %d." % (t["checks"], t["ok"], t["problems"], t["no_data"])
+    story.append(Paragraph(_t(totals_line), body))
     if SITE.get(site_status):
         story.append(Paragraph(_t(SITE[site_status]), body))
+    if summary:
+        sc = summary.get("scores") or {}
+        for label, key in (("Оценка SEO", "seo"), ("Готовность к нейросетям (GEO)", "geo")):
+            value = (sc.get(key) or {}).get("value")
+            story.append(Paragraph("%s: %s" % (label, "%d из 100" % value if isinstance(value, int) else "нет данных"), title))
+            for line in (sc.get(key) or {}).get("explain") or []:
+                story.append(Paragraph(_t(line), small))
+        ct = summary.get("counts") or {}
+        story.append(Paragraph(_t("Ошибок: %s, предупреждений: %s. %s." % (ct.get("errors", "нет данных"), ct.get("warnings", "нет данных"),
+                                                                           summary.get("note") or "")), small))
     for c in data["checks"]:
         story.append(Paragraph("%s: <font color='%s'>%s</font>" % (_t(c["title"]), COLORS[c["status"]], LABELS[c["status"]]), title))
         story.append(Paragraph(_t(c["summary"]), body))
@@ -65,6 +80,25 @@ def render(host: str, checked_at: str | None, site_status: str | None, data: dic
                 story.append(Paragraph(_t(c["detail"]), small))
             if c.get("fix"):
                 story.append(Paragraph("<b>Что исправить:</b> %s" % _t(c["fix"]), small))
+    if pages:
+        story.append(Paragraph("Страницы сайта", title))
+        if pages.get("checked"):
+            scope = "первые %d из %d" % (pages["checked"], pages["total"]) if pages.get("scope") == "first_10" else \
+                "%d из %d найденных" % (pages["checked"], pages["total"])
+            story.append(Paragraph(_t("Проверено страниц: %s." % scope), body))
+            if pages.get("partial"):
+                story.append(Paragraph("Обход остановлен раньше, чем закончились страницы (время, ограничения сайта или ошибки): "
+                                       "остальные страницы не проверялись.", small))
+            if not pages.get("issues"):
+                story.append(Paragraph("Проблем на проверенных страницах не найдено.", body))
+        else:
+            story.append(Paragraph(_t("Нет данных: %s." % (pages.get("reason") or "страницы проверить не удалось")), body))
+        for i in pages.get("issues") or []:
+            story.append(Paragraph("%s (%s): %d стр." % (_t(i["title"]), SEV.get(i["severity"], ""), i["count"]), body))
+            if full and i.get("pages"):
+                story.append(Paragraph(_t(", ".join(i["pages"][:10]) + (" и еще %d" % (i["count"] - 10) if i["count"] > 10 else "")), small))
+            if full and i.get("fix"):
+                story.append(Paragraph("<b>Что исправить:</b> %s" % _t(i["fix"]), small))
     if not full and t["hidden"]:
         story += [Spacer(1, 6 * mm),
                   Paragraph("Остальные проверки (%d) с пояснениями и советами, что исправить, открываются в полном отчете: "

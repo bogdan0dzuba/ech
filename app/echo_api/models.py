@@ -641,6 +641,8 @@ class AuditReport(Base):
     status: Mapped[str] = mapped_column(String(10), default="queued", server_default="queued")
     site_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    # ход обхода страниц (stage, pages_checked, pages_total), пока проверка идет
+    progress: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     checked_at: Mapped[datetime | None] = _ts(nullable=True)  # когда сервер реально смотрел сайт
     error_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
     copied_from: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)  # свежий отчет по тому же сайту

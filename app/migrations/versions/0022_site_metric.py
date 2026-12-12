@@ -1,11 +1,12 @@
 """Числа здоровья сайта: таблица site_metric (Issue #114).
 
 Только создание таблицы (расширяющая). На проде не применять до копии вне сервера и проверки восстановления (#18).
-Другие открытые PR тоже ссылаются на 0018 (0019 в PR 273, 0020 в PR 277, 0021 в PR 281): влитый вторым и далее
-пересобирается на main, down_revision выставляется на текущую голову, CI повторяется.
+0019 (PR 273) уже в main, поэтому цепочка 0018, 0019, 0022. Открытые PR 277 (0020) и 281 (0021) тоже ссылаются на
+0018: влитый вторым и далее пересобирается на main, down_revision выставляется на текущую голову, CI повторяется.
+Номера могут не совпадать с порядком в цепочке: важна одна голова.
 
 Revision ID: 0022
-Revises: 0018
+Revises: 0019
 Create Date: 2026-12-11
 """
 from typing import Sequence, Union
@@ -15,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0022'
-down_revision: Union[str, Sequence[str], None] = '0018'
+down_revision: Union[str, Sequence[str], None] = '0019'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -42,6 +42,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+      - name: Все workflow разбираются как YAML
+        # Обязательная проверка (backend): ошибка отступа в workflow (PR 296, строка в блоке run) не ловится ничем, кроме запуска: файл просто не запускается
+        working-directory: .
+        run: |
+          python3 -m pip install -q pyyaml
+          python3 - <<'PY'
+          import glob, sys, yaml
+          bad = 0
+          for f in sorted(glob.glob('.github/workflows/*.yml')):
+              try:
+                  yaml.safe_load(open(f, encoding='utf-8'))
+              except yaml.YAMLError as e:
+                  print('%s: %s' % (f, str(e).splitlines()[0] if str(e) else 'ошибка YAML')); bad += 1
+          sys.exit(1 if bad else 0)
+          PY
       - name: Установить зависимости
         run: python -m pip install --require-hashes -r requirements.lock
       - name: Проверить код

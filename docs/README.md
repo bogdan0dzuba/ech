@@ -42,6 +42,7 @@
 | Beget API: два API, матрица операций, только чтение (решение 67) | [BEGET-API.md](BEGET-API.md) | процедура |
 | Ввод секретов на сервере | [set-secret.md](set-secret.md) | процедура |
 | Практики владельца: что применено и что нет (решение 61) | [PRACTICES.md](PRACTICES.md) | справка |
+| Независимый архитектурный аудит: техническое задание, промпт, разбор отчета | [reviews/ARCHITECTURE-AUDIT-BRIEF.md](reviews/ARCHITECTURE-AUDIT-BRIEF.md) | задание |
 | Аудит публичного репозитория (#180) | [security/PUBLIC-REPO-AUDIT-180.md](security/PUBLIC-REPO-AUDIT-180.md) | доказательства |
 | Операции, скрипты сервера | [../ops/README.md](../ops/README.md) | справка |
 | Фронтенд: контракт API | [../web/docs/CONTRACT.md](../web/docs/CONTRACT.md) | контракт |

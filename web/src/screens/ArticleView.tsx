@@ -60,7 +60,7 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
     } catch (e) {
       if (e instanceof ApiRequestError && (e.code === "stale_version" || e.code === "version_required")) {
         onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
-      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review")) {
+      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review" || e.code === "withdrawn")) {
         onStale("Статья уже не ждет решения. Мы обновили данные.");
       } else if (e instanceof ApiRequestError && e.code === "owner_only") {
         setError("Решение по статье принимает только владелец кабинета. Попросите его утвердить или отклонить статью.");

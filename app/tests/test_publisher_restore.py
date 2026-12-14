@@ -1,4 +1,4 @@
-"""Публикатор после восстановления базы (Issue #373, A-DR-01 отчета аудита Astra, решение 87).
+"""Публикатор после восстановления базы (Issue #373, A-DR-01 отчета аудита Astra, решение 85).
 
 Сценарий Т4 отчета: копия базы снята, когда статья была pending; после копии площадка приняла пост; база
 восстановлена из копии. Без защиты публикатор выпускал второй пост (`posts 2 keys 1 reconciles 0`). Здесь Т4 дважды:
@@ -504,7 +504,7 @@ def test_a5_release_note_must_have_visible_chars(db):
 
 
 def test_a4_downgrade_refused_while_hold_or_marks(db):
-    """Откат 0033 при запрете или пометках отказывает: иначе защита молча пропадала бы (A4)."""
+    """Откат 0032 при запрете или пометках отказывает: иначе защита молча пропадала бы (A4)."""
     import pathlib
 
     app_dir = pathlib.Path(__file__).resolve().parents[1]
@@ -515,9 +515,9 @@ def test_a4_downgrade_refused_while_hold_or_marks(db):
     if not os.path.exists(alembic[0]):
         alembic = [sys.executable, "-m", "alembic"]
     try:
-        r = subprocess.run([*alembic, "downgrade", "0030"], cwd=app_dir, capture_output=True, text=True)
-        assert r.returncode != 0 and "0033" in (r.stderr + r.stdout)
-        assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0033"
+        r = subprocess.run([*alembic, "downgrade", "0031"], cwd=app_dir, capture_output=True, text=True)
+        assert r.returncode != 0 and "0032" in (r.stderr + r.stdout)
+        assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0032"
         assert guard(db).hold_since is not None
     finally:
         subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)

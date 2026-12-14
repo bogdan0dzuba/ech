@@ -24,4 +24,4 @@
 
 Ошибки: `{"error": "код"}`. Коды, которые экраны превращают в текст (`src/errors.ts`): owner_only (403, подключение и сайт меняет только владелец, кнопки у `member` скрыты), yandex_unavailable и storage_unavailable (503, статус подключения не менялся), not_connected и reconnect_needed (409), consent_required, busy, oauth_failed, no_client. 401 на `/api/me` означает «не вошли». Остальные 401 возвращают на экран входа.
 Статусы подключения: not_connected, connected, action_required, error, revoked.
-Статусы статьи: draft, in_review, approved, scheduled, published, revision_requested, rejected, failed (docs/ARCHITECTURE.md).
+Статусы статьи: draft, in_review, approved, scheduled, published, revision_requested, rejected, failed, withdrawn (docs/ARCHITECTURE.md; withdrawn: статью сняли в main, решение по ней дает 409 `withdrawn`, пока ее не вернет новый импорт, решение 84).

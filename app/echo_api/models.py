@@ -419,6 +419,9 @@ class Article(Base):
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    # статью сняли (в main `status: draft`): согласовать и опубликовать можно только после нового подтвержденного
+    # импорта (решение 84, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу
@@ -480,7 +483,7 @@ class Publication(Base):
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
     reconcile_errors: Mapped[int] = mapped_column(SmallInteger, default=0)  # подряд сбоев сверки перед повтором
-    # строка могла выйти в окне от копии базы до аварии (восстановление, решение 87): до сверки с площадкой по ключу
+    # строка могла выйти в окне от копии базы до аварии (восстановление, решение 85): до сверки с площадкой по ключу
     # маркера или решения человека не захватывается (publishing/restore_guard.py)
     # server_default: старый код после отката релиза вставляет строки без этого столбца (решение 6)
     restore_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
@@ -503,7 +506,7 @@ class Publication(Base):
 
 
 class PublisherGuard(Base):
-    """Опознание базы публикатором и запрет отправки после восстановления (Issue #373, A-DR-01, решение 87).
+    """Опознание базы публикатором и запрет отправки после восстановления (Issue #373, A-DR-01, решение 85).
     Одна строка (id = 1).
 
     db_identity: идентификатор кластера PostgreSQL и oid базы, где публикатор работал. Копия базы, восстановленная в

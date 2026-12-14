@@ -153,7 +153,7 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)
     ("/api/admin/deletion-requests/{request_id}/approve", "POST"),  # решение по заявке на удаление данных (Issue #195)
     ("/api/admin/deletion-requests/{request_id}/decline", "POST"),
-    # запрет публикатора после восстановления базы (Issue #373, решение 87): состояние, включение, снятие
+    # запрет публикатора после восстановления базы (Issue #373, решение 85): состояние, включение, снятие
     ("/api/admin/publisher/guard", "GET"), ("/api/admin/publisher/guard/hold", "POST"),
     ("/api/admin/publisher/guard/release", "POST"),
 }

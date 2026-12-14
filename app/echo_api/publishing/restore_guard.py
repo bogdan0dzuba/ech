@@ -1,4 +1,4 @@
-"""Публикатор после восстановления базы: запрет отправки и сверка окна (Issue #373, A-DR-01, решение 87).
+"""Публикатор после восстановления базы: запрет отправки и сверка окна (Issue #373, A-DR-01, решение 85).
 
 Беда, которую закрывает модуль. Копия базы снята, когда строка публикации была `pending`; после копии площадка
 приняла пост; база потеряна и восстановлена из копии. Строка снова `pending`, истории попытки у нее нет, и публикатор
@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import AuditLog, Publication, PublisherGuard
 
-# идентификатор кластера (pg_control_system, читается ролью приложения) и oid текущей базы; та же строка в миграции 0033
+# идентификатор кластера (pg_control_system, читается ролью приложения) и oid текущей базы; та же строка в миграции 0032
 IDENTITY_SQL = (
     "(CASE WHEN has_function_privilege('pg_control_system()', 'EXECUTE') "
     "THEN (SELECT system_identifier::text FROM pg_control_system()) ELSE '-' END) "

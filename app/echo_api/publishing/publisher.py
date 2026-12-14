@@ -14,7 +14,7 @@
    всего, затем failed); Rejected -> failed; Unknown и любое неожиданное исключение -> unknown.
 5. Оповещение человеку при каждом переходе в unknown и failed: флаг alert_pending в строке снимается только после
    успешной отправки (сбой оповещения состояние публикации не меняет и не теряется).
-0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 87). База восстановлена из копии или перенесена:
+0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 85). База восстановлена из копии или перенесена:
    запрет отправки до решения человека, очередь помечается на сверку окна от копии до сбоя (restore_check); такие строки
    сверяются по ключу маркера (шаг 2а) и не захватываются до итога сверки.
 Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
@@ -410,7 +410,7 @@ class Publisher:
                        Publication.restore_check.is_(False),
                        or_(Publication.not_before.is_(None), Publication.not_before <= now),
                        Article.client_id == client_id, Article.status == "approved",
-                       Article.approved_sha256 == Article.content_sha256,
+                       Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)

@@ -62,7 +62,7 @@ def db(env):
 
     with session_factory()() as s:
         s.execute(text("TRUNCATE %s CASCADE" % TABLES))
-        s.execute(text(GUARD_ROW))  # опознание базы как после миграции 0033: без строки публикатор держит запрет
+        s.execute(text(GUARD_ROW))  # опознание базы как после миграции 0032: без строки публикатор держит запрет
         s.commit()
         yield s
         s.rollback()

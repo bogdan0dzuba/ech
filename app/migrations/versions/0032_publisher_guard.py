@@ -1,4 +1,4 @@
-"""Публикатор после восстановления базы: опознание базы, запрет отправки, сверка окна (Issue #373, решение 87).
+"""Публикатор после восстановления базы: опознание базы, запрет отправки, сверка окна (Issue #373, решение 85).
 
 Расширяющая: новая таблица publisher_guard (одна строка) и столбец publication.restore_check (по умолчанию false).
 Строка publisher_guard создается здесь же с опознанием ТЕКУЩЕЙ базы (идентификатор кластера и oid базы): копия,
@@ -11,8 +11,8 @@
 сверки (иначе откат молча снимал бы защиту, A4). Выкат обычным путем
 после копии базы вне сервера (Issue #18).
 
-Revision ID: 0033
-Revises: 0030
+Revision ID: 0032
+Revises: 0031
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -20,9 +20,9 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0033'
-# номер предварительный (решение 87): перед слиянием сверить с main и Issue #181 (COORDINATION.md, раздел 6)
-down_revision: Union[str, Sequence[str], None] = '0030'
+revision: str = '0032'
+# номер следующий свободный по main (решение 85); перед слиянием сверить с main (COORDINATION.md, раздел 6)
+down_revision: Union[str, Sequence[str], None] = '0031'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -63,7 +63,7 @@ def downgrade() -> None:
     held = bind.execute(sa.text("SELECT count(*) FROM publisher_guard WHERE hold_since IS NOT NULL")).scalar()
     marked = bind.execute(sa.text("SELECT count(*) FROM publication WHERE restore_check")).scalar()
     if held or marked:
-        raise RuntimeError("0033: действует запрет публикатора после восстановления или есть строки на сверке; "
+        raise RuntimeError("0032: действует запрет публикатора после восстановления или есть строки на сверке; "
                            "откат снял бы защиту от повторного поста (docs/BACKUP.md)")
     op.drop_column('publication', 'restore_check')
     op.drop_table('publisher_guard')

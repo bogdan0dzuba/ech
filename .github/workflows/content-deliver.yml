@@ -13,6 +13,10 @@ on:
         description: 'Импортировать снова, даже если этот коммит уже импортирован (после восстановления базы из копии)'
         type: boolean
         default: false
+      purge:
+        description: 'Только удалить с сервера все каталоги коммитов ech-content (заявка на удаление данных клиента), без импорта'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +36,7 @@ jobs:
       CONTENT_REPO: bogdan0dzuba/ech-content
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
       REIMPORT: ${{ inputs.reimport || false }}
+      PURGE: ${{ inputs.purge || false }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,6 +80,13 @@ jobs:
            printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
            printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          if [ "$PURGE" = true ]; then
+            # от echo-deploy (владелец каталогов); отметка импорта остается, поэтому тот же коммит заново не загружается
+            ssh $SSH_OPTS echo 'cd /opt/echo/content-ext 2>/dev/null || { echo "каталога /opt/echo/content-ext нет"; exit 0; }; find . -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex "\./[0-9a-f]{40}(\.tmp|\.up-[0-9a-f]{12})?" -exec rm -rf -- {} + && echo "каталогов коммитов осталось: $(find . -mindepth 1 -maxdepth 1 | wc -l)"'
+            echo "run=0" >> "$GITHUB_OUTPUT"
+            echo "### Каталоги коммитов ech-content на сервере удалены (purge), импорт не выполнялся" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare") \
             || { echo "::error::echo-ctl content-ext-prepare не прошел (на сервере еще нет нового echo-ctl: системные обновления, решение 62)"; exit 1; }
           line=$(printf '%s\n' "$out" | grep -E '^content-ext=' | tail -n 1)
@@ -167,7 +179,8 @@ jobs:
           esac
       - name: Оставить только каталог импортированного коммита (текст удаленного клиента не хранится в старых каталогах)
         # после импорта, а также когда внешних статей в коммите нет: тогда удаляются все каталоги коммитов
-        if: ${{ success() && (steps.pack.outputs.files == '0' || steps.import.outputs.done == '1') }}
+        # !cancelled(), а не success(): при коде 3 запуск красный, а каталоги все равно чистятся (код 3 держится, пока файл не исправлен)
+        if: ${{ !cancelled() && (steps.pack.outputs.files == '0' || steps.import.outputs.done == '1') }}
         env:
           KEEP: ${{ steps.pack.outputs.files == '1' && steps.tip.outputs.sha || 'none' }}
         run: |

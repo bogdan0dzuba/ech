@@ -10,6 +10,8 @@ T=$(mktemp -d); chmod 755 "$T"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 LOG=$T/ctl.log; : > "$LOG"
+# группа echo (на сервере ее создает bootstrap.sh): рабочий каталог импорта переходит ей после снимка
+if ! getent group echo >/dev/null; then groupadd -r echo; trap 'rm -rf "$T"; groupdel echo 2>/dev/null || true' EXIT; fi
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }
 die() { log "ОШИБКА: $*"; exit 1; }
 STATE=$T/state
@@ -96,6 +98,9 @@ run_py_as_echo() {  # подставной python: alembic на head; импор
   if [[ "$*" == "-m alembic current" ]]; then echo "abc123 (head)"; return 0; fi
   [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha ]] || { echo "неожиданный вызов: $*"; return 9; }
   printf '%s %s\n' "$6" "$(find "$4" -type f | sort | tr '\n' ' ')" >> "$T/py-calls"
+  # во время импорта снимок в /var/tmp (1777) не открыт соседям: ни список клиентов, ни текст статьи
+  if runuser -u daemon -- ls "$4" >/dev/null 2>&1 || runuser -u daemon -- ls "${4%/content}" >/dev/null 2>&1; then echo daemon >> "$T/probe-leak"; fi
+  [[ "$(stat -c '%U %G %a' "${4%/content}")" == "root echo 710" ]] || echo "рабочий каталог: $(stat -c '%U %G %a' "${4%/content}")" >> "$T/probe-leak"
   printf 'created\tkuhni\t2026-12/01-kak-vybrat.md\tkak-vybrat\t\n'
   printf 'created\tkuhni\t2026-12/channels/01-kak-vybrat.tg.md\t\t\n'
   printf 'skipped\tokna\tokna\t\tclient_missing\n'
@@ -220,5 +225,7 @@ run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "5100 файлов
 ( set -e; check_content_tree "$EXT/$C/content" ) >/dev/null 2>&1 && fail "пределы релиза приняли 5100 файлов"
 [[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 262144000" ]] || fail "пределы ech-content в echo-ctl"
 [[ "$(sed -n 's/^CT_MAX_ENTRIES=\([0-9]*\) CT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "5000 52428800" ]] || fail "пределы релиза в echo-ctl изменились"
+[[ ! -s $T/probe-leak ]] || { cat "$T/probe-leak" >&2; fail "снимок во время импорта открыт соседям по серверу"; }
+grep -q 'chown root:"\$CONTENT_ID" "\$work"' "$here/echo-ctl" || fail "рабочий каталог снимка не передается группе идентификатора копирования"
 echo "OK: content-import-ext"
 echo "echo-ctl content-ext: все проверки прошли"

@@ -16,9 +16,8 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0030'
-# номер 0030 выдан координатором (Issue 181), родитель 0029. Пока предшественники не влиты, down_revision указывает
-# на голову main, чтобы CI проверял миграцию; при разрешении конфликта перед слиянием здесь ставится '0029'
-down_revision: Union[str, Sequence[str], None] = '0028'
+# номер 0030 выдан координатором (Issue 181), родитель 0029 (PR 324)
+down_revision: Union[str, Sequence[str], None] = '0029'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

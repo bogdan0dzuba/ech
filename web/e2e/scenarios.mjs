@@ -654,7 +654,7 @@ export const scenarios = {
     check(await page.getByText("Это не похоже на ключ отчета").isVisible(), "мусор вместо ключа не уходит на сервер");
     await field.fill("A".repeat(43));
     await page.getByRole("button", { name: "Привязать отчет" }).click();
-    await page.getByText(/Такого отчета нет/).waitFor();
+    await page.getByText(/Отчет не найден или ссылка устарела/).waitFor();
     check(true, "чужой или неизвестный ключ: одно сообщение");
     await field.fill(`https://app.echo-ai.tech/login#audit=${KEY}`);
     await page.getByRole("button", { name: "Привязать отчет" }).click();

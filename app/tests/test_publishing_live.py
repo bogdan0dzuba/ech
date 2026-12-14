@@ -313,3 +313,60 @@ def test_lock_lost_after_first_client_leaves_second_client_untouched(db, monkeyp
     statuses = {pub(db, aid).status, pub(db, bid).status}
     assert statuses == {"published", "pending"} and len(fake.posts) == 1
     assert rep.counts.get("run_lock_lost") == 1
+
+
+def test_reconnect_to_other_install_on_same_host_does_not_reconcile_there(db):
+    """Приемка PR 312, С1: /blog и /news одного хоста разные установки; смена доступа не дает сверки в чужой установке."""
+    cid = make_client(db, slug="kuhni", site=SITE)
+    connect(db, cid, site_url=SITE + "/blog")
+    aid = new_article(db, cid)
+    blog, news = wp_fake(), wp_fake()
+
+    def factory(creds):
+        fake = news if creds.site_url.endswith("/news") else blog
+        return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(fake), resolver=resolve_public)
+
+    src = LiveSource(SECRET, adapter_factory=factory)
+    clock, alerts = FakeClock(), Alerts()
+    blog.fail_post = "timeout_after_accept"
+    publisher(src, clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.target == "client.example/blog" and len(blog.posts) == 1
+    connect(db, cid, site_url=SITE + "/news")  # клиент переподключил доступ на вторую установку
+    clock.advance(minutes=11)
+    publisher(src, clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and p.last_reason == "target_changed_since_attempt"
+    assert news.posts == [] and news.requests == [] and len(blog.posts) == 1
+
+
+def test_target_includes_install_path_and_lowercases():
+    from echo_api.publishing.wordpress import WordPressCredentials
+
+    for url, want in [("https://Client.Example", "client.example"), ("https://client.example/", "client.example"),
+                      ("https://client.example/Blog/", "client.example/blog")]:
+        ch = WordPressChannel(WordPressAdapter(WordPressCredentials(url, "u", PLAIN), marker_secret=SECRET),
+                              url)
+        assert ch.target() == want
+        ch.close()
+
+
+def test_failing_reconcile_goes_to_human_after_limit_and_stops_polling(db):
+    """Приемка PR 312, С3: права пароля упали после сохранения (в базе can_reconcile еще True): сверка не опрашивает сайт вечно."""
+    cid = client_with_wp(db, can_reconcile=True)
+    aid = new_article(db, cid)
+    fake, clock, alerts = wp_fake(), FakeClock(), Alerts()
+    fake.fail_post = "timeout_after_accept"
+    publisher(source_for(fake), clock, alerts).run_once()
+    fake.fail_post = None
+    fake.caps = dict(AUTHOR_CAPS)  # права понизили на сайте
+    for _ in range(pubmod.MAX_RECONCILE_ERRORS + 2):
+        clock.advance(minutes=31)
+        publisher(source_for(fake), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and p.last_reason.startswith("reconcile_failing")
+    assert p.reconcile_errors == pubmod.MAX_RECONCILE_ERRORS and len(alerts) == 2  # unknown и «сверка не выходит»
+    seen = len(fake.requests)
+    clock.advance(hours=5)
+    publisher(source_for(fake), clock, alerts).run_once()
+    assert len(fake.requests) == seen and len(fake.posts) == 1

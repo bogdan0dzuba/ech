@@ -40,7 +40,10 @@ class WordPressChannel:
         auto_reconcile=False у пароля с правами «Автор» (нет edit_others_posts): адаптер сверку отклонит, поэтому спорный
         unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 76)."""
         self._adapter = adapter
-        self._host = (urlsplit(site_url).hostname or "").lower()
+        parts = urlsplit(site_url)
+        # хост и подкаталог установки: две установки WordPress на одном хосте (/blog и /news) разные площадки, иначе после
+        # переподключения доступа сверка пошла бы в другую установку и дала дубль (приемка PR 312, С1)
+        self._host = ((parts.hostname or "") + parts.path.rstrip("/")).lower()
         self.auto_reconcile = bool(auto_reconcile)
 
     def target(self) -> str:

@@ -285,7 +285,14 @@ class Publisher:
                 report.add("reconcile_too_early")
                 continue
             except Exception as e:  # ReconcileError и все неожиданное: состояние не меняем, «не найдено» не делаем
-                self._set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, last_reason=_reason(e))
+                errors = (pub.reconcile_errors or 0) + 1
+                if errors >= MAX_RECONCILE_ERRORS:  # сверка не выходит (права упали, сайт закрыт): человек, а не вечный опрос
+                    self._set(pub, now, reconcile_errors=errors, needs_human=True, alert_pending=True,
+                              last_reason=("reconcile_failing: " + _reason(e))[:300])
+                    report.add("needs_human")
+                else:
+                    self._set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, reconcile_errors=errors,
+                              last_reason=_reason(e))
                 report.add("reconcile_error" if isinstance(e, ReconcileError) else "reconcile_crash")
                 continue
             self._apply_reconcile(pub, result, now, report)
@@ -303,7 +310,7 @@ class Publisher:
 
     def _apply_reconcile(self, pub, result, now, report) -> None:
         if result.outcome == FOUND and result.post is not None:
-            ok = self._set(pub, now, status="published", external_id=result.post.external_id[:255],
+            ok = self._set(pub, now, reconcile_errors=0, status="published", external_id=result.post.external_id[:255],
                            url=result.post.url[:1000], published_sha256=pub.attempt_sha256, published_at=now,
                            needs_human=False, last_reason="reconciled_found")  # оповещение об unknown не снимаем
             report.add("reconciled_found" if ok else "reconcile_stale_row")
@@ -313,7 +320,7 @@ class Publisher:
             if pub.auto_retries_from_unknown >= MAX_AUTO_FROM_UNKNOWN:
                 self._unknown_needs_human(pub, now, "not_found_again_after_auto_retry", report)
                 return
-            ok = self._set(pub, now, status="pending", attempt_id=None, attempts=0, not_before=None,
+            ok = self._set(pub, now, reconcile_errors=0, status="pending", attempt_id=None, attempts=0, not_before=None,
                            auto_retries_from_unknown=Publication.auto_retries_from_unknown + 1,
                            alert_pending=True, maybe_posted=False, last_reason="reconciled_not_found")  # человек узнает об автоповторе
             report.add("reconciled_not_found" if ok else "reconcile_stale_row")

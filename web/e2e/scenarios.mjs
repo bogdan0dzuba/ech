@@ -430,18 +430,19 @@ export const scenarios = {
     await shot("32-admin-finance-operations");
   },
   async adminReauth({ page, check, go, start, noYo, shot }) {
-    // Изменения без свежего входа: плашка и кнопка входа через обычный вход кабинета
+    // Изменения без свежего кода: плашка с полем кода из приложения (Issue #64), нового входа не нужно
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/ai-keys");
-    await page.getByText("Для изменения ключей войдите заново.").first().waitFor();
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
-    await noYo("повторный вход");
+    await page.getByText("Для изменения ключей подтвердите вход кодом из приложения.").first().waitFor();
+    check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
+    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "кнопки нового входа нет");
+    await noYo("повторный ввод кода");
     await shot("22-admin-reauth");
-    await page.getByRole("button", { name: "Войти заново" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    await go("/admin/ai-keys");
+    await page.getByLabel("Код из приложения").fill("123 456");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByText("Для изменения ключей подтвердите вход кодом из приложения.").first().waitFor({ state: "detached" });
     await page.getByText("…a1b2").waitFor();
-    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+    check((await page.getByLabel("Код из приложения").count()) === 0, "после кода плашки нет");
   },
 
   async adminTeam({ page, check, go, noOverflow, noYo, shot }) {
@@ -525,26 +526,27 @@ export const scenarios = {
   },
 
   async adminTeamReauth({ page, check, go, start, noYo, shot }) {
-    // Без свежего входа: плашка, а изменения дают reauth_required
+    // Без свежего кода: плашка с полем кода, а изменения дают reauth_required
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/team");
-    await page.getByText("Чтобы менять, войдите заново.").first().waitFor();
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
-    await noYo("повторный вход в команде");
+    await page.getByText("Чтобы менять, подтвердите вход кодом из приложения.").first().waitFor();
+    check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
+    await noYo("повторный ввод кода в команде");
     await shot("26-admin-team-reauth");
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа плашка остается");
+    check(await page.getByLabel("Код из приложения").isVisible(), "после отказа плашка остается");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
     await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
     await page.waitForTimeout(400);
-    check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего входа раздел не включился");
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа в доступах плашка остается");
-    await page.getByRole("button", { name: "Войти заново" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    await go("/admin/team");
-    await page.getByText("anna.sidorova").waitFor();
-    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+    check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего кода раздел не включился");
+    check(await page.getByLabel("Код из приложения").isVisible(), "после отказа в доступах плашка остается");
+    await page.getByLabel("Код из приложения").fill("123456");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByLabel("Код из приложения").waitFor({ state: "detached" });
+    await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
+    await page.waitForTimeout(400);
+    check(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked(), "после кода раздел включается");
   },
 
   async adminStaff({ page, check, go, noOverflow, noYo, shot }) {
@@ -849,14 +851,14 @@ export const scenarios = {
   async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");
-    await page.getByText("Для изменения токена войдите заново.").first().waitFor();
-    await noYo("повторный вход для бота");
+    await page.getByText("Для изменения токена подтвердите вход кодом из приложения.").first().waitFor();
+    await noYo("повторный ввод кода для бота");
     await shot("36-admin-telegram-bot-reauth");
-    await page.getByRole("button", { name: "Войти заново" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    await go("/admin/telegram-bot");
+    await page.getByLabel("Код из приложения").fill("123456");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByText("Для изменения токена подтвердите вход кодом из приложения.").first().waitFor({ state: "detached" });
     await page.getByText("Бот работает").waitFor();
-    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+    check((await page.getByLabel("Код из приложения").count()) === 0, "после кода плашки нет");
   },
 
   async adminNotifyBotStaff({ page, check, go, noOverflow, noYo, shot }) {

@@ -2,6 +2,7 @@
 // Без React и сети. Считает и решает сервер: здесь только подписи. Нет данных = «нет данных», не ноль.
 import { ApiRequestError, type FinBalance, type FinCategory, type FinCategoryDirection, type FinCoverage, type LedgerFilters } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
+import { REAUTH_TEXT } from "./totp";
 import { fmtDay, fmtMoney } from "./payments";
 
 export const SECTION_LABEL = { operating: "Операционная деятельность", investing: "Инвестиционная деятельность", financing: "Финансовая деятельность" } as const;
@@ -160,7 +161,7 @@ export function ledgerErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
     switch (e.code) {
       case "reauth_required":
-        return "Изменения в финансах только в первые 10 минут после входа. Выйдите и войдите заново.";
+        return REAUTH_TEXT;
       case "section_closed":
         return "Раздел «ДДС и финансы» вам не открыт. Его открывает суперадмин в «Команде».";
       case "category_direction":

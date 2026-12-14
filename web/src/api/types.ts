@@ -57,6 +57,39 @@ export interface Me {
   admin_sections: string[];
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
+  /**
+   * Второй фактор админа (Issue #64): null у клиента; setup: приложение-аутентификатор не подключено (админка
+   * закрыта); verify: в этой сессии код еще не введен; ok: можно в админку. Решение всегда у сервера.
+   */
+  admin_mfa?: AdminMfa | null;
+}
+export type AdminMfa = "setup" | "verify" | "ok";
+/** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
+export interface TotpState {
+  enrolled: boolean;
+  session_verified: boolean;
+  /** Конец окна опасных действий (10 минут после ввода кода). null = окна нет. */
+  fresh_until: string | null;
+  /** Можно ли сейчас подключить (или заменить) приложение. */
+  setup_allowed: boolean;
+  confirmed_at: string | null;
+  recovery_left: number;
+  /** Ввод временно закрыт после неверных кодов (срок растет: 15 минут, час, 4 часа). null = не закрыт. */
+  locked_until: string | null;
+  /** 20 неверных кодов подряд: ввод закрыт до сброса приложения. */
+  blocked: boolean;
+}
+/** POST /api/account/totp/setup: секрет показывается один раз. */
+export interface TotpSetup {
+  secret: string;
+  otpauth_uri: string;
+  qr_svg: string;
+  expires_in: number;
+}
+export interface TotpVerifyResult {
+  method: "totp" | "recovery";
+  fresh_until: string | null;
+  recovery_left: number;
 }
 
 export interface MetrikaCounter {
@@ -445,6 +478,8 @@ export interface AdminUser {
   is_me: boolean;
   /** Вход отключен суперадмином: сессий нет, войти нельзя, роль и доступы сохранены. */
   disabled: boolean;
+  /** Приложение-аутентификатор подключено (Issue #64). Без него админка этому человеку закрыта. */
+  totp: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
 }
@@ -1077,7 +1112,7 @@ export interface Api {
   logoutAll(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
-  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут). Данные не удаляются. */
+  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
   withdrawDeletion(): Promise<DeletionState>;
@@ -1241,6 +1276,18 @@ export interface Api {
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
+  /** POST /api/admin/admins/{user_id}/totp/reset: сбросить приложение админа, его сессии закрываются (свежий код). */
+  resetAdminTotp(userId: string): Promise<AdminUser>;
+  /** GET /api/account/totp (только админ). */
+  totpState(): Promise<TotpState>;
+  /** POST /api/account/totp/setup: новый секрет и QR. */
+  totpSetup(): Promise<TotpSetup>;
+  /** POST /api/account/totp/confirm: код из нового приложения. Ответ: коды восстановления (один раз). */
+  totpConfirm(code: string): Promise<string[]>;
+  /** POST /api/account/totp/verify: код из приложения или код восстановления. */
+  totpVerify(code: string): Promise<TotpVerifyResult>;
+  /** POST /api/account/totp/recovery: новый набор кодов восстановления (свежий код). */
+  totpRecovery(): Promise<string[]>;
   /** GET /api/admin/signup. */
   getSignup(): Promise<SignupSettings>;
   /** PUT /api/admin/signup. */

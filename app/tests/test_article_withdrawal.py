@@ -167,3 +167,16 @@ def test_withdrawn_article_is_not_listed_as_awaiting_in_digest(db):
     assert digest.collect(db, cid, ("awaiting",), T0, LATER)[0].startswith("Ждут согласования: 1")
     withdraw(db, cid)
     assert digest.collect(db, cid, ("awaiting",), T0, LATER) == []
+
+
+def test_readmission_with_variant_in_started_channel_is_refused_not_readmitted(db):
+    """Те же байты статьи, но новый текст варианта в начатом канале: итог refused (код выхода 3), признак очищен."""
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=(variant("tg"),))
+    db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "tg")
+               .values(status="published"))
+    db.commit()
+    withdraw(db, cid)
+    r = imp(db, cid, variants=(variant("tg", body="Другой анонс {{article_url}}"),))
+    assert (r.status, r.reason, r.refused_channels) == ("refused", "variant_started", ("tg",))
+    assert art(db, aid).withdrawn_at is None

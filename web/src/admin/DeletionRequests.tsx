@@ -4,6 +4,7 @@ import type { AdminDeletion } from "../api/types";
 import { DELETION_STATUS } from "../screens/deletion";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { deletionAdminErrorText } from "./deletion";
+import { ActionError } from "./Totp";
 
 /**
  * Заявки клиентов на удаление аккаунта и данных (Issue #195, решение 79). Список видит раздел «Клиенты»; решение принимает
@@ -48,7 +49,7 @@ export function DeletionRequests() {
         Клиент просит удалить аккаунт и данные (152-ФЗ). Ответить нужно за {response_working_days} рабочих дней, праздники в счете не учтены. Одобрение только отмечает заявку: данные не удаляются, удаление выполняется отдельным шагом по разрешению владельца.
         {!canDecide && " Решение принимает суперадмин."}
       </p>
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       {items.length === 0 ? (
         <p className="small muted">Заявок нет.</p>
       ) : (

@@ -169,14 +169,15 @@ describe("Сбор контактов: включение", () => {
     expect(screen.getByText("Выключить сбор")).toBeTruthy();
   });
 
-  it("нужен свежий вход: плашка с кнопкой «Войти заново»", async () => {
+  it("нужен свежий вход: плашка с полем кода из приложения", async () => {
     const set = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
     open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
     fireEvent.change(await screen.findByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
     fireEvent.click(screen.getByLabelText("Первое условие"));
     fireEvent.click(screen.getByLabelText("Второе условие"));
     fireEvent.click(screen.getByText("Включить сбор контактов"));
-    expect(await screen.findByText("Войти заново")).toBeTruthy();
+    expect(await screen.findByLabelText("Код из приложения")).toBeTruthy();
+    expect(screen.queryByText("Войти заново")).toBeNull();
   });
 
   it("переменная окружения задана: сообщаем, что она сбор не включает", async () => {

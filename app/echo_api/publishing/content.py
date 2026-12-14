@@ -94,7 +94,7 @@ class ImportedArticle:
 
 @dataclass(frozen=True)
 class ImportResult:
-    status: str          # created, unchanged, updated, refused
+    status: str          # created, unchanged, updated, readmitted, refused, withdrawn, skipped
     article_id: uuid.UUID | None = None
     reason: str = ""
     refused_channels: tuple[str, ...] = ()
@@ -150,10 +150,11 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
+    if refused:  # вариант в начатом канале не принят: нужен человек, код выхода 3, как и без снятия
+        return ImportResult("refused", art.id, "variant_started", refused)
     if readmitted:
-        return ImportResult("readmitted", art.id, "withdrawn", refused)
-    return ImportResult("unchanged" if not refused else "refused", art.id,
-                        "variant_started" if refused else "", refused)
+        return ImportResult("readmitted", art.id, "withdrawn")
+    return ImportResult("unchanged", art.id)
 
 
 def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:

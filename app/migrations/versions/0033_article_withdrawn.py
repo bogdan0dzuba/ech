@@ -6,7 +6,7 @@
 (статья со `status: draft` в main снимается заново). Выкат обычным путем после копии базы вне сервера (Issue #18).
 
 Revision ID: 0033
-Revises: 0029
+Revises: 0030
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -16,7 +16,7 @@ from alembic import op
 
 revision: str = '0033'
 # 0030-0032 назначены открытым PR 325, 339, 352 (Issue 181): при слиянии после них down_revision ставится на голову main
-down_revision: Union[str, Sequence[str], None] = '0029'
+down_revision: Union[str, Sequence[str], None] = '0030'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

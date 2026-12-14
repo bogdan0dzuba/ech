@@ -5,6 +5,7 @@ import { beginLogin } from "../auth/login";
 import { useSessionOptional } from "../auth/session";
 import { Banner, ErrorState, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
 import {
+  BLOCKED_TEXT,
   LOST_HINT,
   RECOVERY_HINT,
   RECOVERY_TITLE,
@@ -101,7 +102,7 @@ export function TotpReauth({ onDone, text = REAUTH_TEXT }: { onDone: () => void;
 }
 
 /** Коды восстановления: показываются один раз сразу после выдачи. */
-function RecoveryCodes({ codes, onDone, doneLabel = "Я сохранил коды" }: { codes: string[]; onDone: () => void; doneLabel?: string }) {
+function RecoveryCodes({ codes, onDone, doneLabel = "Коды сохранены" }: { codes: string[]; onDone: () => void; doneLabel?: string }) {
   return (
     <section className="card stack" aria-labelledby="totp-rec-h">
       <h2 id="totp-rec-h">{RECOVERY_TITLE}</h2>
@@ -151,7 +152,8 @@ function SecretView({ setup }: { setup: TotpSetup }) {
 }
 
 /** Подключение или замена приложения: секрет, код из нового приложения, коды восстановления. */
-export function SetupFlow({ onFinished, replacing = false }: { onFinished: () => void; replacing?: boolean }) {
+export function SetupFlow({ onFinished, replacing = false, onReauth }: { onFinished: () => void; replacing?: boolean; onReauth?: () => void }) {
+  const context = replacing ? "change" : "setup";
   const api = useApi();
   const [setup, setSetup] = useState<TotpSetup | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -164,7 +166,8 @@ export function SetupFlow({ onFinished, replacing = false }: { onFinished: () =>
     try {
       setSetup(await api.totpSetup());
     } catch (e) {
-      setError(totpErrorText(e));
+      setError(totpErrorText(e, context));
+      if (e instanceof ApiRequestError && e.code === "reauth_required") onReauth?.();
     } finally {
       setBusy(false);
     }
@@ -194,6 +197,13 @@ export function SetupFlow({ onFinished, replacing = false }: { onFinished: () =>
             setCodes(await api.totpConfirm(code));
           } catch (e) {
             if (e instanceof ApiRequestError && (e.code === "setup_expired" || e.code === "no_pending_setup")) setSetup(null);
+            if (e instanceof ApiRequestError && e.code === "reauth_required") {
+              // окно закрылось между шагами: состояние перечитывается, появится кнопка входа или плашка кода
+              setSetup(null);
+              setError(totpErrorText(e, context));
+              onReauth?.();
+              return;
+            }
             throw e;
           }
         }}
@@ -257,7 +267,7 @@ export function TotpGate({ mode }: { mode: "setup" | "verify" }) {
       <PageHead title={SETUP_TITLE} sub={SETUP_WHY} />
       <section className="card stack">
         {state.setup_allowed ? (
-          <SetupFlow onFinished={done} />
+          <SetupFlow onFinished={done} onReauth={() => void load()} />
         ) : (
           <>
             <Banner kind="admin">{SETUP_LATE}</Banner>
@@ -294,6 +304,12 @@ export function Security() {
   }, [api]);
   useEffect(() => void load(), [load]);
 
+  // окно изменений закрывается само: перерисовка раз в 15 секунд, как у плашек других разделов
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((x) => x + 1), 15_000);
+    return () => window.clearInterval(t);
+  }, []);
   const fresh = state?.fresh_until ? Date.parse(state.fresh_until) > Date.now() : false;
 
   async function regenerate() {
@@ -302,7 +318,7 @@ export function Security() {
     try {
       setCodes(await api.totpRecovery());
     } catch (e) {
-      setError(totpErrorText(e));
+      setError(totpErrorText(e, "change"));
       void load();
     } finally {
       setBusy(false);
@@ -337,7 +353,8 @@ export function Security() {
   return (
     <div className="stack-lg">
       {head}
-      {!fresh && <TotpReauth onDone={() => void load()} text="Чтобы менять защиту входа, подтвердите вход кодом." />}
+      {state.blocked && <Banner kind="crit">{BLOCKED_TEXT}</Banner>}
+      {!fresh && !state.blocked && <TotpReauth onDone={() => void load()} text="Чтобы менять защиту входа, подтвердите вход кодом." />}
       <section className="card stack" aria-labelledby="sec-h">
         <h2 id="sec-h">Приложение с кодами</h2>
         <p>
@@ -349,6 +366,7 @@ export function Security() {
         {replacing ? (
           <SetupFlow
             replacing
+            onReauth={() => void load()}
             onFinished={() => {
               setReplacing(false);
               void load();

@@ -4,13 +4,13 @@
 нее. Доступны только админу и super_admin (клиент получает 403 admin_only), в том числе в режиме поддержки: это
 действия над собственным аккаунтом, данные клиента они не трогают.
 """
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
+from echo_api import alerts, crypto, mfa
 from echo_api import auth_service as svc
-from echo_api import crypto, mfa
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -61,16 +61,21 @@ def setup(me: Me = Depends(signed_in), db: Session = Depends(get_db)):
     return _call(mfa.begin_setup, db, me.user, me.session)
 
 
+def _alerter(tasks: BackgroundTasks):
+    """Оповещение владельцу уходит после ответа: сбой Telegram не задерживает и не ломает ввод кода."""
+    return lambda text: tasks.add_task(alerts.send, text)
+
+
 @router.post("/confirm")
-def confirm(body: CodeIn, me: Me = Depends(signed_in), db: Session = Depends(get_db)):
+def confirm(body: CodeIn, tasks: BackgroundTasks, me: Me = Depends(signed_in), db: Session = Depends(get_db)):
     """Код из нового приложения. Ответ: коды восстановления (один раз)."""
-    return _call(mfa.confirm_setup, db, me.user, me.session, body.code)
+    return _call(mfa.confirm_setup, db, me.user, me.session, body.code, _alerter(tasks))
 
 
 @router.post("/verify")
-def verify(body: CodeIn, me: Me = Depends(signed_in), db: Session = Depends(get_db)):
+def verify(body: CodeIn, tasks: BackgroundTasks, me: Me = Depends(signed_in), db: Session = Depends(get_db)):
     """Код из приложения или код восстановления: открывает админку в этой сессии и окно опасных действий."""
-    return _call(mfa.verify, db, me.user, me.session, body.code)
+    return _call(mfa.verify, db, me.user, me.session, body.code, _alerter(tasks))
 
 
 @router.post("/recovery")

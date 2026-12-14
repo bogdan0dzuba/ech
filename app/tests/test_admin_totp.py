@@ -177,7 +177,7 @@ def test_enroll_flow_and_secret_is_encrypted(owner, db):
     st = owner.get("/api/account/totp").json()
     assert st["enrolled"] and st["session_verified"] and st["recovery_left"] == 10 and st["fresh_until"]
     assert set(st) == {"enrolled", "session_verified", "fresh_until", "setup_allowed", "confirmed_at",
-                       "recovery_left", "locked_until"}
+                       "recovery_left", "locked_until", "blocked"}
 
 
 def test_first_setup_only_right_after_login(owner, db):
@@ -246,6 +246,75 @@ def test_lockout_after_five_bad_codes(owner, gw, db, monkeypatch):
     db.execute(text("UPDATE user_totp SET locked_until = now() - interval '1 second'"))
     db.commit()
     assert second.post("/api/account/totp/verify", json={"code": good}, headers=H).status_code == 200
+    assert db.scalar(select(UserTotp.failed_count)) == 0  # верный код обнуляет счетчик
+
+
+def unlock(db):
+    db.execute(text("UPDATE user_totp SET locked_until = now() - interval '1 second'"))
+    db.commit()
+
+
+def test_lock_grows_and_hard_block_needs_reset(owner, gw, db, monkeypatch):
+    """Приемка PR 325: блокировка не обнуляет счетчик. 5 ошибок: 15 минут, 10: час, 15: 4 часа, 20: ввод закрыт до
+    сброса, верный код и коды восстановления тоже не проходят. Сброс суперадмина только командой на сервере."""
+    secret, codes = enroll(owner)
+    later(monkeypatch, 30)
+    good = code_now(secret)
+    bad = "000000" if good != "000000" else "111111"
+    attacker = new_session(gw)
+    sent = []
+    from echo_api import alerts
+    monkeypatch.setattr(alerts, "send", lambda text: sent.append(text) or True)
+    for expected in (15 * 60, 60 * 60, 4 * 60 * 60):
+        for _ in range(4):
+            assert attacker.post("/api/account/totp/verify", json={"code": bad}, headers=H).status_code == 400
+        r = attacker.post("/api/account/totp/verify", json={"code": bad}, headers=H)
+        assert r.status_code == 429 and r.json()["retry_after"] == expected
+        unlock(db)
+    for _ in range(4):
+        attacker.post("/api/account/totp/verify", json={"code": bad}, headers=H)
+    r = attacker.post("/api/account/totp/verify", json={"code": bad}, headers=H)
+    assert (r.status_code, r.json()) == (423, {"error": "blocked"})
+    assert db.scalar(select(UserTotp.failed_count)) == 20
+    for code in (good, codes[0]):
+        assert attacker.post("/api/account/totp/verify", json={"code": code}, headers=H).json() == {"error": "blocked"}
+    assert owner.post("/api/account/totp/setup", headers=H).json()["error"] in ("blocked", "reauth_required")
+    assert owner.get("/api/account/totp").json()["blocked"] is True
+    assert "admin.mfa_blocked" in actions(db)
+    assert len(sent) == 4 and all("Echo AI, безопасность" in t and "ivan" not in t for t in sent)
+    from echo_api import totp_admin
+    assert totp_admin.reset_super(db) == 0
+    fresh = new_session(gw)
+    assert fresh.get("/api/me").json()["admin_mfa"] == "setup"
+
+
+def test_enroll_alerts_owner(owner, monkeypatch):
+    from echo_api import alerts
+    sent = []
+    monkeypatch.setattr(alerts, "send", lambda text: sent.append(text) or True)
+    enroll(owner)
+    assert sent == ["Echo AI, безопасность: подключено приложение для кодов (роль super_admin)"]
+
+
+def test_own_cabinet_of_admin_needs_code(owner, gw):
+    """Свой кабинет админа (у super_admin клиент «Echo AI») без кода закрыт, /api/me отвечает (решение 81)."""
+    assert owner.get("/api/brief").json() == {"error": "totp_setup_required"}
+    assert owner.get("/api/me").status_code == 200
+    secret, _ = enroll(owner)
+    assert owner.get("/api/brief").status_code != 403
+    second = new_session(gw)
+    assert second.get("/api/brief").json() == {"error": "totp_required"}
+    assert second.get("/api/me").json()["admin_mfa"] == "verify"
+    assert client_user(gw).get("/api/brief").status_code != 403  # клиента это не касается
+
+
+def test_statement_upload_needs_fresh_code(owner, db):
+    enroll(owner)
+    age(db, 11, "mfa_at")
+    r = owner.post("/api/admin/finance/imports?account_id=%s" % uuid.uuid4(), content=b"x", headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    r = owner.post("/api/admin/finance/imports/%s/confirm" % uuid.uuid4(), headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
 
 
 def test_recovery_code_works_once(owner, gw, db):
@@ -290,7 +359,7 @@ def test_fresh_login_without_code_opens_nothing(owner, gw):
     enroll(owner)
     second = new_session(gw)  # вход только что, но код не введен
     r = second.post("/api/account/email/start", json={"email": "x@example.com"}, headers=H)
-    assert r.json().get("error") in ("reauth_required", "email_login_disabled")
+    assert r.json().get("error") in ("totp_required", "email_login_disabled")  # кабинет админа без кода закрыт
     assert second.post("/api/support/start", json={"client_id": str(uuid.uuid4()), "reason": "проверка"},
                        headers=H).json() == {"error": "totp_required"}
 
@@ -302,7 +371,8 @@ def test_email_link_needs_code_for_enrolled_admin(owner, gw, monkeypatch):
     enroll(owner)
     second = new_session(gw)
     r = second.post("/api/account/email/start", json={"email": "x@example.com"}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert (r.status_code, r.json()) == (403, {"error": "totp_required"})  # без кода кабинет админа закрыт целиком
+    assert second.post("/api/account/totp/verify", json={"code": "000000"}, headers=H).status_code in (200, 400)
 
 
 # ---- смена приложения, сброс суперадмином, снятие роли -------------------------------------------------------------
@@ -393,3 +463,22 @@ def test_server_command_resets_super_admin(owner, gw, db, capsys):
     assert secret not in capsys.readouterr().out
     fresh = new_session(gw)
     assert fresh.get("/api/me").json()["admin_mfa"] == "setup"
+
+
+def test_reset_super_command_matches_service_unit():
+    """Команда аварийного сброса в docs/ADMIN.md (раздел 2в) берет пользователя, каталог, файл базы и интерпретатор
+    так же, как служба echo-api: иначе у владельца в нужный момент она не сработает."""
+    import pathlib
+    import re as _re
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    doc = (root / "docs" / "ADMIN.md").read_text(encoding="utf-8")
+    unit = (root / "ops" / "echo-api.service").read_text(encoding="utf-8")
+    cmd = next(line for line in doc.splitlines() if line.strip().startswith("systemd-run ") and "reset-super" in line)
+    for key in ("User", "WorkingDirectory"):
+        value = _re.search(r"^%s=(\S+)$" % key, unit, _re.M).group(1)
+        assert "-p %s=%s " % (key, value) in cmd, key
+    assert "EnvironmentFile=/etc/echo/database.env" in unit and "-p EnvironmentFile=/etc/echo/database.env " in cmd
+    assert "PYTHONPATH=/opt/echo/current/api" in unit and "-p Environment=PYTHONPATH=/opt/echo/current/api " in cmd
+    venv = "/opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python"
+    assert venv in unit and venv + " -m echo_api.totp_admin reset-super'" in cmd

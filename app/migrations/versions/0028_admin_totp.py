@@ -37,6 +37,7 @@ def upgrade() -> None:
                   nullable=False),
         sa.Column('failed_count', sa.Integer(), server_default='0', nullable=False),
         sa.Column('locked_until', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('blocked_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint('(secret_enc IS NULL) = (confirmed_at IS NULL)', name='ck_user_totp_confirmed'),

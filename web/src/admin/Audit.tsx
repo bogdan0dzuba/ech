@@ -18,6 +18,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "admin.totp_recovery_regenerate": "Выпущены новые коды восстановления",
   "admin.mfa_recovery_used": "Вход по коду восстановления",
   "admin.mfa_locked": "Ввод кода заблокирован после неверных попыток",
+  "admin.mfa_blocked": "Ввод кода закрыт до сброса после 20 неверных попыток",
   "role.grant_super_admin": "Выдана роль суперадмина",
   "signup.mode": "Изменен режим регистрации",
   "signup.allow_add": "Добавлен в список допуска",

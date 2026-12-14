@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
@@ -9,7 +9,7 @@ import type { Me } from "../api/types";
 import { errorText } from "../errors";
 import { reconnectNotice } from "../setup";
 import { AuditPendingClaim } from "./Audit";
-import { Banner, DemoTag, Logo, toast } from "../ui/kit";
+import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -102,8 +102,8 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           <span className="soon">скоро</span>
         </div>
       ))}
-      {/* без открытых разделов блока нет: один пункт «Защита входа» не повод показывать админку (Issue #64) */}
-      {isAdmin(me.platform_role) && adminItems.some((it) => it.section) && (
+      {/* у админа без разделов в блоке остается «Защита входа» (Issue #64): иначе экран кода и замены приложения не найти */}
+      {isAdmin(me.platform_role) && adminItems.length > 0 && (
         <div className="adm" role="group" aria-label={ADMIN_TITLE}>
           <div className="nav-head">
             {ICONS.lock}
@@ -277,6 +277,9 @@ function SupportBanner() {
   );
 }
 
+// Экран кода админа живет в чанке админки: клиент его не скачивает (грузится, только если сервер просит код)
+const TotpGate = lazy(() => import("../admin/Totp").then((m) => ({ default: m.TotpGate })));
+
 export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
@@ -296,6 +299,7 @@ export default function Layout() {
     setMenu(false);
   }, [loc.pathname]);
 
+  const mfaGate = isAdmin(me.platform_role) && (me.admin_mfa === "setup" || me.admin_mfa === "verify") ? me.admin_mfa : null;
   const project = me.client.name;
   const mobile = CLIENT_NAV.slice(0, 3);
   return (
@@ -322,10 +326,19 @@ export default function Layout() {
           {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
         </div>
         <div className="content">
-          <SupportBanner />
-          <ReconnectBanner />
-          <AuditPendingClaim />
-          <Outlet />
+          {mfaGate ? (
+            // кабинет админа целиком только после кода TOTP (решение 81): сервер без кода отвечает 403 totp_required
+            <Suspense fallback={<LoadingBlock rows={3} />}>
+              <TotpGate mode={mfaGate} />
+            </Suspense>
+          ) : (
+            <>
+              <SupportBanner />
+              <ReconnectBanner />
+              <AuditPendingClaim />
+              <Outlet />
+            </>
+          )}
         </div>
       </div>
       <nav className="mobile-nav" aria-label="Быстрые разделы">

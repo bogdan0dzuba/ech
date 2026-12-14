@@ -1008,7 +1008,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async totpState(): Promise<TotpState> {
       await delay(80);
       const fresh = state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString();
-      return { enrolled: true, session_verified: true, fresh_until: fresh, setup_allowed: !state.reauth, confirmed_at: "2026-12-01T09:00:00Z", recovery_left: 10, locked_until: null };
+      return { enrolled: true, session_verified: true, fresh_until: fresh, setup_allowed: !state.reauth, confirmed_at: "2026-12-01T09:00:00Z", recovery_left: 10, locked_until: null, blocked: false };
     },
     async totpSetup(): Promise<TotpSetup> {
       await delay(80);

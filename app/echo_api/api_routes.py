@@ -56,6 +56,10 @@ def current(
         cur = Current(user, sess, client, "support")
         cur.support = support
         return cur
+    if request.url.path != "/api/me":
+        # свой кабинет админа тоже только с кодом TOTP (приемка PR 325, решение 81): у super_admin это клиент «Echo AI»
+        # с подключениями и доступами сайта компании. /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
+        mfa.check_session(db, user, sess)
     membership = svc.client_for_user(db, user)
     if membership is None:
         raise HTTPException(403, "no_client")

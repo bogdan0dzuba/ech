@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access
-from echo_api.admin_routes import Admin, require_admin, require_section
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.finance import finance_db, importer
 from echo_api.finance.models import FinAccount, FinImport, FinTransaction
@@ -21,6 +21,13 @@ from echo_api.models import now
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
+
+
+def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
+    """Загрузка и подтверждение выписки: свежий код TOTP не старше 10 минут (ADMIN.md, правило 5; приемка PR 325)."""
+    if fresh_until(admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    return admin
 
 
 def _uuid(value: str) -> uuid.UUID:
@@ -116,7 +123,7 @@ def _preview(parsed: importer.Parsed, fresh: set[str]) -> dict:
 
 @router.post("/finance/imports", status_code=201)
 async def upload(request: Request, account_id: str, filename: str = "statement.csv",
-                 admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+                 admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     """Тело запроса: сам файл CSV (до 10 МБ). Ответ: предпросмотр, запись в базу только после подтверждения."""
     acc = db.get(FinAccount, _uuid(account_id))
     if acc is None:
@@ -172,7 +179,7 @@ def _load(db: Session, import_id: str) -> FinImport:
 
 
 @router.post("/finance/imports/{import_id}/confirm")
-def confirm(import_id: str, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def confirm(import_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     """Записывает новые операции одной транзакцией; повторные строки пропускаются (rows_duplicate)."""
     imp = _load(db, import_id)
     if imp.status != "parsed":

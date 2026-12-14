@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { normalizeMe, normalizeTotpSetup } from "../api/client";
 import { ApiRequestError, type AdminMfa, type Api, type Me, type TotpState } from "../api/types";
 import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
+import Layout from "../screens/Layout";
 import AdminApp from "./AdminApp";
 import { Security } from "./Totp";
 
@@ -33,6 +34,7 @@ const state = (over: Partial<TotpState> = {}): TotpState => ({
   confirmed_at: null,
   recovery_left: 0,
   locked_until: null,
+  blocked: false,
   ...over,
 });
 
@@ -93,6 +95,47 @@ describe("вход в админку: код в новой сессии", () => 
   });
 });
 
+describe("кабинет админа целиком", () => {
+  it("без кода клиентские экраны не открываются: вместо них ввод кода (решение 81)", async () => {
+    render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me("verify")), totpVerify: vi.fn() } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/brief"]}>
+            <Routes>
+              <Route element={<RequireAuth />}>
+                <Route element={<Layout />}>
+                  <Route path="brief" element={<span>экран брифа</span>} />
+                </Route>
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByRole("heading", { name: "Введите код из приложения" });
+    expect(screen.queryByText("экран брифа")).toBeNull();
+  });
+
+  it("клиенту экран кода не показывается", async () => {
+    render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me(null, "client")) } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/brief"]}>
+            <Routes>
+              <Route element={<RequireAuth />}>
+                <Route element={<Layout />}>
+                  <Route path="brief" element={<span>экран брифа</span>} />
+                </Route>
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText("экран брифа")).toBeTruthy();
+  });
+});
+
 describe("подключение приложения", () => {
   it("QR и ключ, код из приложения, коды восстановления один раз, затем админка", async () => {
     const meFn = vi.fn().mockResolvedValueOnce(me("setup")).mockResolvedValue(me("ok"));
@@ -110,7 +153,7 @@ describe("подключение приложения", () => {
     await waitFor(() => expect(totpConfirm).toHaveBeenCalledWith("654321"));
     expect(await screen.findByText("abcde-fghjk")).toBeTruthy();
     expect(listAiKeys).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Я сохранил коды" }));
+    await userEvent.click(screen.getByRole("button", { name: "Коды сохранены" }));
     await waitFor(() => expect(listAiKeys).toHaveBeenCalled());
   });
 

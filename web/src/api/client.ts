@@ -128,6 +128,7 @@ export function normalizeTotpState(raw: unknown): TotpState {
     confirmed_at: strOrNull(r.confirmed_at),
     recovery_left: left,
     locked_until: strOrNull(r.locked_until),
+    blocked: r.blocked === true,
   };
 }
 /** Секрет показывается человеку для ручного ввода, QR рисуется картинкой (img: скрипты внутри SVG не выполняются). */

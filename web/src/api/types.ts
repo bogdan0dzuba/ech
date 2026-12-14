@@ -74,8 +74,10 @@ export interface TotpState {
   setup_allowed: boolean;
   confirmed_at: string | null;
   recovery_left: number;
-  /** Ввод заблокирован после пяти неверных кодов. null = не заблокирован. */
+  /** Ввод временно закрыт после неверных кодов (срок растет: 15 минут, час, 4 часа). null = не закрыт. */
   locked_until: string | null;
+  /** 20 неверных кодов подряд: ввод закрыт до сброса приложения. */
+  blocked: boolean;
 }
 /** POST /api/account/totp/setup: секрет показывается один раз. */
 export interface TotpSetup {

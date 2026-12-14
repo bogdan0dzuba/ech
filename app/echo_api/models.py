@@ -121,7 +121,8 @@ class UserTotp(Base):
 
     Секрет зашифрован TOKEN_ENC_KEY (AAD: id человека, нельзя перенести в чужую строку). pending_*: новое приложение,
     которое человек еще не подтвердил кодом; прежнее действует до подтверждения. recovery: sha256 неиспользованных
-    кодов восстановления, сами коды показываются один раз. failed_count и locked_until: блокировка перебора.
+    кодов восстановления, сами коды показываются один раз. failed_count (ошибки подряд, сбрасывает только верный
+    код), locked_until и blocked_at: блокировка перебора.
     """
 
     __tablename__ = "user_totp"
@@ -139,6 +140,8 @@ class UserTotp(Base):
     recovery: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     failed_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     locked_until: Mapped[datetime | None] = _ts(nullable=True)
+    # HARD_LIMIT неверных кодов подряд: ввод закрыт до сброса приложения (mfa.py)
+    blocked_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now, onupdate=now)
 

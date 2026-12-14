@@ -5,9 +5,12 @@
 оплаты, режим поддержки) отсчитывается от последнего ввода кода в этой сессии: повторный ввод кода заменяет пароль,
 которого у нас нет (вход через Яндекс ID или код из письма, решения 29 и 50).
 
-Перебор закрыт блокировкой: после MAX_FAILS неверных кодов подряд ввод закрыт на LOCK_FOR, верный код тоже не
-принимается. Все проверки одного человека идут под блокировкой его строки (SELECT ... FOR UPDATE), поэтому два
-одновременных запроса не используют один код или один код восстановления дважды.
+Перебор закрыт блокировкой (приемка PR 325, NIST SP 800-63B 5.2.2): счетчик неверных кодов подряд сбрасывает только
+верный код, блокировка его не обнуляет. Каждые MAX_FAILS ошибок ввод закрывается на растущий срок (LOCK_STEPS), верный
+код в это время тоже не принимается; после HARD_LIMIT ошибок подряд ввод закрыт насовсем (blocked_at) до сброса
+приложения: админу суперадмином, суперадмину командой на сервере. Все проверки одного человека идут под блокировкой
+его строки (SELECT ... FOR UPDATE), поэтому два одновременных запроса не используют один код или код восстановления
+дважды.
 """
 import logging
 import time
@@ -25,7 +28,9 @@ FRESH = timedelta(minutes=10)  # окно опасных действий пос
 SETUP_AFTER_LOGIN = timedelta(minutes=10)  # первое подключение только сразу после входа
 PENDING_TTL = timedelta(minutes=15)  # сколько живет показанный, но не подтвержденный секрет
 MAX_FAILS = 5
-LOCK_FOR = timedelta(minutes=15)
+LOCK_STEPS = (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=4))  # 5, 10, 15 ошибок подряд
+HARD_LIMIT = MAX_FAILS * (len(LOCK_STEPS) + 1)  # 20 ошибок подряд: ввод закрыт до сброса (меньше 100 по NIST)
+LOCK_FOR = LOCK_STEPS[0]
 
 log = logging.getLogger("echo_api.mfa")
 
@@ -129,26 +134,45 @@ def _require_admin(user: AppUser):
 
 
 def _check_lock(row: UserTotp):
+    if row.blocked_at is not None:
+        raise MfaError("blocked", 423)
     until = _aware(row.locked_until)
     if until is not None and until > now():
         raise MfaError("locked", 429, retry_after=max(1, int((until - now()).total_seconds())))
 
 
-def _fail(db: Session, user: AppUser, row: UserTotp, method: str):
-    """Неверный код: счетчик в базе (commit сразу, иначе откат запроса его потеряет), при пределе блокировка."""
+def _fail(db: Session, user: AppUser, row: UserTotp, method: str, alert=None):
+    """Неверный код: счетчик в базе (commit сразу, иначе откат запроса его потеряет). Каждые MAX_FAILS ошибок
+    блокировка на растущий срок, на HARD_LIMIT ввод закрыт до сброса. Счетчик обнуляет только верный код."""
     row.failed_count = (row.failed_count or 0) + 1
-    left = MAX_FAILS - row.failed_count
-    if left <= 0:
-        row.failed_count, row.locked_until = 0, now() + LOCK_FOR
-        _audit(db, user, "admin.mfa_locked", method=method)
+    count = row.failed_count
+    if count >= HARD_LIMIT:
+        row.blocked_at, row.locked_until = now(), None
+        _audit(db, user, "admin.mfa_blocked", method=method, failures=count)
         db.commit()
-        raise MfaError("locked", 429, retry_after=int(LOCK_FOR.total_seconds()))
+        _alert(alert, "ввод кода админа закрыт до сброса после %d неверных кодов подряд (роль %s)"
+               % (count, user.platform_role))
+        raise MfaError("blocked", 423)
+    if count % MAX_FAILS == 0:
+        lock = LOCK_STEPS[min(count // MAX_FAILS, len(LOCK_STEPS)) - 1]
+        row.locked_until = now() + lock
+        _audit(db, user, "admin.mfa_locked", method=method, failures=count, minutes=int(lock.total_seconds() // 60))
+        db.commit()
+        _alert(alert, "ввод кода админа заблокирован на %d мин после %d неверных кодов подряд (роль %s)"
+               % (lock.total_seconds() // 60, count, user.platform_role))
+        raise MfaError("locked", 429, retry_after=int(lock.total_seconds()))
     db.commit()
-    raise MfaError("bad_code", 400, attempts_left=left)
+    raise MfaError("bad_code", 400, attempts_left=MAX_FAILS - count % MAX_FAILS)
+
+
+def _alert(alert, text: str):
+    """Оповещение владельцу в Telegram (если бот подключен) после ответа: без логинов, имен и адресов (alerts.py)."""
+    if alert is not None:
+        alert("Echo AI, безопасность: " + text)
 
 
 def _ok(row: UserTotp):
-    row.failed_count, row.locked_until = 0, None
+    row.failed_count, row.locked_until = 0, None  # blocked_at сюда не доходит: _check_lock раньше
 
 
 def _fresh_login(sess: UserSession) -> bool:
@@ -175,6 +199,7 @@ def view(db: Session, user: AppUser, sess: UserSession) -> dict:
         "confirmed_at": row.confirmed_at.isoformat() if on else None,
         "recovery_left": len(row.recovery or []) if on else 0,
         "locked_until": until.isoformat() if until is not None and until > now() else None,
+        "blocked": row is not None and row.blocked_at is not None,
     }
 
 
@@ -206,7 +231,7 @@ def begin_setup(db: Session, user: AppUser, sess: UserSession) -> dict:
             "expires_in": int(PENDING_TTL.total_seconds())}
 
 
-def confirm_setup(db: Session, user: AppUser, sess: UserSession, code: str) -> dict:
+def confirm_setup(db: Session, user: AppUser, sess: UserSession, code: str, alert=None) -> dict:
     """Код из нового приложения подтверждает его: секрет становится действующим, выдаются коды восстановления
     (прежние сгорают), в этой сессии код считается введенным. Остальные сессии человека вводят код заново."""
     _require_admin(user)
@@ -225,7 +250,7 @@ def confirm_setup(db: Session, user: AppUser, sess: UserSession, code: str) -> d
     secret = _open(user.id, row.pending_enc)
     step = totp.match(secret, totp.normalize(code), _clock(), None)
     if step is None:
-        _fail(db, user, row, "setup")
+        _fail(db, user, row, "setup", alert)
     codes = totp.new_recovery_codes()
     at = now()
     row.secret_enc, row.confirmed_at, row.last_step = row.pending_enc, at, step
@@ -235,10 +260,12 @@ def confirm_setup(db: Session, user: AppUser, sess: UserSession, code: str) -> d
     sess.mfa_at = at
     _audit(db, user, "admin.totp_enroll", replaced=replacing)
     db.commit()
+    # первое подключение идет по принципу «кто первый»: владелец узнает о каждом подключении (приемка PR 325)
+    _alert(alert, "%s приложение для кодов (роль %s)" % ("заменено" if replacing else "подключено", user.platform_role))
     return {"recovery_codes": [totp.show_recovery(c) for c in codes]}
 
 
-def verify(db: Session, user: AppUser, sess: UserSession, code: str) -> dict:
+def verify(db: Session, user: AppUser, sess: UserSession, code: str, alert=None) -> dict:
     """Код из приложения или код восстановления (одноразовый). Успех отмечает сессию: админка открыта, окно
     опасных действий 10 минут от этого момента."""
     _require_admin(user)
@@ -251,13 +278,13 @@ def verify(db: Session, user: AppUser, sess: UserSession, code: str) -> dict:
     if method == "totp":
         step = totp.match(_open(user.id, row.secret_enc), value, _clock(), row.last_step)
         if step is None:
-            _fail(db, user, row, method)
+            _fail(db, user, row, method, alert)
         row.last_step = step
     else:
         digest = totp.recovery_hash(value)
         left = [h for h in (row.recovery or []) if h != digest]
         if len(left) == len(row.recovery or []):
-            _fail(db, user, row, method)
+            _fail(db, user, row, method, alert)
         row.recovery = left
     _ok(row)
     sess.mfa_at = now()

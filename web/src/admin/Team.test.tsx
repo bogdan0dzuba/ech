@@ -423,6 +423,8 @@ describe("приложение для кодов (Issue #64)", () => {
     expect(screen.queryByRole("button", { name: "Сбросить приложение для кодов у «maksim.kuznetsov»" })).toBeNull();
     expect(screen.getAllByText("Приложение для кодов не подключено")).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "Сбросить приложение для кодов у «anna.sidorova»" }));
+    expect(resetAdminTotp).not.toHaveBeenCalled();  // сначала подтверждение: админ выйдет везде
+    await userEvent.click(screen.getByRole("button", { name: "Да, сбросить" }));
     await waitFor(() => expect(resetAdminTotp).toHaveBeenCalledWith("u2"));
     await waitFor(() => expect(screen.getAllByText("Приложение для кодов не подключено")).toHaveLength(2));
   });

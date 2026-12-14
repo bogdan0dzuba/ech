@@ -1,4 +1,4 @@
-"""Одноразовый токен привязки отчета аудита к кабинету и индексы по client_id (Issue #284, решение 82)."""
+"""Одноразовый токен привязки отчета аудита к кабинету и индексы по client_id (Issue #284, решение 76)."""
 import json
 from datetime import UTC, datetime
 
@@ -205,3 +205,14 @@ def test_cleanup_helper_only_touches_expired(owner, db):
     audit_service.housekeeping(db)
     left = db.scalars(select(AuditReport.claim_token_sha256).where(AuditReport.claim_token_sha256.is_not(None))).all()
     assert len(left) == 1 and left != [audit_service.key_hash(t1)]
+
+
+def test_claim_by_key_clears_live_token(owner, db):
+    web, _ = owner
+    row, key = make_report(db)
+    token = token_for(pub_client(), key).json()["token"]
+    assert cab.claim(web, key).json()["claimed"] is True
+    db.expire_all()
+    stored = db.get(AuditReport, row.id)
+    assert stored.claim_token_sha256 is None and stored.claim_token_expires_at is None
+    assert cab.claim(web, token).json() == {"error": "not_found"}  # токена больше нет: повтор им невозможен

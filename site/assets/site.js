@@ -334,6 +334,8 @@
       cab.rel = 'noopener noreferrer';
       cab.addEventListener('click', function (ev) {
         ev.preventDefault();
+        if (cab.getAttribute('aria-disabled') === 'true') return; // двойной клик: второй токен отозвал бы первый
+        cab.setAttribute('aria-disabled', 'true');
         var w = null;
         try { w = window.open('about:blank', '_blank'); if (w) w.opener = null; } catch (e) { w = null; }
         cabMsg.textContent = '';
@@ -342,7 +344,9 @@
           if (res.status !== 200 || typeof t !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(t)) throw new Error('token');
           var url = app + '/login#audit=' + t;
           if (w && !w.closed) w.location.replace(url); else window.location.assign(url);
+          setTimeout(function () { cab.removeAttribute('aria-disabled'); }, 3000); // повторное нажатие позже выдаст новый токен
         }).catch(function () {
+          cab.removeAttribute('aria-disabled');
           if (w && !w.closed) w.close();
           cabMsg.textContent = 'Не получилось открыть кабинет. Попробуйте еще раз или привяжите отчет в кабинете по ссылке на отчет.';
         });

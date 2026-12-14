@@ -329,6 +329,7 @@ class SiteMetric(Base):
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
         CheckConstraint("status = 'error' OR data IS NOT NULL", name="ck_site_metric_ok_data"),
+        CheckConstraint("status = 'error' OR error IS NULL", name="ck_site_metric_ok_no_error"),  # миграция 0026
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     source: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -340,6 +341,9 @@ class SiteMetric(Base):
     period_to: Mapped[datetime | None] = _ts(nullable=True)
     fetched_at: Mapped[datetime] = _ts(default=now)  # когда сборщик получил числа; по нему считается свежесть
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)  # код сбоя сбора, не текст Яндекса
+    # когда начался прогон сборщика (успешный или нет): по нему, а не по дате данных, сбой и успех сравниваются
+    # между собой, и более старый прогон не затирает более новый (миграция 0026)
+    attempted_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------

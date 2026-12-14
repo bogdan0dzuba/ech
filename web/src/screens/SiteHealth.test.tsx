@@ -5,7 +5,7 @@ import { ApiProvider } from "../api/context";
 import { normalizeSiteHealth } from "../api/client";
 import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
 import SiteHealthScreen from "./SiteHealth";
-import { itemValue, needsConnectLink, reasonText } from "./siteHealth";
+import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText } from "./siteHealth";
 
 const src = (over: Partial<HealthSource> = {}): HealthSource => ({
   key: "search",
@@ -105,6 +105,20 @@ describe("Подписи здоровья сайта", () => {
     expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
     expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).not.toMatch(/по расписанию/);
     expect(reasonText({ status: "stale", reason: null })).toMatch(/давно не обновлялись/);
+  });
+  it("тон статуса: зеленый только у «Данные свежие», «Нет данных» и «Яндекс не подключен» без цвета", () => {
+    expect(HEALTH_STATUS.ok.tone).toBe("ok");
+    expect(HEALTH_STATUS.no_data.tone).toBeUndefined();
+    expect(HEALTH_STATUS.not_connected.tone).toBeUndefined();
+    for (const key of ["pending", "stale", "error", "action_required"] as const) expect(HEALTH_STATUS[key].tone).not.toBe("ok");
+  });
+  it("скоро истекающий доступ назван словами и ведет на «Интеграции», зеленым не показывается", async () => {
+    expect(reasonText({ status: "action_required", reason: "token_expiring" })).toMatch(/скоро истечет/);
+    expect(needsConnectLink({ status: "action_required", reason: "token_expiring" })).toBe(true);
+    show(health([src({ key: "connection", title: "Подключение Яндекса", origin: "Echo AI", status: "action_required", reason: "token_expiring", items: [], period: null })]));
+    const card = await screen.findByRole("article", { name: "Подключение Яндекса" });
+    expect(within(card).getByText("Нужно действие")).toBeTruthy();
+    expect(within(card).queryByText("Данные свежие")).toBeNull();
   });
   it("ссылка на интеграции только там, где клиент может что-то сделать", () => {
     expect(needsConnectLink({ status: "action_required", reason: "refresh_rejected" })).toBe(true);

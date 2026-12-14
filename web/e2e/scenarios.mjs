@@ -912,6 +912,26 @@ export const scenarios = {
     await noYo("здоровье без сайта");
     await shot("39-site-health-empty");
   },
+  async siteHealthRevoked({ page, check, go, noOverflow, noYo, start }) {
+    // замечание приемки PR 276: после отзыва доступа Вебмастер и Метрика не показывают числа, скорость от Яндекса не зависит
+    await start("connected", "/settings");
+    await page.getByRole("button", { name: "Отозвать доступ" }).click();
+    await page.getByRole("button", { name: "Да, отозвать" }).click();
+    await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
+    await go("/health");
+    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    for (const name of ["Подключение Яндекса", "Права на сайт в Вебмастере", "Индексация статей", "Показы и клики в Яндексе", "Цели и визиты"]) {
+      const card = page.getByRole("article", { name });
+      await card.waitFor();
+      check(await card.getByText("Яндекс не подключен").first().isVisible(), `${name}: статус «Яндекс не подключен»`);
+      check((await card.getByText(/1[\s\u00a0]200|480/).count()) === 0, `${name}: чисел нет`);
+      check(await card.getByRole("link", { name: /Интеграции/ }).first().isVisible(), `${name}: ссылка на интеграции`);
+    }
+    const speed = page.getByRole("article", { name: "Скорость главной страницы" });
+    check((await speed.getByText("Яндекс не подключен").count()) === 0, "скорость от Яндекса не зависит");
+    await noOverflow("здоровье, доступ отозван");
+    await noYo("здоровье, доступ отозван");
+  },
   async siteHealthExpired({ page, check, noYo, start }) {
     await start("expired", "/health");
     await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();

@@ -287,7 +287,7 @@ class Site(Base):
 
 
 class ClientBlog(Base):
-    """Блог клиента на его поддомене (Issue #323, решение 84, docs/CLIENT-BLOG.md). Одна строка на клиента.
+    """Блог клиента на его поддомене (Issue #323, решение 85, docs/CLIENT-BLOG.md). Одна строка на клиента.
 
     host вводит клиент в кабинете, но имя работает, только когда клиент подтвердил владение доменом TXT-записью
     с токеном verify_token (verified_at). Без ПДн: имя поддомена, описание блога и номер счетчика Метрики публичны.
@@ -453,6 +453,9 @@ class Article(Base):
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    # статью сняли (в main `status: draft`): согласовать и опубликовать можно только после нового подтвержденного
+    # импорта (решение 84, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу

@@ -142,6 +142,33 @@ sed "s#^BACKUP_AGE_VERIFY_RECIPIENT=.*#BACKUP_AGE_VERIFY_RECIPIENT=age1коро�
 sed "s#^CONF=.*#CONF=$T/b4.env#" "$T/eb" > "$T/eb4"; chmod +x "$T/eb4"
 "$T/eb4" run 2>/dev/null && fail "run принял неверный получатель проверки" || true
 
+# 7б. функция роли приложения в боевой базе не вызывается от postgres (search_path, класс CVE-2018-1058)
+PW=/tmp/echo-drill-pwned-$$; rm -f "$PW"
+pgd "$LIVE" "CREATE FUNCTION public.quote_ident(name) RETURNS text LANGUAGE plpgsql AS \$f\$ BEGIN EXECUTE format('COPY (SELECT 1) TO PROGRAM %L', 'touch $PW'); RETURN pg_catalog.quote_ident(\$1::text); END \$f\$" >/dev/null
+eb drill-restore || { cat "$T/err" >&2; fail "drill-restore с чужой функцией quote_ident"; }
+[[ ! -e "$PW" ]] || fail "функция из public боевой базы выполнена от postgres (search_path)"
+eb drill-finish tokens 0 || fail "finish после проверки search_path"
+pgd "$LIVE" "DROP FUNCTION public.quote_ident(name)" >/dev/null; rm -f "$PW"
+
+# 7в. открытое соединение к echo_drill не мешает удалению, итог записан (dropdb --force)
+eb drill-restore || fail "drill-restore перед проверкой удаления"
+( runuser -u postgres -- psql -X -qAt -d "$DRILL" -c "SELECT pg_sleep(60)" >/dev/null 2>&1 ) & holder=$!
+sleep 1
+eb drill-finish tokens 0 || { cat "$T/err" >&2; fail "drill-finish при открытом соединении к echo_drill"; }
+[[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "echo_drill осталась при открытом соединении"
+grep -q 'tokens=прочитаны' "$T/dir/drill-ok" || fail "нет drill-ok после удаления при открытом соединении"
+wait "$holder" 2>/dev/null || true
+
+# 7г. рассогласование ключа и настроек = сбой, а не «не включено» (код 4)
+cp "$T/backup.env" "$T/backup.keep"
+grep -v '^BACKUP_AGE_VERIFY_RECIPIENT=' "$T/backup.keep" > "$T/backup.env"; chmod 600 "$T/backup.env"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "ключ есть, строки нет: код $rc, ожидался 1"
+grep -q 'рассогласованы' "$T/err" || fail "нет сообщения о рассогласовании"
+cp "$T/backup.keep" "$T/backup.env"; chmod 600 "$T/backup.env"
+mv "$T/etc/backup-verify.key" "$T/etc/vk.moved"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "строка есть, ключа нет: код $rc"
+mv "$T/etc/vk.moved" "$T/etc/backup-verify.key"
+
 # 8. drill-off: ключ удален, новые копии только на ключ владельца
 eb drill-off || fail "drill-off"
 [[ ! -e "$T/etc/backup-verify.key" ]] || fail "ключ проверки не удален"
@@ -155,7 +182,7 @@ rc=0; eb drill-restore || rc=$?; [[ $rc == 4 ]] || fail "после drill-off к
 
 # 9. echo-ctl backup-drill: порядок вызовов и коды (echo-backup и вложенный echo-ctl подменены заглушками)
 mkdir -p "$T/opt/bin" "$T/log"
-sed -e "s#^ROOT=.*#ROOT=$T/opt#" -e "s#^LOGDIR=.*#LOGDIR=$T/log#" "$here/echo-ctl" > "$T/ctl"; chmod +x "$T/ctl"
+sed -e "s#^ROOT=.*#ROOT=$T/opt#" -e "s#^LOGDIR=.*#LOGDIR=$T/log#" -e "s#^DRILL_LOCK=.*#DRILL_LOCK=$T/lock/drill.lock#" "$here/echo-ctl" > "$T/ctl"; chmod +x "$T/ctl"
 cat > "$T/opt/bin/echo-backup" <<STUB
 #!/bin/bash
 echo "backup \$*" >> "$T/calls"
@@ -180,4 +207,25 @@ ctl() { : > "$T/calls"; echo "$1" > "$T/rc-restore"; echo "$2" > "$T/rc-token"; 
 [[ "$(ctl 0 3)" == 0 ]] || fail "ctl: токены без данных (3) не должны давать сбой"
 [[ "$(ctl 0 1)" == 1 ]] || fail "ctl: нечитаемые токены должны давать 1"
 [[ "$(ctl 0 2)" == 1 ]] || fail "ctl: нет ключа токенов (2) должно давать 1"
+# 9б. по SSH только собственные строки с отметкой времени (в выводе pg_restore бывают строки данных); код 5 при занятой блокировке
+cat > "$T/opt/bin/echo-backup" <<STUB
+#!/bin/bash
+echo "backup \$*" >> "$T/calls"
+case "\$1" in
+  drill-restore) echo 'DETAIL:  Key (email)=(secret@example.org) already exists.' >&2; echo 'CONTEXT:  COPY t, line 1: "секретная строка"' >&2
+                 echo '2026-12-14T00:00:00Z восстановлено без подробностей' >&2; exit 1 ;;
+  drill-finish) exit 1 ;;
+esac
+STUB
+rc=0; "$T/ctl" backup-drill >"$T/stdout" 2>"$T/stderr" || rc=$?
+[[ $rc == 1 ]] || fail "ctl: сбой восстановления дал код $rc"
+cat "$T/stdout" "$T/stderr" > "$T/both"
+! grep -q 'secret@example.org\|секретная строка' "$T/both" || fail "строки данных из вывода pg_restore ушли в вывод по SSH"
+grep -q 'восстановлено без подробностей' "$T/both" || fail "собственная строка echo-backup потеряна"
+grep -q 'secret@example.org' "$T/log/ctl.log" || fail "полный вывод не сохранен в журнале сервера"
+mkdir -p "$T/lock"; ( flock -x 8; sleep 5 ) 8>"$T/lock/drill.lock" & lh=$!
+sleep 1
+rc=0; "$T/ctl" backup-drill >/dev/null 2>&1 || rc=$?
+[[ $rc == 5 ]] || fail "ctl: занятая блокировка должна давать 5, а не $rc"
+kill "$lh" 2>/dev/null || true; wait "$lh" 2>/dev/null || true
 echo "echo-backup drill: все проверки прошли"

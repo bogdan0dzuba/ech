@@ -134,6 +134,17 @@ class Drill(unittest.TestCase):
         lines = ["drill-key: да", "drill-ok: когда-то", "drill-fail: нет"]
         self.assertEqual(C.evaluate(status(lines), NOW)[0], 1)
 
+    def test_key_and_setting_mismatch_fails_even_with_old_ok(self):
+        lines = ["drill-key: рассогласован", f"drill-ok: {iso(NOW - 43 * 86400)} db=x", "drill-fail: нет"]
+        code, msgs = C.evaluate(status(lines), NOW)
+        self.assertEqual(code, 1, msgs)
+
+    def test_leftover_drill_db_fails(self):
+        lines = drill_lines(ok=NOW - 86400) + ["drill-db: есть"]
+        self.assertEqual(C.evaluate(status(lines), NOW)[0], 1)
+        lines = drill_lines(ok=NOW - 86400) + ["drill-db: нет"]
+        self.assertEqual(C.evaluate(status(lines), NOW)[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

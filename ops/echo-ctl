@@ -25,6 +25,7 @@ ETC=/etc/echo
 VENVS=$ROOT/venvs
 BACKUP=$ROOT/bin/echo-backup
 BKDIR=/var/backups/echo
+DRILL_LOCK=/run/echo/echo-drill-all.lock
 FLAG=/var/lib/echo/api-enabled
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
 LOGDIR=/var/log/echo
@@ -242,7 +243,13 @@ case "$cmd" in
         printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
       else echo "$f: нет"; fi
     done
-    if [[ -f $ETC/backup-verify.key && ! -L $ETC/backup-verify.key && -f $ETC/backup.env && ! -L $ETC/backup.env ]] && grep -q '^BACKUP_AGE_VERIFY_RECIPIENT=' "$ETC/backup.env"; then echo "drill-key: да"; else echo "drill-key: нет"; fi
+    # ключ проверки и строка в настройках должны быть оба или ни одного: «ключ без строки» и «строка без ключа» это молчаливое выключение
+    dk_key=0; dk_line=0
+    [[ -e $ETC/backup-verify.key || -L $ETC/backup-verify.key ]] && dk_key=1
+    [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]] && grep -q '^BACKUP_AGE_VERIFY_RECIPIENT=' "$ETC/backup.env" && dk_line=1
+    if (( dk_key && dk_line )); then echo "drill-key: да"; elif (( dk_key || dk_line )); then echo "drill-key: рассогласован"; else echo "drill-key: нет"; fi
+    # временная база проверки существует только пока идет проверка; остаток это копия боевых данных на сервере
+    if [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='echo_drill'" 2>/dev/null || true)" ]]; then echo "drill-db: есть"; else echo "drill-db: нет"; fi
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
@@ -383,8 +390,13 @@ case "$cmd" in
   backup-drill-disable) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" drill-off ;;
   backup-drill)
     # Расшифровать свежую боевую копию ключом проверки, восстановить в echo_drill, прочитать токены ключом сервера, удалить базу.
-    # Код 0 прошло, 4 проверка не включена, прочие сбой. Вывод в файл: обрыв SSH не должен оборвать проверку и удаление базы.
+    # Код 0 прошло, 4 проверка не включена, 5 другая проверка еще идет, прочие сбой. Вывод в файл: обрыв SSH не должен оборвать проверку и удаление базы.
+    # По SSH (публичный журнал Actions) уходят только собственные строки с отметкой времени; весь вывод (в том числе pg_restore, где при сбое
+    # могут быть строки данных) только в журнал сервера $LOG (root).
     [[ $# -eq 1 ]] || die "лишние аргументы"
+    install -d -m 0700 -o root -g root "$(dirname "$DRILL_LOCK")"
+    exec 8>"$DRILL_LOCK"
+    flock -n 8 || { log "backup-drill: другая проверка восстановления еще идет"; exit 5; }
     out=$(mktemp); trap 'rm -f -- "$out"' EXIT
     trap '' PIPE HUP
     rc=0
@@ -395,10 +407,11 @@ case "$cmd" in
       trc=0; "$ROOT/bin/echo-ctl" backup-token-check echo_drill || trc=$?
       "$BACKUP" drill-finish tokens "$trc"
     ) >"$out" 2>&1 || rc=$?
-    # Остаток базы при любом исходе: проверка не оставляет копию данных на сервере
-    runuser -u postgres -- dropdb --if-exists echo_drill >/dev/null 2>&1 || true
-    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
-    log "backup-drill: код выхода $rc (0 прошло, 4 не включено)"
+    # Остаток базы при любом исходе: проверка не оставляет копию данных на сервере; не удалилась = сбой
+    if ! runuser -u postgres -- dropdb -f --if-exists echo_drill >/dev/null 2>&1; then log "ОШИБКА: база echo_drill не удалена"; (( rc != 0 )) || rc=1; fi
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" >> "$LOG" || true
+    { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ' "$out" || true; } | sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#'
+    log "backup-drill: код выхода $rc (0 прошло, 4 не включено, 5 занято)"
     exit "$rc" ;;
   backup-token-check)
     [[ $# -eq 2 ]] || die "нужно имя восстановленной базы (echo-backup restore ... ИМЯ)"

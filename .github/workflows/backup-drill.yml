@@ -61,7 +61,7 @@ jobs:
         run: |
           set -uo pipefail
           title='Сбой проверки восстановления копии (автопроверка)'
-          if [ "$CODE" = 0 ] || [ "$CODE" = 4 ]; then
+          if [ "$CODE" = 0 ] || [ "$CODE" = 4 ] || [ "$CODE" = 5 ]; then
             # Только задачи, созданные самим сценарием (бот github-actions): чужую задачу с таким заголовком не берем
             num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "\"$title\" in:title" --json number,title,author \
                     --jq "[.[] | select(.title == \"$title\" and (.author.login == \"github-actions\" or .author.login == \"app/github-actions\"))][0].number // empty")
@@ -84,4 +84,5 @@ jobs:
           CODE: ${{ steps.drill.outputs.code }}
         run: |
           if [ "$CODE" = 4 ]; then echo "::notice::Проверка восстановления боевой копии не включена (решение 75): запуск пропущен"; exit 0; fi
+          if [ "$CODE" = 5 ]; then echo "::notice::Другая проверка восстановления еще идет на сервере: запуск пропущен (ежедневный контроль следит за сроком)"; exit 0; fi
           if [ "$CODE" != 0 ]; then echo "::error::Проверка восстановления боевой копии: код $CODE. Подробности выше и в задаче «Сбой проверки восстановления копии (автопроверка)»."; exit 1; fi

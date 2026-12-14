@@ -86,7 +86,11 @@ def evaluate(text, now=None):
         fail(f"таймер копий не active ({timer or 'нет данных'})")
     # Проверка восстановления боевой копии (решение 75): включается владельцем; пока выключена, это заметка, а не сбой
     dk = d.get("drill-key")
-    if dk == "да":
+    if d.get("drill-db") == "есть":
+        fail("на сервере осталась база echo_drill (копия боевых данных): проверка еще идет или не удалила ее")
+    if dk == "рассогласован":
+        fail("ключ проверки восстановления и строка в настройках копий рассогласованы: проверка выключилась молча (drill-init вернет строку, drill-off уничтожит ключ)")
+    elif dk == "да":
         ok_t, fail_t = iso_epoch(d.get("drill-ok")), iso_epoch(d.get("drill-fail"))
         if fail_t is not None and (ok_t is None or fail_t >= ok_t):
             fail("последняя проверка восстановления боевой копии не прошла (" + d["drill-fail"].replace("\n", " ")[:80] + ")")

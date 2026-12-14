@@ -72,6 +72,9 @@ if [[ -n "$VERIFY" ]]; then
 fi
 
 pg() { runuser -u postgres -- "$@"; }
+# Запросы по базам, которые заполняет роль приложения (боевая и восстановленная): только pg_catalog и pg_temp. Иначе функция роли приложения
+# (например public.quote_ident(name)) вызывалась бы от суперпользователя postgres (класс CVE-2018-1058). В pg() нельзя: ломает selftest.
+pgsafe() { runuser -u postgres -- env PGOPTIONS='-c search_path=pg_catalog,pg_temp' "$@"; }
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 
@@ -98,14 +101,14 @@ dump_db() {  # база -> зашифрованный файл; открытый
 }
 
 table_list() {  # таблицы всех пользовательских схем базы (public, finance и др.), по одной в строке, schema.table
-  pg psql -X -qAt -d "$1" -c "SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1"
+  pgsafe psql -X -qAt -d "$1" -c "SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1"
 }
 
 table_digest() {  # сверка содержимого: для каждой таблицы каждой пользовательской схемы (public, finance и др.) строки и md5 всех строк
   local db=$1 t
   while IFS= read -r t; do
     [[ -n "$t" ]] || continue
-    printf '%s %s\n' "$t" "$(pg psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM $t x")"
+    printf '%s %s\n' "$t" "$(pgsafe psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM $t x")"
   done < <(table_list "$db")
 }
 
@@ -152,7 +155,7 @@ fetch_newest() {  # fetch_newest db|files ПУТЬ: свежайшая копи�
   # Сумма из хранилища лежит рядом с копией и подменяется вместе с ней: для базы сверяем еще и с суммой, записанной самим сервером при `run` (last-ok)
   if [[ "$kind" == db ]]; then
     local want; want=$(sed -n "s/^[0-9]* db=$newest files=[^ ]* db_sha256=\([0-9a-f]\{64\}\)\$/\1/p" "$DIR/last-ok" 2>/dev/null || true)
-    [[ -n "$want" && "$want" == "$(sha_of "$dest")" ]] || die "копия базы $newest не совпала с записью сервера о последней копии (подмена в хранилище или копия не от этого сервера)"
+    [[ -n "$want" && "$want" == "$(sha_of "$dest")" ]] || die "копия базы $newest не совпала с записью сервера о последней копии (подмена в хранилище, либо последний запуск копии не дошел до конца: выполните backup-run и повторите)"
   fi
   DRILL_NAME=$newest
 }
@@ -340,18 +343,32 @@ SQL
     CONF_TMP=""; trap '[[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
     conf_without_verify; mv -T "$CONF_TMP" "$CONF"; CONF_TMP=""
     if [[ -e "$VERIFY_KEY" && ! -L "$VERIFY_KEY" ]]; then shred -u "$VERIFY_KEY" 2>/dev/null || rm -f -- "$VERIFY_KEY"; fi
-    pg dropdb --if-exists "$DRILL_DB" >/dev/null 2>&1 || true
+    pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true
     rm -f -- "$DIR/drill-pending" "$DIR/drill-ok" "$DIR/drill-fail"
     log "drill-off: ключ проверки удален, проверка восстановления выключена" ;;
   drill-restore)  # код 4: проверка не включена; при любом другом сбое база echo_drill удаляется; при успехе остается для проверки токенов
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    [[ -n "$VERIFY" ]] || { log "проверка восстановления боевой копии не включена (drill-init, решение 75)"; exit 4; }
+    if [[ -z "$VERIFY" ]]; then
+      # ключ есть, а строки в настройках нет (настройки пересозданы или правились): проверка выключилась молча, это не «не включено»
+      [[ ! -e "$VERIFY_KEY" && ! -L "$VERIFY_KEY" ]] || die "ключ проверки $VERIFY_KEY есть, а BACKUP_AGE_VERIFY_RECIPIENT в $CONF нет: настройки рассогласованы (drill-init вернет строку, drill-off уничтожит ключ)"
+      log "проверка восстановления боевой копии не включена (drill-init, решение 75)"; exit 4
+    fi
     drill_key_check
-    tmp=$(mktemp -d); keep=0
-    trap '[[ $keep == 1 ]] || pg dropdb --if-exists "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
-    pg dropdb --if-exists "$DRILL_DB"   # остаток прежней проверки
+    tmp=$(mktemp -d "$DIR/.drill.XXXXXX"); keep=0   # рядом с копиями, а не в /tmp: архив файлов скачивается целиком
+    trap '[[ $keep == 1 ]] || pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
+    pg dropdb --if-exists --force "$DRILL_DB"   # остаток прежней проверки
     rm -f -- "$DIR/drill-pending"
     fetch_newest db "$tmp/db.age"; dbname=$DRILL_NAME
+    fetch_newest files "$tmp/files.age"; flname=$DRILL_NAME
+    # Обе копии скачаны: блокировку echo-backup отпускаем, долгое восстановление не должно задерживать ночную копию и копию перед миграцией
+    flock -u 9
+    # Место: восстановленная копия лежит в том же кластере (нужно не меньше двух размеров боевой базы и запас), иначе проверка сама забьет диск
+    if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$LIVE_DB'")" ]]; then
+      need=$(( 2 * $(pg psql -X -qAt -d postgres -c "SELECT pg_database_size('$LIVE_DB')") + 67108864 ))
+      pgdata=$(pg psql -X -qAt -d postgres -c "SHOW data_directory")
+      free=$(df --output=avail -B1 "$pgdata" | tail -n 1 | tr -d ' ')
+      [[ "$free" =~ ^[0-9]+$ ]] && (( free >= need )) || die "мало места для проверки восстановления: нужно не меньше $need байт на диске базы, свободно ${free:-нет данных}"
+    fi
     hdr=$(age -d -i "$VERIFY_KEY" "$tmp/db.age" 2>/dev/null | head -c 5 || true)
     [[ "$hdr" == PGDMP ]] || die "копию $dbname нельзя расшифровать ключом проверки: она сделана до включения проверки; выполните backup-run и повторите"
     restore_into "$tmp/db.age" "$VERIFY_KEY" "$DRILL_DB"
@@ -360,7 +377,7 @@ SQL
     if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$LIVE_DB'")" ]]; then
       table_list "$LIVE_DB" > "$tmp/live"
       if ! cmp -s "$tmp/tables" "$tmp/live"; then
-        diff "$tmp/live" "$tmp/tables" >&2 || true
+        log "расхождение таблиц (< боевая, > копия): $(diff "$tmp/live" "$tmp/tables" | tr '\n' ' ' || true)"
         die "набор таблиц в копии не совпал с боевой базой (если после копии вышел релиз с миграцией, повторите проверку после следующей копии)"
       fi
       live=$n
@@ -369,28 +386,35 @@ SQL
     fi
     # В публичный журнал число строк не идет (грубый показатель объема бизнеса): только «строки есть» или «нет»
     rows=0
-    while IFS= read -r t; do rows=$(( rows + $(pg psql -X -qAt -d "$DRILL_DB" -c "SELECT count(*) FROM $t") )); done < "$tmp/tables"
+    while IFS= read -r t; do rows=$(( rows + $(pgsafe psql -X -qAt -d "$DRILL_DB" -c "SELECT count(*) FROM $t") )); done < "$tmp/tables"
     if (( rows > 0 )); then data=есть; else data=нет; fi
-    fetch_newest files "$tmp/files.age"; flname=$DRILL_NAME
     age -d -i "$VERIFY_KEY" "$tmp/files.age" | tar -tf - > "$tmp/members" || die "архив файлов $flname не читается ключом проверки"
     grep -q '^clients/' "$tmp/members" || die "в архиве файлов $flname нет каталога clients"
     printf 'db=%s files=%s tables=%s live=%s data=%s members=%s\n' "$dbname" "$flname" "$n" "$live" "$data" "$(wc -l < "$tmp/members")" > "$DIR/drill-pending.tmp"
     mv -T "$DIR/drill-pending.tmp" "$DIR/drill-pending"
     keep=1
     log "проверка восстановления: $dbname восстановлена в $DRILL_DB, таблиц $n (боевая: $live), строки: $data; файлы $flname читаются" ;;
-  drill-finish)  # drill-finish restore|tokens КОД: база echo_drill удаляется всегда; итог в drill-ok или drill-fail
+  drill-finish)  # drill-finish restore|tokens КОД: итог в drill-ok или drill-fail пишется ДО удаления базы echo_drill, база удаляется всегда (--force)
     [[ $# -eq 3 && "$2" =~ ^(restore|tokens)$ && "$3" =~ ^[0-9]{1,3}$ ]] || die "использование: drill-finish restore|tokens КОД"
-    pg dropdb --if-exists "$DRILL_DB"
-    now=$(date -u +%FT%TZ); res=""
+    now=$(date -u +%FT%TZ); okmark=0
     if [[ "$2" == tokens && ( "$3" == 0 || "$3" == 3 ) && -s "$DIR/drill-pending" ]]; then
       [[ "$3" == 0 ]] && tk=прочитаны || tk=нет-данных
-      res=$(printf '%s %s tokens=%s' "$now" "$(head -n 1 "$DIR/drill-pending")" "$tk")
-      printf '%s\n' "$res" > "$DIR/drill-ok.tmp"; mv -T "$DIR/drill-ok.tmp" "$DIR/drill-ok"
-      rm -f -- "$DIR/drill-fail" "$DIR/drill-pending"
-      log "проверка восстановления прошла: $res"
+      printf '%s %s tokens=%s\n' "$now" "$(head -n 1 "$DIR/drill-pending")" "$tk" > "$DIR/drill-ok.tmp"
+      okmark=1
     else
       printf '%s этап=%s код=%s\n' "$now" "$2" "$3" > "$DIR/drill-fail.tmp"; mv -T "$DIR/drill-fail.tmp" "$DIR/drill-fail"
-      rm -f -- "$DIR/drill-pending"
+    fi
+    rm -f -- "$DIR/drill-pending"
+    if ! pg dropdb --if-exists --force "$DRILL_DB"; then
+      # копия боевых данных осталась на сервере: это сбой, успех не засчитывается
+      rm -f -- "$DIR/drill-ok.tmp"
+      printf '%s этап=cleanup код=1\n' "$now" > "$DIR/drill-fail.tmp"; mv -T "$DIR/drill-fail.tmp" "$DIR/drill-fail"
+      die "база $DRILL_DB не удалена: на сервере осталась копия боевых данных"
+    fi
+    if (( okmark )); then
+      mv -T "$DIR/drill-ok.tmp" "$DIR/drill-ok"; rm -f -- "$DIR/drill-fail"
+      log "проверка восстановления прошла: $(cat "$DIR/drill-ok")"
+    else
       die "проверка восстановления не прошла: этап $2, код $3"
     fi ;;
   restore)

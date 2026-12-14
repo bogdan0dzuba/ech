@@ -143,7 +143,7 @@ def test_recipient_is_required_and_from_list(web, db, gw, monkeypatch):
 
 
 def test_public_repo_only_for_own_client(web, db, gw, monkeypatch):
-    """Внешний клиент в публичный ech не выгружается (решение 84); собственный клиент echo-ai может."""
+    """Внешний клиент в публичный ech не выгружается (решение 83); собственный клиент echo-ai может."""
     admin, petr, cid = admin_and_client(web, gw, monkeypatch)
     sha = ready(admin, petr, cid)
     r = admin.post(url(cid, "/export"), json=exp(sha, "ech"), headers=H)

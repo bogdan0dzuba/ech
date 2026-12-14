@@ -254,6 +254,7 @@ export function normalizeBriefPublic(raw: unknown): BriefPublic {
     approved_at: strOrNull(r.approved_at),
     exported_sha: strOrNull(r.exported_sha),
     exported_at: strOrNull(r.exported_at),
+    deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
   };
 }
 

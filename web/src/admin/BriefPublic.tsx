@@ -17,6 +17,8 @@ export function briefPublicErrorText(e: unknown): string {
       return "Автопроверка нашла личные данные. Клиент должен их убрать.";
     case "not_approved":
       return "Эту версию еще никто не просмотрел: сначала отметьте «Просмотрено».";
+    case "deletion_pending":
+      return "Клиент подал заявку на удаление данных: просмотр и выгрузка брифа закрыты.";
     case "no_brief":
       return "Клиент еще не заполнял бриф.";
     default:
@@ -48,7 +50,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       if (kind === "export") setExported(r.text);
     } catch (e) {
       setError(briefPublicErrorText(e));
-      if (typeof e === "object" && e && "code" in e && (e as { code: unknown }).code === "stale") {
+      if (typeof e === "object" && e && "code" in e && ["stale", "deletion_pending"].includes(String((e as { code: unknown }).code))) {
         setView(null);
         q.reload();
       }
@@ -63,6 +65,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
         <h2 id="bp-title">Облачный бриф: {name}</h2>
         {v.ready ? <Badge tone="ok">Готов</Badge> : <Badge tone="warn">Не готов</Badge>}
       </div>
+      {v.deletion_pending && <Banner kind="crit">Клиент подал заявку на удаление данных, выгрузка закрыта. Бриф можно только читать: отметка «Просмотрено» и выгрузка файла недоступны, пока заявка не отозвана или не отклонена.</Banner>}
       {problems.length > 0 && (
         <Banner kind="warn">
           <ul>
@@ -80,10 +83,10 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{v.text}</pre>
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row">
-        <button className="btn primary sm" disabled={busy || !v.ready || v.approved} onClick={() => void run("approve")}>
+        <button className="btn primary sm" disabled={busy || v.deletion_pending || !v.ready || v.approved} onClick={() => void run("approve")}>
           Просмотрено
         </button>
-        <button className="btn sm" disabled={busy || !v.ready || !v.approved} onClick={() => void run("export")}>
+        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved} onClick={() => void run("export")}>
           Выгрузить файл
         </button>
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>

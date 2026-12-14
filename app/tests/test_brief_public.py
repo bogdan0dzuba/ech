@@ -365,3 +365,76 @@ def test_business_names_with_given_names_are_not_pii_in_name_fields(web, db, gw)
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("services", "ФИО")}
     put(web, {"services": "Стрижки", "company": "ИП Иванов Иван"})  # предприниматель это ПДн даже в названии
     assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+
+
+# ---------- повторная приемка PR 311 ----------
+
+def test_strip_invisible_covers_whole_unicode():
+    """Б1: невидимое удаляется по категориям, а не по короткому списку: перебираем все кодовые точки."""
+    import unicodedata
+
+    everything = "".join(chr(c) for c in range(0x110000) if not 0xD800 <= c <= 0xDFFF)
+    left = pii.strip_invisible(everything)
+    bad = [hex(ord(ch)) for ch in left if unicodedata.category(ch)[0] == "C" and ch not in "\n\t"]
+    assert bad == []
+    for cp in (0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x34F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0xE0041, 0x202E, 0x2062, 0x80,
+               0x9F):
+        assert chr(cp) not in left, hex(cp)
+    assert "\n" in left and "\t" in left and "Ж" in left and "\u00a0" in left  # видимое и пробелы остаются
+
+
+def test_invisible_payload_cannot_be_hidden(web, db, gw):
+    sign_in(web)
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "Ivan Petrov +79123456789")
+    r = put(web, {**FULL, "facts": "Гарантия 5 лет." + hidden + "\ufe0f\U000e0100"})
+    assert r.json()["data"]["facts"] == "Гарантия 5 лет."
+    v = pub(web)
+    assert "\U000e0041" not in v["text"] and "Гарантия 5 лет.\n" in v["text"]
+    # старая строка в базе (до правки кода) тоже не показывается невидимой
+    cid = web.get("/api/me").json()["client"]["id"]
+    row = db.get(Brief, cid)
+    row.data = {**row.data, "facts": "Гарантия" + hidden}
+    db.commit()
+    assert "\U000e0041" not in pub(web)["text"]
+
+
+def test_hidden_marks_do_not_split_names():
+    for mark in ("\u2061", "\u034f", "\u115f", "\x80", "\u202e", "\U000e0001", "\ufe0f", "\u0301"):
+        assert "ФИО" in pii.kinds(f"Иван{mark} Петров"), repr(mark)
+
+
+def test_pii_search_is_linear_on_long_words():
+    """Б2: бриф в 40 000 знаков не должен занимать процесс API (поиск почты был квадратичным)."""
+    import time
+
+    nasty = ["a" * 5000, "a" * 4999 + "@", "@" * 5000, ("a" * 40 + " at ") * 125, "Иван" * 1250, "ул. " * 1250,
+             "1 " * 2500, "(at)" * 1250, ("x" * 60 + ".") * 80]
+    start = time.perf_counter()
+    for text in nasty * 4:  # 8 полей по 5000 знаков в разных видах
+        pii.kinds(text)
+    assert time.perf_counter() - start < 1.5
+    for found in ("ivan@firma.ru", "ivan (at) mail.ru", "ivan собака mail точка ru"):
+        assert pii.has_email(found), found
+    assert pii.has_email("@" * 30)  # слишком много «@»: находка без разбора
+
+
+@pytest.mark.parametrize("text", [
+    "Каждая собака уникальна. Подбираем стрижку", "Если собака заболела. Ветклиника работает",
+    "Meet us at home. Приходите",
+    "Мы at your service", "ЭкоLife", "ТехноPro", "Внедрение СRM", "Wi-Fi и ГОСТ",
+])
+def test_ordinary_words_are_not_pii(text):
+    """Б3: слова «собака», «at» и бренды из двух алфавитов не блокируют выгрузку."""
+    assert pii.kinds(text) == []
+
+
+def test_client_text_is_not_rewritten_by_nfkc():
+    """Б4: ИИ-автор получает текст клиента как есть («м²», «№», «½», «…»), NFKC только в копии для поиска."""
+    text = brief_svc.public_text({**FULL, "facts": "от 500 ₽/м², Склад № 5, ½ ставки, Итак…"})
+    assert "от 500 ₽/м², Склад № 5, ½ ставки, Итак…" in text
+    assert "ФИО" in pii.kinds("Иван Петров") and "email" in pii.kinds("ＩＶＡＮ＠ｆｉｒｍａ．ｒｕ")
+
+
+def test_competitors_field_skips_name_dictionary():
+    findings = brief_svc.cloud_findings({"competitors": "Иван Петров, частный мастер"})
+    assert findings == []  # осознанно: названия и частные мастера в списке конкурентов под просмотром владельца

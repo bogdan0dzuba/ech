@@ -49,15 +49,12 @@ NAME_RE = re.compile(
 
 # Дополнительные шаблоны сверх проверки статей (там их нет): обходы, найденные приемкой PR 311.
 PHONE_LOOSE_RE = re.compile(r"(?<![\w.])(?:(?:\+7|8)[\s\-.]*)?\(?\d{3}\)?[\s\-.]*\d{3}[\s\-.]*\d{2}[\s\-.]*\d{2}(?!\d)")
-EMAIL_LOOSE_RE = re.compile(
-    r"[\w.+-]+[ \t]*(?:\(at\)|\[at\]|\{at\}|собака|\bat\b)[ \t]*[\w-]+(?:[ \t]*(?:\.|\(dot\)|точка)[ \t]*[\w-]+)+",
-    re.IGNORECASE,
-)
 # «ИП Иванов Иван»: ФИО предпринимателя это ПДн (docs/ARCHITECTURE.md), ловится и там, где имена из словаря не ищем.
 SOLE_TRADER_RE = re.compile(rf"\b(?:ИП|индивидуальный предприниматель)[ \t]+{_CAP}[ \t]+{_CAP}\b")
 INN_LOOSE_RE = re.compile(r"\bинн\b[\s:№]*(?:\d[ \t]*){10,12}", re.IGNORECASE)
-# Слово из латинских и кириллических букв сразу («Пeтр» с латинской e): так обходят словарь имен.
-MIXED_ALPHABET_RE = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[А-Яа-яЁё])\w+")
+# Латинская буква, похожая на русскую, внутри русского слова («Пeтр» с латинской e): так обходят словарь имен.
+# Бренды вроде «ЭкоLife» и «ТехноPro» сюда не попадают: там латинская часть не зажата между русскими буквами.
+MIXED_ALPHABET_RE = re.compile(r"(?<=[А-Яа-яЁё])[ABCEHKMOPTXYaceopxy](?=[А-Яа-яЁё])")
 
 RULES = (
     ("email", EMAIL_RE),
@@ -71,20 +68,27 @@ RULES = (
     ("ФИО", INTRO_RE),
     ("ФИО", NAME_RE),
     ("ФИО", SOLE_TRADER_RE),
-    ("email", EMAIL_LOOSE_RE),
     ("телефон", PHONE_LOOSE_RE),
     ("ИНН", INN_LOOSE_RE),
     ("смешение букв", MIXED_ALPHABET_RE),
 )
 _NAME_RULES = (PATRONYMIC_RE, INITIALS_RE, INTRO_RE, NAME_RE)
-_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\u2066-\u2069\ufeff]")
+# Невидимые и форматирующие знаки: категории Cc (кроме перевода строки и табуляции), Cf (в том числе знаки-теги
+# U+E0000-E007F, U+200B-200F, U+202A-202E, U+2060-2064), Co, Cn, Cs; селекторы вариантов и пустышки хангыля/брайля.
+# Белый список по категориям надежнее перечня знаков: перечень невидимого в Юникоде растет.
+_KEEP = {"\n", "\t"}
+_EXTRA_INVISIBLE = {"\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u2800", "\u3164", "\uffa0"}
+
+
+def _is_invisible(ch: str) -> bool:
+    if ch in _KEEP:
+        return False
+    cp = ord(ch)
+    return (unicodedata.category(ch)[0] in ("C",) or ch in _EXTRA_INVISIBLE or 0xFE00 <= cp <= 0xFE0F
+            or 0xE0100 <= cp <= 0xE01EF or 0x180B <= cp <= 0x180D)
 
 
 _LINE_BREAKS = re.compile(r"\r\n|[\r\x85\u2028\u2029]")
-
-
-def strip_invisible(text: str) -> str:
-    return _INVISIBLE.sub("", text)
 
 
 def unify_lines(text: str) -> str:
@@ -92,9 +96,46 @@ def unify_lines(text: str) -> str:
     return _LINE_BREAKS.sub("\n", text)
 
 
+def strip_invisible(text: str) -> str:
+    """Убрать невидимое (см. выше). Переводы строк приводятся к \\n до этого: NEL (\\x85) это Cc и иначе пропал бы."""
+    return "".join(ch for ch in unify_lines(text) if not _is_invisible(ch))
+
+
 def normalize(text: str) -> str:
     """Склеенный из невидимых знаков и «широких» форм текст не должен обходить шаблоны."""
-    return unify_lines(strip_invisible(unicodedata.normalize("NFKC", text)))
+    return strip_invisible(unicodedata.normalize("NFKC", unify_lines(text)))
+
+
+_AT = re.compile(r"@|\(at\)|\[at\]|\{at\}|собака|\bat\b", re.IGNORECASE)
+_LOCAL = re.compile(r"[\w.+-]")
+_DOMAIN_STRICT = re.compile(r"[\w-]{1,63}(?:\.[\w-]{1,63}){1,6}")
+_DOMAIN_WORDY = re.compile(r"[\w-]{1,63}(?:(?:\.|[ \t]*(?:\(dot\)|точка)[ \t]*)[\w-]{1,63}){1,6}", re.IGNORECASE)
+MAX_AT = 20
+
+
+def has_email(text: str) -> bool:
+    """Почта, в том числе «ivan(at)mail.ru» и «ivan собака mail точка ru». Без вложенных повторов: время линейно
+    (поиск `[\\w.+-]+@` по длинному слову квадратичен: 40 000 знаков держали процесс API несколько секунд).
+    Столько «@» и слов-разделителей в брифе не бывает: больше MAX_AT считается находкой."""
+    count = 0
+    for m in _AT.finditer(text):
+        count += 1
+        if count > MAX_AT:
+            return True
+        i = m.start()
+        while i > 0 and text[i - 1] in " \t" and m.group(0) != "@" and m.start() - i < 3:
+            i -= 1
+        if i == 0 or not _LOCAL.match(text[i - 1]):
+            continue
+        j = m.end()
+        while j < len(text) and text[j] in " \t" and m.group(0) != "@" and j - m.end() < 3:
+            j += 1
+        if m.group(0) == "@":
+            if _DOMAIN_STRICT.match(text, j):
+                return True
+        elif _DOMAIN_WORDY.match(text, j):
+            return True
+    return False
 
 
 _ALL_CAPS = re.compile(r"[А-ЯЁ]{3,}")
@@ -105,11 +146,15 @@ def kinds(text: str, *, names: bool = True) -> list[str]:
 
     names=False: не искать имя из словаря рядом со словом с заглавной буквы (NAME_RE). Для полей, где обычно названия
     компаний и городов («Салон Анна», «Город Владимир»): отчество, инициалы и «меня зовут» там ищутся по-прежнему."""
-    text = normalize(text)
+    text = "".join(ch for ch in normalize(text) if unicodedata.category(ch) != "Mn")  # лишние ударения рвут имя
     caps = _ALL_CAPS.sub(lambda m: m.group(0).capitalize(), text)  # «ИВАН ПЕТРОВ» читается как «Иван Петров»
     out: list[str] = []
     for kind, rx in RULES:
         if kind in out or (rx is NAME_RE and not names):
+            continue
+        if rx is EMAIL_RE:  # квадратичный шаблон проверки статей заменен линейным разбором (там 5000 знаков не бывает)
+            if has_email(text):
+                out.append(kind)
             continue
         if rx.search(text) or (rx in _NAME_RULES and rx.search(caps)):
             out.append(kind)

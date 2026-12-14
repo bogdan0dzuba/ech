@@ -160,7 +160,7 @@ def site_domain(db: Session, client_id) -> str | None:
 
 # Настройки, которые scripts/check_articles.py читает из файла брифа построчно: в тексте клиента они не действуют.
 # Правило то же, что в scripts/check_articles.py (brief_domain, brief_channels), но с запасом: любой пробел, кроме
-# перевода строки, и без учета регистра. Текст перед этим приводится к NFKC и единым переводам строк.
+# перевода строки, и без учета регистра. Переводы строки к этому моменту единые, невидимые знаки удалены.
 _SETTING_LINE = re.compile(r"(?im)^([^\S\n]*[-*]?[^\S\n]*(?:domain|домен|сайт|channels|каналы)\s*:)")
 
 
@@ -172,7 +172,7 @@ def public_text(data: dict, domain: str | None = None) -> str:
     for key, title in PUBLIC_SECTIONS:
         value = (data.get(key) or "").strip()
         if value:
-            value = pii.unify_lines(pii.normalize(value))
+            value = pii.strip_invisible(value)  # текст клиента не переписываем (NFKC только в копии для поиска ПДн)
             lines += [f"## {title}", "", _SETTING_LINE.sub(r"\\\1", value), ""]
     return "\n".join(lines)
 

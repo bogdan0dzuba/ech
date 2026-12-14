@@ -9,7 +9,10 @@ const label = (id: string) => ALL_FIELDS.find((f) => f.id === id)?.label ?? id;
 /** Находки автопроверки и недостающие поля словами для клиента. Сами фрагменты сервер не возвращает. */
 export function briefPublicProblems(v: Pick<BriefPublic, "findings" | "missing">): string[] {
   const out: string[] = [];
-  for (const f of v.findings) out.push(`«${label(f.field)}»: похоже на личные данные (${f.kind}). Уберите их или перенесите в блок «Контакт для связи».`);
+  for (const f of v.findings) {
+    if (f.kind === "смешение букв") out.push(`«${label(f.field)}»: в слове русские буквы смешаны с латинскими, похожими на них (например, «e» вместо «е»). Если это не опечатка, оставьте слово только русскими или только латинскими буквами.`);
+    else out.push(`«${label(f.field)}»: похоже на личные данные (${f.kind}). Уберите их или перенесите в блок «Контакт для связи».`);
+  }
   for (const m of v.missing) out.push(`«${label(m)}»: поле обязательно для запуска.`);
   return out;
 }

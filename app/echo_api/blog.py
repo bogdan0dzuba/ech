@@ -2,8 +2,8 @@
 
 Правила и схема: docs/CLIENT-BLOG.md. Модуль без обращений к сети: DNS проверяет echo_api.blog_dns (подменяемый
 резолвер), страницы собирает генератор site/client-blog.mjs в Actions. В выгрузку (`export`) попадает только то, что
-публично и без ПДн: имя поддомена, название блога, описание, номер счетчика Метрики, карта «slug -> sha256» вышедших
-статей и адрес нашего сервера.
+публично; из ПДн только имя клиента как название блога (оно публикуется на страницах): имя поддомена, название блога,
+описание, номер счетчика Метрики, карта «slug -> sha256» вышедших статей и адрес нашего сервера.
 """
 import json
 import os
@@ -324,7 +324,9 @@ def export_all(db: Session) -> dict:
     а привязки клиентов не из списка готовых снимаются (смена имени или сайта, удаление клиента, выключение)."""
     query = select(Client.slug).join(ClientBlog, ClientBlog.client_id == Client.id).order_by(Client.slug)
     slugs = db.scalars(query).all()
-    return {"schema": 2, "items": [export(db, slug)[0] for slug in slugs]}
+    # клиента могли удалить между запросами: такой элемент (без client_id) пропускается
+    items = [d for d, _ in (export(db, slug) for slug in slugs) if "client_id" in d]
+    return {"schema": 2, "items": items}
 
 
 def blog_channel_for(db: Session, client_id):

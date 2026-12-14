@@ -215,6 +215,29 @@ reset_blogs
 mkdir -p "$T/nomk"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/nomk/mktemp"; chmod +x "$T/nomk/mktemp"
 PATH="$T/nomk:$PATH" deliver; [[ $rc -ne 0 && ! -s "$T/log" ]] || fail "сбой mktemp принят"
 
+# 14а. Имя переходит от одного клиента к другому за один запуск (снятие идет до установки)
+for c in stroi tri; do mkdir -p "$(art $c)"; cp "$(art)/01-primer-stati.md" "$(art $c)/01-primer-stati.md"; done
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед передачей имени"
+mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru" "$(ready stroi blog.kuhni.ru)"; deliver
+[[ $rc -eq 0 && "$(readlink "$B/hosts/blog.kuhni.ru")" == "../sites/stroi" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "имя не перешло к другому клиенту за один запуск (код $rc)"; }
+
+# 14б. Предохранитель: пустая выгрузка не снимает больше половины блогов сама, ручной запуск снимает
+reset_blogs; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)" "$(ready stroi blog.stroi.kuhni.ru)" "$(ready tri blog.tri.kuhni.ru)"; deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 3 ]] || { cat "$T/out"; fail "три блога не выложены"; }
+mkexport "$EXPORT"; deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 3 ]] && grep -q 'отложено: снятие больше половины' "$T/out" || { cat "$T/out"; fail "предохранитель не сработал"; }
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)"; deliver   # два из трех: тоже больше половины
+[[ "$(find "$B/hosts" -type l | wc -l)" == 3 ]] || fail "предохранитель пропустил снятие двух из трех"
+BLOG_RECONCILE_FORCE=1 deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 1 && -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "ручной запуск не снял лишнее"; }
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)" "$(ready stroi blog.stroi.kuhni.ru)"; deliver   # один из двух снимается сам (меньше трех блогов в метках не считается)
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)"; deliver
+[[ $rc -eq 0 && ! -e "$B/hosts/blog.stroi.kuhni.ru" ]] || fail "снятие одного блога из двух не прошло"
+
+# 14в. Сервер еще не готов (нет каталога блогов), готовых блогов нет: не ошибка
+rm -rf "$B"; : > "$T/log"; mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru"; deliver
+[[ $rc -eq 0 ]] || { cat "$T/out"; fail "пустая выгрузка при неготовом сервере дала ошибку"; }
+
 # 14. Сервер игнорирует SIGPIPE (смена каталога не обрывается закрытым каналом)
 grep -q "^trap '' PIPE" "$here/blog-deliver.sh" || fail "в серверной части нет trap '' PIPE"
 echo "OK: blog-deliver"

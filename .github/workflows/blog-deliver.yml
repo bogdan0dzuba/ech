@@ -5,11 +5,19 @@ name: Доставка блогов клиентов на поддоменах
 # импортированного последним (Issue #348, docs/CONTENT-REPO.md), страницы собирает генератор site/client-blog.mjs.
 # Репозиторий ech публичный, журнал этого workflow видят все (решения 67 и 85): на вход клиент не подается, выгрузка в журнал
 # не печатается (только в файл раннера), скрипт печатает порядковые номера, фиксированные слова и счетчики. Артефактов нет.
+# Исключение, которое разрешает docs/CONTENT-REPO.md (раздел 3): SHA импортированного коммита ech-content виден в заголовке шага (env).
+# Мягкий выход как в доставке статей: пока сервер не готов (нет echo-ctl или content-ext-prepare), ежечасный запуск завершается
+# с заметкой и кодом 0, а не письмом о провале; настоящие сбои (выгрузка, доставка) остаются ошибками.
 # Только из main, только через SSH с проверкой ключа сервера. Ключ закрытого репозитория ech-content здесь не нужен.
 on:
   schedule:
     - cron: '47 * * * *'   # раз в час, после доставки статей (content-deliver.yml, минута 23): новая статья появляется на странице блога до часа
   workflow_dispatch:
+    inputs:
+      force_reconcile:
+        description: 'Снять больше половины блогов за один запуск (предохранитель выключен; только осознанно, например после удаления блогов)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +35,7 @@ jobs:
     timeout-minutes: 30
     env:
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      BLOG_RECONCILE_FORCE: ${{ inputs.force_reconcile && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,14 +59,18 @@ jobs:
            printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
            printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
-          ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl' || { echo "::error::На сервере нет echo-ctl: владелец еще не запускал ops/launch-setup.sh"; exit 3; }
+          if ! ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl'; then
+            echo "::notice::На сервере нет echo-ctl (ops/launch-setup.sh еще не запускали): доставка блогов пропущена до настройки сервера"
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
       - name: Отметка последнего импорта статей
+        if: ${{ env.SKIP != '1' }}
         # Строка content-ext=<sha> ct=.. missing=.. rc=.. (формат Issue #348). Нет отметки: внешних статей на сервере нет, доставляться
         # нечему, но снятие лишнего (выключенные блоги, смена имени, удаленный клиент) все равно выполняется.
         run: |
           set +x
           out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare" 2>/dev/null) \
-            || { echo "::error::echo-ctl content-ext-prepare не прошел (на сервере еще нет доставки статей, Issue 348)"; exit 1; }
+            || out=""
           line=$(printf '%s\n' "$out" | grep -E '^content-ext=' | tail -n 1 || true)
           if [[ "$line" =~ ^content-ext=([0-9a-f]{40})[[:space:]] ]]; then
             echo "CONTENT_SHA=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
@@ -66,9 +79,12 @@ jobs:
             echo "CONTENT_SHA=" >> "$GITHUB_ENV"
             echo "отметки импорта статей нет: доставлять нечего"
           else
-            echo "::error::неожиданный ответ content-ext-prepare"; exit 1
+            # команды нет или она отказала: на сервере еще нет нового echo-ctl или доставки статей (Issue 348). Не ошибка: следующий запуск повторит.
+            echo "::notice::echo-ctl content-ext-prepare не ответил (на сервере еще нет доставки статей, Issue 348): доставка блогов пропущена"
+            echo "SKIP=1" >> "$GITHUB_ENV"
           fi
       - name: Выгрузка настроек блогов из базы
+        if: ${{ env.SKIP != '1' }}
         run: |
           set +x
           # Выгрузка (имена клиентов, адреса сайтов, поддомены, номера счетчиков) только в файл раннера и в журнал не попадает.
@@ -79,4 +95,5 @@ jobs:
           [ "$(wc -l < "$RUNNER_TEMP/blog-export.json")" -eq 1 ] || { echo "::error::выгрузка не одна строка"; exit 1; }
           echo "выгрузка получена"
       - name: Собрать и выложить блоги
+        if: ${{ env.SKIP != '1' }}
         run: EXPORT="$RUNNER_TEMP/blog-export.json" scripts/blog-deliver.sh

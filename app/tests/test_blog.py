@@ -500,6 +500,18 @@ def test_export_all_lists_every_blog_sorted(db):
     assert b.export_all(db) == data  # детерминированно
 
 
+def test_export_all_skips_client_deleted_between_queries(db, monkeypatch):
+    make_ready_blog(db, slug="yaroslav", site="https://yar.ru", host="blog.yar.ru")
+    make_ready_blog(db)
+    real = b.export
+
+    def racing(db_, slug):  # клиента удалили между списком и выгрузкой: export отвечает no_blog без client_id
+        return ({"state": "not_ready", "reason": "no_blog"}, 3) if slug == "kuhni" else real(db_, slug)
+
+    monkeypatch.setattr(b, "export", racing)
+    assert [i["client_id"] for i in b.export_all(db)["items"]] == ["yaroslav"]
+
+
 def test_export_all_cli(db, capsys):
     assert b.main(["export-all"]) == 0
     assert json.loads(capsys.readouterr().out) == {"items": [], "schema": 2}

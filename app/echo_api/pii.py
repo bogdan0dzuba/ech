@@ -50,7 +50,7 @@ NAME_RE = re.compile(
 # Дополнительные шаблоны сверх проверки статей (там их нет): обходы, найденные приемкой PR 311.
 PHONE_LOOSE_RE = re.compile(r"(?<![\w.])(?:(?:\+7|8)[\s\-.]*)?\(?\d{3}\)?[\s\-.]*\d{3}[\s\-.]*\d{2}[\s\-.]*\d{2}(?!\d)")
 # «ИП Иванов Иван»: ФИО предпринимателя это ПДн (docs/ARCHITECTURE.md), ловится и там, где имена из словаря не ищем.
-SOLE_TRADER_RE = re.compile(rf"\b(?:ИП|индивидуальный предприниматель)[ \t]+{_CAP}[ \t]+{_CAP}\b")
+SOLE_TRADER_RE = re.compile(rf"\b(?:ИП|(?i:индивидуальный[ \t]+предприниматель))[ \t]+{_CAP}[ \t]+{_CAP}\b")
 INN_LOOSE_RE = re.compile(r"\bинн\b[\s:№]*(?:\d[ \t]*){10,12}", re.IGNORECASE)
 # Смешение букв: в слове с русскими буквами есть отрезок не русских букв, целиком состоящий из двойников (латинские
 # A B C E H K M O P T X Y a c e o p x y) или из букв вне ASCII (греческие, малые прописные латинские ᴋ ʜ ᴛ, чероки,
@@ -70,7 +70,7 @@ _LOOK = frozenset("ABCEHKMOPTXYaceopxy")
 _TO_RU = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУасеорху")
 # Национальные буквы, похожие на русские: в слове не двойники (mixed_alphabet), но в скелете имени заменяются русскими.
 _NAT_TO_RU = str.maketrans("ҚқҢңҒғҐґҮүҰұЎўЄєӨө", "ККННГГГГУУУУУУЕЕОО")
-_ASCII_LOOK_UP = re.compile(r"[ABCEHKMOPTXY]{3,}")
+_ASCII_LOOK_UP = re.compile(r"[ABCEHKMOPTXY][ABCEHKMOPTXYaceopxy]{2,}")
 _UNIT_SIGNS = frozenset("\u2126\u03a9\u00b5\u03bc")
 _NON_LETTER = re.compile(r"[^\W\d_]+")
 

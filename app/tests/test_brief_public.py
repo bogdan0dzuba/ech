@@ -551,6 +551,23 @@ def test_sole_trader_found_in_name_free_field(text):
     assert "ФИО" in pii.kinds(text, names=False)
 
 
-@pytest.mark.parametrize("text", ["Филиал Київ", "Ақтөбе", "Магазин EXPO", "Мастер Ян Смирнов"])
+@pytest.mark.parametrize("text", ["Филиал Київ", "Ақтөбе", "Магазин EXPO", "Магазин Hope Смирнов", "Coca Cola"])
 def test_final_delta_no_new_false_findings(text):
     assert pii.kinds(text) == []
+
+
+# ---------- финальная правка по приемке 372d485 ----------
+
+@pytest.mark.parametrize("text", ["Мастер Bepa Смирнова", "Мастер AHHa Смирнова", "Мастер OKCAHa Смирнова"])
+def test_lookalike_word_with_mixed_case_next_to_surname(text):
+    """Ф1: слово из ASCII-двойников с заглавной первой буквой, остальные любого регистра."""
+    assert "ФИО" in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Индивидуальный предприниматель Иванов Иван", "ИНДИВИДУАЛЬНЫЙ ПРЕДПРИНИМАТЕЛЬ ИВАНОВ ИВАН",
+    "индивидуальный предприниматель Иванов Иван",
+])
+def test_full_sole_trader_form_in_any_case(text):
+    """Ф2: полная форма «индивидуальный предприниматель» с заглавной и прописными, в поле компании тоже."""
+    assert "ФИО" in pii.kinds(text, names=False)

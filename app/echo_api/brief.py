@@ -155,6 +155,10 @@ def site_domain(db: Session, client_id) -> str | None:
     return host
 
 
+# Настройки, которые scripts/check_articles.py читает из файла брифа построчно: в тексте клиента они не действуют.
+_SETTING_LINE = re.compile(r"(?im)^([ \t]*[-*]?[ \t]*(?:domain|домен|сайт|channels|каналы)[ \t]*:)")
+
+
 def public_text(data: dict, domain: str | None = None) -> str:
     """Текст облачного брифа: только поля белого списка, детерминированно (одни данные дают одни байты)."""
     lines = ["# Облачный бриф", ""]
@@ -163,7 +167,7 @@ def public_text(data: dict, domain: str | None = None) -> str:
     for key, title in PUBLIC_SECTIONS:
         value = (data.get(key) or "").strip()
         if value:
-            lines += [f"## {title}", "", value, ""]
+            lines += [f"## {title}", "", _SETTING_LINE.sub(r"\\\1", value), ""]
     return "\n".join(lines)
 
 

@@ -93,8 +93,11 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       {exported !== null && (
         <>
           <p className="small">
-            Сохраните как <code>content/&lt;клиент&gt;/brief-public.md</code> без изменений: хеш файла (первые 12 знаков sha256) должен совпасть с версией {v.sha}.
+            Сохраните как <code>content/&lt;клиент&gt;/brief-public.md</code> без изменений (лучше кнопкой «Скачать файл»: копирование из браузера меняет концы строк): хеш файла (первые 12 знаков sha256) должен совпасть с версией {v.sha}.
           </p>
+          <a className="btn sm" href={`data:text/markdown;charset=utf-8,${encodeURIComponent(exported)}`} download="brief-public.md">
+            Скачать файл
+          </a>
           <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{exported}</pre>
         </>
       )}

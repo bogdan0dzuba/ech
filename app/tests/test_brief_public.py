@@ -103,6 +103,18 @@ def test_public_text_has_only_cloud_fields_and_is_deterministic():
     assert text.endswith("\n") and not text.endswith("\n\n")
 
 
+def test_setting_lines_in_client_text_are_escaped():
+    facts = "Работаем быстро\ndomain: evil.ru\n  - Channels: tg\nсайт : x.ru\nНаш домен: не строка настройки"
+    data = {**FULL, "facts": facts}
+    text = brief_svc.public_text(data, "ventprom.ru")
+    assert text.count("domain: ventprom.ru") == 1 and "\\domain: evil.ru" in text
+    assert "\\  - Channels: tg" in text and "\\сайт : x.ru" in text
+    assert "\nНаш домен: не строка настройки" in text  # слово в середине строки не трогаем
+    import re
+    setting = re.compile(r"(?im)^\s*[-*]?\s*(?:channels|каналы)\s*:")
+    assert not setting.search(text)  # как читает check_articles.brief_channels
+
+
 def test_sha_is_first_12_of_sha256_and_ignores_contacts():
     a = brief_svc.public_text(FULL)
     b = brief_svc.public_text({**FULL, "contact_phone": "+7 912 000 00 00"})

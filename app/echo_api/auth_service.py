@@ -15,6 +15,7 @@ from echo_api.finance.finance_db import client_has_payments
 from echo_api.models import (
     AppUser,
     Article,
+    AuditReport,
     Brief,
     Client,
     Consent,
@@ -259,8 +260,8 @@ class LinkError(RuntimeError):
 
 def _droppable(db: Session, user: AppUser) -> bool:
     """Аккаунт можно удалить при слиянии: обычный клиент, не отключен, один клиент, где он единственный владелец, и у
-    клиента нет сайта, брифа и статей. Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает
-    одна кнопка «Подключить»."""
+    клиента нет сайта, брифа, статей и привязанного отчета аудита. Подключение Яндекса и проба сайта удаляются вместе
+    с клиентом: их восстанавливает одна кнопка «Подключить»."""
     if user.platform_role != "client" or user.disabled_at is not None:
         return False
     clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
@@ -281,7 +282,9 @@ def _droppable(db: Session, user: AppUser) -> bool:
     # вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение записано в test_only_finance_package_touches_...)
     if client_has_payments(db, cid):
         return False
-    for model in (Site, Brief, Article, NotifyChat):  # привязанный чат Telegram (решение 51) при слиянии не теряем
+    # привязанный чат Telegram (решение 51) и привязанный отчет бесплатного аудита (Issue #360, решение 70) при
+    # слиянии не теряем: удаление клиента отвязало бы отчет (ON DELETE SET NULL), и он пропал бы из кабинета молча
+    for model in (Site, Brief, Article, NotifyChat, AuditReport):
         if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:
             return False
     return True

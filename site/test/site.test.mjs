@@ -191,7 +191,7 @@ test('кнопка «Уже есть кабинет?»: адрес кабине�
   assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
   assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
-  assert.match(js, /\/claim-token'/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 82)
+  assert.match(js, /\/claim-token'/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 81)
   assert.match(js, /app \+ '\/login#audit=' \+ t\b/); // фрагмент, не параметр запроса: на сервер не уходит
   assert.ok(!/login#audit=' \+ state\.key/.test(js)); // ключ отчета в адрес кабинета не попадает
   assert.ok(!/login\?[^']*audit/.test(js));
@@ -210,4 +210,31 @@ test('ссылки с ключом отчета не отдаются Метри
   assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', full \?/); // ссылка PDF: ключ в пути
   assert.ok(!/Сохранить отчет в кабинете/.test(js));
   assert.ok(!/ё/i.test(js));
+});
+
+test('главная: блок «Как это работает» без обещаний, шаги текстом, своя часть клиента, экраны скрыты от чтения с экрана', () => {
+  const h = read(out, 'index.html');
+  const sec = h.match(/<section id="kak-rabotaet"[^>]*>(.*?)<\/section>/s)[1];
+  const steps = sec.match(/<li class="hw-col /g) || [];
+  assert.equal(steps.length, 4);
+  // Сроки и заголовки шагов видны в HTML без скриптов (поиск, чтение с экрана)
+  for (const w of ['День 1', 'Неделя 1', 'Затем по календарю', 'Каждый месяц']) assert.ok(sec.includes(w), w);
+  assert.equal((sec.match(/<h3>/g) || []).length, 4);
+  assert.equal((sec.match(/<p class="hw-lab">От вас<\/p>/g) || []).length, 4);
+  // Экраны условные: подписаны, не читаются экранным диктором, заголовков внутри нет
+  assert.equal((sec.match(/<div class="hw-shot" aria-hidden="true">/g) || []).length, 4);
+  assert.match(sec, /данные условные/);
+  assert.match(sec, /Сроки ориентировочные/);
+  // Первый этап: Яндекс и Google на равных, аналитика не обязательна для старта, пометок «скоро» нет
+  for (const x of ['Яндекс Вебмастер', 'Google Search Console', 'Яндекс Метрика', 'Google Analytics 4', 'Google PageSpeed', 'Площадка публикации']) assert.ok(sec.includes(x), x);
+  assert.ok(!/(^|[^а-я])скоро([^а-я]|$)|в разработке/i.test(sec));
+  assert.match(sec, /можно позже/);
+  assert.ok(!sec.includes('class="soon"'));
+  // Нереализованные подключения не отмечены готовыми: галочка только у сайта (#332)
+  const ok = [...sec.matchAll(/<i class="hw-ok"><\/i><span>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(ok, ['Сайт']);
+  // Ничего не гарантируем и не обещаем рост
+  assert.ok(!/гарант|рост трафика|топ[- ]?\d|позици/i.test(sec));
+  // Блок не зависит от скриптов: в разметке нет обработчиков и скрытых по умолчанию шагов
+  assert.ok(!/\son[a-z]+=|\shidden[\s>=]/.test(sec));
 });

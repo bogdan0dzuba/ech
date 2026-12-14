@@ -10,7 +10,9 @@ import { GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
+import { DeletionCard } from "./DeletionCard";
 import { PublishingCard } from "./PublishingCard";
+import { WordPressAccess } from "./WordPressAccess";
 
 export default function Settings() {
   const me = useMe();
@@ -242,6 +244,8 @@ export default function Settings() {
           </Banner>
         )}
       </section>
+      {me.site?.engine === "wordpress" && <WordPressAccess compact />}
+      <DeletionCard />
     </>
   );
 }

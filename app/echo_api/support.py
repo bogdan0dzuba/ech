@@ -20,9 +20,13 @@ COOKIE = "echo_support"
 TTL = timedelta(minutes=30)
 ADMIN_ROLES = ("admin", "super_admin")
 # Разрешенные GET клиентского кабинета (новый маршрут добавляется сюда осознанно).
-# Подключения, способы входа, Telegram и маршруты Вебмастера (код подтверждения, токены клиента) не входят;
+# Подключения (кроме статуса доступа WordPress без пароля), способы входа, Telegram и маршруты Вебмастера
+# (код подтверждения, токены клиента) не входят;
 # /api/site/health отдает только состояние и числа, без кодов и токенов.
-ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/brief", "/api/articles")
+ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/brief", "/api/articles",
+               "/api/connections/wordpress")  # статус доступа WordPress без пароля (решение 76)
+# Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
+DENIED_GET = ("/api/me/deletion-request",)
 
 
 def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:
@@ -88,7 +92,8 @@ def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(403, "support_read_only")
     path = request.url.path.rstrip("/") or "/"
-    if not any(path == p or path.startswith(p + "/") for p in ALLOWED_GET):
+    if any(path == p or path.startswith(p + "/") for p in DENIED_GET) or not any(
+            path == p or path.startswith(p + "/") for p in ALLOWED_GET):
         raise HTTPException(403, "support_forbidden")
     route = request.scope.get("route")
     template = getattr(route, "path", path)  # шаблон маршрута: идентификаторы статей в журнал не попадают

@@ -1,4 +1,4 @@
-"""Бесплатный аудит: индекс по client_id и одноразовый токен привязки к кабинету (Issue #284, решение 82).
+"""Бесплатный аудит: индекс по client_id и одноразовый токен привязки к кабинету (Issue #284, решение 81).
 
 Только расширяющая: два необязательных столбца (sha256 токена и срок его жизни) и два частичных индекса. Строки и код,
 которые столбцов не знают, работают как раньше (старый код столбцы не читает и не пишет). Индекс по client_id:
@@ -7,7 +7,7 @@
 после копии базы вне сервера (Issue #18).
 
 Revision ID: 0029
-Revises: 0024
+Revises: 0028
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0029'
-# 0025-0028 заняты открытыми PR 306, 307, 311, 308: при слиянии родитель переставить на текущую голову main
-down_revision: Union[str, Sequence[str], None] = '0024'
+# цепочка: 0025-0027 влиты, 0028 (PR 311) идет перед этой
+down_revision: Union[str, Sequence[str], None] = '0028'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

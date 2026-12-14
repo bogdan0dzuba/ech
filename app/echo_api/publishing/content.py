@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
 
+from . import restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, channel_key, render_variant, sha256_text
 
@@ -122,7 +123,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         db.add(Publication(client_id=client_id, article_id=art.id, channel="site", mode="auto",
                            idempotency_key=channel_key(client_id, art.id, "site"), status="pending",
                            attempts=0, auto_retries_from_unknown=0, last_reason="", needs_human=False,
-                           alert_pending=False, created_at=now, updated_at=now))
+                           alert_pending=False, restore_check=restore_guard.new_rows_need_check(db),
+                           created_at=now, updated_at=now))
         audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
         refused = _sync_variants(db, client_id, art, item, now, article_changed=False)
@@ -211,6 +213,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
                            mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
+                           restore_check=channel not in MANUAL_CHANNELS and restore_guard.new_rows_need_check(db),
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
     return tuple(sorted(refused))

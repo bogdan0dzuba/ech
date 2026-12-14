@@ -375,6 +375,19 @@ def test_email_link_needs_code_for_enrolled_admin(owner, gw, monkeypatch):
     assert second.post("/api/account/totp/verify", json={"code": "000000"}, headers=H).status_code in (200, 400)
 
 
+def test_deletion_request_needs_fresh_code(owner, db, monkeypatch):
+    """Заявка на удаление аккаунта (решение 79): у владельца с подключенным приложением свежесть считается от
+    ввода кода, свежий вход без кода ее не дает."""
+    secret, _ = enroll(owner)
+    age(db, 11, "mfa_at")
+    r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    later(monkeypatch, 30)
+    assert owner.post("/api/account/totp/verify", json={"code": code_now(secret)}, headers=H).status_code == 200
+    r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=H)
+    assert r.json().get("error") != "reauth_required", r.text
+
+
 # ---- смена приложения, сброс суперадмином, снятие роли -------------------------------------------------------------
 
 def test_replace_app_needs_fresh_code_and_logs_out_codes_elsewhere(owner, gw, db, monkeypatch):

@@ -14,7 +14,11 @@ import { createLedgerMock } from "./mockLedger";
 import {
   ApiRequestError,
   type ClientPayment,
+  type AdminDeletion,
+  type AdminDeletionList,
   type ClientStatus,
+  type DeletionState,
+  type DeletionStatus,
   type FinClient,
   type FinClientCard,
   type FinClientList,
@@ -38,6 +42,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type BriefField,
+  type BriefPublic,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -77,6 +83,13 @@ export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin"
 const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
+// Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
+let demoDeletion: DeletionState["request"] = null;
+const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
+let demoAdminDeletions: AdminDeletion[] = [
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец" },
+];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
   paused: pausedAt,
@@ -206,6 +219,28 @@ const hintOf = (key: string) => (key.length >= 20 ? `…${key.slice(-4)}` : "");
 const NOW = "2026-12-08T12:00:00Z";
 const scopes = ["login:info", "metrika:read", "webmaster:hostinfo"];
 
+// Облачный бриф в демо: тот же порядок и заголовки, что в app/echo_api/brief.py (PUBLIC_SECTIONS); хеш условный.
+const DEMO_BRIEF: BriefData = { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" };
+const DEMO_SECTIONS: [BriefField, string][] = [
+  ["company", "Компания"], ["services", "Услуги и товары"], ["price_note", "Цены"], ["experience", "Опыт компании"],
+  ["sources", "Разрешенные источники фактов"], ["topic", "Тематика"], ["audience", "Клиенты"], ["regions", "Регионы"],
+  ["competitors", "Конкуренты"], ["goal", "Цель"], ["tone", "Тон текстов"], ["banned_words", "Запретные слова и обещания"],
+  ["facts", "Факты и ограничения"],
+];
+let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
+  approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
+};
+function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
+  let text = "# Облачный бриф\n\n";
+  for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  const sha = h.toString(16).padStart(8, "0") + "0000";
+  const full = sha.padEnd(64, "0");
+  const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at };
+}
+
 function articles(): ArticleDetail[] {
   const mk = (id: string, slug: string, title: string, status: ArticleDetail["status"], publish_at: string | null, extra: Partial<ArticleDetail> = {}): ArticleDetail => ({
     id,
@@ -295,6 +330,22 @@ const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
+/** Как у сервера (site_health.ENGINE_TEXT). */
+const ENGINE_TEXT: Record<string, string> = { wordpress: "WordPress", tilda: "Tilda", bitrix: "Битрикс", unknown: "Не определился" };
+
+/** Как у сервера (site_health._probe_source): совпадает ли счетчик в коде главной с выбранным в кабинете. */
+function metrikaInCode(probe: SiteProbe, site: Site): string | null {
+  const kind = probe.counters.status;
+  if (kind === "found") {
+    const ids = probe.counters.ids ?? [];
+    const chosen = site.metrika_counter_id ? String(site.metrika_counter_id) : null;
+    return chosen && ids.includes(chosen) ? "Счетчик в коде главной совпадает с выбранным" : chosen ? "В коде главной другой счетчик" : "Счетчик найден, в кабинете не выбран";
+  }
+  if (kind === "not_in_html") return "В коде главной не найден (скрипты и теги-менеджеры не читались)";
+  if (kind === "not_determined") return "Определить не удалось (тег-менеджер или страница прочитана не полностью)";
+  return null;
+}
+
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
 function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
@@ -320,6 +371,9 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
     };
   }
   const expired = scenario === "expired";
+  const revoked = state_conn === "revoked";
+  // как у сервера: доступ отозван, числа Яндекса не показываются (ни Вебмастер, ни Метрика), скорость от Яндекса не зависит
+  const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
   return {
     generated_at: gen,
@@ -330,32 +384,43 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             observed_at: probe.checked_at,
             reason: probe.status === "ok" ? null : "site_unreachable",
             note: probe.reason,
-            items: [item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился")],
+            items: probe.status !== "ok" ? [] : [
+              item("engine", "Платформа сайта", null, "", probe.engine ? ENGINE_TEXT[probe.engine] ?? null : null),
+              item("metrika_in_code", "Метрика в коде главной", null, "", metrikaInCode(probe, site)),
+            ],
           })
         : src("probe", "Проверка сайта", "Проба Echo AI", "no_data", { reason: "not_checked_yet" }),
-      state_conn === "revoked"
-        ? src("connection", "Подключение Яндекса", "Echo AI", "not_connected")
+      revoked
+        ? gone("connection", "Подключение Яндекса", "Echo AI")
         : expired
         ? src("connection", "Подключение Яндекса", "Echo AI", "action_required", { reason: "refresh_rejected", observed_at: NOW })
         : src("connection", "Подключение Яндекса", "Echo AI", "ok", { observed_at: NOW, items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
-      src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
-      src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
+      revoked
+        ? gone("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер")
+        : src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
+      revoked
+        ? gone("indexing", "Индексация статей", "Яндекс Вебмастер")
+        : src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
         reason: expired ? "refresh_rejected" : null,
         observed_at: "2026-12-01T03:00:00Z",
-        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null)],
+        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null, "шт.")],
       }),
-      src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
+      revoked
+        ? gone("search", "Показы и клики в Яндексе", "Яндекс Вебмастер")
+        : src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
         reason: expired ? "refresh_rejected" : null,
         observed_at: "2026-12-04T03:00:00Z",
         period,
         items: [item("impressions", "Показы", 1200, "шт."), item("clicks", "Клики", 34, "шт."), item("avg_position", "Средняя позиция по данным Вебмастера", 12.4)],
       }),
-      src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
-        reason: "yandex_unavailable",
-        observed_at: "2026-12-02T03:00:00Z",
-        period,
-        items: [item("visits", "Визиты", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
-      }),
+      revoked
+        ? gone("goals", "Цели и визиты", "Яндекс Метрика")
+        : src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
+            reason: "yandex_unavailable",
+            observed_at: "2026-12-02T03:00:00Z",
+            period,
+            items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
+          }),
       src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };
@@ -703,6 +768,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signedIn = false;
       save();
     },
+    async getDeletionRequest(): Promise<DeletionState> {
+      need();
+      await delay(100);
+      return demoDeletionState();
+    },
+    async requestDeletion(confirm: string): Promise<DeletionState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (confirm.trim().toLowerCase() !== "удалить") throw new ApiRequestError("confirm_required", 400);
+      if (demoDeletion && (demoDeletion.status === "new" || demoDeletion.status === "approved")) throw new ApiRequestError("already_requested", 409);
+      await delay(150);
+      demoDeletion = { status: "new", created_at: NOW, due_on: "2026-12-25", decided_at: null, note: null, can_withdraw: true };
+      return demoDeletionState();
+    },
+    async withdrawDeletion(): Promise<DeletionState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!demoDeletion || demoDeletion.status !== "new") throw new ApiRequestError("not_found", 404);
+      await delay(100);
+      demoDeletion = { ...demoDeletion, status: "withdrawn", can_withdraw: false };
+      return demoDeletionState();
+    },
+    async listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList> {
+      needAdmin();
+      await delay(120);
+      const counts = { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 };
+      for (const d of demoAdminDeletions) counts[d.status] += 1;
+      return { counts, response_working_days: 10, can_decide: state.scenario === "admin", items: demoAdminDeletions.filter((d) => !status || d.status === status) };
+    },
+    async decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion> {
+      needFresh();
+      const i = demoAdminDeletions.findIndex((d) => d.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      if (demoAdminDeletions[i].status !== "new") throw new ApiRequestError("bad_transition", 409);
+      if (decision === "decline" && !note.trim()) throw new ApiRequestError("reason_required", 400);
+      await delay(120);
+      demoAdminDeletions[i] = { ...demoAdminDeletions[i], status: decision === "approve" ? "approved" : "declined", decided_at: NOW, note: note.trim() || null };
+      return demoAdminDeletions[i];
+    },
     async startSupport(): Promise<void> {
       await delay(100); // демо: режим поддержки показывается только на настоящем сервере
     },
@@ -866,6 +970,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.brief = { data: { ...state.brief.data, ...patch }, updated_at: new Date().toISOString() };
       save();
       return state.brief;
+    },
+    async getBriefPublic() {
+      need();
+      await delay(150);
+      return demoBriefPublic(state.brief.data);
     },
     async listArticles() {
       need();
@@ -1191,6 +1300,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
+    },
+    // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
+    async getClientBriefPublic(): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async approveClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async exportClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

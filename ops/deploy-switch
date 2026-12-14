@@ -9,9 +9,20 @@ ROOT=/opt/echo
 LOGDIR=/var/log/echo
 LOCKDIR=/run/echo
 LOG=$LOGDIR/switch.log
+SYSTEMCTL=/usr/bin/systemctl
+RESTART_TIMEOUT=180   # секунд на перезапуск echo-api (остановка до TimeoutStopSec 90 по умолчанию плюс запуск): зависший systemctl не должен держать блокировку навсегда
+# Коды выхода switch и rollback (Issue 372): 0 переключено и API перезапущен; 10 перезапуск не удался, предыдущий
+# релиз возвращен и его API перезапущен (новый релиз не работает); 11 откат не удался (нужен человек).
+# Любой другой код (1, 255) это отказ до изменений или потеря связи: состояние сверяет вызывающий через status.
+RC_ROLLED_BACK=10
+RC_ROLLBACK_FAILED=11
 install -d -m 0750 -o root -g root "$LOGDIR"
 
-log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
+# Вызов по SSH из Actions: закрытый канал (обрыв связи, отмена задания) не должен убивать скрипт между переключением
+# симлинка и перезапуском или откатом (Issue 372: SIGPIPE в `tee` останавливал switch на первой строке журнала после point).
+# SIGPIPE и SIGHUP игнорируются, запись в файл журнала идет первой, ее и вывод в stderr сбоем не считаются.
+trap '' PIPE HUP
+log() { local m; m="$(date -u +%FT%TZ) $*"; printf '%s\n' "$m" >> "$LOG" || true; printf '%s\n' "$m" >&2 2>/dev/null || true; }
 die() { log "ОШИБКА: $*"; exit 1; }
 
 install -d -m 0700 -o root -g root "$LOCKDIR"   # каталог только root: чужой пользователь не подложит файл блокировки
@@ -39,10 +50,43 @@ point() {  # атомарное переключение симлинка curren
   mv -T -- "$tmp" "$ROOT/current"
 }
 restart_api() {
-  # Службы приложения появятся позже; перезапуск только если юнит установлен.
-  if systemctl cat echo-api.service >/dev/null 2>&1; then
-    systemctl restart echo-api.service
+  # Службы приложения появятся позже; перезапуск только если юнит установлен. Код возврата сбоя не скрывается.
+  if "$SYSTEMCTL" cat echo-api.service >/dev/null 2>&1; then
+    # Сбрасывает счетчик предела запусков (StartLimitBurst 5 за 60 с): сломавший релиз мог его израсходовать, и без
+    # сброса перезапуск при откате systemd отклонил бы (start-limit-hit), оставив API лежать.
+    "$SYSTEMCTL" reset-failed echo-api.service >/dev/null 2>&1 || true
+    timeout "$RESTART_TIMEOUT" "$SYSTEMCTL" restart echo-api.service
   fi
+}
+set_previous() {  # $1 пусто: файл previous убирается
+  if [[ -n "$1" ]]; then
+    printf '%s\n' "$1" > "$ROOT/previous.tmp"; mv -T -- "$ROOT/previous.tmp" "$ROOT/previous"
+  else
+    rm -f -- "$ROOT/previous"
+  fi
+}
+# Перезапуск echo-api на новом релизе не удался: вернуть симлинк на $1 (релиз, который работал до переключения)
+# и перезапустить его API. $2 значение previous, которое надо восстановить. Выход 10 или 11, не возвращается.
+revert_failed_switch() {
+  local back=$1 prev_file=$2
+  if [[ -z "$back" ]]; then
+    # До переключения релиза не было (первый выкат): как rollback, сайт без релиза отвечает 503.
+    rm -f -- "$ROOT/current"; set_previous ""
+    log "откат выполнен: предыдущего релиза не было, current снят; сайт отвечает 503"
+    exit "$RC_ROLLED_BACK"
+  fi
+  if ! ( check_release "$back" ); then
+    log "ОШИБКА: откат не удался: релиз $back не прошел проверку, current не изменен (нужен человек)"
+    exit "$RC_ROLLBACK_FAILED"
+  fi
+  point "$back" || { log "ОШИБКА: откат не удался: не удалось переключить current на $back (нужен человек)"; exit "$RC_ROLLBACK_FAILED"; }
+  set_previous "$prev_file" || true
+  if restart_api; then
+    log "откат выполнен: current возвращен на $back, echo-api перезапущен"
+    exit "$RC_ROLLED_BACK"
+  fi
+  log "ОШИБКА: откат не удался: current на $back, но echo-api не перезапустился (нужен человек)"
+  exit "$RC_ROLLBACK_FAILED"
 }
 
 case "${1:-}" in
@@ -54,15 +98,28 @@ case "${1:-}" in
     id=$2
     check_release "$id"
     cur=$(current_id)
+    old_prev=$(cat "$ROOT/previous" 2>/dev/null || true)
     if [[ "$cur" == "$id" ]]; then
-      log "switch $id: уже текущий, ничего не меняю"
+      # Повтор того же релиза (после обрыва связи или сбоя) тоже перезапускает API: прошлый вызов мог остановиться
+      # между переключением симлинка и перезапуском, и тогда служба держит старый код.
+      log "switch $id: уже текущий, перезапускаю echo-api"
+      back=$old_prev; prev_file=$id
+      [[ "$back" != "$id" ]] || back=""
     else
-      if [[ -n "$cur" ]]; then
-        printf '%s\n' "$cur" > "$ROOT/previous.tmp"; mv -T -- "$ROOT/previous.tmp" "$ROOT/previous"
-      fi
+      if [[ -n "$cur" ]]; then set_previous "$cur"; fi
       point "$id"
       log "switch: $cur -> $id"
-      restart_api
+      back=$cur; prev_file=$old_prev
+    fi
+    if ! restart_api; then
+      if [[ "$cur" == "$id" && -z "$back" ]]; then
+        # Повтор единственного релиза: возвращаться некуда, снимать рабочий сайт из-за сбоя перезапуска API нельзя
+        # (статика от API не зависит, сбой может быть разовым). Решает человек, recover увидит текущий релиз и не откатит.
+        log "ОШИБКА: перезапуск echo-api на уже текущем релизе $id не удался, предыдущего нет: current не трогаю (нужен человек)"
+        exit "$RC_ROLLBACK_FAILED"
+      fi
+      log "ОШИБКА: перезапуск echo-api на релизе $id не удался, возвращаю предыдущий релиз"
+      revert_failed_switch "$back" "$prev_file"
     fi ;;
   rollback)
     [[ $# -eq 1 ]] || die "лишние аргументы"
@@ -78,7 +135,7 @@ case "${1:-}" in
       point "$prev"
       printf '%s\n' "$cur" > "$ROOT/previous.tmp"; mv -T -- "$ROOT/previous.tmp" "$ROOT/previous"
       log "rollback: $cur -> $prev"
-      restart_api
+      restart_api || { log "ОШИБКА: откат не удался: current на $prev, но echo-api не перезапустился (нужен человек)"; exit "$RC_ROLLBACK_FAILED"; }
     fi ;;
   *) die "команды: switch <sha> | rollback | status" ;;
 esac

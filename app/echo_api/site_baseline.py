@@ -1,0 +1,405 @@
+"""Исходный срез показателей сайта клиента до первой публикации (Issue #377, решение 85, замечание A-SEO-01).
+
+Зачем. Страница «Здоровье сайта» (site_health) держит одну строку на клиента и источник и заменяет ее новыми числами:
+историю из нее не восстановить. Если поставщик не отдаст прежние данные или сменятся счетчик, цель, страница, первое
+сравнение «до и после» не воспроизвести. Срез это отдельное хранилище только на добавление (триггеры в базе, миграция
+0032), оно не заменяет проекцию и не зависит от недельного отчета (#318).
+
+Что в срезе. Наблюдения (site_baseline_item): источник из каталога site_health.SOURCES, поставщик, объект, период (у
+показов и целей), регион, запрос, устройство, способ получения, версия цели (у целей), дата снятия. Недоступность
+фиксируется тоже наблюдением со статусом unavailable и кодом причины: «нет данных» это запись, а не пустое место и не
+ноль. Контрольная страница (не меняем ее, чтобы сравнивать) либо код причины, почему ее нет.
+
+Правила (docs/AGENTS.md «Честность»):
+- числа проверяет тот же каталог, что и «Здоровье сайта» (диапазоны, согласованность, период, время с поясом);
+- печать ставится, когда по каждому источнику есть наблюдение (число или недоступность) и задана контрольная страница
+  или причина; после печати срез неизменен, а печать после первого изменения сайта нашей стороной невозможна;
+- первая публикация на сайт без запечатанного среза не идет (gate, его вызывает публикатор под блокировкой клиента);
+- в срез не пишутся токены, ответы поставщиков и персональные данные: только числа и закрытые списки.
+"""
+import re
+import uuid
+from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api import site_health as sh
+from echo_api.models import Publication, Site, SiteBaseline, SiteBaselineItem, SiteMetric, now
+from echo_api.publishing import content
+
+REQUIRED_SOURCES = ("indexing", "search", "goals", "speed")  # по каждому нужно наблюдение или недоступность
+# поставщик: какие источники каталога он может дать
+ORIGINS = {
+    "yandex_webmaster": {"title": "Яндекс Вебмастер", "sources": ("indexing", "search")},
+    "yandex_metrika": {"title": "Яндекс Метрика", "sources": ("goals",)},
+    "google_search_console": {"title": "Google Search Console", "sources": ("search",)},
+    "google_ga4": {"title": "Google Analytics 4", "sources": ("goals",)},
+    "pagespeed": {"title": "Google PageSpeed Insights", "sources": ("speed",)},
+}
+# источник каталога по умолчанию для поставщика при копировании проекции
+PROJECTION_ORIGIN = {"indexing": "yandex_webmaster", "search": "yandex_webmaster", "goals": "yandex_metrika",
+                     "speed": "pagespeed"}
+METHODS = ("api", "projection", "export", "manual")
+DEVICES = ("all", "mobile", "desktop")
+# почему данных нет (закрытый список, без свободного текста: туда могли бы попасть персональные данные)
+REASONS = {
+    "not_connected": "Поставщик не подключен",
+    "no_access": "Нет прав на данные",
+    "provider_no_history": "Поставщик не отдает прошлые данные",
+    "site_new": "Сайт новый, данных еще нет",
+    "not_applicable": "Показатель для этого сайта не применим",
+}
+CONTROL_REASONS = {"no_suitable_page": "Нет подходящей страницы", "single_page_site": "На сайте одна страница"}
+DIMENSION_SOURCES = ("search", "goals")  # у них регион, запрос и устройство обязательны (значение all = все)
+TARGET_VERSION = re.compile(r"[\w.:@/+-]{1,64}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+MAX_URL = 500
+FUTURE_SLACK = sh.FUTURE_SLACK
+
+
+class BaselineError(Exception):
+    """Ошибка правила среза: код для ответа, статус HTTP."""
+
+    def __init__(self, code: str, status: int = 400):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def _aware(value: datetime) -> datetime:
+    return sh._aware(value)
+
+
+def _text(value, limit: int, code: str, required: bool = True) -> str | None:
+    if value is None:
+        if required:
+            raise BaselineError(code)
+        return None
+    if not isinstance(value, str) or _CONTROL.search(value):
+        raise BaselineError(code)
+    value = value.strip()
+    if not value:
+        if required:
+            raise BaselineError(code)
+        return None
+    if len(value) > limit:
+        raise BaselineError(code)
+    return value
+
+
+def _same_host(url: str, site_url: str) -> bool:
+    def host(u: str) -> str:
+        parts = urlsplit(u if "//" in u else "//" + u)
+        return (parts.hostname or "").lower().removeprefix("www.")
+
+    return bool(host(url)) and host(url) == host(site_url)
+
+
+def _url(value, site_url: str) -> str:
+    value = _text(value, MAX_URL, "bad_control_url")
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        raise BaselineError("bad_control_url")
+    if not _same_host(value, site_url):
+        raise BaselineError("control_other_site")
+    return value
+
+
+def baseline_of(db: Session, client_id, lock: bool = False) -> SiteBaseline | None:
+    """Срез текущего адреса сайта клиента. Срезов может быть несколько (по одному на адрес): после переезда на
+    новый адрес начинается новый, прежний остается историей и публикации на новом адресе не открывает."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is None:
+        return None
+    q = select(SiteBaseline).where(SiteBaseline.client_id == client_id, SiteBaseline.site_url == norm_url(site.url))
+    q = q.execution_options(populate_existing=True)
+    return db.scalar(q.with_for_update() if lock else q)
+
+
+def _site(db: Session, client_id) -> Site:
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is None:
+        raise BaselineError("site_missing", 409)
+    return site
+
+
+def site_changed(db: Session, client_id) -> bool:
+    """Наша сторона уже могла изменить сайт: есть публикация на сайт, которая идет, дошла или неизвестна."""
+    return db.scalar(select(func.count()).select_from(Publication).where(
+        Publication.client_id == client_id, Publication.channel == "site",
+        (Publication.status.in_(("published", "publishing", "unknown"))) | (Publication.maybe_posted.is_(True)))) > 0
+
+
+def create(db: Session, client_id, user, control_url=None, control_reason=None) -> SiteBaseline:
+    """Начать срез (черновик). Один на клиента и адрес сайта; адрес берется из кабинета на этот момент."""
+    content.lock_client(db, client_id)
+    site = _site(db, client_id)
+    if baseline_of(db, client_id) is not None:
+        raise BaselineError("exists", 409)
+    if site_changed(db, client_id):
+        raise BaselineError("already_changed", 409)  # после первого изменения среза «до» уже не бывает
+    row = SiteBaseline(client_id=client_id, site_url=norm_url(site.url), created_by=user.id)
+    _set_control(row, control_url, control_reason)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def norm_url(value: str) -> str:
+    return value.strip().rstrip("/").lower()
+
+
+def _set_control(row: SiteBaseline, control_url, control_reason) -> None:
+    if control_url is not None and control_reason is not None:
+        raise BaselineError("control_one_of")
+    if control_reason is not None and control_reason not in CONTROL_REASONS:
+        raise BaselineError("bad_control_reason")
+    row.control_url = _url(control_url, row.site_url) if control_url is not None else None
+    row.control_reason = control_reason
+
+
+def set_control(db: Session, client_id, control_url=None, control_reason=None) -> SiteBaseline:
+    content.lock_client(db, client_id)
+    row = baseline_of(db, client_id, lock=True)
+    if row is None:
+        raise BaselineError("not_found", 404)
+    if row.sealed_at is not None:
+        raise BaselineError("sealed", 409)
+    _set_control(row, control_url, control_reason)
+    db.flush()
+    return row
+
+
+def _dimensions(source: str, status: str, region, query, device) -> tuple:
+    if source not in DIMENSION_SOURCES:
+        if region is not None or query is not None or device is not None:
+            raise BaselineError("bad_dimension")  # измерения есть только у показов и целей
+        return None, None, None
+    if status != "ok" and region is None and query is None and device is None:
+        # у «нет данных» без измерений хранится «все» (all): ключ совпадает с числом на all, и более поздняя запись
+        # заменяет прежнюю при смене статуса в любую сторону; число по региону или запросу заменяется «нет данных»
+        # с теми же измерениями (приемки PR 397)
+        return "all", "all", "all"
+    r = _text(region, 64, "region_required")
+    q = _text(query, 300, "query_required")
+    if device not in DEVICES:
+        raise BaselineError("device_required")
+    return r, q, device
+
+
+def add_item(db: Session, client_id, user, *, source: str, origin: str, status: str, subject: str,
+             method: str = "manual", captured_at: datetime, data: dict | None = None, reason: str | None = None,
+             region=None, query=None, device=None, target_version=None, period_from: datetime | None = None,
+             period_to: datetime | None = None) -> SiteBaselineItem:
+    """Добавить наблюдение в незапечатанный срез. Проверки чисел те же, что у «Здоровья сайта» (site_health)."""
+    content.lock_client(db, client_id)
+    row = baseline_of(db, client_id, lock=True)
+    if row is None:
+        raise BaselineError("not_found", 404)
+    if row.sealed_at is not None:
+        raise BaselineError("sealed", 409)
+    if source not in sh.SOURCES:
+        raise BaselineError("unknown_source")
+    if origin not in ORIGINS or source not in ORIGINS[origin]["sources"]:
+        raise BaselineError("bad_origin")
+    if method not in METHODS:
+        raise BaselineError("bad_method")
+    if status not in ("ok", "unavailable"):
+        raise BaselineError("bad_status")
+    subj = _text(subject, 300, "bad_subject")
+    subj = sh.norm_subject(subj)
+    if not subj:
+        raise BaselineError("bad_subject")
+    moment = now()
+    if not isinstance(captured_at, datetime) or captured_at.utcoffset() is None:
+        raise BaselineError("bad_captured_at")
+    if captured_at > moment + FUTURE_SLACK:
+        raise BaselineError("future_date")
+    site = _site(db, client_id)
+    r, q, d = _dimensions(source, status, region, query, device)
+    values = {"baseline_id": row.id, "client_id": client_id, "source": source, "origin": origin, "status": status,
+              "subject": subj, "region": r, "query": q, "device": d, "method": method, "captured_at": captured_at,
+              "recorded_by": user.id if user is not None else None, "recorded_at": moment,
+              "reason": None, "data": None, "target_version": None, "period_from": None, "period_to": None}
+    if status == "unavailable":
+        if reason not in REASONS:
+            raise BaselineError("bad_reason")
+        if data is not None or target_version is not None or period_from is not None or period_to is not None:
+            raise BaselineError("unavailable_has_numbers")
+        values["reason"] = reason
+    else:
+        if reason is not None:
+            raise BaselineError("ok_has_reason")
+        try:
+            clean = sh._clean(source, data)
+            if all(v is None for v in clean.values()):
+                raise sh.MetricError("no_numbers")
+            sh._check_consistency(source, clean)
+            sh._check_time(period_from, moment, sh.PERIOD_SLACK)
+            sh._check_time(period_to, moment, sh.PERIOD_SLACK)
+        except sh.MetricError as exc:
+            raise BaselineError("bad_numbers:" + str(exc)) from None
+        if sh.SOURCES[source].get("period"):
+            if period_from is None or period_to is None:
+                raise BaselineError("period_required")
+            if period_from > period_to:
+                raise BaselineError("bad_period")
+            if period_to > captured_at + sh.PERIOD_SLACK:
+                raise BaselineError("period_after_capture")
+        elif period_from is not None or period_to is not None:
+            raise BaselineError("period_not_allowed")
+        if source == "goals":
+            tv = _text(target_version, 64, "target_version_required")
+            if not TARGET_VERSION.fullmatch(tv):
+                raise BaselineError("bad_target_version")
+            values["target_version"] = tv
+        elif target_version is not None:
+            raise BaselineError("target_version_goals_only")
+        if method == "projection" and origin.startswith("google"):
+            raise BaselineError("bad_method")  # проекция «Здоровья сайта» только про Яндекс и PageSpeed
+        if origin in ("yandex_webmaster", "yandex_metrika", "pagespeed"):
+            expected = sh.subject_of(source, site)
+            if expected is None or subj != sh.norm_subject(expected):
+                raise BaselineError("subject_mismatch", 409)  # объект не тот, что выбран в кабинете
+        values.update(data=clean, period_from=period_from, period_to=period_to)
+    item = SiteBaselineItem(**values)
+    db.add(item)
+    db.flush()
+    return item
+
+
+def capture_projection(db: Session, client_id, user, target_version: str | None = None) -> dict[str, str]:
+    """Скопировать в срез текущие числа «Здоровья сайта» (то, что собрали сборщики). Источник без свежих чисел по
+    выбранному объекту пропускается с причиной: «нет данных» записывает человек отдельно, автоматически не пишется.
+    Возвращает {источник: added или код причины}."""
+    content.lock_client(db, client_id)
+    site = _site(db, client_id)
+    out: dict[str, str] = {}
+    for source in REQUIRED_SOURCES:
+        row = db.scalar(select(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source == source)
+                        .execution_options(populate_existing=True))
+        spec = sh.SOURCES[source]
+        expected = sh.subject_of(source, site)
+        if row is None or row.status != "ok" or row.data is None:
+            out[source] = "no_data"
+            continue
+        if expected is None or row.subject != sh.norm_subject(expected):
+            out[source] = "subject_changed"
+            continue
+        if now() - _aware(row.fetched_at) > timedelta(days=spec["fresh_days"]):
+            out[source] = "stale"
+            continue
+        if source == "goals" and not target_version:
+            out[source] = "target_version_required"
+            continue
+        dims = {"region": "all", "query": "all", "device": "all"} if source in DIMENSION_SOURCES else {}
+        try:
+            add_item(db, client_id, user, source=source, origin=PROJECTION_ORIGIN[source], status="ok",
+                     subject=row.subject, method="projection", captured_at=_aware(row.fetched_at), data=row.data,
+                     period_from=row.period_from and _aware(row.period_from),
+                     period_to=row.period_to and _aware(row.period_to),
+                     target_version=target_version if source == "goals" else None, **dims)
+        except BaselineError as exc:
+            out[source] = exc.code
+            continue
+        out[source] = "added"
+    return out
+
+
+def effective_items(db: Session, baseline_id) -> list[SiteBaselineItem]:
+    """Действующие наблюдения: по каждому ключу (источник, поставщик, регион, запрос, устройство, у Google еще
+    объект) самое позднее.
+    Прежние остаются в базе, но «действующими» не считаются."""
+    rows = db.scalars(select(SiteBaselineItem).where(SiteBaselineItem.baseline_id == baseline_id)
+                      .order_by(SiteBaselineItem.recorded_at, SiteBaselineItem.id)).all()
+    last: dict[tuple, SiteBaselineItem] = {}
+    for it in rows:
+        # ресурсы Google (домен и префикс URL в Search Console, разные свойства GA4) разные объекты: объект в ключе;
+        # у Яндекса и PageSpeed объект один (сверяется с кабинетом) и в ключ не входит
+        last[(it.source, it.origin, it.region, it.query, it.device,
+              it.subject if it.origin.startswith("google") else None)] = it
+    return sorted(last.values(), key=lambda i: (REQUIRED_SOURCES.index(i.source), i.origin, i.recorded_at))
+
+
+def missing_sources(items: list[SiteBaselineItem]) -> list[str]:
+    have = {i.source for i in items}
+    return [s for s in REQUIRED_SOURCES if s not in have]
+
+
+def seal(db: Session, client_id, user) -> SiteBaseline:
+    """Запечатать срез. Условия: по каждому источнику есть действующее наблюдение, есть контрольная страница или
+    причина ее отсутствия, адрес сайта прежний, сайт еще не менялся нашей стороной."""
+    content.lock_client(db, client_id)
+    row = baseline_of(db, client_id, lock=True)
+    if row is None:
+        raise BaselineError("not_found", 404)
+    if row.sealed_at is not None:
+        raise BaselineError("sealed", 409)
+    if site_changed(db, client_id):
+        raise BaselineError("already_changed", 409)
+    if missing_sources(effective_items(db, row.id)):
+        raise BaselineError("incomplete", 409)
+    if row.control_url is None and row.control_reason is None:
+        raise BaselineError("control_missing", 409)
+    row.sealed_at, row.sealed_by, row.sealed_role = now(), user.id, user.platform_role
+    db.flush()
+    return row
+
+
+def publish_gate(db: Session, client_id) -> str | None:
+    """None: публикацию на сайт можно начинать. Иначе код причины остановки. Вызывает публикатор под блокировкой
+    клиента перед захватом публикации канала site. Если сайт уже менялся нашей стороной, срез «до» поздно
+    требовать: остановка оставила бы повтор неопределенной публикации навсегда без пользы."""
+    if site_changed(db, client_id):
+        return None
+    row = baseline_of(db, client_id)
+    if row is None:
+        return "baseline_missing"
+    if row.sealed_at is None:
+        return "baseline_unsealed"
+    return None
+
+
+def _iso(value):
+    return None if value is None else _aware(value).isoformat()
+
+
+def view(db: Session, client_id) -> dict:
+    """Состояние среза для админки: что снято, чего не хватает, можно ли начинать публикации."""
+    row = baseline_of(db, client_id)
+    changed = site_changed(db, client_id)
+    first_change = db.scalar(select(func.min(Publication.published_at)).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published"))
+    total = db.scalar(select(func.count()).select_from(SiteBaseline).where(SiteBaseline.client_id == client_id))
+    others = total - (1 if row else 0)  # срезы прежних адресов сайта: история, текущий адрес не открывают
+    if row is None:
+        return {"state": "none", "other_site_baselines": others, "changed": changed,
+                "first_change_at": _iso(first_change),
+                "gate": publish_gate(db, client_id), "required_sources": list(REQUIRED_SOURCES), "items": [],
+                "missing": list(REQUIRED_SOURCES)}
+    items = effective_items(db, row.id)
+    miss = missing_sources(items)
+    state = "sealed" if row.sealed_at is not None else "draft"
+    late = row.sealed_at is not None and first_change is not None and _aware(row.sealed_at) > _aware(first_change)
+    return {
+        "state": state, "other_site_baselines": others, "site_url": row.site_url, "changed": changed,
+        "first_change_at": _iso(first_change),
+        "created_at": _iso(row.created_at), "sealed_at": _iso(row.sealed_at), "late": late,
+        "control": {"url": row.control_url, "reason": row.control_reason},
+        "gate": publish_gate(db, client_id), "required_sources": list(REQUIRED_SOURCES), "missing": miss,
+        "all_unavailable": bool(items) and all(i.status == "unavailable" for i in items),
+        "items": [{
+            "id": str(i.id), "source": i.source, "origin": i.origin, "status": i.status, "reason": i.reason,
+            "subject": i.subject, "region": i.region, "query": i.query, "device": i.device, "method": i.method,
+            "target_version": i.target_version, "data": i.data, "period_from": _iso(i.period_from),
+            "period_to": _iso(i.period_to), "captured_at": _iso(i.captured_at), "recorded_at": _iso(i.recorded_at),
+        } for i in items],
+    }
+
+
+def parse_id(raw: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(raw)
+    except (ValueError, AttributeError, TypeError):
+        raise BaselineError("not_found", 404) from None

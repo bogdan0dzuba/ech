@@ -14,7 +14,7 @@
    всего, затем failed); Rejected -> failed; Unknown и любое неожиданное исключение -> unknown.
 5. Оповещение человеку при каждом переходе в unknown и failed: флаг alert_pending в строке снимается только после
    успешной отправки (сбой оповещения состояние публикации не меняет и не теряется).
-0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 85). База восстановлена из копии или перенесена:
+0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 86). База восстановлена из копии или перенесена:
    запрет отправки до решения человека, очередь помечается на сверку окна от копии до сбоя (restore_check); такие строки
    сверяются по ключу маркера (шаг 2а) и не захватываются до итога сверки.
 Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
+from echo_api import site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
 
 from . import restore_guard
@@ -425,6 +426,9 @@ class Publisher:
                 own = 1 if pub.maybe_posted and pub.attempt_started_at and pub.attempt_started_at > now - WINDOW else 0
                 if used[pub.channel] - own >= limit:
                     report.add("limit")
+                    continue
+                if pub.channel == "site" and site_baseline.publish_gate(db, client_id) is not None:
+                    report.add("baseline_missing")  # первая публикация на сайт без исходного среза не идет (#377)
                     continue
                 adapter = adapters[pub.channel]
                 target = adapter.target()

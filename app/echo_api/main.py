@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
     admin_audit_routes,
+    admin_baseline_routes,
     admin_leads_routes,
     admin_routes,
     api_routes,
@@ -120,6 +121,7 @@ app.include_router(audit_cabinet_routes.router)  # /api/audit: отчеты ау
 app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
+app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 
 _unguarded = admin_routes.guarded(app)

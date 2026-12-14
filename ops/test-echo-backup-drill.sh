@@ -57,9 +57,10 @@ grep -q 'до включения проверки' "$T/err" || fail "нет по
 [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill осталась после сбоя"
 
 # 4. новая копия читается обоими ключами; проверка проходит; база удаляется drill-finish
+sleep 1.2   # имена копий по секундам: вторая копия не должна затереть первую
 eb run || fail "run после включения"
 new=$(ls -1 "$T/remote/db"/*.dump.age | tail -n1)
-[[ "$new" != "$old" ]] || sleep 1
+[[ "$new" != "$old" ]] || fail "новая копия затерла прежнюю (одна секунда)"
 age -d -i "$T/key" "$new" | head -c 5 | grep -q PGDMP || fail "ключ владельца не читает новую копию"
 age -d -i "$T/etc/backup-verify.key" "$new" | head -c 5 | grep -q PGDMP || fail "ключ проверки не читает новую копию"
 eb drill-restore || { cat "$T/err" >&2; fail "drill-restore"; }
@@ -174,7 +175,7 @@ eb drill-off || fail "drill-off"
 [[ ! -e "$T/etc/backup-verify.key" ]] || fail "ключ проверки не удален"
 ! grep -q VERIFY "$T/backup.env" || fail "строка получателя проверки осталась"
 [[ $(stat -c '%a' "$T/backup.env") == 600 ]] || fail "права настроек после drill-off"
-sleep 1; eb run || fail "run после drill-off"
+sleep 1.2; eb run || fail "run после drill-off"
 last=$(ls -1 "$T/remote/db"/*.dump.age | tail -n1)
 age -d -i "$T/key" "$last" | head -c 5 | grep -q PGDMP || fail "ключ владельца не читает копию после drill-off"
 age -d -i "$T/vkey.keep" "$last" 2>/dev/null | head -c 5 | grep -q PGDMP && fail "старый ключ проверки читает копию после drill-off" || true

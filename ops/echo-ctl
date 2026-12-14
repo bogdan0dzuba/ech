@@ -395,8 +395,11 @@ case "$cmd" in
     # могут быть строки данных) только в журнал сервера $LOG (root).
     [[ $# -eq 1 ]] || die "лишние аргументы"
     install -d -m 0700 -o root -g root "$(dirname "$DRILL_LOCK")"
-    exec 8>"$DRILL_LOCK"
-    flock -n 8 || { log "backup-drill: другая проверка восстановления еще идет"; exit 5; }
+    # Своя блокировка проверки (fd 7). Общую блокировку echo-ctl (fd 8) отпускаем намеренно: вложенный `echo-ctl backup-token-check`
+    # ждал бы ее до 900 с (взаимоблокировка); на время проверки migrate, api-install и backup-run идут параллельно.
+    exec 7>"$DRILL_LOCK"
+    flock -n 7 || { log "backup-drill: другая проверка восстановления еще идет"; exit 5; }
+    flock -u 8
     out=$(mktemp); trap 'rm -f -- "$out"' EXIT
     trap '' PIPE HUP
     rc=0

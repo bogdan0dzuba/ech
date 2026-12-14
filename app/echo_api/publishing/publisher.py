@@ -106,6 +106,16 @@ def _reason(exc: BaseException) -> str:
     return ("%s: %s" % (type(exc).__name__, msg) if msg else type(exc).__name__)[:300]
 
 
+def _run_lock_held(conn) -> bool:
+    """Блокировка запуска (pg_try_advisory_lock) еще принадлежит этому соединению. Сбой проверки: считаем, что потеряна."""
+    try:
+        return bool(conn.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = :a AND objid = :b "
+            "AND objsubid = 2 AND pid = pg_backend_pid() AND granted)"), {"a": RUN_LOCK[0], "b": RUN_LOCK[1]}).scalar())
+    except Exception:
+        return False
+
+
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY):
@@ -123,6 +133,7 @@ class Publisher:
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
+        self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
 
     # ---------- запуск ----------
     def run_once(self) -> RunReport:
@@ -141,9 +152,11 @@ class Publisher:
                 self.recover_stale(report)
                 self.send_alerts(report)
                 return report
+            self._lock_held = lambda: _run_lock_held(conn)
             try:
                 return self._run(report)
             finally:
+                self._lock_held = None
                 try:
                     conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
                 except Exception as e:  # соединение оборвалось: блокировка снята вместе с ним, исходную ошибку не прячем
@@ -158,6 +171,10 @@ class Publisher:
                 if adapters:
                     self.reconcile_client(client_id, adapters, report)
                     for _ in range(self._max_claims):
+                        if self._lock_held is not None and not self._lock_held():
+                            # соединение с блокировкой запуска оборвалось: ее уже мог взять второй запуск, новых вызовов не делаем
+                            report.add("run_lock_lost")
+                            break
                         ready = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
                         claimed = self.claim(client_id, ready, report) if ready else None
                         if claimed is None:

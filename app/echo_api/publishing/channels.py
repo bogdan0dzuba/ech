@@ -34,12 +34,14 @@ from .base import (
 class WordPressChannel:
     platform = "wordpress"
     channel = "site"
-    auto_reconcile = True
 
-    def __init__(self, adapter, site_url: str):
-        """adapter: WordPressAdapter(creds, marker_secret=<ECHO_MARKER_SECRET>)."""
+    def __init__(self, adapter, site_url: str, *, auto_reconcile: bool = True):
+        """adapter: WordPressAdapter(creds, marker_secret=<ECHO_MARKER_SECRET>).
+        auto_reconcile=False у пароля с правами «Автор» (нет edit_others_posts): адаптер сверку отклонит, поэтому спорный
+        unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 75)."""
         self._adapter = adapter
         self._host = (urlsplit(site_url).hostname or "").lower()
+        self.auto_reconcile = bool(auto_reconcile)
 
     def target(self) -> str:
         return self._host

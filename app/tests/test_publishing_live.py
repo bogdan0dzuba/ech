@@ -1,0 +1,267 @@
+"""Боевой источник адаптеров LiveSource (Issue #226, решения 38, 47, 75): WordPress клиента из кабинета.
+
+Сайт поддельный (FakeWordPress из тестов адаптера), база настоящая (PostgreSQL). Настоящих запросов нет."""
+import httpx
+import pytest
+from sqlalchemy import select, text
+from test_publisher import SECRET, Alerts, FakeClock, make_client, new_article, pub
+from test_publishing_wordpress import EDITOR_CAPS, FakeWordPress, resolve_public
+
+from echo_api import crypto
+from echo_api import wp_credentials as wpc
+from echo_api.database import session_factory
+from echo_api.models import Publication, Site, WpCredential
+from echo_api.publishing import publisher as pubmod
+from echo_api.publishing.channels import WordPressChannel
+from echo_api.publishing.live import LiveSource
+from echo_api.publishing.publisher import Publisher
+from echo_api.publishing.wordpress import RECONCILE_DEADLINE, TOTAL_DEADLINE, WordPressAdapter
+
+PLAIN = "abcdEFGH1234ijklMNOP5678"
+SITE = "https://client.example"
+AUTHOR_CAPS = {"edit_posts": True, "publish_posts": True}
+
+
+def wp_fake(caps=None):
+    fake = FakeWordPress()
+    fake.expect_auth = ("echo-ai", PLAIN)
+    fake.caps = dict(caps or EDITOR_CAPS)
+    return fake
+
+
+def source_for(fake):
+    def factory(creds):
+        return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(fake), resolver=resolve_public)
+    return LiveSource(SECRET, adapter_factory=factory)
+
+
+def connect(db, cid, can_reconcile=True, site_url=SITE, user="echo-ai", password=PLAIN):
+    wpc.save(db, cid, None, site_url, user, password, wpc.CheckResult(None, can_reconcile=can_reconcile))
+
+
+def publisher(source, clock, alerts=None):
+    return Publisher(session_factory(), source, alerts if alerts is not None else Alerts(), secret=SECRET, clock=clock)
+
+
+def client_with_wp(db, slug="kuhni", **kw):
+    cid = make_client(db, slug=slug, site=SITE)
+    connect(db, cid, **kw)
+    return cid
+
+
+# ---------- что отдает LiveSource ----------
+
+def test_returns_wordpress_channel_for_active_access(db):
+    cid = client_with_wp(db)
+    ch = source_for(wp_fake()).get(db, cid, "site")
+    assert isinstance(ch, WordPressChannel)
+    assert ch.target() == "client.example" and ch.platform == "wordpress" and ch.channel == "site"
+    assert ch.auto_reconcile is True and ch.ready() == ""
+    ch.close()
+
+
+def test_author_rights_turn_off_auto_reconcile(db):
+    cid = client_with_wp(db, can_reconcile=False)
+    ch = source_for(wp_fake(AUTHOR_CAPS)).get(db, cid, "site")
+    assert ch.auto_reconcile is False
+    ch.close()
+
+
+@pytest.mark.parametrize("channel", ["tg", "max", "vk", "ok", "dzen"])
+def test_other_channels_get_nothing(db, channel):
+    cid = client_with_wp(db)
+    assert source_for(wp_fake()).get(db, cid, channel) is None
+
+
+def test_no_access_or_not_active_gives_nothing(db):
+    src = source_for(wp_fake())
+    no_access = make_client(db, slug="a", site=SITE)
+    assert src.get(db, no_access, "site") is None
+    cid = client_with_wp(db, slug="b")
+    row = db.scalar(select(WpCredential).where(WpCredential.client_id == cid))
+    row.status, row.reason = "needs_action", "excessive_rights"
+    db.commit()
+    assert src.get(db, cid, "site") is None
+    row.status, row.reason = "active", None
+    db.commit()
+    assert src.get(db, cid, "site") is not None
+    wpc.revoke(db, cid, None)
+    assert src.get(db, cid, "site") is None
+
+
+def test_other_engine_gets_nothing_even_with_access(db):
+    cid = client_with_wp(db)
+    db.query(Site).filter(Site.client_id == cid).update({"engine": "tilda"})
+    db.commit()
+    assert source_for(wp_fake()).get(db, cid, "site") is None
+
+
+def test_access_for_other_site_host_gets_nothing(db):
+    cid = client_with_wp(db)
+    db.query(Site).filter(Site.client_id == cid).update({"url": "https://other.example"})
+    db.commit()
+    assert source_for(wp_fake()).get(db, cid, "site") is None
+
+
+def test_bad_address_gives_nothing_without_request(db):
+    cid = client_with_wp(db)
+    fake = wp_fake()
+    row = db.scalar(select(WpCredential).where(WpCredential.client_id == cid))
+    row.site_url = "https://10.0.0.1"  # реальная фабрика: адрес с IP не проходит проверку адаптера
+    row.app_password_enc = wpc._encrypt(cid, row.site_url, row.username, PLAIN)
+    db.query(Site).filter(Site.client_id == cid).update({"url": "https://10.0.0.1"})
+    db.commit()
+    assert LiveSource(SECRET).get(db, cid, "site") is None
+    assert fake.requests == []
+
+
+def test_crypto_failure_is_not_hidden_as_no_access(db, monkeypatch):
+    cid = client_with_wp(db)
+    monkeypatch.setenv("TOKEN_ENC_KEY", "B" * 43)
+    with pytest.raises(crypto.CryptoError):
+        source_for(wp_fake()).get(db, cid, "site")
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    with pytest.raises(crypto.KeyUnavailable):
+        source_for(wp_fake()).get(db, cid, "site")
+
+
+def test_secret_must_be_bytes():
+    with pytest.raises(ValueError):
+        LiveSource("строка")
+    with pytest.raises(ValueError):
+        LiveSource(b"")
+
+
+def test_password_not_in_repr(db):
+    cid = client_with_wp(db)
+    ch = source_for(wp_fake()).get(db, cid, "site")
+    assert PLAIN not in repr(ch) and PLAIN not in repr(ch._adapter._creds)
+    ch.close()
+
+
+# ---------- боевой проход публикатора ----------
+
+def test_run_publishes_one_post_with_marker_and_records_url(db):
+    cid = client_with_wp(db)
+    aid = new_article(db, cid)
+    fake = wp_fake()
+    clock = FakeClock()
+    rep = publisher(source_for(fake), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "published" and rep.counts.get("no_adapter") is None
+    assert len(fake.posts) == 1 and "<!-- ref:" in fake.posts[0]["content"]["raw"]
+    assert p.target == "client.example" and p.url.startswith(SITE)
+    publisher(source_for(fake), clock).run_once()  # второй проход ничего не добавляет
+    assert len(fake.posts) == 1
+
+
+def test_no_access_leaves_rows_pending_without_request(db):
+    cid = make_client(db, site=SITE)
+    aid = new_article(db, cid)
+    fake = wp_fake()
+    rep = publisher(source_for(fake), FakeClock()).run_once()
+    assert rep.counts["no_adapter"] == 1 and pub(db, aid).status == "pending" and fake.requests == []
+
+
+def test_timeout_after_accept_then_auto_reconcile_gives_one_post(db):
+    cid = client_with_wp(db)
+    aid = new_article(db, cid)
+    fake, clock, alerts = wp_fake(), FakeClock(), Alerts()
+    fake.fail_post = "timeout_after_accept"
+    publisher(source_for(fake), clock, alerts).run_once()
+    assert pub(db, aid).status == "unknown" and len(fake.posts) == 1 and len(alerts) == 1
+    fake.fail_post = None
+    clock.advance(minutes=11)
+    publisher(source_for(fake), clock, alerts).run_once()
+    assert pub(db, aid).status == "published" and len(fake.posts) == 1
+
+
+def test_author_rights_unknown_waits_for_human_and_never_reposts(db):
+    cid = client_with_wp(db, can_reconcile=False)
+    aid = new_article(db, cid)
+    fake, clock, alerts = wp_fake(AUTHOR_CAPS), FakeClock(), Alerts()
+    fake.fail_post = "timeout_after_accept"
+    publisher(source_for(fake), clock, alerts).run_once()
+    fake.fail_post = None
+    for _ in range(3):
+        clock.advance(hours=1)
+        publisher(source_for(fake), clock, alerts).run_once()
+    assert pub(db, aid).status == "unknown" and len(fake.posts) == 1
+
+
+def test_rejected_password_is_failed_without_secret_in_reason(db):
+    cid = client_with_wp(db)
+    aid = new_article(db, cid)
+    fake = wp_fake()
+    fake.fail_post = 403
+    publisher(source_for(fake), FakeClock()).run_once()
+    p = pub(db, aid)
+    assert p.status == "failed" and PLAIN not in p.last_reason and "client.example" not in p.last_reason
+
+
+def test_one_clients_key_failure_does_not_stop_the_other(db, capsys):
+    a = client_with_wp(db, slug="a")
+    b = make_client(db, slug="b", site="https://b.example")
+    connect(db, b, site_url="https://b.example")
+    # пароль клиента «a» стал нечитаемым: подмена шифртекста
+    db.query(WpCredential).filter(WpCredential.client_id == a).update({"app_password_enc": b"\x01" + b"\0" * 40})
+    db.commit()
+    aid, bid = new_article(db, a), new_article(db, b)
+    fake = wp_fake()
+    rep = publisher(source_for(fake), FakeClock()).run_once()
+    assert pub(db, aid).status == "pending" and pub(db, bid).status == "published"
+    assert any(k.startswith("client_error:") for k in rep.counts)
+    err = capsys.readouterr().err
+    assert PLAIN not in err and "client.example" not in err
+
+
+def test_paused_client_gets_no_call(db):
+    from test_publisher import T0, make_user
+
+    from echo_api.publishing import content as c
+
+    cid = client_with_wp(db)
+    aid = new_article(db, cid)
+    assert c.set_pause(db, cid, user_id=make_user(db), role="client", reason="проверяем тексты", now=T0)
+    db.commit()
+    fake = wp_fake()
+    publisher(source_for(fake), FakeClock()).run_once()
+    assert pub(db, aid).status == "pending" and fake.requests == []
+
+
+def test_disconnect_while_pending_stops_posting(db):
+    cid = client_with_wp(db)
+    aid = new_article(db, cid)
+    fake = wp_fake()
+    wpc.revoke(db, cid, None)
+    publisher(source_for(fake), FakeClock()).run_once()
+    assert pub(db, aid).status == "pending" and fake.requests == []
+
+
+# ---------- условия подключения (STATUS.md, две проверки PR 133) ----------
+
+def test_adapter_call_limit_is_far_below_heartbeat_limit():
+    # вызов дольше отметки живости (300 с) дал бы дубль: у WordPress жесткие пределы 110 и 120 секунд
+    assert TOTAL_DEADLINE <= 120 and RECONCILE_DEADLINE <= 120
+    assert max(TOTAL_DEADLINE, RECONCILE_DEADLINE) * 2 <= pubmod.HEARTBEAT_MAX
+
+
+def test_run_lock_held_check_is_true_while_held_and_false_after_unlock(db):
+    with session_factory()() as lock_db:
+        conn = lock_db.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
+        args = {"a": pubmod.RUN_LOCK[0], "b": pubmod.RUN_LOCK[1]}
+        assert pubmod._run_lock_held(conn) is False
+        assert conn.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), args).scalar()
+        assert pubmod._run_lock_held(conn) is True
+        conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
+        assert pubmod._run_lock_held(conn) is False
+
+
+def test_lost_run_lock_stops_new_calls(db, monkeypatch):
+    cid = client_with_wp(db)
+    aid = new_article(db, cid)
+    fake = wp_fake()
+    monkeypatch.setattr(pubmod, "_run_lock_held", lambda conn: False)
+    rep = publisher(source_for(fake), FakeClock()).run_once()
+    assert rep.counts.get("run_lock_lost") == 1
+    assert pub(db, aid).status == "pending" and fake.posts == [] and db.scalar(select(Publication.attempts)) == 0

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Живая сводка дорожной карты Echo AI (docs/ROADMAP.md, docs/roadmap/items.json).
 
-Два шага. Сбор (`collect`): PR, Issues и запуски Actions из GitHub REST, версия релиза из /health,
-предки коммитов по git (или compare API). Отрисовка (`render`): чистая функция от структуры карты
+Два шага. Сбор (`collect`): PR и запуски Actions из GitHub REST, версия релиза только из /health
+(или --deployed-sha), предки коммитов по git (или compare API). PR привязывается к пункту только явно:
+номером в items.json или строкой «Карта: B4.7, B6.5» в описании PR этого репозитория в main. Отрисовка (`render`): чистая функция от структуры карты
 и снимка, без сети. Статусы по коду вычисляются, а не вводятся руками: в items.json только состав,
 размер, рубеж, зависимости и ручные отметки «проверено в эксплуатации» и решений владельца.
 
@@ -37,7 +38,7 @@ LEVEL_RU = {
     "in_progress": "в разработке",
     "code_ready": "код готов",
     "accepted": "принято",
-    "deployed": "выложено",
+    "deployed": "выложено и включено",
     "verified": "проверено в эксплуатации",
 }
 GATES = ["first", "commercial", "full"]
@@ -52,7 +53,9 @@ WORKFLOWS = [
     ("sysupdate.yml", "Системные обновления"),
 ]
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-REF = re.compile(r"#(\d{1,6})\b")
+MARK = re.compile(r"^\s*Карта:\s*(B\d{1,2}\.\d{1,2}(?:\s*,\s*B\d{1,2}\.\d{1,2})*)\s*$", re.M)
+ITEM_ID = re.compile(r"^B\d{1,2}\.\d{1,2}$")
+OK_CHECKS = {"success", "skipped", "neutral"}
 
 
 # ---------------------------------------------------------------- структура карты
@@ -71,6 +74,9 @@ def validate(data: dict) -> list[str]:
     errors: list[str] = []
     ids: set[str] = set()
     items = all_items(data)
+    si = data.get("status_issue")
+    if not isinstance(si, int) or isinstance(si, bool) or si <= 0:
+        errors.append("status_issue должен быть номером Issue (целое больше 0)")
     for it in items:
         iid = it.get("id", "?")
         if iid in ids:
@@ -87,14 +93,21 @@ def validate(data: dict) -> list[str]:
             v = it.get(key, [])
             if not isinstance(v, list) or not all(isinstance(n, int) and n > 0 for n in v):
                 errors.append(f"{iid}: {key} должен быть списком номеров")
+        if not ITEM_ID.match(str(iid)):
+            errors.append(f"{iid}: id должен быть вида B1.2")
         if it.get("kind") == "owner" and it.get("prs"):
             errors.append(f"{iid}: у пункта владельца не бывает PR")
+        cap = it.get("cap")
+        if cap is not None and (cap.get("level") not in LEVELS or not str(cap.get("reason", "")).strip()):
+            errors.append(f"{iid}: cap требует level из {LEVELS} и причину (reason)")
         man = it.get("manual")
         if man is not None:
             if man.get("level") not in LEVELS:
                 errors.append(f"{iid}: manual.level должен быть одним из {LEVELS}")
             if not str(man.get("evidence", "")).strip():
                 errors.append(f"{iid}: у ручной отметки нужно доказательство (evidence)")
+            if man.get("level") == "verified" and it.get("kind") != "owner" and not HEX40.match(str(man.get("sha", ""))):
+                errors.append(f"{iid}: у отметки «проверено» нужен sha релиза или коммита main, на котором проверено (40 hex)")
     for it in items:
         for d in it.get("depends", []):
             if d not in ids:
@@ -120,6 +133,52 @@ def validate(data: dict) -> list[str]:
     return errors
 
 
+REQ_GATE = {"первый клиент": "first", "коммерческий запуск": "commercial", "полная концепция": "full"}
+REQ_RULE = "правило"
+
+
+def check_requirements(data: dict, path: str) -> list[str]:
+    """Сверка реестра требований (docs/REQUIREMENTS.md) с картой.
+
+    У каждой строки R последний столбец «Пункты карты»: id пунктов через запятую или «правило»
+    (сквозное ограничение без отдельной работы). Рубеж требования должен совпадать с самым поздним
+    рубежом его пунктов: требование выполнено к рубежу, когда выполнены все его пункты."""
+    errors: list[str] = []
+    gate_of = {it["id"]: it["gate"] for it in all_items(data)}
+    seen = 0
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not re.match(r"^\|\s*R\d+\s*\|", line):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            seen += 1
+            rid = cells[0]
+            if len(cells) < 8:
+                errors.append(f"{rid}: нет столбца «Пункты карты»")
+                continue
+            gate = REQ_GATE.get(cells[4])
+            if gate is None:
+                errors.append(f"{rid}: неизвестный рубеж «{cells[4]}»")
+                continue
+            refs = cells[-1]
+            if refs == REQ_RULE:
+                continue
+            ids = [x.strip() for x in refs.split(",") if x.strip()]
+            if not ids:
+                errors.append(f"{rid}: не указан пункт карты (или «{REQ_RULE}»)")
+                continue
+            bad = [x for x in ids if x not in gate_of]
+            if bad:
+                errors.append(f"{rid}: пункты {', '.join(bad)} не найдены в items.json")
+                continue
+            latest = max((gate_of[x] for x in ids), key=GATES.index)
+            if latest != gate:
+                errors.append(f"{rid}: рубеж требования «{cells[4]}», а самый поздний рубеж пунктов {', '.join(ids)}: «{GATE_RU[latest]}»")
+    if seen == 0:
+        errors.append(f"{path}: не найдено ни одной строки требования")
+    return errors
+
+
 # ---------------------------------------------------------------- статусы
 
 def _lvl(name: str) -> int:
@@ -127,29 +186,29 @@ def _lvl(name: str) -> int:
 
 
 def derive(item: dict, snap: dict) -> dict:
-    """Статус пункта по снимку. Возвращает level, source (код, вручную), warnings, open_prs."""
+    """Статус пункта по снимку. Возвращает level, source (код, вручную), warnings, open_prs.
+
+    PR пункта: номера из items.json и PR с явной строкой «Карта: <id>» (snap["marked"]). Упоминание
+    номера Issue в описании PR статус не двигает. «Выложено» требует известной версии на сервере;
+    cap ограничивает уровень выключенного или не подключенного кода (с причиной)."""
     warnings: list[str] = []
     kind = item["kind"]
     prs_all = snap.get("prs", {})
+    numbers = list(item.get("prs", []))
+    for n in snap.get("marked", {}).get(item["id"], []):
+        if n not in numbers:
+            numbers.append(n)
     linked = []
-    for n in item.get("prs", []):
+    for n in numbers:
         p = prs_all.get(str(n))
         if p is None:
             warnings.append(f"PR #{n} не найден в снимке")
             continue
         if p["state"] == "closed":
-            continue  # закрыт без слияния: не учитывается
+            continue  # закрыт без слияния или влит не в main: не учитывается
         linked.append((n, p))
     open_prs = [(n, p) for n, p in linked if p["state"] == "open"]
     merged = [(n, p) for n, p in linked if p["state"] == "merged"]
-    if not open_prs and not merged and item.get("auto_refs", True):
-        refs = snap.get("open_prs_by_issue", {})
-        seen = set()
-        for i in item.get("issues", []):
-            for n in refs.get(str(i), []):
-                if n not in seen and str(n) in prs_all:
-                    seen.add(n)
-                    open_prs.append((n, prs_all[str(n)]))
 
     level = "planned"
     if kind != "owner":
@@ -168,15 +227,29 @@ def derive(item: dict, snap: dict) -> dict:
                     level = "deployed"
                 elif any(f is None for f in flags):
                     warnings.append("нет данных, выложен ли код (версия на сервере не определена)")
+    cap = item.get("cap")
+    if cap and _lvl(level) > _lvl(cap["level"]):
+        level = cap["level"]
+        warnings.append("не выше «" + LEVEL_RU[cap["level"]] + "»: " + cap["reason"])
     source = "код"
     man = item.get("manual")
     if man:
         want = man["level"]
         if want == "verified":
-            if kind == "owner" or _lvl(level) >= _lvl("deployed"):
+            if kind == "owner":
                 level, source = "verified", "вручную"
+            elif _lvl(level) < _lvl("deployed"):
+                warnings.append(f"отметка «проверено» ({man['evidence']}) не применена: код пункта не выложен или выключен")
             else:
-                warnings.append(f"отметка «проверено» ({man['evidence']}) не применена: текущий код еще не выложен")
+                vsha = man.get("sha", "")
+                anc = snap.get("ancestors", {})
+                flags = [anc.get(p.get("merge_sha") or "", {}).get("v:" + vsha) for _, p in merged]
+                if all(f is True for f in flags):
+                    level, source = "verified", "вручную"
+                elif any(f is False for f in flags):
+                    warnings.append(f"отметка «проверено» устарела: после {vsha[:7]} в пункт влит новый код")
+                else:
+                    warnings.append("нет данных, относится ли отметка «проверено» к текущему коду")
         elif _lvl(want) > _lvl(level):
             level, source = want, "вручную"
     return {"level": level, "source": source, "warnings": warnings, "open_prs": [n for n, _ in open_prs]}
@@ -302,7 +375,7 @@ def render(data: dict, snap: dict, res: dict) -> str:
     dep = snap.get("deployed") or {}
     main_sha = snap.get("main_sha") or ""
     dep_sha = dep.get("sha") or ""
-    src = {"health": "по /health сервера", "deploy-run": "по последнему успешному выкату, /health недоступен"}.get(dep.get("source", ""), "нет данных")
+    src = {"health": "по /health сервера", "given": "задано при запуске (--deployed-sha)"}.get(dep.get("source", ""), "нет данных: /health недоступен, «выложено» не засчитывается")
     behind = snap.get("behind_by")
     out.append("### Что сейчас на сервере")
     out.append("")
@@ -414,7 +487,9 @@ class GitHub:
         self.calls = 0
 
     def get(self, path: str):
-        url = path if path.startswith("https://") else f"https://api.github.com/repos/{self.repo}/{path}"
+        if "://" in path:
+            raise ValueError("только относительные пути API GitHub")  # токен не уходит на чужие адреса
+        url = f"https://api.github.com/repos/{self.repo}/{path}"
         req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "echo-roadmap"})
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
@@ -457,38 +532,42 @@ def git_is_ancestor(a: str, b: str) -> bool | None:
 def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -> dict:
     snap: dict = {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
     snap["main_sha"] = gh.get("branches/main")["commit"]["sha"]
+    item_ids = {it["id"] for it in all_items(data)}
     pulls = gh.pages("pulls?state=all&sort=created&direction=desc")
     prs: dict = {}
-    refs: dict[str, list[int]] = {}
+    marked: dict[str, list[int]] = {}
     own_repo = gh.repo.lower()
     open_count = 0
     for p in pulls:
-        state = "merged" if p.get("merged_at") else p["state"]
+        base = ((p.get("base") or {}).get("ref") or "")
+        state = p["state"]
+        if p.get("merged_at"):
+            state = "merged" if base == "main" else "closed"  # влит в другую ветку: в main его нет
         head_repo = ((p.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
-        prs[str(p["number"])] = {"state": state, "draft": bool(p.get("draft")), "title": p.get("title", ""),
+        prs[str(p["number"])] = {"state": state, "draft": bool(p.get("draft")),
                                  "merge_sha": p.get("merge_commit_sha") if state == "merged" else None,
                                  "head_sha": (p.get("head") or {}).get("sha"), "fork": head_repo != own_repo}
         if state == "open":
             open_count += 1
-            if head_repo != own_repo:
-                continue  # PR из чужой копии не двигает статусы
-            for m in REF.finditer(f"{p.get('title', '')}\n{p.get('body') or ''}"):
-                refs.setdefault(m.group(1), [])
-                if p["number"] not in refs[m.group(1)]:
-                    refs[m.group(1)].append(p["number"])
+        if head_repo != own_repo or base != "main" or state == "closed":
+            continue  # разметку «Карта:» принимаем только у PR этого репозитория в main
+        for m in MARK.finditer(p.get("body") or ""):
+            for iid in re.split(r"\s*,\s*", m.group(1).strip()):
+                if iid in item_ids and p["number"] not in marked.setdefault(iid, []):
+                    marked[iid].append(p["number"])
     for n, p in prs.items():
         if p["state"] == "open" and not p["fork"] and p["head_sha"]:
             runs = gh.get(f"commits/{p['head_sha']}/check-runs?per_page=100").get("check_runs", [])
             if not runs:
                 p["checks"] = "none"
-            elif any(r.get("conclusion") in ("failure", "timed_out", "cancelled", "action_required") for r in runs):
+            elif any(r.get("conclusion") in ("failure", "timed_out", "cancelled", "action_required", "startup_failure") for r in runs):
                 p["checks"] = "failure"
-            elif all(r.get("status") == "completed" for r in runs):
+            elif all(r.get("status") == "completed" and r.get("conclusion") in OK_CHECKS for r in runs):
                 p["checks"] = "success"
             else:
                 p["checks"] = "pending"
     snap["prs"] = prs
-    snap["open_prs_by_issue"] = refs
+    snap["marked"] = marked
     snap["open_pr_count"] = open_count
     issues = gh.pages("issues?state=open")
     snap["open_issue_count"] = sum(1 for i in issues if "pull_request" not in i)
@@ -497,20 +576,21 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
         try:
             r = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=completed")
             wr = (r.get("workflow_runs") or [None])[0]
-            ok = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=success")
+            # системные обновления применяются только запуском по push (ручной check или status ничего не меняет)
+            extra = "&event=push" if wf == "sysupdate.yml" else ""
+            ok = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=success{extra}")
             okr = (ok.get("workflow_runs") or [None])[0]
         except urllib.error.HTTPError:
             wr = okr = None
         runs[wf] = None if not wr else {"id": wr["id"], "date": wr["created_at"], "conclusion": wr.get("conclusion"), "sha": wr["head_sha"]}
         runs[wf + ":success"] = None if not okr else {"id": okr["id"], "date": okr["created_at"], "conclusion": "success", "sha": okr["head_sha"]}
     snap["runs"] = runs
-    dep = deployed_sha if deployed_sha and HEX40.match(deployed_sha) else fetch_health(health_url)
-    if dep:
-        snap["deployed"] = {"sha": dep, "source": "health"}
-    elif runs.get("deploy.yml:success"):
-        snap["deployed"] = {"sha": runs["deploy.yml:success"]["sha"], "source": "deploy-run"}
+    # Версия релиза только с сервера: head_sha запуска выката не равен выкаченной версии (ручной ref, откат).
+    if deployed_sha and HEX40.match(deployed_sha):
+        snap["deployed"] = {"sha": deployed_sha, "source": "given"}
     else:
-        snap["deployed"] = {}
+        dep = fetch_health(health_url)
+        snap["deployed"] = {"sha": dep, "source": "health"} if dep else {}
     sys_ok = runs.get("sysupdate.yml:success")
     dsha = snap["deployed"].get("sha")
     ssha = sys_ok["sha"] if sys_ok else None
@@ -519,14 +599,21 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
             snap["behind_by"] = gh.get(f"compare/{dsha}...{snap['main_sha']}").get("ahead_by")
         except urllib.error.HTTPError:
             snap["behind_by"] = None
-    wanted = {str(n) for it in all_items(data) for n in it.get("prs", [])}
     anc: dict = {}
-    for n in wanted:
-        p = prs.get(n)
-        if not p or p["state"] != "merged" or not p["merge_sha"]:
-            continue
-        m = p["merge_sha"]
-        anc[m] = {"deployed": ancestor(gh, m, dsha), "sysupdate": ancestor(gh, m, ssha)}
+    for it in all_items(data):
+        nums = {str(n) for n in it.get("prs", [])} | {str(n) for n in marked.get(it["id"], [])}
+        vsha = (it.get("manual") or {}).get("sha")
+        for n in nums:
+            p = prs.get(n)
+            if not p or p["state"] != "merged" or not p["merge_sha"]:
+                continue
+            m = p["merge_sha"]
+            a = anc.setdefault(m, {})
+            if "deployed" not in a:
+                a["deployed"] = ancestor(gh, m, dsha)
+                a["sysupdate"] = ancestor(gh, m, ssha)
+            if vsha and "v:" + vsha not in a:
+                a["v:" + vsha] = ancestor(gh, m, vsha)
     snap["ancestors"] = anc
     return snap
 
@@ -556,7 +643,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--health-url", default=HEALTH_URL)
     ap.add_argument("--out", help="записать сводку в файл (иначе stdout)")
     ap.add_argument("--write-doc", help="заменить блок между метками в документе")
-    ap.add_argument("--check", action="store_true", help="только проверить структуру items.json")
+    ap.add_argument("--check", action="store_true", help="только проверить items.json и сверку с реестром требований")
+    ap.add_argument("--requirements", default="docs/REQUIREMENTS.md", help="реестр требований для --check")
     args = ap.parse_args(argv)
 
     data = load_items(args.items)
@@ -565,7 +653,11 @@ def main(argv: list[str] | None = None) -> int:
         print("Ошибки docs/roadmap/items.json:\n" + "\n".join(errors), file=sys.stderr)
         return 1
     if args.check:
-        print(f"items.json: {len(all_items(data))} пунктов, ошибок нет")
+        req_errors = check_requirements(data, args.requirements)
+        if req_errors:
+            print(f"Расхождения {args.requirements} и карты:\n" + "\n".join(req_errors), file=sys.stderr)
+            return 1
+        print(f"items.json: {len(all_items(data))} пунктов, ошибок нет; реестр требований сходится с картой")
         return 0
     if args.snapshot:
         with open(args.snapshot, encoding="utf-8") as f:

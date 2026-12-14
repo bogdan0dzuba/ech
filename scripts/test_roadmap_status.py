@@ -23,12 +23,12 @@ def item(iid, kind="app", gate="first", size=1, prs=(), issues=(), **kw):
 
 
 def data(*items):
-    return {"blocks": [{"id": "B1", "title": "Блок", "summary": "", "items": list(items)}]}
+    return {"status_issue": 316, "blocks": [{"id": "B1", "title": "Блок", "summary": "", "items": list(items)}]}
 
 
-def snap(prs=None, refs=None, anc=None):
+def snap(prs=None, marked=None, anc=None):
     return {"generated_at": "2026-12-14T09:00:00+00:00", "main_sha": SHA_B, "deployed": {"sha": SHA_A, "source": "health"},
-            "prs": prs or {}, "open_prs_by_issue": refs or {}, "ancestors": anc or {}, "runs": {}}
+            "prs": prs or {}, "marked": marked or {}, "ancestors": anc or {}, "runs": {}}
 
 
 def merged(sha):
@@ -51,14 +51,18 @@ class Derive(unittest.TestCase):
         s = snap(prs={"5": opened("success", draft=True)})
         self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "in_progress")
 
-    def test_open_pr_found_by_issue_reference(self):
-        s = snap(prs={"9": opened()}, refs={"77": [9]})
+    def test_open_pr_found_only_by_explicit_mark(self):
+        s = snap(prs={"9": opened()}, marked={"X": [9]})
         r = R.derive(item("X", issues=[77]), s)
         self.assertEqual((r["level"], r["open_prs"]), ("code_ready", [9]))
+        # тот же PR без разметки (упоминание Issue в описании) пункт не двигает
+        self.assertEqual(R.derive(item("X", issues=[77]), snap(prs={"9": opened()}))["level"], "planned")
 
-    def test_issue_reference_can_be_disabled(self):
-        s = snap(prs={"9": opened()}, refs={"77": [9]})
-        self.assertEqual(R.derive(item("X", issues=[77], auto_refs=False), s)["level"], "planned")
+    def test_cap_limits_disabled_code_with_reason(self):
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True}})
+        r = R.derive(item("X", prs=[5], cap={"level": "accepted", "reason": "таймер выключен"}), s)
+        self.assertEqual(r["level"], "accepted")
+        self.assertTrue(any("таймер выключен" in w for w in r["warnings"]))
 
     def test_merged_app_deployed_only_if_ancestor_of_release(self):
         s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "sysupdate": False}})
@@ -88,13 +92,27 @@ class Derive(unittest.TestCase):
         self.assertIn("не найден", R.derive(item("X", prs=[404]), snap())["warnings"][0])
 
     def test_verified_applies_only_on_deployed_code(self):
-        man = {"level": "verified", "evidence": "запуск 1"}
-        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True}})
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "v:" + SHA_A: True}})
         self.assertEqual(R.derive(item("X", prs=[5], manual=man), s)["level"], "verified")
         s = snap(prs={"5": merged("m1"), "6": merged("m2")}, anc={"m1": {"deployed": True}, "m2": {"deployed": False}})
         r = R.derive(item("X", prs=[5, 6], manual=man), s)
         self.assertEqual(r["level"], "accepted")
         self.assertTrue(any("не применена" in w for w in r["warnings"]))
+
+    def test_verified_goes_stale_after_new_code(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1"), "6": merged("m2")},
+                 anc={"m1": {"deployed": True, "v:" + SHA_A: True}, "m2": {"deployed": True, "v:" + SHA_A: False}})
+        r = R.derive(item("X", prs=[5, 6], manual=man), s)
+        self.assertEqual(r["level"], "deployed")
+        self.assertTrue(any("устарела" in w for w in r["warnings"]))
+
+    def test_verified_not_applied_when_disabled_by_cap(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "v:" + SHA_A: True}})
+        r = R.derive(item("X", prs=[5], manual=man, cap={"level": "accepted", "reason": "выключено"}), s)
+        self.assertEqual(r["level"], "accepted")
 
     def test_owner_status_only_manual(self):
         self.assertEqual(R.derive(item("X", kind="owner"), snap())["level"], "planned")
@@ -165,7 +183,7 @@ class Render(unittest.TestCase):
                 R.write_doc(p, "x")
 
     def test_snapshot_cli_roundtrip(self):
-        d = data(item("A", kind="ci", prs=[1]))
+        d = data(item("B1.1", kind="ci", prs=[1]))
         with tempfile.TemporaryDirectory() as t:
             ip, sp, op = (os.path.join(t, n) for n in ("i.json", "s.json", "o.md"))
             Path(ip).write_text(json.dumps(d), encoding="utf-8")
@@ -186,14 +204,114 @@ class Validate(unittest.TestCase):
         for frag in ("gate", "повтор id", "PR", "size", "Z не найдена", "доказательство"):
             self.assertIn(frag, errs)
 
+    def test_repository_requirements_match_map(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertEqual(R.check_requirements(d, str(ROOT / "docs/REQUIREMENTS.md")), [])
+
+    def test_requirements_gate_mismatch(self):
+        d = data(item("B1.1", gate="first"), item("B1.2", gate="commercial"))
+        head = "| ID | Требование | Источник | Блок | Рубеж | Задача / PR | Покрытие | Пункты карты |\n|---|---|---|---|---|---|---|---|\n"
+        rows = [
+            "| R01 | а | б | Б1 | первый клиент | - | код есть | B1.1 |",
+            "| R02 | а | б | Б1 | первый клиент | - | код есть | B1.1, B1.2 |",
+            "| R03 | а | б | Б1 | коммерческий запуск | - | код есть | B9.9 |",
+            "| R04 | а | б | Б1 | первый клиент | - | код есть | правило |",
+            "| R05 | а | б | Б1 | первый клиент | - | код есть |  |",
+            "| R06 | а | б | Б1 | первый клиент | - | код есть |",
+        ]
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.md")
+            Path(p).write_text(head + "\n".join(rows) + "\n", encoding="utf-8")
+            errs = R.check_requirements(d, p)
+        text = "\n".join(errs)
+        self.assertEqual(len(errs), 4, text)
+        self.assertIn("R02: рубеж требования", text)
+        self.assertIn("R03: пункты B9.9", text)
+        self.assertIn("R05: не указан", text)
+        self.assertIn("R06: нет столбца", text)
+
     def test_cycle_detected(self):
         d = data(item("A", depends=["B"]), item("B", depends=["A"]))
         self.assertTrue(any("цикл" in e for e in R.validate(d)))
 
-    def test_fork_pr_does_not_move_status(self):
-        # collect пропускает PR из чужих копий при разборе ссылок; здесь проверяем формат снимка
-        s = snap(prs={"9": dict(opened(), fork=True)}, refs={})
-        self.assertEqual(R.derive(item("X", issues=[77]), copy.deepcopy(s))["level"], "planned")
+    def test_status_issue_and_cap_validated(self):
+        d = data(item("A", cap={"level": "accepted"}), item("B1.x"))
+        d["status_issue"] = "316"
+        errs = "\n".join(R.validate(d))
+        self.assertIn("status_issue", errs)
+        self.assertIn("cap", errs)
+        self.assertIn("id должен", errs)
+
+    def test_verified_needs_sha(self):
+        d = data(item("B1.1", manual={"level": "verified", "evidence": "запуск"}))
+        self.assertTrue(any("sha" in e for e in R.validate(d)))
+
+
+class FakeGH:
+    """Подставной GitHub для collect: отвечает по префиксу пути и запоминает запросы."""
+    def __init__(self, pulls, runs=None):
+        self.repo = "o/r"
+        self.calls = []
+        self.pulls = pulls
+        self.runs = runs or {}
+
+    def get(self, path):
+        self.calls.append(path)
+        if path.startswith("branches/main"):
+            return {"commit": {"sha": SHA_B}}
+        if path.startswith("commits/"):
+            return {"check_runs": [{"status": "completed", "conclusion": "success"}]}
+        if path.startswith("actions/workflows/"):
+            return {"workflow_runs": self.runs.get(path.split("/")[2], [])}
+        if path.startswith("compare/"):
+            return {"status": "ahead", "ahead_by": 0}
+        raise AssertionError(path)
+
+    def pages(self, path, limit=10):
+        self.calls.append(path)
+        return self.pulls if path.startswith("pulls") else []
+
+
+def pr(n, body="", state="open", base="main", repo="o/r", merged_at=None, sha="c" * 40):
+    return {"number": n, "title": "t", "body": body, "state": state, "draft": False, "merged_at": merged_at,
+            "merge_commit_sha": sha, "base": {"ref": base}, "head": {"sha": "h" * 40, "repo": {"full_name": repo}}}
+
+
+class Collect(unittest.TestCase):
+    def run_collect(self, pulls, runs=None):
+        gh = FakeGH(pulls, runs)
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None  # /health недоступен
+        try:
+            return R.collect(data(item("B1.1", issues=[98]), item("B1.2")), gh, None, "x"), gh
+        finally:
+            R.fetch_health = orig
+
+    def test_issue_mention_does_not_mark_but_explicit_mark_does(self):
+        s, _ = self.run_collect([pr(1, "Refs #98, закрывает #98"), pr(2, "Что сделано\nКарта: B1.1, B1.2\n")])
+        self.assertEqual(s["marked"], {"B1.1": [2], "B1.2": [2]})
+
+    def test_fork_and_non_main_base_ignored(self):
+        s, _ = self.run_collect([pr(3, "Карта: B1.1", repo="evil/r"), pr(4, "Карта: B1.1", base="feature"),
+                                 pr(5, "Карта: B1.1", state="closed", base="feature", merged_at="2026-12-14")])
+        self.assertEqual(s["marked"], {})
+        self.assertEqual(s["prs"]["5"]["state"], "closed")
+
+    def test_without_health_release_is_unknown_not_last_deploy_run(self):
+        runs = {"deploy.yml": [{"id": 1, "created_at": "2026-12-14T00:00:00Z", "conclusion": "success", "head_sha": SHA_B}]}
+        s, _ = self.run_collect([pr(6, state="closed", merged_at="2026-12-14", sha=SHA_B)], runs)
+        self.assertEqual(s["deployed"], {})
+        d = data(item("B1.1", prs=[6]))
+        self.assertEqual(R.derive(d["blocks"][0]["items"][0], s)["level"], "accepted")
+
+    def test_sysupdate_counts_only_push_runs(self):
+        _, gh = self.run_collect([])
+        q = [c for c in gh.calls if c.startswith("actions/workflows/sysupdate.yml") and "status=success" in c]
+        self.assertTrue(q and all("event=push" in c for c in q))
+
+    def test_token_never_sent_to_absolute_url(self):
+        with self.assertRaises(ValueError):
+            R.GitHub("o/r", "t").get("https://evil.example/x")
 
 
 if __name__ == "__main__":

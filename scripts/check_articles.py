@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import datetime as dt
 import hashlib
 import html
@@ -191,8 +192,19 @@ def stems(words) -> list:
 
 
 def query_stemset(query: str, cfg: dict) -> frozenset:
-    drop = set(stems(norm_text(w) for w in COMMERCIAL_WORDS + list(cfg["query"].get("commercial_extra", []))))
-    drop |= set(stems(norm_text(w) for w in GEO_WORDS + list(cfg["query"].get("geo_extra", []))))
+    return _query_stemset(query, tuple(cfg["query"].get("commercial_extra", [])), tuple(cfg["query"].get("geo_extra", [])))
+
+
+@functools.lru_cache(maxsize=None)
+def _drop_stems(commercial_extra: tuple, geo_extra: tuple) -> frozenset:
+    drop = set(stems(norm_text(w) for w in COMMERCIAL_WORDS + list(commercial_extra)))
+    drop |= set(stems(norm_text(w) for w in GEO_WORDS + list(geo_extra)))
+    return frozenset(drop)
+
+
+@functools.lru_cache(maxsize=None)
+def _query_stemset(query: str, commercial_extra: tuple, geo_extra: tuple) -> frozenset:
+    drop = _drop_stems(commercial_extra, geo_extra)
     toks = [t for t in tokens(query) if t not in STOP_WORDS]
     return frozenset(s for s in stems(toks) if s not in drop)
 
@@ -679,7 +691,7 @@ def changed_files(base: str, repo: Path | None = None) -> set:
     """Добавленные, измененные и удаленные файлы content/ (переименование это удаление и добавление: исчезнувший
     файл цен или брифа меняет входные данные клиента). -z: имена с кириллицей не превращаются в «\\320...»."""
     res = subprocess.run(
-        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMD", f"{base}...HEAD", "--", "content"],
+        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMDT", f"{base}...HEAD", "--", "content"],
         cwd=repo or ROOT, capture_output=True, text=True, check=True)
     return {x for x in res.stdout.split("\0") if x}
 
@@ -690,7 +702,7 @@ def changed_files(base: str, repo: Path | None = None) -> set:
 # (бриф), конфликт запроса и цель обновления (план, страницы сайта, другие статьи), длина варианта (домен брифа).
 # Остальные проверки (источник старше 180 дней, ПДн, title) от входных данных не зависят и неизмененную статью не
 # трогают: старые статьи не ломают чужие PR (CONTENT-QUALITY, раздел 4, п. 5).
-INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length"}
+INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length", "variant-missing"}
 INPUT_PLAN_FILES = {"plan.tsv", "site-pages.tsv"}
 
 
@@ -703,8 +715,12 @@ def changed_inputs(cdir: Path, content: Path, changed: set, repo: Path | None = 
     """Измененные, добавленные или удаленные входные файлы клиента и общий файл порогов (если он менялся)."""
     prefix = rel_path(cdir, repo) + "/"
     own = sorted(x for x in changed if x.startswith(prefix) and "/" not in x[len(prefix):] and is_input_name(x[len(prefix):]))
+    # удаленная статья или вариант: у неизмененной статьи может остаться висячая цель `обновление <slug>` или пропасть
+    # вариант канала (приемка PR 389)
+    gone = sorted(x for x in changed if x.startswith(prefix) and x.endswith(".md")
+                  and re.match(r"\d{4}-\d{2}/", x[len(prefix):]) and not ((repo or ROOT) / x).exists())
     glob = rel_path(content / "quality.toml", repo)
-    return own + ([glob] if glob in changed else [])
+    return own + gone + ([glob] if glob in changed else [])
 
 
 def is_released(doc: Doc, today: dt.date) -> bool:
@@ -731,6 +747,7 @@ def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, c
     for v in c.variants:
         if v.rel not in targets_v:
             check_variant(v, c, cfg, found)
+    check_missing_variants(c, {a.rel for a in c.articles if a.rel not in targets_a}, found)
     released = {a.rel: is_released(a, today) for a in c.articles}
     for v in c.variants:
         parent = next((a for a in c.articles if a.path.parent == v.path.parent.parent and a.path.stem == v.meta.get("article")), None)

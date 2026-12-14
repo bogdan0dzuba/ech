@@ -659,6 +659,35 @@ class InputChange(Base):
         self.assertIn("refresh-needed", codes(f, "review"))
 
 
+    def test_deleted_article_leaves_dangling_update_target(self):
+        old = self.r.art("01-old.md", card(primary_query="аудит сайта старый", title="Аудит сайта старый: что проверить и сколько это стоит в 2026"), body="| a | b |\n|---|---|\n| 1 | 2 |\n\n" + words(55, 130))
+        self.r.art("02-new.md", card(primary_query="аудит сайта новый", decision="обновление old",
+                                     title="Аудит сайта новый: что проверить и сколько это стоит в 2026"), body="| a | b |\n|---|---|\n| 1 | 2 |\n\n" + words(77, 130))
+        self.assertEqual(codes(self.r.run()), [])
+        old.unlink()
+        f = self.run_changed(old)
+        self.assertEqual(codes(f), ["update-target"], ca.report(f))
+        self.assertIn("inputs-changed", codes(f, "review"))
+
+    def test_deleted_variant_leaves_missing_variant(self):
+        self.art.write_text(article(card(channels="site, tg"), self.PRICE_BODY), encoding="utf-8")
+        tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\n---\n" + VARIANT_TG)
+        self.assertEqual(codes(self.r.run()), [])
+        tg.unlink()
+        self.assertEqual(codes(self.run_changed(tg)), ["variant-missing"])
+
+    def test_deleted_non_article_file_is_not_an_input(self):
+        gone = self.r.content / "acme/2026-12/notes.txt"
+        self.assertEqual(codes(self.run_changed(gone)), [])
+        self.assertNotIn("inputs-changed", codes(self.run_changed(gone), "review"))
+
+    def test_query_stemset_cache_keeps_result_per_config(self):
+        a = ca.query_stemset("SEO продвижение сайта цена Москва", {"query": {}})
+        b = ca.query_stemset("SEO продвижение сайта цена Москва", {"query": {"commercial_extra": ["продвижение"]}})
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, ca.query_stemset("SEO продвижение сайта цена Москва", {"query": {}}))
+
+
 class ChangedFilesGit(unittest.TestCase):
     """changed_files видит удаление и переименование и не портит кириллицу в путях (-z)."""
 
@@ -688,6 +717,29 @@ class ChangedFilesGit(unittest.TestCase):
         finally:
             ca.ROOT = old
         self.assertEqual(got, {"content/acme/prices.md", "content/клиент/prices-1.md", "content/клиент/old-prices-1.md"})
+
+    def test_type_change_to_symlink_is_listed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-q", "-b", "main")
+        (self.root / "content/acme").mkdir(parents=True)
+        (self.root / "content/acme/prices.md").write_text("аудит 9 000 руб\n", encoding="utf-8")
+        (self.root / "content/acme/other.txt").write_text("аудит 10 000 руб\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.git("checkout", "-qb", "pr")
+        (self.root / "content/acme/prices.md").unlink()
+        (self.root / "content/acme/prices.md").symlink_to("other.txt")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "pr")
+        old = ca.ROOT
+        ca.ROOT = self.root
+        try:
+            got = ca.changed_files("main")
+        finally:
+            ca.ROOT = old
+        self.assertEqual(got, {"content/acme/prices.md"})
 
 
 class VariantLinkSchemes(Variants):

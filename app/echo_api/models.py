@@ -298,6 +298,14 @@ class Brief(Base):
     data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     updated_at: Mapped[datetime] = _ts(default=now)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    # Облачный бриф (Issue #96): владелец просмотрел версию с этим хешем (полный sha256 текста: 12 знаков
+    # подбираются) и когда
+    # последний раз выгружен файл. Хеш привязывает просмотр к версии: правка поля делает просмотр недействительным.
+    approved_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    exported_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    exported_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class SiteProbe(Base):

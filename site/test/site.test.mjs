@@ -191,7 +191,7 @@ test('кнопка «Уже есть кабинет?»: адрес кабине�
   assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
   assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
-  assert.match(js, /\/claim-token'\)/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 76)
+  assert.match(js, /\/claim-token'\)/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 82)
   assert.match(js, /app \+ '\/login#audit=' \+ t\b/); // фрагмент, не параметр запроса: на сервер не уходит
   assert.ok(!/login#audit=' \+ state\.key/.test(js)); // ключ отчета в адрес кабинета не попадает
   assert.ok(!/login\?[^']*audit/.test(js));

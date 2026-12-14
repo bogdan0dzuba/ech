@@ -691,7 +691,7 @@ class AuditReport(Base):
     lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | in_work | done (решает менеджер)
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
     claimed_at: Mapped[datetime | None] = _ts(nullable=True)
-    # одноразовый токен привязки к кабинету (решение 76): в базе только sha256, сам токен знает посетитель
+    # одноразовый токен привязки к кабинету (решение 82): в базе только sha256, сам токен знает посетитель
     claim_token_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     claim_token_expires_at: Mapped[datetime | None] = _ts(nullable=True)
 

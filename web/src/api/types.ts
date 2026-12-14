@@ -747,7 +747,7 @@ export interface WordPressAccess {
   /** https://хост[/путь], куда уходит пароль. */
   site_url: string | null;
   username: string | null;
-  /** У пользователя права «Редактор»: автоматическая сверка после сбоя связи. */
+  /** Право edit_others_posts без unfiltered_html: автоматическая сверка после сбоя связи. */
   can_reconcile: boolean;
   /** WordPress сам подтвердил, что это пароль приложения. */
   app_password_confirmed: boolean;

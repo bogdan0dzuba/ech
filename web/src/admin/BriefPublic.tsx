@@ -50,7 +50,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       if (kind === "export") setExported(r.text);
     } catch (e) {
       setError(briefPublicErrorText(e));
-      if (typeof e === "object" && e && "code" in e && (e as { code: unknown }).code === "stale") {
+      if (typeof e === "object" && e && "code" in e && ["stale", "deletion_pending"].includes(String((e as { code: unknown }).code))) {
         setView(null);
         q.reload();
       }

@@ -126,6 +126,15 @@ describe("панель владельца: просмотр и выгрузка"
     expect(approveClientBriefPublic).not.toHaveBeenCalled();
   });
 
+  it("заявка пришла, пока панель открыта: после 409 экран перечитывается и показывает баннер", async () => {
+    const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue({ ...base, deletion_pending: true });
+    const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("deletion_pending", 409));
+    open({ getClientBriefPublic, approveClientBriefPublic });
+    fireEvent.click(await screen.findByRole("button", { name: "Просмотрено" }));
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    expect(getClientBriefPublic).toHaveBeenCalledTimes(2);
+  });
+
   it("без заявки баннера нет", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(base) });
     await screen.findByRole("button", { name: "Просмотрено" });

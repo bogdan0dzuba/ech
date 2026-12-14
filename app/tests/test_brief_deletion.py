@@ -99,11 +99,59 @@ def test_withdrawn_request_reopens(web, db, gw, monkeypatch):
     assert admin.post(url(cid, "/export"), json={"sha": sha}, headers=H).status_code == 200
 
 
-def test_other_clients_request_does_not_close_this_client(web, db, gw, monkeypatch):
-    """Заявка привязана к client_id: бриф клиента без заявки выгружается."""
+def test_done_request_keeps_it_closed(web, db, gw, monkeypatch):
+    """Исполнение идет по шагам: пока строка клиента с брифом есть, done не открывает выгрузку (приемка PR 369)."""
     admin, petr, cid = admin_and_client(web, gw, monkeypatch)
     sha = ready(admin, petr, cid)
-    db.add(DeletionRequest(client_id=None, client_ref="other-client", status="new"))
+    db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="done"))
+    db.commit()
+    assert admin.get(url(cid)).json()["deletion_pending"] is True
+    assert_closed(admin, cid, sha)
+
+
+def test_other_clients_request_does_not_close_this_client(web, db, gw, monkeypatch):
+    """Заявка привязана к client_id: бриф клиента без заявки выгружается (в том числе при заявке другого клиента)."""
+    from echo_api.models import Client
+
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    sha = ready(admin, petr, cid)
+    other = Client(name="Другой клиент", slug="drugoy-klient")
+    db.add(other)
+    db.flush()
+    db.add(DeletionRequest(client_id=other.id, client_ref=str(other.id), status="new"))
+    db.add(DeletionRequest(client_id=None, client_ref="gone-client", status="done"))
     db.commit()
     assert admin.get(url(cid)).json()["deletion_pending"] is False
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
+
+
+def test_request_submitted_during_export_waits_for_it(web, db, gw, monkeypatch):
+    """Гонка «проверили, заявка пришла, выгрузили» (приемка PR 369): выгрузка держит строку клиента FOR SHARE,
+    подача заявки (client FOR UPDATE) ждет ее конца; заявка проходит после выгрузки, следующая выгрузка закрыта."""
+    import threading
+
+    from echo_api import brief as brief_svc
+
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    sha = ready(admin, petr, cid)
+    orig = brief_svc._check_ready
+    seen = {}
+
+    def hook(dbs, row, s):
+        def submit():
+            seen["status"] = petr.post(DEL, json={"confirm": "удалить"}, headers=H).status_code
+
+        t = threading.Thread(target=submit)
+        t.start()
+        t.join(1.5)
+        seen["finished_during_export"] = not t.is_alive()
+        seen["thread"] = t
+        return orig(dbs, row, s)
+
+    assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
+    monkeypatch.setattr(brief_svc, "_check_ready", hook)
+    r = admin.post(url(cid, "/export"), json={"sha": sha}, headers=H)
+    seen["thread"].join(10)
+    assert r.status_code == 200
+    assert seen["finished_during_export"] is False and seen["status"] == 201
+    assert_closed(admin, cid, sha)

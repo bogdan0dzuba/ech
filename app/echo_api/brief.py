@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import pii
-from echo_api.models import Brief, DeletionRequest, Site, now
+from echo_api.models import Brief, Client, DeletionRequest, Site, now
 
 FIELDS = (
     "company",
@@ -198,16 +198,18 @@ def cloud_findings(data: dict) -> list[dict]:
 
 
 def deletion_pending(db: Session, client_id) -> bool:
-    """У клиента действующая заявка на удаление данных (new или approved, решение 79): облачный бриф не выгружается
-    за пределы России. Отозванная (withdrawn) и отклоненная (declined) заявки выгрузку не закрывают."""
+    """У клиента действующая заявка на удаление данных (new, approved или done, решение 79): облачный бриф не
+    выгружается за пределы России. Отозванная (withdrawn) и отклоненная (declined) заявки выгрузку не закрывают.
+    done закрывает: исполнение идет по шагам, строка клиента с брифом может еще существовать."""
+    closing = ("new", "approved", "done")
     return db.scalar(select(DeletionRequest.id).where(DeletionRequest.client_id == client_id,
-                                                      DeletionRequest.status.in_(("new", "approved")))) is not None
+                                                      DeletionRequest.status.in_(closing))) is not None
 
 
 def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
     """Что получит ИИ-автор. ready: заполнены обязательные поля и автопроверка ничего не нашла.
     approved: владелец просмотрел именно эту версию (approved_sha совпадает с текущей).
-    deletion_pending: есть действующая заявка на удаление, просмотр и выгрузка закрыты (409 deletion_pending)."""
+    deletion_pending: есть действующая или исполненная заявка на удаление, просмотр и выгрузка закрыты (409)."""
     row = row if row is not None else db.get(Brief, client_id)
     data = row.data if row else {}
     text = public_text(data, site_domain(db, client_id))
@@ -230,6 +232,9 @@ def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
 
 
 def _locked(db: Session, client_id) -> Brief:
+    # Строка клиента FOR SHARE до проверки заявки: подача заявки берет ее FOR UPDATE (deletion_routes.create),
+    # поэтому заявка и выгрузка идут по очереди, а не «проверили, заявка пришла, выгрузили» (приемка PR 369).
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True))
     row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update())
     if row is None:
         raise BriefError("no_brief")

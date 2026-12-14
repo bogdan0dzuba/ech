@@ -16,7 +16,7 @@
   python3 -I scripts/check_articles.py                 все статьи в content/
   python3 -I scripts/check_articles.py --base origin/main   только файлы, измененные относительно main
   python3 -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base origin/main
-                                                       закрытый репозиторий содержимого клиентов (решение 85,
+                                                       закрытый репозиторий содержимого клиентов (решение 84,
                                                        docs/CONTENT-REPO.md): правила и пороги из ech по SHA
 Код выхода 1, если есть блокирующие нарушения. Список для проверяющего (не блок) печатается
 отдельно и пишется в $GITHUB_STEP_SUMMARY.

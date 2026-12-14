@@ -21,6 +21,7 @@ from echo_api import (
     deletion_routes,
     email_routes,
     finance_routes,
+    mfa_routes,
     notify_routes,
     publishing_routes,
     site_health_routes,
@@ -105,6 +106,7 @@ app.include_router(webmaster_routes.router)
 app.include_router(site_health_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
+app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
 app.include_router(admin_routes.router)
 app.include_router(support_routes.router)
 app.include_router(team_routes.router)

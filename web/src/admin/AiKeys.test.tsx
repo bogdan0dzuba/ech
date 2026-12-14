@@ -222,23 +222,36 @@ describe("экран «Ключи ИИ»", () => {
     expect(screen.getByText("Ничего не изменено.")).toBeTruthy();
   });
 
-  it("reauth_required на сохранении показывает кнопку входа, которая ведет в существующий вход", async () => {
-    const api = makeApi();
+  it("reauth_required на сохранении: плашка с полем кода, код открывает изменения без нового входа", async () => {
+    const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: FUTURE(), recovery_left: 10 });
+    const api = makeApi({ totpVerify });
     api.updateAiKey.mockRejectedValue(new ApiRequestError("reauth_required", 403));
     await show(api);
-    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Изменить «Шлюз ИИ»" }));
     await userEvent.type(screen.getByLabelText("Модель"), "-2");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и проверить" }));
-    await screen.findByText("Для изменения ключей войдите заново.");
-    await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?x=1"));
+    await screen.findByText("Для изменения ключей подтвердите вход кодом из приложения.");
+    await userEvent.type(screen.getByLabelText("Код из приложения"), "123 456");
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    await waitFor(() => expect(totpVerify).toHaveBeenCalledWith("123456"));
+    await waitFor(() => expect(screen.queryByText("Для изменения ключей подтвердите вход кодом из приложения.")).toBeNull());
+    expect(assign).not.toHaveBeenCalled();
   });
 
-  it("fresh_until пуст: плашка с кнопкой входа сразу", async () => {
+  it("fresh_until пуст: плашка с полем кода сразу", async () => {
     await show(makeApi({}, [k1], null));
-    expect(screen.getByText("Для изменения ключей войдите заново.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Войти заново" })).toBeTruthy();
+    expect(screen.getByText("Для изменения ключей подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
+  });
+
+  it("неверный код: понятный текст с числом попыток, плашка остается", async () => {
+    const totpVerify = vi.fn().mockRejectedValue(new ApiRequestError("bad_code", 400, { attempts_left: 3 }));
+    await show(makeApi({ totpVerify }, [k1], null));
+    await userEvent.type(screen.getByLabelText("Код из приложения"), "000000");
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    expect(await screen.findByText("Код не подошел. Осталось 3 попытки до блокировки на 15 минут.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("bad_code");
   });
 
   it("ошибка проверки шлюза выводится по-русски, а не кодом", async () => {

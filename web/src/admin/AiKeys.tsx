@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import { beginLogin } from "../auth/login";
 import type { AiKey } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
@@ -22,6 +21,7 @@ import {
   type FormErrors,
   type FormValues,
 } from "./aiKeys";
+import { TotpReauth } from "./Totp";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
@@ -178,7 +178,6 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [items, setItems] = useState<AiKey[]>([]);
   const [reauth, setReauth] = useState(false);
-  const [reauthError, setReauthError] = useState<string | null>(null);
   const [models, setModels] = useState<Record<string, string[]>>({});
   const [editId, setEditId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -298,15 +297,6 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
     }
   }
 
-  const relogin = async () => {
-    setReauthError(null);
-    try {
-      await beginLogin(api);
-    } catch (e) {
-      setReauthError(aiKeyErrorText(e));
-    }
-  };
-
   const openEdit = (id: string, loadModels = false) => {
     if (loadModels && !models[id]) void runCheck(id, false, true);
     setEditId(id);
@@ -359,17 +349,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
     <div className="stack-lg">
       {head}
       {!canEdit && <Banner kind="info">Менять ключи может только суперадмин.</Banner>}
-      {canEdit && reauth && (
-        <Banner kind="admin">
-          <b>{REAUTH_TEXT}</b> Для безопасности менять ключи можно только сразу после входа. После входа вернитесь в этот раздел.
-          <span className="row" style={{ marginTop: 10 }}>
-            <button className="btn admin sm" onClick={() => void relogin()}>
-              Войти заново
-            </button>
-          </span>
-          {reauthError && <span className="error-text">{reauthError}</span>}
-        </Banner>
-      )}
+      {canEdit && reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => setReauth(false)} />}
       {notice && <Banner kind={notice.kind}>{notice.text}</Banner>}
 
       {items.length === 0 ? (

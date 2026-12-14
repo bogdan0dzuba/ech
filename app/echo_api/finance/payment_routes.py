@@ -37,7 +37,7 @@ _CONTROL_LINE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
-    """Изменение денег и статусов: свежий вход не старше 10 минут (как у ролей и выписок, ADMIN.md правило 5)."""
+    """Изменение денег и статусов: свежий код TOTP не старше 10 минут (как у ролей и выписок, ADMIN.md правило 5)."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin

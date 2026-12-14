@@ -56,3 +56,24 @@ def count(db, model):
     return db.scalar(select(func.count()).select_from(model))
 
 
+
+
+def seal_baseline(db, client_id):
+    """Запечатанный исходный срез клиента (Issue #377): все источники «недоступны». Публикатор без него не берет
+    первую публикацию на сайт, поэтому тесты публикатора ставят его заранее."""
+    from echo_api import site_baseline as sb
+    from echo_api.models import Site, SiteBaseline, SiteBaselineItem, now
+
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    row = SiteBaseline(client_id=client_id, site_url=sb.norm_url(site.url), control_reason="single_page_site")
+    db.add(row)
+    db.flush()
+    for source in sb.REQUIRED_SOURCES:
+        origin = sb.PROJECTION_ORIGIN[source]
+        db.add(SiteBaselineItem(baseline_id=row.id, client_id=client_id, source=source, origin=origin,
+                                status="unavailable", reason="site_new", subject="x", method="manual",
+                                captured_at=now()))
+    db.flush()
+    row.sealed_at, row.sealed_role = now(), "admin"
+    db.commit()
+    return row.id

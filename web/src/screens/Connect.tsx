@@ -9,6 +9,7 @@ import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { errorText, sourceErrorText } from "../errors";
 import { WebmasterVerify } from "./WebmasterVerify";
+import { WordPressAccess } from "./WordPressAccess";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
@@ -578,7 +579,14 @@ function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext:
         Доступ к сайту для публикации
       </h2>
       <p className="muted">
-        Чтобы публиковать утвержденные вами статьи, нам нужен доступ к блогу сайта. <b>Пароли сюда не вводятся</b>: инструкция покажет, как выдать ограниченный доступ в самой системе сайта.
+        Чтобы публиковать утвержденные вами статьи, нам нужен доступ к блогу сайта.{" "}
+        {engine === "wordpress" ? (
+          <>Для WordPress вы выдаете отдельный пароль приложения, он хранится у нас в зашифрованном виде.</>
+        ) : (
+          <>
+            <b>Пароли сюда не вводятся</b>: инструкция покажет, как выдать ограниченный доступ в самой системе сайта.
+          </>
+        )}
       </p>
       {engine && engine !== "unknown" && engine !== "other" && (
         <p className="small">
@@ -610,7 +618,7 @@ function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext:
           , подскажем, как выдать доступ.
         </Banner>
       )}
-      <p className="hint">Кабинет пока не проверяет, выдан ли доступ: этот шаг отмечается у нас вручную.</p>
+      {engine === "wordpress" ? <WordPressAccess /> : <p className="hint">Кабинет пока не проверяет, выдан ли доступ: этот шаг отмечается у нас вручную.</p>}
       <div className="row">
         <button className="btn primary" onClick={onNext}>
           Понятно, дальше

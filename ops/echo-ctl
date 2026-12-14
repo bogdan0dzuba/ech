@@ -43,7 +43,7 @@ CONTENT_ID=58420
 SUBUID_FILE=/etc/subuid
 SUBGID_FILE=/etc/subgid
 NSSWITCH_FILE=/etc/nsswitch.conf
-# Статьи внешних клиентов из закрытого репозитория ech-content (решение 85, Issue 348): каталоги $EXT/<коммит> пишет echo-deploy
+# Статьи внешних клиентов из закрытого репозитория ech-content (решение 83, Issue 348): каталоги $EXT/<коммит> пишет echo-deploy
 # (workflow content-deliver.yml), root их содержимому не доверяет (тот же snapshot_content, что у релиза). Каталог $EXT: владелец
 # echo-deploy, группа CONTENT_ID (число без записи в group), 2750: читает только идентификатор копирования (его основная группа),
 # прочие локальные пользователи (caddy, postgres, служба API) не проходят даже по известному из журнала SHA; setgid передает группу
@@ -209,7 +209,7 @@ content_clients_check() {  # content_clients_check DIR release|ext
     if [[ " $PUBLIC_CLIENTS " == *" $c "* ]]; then
       [[ $2 == release ]] || die "content-ext: в каталоге публичный клиент $c (его статьи импортирует только релиз, content-import)"
     else
-      [[ $2 == ext ]] || die "content релиза: клиент $c не публичный (решение 85: статьи внешних клиентов только из ech-content, content-import-ext)"
+      [[ $2 == ext ]] || die "content релиза: клиент $c не публичный (решение 83: статьи внешних клиентов только из ech-content, content-import-ext)"
     fi
   done <<< "$entries"
 }

@@ -1,4 +1,4 @@
-"""Упаковка статей ech-content для сервера и workflow доставки (решение 85, Issue 348)."""
+"""Упаковка статей ech-content для сервера и workflow доставки (решение 83, Issue 348)."""
 import io
 import os
 import re

@@ -1,6 +1,6 @@
 # Подключение клиента: сценарии и автоматизация
 
-Обновлено: 14.12.2026, Claude. Issue #338 (Refs), поручение владельца 14.12.2026 (Issue #332, пункт 3). Дополняет docs/CABINET.md (экраны и API), docs/oauth-yandex.md и docs/oauth-google.md (доступы), web/src/guides/ (тексты инструкций).
+Обновлено: 14.12.2026, Claude. Issue #338 (Refs), поручение владельца 14.12.2026 (Issue #332, пункт 3). Дополняет docs/CABINET.md (экраны и API), docs/oauth-yandex.md и docs/oauth-google.md (доступы; второй придет с PR #339), web/src/guides/ (тексты инструкций).
 
 ## Принципы
 

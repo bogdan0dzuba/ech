@@ -526,3 +526,31 @@ def test_names_behind_exceptions_found_by_skeleton(text):
 
 def test_brand_next_to_surname_is_not_a_name():
     assert pii.kinds("PHPшник Смирнов") == []
+
+
+# ---------- последняя дельта PR 311 (5ab68be) ----------
+
+@pytest.mark.parametrize("text", [
+    "Мастер Қсения Смирнова", "Мастер Єлена Смирнова", "Мастер Иғорь Смирнов", "Мастер Ниқита Смирнов",
+    "Мастер Оқсана Смирнова", "Мастер Үльяна Смирнова",
+])
+def test_national_lookalike_letters_do_not_hide_name(text):
+    """П1: национальные буквы не двойники в слове, но в скелете имени заменяются русскими."""
+    assert "ФИО" in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", ["Мастер AHHA Смирнова", "Мастер OKCAHA Смирнова", "Мастер APTEM Смирнов"])
+def test_whole_word_of_lookalikes_next_to_surname(text):
+    """П2: слово целиком из прописных латинских двойников."""
+    assert "ФИО" in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", ["ИП ИВАНОВ ИВАН", "ИП MAкаров Иван", "ИП CEргеев Петр"])
+def test_sole_trader_found_in_name_free_field(text):
+    """П3: «ИП Фамилия Имя» ищется и по прописным, и по скелету, в том числе в поле компании."""
+    assert "ФИО" in pii.kinds(text, names=False)
+
+
+@pytest.mark.parametrize("text", ["Филиал Київ", "Ақтөбе", "Магазин EXPO", "Мастер Ян Смирнов"])
+def test_final_delta_no_new_false_findings(text):
+    assert pii.kinds(text) == []

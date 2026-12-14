@@ -68,6 +68,9 @@ _CYR_LETTER = re.compile(rf"[{_RU}{_NATIONAL}]")
 _RUNS = re.compile(rf"[{_RU}{_NATIONAL}]+|[^{_RU}{_NATIONAL}]+")
 _LOOK = frozenset("ABCEHKMOPTXYaceopxy")
 _TO_RU = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУасеорху")
+# Национальные буквы, похожие на русские: в слове не двойники (mixed_alphabet), но в скелете имени заменяются русскими.
+_NAT_TO_RU = str.maketrans("ҚқҢңҒғҐґҮүҰұЎўЄєӨө", "ККННГГГГУУУУУУЕЕОО")
+_ASCII_LOOK_UP = re.compile(r"[ABCEHKMOPTXY]{3,}")
 _UNIT_SIGNS = frozenset("\u2126\u03a9\u00b5\u03bc")
 _NON_LETTER = re.compile(r"[^\W\d_]+")
 
@@ -116,7 +119,7 @@ RULES = (
     ("ИНН", INN_LOOSE_RE),
     ("смешение букв", MIXED_ALPHABET_RE),
 )
-_NAME_RULES = (PATRONYMIC_RE, INITIALS_RE, INTRO_RE, NAME_RE)
+_NAME_RULES = (PATRONYMIC_RE, INITIALS_RE, INTRO_RE, NAME_RE, SOLE_TRADER_RE)
 # Невидимые и форматирующие знаки: категории Cc (кроме перевода строки и табуляции), Cf (в том числе знаки-теги
 # U+E0000-E007F, U+200B-200F, U+202A-202E, U+2060-2064), Co, Cn, Cs; селекторы вариантов и пустышки хангыля/брайля.
 # Белый список по категориям надежнее перечня знаков: перечень невидимого в Юникоде растет.
@@ -185,10 +188,12 @@ def _name_skeleton(text: str) -> str:
     «MAрия», «ОльгA», «CEргей», которые проходят исключения в mixed_alphabet."""
     def fix(m):
         word = m.group(0)
-        if not _CYR_LETTER.search(word):
+        # слово целиком из прописных ASCII-двойников («AHHA», «OKCAHA») тоже переводится
+        if not _CYR_LETTER.search(word) and not _ASCII_LOOK_UP.fullmatch(word):
             return word
-        word = word.translate(_TO_RU)
-        return word.capitalize() if word[:1].isupper() else word
+        word = word.translate(_TO_RU).translate(_NAT_TO_RU)
+        # короткое слово из прописных («ИП») оставляем: его ждет правило «ИП Фамилия Имя»
+        return word.capitalize() if word[:1].isupper() and not (len(word) < 3 and word.isupper()) else word
     return _NON_LETTER.sub(fix, text)
 
 

@@ -1,4 +1,4 @@
-"""Блог клиента на поддомене в кабинете (Issue #323, решение 85): настройки, подтверждение владения, выгрузка.
+"""Блог клиента на поддомене в кабинете (Issue #323, решение 86): настройки, подтверждение владения, выгрузка.
 DNS подменен: сети нет. Живую проверку у резолверов делает отдельный запуск (docs/CLIENT-BLOG.md)."""
 import json
 import uuid
@@ -425,11 +425,13 @@ def make_ready_blog(db, slug="kuhni", site="https://kuhni.ru", host="blog.kuhni.
 
 
 def test_export_ready_has_only_public_fields(db):
+    from helpers import seal_baseline
     from test_publisher import FakeClock, Source, new_article, publisher
 
     from echo_api.publishing.channels import BlogChannel
 
     cid = make_ready_blog(db)
+    seal_baseline(db, cid)  # без исходного среза публикатор не берет первую публикацию на сайт (Issue #377)
     aid = new_article(db, cid, publish_after=now() - timedelta(days=1))
     new_article(db, cid, slug="drugaya", body="x", publish_after=now() + timedelta(days=5))  # не вышла
     publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock(now())).run_once()

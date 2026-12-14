@@ -415,7 +415,7 @@ def test_pii_search_is_linear_on_long_words():
     assert time.perf_counter() - start < 1.5
     for found in ("ivan@firma.ru", "ivan (at) mail.ru", "ivan собака mail точка ru"):
         assert pii.has_email(found), found
-    assert pii.has_email("@" * 30)  # слишком много «@»: находка без разбора
+    assert not pii.has_email("@" * 30)  # предела на число «@» нет: одни «@» без адреса не находка
 
 
 @pytest.mark.parametrize("text", [
@@ -438,3 +438,37 @@ def test_client_text_is_not_rewritten_by_nfkc():
 def test_competitors_field_skips_name_dictionary():
     findings = brief_svc.cloud_findings({"competitors": "Иван Петров, частный мастер"})
     assert findings == []  # осознанно: названия и частные мастера в списке конкурентов под просмотром владельца
+
+
+# ---------- третья приемка PR 311 (4680bb2) ----------
+
+@pytest.mark.parametrize("text", [
+    "Директор Aнна Петрова", "Директор Ольгa Петрова", "Мастер Eлена Смирнова", "Пeтр Сидоров",  # латиница
+    "Петрοв Иван", "Οльга Петрова",  # греческие омикроны рядом с русскими буквами
+])
+def test_lookalike_letters_at_word_edges_found(text):
+    assert "смешение букв" in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", ["ЭкоLife", "ТехноPro", "Внедрение СRM", "Wi-Fi и iPhone-ремонт", "Мастер a b"])
+def test_brands_with_latin_part_not_found(text):
+    assert pii.kinds(text) == []
+
+
+def test_many_separators_are_not_email():
+    """Р3: описание груминга с «собака» 40 раз, английский текст с «at» и ники «@salon» не блокируют выгрузку."""
+    many = ("Каждая собака уникальна. " * 40, "Meet us at home. " * 40, " @salon" * 40, "собака " * 800 + "at " * 800)
+    for text in many:
+        assert pii.kinds(text) == [], text[:30]
+    assert pii.has_email("x@y.ru " + "собака " * 100)  # настоящий адрес находится и среди разделителей
+
+
+@pytest.mark.parametrize("text", [
+    "ivan@mail。ru", "ivan\u2009@mail.ru", "ivan [at] mail [dot] ru", "ivan at mail dot ru", "ivan (at) mail (dot) ru",
+])
+def test_obfuscated_email_found(text):
+    assert pii.kinds(text) == ["email"]
+
+
+def test_mongolian_variation_selector_removed():
+    assert pii.strip_invisible("a\u180fb") == "ab"

@@ -52,9 +52,15 @@ PHONE_LOOSE_RE = re.compile(r"(?<![\w.])(?:(?:\+7|8)[\s\-.]*)?\(?\d{3}\)?[\s\-.]
 # «ИП Иванов Иван»: ФИО предпринимателя это ПДн (docs/ARCHITECTURE.md), ловится и там, где имена из словаря не ищем.
 SOLE_TRADER_RE = re.compile(rf"\b(?:ИП|индивидуальный предприниматель)[ \t]+{_CAP}[ \t]+{_CAP}\b")
 INN_LOOSE_RE = re.compile(r"\bинн\b[\s:№]*(?:\d[ \t]*){10,12}", re.IGNORECASE)
-# Латинская буква, похожая на русскую, внутри русского слова («Пeтр» с латинской e): так обходят словарь имен.
-# Бренды вроде «ЭкоLife» и «ТехноPro» сюда не попадают: там латинская часть не зажата между русскими буквами.
-MIXED_ALPHABET_RE = re.compile(r"(?<=[А-Яа-яЁё])[ABCEHKMOPTXYaceopxy](?=[А-Яа-яЁё])")
+# Латинская буква, похожая на русскую, на стыке с русскими буквами («Пeтр», «Aнна», «Ольгa» с латинскими e, A, a), и
+# любая греческая буква рядом с русской («Οльга» с омикроном): так обходят словарь имен. Латинская буква, у которой
+# с одной стороны русская буква, а с другой латинская, не находка: бренды «ЭкоLife», «ТехноPro», «СRM» проходят.
+_CYR = "А-Яа-яЁё"
+_LOOK = "ABCEHKMOPTXYaceopxy"
+_GREEK = "\u0370-\u03ff\u1f00-\u1fff"
+MIXED_ALPHABET_RE = re.compile(
+    rf"(?<=[{_CYR}])[{_LOOK}](?![A-Za-z])|(?<![A-Za-z])[{_LOOK}](?=[{_CYR}])|(?<=[{_CYR}])[{_GREEK}]|[{_GREEK}](?=[{_CYR}])"
+)
 
 RULES = (
     ("email", EMAIL_RE),
@@ -85,7 +91,7 @@ def _is_invisible(ch: str) -> bool:
         return False
     cp = ord(ch)
     return (unicodedata.category(ch)[0] in ("C",) or ch in _EXTRA_INVISIBLE or 0xFE00 <= cp <= 0xFE0F
-            or 0xE0100 <= cp <= 0xE01EF or 0x180B <= cp <= 0x180D)
+            or 0xE0100 <= cp <= 0xE01EF or 0x180B <= cp <= 0x180F)
 
 
 _LINE_BREAKS = re.compile(r"\r\n|[\r\x85\u2028\u2029]")
@@ -108,27 +114,26 @@ def normalize(text: str) -> str:
 
 _AT = re.compile(r"@|\(at\)|\[at\]|\{at\}|собака|\bat\b", re.IGNORECASE)
 _LOCAL = re.compile(r"[\w.+-]")
-_DOMAIN_STRICT = re.compile(r"[\w-]{1,63}(?:\.[\w-]{1,63}){1,6}")
-_DOMAIN_WORDY = re.compile(r"[\w-]{1,63}(?:(?:\.|[ \t]*(?:\(dot\)|точка)[ \t]*)[\w-]{1,63}){1,6}", re.IGNORECASE)
-MAX_AT = 20
+_DOMAIN_STRICT = re.compile(r"[\w-]{1,63}(?:[.\u3002][\w-]{1,63}){1,6}")
+_DOT_WORDS = r"\(dot\)|\[dot\]|\{dot\}|\bdot\b|точка"
+_DOMAIN_WORDY = re.compile(
+    rf"[\w-]{{1,63}}(?:(?:[.\u3002]|[ \t]*(?:{_DOT_WORDS})[ \t]*)[\w-]{{1,63}}){{1,6}}", re.IGNORECASE
+)
 
 
 def has_email(text: str) -> bool:
     """Почта, в том числе «ivan(at)mail.ru» и «ivan собака mail точка ru». Без вложенных повторов: время линейно
     (поиск `[\\w.+-]+@` по длинному слову квадратичен: 40 000 знаков держали процесс API несколько секунд).
-    Столько «@» и слов-разделителей в брифе не бывает: больше MAX_AT считается находкой."""
-    count = 0
+    Предела на число разделителей нет: каждое совпадение проверяется ограниченными повторами, а слово «собака» или «at»
+    без адреса справа находкой не считается."""
     for m in _AT.finditer(text):
-        count += 1
-        if count > MAX_AT:
-            return True
         i = m.start()
-        while i > 0 and text[i - 1] in " \t" and m.group(0) != "@" and m.start() - i < 3:
+        while i > 0 and text[i - 1] in " \t" and m.start() - i < 3:
             i -= 1
         if i == 0 or not _LOCAL.match(text[i - 1]):
             continue
         j = m.end()
-        while j < len(text) and text[j] in " \t" and m.group(0) != "@" and j - m.end() < 3:
+        while j < len(text) and text[j] in " \t" and j - m.end() < 3:
             j += 1
         if m.group(0) == "@":
             if _DOMAIN_STRICT.match(text, j):

@@ -38,7 +38,7 @@ class WordPressChannel:
     def __init__(self, adapter, site_url: str, *, auto_reconcile: bool = True):
         """adapter: WordPressAdapter(creds, marker_secret=<ECHO_MARKER_SECRET>).
         auto_reconcile=False у пароля с правами «Автор» (нет edit_others_posts): адаптер сверку отклонит, поэтому спорный
-        unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 75)."""
+        unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 76)."""
         self._adapter = adapter
         self._host = (urlsplit(site_url).hostname or "").lower()
         self.auto_reconcile = bool(auto_reconcile)

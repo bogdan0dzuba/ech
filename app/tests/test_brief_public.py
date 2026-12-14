@@ -497,3 +497,32 @@ def test_brands_and_units_not_mixed_alphabet(text):
 @pytest.mark.parametrize("text", ["ivan@mail dot ru", "ivan@mail[dot]ru", "ivan@mail。ru", "ivan @ mail.ru"])
 def test_email_with_at_sign_and_word_dots(text):
     assert pii.kinds(text) == ["email"]
+
+
+# ---------- дельта-приемка PR 311 (697ffe9) ----------
+
+@pytest.mark.parametrize(
+    "text", ["м²", "цена за м² и м³", "100 км²", "½года", "Ⅳквартал", "Київ", "Україна", "Қазақстан"]
+)
+def test_symbols_and_national_letters_not_mixed_alphabet(text):
+    """М1 и Ж2: знаки степени, дроби, римские цифры и буквы национальных алфавитов не двойники."""
+    assert pii.kinds(text) == []
+
+
+@pytest.mark.parametrize("text", ["Мастер A\u0310нна Смирнова", "Áнна", "Ạнна", "Ce\u0331ргей"])
+def test_accents_do_not_split_word(text):
+    """М2: ударение и другие Mn после двойника не прячут слово."""
+    assert "смешение букв" in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Мастер MAрия Смирнова", "Директор CEргей Смирнов", "Мастер EKатерина Смирнова", "Мастер OKсана Смирнова",
+    "Мастер ОльгA Смирнова", "TAтьяна Смирнова",
+])
+def test_names_behind_exceptions_found_by_skeleton(text):
+    """Ж1: исключения для «PHPшник» и «ТехноX» не пропускают имя, набранное двойниками."""
+    assert "ФИО" in pii.kinds(text)
+
+
+def test_brand_next_to_surname_is_not_a_name():
+    assert pii.kinds("PHPшник Смирнов") == []

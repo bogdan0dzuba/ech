@@ -60,11 +60,21 @@ INN_LOOSE_RE = re.compile(r"\bинн\b[\s:№]*(?:\d[ \t]*){10,12}", re.IGNORECA
 # русской («ТехноX»), знаки единиц Ω и µ («10 кΩ», «5 µм»). Проверка идет по тексту до NFKC (Ω и µ там еще не
 # греческие).
 MIXED_ALPHABET_RE = None  # правило не регулярное: см. mixed_alphabet()
-_CYR_LETTER = re.compile(r"[А-Яа-яЁё]")
-_WORD = re.compile(r"[^\W\d_]+")
-_RUNS = re.compile(r"[А-Яа-яЁё]+|[^А-Яа-яЁё]+")
+# Русские буквы и буквы национальных алфавитов на кириллице (украинский, белорусский, казахский и др.): не двойники.
+# Весь блок U+0400-052F брать нельзя: в нем есть Ѻ и ѻ, похожие на «О».
+_RU = "А-Яа-яЁё"
+_NATIONAL = "ІЇЄҐЎҚҒҢӨҰҮҺӘіїєґўқғңөұүһә"
+_CYR_LETTER = re.compile(rf"[{_RU}{_NATIONAL}]")
+_RUNS = re.compile(rf"[{_RU}{_NATIONAL}]+|[^{_RU}{_NATIONAL}]+")
 _LOOK = frozenset("ABCEHKMOPTXYaceopxy")
+_TO_RU = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУасеорху")
 _UNIT_SIGNS = frozenset("\u2126\u03a9\u00b5\u03bc")
+_NON_LETTER = re.compile(r"[^\W\d_]+")
+
+
+def _letter_words(text: str):
+    """Слова из букв (категории L*). Знаки ², ³, ½, Ⅳ и другие цифровые категории слово делят, как пробел."""
+    return _NON_LETTER.findall("".join(ch if unicodedata.category(ch)[0] == "L" else " " for ch in text))
 
 
 def _confusable(run: str) -> bool:
@@ -72,8 +82,7 @@ def _confusable(run: str) -> bool:
 
 
 def mixed_alphabet(text: str) -> bool:
-    for m in _WORD.finditer(text):
-        word = m.group(0)
+    for word in _letter_words("".join(ch for ch in text if unicodedata.category(ch) != "Mn")):  # ударения слово не рвут
         if not _CYR_LETTER.search(word):
             continue
         runs = _RUNS.findall(word)
@@ -171,6 +180,18 @@ def has_email(text: str) -> bool:
 _ALL_CAPS = re.compile(r"[А-ЯЁ]{3,}")
 
 
+def _name_skeleton(text: str) -> str:
+    """Двойники-ASCII в словах с русскими буквами заменены русскими, слово приведено к виду имени: так находятся
+    «MAрия», «ОльгA», «CEргей», которые проходят исключения в mixed_alphabet."""
+    def fix(m):
+        word = m.group(0)
+        if not _CYR_LETTER.search(word):
+            return word
+        word = word.translate(_TO_RU)
+        return word.capitalize() if word[:1].isupper() else word
+    return _NON_LETTER.sub(fix, text)
+
+
 def kinds(text: str, *, names: bool = True) -> list[str]:
     """Виды находок без повторов, в порядке правил. Пусто значит «шаблонов не нашли», а не «ПДн нет».
 
@@ -179,6 +200,7 @@ def kinds(text: str, *, names: bool = True) -> list[str]:
     raw = strip_invisible(text)
     text = "".join(ch for ch in normalize(text) if unicodedata.category(ch) != "Mn")  # лишние ударения рвут имя
     caps = _ALL_CAPS.sub(lambda m: m.group(0).capitalize(), text)  # «ИВАН ПЕТРОВ» читается как «Иван Петров»
+    skeleton = _name_skeleton(text)
     out: list[str] = []
     for kind, rx in RULES:
         if kind in out or (rx is NAME_RE and not names):
@@ -191,6 +213,6 @@ def kinds(text: str, *, names: bool = True) -> list[str]:
             if has_email(text):
                 out.append(kind)
             continue
-        if rx.search(text) or (rx in _NAME_RULES and rx.search(caps)):
+        if rx.search(text) or (rx in _NAME_RULES and (rx.search(caps) or rx.search(skeleton))):
             out.append(kind)
     return out

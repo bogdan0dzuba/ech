@@ -128,7 +128,13 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
               ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
-              ("/api/admin/deletion-requests", "GET")}  # заявки на удаление данных: список (Issue #195)
+              ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
+              # исходный срез показателей сайта: раздел «clients» (Issue #377, решение 87)
+              ("/api/admin/clients/{client_id}/baseline", "GET"), ("/api/admin/clients/{client_id}/baseline", "POST"),
+              ("/api/admin/clients/{client_id}/baseline/control", "PUT"),
+              ("/api/admin/clients/{client_id}/baseline/items", "POST"),
+              ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
+              ("/api/admin/clients/{client_id}/baseline/seal", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
+from echo_api import site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, Site
 
 from .base import (
@@ -329,6 +330,9 @@ class Publisher:
                 own = 1 if pub.maybe_posted and pub.attempt_started_at and pub.attempt_started_at > now - WINDOW else 0
                 if used[pub.channel] - own >= limit:
                     report.add("limit")
+                    continue
+                if pub.channel == "site" and site_baseline.publish_gate(db, client_id) is not None:
+                    report.add("baseline_missing")  # первая публикация на сайт без исходного среза не идет (#377)
                     continue
                 adapter = adapters[pub.channel]
                 target = adapter.target()

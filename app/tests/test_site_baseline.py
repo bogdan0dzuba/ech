@@ -1,0 +1,476 @@
+"""Исходный срез показателей сайта до первой публикации (Issue #377, решение 87, замечание A-SEO-01).
+
+Сценарий из карточки отчета: история не теряется при замене проекции «Здоровья сайта»; без среза или записи «нет данных»
+первая публикация не идет; срез после печати неизменен, наблюдения только добавляются (триггеры в базе).
+"""
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+from helpers import ORIGIN, sign_in
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
+from test_publisher import (
+    T0,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    make_client,
+    new_article,
+    pub,
+    publisher,
+)
+
+from echo_api import site_baseline as sb
+from echo_api import site_health as sh
+from echo_api import yandex_oauth as y
+from echo_api.models import (
+    AppUser,
+    PlatformAuditLog,
+    Publication,
+    Site,
+    SiteBaseline,
+    SiteBaselineItem,
+    SiteMetric,
+    now,
+)
+
+H = {"Origin": ORIGIN}
+
+
+def admin_user(db):
+    u = AppUser(id=uuid.uuid4(), yandex_uid="adm", yandex_login="adm", display_name="adm", platform_role="admin")
+    db.add(u)
+    db.commit()
+    return u
+
+
+def site_client(db, slug="srez", **site_over):
+    cid = make_client(db, slug, "https://%s.ru" % slug, baseline=False)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id, site.webmaster_host_id = 114964106, "https:%s.ru:443" % slug
+    for k, v in site_over.items():
+        setattr(site, k, v)
+    db.commit()
+    return cid
+
+
+def ago(**kw):
+    return now() - timedelta(**kw)
+
+
+def numbers(source):
+    return {"indexing": {"articles_published": 4, "articles_in_search": 2, "pages_in_search": 30},
+            "search": {"impressions": 1000, "clicks": 40, "avg_position": 12.5},
+            "goals": {"visits": 500, "goal_reaches": 7},
+            "speed": {"perf_mobile": 60, "perf_desktop": 80, "lcp_ms": 2500, "cls": 0.1}}[source]
+
+
+def item(db, cid, user, source, **over):
+    """Наблюдение «из выгрузки» с допустимыми значениями; over переопределяет любое поле."""
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    origin = sb.PROJECTION_ORIGIN[source]
+    args = {"source": source, "origin": origin, "status": "ok", "subject": sh.subject_of(source, site),
+            "method": "export", "captured_at": ago(hours=1), "data": numbers(source)}
+    if source in sb.DIMENSION_SOURCES:
+        args.update(region="all", query="all", device="all")
+    if sh.SOURCES[source].get("period"):
+        args.update(period_from=ago(days=31), period_to=ago(days=2))
+    if source == "goals":
+        args["target_version"] = "114964106:v1"
+    args.update(over)
+    return sb.add_item(db, cid, user, **args)
+
+
+def full_draft(db, cid, user, **item_over):
+    sb.create(db, cid, user, control_url="https://srez.ru/kontakty")
+    for source in sb.REQUIRED_SOURCES:
+        item(db, cid, user, source, **item_over.get(source, {}))
+    db.commit()
+
+
+def code_of(excinfo):
+    return excinfo.value.code
+
+
+# ---------- сценарий карточки A-SEO-01 ----------
+
+def test_history_survives_replacement_of_projection_and_gate_follows_baseline(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    aid = new_article(db, cid)
+    # проекция «Здоровья сайта» держит последнее значение, как и раньше
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    for source in ("indexing", "search", "goals"):
+        sh.record(db, cid, source, sh.subject_of(source, site), numbers(source), **(
+            {"period_from": ago(days=31), "period_to": ago(days=2)} if source != "indexing" else {}))
+    sh.record(db, cid, "speed", sh.subject_of("speed", site), numbers("speed"))
+    # 1. срез не снят: первая публикация не идет
+    clock = FakeClock()
+    plat = Platform()
+    report = publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert report.counts["baseline_missing"] == 1 and plat.count() == 0 and pub(db, aid).status == "pending"
+    # 2. срез: копия проекции и печать
+    sb.create(db, cid, u, control_url="https://srez.ru/kontakty")
+    res = sb.capture_projection(db, cid, u, target_version="114964106:v1")
+    assert res == {s: "added" for s in sb.REQUIRED_SOURCES}
+    db.commit()
+    assert sb.publish_gate(db, cid) == "baseline_unsealed"
+    assert publisher(Source(site=FakeChannel(plat)), clock).run_once().counts["baseline_missing"] == 1
+    sb.seal(db, cid, u)
+    db.commit()
+    # 3. сборщик заменил проекцию: срез остался прежним (в проекции «последнее», в срезе «до»)
+    newer = {"impressions": 5000, "clicks": 90, "avg_position": 7.0}
+    sh.record(db, cid, "search", sh.subject_of("search", site), newer, period_from=ago(days=30), period_to=ago(days=1))
+    v = sb.view(db, cid)
+    search = next(i for i in v["items"] if i["source"] == "search")
+    assert search["data"]["impressions"] == 1000 and v["state"] == "sealed" and v["gate"] is None
+    # 4. публикация идет, после нее печать и новый срез невозможны
+    publisher(Source(site=FakeChannel(plat)), clock).run_once()
+    assert pub(db, aid).status == "published"
+    assert db.scalar(select(func.count()).select_from(SiteMetric)) == 4  # проекция по-прежнему одна строка на источник
+
+
+def test_unavailable_record_also_opens_the_gate(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    aid = new_article(db, cid)
+    sb.create(db, cid, u, control_reason="single_page_site")
+    for source in sb.REQUIRED_SOURCES:
+        sb.add_item(db, cid, u, source=source, origin=sb.PROJECTION_ORIGIN[source], status="unavailable",
+                    subject="x", captured_at=ago(minutes=1), reason="provider_no_history")
+    sb.seal(db, cid, u)
+    db.commit()
+    v = sb.view(db, cid)
+    assert v["all_unavailable"] is True and v["gate"] is None and all(i["data"] is None for i in v["items"])
+    publisher(Source(site=FakeChannel(Platform())), FakeClock()).run_once()
+    assert pub(db, aid).status == "published"
+
+
+def test_gate_does_not_block_other_channels_and_already_changed_site(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    assert sb.publish_gate(db, cid) == "baseline_missing"
+    new_article(db, cid)
+    p = db.scalar(select(Publication).where(Publication.client_id == cid))
+    p.status, p.attempt_id, p.attempt_started_at, p.heartbeat_at = "unknown", uuid.uuid4(), T0, T0
+    db.commit()
+    assert sb.publish_gate(db, cid) is None  # сайт мог измениться: останавливать повтор поздно
+    with pytest.raises(sb.BaselineError) as e:
+        sb.create(db, cid, u)
+    assert code_of(e) == "already_changed"
+
+
+def test_seal_after_first_change_is_refused(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    full_draft(db, cid, u)
+    aid = new_article(db, cid)
+    p = pub(db, aid)
+    p.status, p.published_at = "published", now()
+    db.commit()
+    with pytest.raises(sb.BaselineError) as e:
+        sb.seal(db, cid, u)
+    assert code_of(e) == "already_changed"
+
+
+# ---------- проверка наблюдений ----------
+
+@pytest.fixture
+def draft(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    sb.create(db, cid, u)
+    db.commit()
+    return cid, u
+
+
+@pytest.mark.parametrize("over,code", [
+    ({"data": {"impressions": 10, "clicks": 20, "avg_position": 3}}, "bad_numbers:inconsistent"),
+    ({"data": {"impressions": -1}}, "bad_numbers:out_of_range"),
+    ({"data": {"visits": 1}}, "bad_numbers:unknown_key"),
+    ({"data": {"impressions": None, "clicks": None}}, "bad_numbers:no_numbers"),
+    ({"period_from": None}, "period_required"),
+    ({"period_from": ago(days=1), "period_to": ago(days=5)}, "bad_period"),
+    ({"period_to": now() + timedelta(days=10)}, "bad_numbers:future_date"),
+    ({"captured_at": datetime(2026, 1, 1)}, "bad_captured_at"),
+    ({"captured_at": now() + timedelta(days=1)}, "future_date"),
+    ({"region": None}, "region_required"),
+    ({"query": "  "}, "query_required"),
+    ({"device": "tablet"}, "device_required"),
+    ({"origin": "yandex_metrika"}, "bad_origin"),
+    ({"origin": "unknown"}, "bad_origin"),
+    ({"method": "scrape"}, "bad_method"),
+    ({"status": "maybe"}, "bad_status"),
+    ({"subject": "https:other.ru:443"}, "subject_mismatch"),
+    ({"subject": ""}, "bad_subject"),
+    ({"reason": "site_new"}, "ok_has_reason"),
+    ({"target_version": "x"}, "target_version_goals_only"),
+    ({"origin": "google_search_console", "method": "projection", "subject": "sc-domain:srez.ru"}, "bad_method"),
+])
+def test_search_item_rules(db, draft, over, code):
+    cid, u = draft
+    with pytest.raises(sb.BaselineError) as e:
+        item(db, cid, u, "search", **over)
+    assert code_of(e) == code
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem)) == 0
+
+
+def test_goals_need_target_version_and_indexing_has_no_period_or_dimensions(db, draft):
+    cid, u = draft
+    for over, code in (({"target_version": None}, "target_version_required"),
+                       ({"target_version": "bad version!"}, "bad_target_version")):
+        with pytest.raises(sb.BaselineError) as e:
+            item(db, cid, u, "goals", **over)
+        assert code_of(e) == code
+    for over, code in (({"period_from": ago(days=3), "period_to": ago(days=2)}, "period_not_allowed"),
+                       ({"region": "all"}, "bad_dimension"), ({"target_version": "v1"}, "target_version_goals_only")):
+        with pytest.raises(sb.BaselineError) as e:
+            item(db, cid, u, "indexing", **over)
+        assert code_of(e) == code
+
+
+def test_unavailable_rules(db, draft):
+    cid, u = draft
+    base = {"source": "goals", "origin": "yandex_metrika", "status": "unavailable", "subject": "114964106",
+            "captured_at": ago(minutes=1)}
+    for over, code in (({}, "bad_reason"), ({"reason": "free text"}, "bad_reason"),
+                       ({"reason": "site_new", "data": {"visits": 0}}, "unavailable_has_numbers"),
+                       ({"reason": "site_new", "region": "all"}, "bad_dimension"),
+                       ({"reason": "site_new", "target_version": "v1"}, "unavailable_has_numbers")):
+        with pytest.raises(sb.BaselineError) as e:
+            sb.add_item(db, cid, u, **{**base, **over})
+        assert code_of(e) == code
+    sb.add_item(db, cid, u, **{**base, "reason": "site_new"})  # без чисел, ноль не подставляется
+
+
+def test_google_origins_accept_any_subject_and_keep_all_dimensions(db, draft):
+    cid, u = draft
+    it = item(db, cid, u, "search", origin="google_search_console", subject="sc-domain:srez.ru",
+              region="RU", query="кухни на заказ", device="mobile")
+    assert (it.origin, it.region, it.query, it.device) == ("google_search_console", "RU", "кухни на заказ", "mobile")
+    g = item(db, cid, u, "goals", origin="google_ga4", subject="properties/123456", target_version="ga4:2026-12-14")
+    assert g.subject == "properties/123456"
+
+
+def test_site_address_change_makes_the_baseline_foreign(db, draft):
+    cid, u = draft
+    db.scalar(select(Site).where(Site.client_id == cid)).url = "https://new.ru"
+    db.commit()
+    with pytest.raises(sb.BaselineError) as e:
+        item(db, cid, u, "speed", subject="https://new.ru")
+    assert code_of(e) == "site_changed"
+    with pytest.raises(sb.BaselineError) as e:
+        sb.seal(db, cid, u)
+    assert code_of(e) == "site_changed"
+
+
+def test_correction_is_a_new_row_and_old_row_stays(db, draft):
+    cid, u = draft
+    first = item(db, cid, u, "speed", data={"perf_mobile": 10})
+    db.commit()
+    second = item(db, cid, u, "speed", data={"perf_mobile": 55})
+    db.commit()
+    b = sb.baseline_of(db, cid)
+    eff = [i for i in sb.effective_items(db, b.id) if i.source == "speed"]
+    assert [i.id for i in eff] == [second.id]
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem).where(SiteBaselineItem.id == first.id)) == 1
+
+
+# ---------- копия проекции ----------
+
+def test_capture_skips_missing_stale_and_foreign_subject(db, draft):
+    cid, u = draft
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record(db, cid, "indexing", sh.subject_of("indexing", site), numbers("indexing"))
+    sh.record(db, cid, "search", "https:old.ru:443", numbers("search"), period_from=ago(days=31), period_to=ago(days=2))
+    sh.record(db, cid, "speed", sh.subject_of("speed", site), numbers("speed"), fetched_at=ago(days=40))
+    sh.record(db, cid, "goals", sh.subject_of("goals", site), numbers("goals"), period_from=ago(days=31),
+              period_to=ago(days=2))
+    out = sb.capture_projection(db, cid, u)
+    assert out == {"indexing": "added", "search": "subject_changed", "goals": "target_version_required",
+                   "speed": "stale"}
+    other = site_client(db, "drugoy")
+    sb.create(db, other, u)
+    assert sb.capture_projection(db, other, u) == {s: "no_data" for s in sb.REQUIRED_SOURCES}
+
+
+def test_seal_requires_every_source_and_control(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    sb.create(db, cid, u)
+    item(db, cid, u, "speed")
+    with pytest.raises(sb.BaselineError) as e:
+        sb.seal(db, cid, u)
+    assert code_of(e) == "incomplete"
+    for source in ("indexing", "search", "goals"):
+        item(db, cid, u, source)
+    with pytest.raises(sb.BaselineError) as e:
+        sb.seal(db, cid, u)
+    assert code_of(e) == "control_missing"
+    sb.set_control(db, cid, control_url="https://www.srez.ru/page")  # то же сайт с www
+    with pytest.raises(sb.BaselineError) as e:
+        sb.set_control(db, cid, control_url="https://evil.example/page")
+    assert code_of(e) == "control_other_site"
+    for bad in ("javascript:alert(1)", "https://user:pw@srez.ru/", "ftp://srez.ru/", "/relative"):
+        with pytest.raises(sb.BaselineError):
+            sb.set_control(db, cid, control_url=bad)
+    with pytest.raises(sb.BaselineError) as e:
+        sb.set_control(db, cid, control_url="https://srez.ru/", control_reason="single_page_site")
+    assert code_of(e) == "control_one_of"
+    sb.seal(db, cid, u)
+    db.commit()
+    for call in (lambda: item(db, cid, u, "speed"), lambda: sb.set_control(db, cid, control_reason="single_page_site"),
+                 lambda: sb.seal(db, cid, u)):
+        with pytest.raises(sb.BaselineError) as e:
+            call()
+        assert code_of(e) == "sealed"
+    with pytest.raises(sb.BaselineError) as e:
+        sb.create(db, cid, u)
+    assert code_of(e) == "exists"
+
+
+# ---------- неизменность в базе ----------
+
+def sealed(db):
+    cid = site_client(db)
+    u = admin_user(db)
+    full_draft(db, cid, u)
+    sb.seal(db, cid, u)
+    db.commit()
+    return cid, u
+
+
+def blocked(db, sql, **params):
+    with pytest.raises(DBAPIError) as e:
+        db.execute(text(sql), params)
+    db.rollback()
+    return str(e.value)
+
+
+def test_database_refuses_changes_to_sealed_baseline_and_items(db):
+    cid, u = sealed(db)
+    b = sb.baseline_of(db, cid).id
+    for sql in ("UPDATE site_baseline_item SET data = '{}'::jsonb WHERE client_id = :c",
+                "UPDATE site_baseline_item SET captured_at = now() WHERE client_id = :c",
+                "UPDATE site_baseline_item SET client_id = client_id WHERE client_id = :c AND false OR true",
+                "DELETE FROM site_baseline_item WHERE client_id = :c",
+                "UPDATE site_baseline SET site_url = 'https://x.ru' WHERE client_id = :c",
+                "UPDATE site_baseline SET sealed_at = now() + interval '1 day' WHERE client_id = :c",
+                "UPDATE site_baseline SET control_url = 'https://srez.ru/other' WHERE client_id = :c",
+                "UPDATE site_baseline SET sealed_at = NULL, sealed_role = NULL WHERE client_id = :c",
+                "DELETE FROM site_baseline WHERE client_id = :c"):
+        assert "site_baseline" in blocked(db, sql, c=cid), sql
+    with pytest.raises(DBAPIError):  # вставка в запечатанный срез
+        db.execute(text("INSERT INTO site_baseline_item (id, baseline_id, client_id, source, origin, status, reason, "
+                        "subject, method, captured_at, recorded_at) SELECT gen_random_uuid(), id, client_id, 'speed', "
+                        "'pagespeed', 'unavailable', 'site_new', 'x', 'manual', now(), now() FROM site_baseline"))
+    db.rollback()
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem)) == 4
+    assert sb.baseline_of(db, cid).id == b
+
+
+def test_database_keeps_draft_items_append_only_and_unique_per_client(db, draft):
+    cid, u = draft
+    item(db, cid, u, "speed")
+    db.commit()
+    assert "append_only" in blocked(db, "UPDATE site_baseline_item SET data = '{}'::jsonb")
+    assert "append_only" in blocked(db, "DELETE FROM site_baseline_item")
+    assert blocked(db, "INSERT INTO site_baseline (id, client_id, site_url, created_at) "
+                       "VALUES (gen_random_uuid(), :c, 'https://x.ru', now())", c=cid)  # один срез на клиента
+    other = site_client(db, "drugoy")
+    ghost = db.scalar(select(SiteBaseline.id).where(SiteBaseline.client_id == cid))
+    assert blocked(db, "INSERT INTO site_baseline_item (id, baseline_id, client_id, source, origin, status, reason, "
+                       "subject, method, captured_at, recorded_at) VALUES (gen_random_uuid(), :b, :c, 'speed', "
+                       "'pagespeed', 'unavailable', 'site_new', 'x', 'manual', now(), now())", b=ghost, c=other)
+
+
+def test_deleting_the_author_or_the_client_still_works(db):
+    cid, u = sealed(db)
+    db.delete(u)
+    db.commit()  # recorded_by, created_by, sealed_by обнуляются, срез цел
+    b = sb.baseline_of(db, cid)
+    assert b.created_by is None and b.sealed_at is not None and b.sealed_role == "admin"
+    anonymous = select(func.count()).select_from(SiteBaselineItem).where(SiteBaselineItem.recorded_by.is_(None))
+    assert db.scalar(anonymous) == 4
+    db.execute(text("DELETE FROM client WHERE id = :c"), {"c": cid})  # удаление данных клиента (решение 79)
+    db.commit()
+    assert db.scalar(select(func.count()).select_from(SiteBaseline)) == 0
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem)) == 0
+
+
+# ---------- админ-API ----------
+
+def boss(web, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    return web
+
+
+def test_admin_api_flow(web, db, gw, monkeypatch):
+    cid = site_client(db)
+    url = "/api/admin/clients/%s/baseline" % cid
+    assert web.get(url).status_code == 401
+    b = boss(web, monkeypatch)
+    r = b.get(url)
+    assert r.status_code == 200 and r.json()["state"] == "none" and r.json()["gate"] == "baseline_missing"
+    assert r.headers["cache-control"] == "no-store"
+    assert b.post(url, json={}).status_code == 403  # без Origin изменение отвергается
+    assert b.post(url, json={"x": 1}, headers=H).status_code == 422  # лишние поля не принимаются
+    assert b.get("/api/admin/clients/%s/baseline" % uuid.uuid4()).status_code == 404
+    assert b.get("/api/admin/clients/not-uuid/baseline").status_code == 404
+    r = b.post(url, json={}, headers=H)
+    assert r.status_code == 200 and r.json()["state"] == "draft"
+    assert b.post(url, json={}, headers=H).json() == {"error": "exists"}
+    body = {"source": "speed", "origin": "pagespeed", "status": "ok", "subject": "https://srez.ru", "method": "export",
+            "captured_at": ago(hours=1).isoformat(), "data": numbers("speed")}
+    r = b.post(url + "/items", json=body, headers=H)
+    assert r.status_code == 200 and r.json()["items"][0]["data"]["perf_mobile"] == 60
+    r = b.post(url + "/items", json={**body, "data": {"perf_mobile": 500}}, headers=H)
+    assert r.status_code == 400 and r.json() == {"error": "bad_numbers:out_of_range"}
+    assert b.post(url + "/items", json={**body, "captured_at": "2026-01-01T00:00:00"}, headers=H).status_code == 400
+    assert b.post(url + "/seal", headers=H).json() == {"error": "incomplete"}
+    assert b.put(url + "/control", json={"control_reason": "no_suitable_page"}, headers=H).status_code == 200
+    r = b.post(url + "/capture", json={}, headers=H)
+    assert r.status_code == 200 and r.json()["result"]["indexing"] == "no_data"
+    log = db.scalars(select(PlatformAuditLog.action).where(PlatformAuditLog.action.like("baseline.%"))).all()
+    assert "baseline.create" in log and "baseline.item" in log and "baseline.capture" in log
+    assert "baseline.seal" not in log  # отказ печати в журнал как действие не пишется
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem)) == 1  # ошибочные запросы ничего не записали
+
+
+def test_admin_api_needs_open_section(web, db, gw, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+
+    cid = site_client(db)
+    b = boss(web, monkeypatch)
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-2")
+    url = "/api/admin/clients/%s/baseline" % cid
+    assert olga.get(url).json() == {"error": "admin_only"}
+    b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert olga.get(url).status_code == 200
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    b.put("/api/admin/admins/%s/sections" % uid, json={"sections": []}, headers=H)
+    assert olga.get(url).json() == {"error": "section_closed"}
+    assert olga.post(url, json={}, headers=H).json() == {"error": "section_closed"}
+
+
+def test_client_cannot_reach_baseline(web, db, gw):
+    cid = site_client(db)
+    sign_in(web)
+    assert web.get("/api/admin/clients/%s/baseline" % cid).json() == {"error": "admin_only"}
+    assert web.post("/api/admin/clients/%s/baseline" % cid, json={}, headers=H).status_code in (401, 403)
+
+
+def test_gate_is_per_client(db):
+    a = site_client(db, "aaa")
+    b = site_client(db, "bbb")
+    u = admin_user(db)
+    sb.create(db, a, u, control_reason="single_page_site")
+    assert sb.publish_gate(db, b) == "baseline_missing" and sb.publish_gate(db, a) == "baseline_unsealed"
+    assert sb.view(db, b)["state"] == "none"

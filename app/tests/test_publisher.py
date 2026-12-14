@@ -9,6 +9,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from helpers import seal_baseline
 from sqlalchemy import func, select, text
 
 from echo_api.database import session_factory
@@ -169,12 +170,15 @@ class Alerts(list):
 
 # ---------- данные ----------
 
-def make_client(db, slug="kuhni", site="https://kuhni.ru", **kw):
+def make_client(db, slug="kuhni", site="https://kuhni.ru", baseline=True, **kw):
+    """baseline: запечатанный исходный срез (Issue #377); без него публикатор не берет первую публикацию на сайт."""
     cl = Client(id=uuid.uuid4(), name=slug, slug=slug, **kw)
     db.add(cl)
     db.flush()
     db.add(Site(client_id=cl.id, url=site, engine="wordpress"))
     db.commit()
+    if baseline:
+        seal_baseline(db, cl.id)
     return cl.id
 
 

@@ -611,7 +611,7 @@ export interface PublishingState {
   channels: { channel: string; counts: Record<string, number> }[];
 }
 
-/** Заявка на удаление аккаунта и данных (Issue #195, решение 75). Заявка ничего не удаляет: исполнение отдельным шагом по разрешению владельца платформы. */
+/** Заявка на удаление аккаунта и данных (Issue #195, решение 77). Заявка ничего не удаляет: исполнение отдельным шагом по разрешению владельца платформы. */
 export type DeletionStatus = "new" | "approved" | "done" | "declined" | "withdrawn";
 export interface DeletionRequestView {
   status: DeletionStatus;

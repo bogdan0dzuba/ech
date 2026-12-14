@@ -137,14 +137,15 @@ export const scenarios = {
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
-    check(await page.getByText("Пароли сюда не вводятся").isVisible(), "про пароли сказано");
+    check(await page.getByText(/отдельный пароль приложения, он хранится у нас в зашифрованном виде/).isVisible(), "про пароль приложения сказано");
+    check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "форма доступа WordPress на шаге");
     check(await page.getByText(/Движок вашего сайта:/).isVisible(), "движок виден на шаге доступа");
     await page.getByRole("link", { name: /Инструкция для WordPress/ }).click();
     await page.getByRole("heading", { name: /Доступ к сайту на WordPress/ }).waitFor();
     await page.getByText(/подставлено: ventprom\.example/).waitFor();
     check(true, "в инструкцию подставлен домен клиента");
     check(await page.getByText("https://ventprom.example/wp-json/").isVisible(), "в инструкции адрес проверки с доменом клиента");
-    check(await page.getByText(/Проверено по справке: 08\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
+    check(await page.getByText(/Проверено по справке: 14\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
     check(await page.getByText(/не на живом интерфейсе/).isVisible(), "пометка про живой интерфейс");
     await noOverflow("инструкция");
     await noYo("инструкция");

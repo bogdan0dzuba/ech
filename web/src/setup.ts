@@ -56,7 +56,7 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null }): Set
     { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
     { id: "metrika", title: "Яндекс Метрика", ...bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`) },
     { id: "webmaster", title: "Яндекс Вебмастер", ...bySite(Boolean(site?.webmaster_host_id), "Сайт выбран") },
-    { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: "Инструкция под ваш движок сайта. Кабинет не видит, выдан ли доступ" },
+    { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: site?.engine === "wordpress" ? "Пароль приложения WordPress: статус и проверка на шаге «Доступ»" : "Инструкция под ваш движок сайта. Кабинет не видит, выдан ли доступ" },
     {
       id: "brief",
       title: "Бриф о компании",

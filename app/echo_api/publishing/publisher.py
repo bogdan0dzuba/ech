@@ -43,6 +43,7 @@ from .base import (
     ReconcileTooEarly,
     Rejected,
     Unknown,
+    fit_target,
 )
 from .content import audit, lock_client
 from .marker import VariantError, render_variant, sha256_text
@@ -275,7 +276,7 @@ class Publisher:
                 self._set(pub, now, reconcile_after=(pub.attempt_started_at or now) + RECONCILE_DELAY)
                 report.add("reconcile_wait")
                 continue
-            if pub.target and pub.target != adapter.target():
+            if pub.target and pub.target != fit_target(adapter.target()):
                 self._unknown_needs_human(pub, now, "target_changed_since_attempt", report)
                 continue
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
@@ -369,7 +370,7 @@ class Publisher:
                     report.add("limit")
                     continue
                 adapter = adapters[pub.channel]
-                target = adapter.target()
+                target = fit_target(adapter.target())  # без обрезки: длинная площадка идет хешем (A-WP-01)
                 if pub.target and pub.target != target:
                     self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)
                     continue
@@ -386,7 +387,7 @@ class Publisher:
                 done = db.execute(
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
-                            attempt_sha256=sha, target=target[:255], reconcile_after=None, needs_human=False,
+                            attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
                             updated_at=now)
                 ).rowcount
                 if done != 1:

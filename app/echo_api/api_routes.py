@@ -268,7 +268,7 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
             if new_host != site.webmaster_host_id:
                 raise HTTPException(422, "host_mismatch")  # сайт Вебмастера = сайт клиента (имя без www то же)
             new_host = None  # адрес сменили, старое значение пришло из формы: прежний сайт Вебмастера не подходит
-    # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 75),
+    # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
     if site.url != url or site.webmaster_host_id != new_host:

@@ -63,9 +63,12 @@ MIN_SECRET = 32
 USER_AGENT = "EchoAI-Publisher/1.0"
 _CODE_RE = re.compile(r"^[a-z0-9_]{1,60}$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-# права, которых у пароля приложения для публикации быть не должно (у роли «Редактор» их нет)
+# права, которых у пароля приложения для публикации быть не должно. unfiltered_html (решение 76): любой HTML и скрипты
+# в записях, утечка такого пароля дает сохраненный XSS против администратора сайта; он есть у «Редактора» на обычном
+# (не мультисайт) WordPress, поэтому кабинет принимает роль «Автор» (содержимое проходит фильтр kses WordPress)
 EXCESSIVE_CAPS = ("manage_options", "install_plugins", "activate_plugins", "edit_plugins", "update_core", "edit_users",
-                  "create_users", "delete_users", "promote_users", "switch_themes", "edit_theme_options", "install_themes")
+                  "create_users", "delete_users", "promote_users", "switch_themes", "edit_theme_options", "install_themes",
+                  "unfiltered_html")
 
 
 @dataclass(frozen=True)
@@ -340,12 +343,16 @@ class WordPressAdapter:
 
     # --- проверка доступа для кабинета -----------------------------------------------------------------------------
 
-    def check_access(self):
+    def deadline_in(self, seconds):
+        """Общий срок для нескольких вызовов (кабинет: проверка доступа и подтверждение пароля в одном сроке)."""
+        return self._clock() + seconds
+
+    def check_access(self, deadline=None):
         """Не меняет ничего на сайте: один GET /users/me. После создания адаптера не бросает исключений, возвращает AccessReport.
         Лишние права (администратор и т.п.) дают ok=False, problem='excessive_rights': пароль с такими правами не принимаем."""
         err = None
         try:
-            status, _, raw = self._request("GET", "/users/me", params={"context": "edit"})
+            status, _, raw = self._request("GET", "/users/me", params={"context": "edit"}, deadline=deadline)
         except _Blocked:
             return AccessReport(False, "url")
         except _NoResolve:
@@ -376,16 +383,17 @@ class WordPressAdapter:
         return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
 
 
-    # --- пароль приложения: подтверждение и отзыв (решение 75) ---------------------------------------------------
+    # --- пароль приложения: подтверждение и отзыв (решение 76) ---------------------------------------------------
 
-    def introspect(self):
+    def introspect(self, deadline=None):
         """Подтвердить, что вход идет именно паролем приложения (WordPress 5.7+). Один GET, ничего не меняет.
 
         Возвращает (итог, uuid): ("app_password", uuid) WordPress назвал пароль приложения, которым мы вошли;
         ("not_app_password", None) WordPress ответил, что вход не паролем приложения (плагин Basic Auth и основной
         пароль): такой доступ не принимаем; ("unknown", None) проверить нельзя (WordPress 5.6, плагин, сеть)."""
         try:
-            status, _, raw = self._request("GET", "/users/me/application-passwords/introspect", params={"context": "edit"})
+            status, _, raw = self._request("GET", "/users/me/application-passwords/introspect", params={"context": "edit"},
+                                          deadline=deadline)
         except Exception:  # без цепочки: в ней запрос с паролем
             return "unknown", None
         if status == 404 and _code(raw) == "rest_no_authenticated_app_password":
@@ -398,13 +406,13 @@ class WordPressAdapter:
             return "unknown", None
         return ("app_password", uuid.lower()) if isinstance(uuid, str) and _UUID_RE.match(uuid.lower()) else ("unknown", None)
 
-    def revoke_app_password(self, uuid):
+    def revoke_app_password(self, uuid, deadline=None):
         """Удалить на сайте пароль приложения, которым мы вошли (пользователь может удалять свои пароли приложений).
         True только при ответе WordPress deleted: true; любой сбой False (клиент отзывает пароль в профиле сам)."""
         if not isinstance(uuid, str) or not _UUID_RE.match(uuid):
             return False
         try:
-            status, _, raw = self._request("DELETE", "/users/me/application-passwords/" + uuid)
+            status, _, raw = self._request("DELETE", "/users/me/application-passwords/" + uuid, deadline=deadline)
         except Exception:
             return False
         if status != 200:

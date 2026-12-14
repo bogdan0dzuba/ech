@@ -1,4 +1,4 @@
-"""Доступ к сайту клиента на WordPress в кабинете (решение 75): /api/connections/wordpress.
+"""Доступ к сайту клиента на WordPress в кабинете (решение 76): /api/connections/wordpress.
 
 Клиент берется из сессии (api_routes.current), менять доступ может только владелец клиента; режим «поддержка»
 только читает. Пароль приложения приходит в теле запроса, проверяется на сайте и сохраняется зашифрованным;
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/connections/wordpress")
 
 
 def _error(code: str, status: int = 422):
-    headers = {"Retry-After": str(wpc.CHECK_INTERVAL)} if code == "rate_limited" else None
+    headers = {"Retry-After": str(wpc.CHECK_INTERVAL)} if code in ("rate_limited", "busy") else None
     return JSONResponse({"error": code}, status_code=status, headers=headers)
 
 
@@ -53,14 +53,16 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
         return _error(e.code)
     if not wpc.allow_call(db, cur.client.id):
         return _error("rate_limited", 429)
-    result = checker.check(WordPressCredentials(url, username, password))
+    try:
+        result = checker.check(WordPressCredentials(url, username, password))
+    except wpc.Busy:
+        return _error("busy", 503)
     if result.problem is not None:
         return _error(result.problem)
-    # сайт могли сменить, пока шла проверка: доступ сохраняется только к тому сайту, который проверен
-    fresh = wpc.site_of(db, cur.client.id, fresh=True)
-    if fresh is None or not wpc.same_site(url, fresh.url):
+    try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
+        row = wpc.save(db, cur.client.id, cur.user.id, url, username, password, result)
+    except wpc.SiteChanged:
         return _error("site_changed", 409)
-    row = wpc.save(db, cur.client.id, cur.user.id, url, username, password, result)
     return wpc.view(row)
 
 
@@ -83,7 +85,10 @@ def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
         raise
     except crypto.CryptoError:
         return _error("reconnect_needed", 409)
-    result = checker.check(creds)
+    try:
+        result = checker.check(creds)
+    except wpc.Busy:
+        return _error("busy", 503)
     return wpc.view(wpc.record_check(db, row, used, result, cur.user.id))
 
 

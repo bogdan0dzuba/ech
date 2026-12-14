@@ -1,4 +1,4 @@
-"""Доступ к сайту клиента на WordPress в кабинете (решение 75): хранение, права, изоляция, отключение и повтор.
+"""Доступ к сайту клиента на WordPress в кабинете (решение 76): хранение, права, изоляция, отключение и повтор.
 
 Сайт клиента поддельный (FakeWordPress из тестов адаптера), настоящих запросов нет."""
 import base64
@@ -437,3 +437,102 @@ def test_adapter_introspect_odd_answers_are_unknown(env):
                               marker_secret=b"S" * 32, transport=httpx.MockTransport(lambda r, a=answer: a),
                               resolver=resolve_public)
         assert ad.introspect() == ("unknown", None)
+
+
+# ---- находки приемки «сломай» на 04e5d54 -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("step", [wpc.CABINET_DEADLINE - 5, wpc.CABINET_DEADLINE + 5])
+def test_cabinet_check_has_one_total_deadline(env, step):
+    """Сайт отвечает медленно: оба вызова проверки (права и подтверждение пароля) делят один срок CABINET_DEADLINE,
+    второй вызов получает только остаток срока, а ответ после срока не принимается."""
+    t = [0.0]
+    fake = FakeSite()
+    timeouts = []
+
+    def slow(request):
+        timeouts.append(request.extensions["timeout"]["read"])
+        t[0] += step
+        return fake(request)
+
+    def factory(c):
+        return WordPressAdapter(c, marker_secret=b"S" * 32, transport=httpx.MockTransport(slow),
+                                resolver=resolve_public, clock=lambda: t[0])
+    res = wpc.Checker(factory).check(wpc.WordPressCredentials("https://client.example", "echo-ai", PLAIN))
+    assert timeouts[0] <= wpc.CABINET_DEADLINE
+    if step > wpc.CABINET_DEADLINE:
+        assert res.problem == "network" and len(timeouts) == 1  # ответ после срока: проверка не прошла
+    else:
+        assert len(timeouts) == 2 and timeouts[1] <= wpc.CABINET_DEADLINE - step  # только остаток срока
+
+
+def test_parallel_checks_are_limited_busy_without_request(web, db, gw, site):
+    owner_with_site(web)
+    taken = 0
+    try:
+        while wpc._SLOTS.acquire(blocking=False):
+            taken += 1
+        r = connect(web)
+        assert r.status_code == 503 and r.json() == {"error": "busy"} and r.headers["Retry-After"]
+        assert site.requests == []
+    finally:
+        for _ in range(taken):
+            wpc._SLOTS.release()
+    unlimit(db)
+    assert connect(web).json()["status"] == "connected"
+
+
+def test_disconnect_when_busy_still_erases(web, db, gw, site):
+    owner_with_site(web)
+    connect(web)
+    taken = 0
+    try:
+        while wpc._SLOTS.acquire(blocking=False):
+            taken += 1
+        assert web.delete("/api/connections/wordpress", headers=H).json() == {"remote_revoked": False}
+    finally:
+        for _ in range(taken):
+            wpc._SLOTS.release()
+    assert row(db).app_password_enc is None and site.deleted == []
+
+
+def test_site_changed_during_check_is_not_saved(web, db, gw, site, monkeypatch):
+    from echo_api.database import session_factory
+    owner_with_site(web)
+    real = wpc.Checker.check
+
+    def racy(self, creds):
+        result = real(self, creds)
+        with session_factory()() as s:  # параллельный PUT /api/site зафиксировался во время проверки
+            s.execute(text("UPDATE site SET url = 'https://other.example'"))
+            s.commit()
+        return result
+    monkeypatch.setattr(wpc.Checker, "check", racy)
+    r = connect(web)
+    assert r.status_code == 409 and r.json() == {"error": "site_changed"}
+    assert web.get("/api/connections/wordpress").json()["status"] == "not_connected"
+
+
+@pytest.mark.parametrize("name", ["echo‮ia", "echo​", "echo\u0085", "echo x", "echo﻿"])
+def test_invisible_characters_in_username_are_refused(web, db, gw, site, name):
+    owner_with_site(web)
+    assert connect(web, username=name).json() == {"error": "bad_input"}
+    assert site.requests == []
+
+
+def test_cyrillic_username_is_allowed(web, db, gw, site):
+    owner_with_site(web)
+    site.expect_auth = ("эхо-автор", PLAIN)
+    assert connect(web, username="эхо-автор").json()["status"] == "connected"
+
+
+def test_password_with_trailing_newline_is_refused(web, db, gw, site):
+    owner_with_site(web)
+    assert connect(web, password=PLAIN + "\n").json() == {"error": "not_app_password_format"}
+    assert site.requests == []
+
+
+def test_unfiltered_html_is_excessive(web, db, gw, site):
+    """«Редактор» обычного WordPress может вставлять любой HTML и скрипты: такой пароль не принимаем (решение 76)."""
+    owner_with_site(web)
+    site.caps = dict(EDITOR_CAPS, unfiltered_html=True)
+    assert connect(web).json() == {"error": "excessive_rights"}

@@ -80,13 +80,13 @@ describe("доступ к WordPress в кабинете", () => {
     await show(owner, { saveWordPressAccess: save });
     await fill();
     await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
-    await screen.findByText(/права администратора/);
+    await screen.findByText(/лишние права/);
     expect((screen.getByLabelText("Пароль приложения") as HTMLInputElement).value).toBe("");
   });
 
-  it("подключено с правами Редактора: пометка про автоматическую сверку", async () => {
+  it("подключено с правом сверки: пометка про автоматическую сверку", async () => {
     await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, can_reconcile: true }) });
-    await screen.findByText("Права Редактора: автоматическая сверка включена.");
+    await screen.findByText("Права на сверку чужих записей есть: после сбоя связи сверка идет автоматически.");
   });
 
   it("нужно действие: причина, «Заменить пароль» открывает форму", async () => {

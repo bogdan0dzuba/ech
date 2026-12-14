@@ -33,6 +33,10 @@ STATE=/var/lib/echo-ctl                 # состояние echo-ctl: толь�
 # автообновления менять не могут (решение 62), а такой идентификатор не дает ни входа, ни групп, ни домашнего каталога.
 # Перед каждым использованием проверяется, что uid и gid никто не занял.
 CONTENT_ID=58420
+# Диапазоны вложенных идентификаторов (rootless-контейнеры): uid в них отображается на реальный uid пользователя, поэтому такой пользователь мог бы
+# действовать как CONTENT_ID. Стандартные диапазоны начинаются со 100000 (Issue 285).
+SUBUID_FILE=/etc/subuid
+SUBGID_FILE=/etc/subgid
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -111,8 +115,22 @@ id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись �
   done
   return 1
 }
-content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой
+subid_taken() {  # subid_taken ФАЙЛ ЧИСЛО: попадает ли число в диапазон «имя:начало:длина» файла /etc/subuid или /etc/subgid; нет файла: нет диапазонов; непонятная строка: считать занятым
+  local f=$1 rc
+  [[ -e $f || -L $f ]] || return 1
+  [[ -f $f && -r $f ]] || return 0
+  awk -F: -v id="$2" '
+    /^[[:space:]]*(#|$)/ { next }
+    NF == 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { if (id + 0 >= $2 + 0 && id + 0 < $2 + $3) f = 1; next }
+    { bad = 1 }
+    END { exit (f || bad) ? 0 : 1 }' "$f" && rc=0 || rc=$?
+  [[ $rc -eq 1 ]] && return 1   # только явное «не попадает»; ошибка awk (код 2 и другие) считается занятым
+  return 0
+}
+content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой или лежит в диапазоне subuid или subgid
   ! id_taken "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content занят учетной записью или группой (по номеру или по имени): сменить CONTENT_ID в echo-ctl"
+  ! subid_taken "$SUBUID_FILE" "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content попадает в диапазон $SUBUID_FILE (или файл нечитаем или непонятен): сменить CONTENT_ID в echo-ctl"
+  ! subid_taken "$SUBGID_FILE" "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content попадает в диапазон $SUBGID_FILE (или файл нечитаем или непонятен): сменить CONTENT_ID в echo-ctl"
   printf '%s' "$CONTENT_ID"
 }
 as_content() {  # as_content КОМАНДА...: от идентификатора копирования, без дополнительных групп и без новых привилегий
@@ -146,6 +164,11 @@ snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST 
   as_content mkdir "$hold/d"
   as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
+  # Копирование закончено (оба tar завершились): с этого места рабочий каталог принадлежит root и закрыт 0700. Иначе процесс с идентификатором
+  # копирования (например, пользователь со вложенным диапазоном, Issue 285) мог бы между проверкой и переносом заменить $hold/d. Все проверки идут уже в каталоге root.
+  [[ -d $hold && ! -L $hold ]] || die "рабочий каталог content подменен"
+  chown -h root:root "$hold"; chmod 0700 "$hold"
+  [[ "$(stat -c '%u:%g %a' "$hold")" == "0:0 700" ]] || die "рабочий каталог content не перешел root"
   check_content_tree "$hold/d"
   chown -R -h root:root "$hold/d"
   find "$hold/d" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
@@ -246,7 +269,7 @@ case "$cmd" in
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
-    echo "идентификатор копирования content: $CONTENT_ID ($(id_taken "$CONTENT_ID" && echo ЗАНЯТ || echo свободен))"
+    echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID"; then echo ЗАНЯТ; else echo свободен; fi))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"

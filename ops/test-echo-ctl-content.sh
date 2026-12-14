@@ -10,7 +10,10 @@ STATE=$T/state
 trap 'rm -rf "$T"' EXIT
 CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 [[ "$CONTENT_ID" =~ ^[0-9]+$ ]] || { echo "в echo-ctl нет CONTENT_ID"; exit 1; }
-for fn in check_content_tree id_taken content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+# файлы диапазонов в тесте свои (на машине могут быть настоящие /etc/subuid и /etc/subgid); по умолчанию их нет
+SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid
+[[ "$(sed -n 's/^SUBUID_FILE=//p;s/^SUBGID_FILE=//p' "$here/echo-ctl" | tr '\n' ' ')" == "/etc/subuid /etc/subgid " ]] || { echo "в echo-ctl SUBUID_FILE и SUBGID_FILE не /etc/subuid и /etc/subgid"; exit 1; }
+for fn in check_content_tree id_taken subid_taken content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -115,3 +118,57 @@ printf 'sha=%s at=2026-12-11T00:00:00Z\n' "$A" > "$STATE/content-imported"; chow
 ! grep -q -- '--force' "$here/echo-ctl" || fail "в echo-ctl остался --force"
 sed -n '/^  content-import)/,/exit "\$rc"/p' "$here/echo-ctl" | grep -q 'marker_sha' && fail "content-import читает отметку для пропуска"
 echo "OK: копирование под числовым идентификатором и отметка импорта"
+# ---- Issue 285: окно $hold закрыто, идентификатор вне диапазонов subuid и subgid ----
+# 1. После копирования рабочий каталог принадлежит root (0700) УЖЕ при первой проверке состава: процесс с идентификатором копирования
+# не может ни войти в него, ни переименовать d, ни положить рядом свое. Проверки подменены обертками, которые пробуют это от имени идентификатора копирования.
+eval "$(declare -f check_content_tree | sed '1s/^check_content_tree/check_content_tree_orig/')"
+check_content_tree() {  # обертка: перед проверкой пробует атаки от идентификатора копирования
+  local h=${1%/d}
+  if [[ $1 == */d && $h == *.hold ]]; then
+    echo probe >> "$T/probes"
+    [[ "$(stat -c '%u:%g %a' "$h")" == "0:0 700" ]] || echo "владелец или права $h: $(stat -c '%u:%g %a' "$h")" >> "$T/probe-fail"
+    as_content mv -T "$1" "$h/e" 2>/dev/null && echo "идентификатор копирования переименовал d" >> "$T/probe-fail"
+    as_content mkdir "$h/x" 2>/dev/null && echo "идентификатор копирования создал каталог в рабочем каталоге" >> "$T/probe-fail"
+    as_content ls "$h" >/dev/null 2>&1 && echo "идентификатор копирования читает рабочий каталог" >> "$T/probe-fail"
+    as_content rm -rf "$h/d" 2>/dev/null; [[ -d $1 ]] || echo "идентификатор копирования удалил d" >> "$T/probe-fail"
+  fi
+  check_content_tree_orig "$@"
+}
+mk hold; (snapshot_content "$T/hold/content" "$T/out-hold") >/dev/null 2>"$T/err" || { cat "$T/err" "$T/probe-fail" >&2 2>/dev/null; fail "снимок с пробами не создан (окно рабочего каталога открыто: идентификатор копирования смог изменить его)"; }
+[[ $(wc -l < "$T/probes") -ge 2 ]] || fail "пробы выполнены меньше двух раз ($(wc -l < "$T/probes")): обе проверки состава должны идти в каталоге root"
+[[ ! -s $T/probe-fail ]] || { cat "$T/probe-fail" >&2; fail "окно рабочего каталога открыто для идентификатора копирования"; }
+[[ -f $T/out-hold/kuhni/2026-12/01-kak-vybrat.md && ! -e $T/out-hold.hold ]] || fail "снимок с пробами неполон"
+eval "$(declare -f check_content_tree_orig | sed '1s/^check_content_tree_orig/check_content_tree/')"
+# 2. Диапазоны /etc/subuid и /etc/subgid (имя:начало:длина; конец не входит).
+sub() { printf '%s' "$1" > "$T/subtest"; subid_taken "$T/subtest" "$CONTENT_ID"; }
+c=$CONTENT_ID
+sub "user:100000:65536"$'\n'                         && fail "стандартный диапазон со 100000 отвергает идентификатор"
+sub "user:$((c-10)):20"$'\n'                         || fail "диапазон вокруг идентификатора не замечен"
+sub "user:$c:1"$'\n'                                 || fail "диапазон ровно из идентификатора не замечен"
+sub "user:$((c-1000)):1000"$'\n'                     && fail "диапазон до идентификатора (конец не входит) принят за занятый"
+sub "user:$((c-420)):420"$'\n'                       && fail "диапазон, кончающийся перед идентификатором, принят за занятый"
+sub "user:$((c-420)):421"$'\n'                       || fail "диапазон, кончающийся на идентификаторе, не замечен"
+sub "user:$((c+1)):10"$'\n'                          && fail "диапазон после идентификатора принят за занятый"
+sub "user:0:$((c+1))"$'\n'                           || fail "диапазон с нуля не замечен"
+sub "a:100000:65536"$'\n'"b:$((c-5)):10"$'\n'           || fail "второй диапазон файла не замечен"
+sub "user:$c:0"$'\n'                                 && fail "пустой диапазон принят за занятый"
+sub "# комментарий"$'\n\n'"user:100000:65536"$'\n'     && fail "комментарий и пустая строка сломали разбор"
+sub "user:100000:65536"                              && fail "файл без перевода строки в конце разобран неверно"
+sub "user:$((c-5)):10"                               || fail "диапазон в последней строке без перевода строки не замечен"
+sub "user:abc:10"$'\n'                               || fail "непонятная строка принята как безопасная"
+sub "user:100000"$'\n'                               || fail "строка без длины принята как безопасная"
+sub "user:100000:65536:1"$'\n'                       || fail "строка с лишним полем принята как безопасная"
+sub "user:100000:65536"$'\n'"сломано"$'\n'              || fail "непонятная строка после нормальной принята как безопасная"
+: > "$T/subtest"; subid_taken "$T/subtest" "$c" && fail "пустой файл занят"
+subid_taken "$T/no-such-file" "$c" && fail "нет файла: занято"
+mkdir "$T/subdir"; subid_taken "$T/subdir" "$c" || fail "каталог вместо файла принят как безопасный"
+ln -s "$T/no-such-file" "$T/sublink"; subid_taken "$T/sublink" "$c" || fail "битая ссылка принята как безопасная"
+# 3. content_id и snapshot_content отказывают, если идентификатор в диапазоне uid или gid; при отказе ничего не создается
+for v in SUBUID_FILE SUBGID_FILE; do
+  printf 'user:%s:10\n' "$((c-3))" > "$T/sub-$v"
+  ( declare -n f=$v; f=$T/sub-$v; content_id >/dev/null 2>&1 ) && fail "content_id принял идентификатор из диапазона ($v)"
+  ( declare -n f=$v; f=$T/sub-$v; snapshot_content "$T/good/content" "$T/out-sub-$v" ) >/dev/null 2>&1 && fail "снимок создан при идентификаторе из диапазона ($v)"
+  [[ ! -e $T/out-sub-$v && ! -e $T/out-sub-$v.hold ]] || fail "при отказе по диапазону ($v) остался каталог"
+done
+printf 'user:100000:65536\n' > "$T/sub-ok"; ( SUBUID_FILE=$T/sub-ok; SUBGID_FILE=$T/sub-ok; [[ "$(content_id)" == "$c" ]] ) || fail "content_id отвергает идентификатор при стандартных диапазонах"
+echo "OK: окно рабочего каталога закрыто, диапазоны subuid и subgid проверяются"

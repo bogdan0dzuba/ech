@@ -7,12 +7,12 @@ import hashlib
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import pii
-from echo_api.models import Brief, Client, DeletionRequest, Site, now
+from echo_api.models import Brief, BriefExport, Client, DeletionRequest, Site, now
 
 FIELDS = (
     "company",
@@ -32,10 +32,35 @@ FIELDS = (
     "contact_phone",
     "contact_email",
 )
-PII_FIELDS = frozenset({"contact_name", "contact_phone", "contact_email"})
-# Белый список для облачного брифа (Issue #16): новое поле по умолчанию НЕ уходит. Автопроверка свободного текста на ПДн
-# и просмотр владельцем остаются обязательными, это только первая ступень.
-CLOUD_FIELDS = frozenset(FIELDS) - PII_FIELDS
+# Класс каждого поля (решение 82, Issue #371, замечание A-DATA-01 аудита): решение «выгружать» записано явно, а не
+# получается вычитанием. EXPORT: входит в облачный бриф (передача за пределы России, файл brief-public.md); PII:
+# персональные данные, только сервер в России, не уходят никогда; SERVER: только сервер (служебное или спорное поле до
+# решения владельца). Новое поле без класса роняет импорт модуля и тесты (check_schema), поле без класса EXPORT в
+# выгрузку не попадает. Перевести поле в EXPORT значит сменить схему выгрузки: EXPORT_SCHEMA_VERSION и запись в
+# docs/DECISIONS.md; состав полей подтверждает владелец.
+EXPORT, PII, SERVER = "export", "pii", "server"
+FIELD_CLASS = {
+    "company": EXPORT,
+    "services": EXPORT,
+    "price_note": EXPORT,
+    "experience": EXPORT,
+    "sources": EXPORT,
+    "topic": EXPORT,
+    "audience": EXPORT,
+    "regions": EXPORT,
+    "competitors": EXPORT,
+    "tone": EXPORT,
+    "banned_words": EXPORT,
+    "facts": EXPORT,
+    "goal": EXPORT,
+    "contact_name": PII,
+    "contact_phone": PII,
+    "contact_email": PII,
+}
+PII_FIELDS = frozenset(k for k, c in FIELD_CLASS.items() if c == PII)
+# Разрешающий перечень облачного брифа (Issue #16, #371): только поля с классом EXPORT. Автопроверка свободного текста
+# на ПДн и просмотр владельцем остаются обязательными.
+CLOUD_FIELDS = frozenset(k for k, c in FIELD_CLASS.items() if c == EXPORT)
 LIMITS = {"company": 200, "contact_name": 200, "contact_phone": 50, "contact_email": 200, "price_note": 2000,
           "topic": 1000}
 DEFAULT_LIMIT = 5000
@@ -140,8 +165,43 @@ REQUIRED = ("company", "services", "regions")
 # Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
 # ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
 NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
-assert {k for k, _ in PUBLIC_SECTIONS} == CLOUD_FIELDS
 SHA_LEN = 12
+
+# Версия схемы выгрузки: состав и порядок разделов, их заголовки и строка domain:. Пишется в журнал каждой выгрузки
+# (brief_export.schema_version), чтобы знать, какие поля ушли получателю. Любая правка PUBLIC_SECTIONS или FIELD_CLASS
+# меняет отпечаток схемы: тест сверяет его с EXPORT_SCHEMA_PINS и падает, пока версия не поднята и не записана.
+EXPORT_SCHEMA_VERSION = 1
+EXPORT_SCHEMA_PINS = {1: "27755f75121c"}
+
+
+class SchemaError(RuntimeError):
+    """Перечень полей брифа рассогласован: поле без класса, неизвестный класс или разделы не совпадают с EXPORT."""
+
+
+def check_schema(fields=FIELDS, classes=FIELD_CLASS, sections=PUBLIC_SECTIONS) -> None:
+    """Каждое поле формы классифицировано, разделы облачного брифа это ровно поля EXPORT. Не assert: проверка не
+    должна исчезать при запуске python -O."""
+    unclassified = sorted(set(fields) - set(classes))
+    if unclassified:
+        raise SchemaError(f"поле брифа без класса выгрузки: {', '.join(unclassified)}")
+    stray = sorted(set(classes) - set(fields))
+    if stray:
+        raise SchemaError(f"класс выгрузки у неизвестного поля: {', '.join(stray)}")
+    bad = sorted(k for k, c in classes.items() if c not in (EXPORT, PII, SERVER))
+    if bad:
+        raise SchemaError(f"неизвестный класс выгрузки: {', '.join(bad)}")
+    keys = [k for k, _ in sections]
+    if len(keys) != len(set(keys)) or set(keys) != {k for k, c in classes.items() if c == EXPORT}:
+        raise SchemaError("разделы облачного брифа не совпадают с полями класса export")
+
+
+def schema_fingerprint(sections=PUBLIC_SECTIONS) -> str:
+    """Отпечаток схемы выгрузки (12 знаков sha256): разделы по порядку и строка domain:."""
+    canon = "\n".join(["domain"] + [f"{k}\t{t}" for k, t in sections])
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:SHA_LEN]
+
+
+check_schema()
 
 
 def site_domain(db: Session, client_id) -> str | None:
@@ -228,6 +288,7 @@ def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
         "exported_sha": row.exported_sha[:SHA_LEN] if row and row.exported_sha else None,
         "exported_at": row.exported_at.isoformat() if row and row.exported_at else None,
         "deletion_pending": deletion_pending(db, client_id),
+        "schema_version": EXPORT_SCHEMA_VERSION,
     }
 
 
@@ -265,15 +326,85 @@ def approve_public(db: Session, client_id, user_id, sha: str) -> dict:
     return public_state(db, client_id, row)
 
 
-def export_public(db: Session, client_id, sha: str) -> dict:
-    """Отдать текст облачного брифа для файла content/<клиент>/brief-public.md и записать дату выгрузки.
-    Только версия, которую владелец просмотрел (approved_sha совпадает) и которая снова прошла автопроверку."""
+# Получатели выгрузки (решение 82): куда кладется файл content/<клиент>/brief-public.md. Оба репозитория на GitHub, то
+# есть за пределами России. ech публичный: туда только собственный клиент Echo AI (решение 84, граница
+# scripts/check_public_content.py), внешний клиент идет в закрытый ech-content. Новый получатель это правка кода,
+# CHECK в базе и запись в docs/DECISIONS.md, а не значение из запроса.
+RECIPIENTS = {
+    "ech-content": "закрытый репозиторий содержимого клиентов ech-content (GitHub)",
+    "ech": "публичный репозиторий ech (GitHub), только собственный клиент Echo AI",
+}
+PUBLIC_REPO_CLIENTS = frozenset({"echo-ai"})  # auth_service.OWN_SLUG (тест сверяет)
+
+
+def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str | None = None) -> dict:
+    """Отдать текст облачного брифа для файла content/<клиент>/brief-public.md и записать выгрузку в журнал.
+    Только версия, которую владелец просмотрел (approved_sha совпадает) и которая снова прошла автопроверку, и только
+    названному получателю из RECIPIENTS. Журнал: версия схемы, полный хеш, выгруженные поля (без значений), получатель,
+    путь, кто разрешил (просмотр) и кто выгрузил."""
+    if recipient not in RECIPIENTS:
+        raise BriefError("bad_recipient")
     row = _locked(db, client_id)
     if deletion_pending(db, client_id):
         raise BriefError("deletion_pending")
+    slug = db.scalar(select(Client.slug).where(Client.id == client_id))
+    if recipient == "ech" and slug not in PUBLIC_REPO_CLIENTS:
+        raise BriefError("recipient_not_allowed")  # бриф внешнего клиента в публичный репозиторий не уходит
     state = _check_ready(db, row, sha)
     if row.approved_sha != sha:
         raise BriefError("not_approved")
-    row.exported_sha, row.exported_at = sha, now()
+    at = now()
+    row.exported_sha, row.exported_at = sha, at
+    db.add(BriefExport(client_id=client_id, client_ref=str(client_id), sha=sha, schema_version=EXPORT_SCHEMA_VERSION,
+                       fields=[k for k, _ in PUBLIC_SECTIONS if (row.data.get(k) or "").strip()],
+                       recipient=recipient, path=f"content/{slug}/brief-public.md", approved_by=row.approved_by,
+                       approved_at=row.approved_at, exported_by=user_id, exported_at=at))
     db.flush()
     return {**public_state(db, client_id, row), "text": state["text"]}
+
+
+# ---------- производные копии (журнал выгрузки) ----------
+
+def outstanding_copies(db: Session, client_ref: str) -> int:
+    """Сколько выгруженных копий брифа клиента не отмечены удаленными у получателя. Работает и после удаления
+    клиента (по client_ref): исполнение заявки на удаление не закончено, пока здесь не ноль."""
+    return db.scalar(select(func.count()).select_from(BriefExport).where(
+        BriefExport.client_ref == str(client_ref), BriefExport.copy_deleted_at.is_(None))) or 0
+
+
+def _uid(user_id) -> str | None:
+    return str(user_id) if user_id else None
+
+
+def export_view(e: BriefExport) -> dict:
+    """Строка журнала без ПДн: люди только по id (логины и почты не отдаем, как в журнале платформы)."""
+    return {"id": str(e.id), "sha": e.sha[:SHA_LEN], "full_sha": e.sha, "schema_version": e.schema_version,
+            "fields": list(e.fields), "recipient": e.recipient, "recipient_label": RECIPIENTS.get(e.recipient),
+            "path": e.path, "approved_at": e.approved_at.isoformat() if e.approved_at else None,
+            "approved_by": _uid(e.approved_by), "exported_at": e.exported_at.isoformat(),
+            "exported_by": _uid(e.exported_by),
+            "copy_deleted_at": e.copy_deleted_at.isoformat() if e.copy_deleted_at else None,
+            "copy_deleted_by": _uid(e.copy_deleted_by)}
+
+
+def exports(db: Session, client_ref: str, limit: int = 100) -> list[BriefExport]:
+    return list(db.scalars(select(BriefExport).where(BriefExport.client_ref == str(client_ref))
+                           .order_by(BriefExport.exported_at.desc(), BriefExport.id).limit(limit)))
+
+
+def mark_copy_deleted(db: Session, export_id, user_id) -> list[BriefExport]:
+    """Отметить, что копия удалена у получателя. Файл в git удаляется вместе с историей, поэтому отметка закрывает эту
+    и все более ранние неудаленные выгрузки того же клиента тому же получателю. Повтор: copy_already_deleted."""
+    e = db.scalar(select(BriefExport).where(BriefExport.id == export_id).with_for_update())
+    if e is None:
+        raise BriefError("not_found")
+    if e.copy_deleted_at is not None:
+        raise BriefError("copy_already_deleted")
+    rows = list(db.scalars(select(BriefExport).where(
+        BriefExport.client_ref == e.client_ref, BriefExport.recipient == e.recipient,
+        BriefExport.exported_at <= e.exported_at, BriefExport.copy_deleted_at.is_(None)).with_for_update()))
+    at = now()
+    for r in rows:
+        r.copy_deleted_at, r.copy_deleted_by = at, user_id
+    db.flush()
+    return rows

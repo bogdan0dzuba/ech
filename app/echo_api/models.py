@@ -308,6 +308,38 @@ class Brief(Base):
     exported_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
+class BriefExport(Base):
+    """Журнал выгрузки облачного брифа (Issue #371, решение 82, замечание A-DATA-01 аудита): одна строка на выгрузку.
+
+    Что ушло (полный sha256 текста, версия схемы, список выгруженных полей без значений), кому (recipient и путь файла),
+    кто разрешил (просмотр: approved_by, approved_at) и кто выгрузил. Выгруженный файл это производная копия брифа вне
+    России: copy_deleted_at ставится, когда копию удалили у получателя (файл и история). Как у deletion_request,
+    client_ref хранит id клиента текстом, client_id обнуляется с клиентом: запись о неудаленной копии переживает
+    удаление клиента и восстановление базы. Без ПДн: ни текста брифа, ни контактов."""
+
+    __tablename__ = "brief_export"
+    __table_args__ = (
+        CheckConstraint("recipient IN ('ech-content', 'ech')", name="ck_brief_export_recipient"),
+        Index("ix_brief_export_client_ref", "client_ref", "exported_at"),
+        Index("ix_brief_export_outstanding", "client_ref", postgresql_where=text("copy_deleted_at IS NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    client_ref: Mapped[str] = mapped_column(String(64))
+    sha: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[int] = mapped_column(SmallInteger)
+    fields: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    recipient: Mapped[str] = mapped_column(String(32))
+    path: Mapped[str] = mapped_column(String(200))
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    exported_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    exported_at: Mapped[datetime] = _ts(default=now)
+    copy_deleted_at: Mapped[datetime | None] = _ts(nullable=True)
+    copy_deleted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                               nullable=True)
+
+
 class SiteProbe(Base):
     """Последняя проба сайта клиента (Issue #110): одна строка на клиента. Служит и лимитом частоты (probed_at,
     занимается до запроса к сайту), и хранилищем краткого результата, чтобы мастер не перепроверял сайт при

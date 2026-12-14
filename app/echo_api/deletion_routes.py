@@ -26,7 +26,7 @@ from echo_api import auth_service as svc
 from echo_api.admin_routes import FRESH_LOGIN, Admin, require_admin, require_section, require_super_fresh
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
-from echo_api.models import AuditLog, Client, DeletionRequest, now
+from echo_api.models import AuditLog, BriefExport, Client, DeletionRequest, now
 
 WORD = "удалить"
 RESPONSE_WORKING_DAYS = 10  # срок ответа на обращение о персональных данных, рабочих дней (как у отзыва согласия, #202)
@@ -175,11 +175,24 @@ admin_router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admi
 require_clients = require_section("clients")
 
 
-def admin_view(row: DeletionRequest, client_name: str | None, today: date) -> dict:
+def brief_copies(db: Session, refs) -> dict:
+    """Неудаленные производные копии облачного брифа по client_ref (журнал brief_export, решение 82): исполнение
+    заявки не закончено, пока у клиента есть выгруженный файл, не отмеченный удаленным у получателя."""
+    refs = sorted(set(refs))
+    if not refs:
+        return {}
+    query = (select(BriefExport.client_ref, func.count())
+             .where(BriefExport.client_ref.in_(refs), BriefExport.copy_deleted_at.is_(None))
+             .group_by(BriefExport.client_ref))
+    return dict(db.execute(query).all())
+
+
+def admin_view(row: DeletionRequest, client_name: str | None, today: date, copies: dict | None = None) -> dict:
     return {"id": str(row.id), "client_id": str(row.client_id) if row.client_id else None, "client_name": client_name,
-            "status": row.status, "created_at": row.created_at.isoformat(),
+            "client_ref": row.client_ref, "status": row.status, "created_at": row.created_at.isoformat(),
             "due_on": due_on(row.created_at).isoformat(), "overdue": overdue(row, today),
-            "decided_at": row.decided_at.isoformat() if row.decided_at else None, "note": row.note}
+            "decided_at": row.decided_at.isoformat() if row.decided_at else None, "note": row.note,
+            "brief_copies": (copies or {}).get(row.client_ref, 0)}
 
 
 @admin_router.get("/deletion-requests")
@@ -199,10 +212,11 @@ def admin_list(
                       .limit(limit).offset(offset)).all()
     counts = dict(db.execute(select(DeletionRequest.status, func.count()).group_by(DeletionRequest.status)).all())
     today = datetime.now(UTC).date()
+    copies = brief_copies(db, [r.client_ref for r, _ in rows])
     return JSONResponse({"counts": {s: counts.get(s, 0) for s in STATUSES},
                          "response_working_days": RESPONSE_WORKING_DAYS,
                          "can_decide": admin.user.platform_role == "super_admin",  # решение принимает только суперадмин
-                         "items": [admin_view(r, name, today) for r, name in rows]}, headers=NO_STORE)
+                         "items": [admin_view(r, name, today, copies) for r, name in rows]}, headers=NO_STORE)
 
 
 class DecisionIn(BaseModel):
@@ -229,7 +243,8 @@ def _decide(db: Session, admin: Admin, request_id: str, new_status: str, note: s
                     action=f"deletion.{new_status}", object_id=str(row.id), detail={}))
     db.commit()
     name = db.scalar(select(Client.name).where(Client.id == row.client_id))
-    return JSONResponse(admin_view(row, name, datetime.now(UTC).date()), headers=NO_STORE)
+    return JSONResponse(admin_view(row, name, datetime.now(UTC).date(), brief_copies(db, [row.client_ref])),
+                        headers=NO_STORE)
 
 
 @admin_router.post("/deletion-requests/{request_id}/approve")

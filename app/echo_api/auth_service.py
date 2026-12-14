@@ -17,6 +17,7 @@ from echo_api.models import (
     Article,
     AuditReport,
     Brief,
+    BriefExport,
     Client,
     Consent,
     DeletionRequest,
@@ -288,7 +289,7 @@ def _droppable(db: Session, user: AppUser) -> bool:
         return False  # заявка на удаление ждет решения (Issue #195): слияние не удалит клиента и не осиротит
     # привязанный чат Telegram (решение 51) и привязанный отчет бесплатного аудита (Issue #360, решение 70) при
     # слиянии не теряем: удаление клиента отвязало бы отчет (ON DELETE SET NULL), и он пропал бы из кабинета молча
-    for model in (Site, Brief, Article, NotifyChat, AuditReport):
+    for model in (Site, Brief, BriefExport, Article, NotifyChat, AuditReport):
         if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:
             return False
     return True

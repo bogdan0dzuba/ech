@@ -180,6 +180,11 @@ def test_domain_from_site(web, db, gw):
 
 # ---------- просмотр владельцем и выгрузка ----------
 
+def exp(sha, recipient="ech-content"):
+    """Тело выгрузки: получатель называется явно (решение 82)."""
+    return {"sha": sha, "recipient": recipient}
+
+
 def url(cid, action=""):
     return f"/api/admin/clients/{cid}/brief-public{action}"
 
@@ -190,10 +195,10 @@ def test_approve_then_export_flow(web, db, gw, monkeypatch):
     v = admin.get(url(cid)).json()
     assert v["ready"] and v["approved"] is False and v["exported_at"] is None
     # без просмотра выгрузки нет
-    assert admin.post(url(cid, "/export"), json={"sha": v["full_sha"]}, headers=H).json() == {"error": "not_approved"}
+    assert admin.post(url(cid, "/export"), json=exp(v["full_sha"]), headers=H).json() == {"error": "not_approved"}
     a = admin.post(url(cid, "/approve"), json={"sha": v["full_sha"]}, headers=H)
     assert a.status_code == 200 and a.json()["approved"] is True and a.json()["approved_at"]
-    e = admin.post(url(cid, "/export"), json={"sha": v["full_sha"]}, headers=H).json()
+    e = admin.post(url(cid, "/export"), json=exp(v["full_sha"]), headers=H).json()
     assert e["text"] == v["text"] and e["exported_sha"] == v["sha"] and e["exported_at"]
     assert hashlib.sha256(e["text"].encode()).hexdigest() == e["full_sha"] and e["full_sha"].startswith(e["sha"])
     db.expire_all()
@@ -212,8 +217,8 @@ def test_edit_after_approval_invalidates(web, db, gw, monkeypatch):
     put(petr, {"experience": "Новый текст после просмотра"})  # клиент дописал
     v = admin.get(url(cid)).json()
     assert v["approved"] is False and v["full_sha"] != sha
-    assert admin.post(url(cid, "/export"), json={"sha": sha}, headers=H).json() == {"error": "stale"}
-    assert admin.post(url(cid, "/export"), json={"sha": v["full_sha"]}, headers=H).json() == {"error": "not_approved"}
+    assert admin.post(url(cid, "/export"), json=exp(sha), headers=H).json() == {"error": "stale"}
+    assert admin.post(url(cid, "/export"), json=exp(v["full_sha"]), headers=H).json() == {"error": "not_approved"}
     # контакт на хеш не влияет: просмотр остается в силе
     admin.post(url(cid, "/approve"), json={"sha": v["full_sha"]}, headers=H)
     put(petr, {"contact_phone": "+7 912 000 00 00"})
@@ -236,9 +241,9 @@ def test_pii_and_incomplete_block_approve_and_export(web, db, gw, monkeypatch):
     row = db.get(Brief, cid)
     row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}  # правка мимо API, хеш уже другой
     db.commit()
-    assert admin.post(url(cid, "/export"), json={"sha": good}, headers=H).json() == {"error": "stale"}
+    assert admin.post(url(cid, "/export"), json=exp(good), headers=H).json() == {"error": "stale"}
     new = admin.get(url(cid)).json()
-    assert admin.post(url(cid, "/export"), json={"sha": new["full_sha"]}, headers=H).json() == {"error": "pii_found"}
+    assert admin.post(url(cid, "/export"), json=exp(new["full_sha"]), headers=H).json() == {"error": "pii_found"}
     db.expire_all()
     assert db.get(Brief, cid).exported_at is None
 
@@ -258,7 +263,7 @@ def test_approve_and_export_are_owner_only(web, db, gw, monkeypatch):
     db.commit()
     assert staff.get(url(cid)).status_code == 200  # смотреть админу с разделом «Клиенты» можно
     for action in ("/approve", "/export"):
-        r = staff.post(url(cid, action), json={"sha": sha}, headers=H)
+        r = staff.post(url(cid, action), json=exp(sha), headers=H)
         assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
 
 
@@ -303,7 +308,7 @@ def test_approve_and_export_need_fresh_login(web, db, gw, monkeypatch):
     db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 30)"))
     db.commit()
     for action in ("/approve", "/export"):
-        r = admin.post(url(cid, action), json={"sha": v["full_sha"]}, headers=H)
+        r = admin.post(url(cid, action), json=exp(v["full_sha"]), headers=H)
         assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert admin.get(url(cid)).status_code == 200  # смотреть можно и без свежего входа
 

@@ -9,6 +9,10 @@ describe("поля брифа", () => {
   it("контакты остаются на сервере, остальное идет в облачный бриф", () => {
     for (const f of ALL_FIELDS) expect(f.where).toBe(f.id.startsWith("contact_") ? "server" : "cloud");
   });
+  it("есть раздел опыта и источников, все поля идут в облако", () => {
+    const ids = ALL_FIELDS.filter((f) => f.where === "cloud").map((f) => f.id);
+    for (const id of ["experience", "sources", "topic", "price_note"]) expect(ids).toContain(id);
+  });
   it("заполненность по обязательным полям", () => {
     expect(briefFilled({})).toBe(false);
     expect(briefFilled({ company: "A", services: "B", regions: "C" })).toBe(true);
@@ -22,6 +26,7 @@ describe("подсказка о личных данных", () => {
     ["звоните +7 (912) 345-67-89", "телефона"],
     ["8 912 345 67 89", "телефона"],
     ["ИНН 7701234567", "ИНН"],
+    ["основатель Иван Петрович", "имя и отчество"],
   ])("находит: %s", (t, what) => {
     expect(piiFindings(t).join(" ")).toContain(what);
   });

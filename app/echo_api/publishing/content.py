@@ -64,7 +64,7 @@ class ImportedArticle:
     title: str
     html: str            # HTML статьи, одинаковый для людей и роботов
     content_sha256: str  # sha256 файла статьи в main
-    merge_sha: str       # коммит main, из которого импортировали (ech или ech-content, решение 85)
+    merge_sha: str       # коммит main, из которого импортировали (ech или ech-content, решение 83)
     brief_sha: str = ""
     pr_number: int | None = None
     meta_description: str = ""  # description из front matter (до 300 символов); часть файла, значит часть content_sha256

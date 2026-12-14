@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import type { ArticleStatus } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { ARTICLE_STATUS } from "../ui/status";
+import { ARTICLE_STATUS, articleDateCaption } from "../ui/status";
 
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
@@ -53,7 +53,7 @@ export default function Articles() {
                   <div className="grow">
                     <div className="title">{a.title}</div>
                     <div className="small muted">
-                      {a.publish_at ? `${a.status === "published" ? "Опубликована" : "Выйдет"}: ${fmtDate(a.publish_at)}` : `Обновлена: ${fmtDate(a.updated_at)}`}
+                      {articleDateCaption(a.status, a.publish_at, fmtDate) ?? `Обновлена: ${fmtDate(a.updated_at)}`}
                     </div>
                   </div>
                   <Badge tone={st.tone}>{st.label}</Badge>

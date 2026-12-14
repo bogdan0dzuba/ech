@@ -13,9 +13,8 @@ from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
-from echo_api import mail
+from echo_api import mail, mfa
 from echo_api import yandex_oauth as y
-from echo_api.admin_routes import fresh_until
 from echo_api.api_routes import Current, current
 from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
@@ -76,10 +75,11 @@ def _sent(flow: str, cookie: str, path: str, settings: Settings):
     return response
 
 
-def _stale(cur: Current):
+def _stale(cur: Current, db: Session):
     """Способы входа меняются только в первые 10 минут после входа (как ключи ИИ, решение 48): украденная старая
-    сессия не должна тихо подменять почту или Яндекс ID для входа."""
-    if fresh_until(cur.session) is None:
+    сессия не должна тихо подменять почту или Яндекс ID для входа. У админа с подключенным TOTP окно считается от
+    ввода кода в этой сессии (Issue #64), а не от входа."""
+    if mfa.fresh_until(db, cur.user, cur.session) is None:
         return JSONResponse({"error": "reauth_required"}, status_code=403)
     return None
 
@@ -182,7 +182,7 @@ def link_email_start(
     """Добавить или сменить почту для входа. Адрес попадает в аккаунт только после кода из письма."""
     if not email_enabled(settings):
         return _disabled()
-    if (stale := _stale(cur)) is not None:
+    if (stale := _stale(cur, db)) is not None:
         return stale
     email = ea.normalize_email(body.email)
     if email is None:
@@ -238,11 +238,12 @@ def link_email_verify(
 
 
 @router.post("/api/account/yandex/link")
-def link_yandex_start(cur: Current = Depends(current), settings: Settings = Depends(get_settings)):
+def link_yandex_start(cur: Current = Depends(current), db: Session = Depends(get_db),
+                      settings: Settings = Depends(get_settings)):
     """Привязать Яндекс ID для входа (только логин и имя; Метрику подключает отдельная кнопка). Ответ: {url}."""
     if cur.user.yandex_uid is not None:
         return JSONResponse({"error": "already_linked"}, status_code=409)
-    if (stale := _stale(cur)) is not None:
+    if (stale := _stale(cur, db)) is not None:
         return stale
     try:
         url, nonce = y.start(

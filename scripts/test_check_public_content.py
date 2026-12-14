@@ -21,7 +21,10 @@ class Names(unittest.TestCase):
               "content/echo-ai/2026-12/channels/01-a.tg.md", "content/echo-ai/plan.tsv", "content/echo-ai/prices.tsv",
               "content/echo-ai/site-pages.tsv", "content/echo-ai/updates/README.md",
               "content/echo-ai/updates/records/google/2026-03-core.json", "content/echo-ai/drafts/gemini-1.md",
-              "content/echo-ai/drafts/results.json", "app/echo_api/brief.py", "app/tests/test_brief.py",
+              "content/echo-ai/drafts/results.json", "content/echo-ai/blog/01-geo.md",
+              "content/echo-ai/updates/README.md", "content/echo-ai/updates/taxonomy.json",
+              "content/echo-ai/updates/guides/method.md", "app/echo_api/pricing.py", "web/src/brief-fields.test.ts",
+              "app/echo_api/brief.py", "app/tests/test_brief.py",
               "app/migrations/versions/0004_brief.py", "web/src/screens/Brief.tsx", "web/src/brief-fields.ts",
               "docs/CONTENT-REPO.md", "docs/CONTENT-PLAN-echo-ai.md", "app/tests/fixtures/brief-public.md",
               "site/test/fixtures/client-articles/2026-12/01-a.md", "web/src/__fixtures__/2026-12/01-a.md"]
@@ -39,7 +42,10 @@ class Names(unittest.TestCase):
                   "content/echo-ai/acme/2026-12/01-x.md", "content/echo-ai/acme/plan.tsv", "content/echo-ai/notes.md",
                   "content/echo-ai/drafts/acme/01.md", "content/echo-ai/drafts/brief-acme.md",
                   "content/echo-ai/updates/brief-acme.md", "content/echo-ai/2026-12/prices-acme.md",
-                  "content/echo-ai/2026-12/01-a.html", "content/echo-ai/prices.csv"]:
+                  "content/echo-ai/2026-12/01-a.html", "content/echo-ai/prices.csv",
+                  "content/echo-ai/updates/acme/2026-12/01-slug.md", "content/echo-ai/updates/records/acme/x.md",
+                  "content/echo-ai/updates/guides/acme/brief.md", "content/echo-ai/blog/brief-acme.md",
+                  "content/echo-ai/blog/acme/01.md"]:
             self.assertTrue(bad(p), p)
 
     def test_client_names_outside_content_block(self):
@@ -48,13 +54,39 @@ class Names(unittest.TestCase):
                   "x/BRIEF-public.MD", "pilot/acme/prices.csv", "pilot/acme/prices.json", "pilot/acme/prices.xlsx",
                   "pilot/acme/prices", "tmp/acme-brief.md", "tmp/acme_prices.tsv", "tmp/acme-plan.tsv",
                   "tmp/brief-public.txt", "tmp/brief-public.pdf", "tmp/brief.markdown", "tmp/бриф-acme.md", "tmp/цены.tsv",
-                  "docs/BRIEF.md", "docs/PRICES.md"]:
+                  "docs/BRIEF.md", "docs/PRICES.md",
+                  # приемка «сломай» PR 350 на 96ef2dc, п. 4
+                  "x/price-list.csv", "x/pricelist.xlsx", "x/pricing.md", "x/price.json", "x/тарифы.xlsx",
+                  "x/расценки.csv", "x/анкета.docx", "x/acme-brief.md.bak", "x/acme-brief.md~", "x/brief.zip",
+                  "x/brief.7z", "x/prices.png", "x/brief.jpg", "x/brief.eml", "x/brief.xml", "x/brief.mdx",
+                  "x/цены-acme.md", "x/цена.txt", "x/tarif.pdf"]:
             self.assertTrue(bad(p), p)
 
     def test_article_layout_and_generated_output_outside_content_block(self):
         for p in ["drafts/acme/2026-12/01-a.md", "drafts/acme/2026-12/01-slug.html", "drafts/acme/2026-12/01.markdown",
                   "pilot/out/2026-12/channels/01-a.tg.md", "pilot-out/01-acme-slug.md", "pilot-out/results.json",
                   "pilot/out/report.md"]:
+            self.assertTrue(bad(p), p)
+
+    def test_known_docs_exact_path_only(self):
+        self.assertFalse(bad("docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md"))
+        for p in ["docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md.bak", "docs/ARCHITECTURE-AUDIT-BRIEF.md",
+                  "x/docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md", "docs/reviews/architecture-audit-brief.md"]:
+            self.assertTrue(bad(p), p)
+
+    def test_nfd_form_does_not_bypass(self):
+        import unicodedata
+        self.assertTrue(bad(unicodedata.normalize("NFD", "x/прайс-acme.md")))
+        self.assertTrue(bad(unicodedata.normalize("NFD", "content/echo-ai/updates/брифы.md")))
+
+    def test_russian_word_needs_boundary(self):
+        # «цен» внутри другого слова (оценка, сцена) не бриф и не цены
+        self.assertEqual(cpc.violations(["x/оценка.md", "x/сцена.md", "x/оценить.txt"]), [])
+
+    def test_fixture_exemption_only_at_known_roots(self):
+        # приемка «сломай» PR 350 на 96ef2dc, п. 3
+        for p in ["docs/clients/acme/tests/fixtures/brief-acme.md", "pilot-out/tests/fixtures/01-acme.md",
+                  "pilot/acme/tests/fixtures/2026-12/01-real.md", "x/test/fixtures/acme/2026-12/channels/01.tg.md"]:
             self.assertTrue(bad(p), p)
 
     def test_links_and_submodules_in_content_block(self):
@@ -132,6 +164,28 @@ class Git(unittest.TestCase):
         self.git("rm", "-q", "content/echo-ai/2026-12/01-x.md")
         self.git("commit", "-qm", "rm")
         self.assertEqual(self.cli("--commits", "main")[0], 1)
+
+    def test_file_added_in_merge_commit_is_caught(self):
+        # приемка «сломай» PR 350 на 96ef2dc, блок: при разрешении конфликта слияния git add -A захватил бриф,
+        # следующий коммит его удалил; без git log -m строк у коммита слияния нет
+        self.add("docs/x.md", "pr")
+        self.git("commit", "-qm", "pr side")
+        self.git("checkout", "-q", "main")
+        self.add("docs/y.md", "main")
+        self.git("commit", "-qm", "main side")
+        self.git("checkout", "-q", "pr")
+        self.git("merge", "-q", "--no-commit", "main")
+        self.add("content/acme/brief-public.md", "выдуманный бриф")
+        self.git("commit", "-qm", "merge main")
+        self.git("rm", "-q", "content/acme/brief-public.md")
+        self.git("commit", "-qm", "rm")
+        self.assertEqual(self.cli()[0], 0)
+        rc, out = self.cli("--commits", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("content/acme/brief-public.md", out)
+        for fmt in ("combined", "dense-combined", "first-parent"):  # настройка log.diffMerges не влияет на проверку
+            self.git("config", "log.diffMerges", fmt)
+            self.assertEqual(self.cli("--commits", "main")[0], 1, fmt)
 
     def test_clean_pr_with_merge_commit_passes(self):
         self.add("docs/x.md")

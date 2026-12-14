@@ -116,7 +116,7 @@ export function checkErrorText(code: string | null): string {
 }
 
 export const SECTION_CLOSED_TEXT = "Суперадмин не открыл вам этот раздел.";
-export const REAUTH_TEXT = "Для изменения ключей войдите заново.";
+export const REAUTH_TEXT = "Для изменения ключей подтвердите вход кодом из приложения.";
 
 /** Ошибка запроса к админке ключей по-русски. Тело ответа и сам ключ не показываем. */
 export function aiKeyErrorText(e: unknown): string {

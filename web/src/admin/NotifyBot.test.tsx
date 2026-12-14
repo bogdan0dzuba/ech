@@ -100,12 +100,15 @@ describe("админка: «Telegram-бот»", () => {
     expect(screen.queryByLabelText("Токен бота")).toBeNull();
   });
 
-  it("окно входа истекло: плашка «Войти заново», вход запускается", async () => {
-    const api = makeApi(ready, {}, null);
+  it("окно входа истекло: плашка с полем кода, код снимает плашку", async () => {
+    const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: null, recovery_left: 10 });
+    const api = makeApi(ready, { totpVerify }, null);
     await show(api);
-    expect(screen.getByText("Для изменения токена войдите заново.")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
-    await waitFor(() => expect(api.startLogin).toHaveBeenCalled());
+    expect(screen.getByText("Для изменения токена подтвердите вход кодом из приложения.")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Код из приложения"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    await waitFor(() => expect(totpVerify).toHaveBeenCalledWith("123456"));
+    await waitFor(() => expect(screen.queryByText("Для изменения токена подтвердите вход кодом из приложения.")).toBeNull());
   });
 
   it("сервер просит повторный вход при сохранении: плашка, а не сырой код", async () => {
@@ -113,10 +116,10 @@ describe("админка: «Telegram-бот»", () => {
     await show(api);
     await userEvent.type(screen.getByLabelText("Токен бота"), TOKEN);
     await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByRole("button", { name: "Войти заново" });
+    await screen.findByLabelText("Код из приложения");
     expect(document.body.textContent).not.toContain("reauth_required");
     // причина еще и под кнопкой «Сохранить»
-    expect(screen.getAllByText(/Для изменения токена войдите заново/).length).toBeGreaterThan(1);
+    expect(screen.getAllByText(/Для изменения токена подтвердите вход кодом из приложения/).length).toBeGreaterThan(1);
   });
 
   it("Telegram не принял токен: понятный текст без самого токена", async () => {

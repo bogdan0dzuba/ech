@@ -27,7 +27,7 @@ export function botState(b: NotifyBot): BotState {
   return { tone: "ok", label: "Бот работает", hint: "Webhook подключен, клиенты могут привязывать чаты." };
 }
 
-export const REAUTH_TEXT = "Для изменения токена войдите заново.";
+export const REAUTH_TEXT = "Для изменения токена подтвердите вход кодом из приложения.";
 
 /** Ошибка запроса к админке бота по-русски. Тело ответа и сам токен не показываем. */
 export function notifyBotErrorText(e: unknown): string {

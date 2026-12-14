@@ -111,6 +111,39 @@ class UserSession(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     last_seen_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
+    # когда в этой сессии последний раз введен код TOTP (Issue #64, миграция 0030). У админа без него админка
+    # закрыта; «свежий вход» для опасных действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
+    mfa_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class UserTotp(Base):
+    """Второй фактор входа админа (TOTP, Issue #64, миграция 0030). Одна строка на человека.
+
+    Секрет зашифрован TOKEN_ENC_KEY (AAD: id человека, нельзя перенести в чужую строку). pending_*: новое приложение,
+    которое человек еще не подтвердил кодом; прежнее действует до подтверждения. recovery: sha256 неиспользованных
+    кодов восстановления, сами коды показываются один раз. failed_count (ошибки подряд, сбрасывает только верный
+    код), locked_until и blocked_at: блокировка перебора.
+    """
+
+    __tablename__ = "user_totp"
+    __table_args__ = (
+        CheckConstraint("(secret_enc IS NULL) = (confirmed_at IS NULL)", name="ck_user_totp_confirmed"),
+        CheckConstraint("(pending_enc IS NULL) = (pending_at IS NULL)", name="ck_user_totp_pending"),
+        CheckConstraint("failed_count >= 0", name="ck_user_totp_failed"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    secret_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    pending_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    pending_at: Mapped[datetime | None] = _ts(nullable=True)
+    recovery: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = _ts(nullable=True)
+    # HARD_LIMIT неверных кодов подряд: ввод закрыт до сброса приложения (mfa.py)
+    blocked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now, onupdate=now)
 
 
 class SupportSession(Base):
@@ -298,6 +331,14 @@ class Brief(Base):
     data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     updated_at: Mapped[datetime] = _ts(default=now)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    # Облачный бриф (Issue #96): владелец просмотрел версию с этим хешем (полный sha256 текста: 12 знаков
+    # подбираются) и когда
+    # последний раз выгружен файл. Хеш привязывает просмотр к версии: правка поля делает просмотр недействительным.
+    approved_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    exported_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    exported_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class SiteProbe(Base):
@@ -329,6 +370,7 @@ class SiteMetric(Base):
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
         CheckConstraint("status = 'error' OR data IS NOT NULL", name="ck_site_metric_ok_data"),
+        CheckConstraint("status = 'error' OR error IS NULL", name="ck_site_metric_ok_no_error"),  # миграция 0026
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     source: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -340,6 +382,9 @@ class SiteMetric(Base):
     period_to: Mapped[datetime | None] = _ts(nullable=True)
     fetched_at: Mapped[datetime] = _ts(default=now)  # когда сборщик получил числа; по нему считается свежесть
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)  # код сбоя сбора, не текст Яндекса
+    # когда начался прогон сборщика (успешный или нет): по нему, а не по дате данных, сбой и успех сравниваются
+    # между собой, и более старый прогон не затирает более новый (миграция 0026)
+    attempted_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------
@@ -371,7 +416,7 @@ class Article(Base):
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # коммит main: ech для публичных клиентов, ech-content для внешних (решение 85)
+    # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
@@ -468,6 +513,36 @@ class AuditLog(Base):
     object_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     created_at: Mapped[datetime] = _ts(default=now)
+
+
+class DeletionRequest(Base):
+    """Заявка владельца клиента на удаление аккаунта и данных (Issue #195, решение 79, 152-ФЗ). Заявка ничего не
+    удаляет: исполнение отдельным шагом и только по разрешению владельца платформы по каждой заявке (AGENTS.md).
+    Одна действующая заявка (new или approved) на клиента: частичный уникальный индекс. client_ref хранит id клиента
+    текстом: после исполнения строка клиента исчезнет (client_id станет NULL), а запись о заявке останется. Статус
+    done пишет только будущий шаг исполнения; withdrawn: клиент отозвал заявку до решения. Без ПДн: имя и почту
+    человека не копируем, note это короткий текст админа (причина отказа, пометка)."""
+
+    __tablename__ = "deletion_request"
+    __table_args__ = (
+        CheckConstraint("status IN ('new', 'approved', 'done', 'declined', 'withdrawn')",
+                        name="ck_deletion_request_status"),
+        Index("ux_deletion_request_active", "client_id", unique=True,
+              postgresql_where=text("status IN ('new', 'approved')")),
+        Index("ix_deletion_request_status", "status", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    client_ref: Mapped[str] = mapped_column(String(64))
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                            nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="new")
+    created_at: Mapped[datetime] = _ts(default=now)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                          nullable=True)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class PlatformSecret(Base):
@@ -702,6 +777,11 @@ class AuditReport(Base):
         Index("ix_audit_report_created", "created_at"),
         # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0024)
         Index("ix_audit_report_lead_at", "lead_at", postgresql_where=text("lead_at IS NOT NULL")),
+        # отчеты клиента кабинета: список, счетчик предела и ON DELETE SET NULL не обходят таблицу (миграция 0029)
+        Index("ix_audit_report_client", "client_id", postgresql_where=text("client_id IS NOT NULL")),
+        # одноразовый токен привязки: поиск по sha256, строк с токеном единицы (миграция 0029)
+        Index("uq_audit_report_claim_token", "claim_token_sha256", unique=True,
+              postgresql_where=text("claim_token_sha256 IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     key_sha256: Mapped[str] = mapped_column(String(64))
@@ -724,6 +804,9 @@ class AuditReport(Base):
     lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | in_work | done (решает менеджер)
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
     claimed_at: Mapped[datetime | None] = _ts(nullable=True)
+    # одноразовый токен привязки к кабинету (решение 81): в базе только sha256, сам токен знает посетитель
+    claim_token_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claim_token_expires_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class AuditHit(Base):

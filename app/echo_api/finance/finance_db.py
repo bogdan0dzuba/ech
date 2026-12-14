@@ -18,12 +18,6 @@ def accounts(db: Session) -> list[FinAccount]:
     return list(db.scalars(select(FinAccount).order_by(FinAccount.name, FinAccount.id)))
 
 
-def client_has_payments(db: Session, client_id) -> bool:
-    """Есть ли у клиента записи оплат (в том числе аннулированные): такой клиент не пустой и при слиянии аккаунтов
-    не удаляется (Issue #93). Возвращает только факт, наружу не уходит ничего, кроме общего отказа слияния."""
-    return db.scalar(select(ClientPayment.id).where(ClientPayment.client_id == client_id).limit(1)) is not None
-
-
 def client_has_finance_records(db: Session, client_id) -> bool:
     """Есть ли про клиента запись в finance: оплата (в том числе аннулированная), метка на операции выписки или
     подсказка плательщика. Такой клиент не пустой и при слиянии аккаунтов не удаляется (Issue #93, #362, #370).

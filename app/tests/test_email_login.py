@@ -890,3 +890,56 @@ def test_empty_current_account_merges_into_paid_one(web, box, db):
     assert count(db, Client) == 1 and db.scalar(select(Client.id)) == paid
     db.execute(text("TRUNCATE finance.client_payment"))
     db.commit()
+
+
+def _claim_report(db, client_id, host="claimed.ru"):
+    from echo_api.models import AuditReport
+    row = AuditReport(key_sha256=host.ljust(64, "0"), host=host, url="https://" + host, status="done",
+                      client_id=client_id)
+    db.add(row)
+    return row
+
+
+def test_account_with_claimed_audit_report_is_not_dropped_on_merge(web, box, db):
+    """Issue #360: привязанный отчет аудита это данные клиента. Слияние отказывает, клиент и отчет целы."""
+    from echo_api.models import AuditReport
+    r = _merge_with_other_client(web, box, db, lambda cid: _claim_report(db, cid))
+    assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
+    assert count(db, Client) == 2
+    assert db.scalar(select(AuditReport.client_id)) is not None
+
+
+def test_empty_current_account_merges_into_one_with_audit_report(web, box, db):
+    """Текущий аккаунт пустой, у второго отчет аудита: удаляется пустой текущий, клиент с отчетом остается,
+    отчет по-прежнему привязан к нему."""
+    from echo_api.models import AuditReport
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    keep = db.scalar(select(Membership.client_id))
+    _claim_report(db, keep)
+    db.commit()
+    sign_in(web)
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 200, r.text
+    assert count(db, Client) == 1 and db.scalar(select(Client.id)) == keep
+    assert db.scalar(select(AuditReport.client_id)) == keep
+
+
+def test_current_account_with_audit_report_survives_merge_with_empty_duplicate(web, box, db):
+    """Текущий аккаунт с отчетом, второй пустой: удаляется пустой дубль, отчет остается у текущего клиента."""
+    from echo_api.models import AuditReport
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    sign_in(web)
+    mine = db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                     .where(AppUser.yandex_uid.is_not(None)))
+    _claim_report(db, mine)
+    db.commit()
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 200, r.text
+    assert count(db, Client) == 1 and db.scalar(select(Client.id)) == mine
+    assert db.scalar(select(AuditReport.client_id)) == mine

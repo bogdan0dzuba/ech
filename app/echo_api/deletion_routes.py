@@ -1,4 +1,4 @@
-"""Заявка на удаление аккаунта и данных (Issue #195, решение 77, 152-ФЗ). Заявка ничего не удаляет.
+"""Заявка на удаление аккаунта и данных (Issue #195, решение 79, 152-ФЗ). Заявка ничего не удаляет.
 
 Клиент (/api/me/deletion-request): владелец клиента подает заявку (слово «удалить» и свежий вход, не позже 10 минут
 назад), видит состояние, отзывает заявку, пока ее не рассмотрели. Участник без роли владельца видит состояние, подать и
@@ -125,7 +125,9 @@ def create(body: RequestIn, cur: Current = Depends(owner_fresh), db: Session = D
     if " ".join(body.confirm.split()).casefold() != WORD:
         raise HTTPException(400, "confirm_required")
     # блокировка строки клиента: две заявки одновременно не пройдут проверку «нет действующей»
-    db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    if db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update()) is None:
+        db.rollback()
+        raise HTTPException(403, "no_client")  # клиента только что удалило слияние аккаунтов
     if db.scalar(select(DeletionRequest.id).where(DeletionRequest.client_id == cur.client.id,
                                                   DeletionRequest.status.in_(ACTIVE))) is not None:
         db.rollback()
@@ -137,11 +139,11 @@ def create(body: RequestIn, cur: Current = Depends(owner_fresh), db: Session = D
         raise HTTPException(429, "too_many_requests")
     row = DeletionRequest(client_id=cur.client.id, client_ref=str(cur.client.id), requested_by=cur.user.id,
                           status="new", created_at=now())
-    db.add(row)
-    db.flush()
-    db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
-                    action="deletion.request", object_id=str(row.id), detail={}))
     try:
+        db.add(row)
+        db.flush()
+        db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
+                        action="deletion.request", object_id=str(row.id), detail={}))
         db.commit()
     except IntegrityError:
         db.rollback()

@@ -12,6 +12,7 @@
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
+#   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
 set +x
@@ -24,6 +25,7 @@ ETC=/etc/echo
 VENVS=$ROOT/venvs
 BACKUP=$ROOT/bin/echo-backup
 BKDIR=/var/backups/echo
+DRILL_LOCK=/run/echo/echo-drill-all.lock
 FLAG=/var/lib/echo/api-enabled
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
 LOGDIR=/var/log/echo
@@ -33,6 +35,11 @@ STATE=/var/lib/echo-ctl                 # состояние echo-ctl: толь�
 # автообновления менять не могут (решение 62), а такой идентификатор не дает ни входа, ни групп, ни домашнего каталога.
 # Перед каждым использованием проверяется, что uid и gid никто не занял.
 CONTENT_ID=58420
+# Диапазоны вложенных идентификаторов (rootless-контейнеры): uid в них отображается на реальный uid пользователя, поэтому такой пользователь мог бы
+# действовать как CONTENT_ID. Стандартные диапазоны начинаются со 100000 (Issue 285).
+SUBUID_FILE=/etc/subuid
+SUBGID_FILE=/etc/subgid
+NSSWITCH_FILE=/etc/nsswitch.conf
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -108,11 +115,46 @@ id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись �
   local db
   for db in passwd group; do
     getent "$db" | awk -F: -v id="$1" '$1 == id || $3 == id { f = 1 } END { exit !f }' && return 0
+    # источники NSS без перечисления (SSSD при enumerate=false, LDAP) в общий список не попадают: спрашиваем по ключу. Число как ключ ищется ТОЛЬКО как uid или gid;
+    # запись с ИМЕНЕМ «$1» в таком источнике ловит content_resolves (спрашивает самого потребителя, setpriv)
+    getent "$db" "$1" >/dev/null 2>&1 && return 0
   done
   return 1
 }
-content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой
+subid_files_only() {  # есть ли в NSSWITCH_FILE источник subid кроме files: shadow (newuidmap, getsubids) берет диапазоны оттуда (sss, ldap), а не только из /etc/subuid; непонятное или нечитаемое: нет
+  local f=$NSSWITCH_FILE rc
+  [[ -e $f || -L $f ]] || return 0                    # нет файла: источник по умолчанию files
+  [[ -f $f && -r $f ]] || return 1
+  awk '
+    tolower($0) ~ /^[[:space:]]*subid[[:space:]]*:/ {   # shadow ищет строку без учета регистра (strncasecmp)
+      l = $0; sub(/#.*/, "", l); sub(/^[^:]*:/, "", l); sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l)
+      if (l != "files") bad = 1
+    }
+    END { exit bad ? 1 : 0 }' "$f" && rc=0 || rc=$?
+  [[ $rc -eq 0 ]]
+}
+subid_taken() {  # subid_taken ФАЙЛ ЧИСЛО: попадает ли число в диапазон «имя:начало:длина» файла /etc/subuid или /etc/subgid; нет файла: нет диапазонов; непонятная строка: считать занятым
+  # числа только в десятичной записи без ведущих нулей: shadow (newuidmap, getsubids) читает «0162064» как восьмеричное 58420, awk как десятичное; любая другая запись считается занятым
+  local f=$1 rc
+  [[ -e $f || -L $f ]] || return 1
+  [[ -f $f && -r $f ]] || return 0
+  awk -F: -v id="$2" '
+    /^[[:space:]]*(#|$)/ { next }
+    NF == 3 && $2 ~ /^(0|[1-9][0-9]*)$/ && $3 ~ /^(0|[1-9][0-9]*)$/ { if (id + 0 >= $2 + 0 && id + 0 < $2 + $3) f = 1; next }
+    { bad = 1 }
+    END { exit (f || bad) ? 0 : 1 }' "$f" && rc=0 || rc=$?
+  [[ $rc -eq 1 ]] && return 1   # только явное «не попадает»; ошибка awk (код 2 и другие) считается занятым
+  return 0
+}
+content_resolves() {  # content_resolves: setpriv и install ищут ИМЯ «$CONTENT_ID» раньше номера (getent с числовым ключом ищет только номер): потребитель сам говорит, какой uid и gid получит
+  [[ "$(as_content id -u 2>/dev/null):$(as_content id -g 2>/dev/null)" == "$CONTENT_ID:$CONTENT_ID" ]]
+}
+content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой или лежит в диапазоне subuid или subgid
   ! id_taken "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content занят учетной записью или группой (по номеру или по имени): сменить CONTENT_ID в echo-ctl"
+  ! subid_taken "$SUBUID_FILE" "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content попадает в диапазон $SUBUID_FILE (или файл нечитаем или непонятен): сменить CONTENT_ID в echo-ctl"
+  ! subid_taken "$SUBGID_FILE" "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content попадает в диапазон $SUBGID_FILE (или файл нечитаем или непонятен): сменить CONTENT_ID в echo-ctl"
+  content_resolves || die "числовой идентификатор $CONTENT_ID копирования content разрешается setpriv в другой uid или gid (в NSS есть запись с ИМЕНЕМ $CONTENT_ID): сменить CONTENT_ID в echo-ctl"
+  subid_files_only || die "в $NSSWITCH_FILE у subid источник кроме files (или файл нечитаем): диапазоны вложенных идентификаторов могут быть вне $SUBUID_FILE, проверить CONTENT_ID вручную и решить"
   printf '%s' "$CONTENT_ID"
 }
 as_content() {  # as_content КОМАНДА...: от идентификатора копирования, без дополнительных групп и без новых привилегий
@@ -131,27 +173,60 @@ marker_sha() {  # печатает релиз из отметки или пус�
 }
 marker_write() {  # marker_write SHA; запись целиком через временный файл и переименование
   local f t; f=$(marker_file)
-  install -d -m 0755 -o root -g root "$STATE"
-  [[ ! -L $f ]] || rm -f -- "$f"
-  t=$(mktemp "$STATE/.marker.XXXXXX")
-  printf 'sha=%s at=%s\n' "$1" "$(date -u +%FT%TZ)" > "$t"
-  chmod 0644 "$t"; mv -T -- "$t" "$f"
+  # каждый шаг с явным отказом: функция вызывается как «marker_write || log», где errexit подавлен
+  install -d -m 0755 -o root -g root "$STATE" || return 1
+  [[ ! -L $f ]] || rm -f -- "$f" || return 1
+  t=$(mktemp "$STATE/.marker.XXXXXX") || return 1
+  printf 'sha=%s at=%s\n' "$1" "$(date -u +%FT%TZ)" > "$t" || { rm -f -- "$t"; return 1; }
+  chmod 0644 "$t" || { rm -f -- "$t"; return 1; }
+  mv -T -- "$t" "$f" || { rm -f -- "$t"; return 1; }
+}
+kill_content_procs() {  # kill_content_procs ID: убить все процессы с этим uid и убедиться, что живых не осталось (открытый дескриптор или рабочий каталог внутри копии)
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    as_content /bin/bash -c 'kill -s KILL -- -1' >/dev/null 2>&1 || true
+    [[ -z "$(live_content_procs "$1")" ]] && return 0
+    sleep 0.2
+  done
+  die "процессы идентификатора копирования content не завершились"
+}
+live_content_procs() {  # live_content_procs ID: номера не завершенных (не зомби) процессов с этим uid
+  local d p st
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    [[ "$(stat -c %u "$d" 2>/dev/null)" == "$1" ]] || continue
+    st=$(sed -n 's/^.*) \(.\) .*/\1/p' "/proc/$p/stat" 2>/dev/null) || continue
+    [[ -z $st || $st == Z ]] || echo "$p"
+  done
 }
 snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен идентификатору копирования (режим 711); до проверки DEST не существует
   local src=$1 dest=$2 hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
   [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"
-  cu=$(content_id)
-  install -d -m 0700 -o "$cu" -g "$cu" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
-  as_content mkdir "$hold/d"
+  cu=$(content_id) || exit 1                         # отказ content_id (занятый идентификатор, диапазон) останавливает копирование и там, где errexit подавлен (вызов в составе && или ||)
+  [[ "$cu" =~ ^[0-9]+$ ]] || die "идентификатор копирования content не определен"
+  # Каждый шаг ниже с явным отказом: snapshot_content вызывают и там, где errexit подавлен (в составе && или ||), а шаги идут от root.
+  install -d -m 0700 -o "$cu" -g "$cu" "$hold" || die "не удалось создать рабочий каталог content"      # закрытый каталог: корневой член архива меняет права только вложенного d
+  [[ "$(stat -c '%u:%g' "$hold")" == "$cu:$cu" ]] || die "рабочий каталог content получил не того владельца (install ищет имя раньше номера)"
+  as_content mkdir "$hold/d" || die "не удалось создать каталог копии content"
   as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
-  check_content_tree "$hold/d"
-  chown -R -h root:root "$hold/d"
-  find "$hold/d" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
-  check_content_tree "$hold/d"
-  mv -T "$hold/d" "$dest"                              # открывается для чтения только после проверки
-  rmdir "$hold"
+  # Копирование закончено (оба tar завершились). Рабочий каталог переходит root (0700): новый процесс идентификатора копирования в него уже не войдет.
+  # Старый процесс мог получить открытый дескриптор файла или рабочий каталог внутри d (Issue 285): такие процессы убиваются, а в снимок идет НОВАЯ копия
+  # (новые файлы, чужих дескрипторов на них нет), которую делает root после проверки состава. Файлы идентификатора копирования на месте не меняются
+  # (ни chown, ни chmod: жесткая ссылка, созданная во время смены владельца, не получила бы чужие права).
+  [[ -d $hold && ! -L $hold ]] || die "рабочий каталог content подменен"
+  chown -h root:root "$hold" || die "не удалось передать рабочий каталог content root"; chmod 0700 "$hold" || die "не удалось закрыть рабочий каталог content"
+  [[ "$(stat -c '%u:%g %a' "$hold")" == "0:0 700" ]] || die "рабочий каталог content не перешел root"
+  kill_content_procs "$cu"
+  check_content_tree "$hold/d"                         # в d запрещены ссылки и жесткие ссылки, поэтому tar от root ниже не пойдет по чужим путям
+  mkdir -m 0700 "$hold/r" || die "не удалось создать каталог новой копии content"          # без -p: ссылка или каталог, созданные заранее, дают отказ
+  [[ -d $hold/r && ! -L $hold/r && "$(stat -c '%u' "$hold/r")" == 0 ]] || die "каталог новой копии content подменен"
+  tar -C "$hold/d" -cf - . | tar -C "$hold/r" --no-same-owner --no-same-permissions -xf - || die "не удалось сделать копию content от root"
+  find "$hold/r" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} + || die "не удалось выставить права новой копии content"
+  check_content_tree "$hold/r"
+  [[ -z "$(find "$hold/r" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ]] || die "content: в копии остались файлы не root"
+  mv -T "$hold/r" "$dest" || die "не удалось перенести копию content"      # открывается для чтения только после проверки
+  rm -rf -- "$hold" || die "не удалось убрать рабочий каталог content"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
   sha256sum "$1/requirements.lock" | cut -c1-40
@@ -165,7 +240,7 @@ db_url() {
 }
 run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от пользователя echo, пароль базы только в окружении процесса
   local vid=$1 apidir=$2 url; shift 2
-  url=$(db_url)   # отдельной строкой: ошибка формата останавливает скрипт, а не уходит в пустую переменную
+  url=$(db_url) || exit 1   # отдельной строкой и с явным выходом: функция вызывается и там, где errexit подавлен (|| rc=$?, конвейер), и пустой DATABASE_URL уходить в python не должен
   DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
@@ -231,7 +306,7 @@ case "$cmd" in
     if [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]]; then
       cur_rc=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ETC/backup.env" | tail -n 1 | tr -d '\n' | sha256sum | cut -c1-16)
     fi
-    for f in last-ok remote-ok restore-verified key-confirmed protect; do
+    for f in last-ok remote-ok restore-verified key-confirmed protect drill-ok drill-fail; do
       if [[ -f $BKDIR/$f ]]; then
         mark=""
         # после смены ключа age отметки прежнего ключа не считаются (gate откажет миграциям): показываем это, контроль копий тоже
@@ -241,12 +316,19 @@ case "$cmd" in
         printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
       else echo "$f: нет"; fi
     done
+    # ключ проверки и строка в настройках должны быть оба или ни одного: «ключ без строки» и «строка без ключа» это молчаливое выключение
+    dk_key=0; dk_line=0
+    [[ -e $ETC/backup-verify.key || -L $ETC/backup-verify.key ]] && dk_key=1
+    [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]] && grep -q '^BACKUP_AGE_VERIFY_RECIPIENT=' "$ETC/backup.env" && dk_line=1
+    if (( dk_key && dk_line )); then echo "drill-key: да"; elif (( dk_key || dk_line )); then echo "drill-key: рассогласован"; else echo "drill-key: нет"; fi
+    # временная база проверки существует только пока идет проверка; остаток это копия боевых данных на сервере
+    if [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='echo_drill'" 2>/dev/null || true)" ]]; then echo "drill-db: есть"; else echo "drill-db: нет"; fi
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
-    echo "идентификатор копирования content: $CONTENT_ID ($(id_taken "$CONTENT_ID" && echo ЗАНЯТ || echo свободен))"
+    echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID" || ! subid_files_only || ! content_resolves; then echo ЗАНЯТ; else echo свободен; fi))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"
@@ -377,13 +459,43 @@ case "$cmd" in
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
   backup-protect) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" protect-check ;;
+  backup-drill-enable)  [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" drill-init ;;
+  backup-drill-disable) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" drill-off ;;
+  backup-drill)
+    # Расшифровать свежую боевую копию ключом проверки, восстановить в echo_drill, прочитать токены ключом сервера, удалить базу.
+    # Код 0 прошло, 4 проверка не включена, 5 другая проверка еще идет, прочие сбой. Вывод в файл: обрыв SSH не должен оборвать проверку и удаление базы.
+    # По SSH (публичный журнал Actions) уходят только собственные строки с отметкой времени; весь вывод (в том числе pg_restore, где при сбое
+    # могут быть строки данных) только в журнал сервера $LOG (root).
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    install -d -m 0700 -o root -g root "$(dirname "$DRILL_LOCK")"
+    # Своя блокировка проверки (fd 7). Общую блокировку echo-ctl (fd 8) отпускаем намеренно: вложенный `echo-ctl backup-token-check`
+    # ждал бы ее до 900 с (взаимоблокировка); на время проверки migrate, api-install и backup-run идут параллельно.
+    exec 7>"$DRILL_LOCK"
+    flock -n 7 || { log "backup-drill: другая проверка восстановления еще идет"; exit 5; }
+    flock -u 8
+    out=$(mktemp); trap 'rm -f -- "$out"' EXIT
+    trap '' PIPE HUP
+    rc=0
+    (
+      rrc=0; "$BACKUP" drill-restore || rrc=$?
+      if (( rrc == 4 )); then exit 4; fi
+      if (( rrc != 0 )); then "$BACKUP" drill-finish restore "$rrc" || true; exit 1; fi
+      trc=0; "$ROOT/bin/echo-ctl" backup-token-check echo_drill || trc=$?
+      "$BACKUP" drill-finish tokens "$trc"
+    ) >"$out" 2>&1 || rc=$?
+    # Остаток базы при любом исходе: проверка не оставляет копию данных на сервере; не удалилась = сбой
+    if ! runuser -u postgres -- dropdb -f --if-exists echo_drill >/dev/null 2>&1; then log "ОШИБКА: база echo_drill не удалена"; (( rc != 0 )) || rc=1; fi
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" >> "$LOG" || true
+    { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ' "$out" || true; } | sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#'
+    log "backup-drill: код выхода $rc (0 прошло, 4 не включено, 5 занято)"
+    exit "$rc" ;;
   backup-token-check)
     [[ $# -eq 2 ]] || die "нужно имя восстановленной базы (echo-backup restore ... ИМЯ)"
     rdb=$2; restored_db_name "$rdb"
     sha=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)"); api=$(release_api "$sha"); vid=$(lock_id "$api")
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] || die "базы $rdb нет (сначала echo-backup restore)"
-    url=$(db_url); url="${url%/echo}/$rdb"
+    url=$(db_url) || exit 1; url="${url%/echo}/$rdb"
     load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
     # Только чтение (транзакция READ ONLY в самом модуле), значения не печатаются. Вывод в файл: обрыв SSH не должен оборвать отчет.
     out=$(mktemp); trap 'rm -f -- "$out"' EXIT
@@ -396,5 +508,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

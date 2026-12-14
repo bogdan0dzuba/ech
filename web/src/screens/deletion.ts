@@ -1,4 +1,4 @@
-// Тексты и правила карточки «Удаление данных» в настройках (Issue #195, решение 77). Без React и без сети.
+// Тексты и правила карточки «Удаление данных» в настройках (Issue #195, решение 79). Без React и без сети.
 import { ApiRequestError, type DeletionStatus } from "../api/types";
 import { errorText } from "../errors";
 

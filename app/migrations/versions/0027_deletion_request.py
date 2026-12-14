@@ -1,12 +1,12 @@
-"""Заявки на удаление аккаунта и данных (Issue #195, решение 77).
+"""Заявки на удаление аккаунта и данных (Issue #195, решение 79).
 
 Только расширяющая: новая таблица deletion_request, существующие таблицы не трогаются. Заявка ничего не удаляет:
 исполнение отдельным шагом по разрешению владельца платформы. Одна действующая заявка (new, approved) на клиента:
 частичный уникальный индекс. Откат удаляет таблицу вместе с заявками: после появления данных откатывать только код,
 не миграцию. Выкат только после копии базы вне сервера (Issue #18).
 
-Revision ID: 0026
-Revises: 0024 (после слияния PR 306 с миграцией 0025 down_revision меняется на 0025)
+Revision ID: 0027
+Revises: 0026
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -14,8 +14,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0026'
-down_revision: Union[str, Sequence[str], None] = '0024'
+revision: str = '0027'
+down_revision: Union[str, Sequence[str], None] = '0026'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

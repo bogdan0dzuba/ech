@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, normalizeMe } from "./client";
+import { createHttpApi, normalizeMe, normalizeWordPress } from "./client";
 import { onUnauthorized } from "./events";
 import { ApiRequestError } from "./types";
 
@@ -247,3 +247,39 @@ describe("боевой клиент: админы и регистрация", ()
   });
 });
 
+describe("доступ к WordPress", () => {
+  const view = { status: "connected", site_url: "https://a.ru/blog", username: "echo-ai", can_reconcile: true, app_password_confirmed: true, reason: null, checked_at: "2026-12-14T10:00:00Z", updated_at: null };
+
+  it("normalizeWordPress копирует только известные поля и не пропускает пароль", () => {
+    const n = normalizeWordPress({ ...view, app_password: "abcd efgh", secret: "x" });
+    expect(n).toEqual({ ...view });
+    expect(JSON.stringify(n)).not.toContain("abcd");
+    expect(normalizeWordPress({ status: "strange" }).status).toBe("not_connected");
+    expect(normalizeWordPress({})).toMatchObject({ status: "not_connected", site_url: null, can_reconcile: false });
+    expect(() => normalizeWordPress(null)).toThrow();
+  });
+
+  it("методы: GET, PUT с телом, POST check, DELETE с remote_revoked, коды ошибок", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json(view))
+      .mockResolvedValueOnce(json(view))
+      .mockResolvedValueOnce(json(view))
+      .mockResolvedValueOnce(json({ remote_revoked: false }))
+      .mockResolvedValueOnce(json({ error: "excessive_rights" }, 422))
+      .mockResolvedValueOnce(json({ error: "not_connected" }, 409));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect((await api.getWordPressAccess()).username).toBe("echo-ai");
+    await api.saveWordPressAccess({ username: "echo-ai", app_password: "aaaa bbbb" });
+    const [url, init] = f.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/connections/wordpress");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toEqual({ username: "echo-ai", app_password: "aaaa bbbb", path: "" });
+    await api.checkWordPressAccess();
+    expect((f.mock.calls[2] as [string, RequestInit])[0]).toBe("https://api.test/api/connections/wordpress/check");
+    expect(await api.disconnectWordPress()).toEqual({ remote_revoked: false });
+    expect((f.mock.calls[3] as [string, RequestInit])[1].method).toBe("DELETE");
+    await expect(api.saveWordPressAccess({ username: "admin", app_password: "x" })).rejects.toMatchObject({ code: "excessive_rights", status: 422 });
+    await expect(api.checkWordPressAccess()).rejects.toMatchObject({ code: "not_connected", status: 409 });
+  });
+});

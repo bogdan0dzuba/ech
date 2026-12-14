@@ -9,7 +9,7 @@ import { ARTICLE_STATUS } from "../ui/status";
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
   { id: "review", label: "Ждут решения", match: (s) => s === "in_review" },
-  { id: "work", label: "В работе", match: (s) => ["draft", "revision_requested", "approved", "scheduled", "failed"].includes(s) },
+  { id: "work", label: "В работе", match: (s) => ["draft", "revision_requested", "approved", "scheduled", "failed", "withdrawn"].includes(s) },
   { id: "published", label: "Опубликованные", match: (s) => s === "published" },
   { id: "all", label: "Все", match: () => true },
 ];

@@ -170,7 +170,8 @@ export type ArticleStatus =
   | "published"
   | "revision_requested"
   | "rejected"
-  | "failed";
+  | "failed"
+  | "withdrawn"; // снята в main (решение 87): решить нельзя до нового импорта
 
 /** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
 export type AuditStatus = "queued" | "running" | "done" | "failed";

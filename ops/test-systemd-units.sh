@@ -31,12 +31,22 @@ for u in "${units[@]}"; do
     typ=$(sed -n 's/^\t\tType: //p' <<< "$blk" | head -n1)
     if [[ -z $typ ]]; then
       echo "ОШИБКА: в дампе systemd-analyze нет блока службы $(basename "$u") (или в нем нет Type): итоговые значения не проверены"; fail=1
+    elif [[ -e ${u%.service}.timer && $typ != oneshot ]]; then
+      echo "ОШИБКА: служба $(basename "$u") под таймером должна быть Type=oneshot (итог: $typ): иначе предел TimeoutStartSec не действует как задумано"; fail=1
     elif [[ $typ == oneshot ]]; then
       tso=$(sed -n 's/^\t\tTimeoutStartSec: //p' <<< "$blk" | head -n1)
       if [[ -z $tso || $tso == infinity ]]; then
         echo "ОШИБКА: у oneshot $(basename "$u") нет конечного TimeoutStartSec (итог: ${tso:-не найден}), зависший запуск не остановится"; fail=1
       fi
     fi
+  fi
+  # предел перезапусков echo-api (Issue 301): в дамп systemd он не попадает, поэтому читается текст секции [Unit]: интервал и число попыток заданы, конечны и не равны нулю
+  if [[ $(basename "$u") == echo-api.service ]]; then
+    unit_sec=$(awk '/^\[/ { in_unit = ($0 == "[Unit]") ; next } in_unit' "$u")
+    iv=$(sed -n 's/^StartLimitIntervalSec=//p' <<< "$unit_sec" | tail -n1); bu=$(sed -n 's/^StartLimitBurst=//p' <<< "$unit_sec" | tail -n1)
+    [[ $iv =~ ^[1-9][0-9]*(s|min)?$ ]] || { echo "ОШИБКА: в [Unit] echo-api.service нет конечного ненулевого StartLimitIntervalSec (итог: ${iv:-нет})"; fail=1; }
+    [[ $bu =~ ^[1-9][0-9]*$ ]] || { echo "ОШИБКА: в [Unit] echo-api.service нет StartLimitBurst числом больше нуля (итог: ${bu:-нет})"; fail=1; }
+    grep -qE '^Restart=on-failure[[:space:]]*$' "$u" || { echo "ОШИБКА: в echo-api.service Restart не on-failure"; fail=1; }
   fi
   # комментарий в конце строки параметра: systemd его не понимает
   if grep -nE '^[A-Za-z]+=.*[[:space:]]#' "$u" | grep -v "ExecStart=" >/dev/null; then

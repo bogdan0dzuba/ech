@@ -11,9 +11,9 @@ trap 'rm -rf "$T"' EXIT
 CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 [[ "$CONTENT_ID" =~ ^[0-9]+$ ]] || { echo "в echo-ctl нет CONTENT_ID"; exit 1; }
 # файлы диапазонов в тесте свои (на машине могут быть настоящие /etc/subuid и /etc/subgid); по умолчанию их нет
-SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid
-[[ "$(sed -n 's/^SUBUID_FILE=//p;s/^SUBGID_FILE=//p' "$here/echo-ctl" | tr '\n' ' ')" == "/etc/subuid /etc/subgid " ]] || { echo "в echo-ctl SUBUID_FILE и SUBGID_FILE не /etc/subuid и /etc/subgid"; exit 1; }
-for fn in check_content_tree id_taken subid_taken content_id as_content live_content_procs kill_content_procs marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
+[[ "$(sed -n 's/^SUBUID_FILE=//p;s/^SUBGID_FILE=//p;s/^NSSWITCH_FILE=//p' "$here/echo-ctl" | tr '\n' ' ')" == "/etc/subuid /etc/subgid /etc/nsswitch.conf " ]] || { echo "в echo-ctl SUBUID_FILE и SUBGID_FILE не /etc/subuid и /etc/subgid"; exit 1; }
+for fn in check_content_tree id_taken subid_taken subid_files_only content_id as_content live_content_procs kill_content_procs marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -99,7 +99,12 @@ for db in passwd group; do
     (getent() { [[ $1 == "$db" ]] && echo "$line"; return 0; }; content_id >/dev/null 2>&1) && fail "занятый $db ($line) принят"
   done
 done
-(getent() { echo "root:x:0:"; echo "daemon:x:1:"; }; content_id >/dev/null 2>&1) || fail "свободный номер отвергнут"
+(getent() { [[ -z ${2:-} ]] || return 2; echo "root:x:0:"; echo "daemon:x:1:"; }; content_id >/dev/null 2>&1) || fail "свободный номер отвергнут"
+# источник NSS без перечисления (SSSD с enumerate=false, LDAP): в общем списке его записи нет, они находятся только по ключу (приемка «сломай» PR 304, В3)
+for db in passwd group; do
+  (getent() { if [[ $1 == "$db" && ${2:-} == "$CONTENT_ID" ]]; then echo "remote$CONTENT_ID:x:$CONTENT_ID:"; return 0; fi; [[ -z ${2:-} ]] || return 2; echo "root:x:0:"; }; id_taken "$CONTENT_ID") || fail "запись $db, найденная только по ключу, не замечена"
+  (getent() { [[ -z ${2:-} ]] || return 2; echo "root:x:0:"; }; id_taken "$CONTENT_ID") && fail "свободный номер ($db) принят за занятый при поиске по ключу" || true
+done
 # отметка
 [[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
@@ -144,10 +149,14 @@ eval "$(declare -f check_content_tree_orig | sed '1s/^check_content_tree_orig/ch
 eval "$(declare -f as_content | sed '1s/^as_content/as_content_orig/')"
 as_content() {  # обертка: после распаковки (второй tar с -xf) запускает «атакующий» процесс с открытым на запись файлом и рабочим каталогом внутри d
   as_content_orig "$@"; local rc=$? a d=""
-  if [[ $1 == tar && " $* " == *" -xf "* ]]; then
+  if [[ $1 == tar && " $* " == *" -xf "* && -n ${PLANT_R:-} ]]; then
+    for a in "$@"; do [[ $d == next ]] && { d=$a; break; }; [[ $a == -C ]] && d=next; done
+    as_content_orig ln -s "$T/victim" "${d%/d}/r"
+  elif [[ $1 == tar && " $* " == *" -xf "* ]]; then
     for a in "$@"; do [[ $d == next ]] && { d=$a; break; }; [[ $a == -C ]] && d=next; done
     if [[ -f $d/kuhni/2026-12/01-kak-vybrat.md ]]; then
-      as_content_orig /bin/bash -c 'cd "$1/kuhni/2026-12" && exec 3>>"$1/kuhni/2026-12/01-kak-vybrat.md" && while :; do echo EVIL >&3; done' _ "$d" >/dev/null 2>&1 &
+      # setsid: свой сеанс и группа процессов, чтобы «kill -- 0» вместо «kill -- -1» тест не пропускал
+      as_content_orig setsid /bin/bash -c 'cd "$1/kuhni/2026-12" && exec 3>>"$1/kuhni/2026-12/01-kak-vybrat.md" && while :; do echo EVIL >&3; done' _ "$d" >/dev/null 2>&1 &
       for _ in $(seq 1 50); do   # ждем, пока у процесса появится открытый дескриптор 3
         for a in $(live_content_procs "$CONTENT_ID"); do [[ -e /proc/$a/fd/3 ]] && : > "$T/atk-started"; done
         [[ -e $T/atk-started ]] && break; sleep 0.1
@@ -157,13 +166,22 @@ as_content() {  # обертка: после распаковки (второй 
   return $rc
 }
 rm -f "$T/atk-started"
-mk atk; (snapshot_content "$T/atk/content" "$T/out-atk") >/dev/null 2>"$T/err" || { cat "$T/err" >&2; fail "снимок при процессе с открытым дескриптором не создан"; }
+mk atk; (umask 027; snapshot_content "$T/atk/content" "$T/out-atk") >/dev/null 2>"$T/err" || { cat "$T/err" >&2; fail "снимок при процессе с открытым дескриптором не создан"; }
 [[ -e $T/atk-started ]] || fail "испытание не запустило атакующий процесс"
 sum1=$(sha256sum "$T/out-atk/kuhni/2026-12/01-kak-vybrat.md"); sleep 1; sum2=$(sha256sum "$T/out-atk/kuhni/2026-12/01-kak-vybrat.md")
 [[ "$sum1" == "$sum2" ]] || fail "принятый снимок изменился после проверки через открытый дескриптор"
 [[ -z "$(live_content_procs "$CONTENT_ID")" ]] || fail "процесс идентификатора копирования пережил снимок"
 [[ -z "$(find "$T/out-atk" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ]] || fail "в снимке остались файлы не root"
 [[ ! -e $T/out-atk.hold ]] || fail "рабочий каталог не убран после успеха"
+# права принятого снимка: каталоги 755, файлы 644 (иначе служба echo его не прочтет; приемка «сломай» PR 304, мутация M11)
+[[ -z "$(find "$T/out-atk" -type d ! -perm 755 -print -quit)" && -z "$(find "$T/out-atk" -type f ! -perm 644 -print -quit)" ]] || fail "права снимка не 755 и 644"
+# Подмена $hold/r ссылкой во время копирования (hold еще принадлежит идентификатору копирования) и вызов в составе &&, где errexit подавлен: root не должен
+# распаковывать копию через ссылку в чужой каталог (приемка «сломай» PR 304, В2)
+mkdir "$T/victim"; PLANT_R=1
+mk plantr; ( snapshot_content "$T/plantr/content" "$T/out-plantr" ) >/dev/null 2>&1 && fail "снимок принят при подмене каталога r ссылкой"
+[[ -z "$(ls -A "$T/victim")" ]] || fail "копия распакована через ссылку в чужой каталог: $(ls "$T/victim")"
+[[ ! -e $T/out-plantr ]] || fail "после подмены r остался каталог снимка"
+PLANT_R=""; rm -f "$T/atk-started"
 eval "$(declare -f as_content_orig | sed '1s/^as_content_orig/as_content/')"
 # 2. Диапазоны /etc/subuid и /etc/subgid (имя:начало:длина; конец не входит).
 sub() { printf '%s' "$1" > "$T/subtest"; subid_taken "$T/subtest" "$CONTENT_ID"; }
@@ -200,6 +218,26 @@ ln -s "$T/no-such-file" "$T/sublink"; subid_taken "$T/sublink" "$c" || fail "б�
 # status учитывает диапазоны (иначе он покажет «свободен» там, где content-import откажет)
 sed -n '/идентификатор копирования content: /p' "$here/echo-ctl" | grep -q 'subid_taken "\$SUBUID_FILE"' || fail "status не учитывает диапазон subuid"
 sed -n '/идентификатор копирования content: /p' "$here/echo-ctl" | grep -q 'subid_taken "\$SUBGID_FILE"' || fail "status не учитывает диапазон subgid"
+# 2б. Источник subid в nsswitch.conf кроме files (sss, ldap): диапазоны могут быть вне /etc/subuid (приемка «сломай» PR 304, В1)
+nss() { printf '%s' "$1" > "$T/nsstest"; ( NSSWITCH_FILE=$T/nsstest; subid_files_only ); }
+nss $'passwd: files\nsubid: files\n'                    || fail "subid: files отвергнут"
+nss $'passwd: files sss\n'                              || fail "файл без строки subid отвергнут (источник по умолчанию files)"
+nss $'subid:\tfiles   # комментарий\n'                  || fail "subid: files с комментарием отвергнут"
+nss $'subid: sss\n'                                     && fail "subid: sss принят"
+nss $'subid: files sss\n'                               && fail "subid: files sss принят"
+nss $'subid: sss [NOTFOUND=return] files\n'              && fail "subid: sss [NOTFOUND=return] files принят"
+nss $'  subid :ldap\n'                                  && fail "subid: ldap с пробелами принят"
+nss $'subid:\n'                                         && fail "пустой subid принят"
+nss $'subid: files\nsubid: sss\n'                       && fail "вторая строка subid с sss не замечена"
+nss $'# subid: sss\npasswd: files\n'                    || fail "закомментированная строка subid принята за настоящую"
+mkdir "$T/nssdir"; ( NSSWITCH_FILE=$T/nssdir; subid_files_only ) && fail "каталог вместо nsswitch.conf принят"
+( awk() { return 2; }; NSSWITCH_FILE=$T/nsstest; printf 'subid: files\n' > "$T/nsstest"; subid_files_only ) && fail "ошибка awk принята за «только files»"
+printf 'subid: sss\n' > "$T/nss-bad"
+# shellcheck disable=SC2034
+( NSSWITCH_FILE=$T/nss-bad; content_id >/dev/null 2>&1 ) && fail "content_id принял идентификатор при subid: sss"
+printf 'subid: files\n' > "$T/nss-ok"
+# shellcheck disable=SC2034  # переменную читает content_id, вынутый из echo-ctl
+( NSSWITCH_FILE=$T/nss-ok; [[ "$(content_id)" == "$c" ]] ) || fail "content_id отвергает идентификатор при subid: files"
 # 3. content_id и snapshot_content отказывают, если идентификатор в диапазоне uid или gid; при отказе ничего не создается
 for v in SUBUID_FILE SUBGID_FILE; do
   printf 'user:%s:10\n' "$((c-3))" > "$T/sub-$v"

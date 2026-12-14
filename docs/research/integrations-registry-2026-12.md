@@ -100,9 +100,9 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 | IndexNow | Уведомления об изменениях URL | GET/POST IndexNow | ключ подтверждения хоста, без OAuth | До 10000 URL за POST; 200 подтверждает прием, не индексацию. Список участников сверять по реестру | [protocol](https://www.indexnow.org/documentation), [FAQ](https://www.indexnow.org/faq), [участники](https://www.indexnow.org/searchengines.json) П |
 | WordPress | Публикация через REST API | /wp-json/wp/v2/posts | Application Password по HTTPS, права пользователя | Не основной пароль; отдельная учетная запись, минимальная роль | [authentication](https://developer.wordpress.org/rest-api/using-the-rest-api/authentication/) Ч |
 
-## 5. Остаток исследования, не готовый к реализации
+## 5. Исходные пробелы первой редакции (актуализированы в разделах 8–13)
 
-Не утверждать отсутствие API, пока не проверена актуальная документация. Не переносить исходные неподтвержденные сведения в код. Не передавать этот раздел как утвержденный реестр.
+Этот перечень сохранен как история первой редакции. Актуальный охват и остаточные блокеры см. в разделах 8–13. Не переносить неподтвержденные сведения в код.
 
 - Яндекс: точные методы статистики, разрешения записи/переобхода, модерация OAuth, Бизнес, Карты, Вордстат и Yandex Search API (сравнить стоимость, лимиты и доступ); Алиса, Yandex Cloud.
 - Bing: точные scope OAuth, методы статистики и Sitemap, динамические квоты; участники IndexNow на дату и применимость к каждому поисковику; Naver, Seznam, Baidu.
@@ -142,7 +142,7 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 | Тильда | Экспорт страниц | getprojectlist, getpagelist, getpage, getpageexport; publickey/secretkey | Тариф Business, точную квоту сверить | Официальный API экспорта не доказывает создание/редактирование/публикацию в Тильде; учитывать условия атрибуции экспорта | [Tilda API](https://help.tilda.cc/api) Ч |
 | Тильда | Создание и публикация в редакторе | Публичный метод не подтвержден | — | Не выдавать браузерный сценарий за API; отдельная оценка правил сервиса и согласия | [Tilda API](https://help.tilda.cc/api) Н |
 | 1С-Битрикс | Управление элементами инфоблоков | CIBlockElement::Add/Update (серверный PHP), REST инфоблоков зависит от модуля и контроллера | Лицензия и хостинг | Не путать с облачным Bitrix24; проверить версию, схему, доступность REST и права на инфоблок; без универсального административного ключа | [Add](https://dev.1c-bitrix.ru/api_help/iblock/classes/ciblockelement/add.php), [REST](https://dev.1c-bitrix.ru/api_d7/bitrix/iblock/rest/concept.php?print=Y) Ч |
-| Shopify | Статьи/страницы | GraphQL Admin API, read_content/write_content; конкретные article/page mutations сверять на версии | Стоимость GraphQL по сложности, тариф-зависимые лимиты | Установка приложения продавцом; публичное приложение требует допуска Shopify, не использовать устаревшие private apps | [scopes](https://shopify.dev/docs/apps/build/authentication-authorization/manage-access-scopes), [auth](https://shopify.dev/docs/apps/build/authentication-authorization) Ч |
+| Shopify | Статьи/страницы | GraphQL Admin API, articleCreate/pageCreate, write_content или write_online_store_pages; чтение — read_content по доступному ресурсу | Стоимость GraphQL по сложности, тариф-зависимые лимиты | Установка приложения продавцом; публичное приложение требует допуска Shopify, не использовать устаревшие private apps | [articleCreate](https://shopify.dev/docs/api/admin-graphql/latest/mutations/articleCreate), [pageCreate](https://shopify.dev/docs/api/admin-graphql/2026-07/mutations/pageCreate), [scopes](https://shopify.dev/docs/apps/build/authentication-authorization/manage-access-scopes) Ч |
 | Shopify | Товары | productCreate/productSet, write_products | Ограничение больших каталогов, точные лимиты по версии | Отдельная функция; не запрашивать read_customers/orders | [productCreate](https://shopify.dev/docs/api/admin-graphql/latest/mutations/productcreate), [productSet](https://shopify.dev/docs/api/admin-graphql/latest/mutations/productset) П |
 | Webflow | Чтение/создание записей коллекций | Data API v2, GET/POST /collections/{id}/items; cms:read/cms:write | По тарифу сайта | OAuth Data Client App или ограниченный API token сайта; создание черновика | [CMS](https://developers.webflow.com/data/reference/cms), [scopes](https://developers.webflow.com/data/reference/scopes) П |
 | Webflow | Публикация записей | Publish Collection Items, cms:write; отдельная публикация всего сайта | Публикация сайта: 1 успешный вызов/мин | Не публиковать весь сайт, если достаточно записи; проверять live-результат | [publishing](https://developers.webflow.com/data/docs/working-with-the-cms/publishing), [limits](https://developers.webflow.com/data/reference/rate-limits) П |
@@ -155,7 +155,7 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 
 | Платформа | Операция | Метод/доступ | Квоты и условия | Автоматизация | Источник/статус |
 |---|---|---|---|---|---|
-| Telegram | Публикация | sendMessage/sendPhoto/sendVideo, Bot API token; канал, право can_post_messages | Платная массовая отправка не включать; обычные лимиты зависят от чата | Владелец добавляет бота администратором с нужным правом | [Bot API](https://core.telegram.org/bots/api) П |
+| Telegram | Публикация | sendMessage/sendPhoto/sendVideo, Bot API token; канал, право can_post_messages | Платную массовую отправку не включать; бесплатно до 30 сообщений/сек для массовых рассылок, отдельные лимиты чата; [FAQ](https://core.telegram.org/bots/faq) | Владелец добавляет бота администратором с нужным правом | [Bot API](https://core.telegram.org/bots/api) П |
 | Telegram | Обновление/удаление | editMessageText/editMessageMedia/deleteMessage; права администратора и ограничения метода | Лимиты API | Только собственные публикации/явно разрешенные действия | [Bot API](https://core.telegram.org/bots/api) П |
 | VK | Запись на стене | wall.post (официальный SDK); точный тип токена/право для новой версии приложения требует проверки | Не установлено | Не считать любой токен сообщества пригодным; проверить роли и VK ID | [VK SDK](https://github.com/VKCOM/vk-php-sdk/blob/master/src/VK/Actions/Wall.php) Ч |
 | VK Видео | Загрузка видео | Проверить video.save и текущий способ выдачи upload URL | Не установлено | Право и доступ новых приложений не подтверждены | [VK API schema](https://github.com/VKCOM/vk-api-schema) Ч |
@@ -181,7 +181,7 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 | Seznam | Обновление URL | IndexNow | Общий протокол; отдельные методы Webmaster API не подтверждены | [реестр участников](https://www.indexnow.org/searchengines.json) П |
 | Baidu | Уведомления о URL | Официальный актуальный метод и способ авторизации не подтверждены | Не внедрять на основе устаревших примеров | [платформа](https://ziyuan.baidu.com/) Н |
 | IndexNow | Участники на дату | Bing, Yandex, Seznam, Naver, Yep, Internet Archive, Amazonbot | По официальному JSON 14.12.2026; Google в списке нет; лимиты каждого участника не раскрываются | [реестр](https://www.indexnow.org/searchengines.json), [FAQ](https://www.indexnow.org/faq) П |
-| Яндекс Бизнес | Управление карточками сети | OpenAPI в специальном режиме; конкретный контракт, доступ и методы не установлены | Не универсальный публичный API для любого бизнеса; фиды XML/CSV для сети — отдельный официальный путь | [спецрежим](https://yandex.ru/support/business-priority/ru/special-mode), [фиды](https://yandex.ru/support/business-priority/ru/troubleshooting/feedback-branches) Ч |
+| Яндекс Бизнес | Управление карточками сети | Фиды XML/CSV; общий API редактирования карточек не подтвержден | OpenAPI в справке специального режима относится к рекламным кампаниям, не доказательство доступа к карточкам; платные операции исключены | [спецрежим](https://yandex.ru/support/business-priority/ru/special-mode), [фиды](https://yandex.ru/support/business-priority/ru/troubleshooting/feedback-branches) Ч |
 | Яндекс Карты | Геоданные | Ключ API в кабинете разработчика, отдельный продукт | Лицензионные и тарифные ограничения; не дает прав на карточки бизнеса | [quickstart](https://yandex.ru/maps-api/docs/developer/quickstart.html) Ч |
 | 2ГИС | Поиск организаций | GET https://catalog.api.2gis.com/3.0/items, ключ Places API | Подписка/тестовый ключ; не дает права редактировать карточки; публичный интерфейс записи не подтвержден | [Places](https://docs.2gis.com/api/search/places/overview), [подписка](https://docs.2gis.com/en/platform-manager/subscription/services) П |
 | OpenAI | Ответ с поиском и источниками | Responses API, tools: web_search, ключ проекта | Платный API, не подписка ChatGPT, условия хранения и география отдельно | [Web search](https://developers.openai.com/api/docs/guides/tools-web-search) П |
@@ -201,7 +201,7 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 - Яндекс Вебмастер: официальный [обзор ресурсов](https://yandex.ru/dev/webmaster/doc/ru/concepts/getting-started) исправляет адрес отправки Sitemap: POST /v4/user/{user-id}/hosts/{host-id}/user-added-sitemaps/ (не /sitemaps). [Авторизация](https://yandex.ru/dev/webmaster/doc/ru/tasks/how-to-get-oauth) указывает webmaster:hostinfo и webmaster:verify, но точная минимальность каждого метода отдельно не подтверждена. Статистика: GET .../search-queries/popular (ТОП-3000 за последнюю неделю, [метод](https://yandex.ru/dev/webmaster/doc/ru/reference/host-search-queries-popular)); POST .../query-analytics/list ([метод](https://yandex.ru/dev/webmaster/doc/ru/reference/host-query-analytics)); GET .../search-queries/all/history/. Переобход Sitemap отдельный от добавления.
 - Метрика: 5000 запросов/сутки на пользователя, отчеты 200 запросов/5 мин на пользователя и ограничения на счетчик; отдельные группы лимитов. [Квоты](https://yandex.ru/dev/metrika/en/intro/quotas). Logs API требует metrika:read, отдельные юридические и объемные ограничения.
 - Вордстат: [документация](https://yandex.ru/support2/wordstat/ru/content/api-wordstat) указывает, что возможности доступны также в Yandex Search API; сравнить существующий доступ и новый платный продукт, не мигрировать автоматически.
-- Bing: [OAuth](https://learn.microsoft.com/en-us/bingwebmaster/oauth2) — регистрируется приложение в API Access, клиент соглашается, код действителен 5 минут, refresh-токен по документации действует до отзыва. Точные scopes и срок доступа брать из актуальной документации/ответа; квота URL Submission динамическая, провайдер рекомендует IndexNow ([help](https://www.bing.com/webmasters/help/URL-Submission-62f2860b)).
+- Bing: [OAuth](https://learn.microsoft.com/en-us/bingwebmaster/oauth2) — регистрируется приложение в API Access, клиент соглашается, код действителен 5 минут, refresh-токен по документации действует до отзыва. Scopes: webmaster.read для чтения, webmaster.manage для чтения/записи (официальный пример использует нижний регистр); срок access token брать из ответа; квота URL Submission динамическая, провайдер рекомендует IndexNow ([help](https://www.bing.com/webmasters/help/URL-Submission-62f2860b)).
 
 ## 12. Сценарий однократного подключения: кто что делает
 
@@ -222,3 +222,62 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 - Все перечисленные платформы получили статус или строку реестра; это не означает полного каталога методов каждой платформы. В первую очередь остаются точные классы Google scopes (только отображение в Data Access или официальные подтверждения), отдельные роли Search Console, квоты/стоимость/региональные условия, непроверенные методы из строк Ч. Не подменять неизвестные данные предположениями. Статус предыдущего раздела 5 читать с учетом дополнения 8–12.
 - Классификацию Google можно завершить с помощью уже авторизованного браузерного агента: только просмотр Data Access / Add or remove scopes, не сохранять изменения, не добавлять разрешения, не менять статус приложения; записать точный scope и категорию. Это не входит в полномочия интернет-исследования; результат потребуется до верификации.
 - Дополнительные региональные каталоги и отдельные методы мониторов/соцсетей остаются за рамками подтвержденной части. Правовые условия по каждой площадке и обработке данных ИИ не установлены полностью. Не заявлять полную готовность к эксплуатации.
+
+
+## 13. Уточненная матрица ролей и поисковых методов
+
+Дата проверки 14.12.2026. Google [таблица ролей Search Console](https://support.google.com/webmasters/answer/7687615?hl=en) подтверждает: Full user может отправлять Sitemap, получать данные и пользоваться проверкой URL. Restricted user видит отчет Performance, а URL Inspection доступен ограниченно (Fetch only в интерфейсе). Owner необходим для управления пользователями, не для отправки Sitemap. Для API дополнительно нужен соответствующий OAuth scope; конкретные комбинации проверять живым тестом, не расширять роль автоматически при 403. На ресурс Search Console допускается до 100 пользователей, не являющихся владельцами; это **третье отдельное ограничение**, не лимит приложения OAuth и не количество его клиентов.
+
+| Режим Google | Scope | Минимальная предлагаемая роль на ресурсе | Граница |
+|---|---|---|---|
+| Search Console: только аналитика | webmasters.readonly | Restricted для Performance, Full при необходимости расширенной диагностики | Проверить URL Inspection API отдельно |
+| Search Console: Sitemap | webmasters | Full | Owner не требуется по таблице прав; проверка API обязательна |
+| GA4: отчеты | analytics.readonly | Viewer | Роль только на выбранном property, служебный аккаунт допустим для своих данных |
+| GA4: настройки | analytics.edit | Editor, точные требования метода | Не запрашивать права управления пользователями |
+| Подтверждение владения | siteverification.verify_only | Контроль сайта/DNS и токен подтверждения | Подтверждающий субъект становится владельцем; проверить отзыв и удаление токена |
+| Site Verification: изменение списка владельцев | siteverification | Владелец | Не входит в первую версию |
+
+Источники: [Search Console permissions](https://support.google.com/webmasters/answer/7687615?hl=en), [OAuth Search Console](https://developers.google.com/webmaster-tools/v1/how-tos/authorizing), [GA4 service account](https://developers.google.com/analytics/devguides/reporting/data/v1/notebooks/audience-exports), [Site Verification insert](https://developers.google.com/site-verification/v1/webResource/insert). Поддержка Site Verification для служебного аккаунта без делегирования пользователя не установлена. Пример [Workspace reseller](https://developers.google.com/workspace/admin/reseller/v1/codelab/end-to-end) использует особый контекст делегирования и не доказывает этот случай.
+
+### Классификация Google: список для точечной проверки
+
+Префикс scope — https://www.googleapis.com/auth/. Назначение по [официальному перечню](https://developers.google.com/identity/protocols/oauth2/scopes). Категории Sensitive/Restricted/Non-sensitive по каждому scope публично надежно не установлены. [Google Help](https://support.google.com/cloud/answer/13463073?hl=en) указывает на автоматическое отображение категории в консоли. Не назначать категории по предположению.
+
+| Scope | Назначение | Категория | Рекомендация |
+|---|---|---|---|
+| webmasters.readonly | Чтение Search Console | Не подтверждена | Первая версия |
+| webmasters | Чтение и запись Search Console | Не подтверждена | При готовности Sitemap |
+| analytics.readonly | Отчеты и чтение конфигурации | Не подтверждена | Первая версия |
+| analytics.edit | Настройки Analytics | Не подтверждена | При готовности функции |
+| siteverification.verify_only | Подтверждение сайта | Не подтверждена | Отдельная функция |
+| siteverification | Управление подтвержденными ресурсами | Не подтверждена | Не запрашивать сейчас |
+| tagmanager.readonly | Чтение GTM | Не подтверждена | Отдельный модуль |
+| tagmanager.manage.accounts | Управление аккаунтами | Не подтверждена | Не запрашивать сейчас |
+| tagmanager.edit.containers | Изменение контейнеров | Не подтверждена | Отдельный модуль |
+| tagmanager.delete.containers | Удаление контейнеров | Не подтверждена | Не запрашивать |
+| tagmanager.edit.containerversions | Версии контейнеров | Не подтверждена | Отдельный модуль |
+| tagmanager.publish | Публикация контейнера | Не подтверждена | Отдельный модуль |
+| tagmanager.manage.users | Пользователи GTM | Не подтверждена | Не запрашивать |
+| business.manage | Профили бизнеса | Не подтверждена | Только после допуска API |
+| indexing | Специальные типы страниц | Не подтверждена | Исключить для обычных статей |
+
+### Дополнительные методы поисковых систем
+
+| Платформа | Функция | Метод | Доступ | Лимит и условия | Источник/статус |
+|---|---|---|---|---|---|
+| Bing | Сайты | GetUserSites | webmaster.read или webmaster.manage | Подтвержденный сайт для данных | [методы](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi), [scopes](https://learn.microsoft.com/en-us/bingwebmaster/oauth2) П |
+| Bing | Запросы | GetQueryStats, GetPageQueryStats | webmaster.read | Числовая квота не установлена | [методы](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi) П |
+| Bing | Диагностика сканирования | GetCrawlIssues, GetCrawlStats | webmaster.read | Квота не установлена | [методы](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi) П |
+| Bing | Список Sitemap | GetFeeds, GetFeedDetails | webmaster.read | Квота не установлена | [методы](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi) П |
+| Bing | Отправка Sitemap | SubmitFeed | webmaster.manage | Квота не установлена | [методы](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi) П |
+| Bing | Отправка URL | SubmitUrl, SubmitUrlBatch | webmaster.manage | GetUrlSubmissionQuota на ресурс; предпочтительно IndexNow | [методы](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi), [help](https://www.bing.com/webmasters/help/URL-Submission-62f2860b) П |
+| Яндекс | Перечень сайтов | GET /v4/user/{user-id}/hosts/ | webmaster:hostinfo (минимальность сверить) | Права на сайт | [ресурсы](https://yandex.ru/dev/webmaster/doc/ru/concepts/getting-started) Ч |
+| Яндекс | Статистика сайта | GET .../hosts/{host-id}/summary/ | webmaster:hostinfo (сверить) | Права на сайт | [ресурсы](https://yandex.ru/dev/webmaster/doc/ru/concepts/getting-started) Ч |
+| Яндекс | Индексация и примеры | GET .../indexing/history/, .../indexing/samples/ | webmaster:hostinfo (сверить) | История/выборки, не гарантия полного списка | [ресурсы](https://yandex.ru/dev/webmaster/doc/ru/concepts/getting-started) Ч |
+| Яндекс | Неработающие ссылки | GET .../links/internal/broken/samples/ | webmaster:hostinfo (сверить) | Выборка | [ресурсы](https://yandex.ru/dev/webmaster/doc/ru/concepts/getting-started) Ч |
+| Яндекс | Квота переобхода | GET .../recrawl/quota/ | webmaster:hostinfo (сверить) | Фактический лимит ресурса из ответа | [ресурсы](https://yandex.ru/dev/webmaster/doc/ru/concepts/getting-started) Ч |
+| Яндекс | Расширенная статистика URL | POST .../pro/serp/queries/download/, GET .../pro/limits | Доступ к расширенной аналитике | URL × дни, фактический остаток по домену; не покупать без согласия | [export](https://yandex.ru/dev/webmaster/doc/ru/reference/initialization-export), [limits](https://yandex.ru/dev/webmaster/doc/ru/reference/domain-limits) Ч |
+
+### Передача координатору
+
+Подтвержденные данные Google, поисковых систем и CMS пригодны для архитектурного планирования. Неизвестные категории прав, точные минимальные роли отдельных методов, отдельные тарифы, сроки токенов и юридические условия — явные ограничения, а не готовые требования. Для #337 главное решение: функциональность первого релиза, соответствующие права, демонстрация, политика данных и только затем верификация. Координатору не нужно повторять поиск по источникам; сверить применимость к коду. Сверку категорий выполнить отдельным чтением консоли через браузерного агента. Это не заявка на расширение доступа. Слияние и выкат не выполнялись.

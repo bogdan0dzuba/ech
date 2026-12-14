@@ -1,37 +1,33 @@
-name: Доставка блога клиента на поддомене
+name: Доставка блогов клиентов на поддоменах
 
-# Выкладывает блог клиента (Issue #323, решение 86, docs/CLIENT-BLOG.md): настройки и карта согласованных хешей берутся
-# из базы на сервере через echo-ctl blog-export, страницы собирает генератор site/client-blog.mjs из content/<клиент> main.
-# Только из main, только через SSH с проверкой ключа сервера. Секреты и ПДн в сборку не попадают.
-# Расписания нет: запуск вручную после согласования первой статьи и после подтверждения домена клиентом.
+# Блоги клиентов на их поддоменах (Issue #323, решение 86, docs/CLIENT-BLOG.md): настройки и карта согласованных хешей берутся
+# из базы на сервере через echo-ctl blog-export (все клиенты разом), статьи читаются на сервере из каталога коммита ech-content,
+# импортированного последним (Issue #348, docs/CONTENT-REPO.md), страницы собирает генератор site/client-blog.mjs.
+# Репозиторий ech публичный, журнал этого workflow видят все (решения 67 и 85): на вход клиент не подается, выгрузка в журнал
+# не печатается (только в файл раннера), скрипт печатает порядковые номера, фиксированные слова и счетчики. Артефактов нет.
+# Только из main, только через SSH с проверкой ключа сервера. Ключ закрытого репозитория ech-content здесь не нужен.
 on:
+  schedule:
+    - cron: '47 * * * *'   # раз в час, после доставки статей (content-deliver.yml, минута 23): новая статья появляется на странице блога до часа
   workflow_dispatch:
-    inputs:
-      client:
-        description: 'slug клиента (каталог content/<клиент>), у которого подтвержден домен блога'
-        type: string
-        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: blog-deliver-${{ inputs.client }}
+  group: blog-deliver
   cancel-in-progress: false
 
 jobs:
   deliver:
+    name: Доставка блогов
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
-      CLIENT: ${{ inputs.client }}
     steps:
-      - name: Проверить slug клиента
-        run: |
-          [[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::client: slug клиента (латиница, цифры, дефис)"; exit 1; }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -55,15 +51,32 @@ jobs:
            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
            printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
           ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl' || { echo "::error::На сервере нет echo-ctl: владелец еще не запускал ops/launch-setup.sh"; exit 3; }
-      - name: Выгрузка настроек блога из базы
+      - name: Отметка последнего импорта статей
+        # Строка content-ext=<sha> ct=.. missing=.. rc=.. (формат Issue #348). Нет отметки: внешних статей на сервере нет, доставляться
+        # нечему, но снятие лишнего (выключенные блоги, смена имени, удаленный клиент) все равно выполняется.
         run: |
-          set +e
-          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl blog-export $CLIENT" > "$RUNNER_TEMP/blog-export.json"
-          rc=$?
-          set -e
-          # В выгрузке нет секретов и ПДн (имя поддомена, название блога, описание, номер счетчика, хеши статей): ее можно показать.
-          cat "$RUNNER_TEMP/blog-export.json"
-          if [ $rc -eq 3 ]; then echo "::error::Выгружать нечего (подробности в строке выше): домен не подтвержден клиентом, блог не настроен или адрес сайта изменен"; exit 1; fi
-          [ $rc -eq 0 ] || { echo "::error::echo-ctl blog-export завершился с кодом $rc"; exit 1; }
-      - name: Собрать и выложить блог
+          set +x
+          out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare" 2>/dev/null) \
+            || { echo "::error::echo-ctl content-ext-prepare не прошел (на сервере еще нет доставки статей, Issue 348)"; exit 1; }
+          line=$(printf '%s\n' "$out" | grep -E '^content-ext=' | tail -n 1 || true)
+          if [[ "$line" =~ ^content-ext=([0-9a-f]{40})[[:space:]] ]]; then
+            echo "CONTENT_SHA=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+            echo "отметка импорта статей есть"
+          elif [[ "$line" == "content-ext=нет" ]]; then
+            echo "CONTENT_SHA=" >> "$GITHUB_ENV"
+            echo "отметки импорта статей нет: доставлять нечего"
+          else
+            echo "::error::неожиданный ответ content-ext-prepare"; exit 1
+          fi
+      - name: Выгрузка настроек блогов из базы
+        run: |
+          set +x
+          # Выгрузка (имена клиентов, адреса сайтов, поддомены, номера счетчиков) только в файл раннера и в журнал не попадает.
+          # Ошибки echo-ctl печатают фиксированный текст без имен; stderr ssh сюда не пишем.
+          rc=0
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl blog-export" > "$RUNNER_TEMP/blog-export.json" 2>/dev/null || rc=$?
+          [ $rc -eq 0 ] || { echo "::error::echo-ctl blog-export завершился с кодом $rc (подробности в журнале сервера)"; exit 1; }
+          [ "$(wc -l < "$RUNNER_TEMP/blog-export.json")" -eq 1 ] || { echo "::error::выгрузка не одна строка"; exit 1; }
+          echo "выгрузка получена"
+      - name: Собрать и выложить блоги
         run: EXPORT="$RUNNER_TEMP/blog-export.json" scripts/blog-deliver.sh

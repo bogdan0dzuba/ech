@@ -114,6 +114,35 @@ jobs:
           shellcheck -S warning scripts/blog-deliver.sh scripts/test-blog-deliver.sh
           python3 -I app/echo_api/blog_dns.py check --help >/dev/null
           bash scripts/test-blog-deliver.sh
+  # Репозиторий публичный: бриф, планы, цены и статьи внешних клиентов только в закрытом репозитории содержимого
+  # (решение 85, docs/CONTENT-REPO.md). Отдельная работа на каждый PR, без путей-фильтров: файл может появиться где угодно.
+  # В PR проверяется и каждый коммит ветки (--commits): добавленный и удаленный в следующем коммите файл при merge или
+  # rebase остался бы в истории main. Работу нужно сделать обязательной в правиле main (шаг владельца, docs/CONTENT-REPO.md, раздел 6).
+  public-content:
+    name: Нет содержимого внешних клиентов
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Тесты и проверка индекса git
+        # тест шаблона закрытого репозитория импортирует check_articles.py, ему нужна snowballstemmer
+        run: |
+          python -m pip install --require-hashes -r scripts/requirements-articles.txt
+          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack)
+          if [ "$EVENT" = pull_request ]; then
+            python -I scripts/check_public_content.py --commits "origin/${BASE_REF}"
+          else
+            python -I scripts/check_public_content.py
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
   # Браузерные тесты адаптера Тильды (Issue #126): настоящий Chromium против макета tests/fixtures/fake_tilda.py, без сети и без
   # базы. Python playwright НЕ в основном requirements.lock (он едет на сервер в релизе), а в отдельном requirements-tilda.lock:
   # на сервер его поставят только при подключении Тильды (docs/TILDA-PUBLISHER.md). Браузер берется из образа runner (Chrome),

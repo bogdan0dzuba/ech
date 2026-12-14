@@ -488,6 +488,28 @@ def test_export_cli(db, capsys):
     assert b.main(["export"]) == 2 and b.main(["import", "kuhni"]) == 2
 
 
+def test_export_all_lists_every_blog_sorted(db):
+    make_ready_blog(db, slug="yaroslav", site="https://yar.ru", host="blog.yar.ru")
+    make_ready_blog(db, slug="kuhni", enabled=False)
+    cl = Client(id=uuid.uuid4(), name="Без блога", slug="bez-bloga")
+    db.add(cl)
+    db.commit()
+    data = b.export_all(db)
+    assert data["schema"] == 2 and [i["client_id"] for i in data["items"]] == ["kuhni", "yaroslav"]
+    assert [i["state"] for i in data["items"]] == ["disabled", "ready"]
+    assert b.export_all(db) == data  # детерминированно
+
+
+def test_export_all_cli(db, capsys):
+    assert b.main(["export-all"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"items": [], "schema": 2}
+    make_ready_blog(db)
+    assert b.main(["export-all"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and json.loads(out)["items"][0]["host"] == "blog.kuhni.ru"
+    assert b.main(["export-all", "x"]) == 2
+
+
 def test_blog_channel_only_for_verified(db):
     cid = make_ready_blog(db)
     ch = b.blog_channel_for(db, cid)

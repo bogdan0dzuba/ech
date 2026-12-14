@@ -318,6 +318,15 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
     }, 0
 
 
+def export_all(db: Session) -> dict:
+    """Выгрузка для доставки по всем клиентам с настройками блога (решение 86): {schema: 2, items: [...]}.
+    Доставка берет весь список разом: имя клиента на вход workflow не подается (журнал Actions публичный, решение 85),
+    а привязки клиентов не из списка готовых снимаются (смена имени или сайта, удаление клиента, выключение)."""
+    query = select(Client.slug).join(ClientBlog, ClientBlog.client_id == Client.id).order_by(Client.slug)
+    slugs = db.scalars(query).all()
+    return {"schema": 2, "items": [export(db, slug)[0] for slug in slugs]}
+
+
 def blog_channel_for(db: Session, client_id):
     """Канал публикации «блог» для клиента с подтвержденным и согласованным именем, иначе None.
 
@@ -334,16 +343,22 @@ def blog_channel_for(db: Session, client_id):
 
 
 def main(argv=None) -> int:
-    """python -m echo_api.blog export <slug клиента>: JSON одной строкой в stdout.
-    Код выхода: 0, 3 (нечего выгружать), 2 (аргументы)."""
+    """python -m echo_api.blog export-all: выгрузка по всем клиентам, JSON одной строкой в stdout, код 0.
+    python -m echo_api.blog export <slug клиента>: один клиент; код 0, 3 (нечего выгружать). Код 2: аргументы."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) != 2 or argv[0] != "export":
-        print("использование: python -m echo_api.blog export <slug клиента>", file=sys.stderr)
-        return 2
-    from echo_api.database import session_factory
+    if argv == ["export-all"]:
+        from echo_api.database import session_factory
 
-    with session_factory()() as db:
-        data, code = export(db, argv[1])
+        with session_factory()() as db:
+            data, code = export_all(db), 0
+    elif len(argv) == 2 and argv[0] == "export":
+        from echo_api.database import session_factory
+
+        with session_factory()() as db:
+            data, code = export(db, argv[1])
+    else:
+        print("использование: python -m echo_api.blog export-all | export <slug клиента>", file=sys.stderr)
+        return 2
     print(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return code
 

@@ -1,0 +1,184 @@
+name: Доставка статей из закрытого репозитория
+
+# Статьи внешних клиентов из закрытого репозитория ech-content на сервер (решение 85, Issue 348, docs/CONTENT-REPO.md раздел 4).
+# Отдельно от релиза кода: релиз deploy.yml уходит публичным артефактом и несет только публичного клиента (решение 66).
+# Репозиторий ech публичный, журнал этого workflow видят все: печатаются только SHA коммита ech-content, число файлов и счетчики
+# итога, без имен клиентов, файлов, текста и сообщений коммитов. Артефактов нет. Ключ CONTENT_REPO_KEY только для чтения ech-content.
+on:
+  schedule:
+    - cron: '23 * * * *'   # раз в час: публикация идет по дате статьи (article.publish_after), задержка до часа допустима
+  workflow_dispatch:
+    inputs:
+      reimport:
+        description: 'Импортировать снова, даже если этот коммит уже импортирован (после восстановления базы из копии)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: content-deliver
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    name: Доставка и импорт
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      CONTENT_REPO: bogdan0dzuba/ech-content
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      REIMPORT: ${{ inputs.reimport || false }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ключ чтения ech-content и вершина main
+        id: tip
+        env:
+          CONTENT_REPO_KEY: ${{ secrets.CONTENT_REPO_KEY }}
+        run: |
+          set +x
+          if [ -z "$CONTENT_REPO_KEY" ]; then
+            echo "::notice::CONTENT_REPO_KEY не задан: доставка из ech-content еще не настроена (docs/CONTENT-REPO.md, раздел 6), запуск завершен без действий"
+            echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          install -d -m 700 "$RUNNER_TEMP/ck"
+          printf '%s\n' "$CONTENT_REPO_KEY" > "$RUNNER_TEMP/ck/key"; chmod 600 "$RUNNER_TEMP/ck/key"
+          cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
+          # Ключ узла github.com закреплен в репозитории (ed25519, отпечаток SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU), без ssh-keyscan
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts" >> "$GITHUB_ENV"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts"
+          tip=$(git ls-remote "git@github.com:$CONTENT_REPO.git" refs/heads/main 2>"$RUNNER_TEMP/ck/err" | cut -f1) || true
+          if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Не удалось узнать вершину main ech-content (ключ, доступ или пустой репозиторий)"; exit 1
+          fi
+          echo "configured=1" >> "$GITHUB_OUTPUT"
+          echo "sha=$tip" >> "$GITHUB_OUTPUT"
+          echo "вершина main ech-content: $tip"
+      - name: SSH (ключ сервера проверяется) и отметка последнего импорта
+        id: mark
+        if: ${{ steps.tip.outputs.configured == '1' }}
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          TIP: ${{ steps.tip.outputs.sha }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare") \
+            || { echo "::error::echo-ctl content-ext-prepare не прошел (на сервере еще нет нового echo-ctl: системные обновления, решение 62)"; exit 1; }
+          line=$(printf '%s\n' "$out" | grep -E '^content-ext=' | tail -n 1)
+          echo "отметка сервера: $line"
+          last=""; missing=0; lastrc=""
+          if [[ "$line" =~ ^content-ext=([0-9a-f]{40})\ ct=[0-9]+\ missing=([0-9]+)\ rc=([03])$ ]]; then last=${BASH_REMATCH[1]}; missing=${BASH_REMATCH[2]}; lastrc=${BASH_REMATCH[3]}
+          elif [[ "$line" != "content-ext=нет" ]]; then echo "::error::неожиданный ответ content-ext-prepare"; exit 1; fi
+          # Тот же коммит уже импортирован и все каталоги клиентов нашли клиента в базе: делать нечего.
+          # Если клиента завели позже (missing > 0), импорт того же коммита повторяется: он идемпотентен (unchanged).
+          if [[ "$last" == "$TIP" && "$missing" == 0 && "$REIMPORT" != true ]]; then
+            echo "run=0" >> "$GITHUB_OUTPUT"
+            echo "### Без изменений: коммит ech-content $TIP уже импортирован" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=1" >> "$GITHUB_OUTPUT"
+          fi
+          # код 3 этого же коммита уже показан красным запуском: повтор ради нового клиента (missing > 0) снова красным не делаем
+          if [[ "$last" == "$TIP" && "$lastrc" == 3 ]]; then echo "seen3=1" >> "$GITHUB_OUTPUT"; else echo "seen3=0" >> "$GITHUB_OUTPUT"; fi
+      - name: Взять коммит и собрать архив (только файлы статей внешних клиентов)
+        id: pack
+        if: ${{ steps.mark.outputs.run == '1' }}
+        env:
+          TIP: ${{ steps.tip.outputs.sha }}
+        run: |
+          set +x
+          # Вывод git (имена файлов, сообщение коммита) в журнал не идет; при сбое только общая строка.
+          git -c init.defaultBranch=main init -q "$RUNNER_TEMP/ext" >/dev/null 2>&1
+          if ! git -C "$RUNNER_TEMP/ext" fetch -q --depth=1 --no-tags "git@github.com:$CONTENT_REPO.git" "$TIP" >/dev/null 2>&1 \
+             || [ "$(git -C "$RUNNER_TEMP/ext" rev-parse FETCH_HEAD)" != "$TIP" ] \
+             || ! git -C "$RUNNER_TEMP/ext" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD >/dev/null 2>&1; then
+            echo "::error::не удалось взять коммит $TIP из ech-content"; exit 1
+          fi
+          ct=$(git -C "$RUNNER_TEMP/ext" log -1 --format=%ct HEAD)
+          [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || { echo "::error::время коммита не определено"; exit 1; }
+          echo "ct=$ct" >> "$GITHUB_OUTPUT"
+          # stderr упаковки в журнал не идет (трассировка Python содержала бы путь с именем клиента)
+          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" 2>/dev/null) \
+            || { echo "::error::упаковка статей не прошла (предел файлов или размера, либо ошибка чтения); подробности не печатаются: журнал публичный"; exit 1; }
+          echo "$out"
+          if [[ "$out" == "файлов: 0, "* ]]; then
+            echo "files=0" >> "$GITHUB_OUTPUT"
+            echo "### В коммите ech-content $TIP нет статей внешних клиентов: импортировать нечего" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "files=1" >> "$GITHUB_OUTPUT"
+          fi
+          rm -rf "$RUNNER_TEMP/ext"
+      - name: Загрузить на сервер (новый каталог, готовый каталог не меняется)
+        if: ${{ steps.pack.outputs.files == '1' }}
+        env:
+          TIP: ${{ steps.tip.outputs.sha }}
+        run: |
+          set -o pipefail
+          d=/opt/echo/content-ext/$TIP
+          if ssh $SSH_OPTS echo "test -d $d"; then
+            echo "каталог коммита $TIP уже на сервере, загрузка пропущена"
+          else
+            full=$(sha256sum "$RUNNER_TEMP/content-ext.tgz" | cut -d' ' -f1)
+            up=$d.up-${full:0:12}
+            UPLOAD_SSH="ssh $SSH_OPTS echo" ops/upload-chunks.sh "$RUNNER_TEMP/content-ext.tgz" "$up"
+            # Распаковка от echo-deploy; ошибки tar (в них имена файлов) в журнал не идут. Проверку состава делает echo-ctl в снимке root.
+            # Права: группа каталога (идентификатор копирования, setgid у /opt/echo/content-ext) читает, прочие локальные пользователи нет.
+            ssh $SSH_OPTS echo "set -e; umask 027; rm -rf $d.tmp; mkdir $d.tmp; [ \"\$(cat $up/p.[0-9][0-9][0-9][0-9] | sha256sum | cut -d' ' -f1)\" = $full ]; cat $up/p.[0-9][0-9][0-9][0-9] | tar -xzf - -C $d.tmp 2>/dev/null || { echo 'распаковка не удалась'; exit 1; }; test -d $d.tmp/content; chmod -R u+rwX,g+rX,g-w,o-rwx $d.tmp; mv -T $d.tmp $d; rm -rf -- $up" < /dev/null
+          fi
+      - name: Импорт (только если коммит все еще вершина main ech-content)
+        id: import
+        if: ${{ steps.pack.outputs.files == '1' }}
+        env:
+          TIP: ${{ steps.tip.outputs.sha }}
+          CT: ${{ steps.pack.outputs.ct }}
+          SEEN3: ${{ steps.mark.outputs.seen3 }}
+        run: |
+          set +x
+          # Происхождение как у релиза (решение 66): импортируется только вершина main. Сдвинулась за время запуска: следующий запуск возьмет новую.
+          now=$(git ls-remote "git@github.com:$CONTENT_REPO.git" refs/heads/main 2>/dev/null | cut -f1) || true
+          if [ "$now" != "$TIP" ]; then
+            echo "::notice::вершина main ech-content сдвинулась за время запуска: импорт отложен до следующего запуска"
+            echo "### Импорт отложен: вершина main ech-content сдвинулась" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          rc=0
+          out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-import-ext $TIP $CT" 2>&1) || rc=$?
+          echo "$out"
+          summary=$(printf '%s\n' "$out" | grep -E '^итого: ' | tail -n 1)
+          echo "### Импорт коммита ech-content $TIP: код $rc. ${summary:-итога нет}" >> "$GITHUB_STEP_SUMMARY"
+          case "$rc" in
+            0) echo "done=1" >> "$GITHUB_OUTPUT" ;;
+            3) echo "done=1" >> "$GITHUB_OUTPUT"
+               if [ "$SEEN3" = 1 ]; then echo "::notice::код 3 этого коммита уже был показан: статья в публикации, нужен человек"; exit 0; fi
+               echo "::error::Статья уже в публикации, новая версия не принята (код 3): нужен человек. Повтор этого коммита только ради клиентов без записи в базе"; exit 1 ;;
+            *) echo "::error::Импорт не прошел (код $rc); подробности только в журнале сервера (/var/log/echo/ctl.log). Следующий запуск повторит"; exit 1 ;;
+          esac
+      - name: Оставить только каталог импортированного коммита (текст удаленного клиента не хранится в старых каталогах)
+        # после импорта, а также когда внешних статей в коммите нет: тогда удаляются все каталоги коммитов
+        if: ${{ success() && (steps.pack.outputs.files == '0' || steps.import.outputs.done == '1') }}
+        env:
+          KEEP: ${{ steps.pack.outputs.files == '1' && steps.tip.outputs.sha || 'none' }}
+        run: |
+          ssh $SSH_OPTS echo "bash -s $KEEP" <<'REMOTE'
+          set -e
+          cd /opt/echo/content-ext
+          # недокачанные (.tmp, .up-) старше часа; свежее не трогаем: идет только этот запуск (concurrency content-deliver)
+          find . -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.up-*' \) -mmin +60 -exec rm -rf -- {} +
+          ls -1d -- */ 2>/dev/null | tr -d / | grep -E '^[0-9a-f]{40}$' | while read -r r; do
+            [ "$r" = "$1" ] && continue
+            rm -rf -- "$r"
+          done
+          echo "каталогов коммитов на сервере: $(ls -1 | grep -cE '^[0-9a-f]{40}$' || true)"
+          REMOTE

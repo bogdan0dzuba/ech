@@ -1,0 +1,51 @@
+# ШАБЛОН для закрытого репозитория содержимого клиентов (решение 85, docs/CONTENT-REPO.md).
+# В ech этот файл не исполняется: он копируется в закрытый репозиторий как .github/workflows/content-ci.yml.
+# Правила и пороги проверки статей берутся из публичного ech по SHA из файла ech.sha в корне закрытого репозитория:
+# проверка воспроизводима, а смена правил это отдельный PR в закрытом репозитории (новый SHA в ech.sha).
+# Журнал этого запуска закрытый (виден только участникам закрытого репозитория), но секретов здесь нет и не нужно.
+name: Проверка статей
+
+on:
+  pull_request:
+    paths:
+      - 'content/**'
+      - 'ech.sha'
+      - '.github/workflows/content-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  articles:
+    name: Карточки и допуск статей
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: SHA правил из ech.sha
+        id: pin
+        run: |
+          sha=$(tr -d '[:space:]' < ech.sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::в ech.sha нужен полный SHA коммита main репозитория ech (40 знаков hex)"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: bogdan0dzuba/ech
+          ref: ${{ steps.pin.outputs.sha }}
+          path: ech
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Правила только из main ech (коммит из форка или чужой ветки не принимается)
+        run: git -C ech merge-base --is-ancestor HEAD origin/main || { echo "::error::SHA из ech.sha не входит в main репозитория ech"; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Установить зависимость
+        run: python -m pip install --require-hashes -r ech/scripts/requirements-articles.txt
+      - name: Проверить статьи, измененные в PR
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base "origin/${BASE_REF}"

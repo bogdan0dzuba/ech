@@ -1,172 +1,248 @@
 #!/usr/bin/env bash
-# Доставка блога клиента на поддомене на сервер (Issue #323, решение 86, docs/CLIENT-BLOG.md).
+# Доставка блогов клиентов на поддоменах на сервер (Issue #323, решение 86, docs/CLIENT-BLOG.md).
 # Запускает workflow blog-deliver.yml на раннере; на сервере работает пользователь echo-deploy (не root).
 #
-# Вход (переменные окружения):
-#   CLIENT      slug клиента (каталог content/<CLIENT>, client_id генератора)
-#   EXPORT      файл JSON: ответ `echo-ctl blog-export CLIENT` (настройки блога и карта согласованных хешей, без ПДн)
-#   SSH_OPTS    параметры ssh (проверка ключа сервера обязательна, их задает workflow); хост ssh: echo
-# Необязательно (для тестов): REPO_ROOT, BLOGS_ROOT (по умолчанию /var/lib/echo-blogs), BLOG_DNS_CHECK (команда проверки DNS).
+# Журнал Actions публичного репозитория видят все (решение 85): здесь не печатаются ни имя клиента, ни slug, ни адрес сайта,
+# ни имя поддомена, ни номер счетчика, ни вывод DNS-проверки и генератора, ни ответ сервера. Печатаются порядковый номер
+# клиента в выгрузке, фиксированные слова и счетчики. Весь вывод подпроцессов уходит в файлы рабочего каталога.
 #
-# Что делает (ready): проверка DNS именем и адресом -> сборка генератором site/client-blog.mjs -> проверка состава
-# (только обычные файлы) -> загрузка архива и смена каталога sites/<CLIENT> (снятые статьи исчезают) -> привязка имени
-# hosts/<имя> командой ln -sT (чужой каталог не затирается) -> проверка https://<имя>/sitemap.xml.
-# Что делает (disabled): снимает привязку имени и каталог клиента. Коды выхода: 0 порядок, 1 ошибка, 3 имя занято.
+# Вход (переменные окружения):
+#   EXPORT       файл JSON: ответ `echo-ctl blog-export` (схема 2: настройки блогов ВСЕХ клиентов и карты согласованных хешей)
+#   CONTENT_SHA  коммит ech-content, импортированный на сервер последним (отметка `echo-ctl content-ext-prepare`, Issue #348);
+#                пусто: внешних статей на сервере нет, доставляться нечему, но снятие лишнего все равно выполняется
+#   SSH_OPTS     параметры ssh (проверка ключа сервера обязательна, их задает workflow); хост ssh: echo
+# Необязательно (для тестов): REPO_ROOT, BLOGS_ROOT (по умолчанию /var/lib/echo-blogs), EXT_ROOT (по умолчанию
+# /opt/echo/content-ext), BLOG_DNS_CHECK (команда проверки DNS), BLOG_VERIFY_SLEEP.
+#
+# Статьи берутся с сервера из каталога импортированного снимка /opt/echo/content-ext/<CONTENT_SHA>/content/<клиент>: тот же
+# коммит ech-content, что импортирован в базу (карта согласованных хешей из той же базы), без ключа закрытого репозитория на раннере.
+# Для каждого готового блога: DNS -> статьи с сервера -> сборка генератором -> проверка состава -> загрузка архива и смена каталога
+# sites/<клиент> -> привязка имени hosts/<имя> командой ln -sT -> проверка https://<имя>/sitemap.xml.
+# После всех клиентов: снятие привязок и каталогов, которые доставка сделала раньше, но которых нет среди готовых блогов
+# (выключен, домен не подтвержден, сменился адрес сайта или имя, клиент удален).
+# Коды выхода: 0 порядок, 1 есть ошибки или занятое имя. Нет данных DNS и нет статей это не ошибка: следующий запуск повторит.
 set -Eeuo pipefail
 umask 022
 export LC_ALL=C
 
 die() { echo "ОШИБКА: $*" >&2; exit 1; }
-CLIENT=${CLIENT:-}; EXPORT=${EXPORT:-}
-[[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "CLIENT: slug клиента (латиница, цифры, дефис)"
+EXPORT=${EXPORT:-}; CONTENT_SHA=${CONTENT_SHA:-}
 [[ -f "$EXPORT" && ! -L "$EXPORT" ]] || die "EXPORT: нет файла выгрузки"
+[[ -z "$CONTENT_SHA" || "$CONTENT_SHA" =~ ^[0-9a-f]{40}$ ]] || die "CONTENT_SHA: не коммит из 40 hex"
 REPO=${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 BLOGS=${BLOGS_ROOT:-/var/lib/echo-blogs}
+EXT=${EXT_ROOT:-/opt/echo/content-ext}
 DNS_CHECK=${BLOG_DNS_CHECK:-"python3 -I $REPO/app/echo_api/blog_dns.py check"}
-WORK=$(mktemp -d); trap 'rm -rf -- "$WORK"' EXIT
+WORK=$(mktemp -d) || die "не удалось создать рабочий каталог"
+[[ -n "$WORK" && -d "$WORK" && ! -L "$WORK" ]] || die "рабочий каталог не создан"
+trap 'rm -rf -- "$WORK"' EXIT
 
-# Разбор выгрузки: все значения проверяются здесь, дальше в команды попадает только проверенное.
-parsed=$(python3 -I - "$EXPORT" "$CLIENT" "$WORK/config.json" <<'PY'
+# Разбор выгрузки: все значения проверяются здесь, дальше в команды попадает только проверенное. Сообщения без значений из выгрузки.
+python3 -I - "$EXPORT" "$WORK" <<'PY' >"$WORK/parse.out" 2>/dev/null || die "выгрузка не принята"
 import json, re, sys
-path, client, out = sys.argv[1:4]
+path, work = sys.argv[1:3]
 data = json.load(open(path, encoding="utf-8"))
-if not isinstance(data, dict) or data.get("schema") != 1 or data.get("client_id") != client:
-    sys.exit("выгрузка не этого клиента или неизвестной версии")
-state = data.get("state")
-if state not in ("ready", "disabled"):
-    sys.exit("выгружать нечего (state=%r, reason=%r)" % (state, data.get("reason")))
+if not isinstance(data, dict) or data.get("schema") != 2 or not isinstance(data.get("items"), list) or len(data["items"]) > 1000:
+    sys.exit(1)
+slug_re = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
-host = data.get("host")
-if not isinstance(host, str) or not re.fullmatch(label + r"(\." + label + r"){2,}", host) or len(host) > 253:
-    sys.exit("в выгрузке неверное имя блога")
-ip = ""
-if state == "ready":
-    ip = data.get("ip")
-    if not isinstance(ip, str) or not re.fullmatch(r"(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}", ip):
-        sys.exit("в выгрузке неверный адрес сервера")
-    keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "approved")
-    json.dump({k: data[k] for k in keys if k in data}, open(out, "w", encoding="utf-8"), ensure_ascii=False)
-print(state)
-print(host)
-print(ip)
+host_re = re.compile(label + r"(\." + label + r"){2,}")
+ip_re = re.compile(r"(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}")
+keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "approved")
+slugs, hosts, rows = set(), set(), []
+counts = {"ready": 0, "disabled": 0, "not_ready": 0}
+for n, it in enumerate(data["items"], 1):
+    if not isinstance(it, dict):
+        sys.exit(1)
+    slug, state = it.get("client_id"), it.get("state")
+    if not isinstance(slug, str) or not slug_re.fullmatch(slug) or slug in slugs or state not in counts:
+        sys.exit(1)
+    slugs.add(slug)
+    counts[state] += 1
+    if state != "ready":
+        continue
+    host, ip = it.get("host"), it.get("ip")
+    if not isinstance(host, str) or len(host) > 240 or not host_re.fullmatch(host) or host in hosts:
+        sys.exit(1)
+    if not isinstance(ip, str) or not ip_re.fullmatch(ip) or not isinstance(it.get("approved"), dict):
+        sys.exit(1)
+    hosts.add(host)
+    json.dump({k: it[k] for k in keys if k in it}, open("%s/cfg-%d.json" % (work, n), "w", encoding="utf-8"), ensure_ascii=False)
+    rows.append((n, slug, host, ip))
+with open(work + "/ready.tsv", "w", encoding="utf-8") as f:
+    for r in rows:
+        f.write("%d\t%s\t%s\t%s\n" % r)
+print(len(data["items"]), counts["ready"], counts["disabled"], counts["not_ready"])
 PY
-) || die "выгрузка не принята"
-mapfile -t P <<<"$parsed"
-STATE=${P[0]}; HOST=${P[1]}; IP=${P[2]:-}
-[[ "$STATE" =~ ^(ready|disabled)$ && "$HOST" =~ ^[a-z0-9.-]+$ ]] || die "разбор выгрузки вернул неожиданное значение"
+read -r N_TOTAL N_READY N_DISABLED N_NOT_READY < "$WORK/parse.out"
+echo "Выгрузка принята: блогов $N_TOTAL, готовых $N_READY, выключенных $N_DISABLED, не готовых к доставке $N_NOT_READY"
 
 # shellcheck disable=SC2086  # SSH_OPTS намеренно разбивается на слова
 remote() { ssh ${SSH_OPTS:-} echo "$@"; }
 
-# Часть на сервере. Аргументы: корень блогов, действие, slug клиента, имя, [sha256 архива].
+# Часть на сервере. Аргументы: корень блогов, действие, дальше по действию. Печатает только фиксированные слова и числа.
+# SIGPIPE игнорируется: закрытый канал не должен оборвать смену каталога между mv и привязкой имени.
 REMOTE=$(cat <<'REMOTE_EOF'
 set -Eeuo pipefail
+trap '' PIPE
 umask 022
-root=$1; action=$2; client=$3; host=$4; sha=${5:-}
-[[ -d "$root" && ! -L "$root" ]] || { echo "на сервере нет каталога $root (его создает ops/root-apply.sh)"; exit 1; }
-[[ "$client" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$host" =~ ^[a-z0-9.-]+$ ]] || { echo "неверные аргументы"; exit 1; }
+root=$1; action=$2; shift 2
+[[ -d "$root" && ! -L "$root" ]] || { echo "нет-каталога-блогов"; exit 1; }
 cd "$root"
-mkdir -p sites hosts
-[[ -d sites && ! -L sites && -d hosts && ! -L hosts ]] || { echo "sites и hosts должны быть каталогами, не ссылками"; exit 1; }
-target="../sites/$client"
-# Привязки этого клиента под другими именами (имя блога меняли): снимаются, чтобы старое имя не раздавало блог.
-drop_other_names() {
-  local keep=$1 l
-  for l in hosts/*; do
-    [[ -L "$l" && "$(readlink "$l")" == "$target" && "${l#hosts/}" != "$keep" ]] && { rm -f -- "$l"; echo "снята старая привязка ${l#hosts/}"; }
-  done
-  return 0
-}
+mkdir -p sites hosts .delivered
+[[ -d sites && ! -L sites && -d hosts && ! -L hosts && -d .delivered && ! -L .delivered ]] || { echo "каталоги-не-каталоги"; exit 1; }
+slug_re='^[a-z0-9][a-z0-9-]{0,62}$'; host_re='^[a-z0-9.-]+$'
 case "$action" in
-  install)
+  status)  # slug host sha256: «то-же» только если метка доставки, привязка имени и сумма совпадают
+    client=$1; host=$2; sha=$3
+    [[ "$client" =~ $slug_re && "$host" =~ $host_re ]] || { echo "неверные-аргументы"; exit 1; }
+    if [[ -f ".delivered/$client" && ! -L ".delivered/$client" && "$(cat ".delivered/$client")" == "$sha" \
+          && -d "sites/$client" && ! -L "sites/$client" && -L "hosts/$host" && "$(readlink "hosts/$host")" == "../sites/$client" ]]; then
+      echo "то-же"; else echo "изменилось"; fi ;;
+  install)  # slug host sha256 архива
+    client=$1; host=$2; sha=$3
+    [[ "$client" =~ $slug_re && "$host" =~ $host_re && "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "неверные-аргументы"; exit 1; }
+    target="../sites/$client"
+    # имя проверяется до смены каталога: занято другим каталогом или чем-то не ссылкой (куда ведет чужая ссылка, не печатается)
+    if [[ -L "hosts/$host" ]]; then
+      [[ "$(readlink "hosts/$host")" == "$target" ]] || { echo "имя-занято"; exit 3; }
+    elif [[ -e "hosts/$host" ]]; then
+      echo "имя-занято"; exit 3
+    fi
     tar_file=".incoming-$client.tar"
-    [[ -f "$tar_file" && ! -L "$tar_file" ]] || { echo "архив не загружен"; exit 1; }
-    [[ "$(sha256sum "$tar_file" | cut -d' ' -f1)" == "$sha" ]] || { rm -f -- "$tar_file"; echo "архив поврежден при загрузке"; exit 1; }
+    [[ -f "$tar_file" && ! -L "$tar_file" ]] || { echo "архив-не-загружен"; exit 1; }
+    [[ "$(sha256sum "$tar_file" | cut -d' ' -f1)" == "$sha" ]] || { rm -f -- "$tar_file"; echo "архив-поврежден"; exit 1; }
     new="sites/.new-$client"; old="sites/.old-$client"
     rm -rf -- "$new" "$old"
     mkdir "$new"
-    tar -xf "$tar_file" -C "$new" --no-same-owner --no-same-permissions
+    # состав проверяется на сервере до распаковки: только обычные файлы и каталоги, без выхода за каталог
+    if tar -tvf "$tar_file" 2>/dev/null | cut -c1 | grep -qv '^[-d]' || tar -tf "$tar_file" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/'; then
+      rm -rf -- "$new" "$tar_file"; echo "в-архиве-недопустимое"; exit 1
+    fi
+    tar -xf "$tar_file" -C "$new" --no-same-owner --no-same-permissions 2>/dev/null || { rm -rf -- "$new" "$tar_file"; echo "распаковка-не-удалась"; exit 1; }
     rm -f -- "$tar_file"
-    # состав проверяется уже на сервере: ссылки и устройства не принимаются, имена служебных файлов тоже
-    if [[ -n "$(find "$new" ! -type f ! -type d -print -quit)" ]]; then rm -rf -- "$new"; echo "в архиве есть ссылки или устройства"; exit 1; fi
-    [[ -s "$new/index.html" ]] || { rm -rf -- "$new"; echo "в архиве нет index.html"; exit 1; }
+    if [[ -n "$(find "$new" ! -type f ! -type d -print -quit)" ]]; then rm -rf -- "$new"; echo "в-архиве-недопустимое"; exit 1; fi
+    [[ -s "$new/index.html" ]] || { rm -rf -- "$new"; echo "нет-index"; exit 1; }
     chmod -R u=rwX,go=rX "$new"
     if [[ -e "sites/$client" || -L "sites/$client" ]]; then
-      [[ -d "sites/$client" && ! -L "sites/$client" ]] || { rm -rf -- "$new"; echo "sites/$client не каталог"; exit 1; }
+      [[ -d "sites/$client" && ! -L "sites/$client" ]] || { rm -rf -- "$new"; echo "sites-не-каталог"; exit 1; }
       mv -T "sites/$client" "$old"
     fi
     mv -T "$new" "sites/$client"
     rm -rf -- "$old"
-    echo "каталог sites/$client обновлен"
-    if [[ -L "hosts/$host" ]]; then
-      [[ "$(readlink "hosts/$host")" == "$target" ]] || { echo "имя $host уже привязано к другому каталогу: $(readlink "hosts/$host")"; exit 3; }
-    elif [[ -e "hosts/$host" ]]; then
-      echo "hosts/$host уже есть и не ссылка"; exit 3
-    else
-      ln -sT "$target" "hosts/$host"   # занятое имя дает ошибку EEXIST, а не замену
-      echo "имя $host привязано"
-    fi
-    drop_other_names "$host" ;;
-  remove)
-    if [[ -L "hosts/$host" ]]; then
-      if [[ "$(readlink "hosts/$host")" == "$target" ]]; then rm -f -- "hosts/$host"; echo "привязка $host снята"
-      else echo "hosts/$host принадлежит другому каталогу, не трогаю"; fi
-    fi
-    drop_other_names ""
-    if [[ -d "sites/$client" && ! -L "sites/$client" ]]; then rm -rf -- "sites/$client"; echo "каталог sites/$client удален"; fi ;;
-  *) echo "неизвестное действие"; exit 1 ;;
+    printf '%s' "$sha" > ".delivered/$client"   # метка: этот каталог создала доставка (снимает ее же reconcile, чужие не трогаются)
+    if [[ ! -L "hosts/$host" ]]; then ln -sT "$target" "hosts/$host"; fi   # занятое имя дает EEXIST, а не замену
+    echo "выложено" ;;
+  reconcile)  # пары slug:host готовых блогов; снимается то, что создала доставка и чего среди них нет
+    declare -A keep=()
+    for pair in "$@"; do
+      [[ "$pair" =~ ^([a-z0-9][a-z0-9-]{0,62}):([a-z0-9.-]+)$ ]] || { echo "неверные-аргументы"; exit 1; }
+      keep["${BASH_REMATCH[1]}"]=${BASH_REMATCH[2]}
+    done
+    nl=0; nd=0
+    for l in hosts/*; do
+      [[ -L "$l" ]] || continue
+      t=$(readlink "$l")
+      [[ "$t" =~ ^\.\./sites/([a-z0-9][a-z0-9-]{0,62})$ ]] || continue          # не наша привязка
+      s=${BASH_REMATCH[1]}
+      [[ -f ".delivered/$s" && ! -L ".delivered/$s" ]] || continue              # каталог не создан доставкой
+      if [[ "${keep[$s]:-}" != "${l#hosts/}" ]]; then rm -f -- "$l"; nl=$((nl+1)); fi
+    done
+    for m in .delivered/*; do
+      [[ -f "$m" && ! -L "$m" ]] || continue
+      s=${m#.delivered/}
+      [[ "$s" =~ $slug_re ]] || continue
+      [[ -n "${keep[$s]+x}" ]] && continue
+      if [[ -d "sites/$s" && ! -L "sites/$s" ]]; then rm -rf -- "sites/$s"; nd=$((nd+1)); fi
+      rm -f -- "$m"
+    done
+    echo "снято: привязок $nl, каталогов $nd" ;;
+  *) echo "неизвестное-действие"; exit 1 ;;
 esac
 REMOTE_EOF
 )
 
-run_remote() { remote bash -s -- "$BLOGS" "$@" <<<"$REMOTE"; }
+# run_remote ДЕЙСТВИЕ аргументы...: вывод сервера в файл $WORK/remote.out, код выхода возвращается; на экран ничего не идет
+run_remote() { local rc=0; remote bash -s -- "$BLOGS" "$@" <<<"$REMOTE" >"$WORK/remote.out" 2>/dev/null || rc=$?; return "$rc"; }
+remote_word() { tail -n 1 "$WORK/remote.out" 2>/dev/null || true; }
 
-if [[ "$STATE" == disabled ]]; then
-  echo "Блог выключен клиентом: снимаю $HOST"
-  run_remote remove "$CLIENT" "$HOST"
-  exit 0
-fi
+A_DELIVERED=0 A_SAME=0 A_NOTHING=0 A_DNS_BAD=0 A_DNS_NODATA=0 A_NO_CONTENT=0 A_TAKEN=0 A_ERRORS=0
+fin() { echo "клиент $1: $2"; }
 
-# 1. DNS: имя ведет на наш адрес, без AAAA, CNAME и запрещающего CAA. Нет данных = не привязываем.
-set +e
-# shellcheck disable=SC2086  # команда проверки может быть из нескольких слов
-dns_out=$($DNS_CHECK --host "$HOST" --ip "$IP" 2>&1); dns_rc=$?
-set -e
-echo "DNS: $dns_out"
-[[ $dns_rc -eq 0 ]] || die "DNS имени $HOST не готов (код $dns_rc: 1 есть замечания, 3 нет данных). Ничего не выложено"
+while IFS=$'\t' read -r idx slug host ip; do
+  [[ "$idx" =~ ^[0-9]+$ && "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$host" =~ ^[a-z0-9.-]+$ && "$ip" =~ ^[0-9.]+$ ]] || die "разбор выгрузки вернул неожиданное значение"
+  # 1. DNS: имя ведет на наш адрес, без AAAA, CNAME и запрещающего CAA. Нет данных = не привязываем (прежняя привязка остается).
+  dns_rc=0
+  # shellcheck disable=SC2086  # команда проверки может быть из нескольких слов
+  $DNS_CHECK --host "$host" --ip "$ip" >"$WORK/dns.out" 2>&1 || dns_rc=$?
+  case "$dns_rc" in
+    0) ;;
+    1) A_DNS_BAD=$((A_DNS_BAD+1)); fin "$idx" "DNS не готов (есть замечания), не выкладываю"; continue ;;
+    3) A_DNS_NODATA=$((A_DNS_NODATA+1)); fin "$idx" "нет данных DNS, не выкладываю"; continue ;;
+    *) A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка проверки DNS (код $dns_rc)"; continue ;;
+  esac
 
-# 2. Сборка генератором. Согласование по хешу делает сам генератор: чужая или измененная статья пропускается.
-SITE_OUT="$WORK/out"
-gen_out=$(node "$REPO/site/client-blog.mjs" --config "$WORK/config.json" --articles "$REPO/content/$CLIENT" --out "$SITE_OUT") \
-  || die "генератор блога остановился"
-echo "$gen_out"
-if [[ "$gen_out" =~ статей\ ([0-9]+) && "${BASH_REMATCH[1]}" == 0 ]]; then
-  echo "Вышедших и согласованных статей нет: блог не выкладывается"
-  exit 0
-fi
-DIR="$SITE_OUT/sites/$CLIENT"
-[[ -s "$DIR/index.html" ]] || die "генератор не создал index.html"
-[[ -z "$(find "$DIR" ! -type f ! -type d -print -quit)" ]] || die "в сборке есть ссылки или не обычные файлы"
-files=$(find "$DIR" -type f | wc -l)
-size=$(du -sb "$DIR" | cut -f1)
-(( files <= 5000 && size <= 52428800 )) || die "сборка слишком большая ($files файлов, $size байт)"
+  # 2. Статьи с сервера: тот же импортированный коммит ech-content, что в базе. Состав проверяется до распаковки.
+  if [[ -z "$CONTENT_SHA" ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "на сервере нет импортированных статей внешних клиентов"; continue; fi
+  src="$WORK/src-$idx"; mkdir -p "$src"
+  src_rc=0
+  # shellcheck disable=SC2029  # CONTENT_SHA и slug проверены выше, раскрытие на стороне раннера нужно
+  remote "tar -C '$EXT/$CONTENT_SHA' -cf - 'content/$slug'" >"$WORK/src.tar" 2>/dev/null </dev/null || src_rc=$?
+  if [[ $src_rc -ne 0 || ! -s "$WORK/src.tar" ]]; then A_NO_CONTENT=$((A_NO_CONTENT+1)); fin "$idx" "статей этого клиента на сервере нет"; continue; fi
+  (( $(stat -c %s "$WORK/src.tar") <= 104857600 )) || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: статьи слишком велики"; continue; }
+  if tar -tvf "$WORK/src.tar" 2>/dev/null | cut -c1 | grep -qv '^[-d]' || tar -tf "$WORK/src.tar" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/' \
+     || ! tar -xf "$WORK/src.tar" -C "$src" --no-same-owner --no-same-permissions 2>/dev/null \
+     || [[ -n "$(find "$src" ! -type f ! -type d -print -quit)" ]]; then
+    A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: в статьях с сервера недопустимые файлы"; continue
+  fi
+  rm -f -- "$WORK/src.tar"
 
-# 3. Загрузка архива, смена каталога клиента и привязка имени.
-tar --owner=0 --group=0 --numeric-owner --sort=name -C "$DIR" -cf "$WORK/blog.tar" .
-sum=$(sha256sum "$WORK/blog.tar" | cut -d' ' -f1)
-# shellcheck disable=SC2029  # корень и slug проверены выше, раскрытие на стороне раннера нужно
-remote "umask 077; cat > '$BLOGS/.incoming-$CLIENT.tar'" < "$WORK/blog.tar"
-set +e
-run_remote install "$CLIENT" "$HOST" "$sum"
-rc=$?
-set -e
-[[ $rc -eq 0 ]] || { echo "Доставка остановлена на сервере (код $rc)"; exit "$rc"; }
+  # 3. Сборка генератором. Согласование по хешу делает сам генератор: чужая или измененная статья пропускается.
+  out="$WORK/out-$idx"
+  if ! node "$REPO/site/client-blog.mjs" --config "$WORK/cfg-$idx.json" --articles "$src/content/$slug" --out "$out" >"$WORK/gen.out" 2>&1; then
+    A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: генератор остановился"; continue
+  fi
+  articles=0
+  if [[ "$(<"$WORK/gen.out")" =~ статей\ ([0-9]+) ]]; then articles=${BASH_REMATCH[1]}; fi
+  skipped=$(grep -c '^пропущена ' "$WORK/gen.out" || true)
+  if [[ "$articles" == 0 ]]; then A_NOTHING=$((A_NOTHING+1)); fin "$idx" "вышедших и согласованных статей нет (пропущено статей: $skipped), не выкладываю"; continue; fi
+  DIR="$out/sites/$slug"
+  [[ -s "$DIR/index.html" ]] || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: генератор не создал index.html"; continue; }
+  [[ -z "$(find "$DIR" ! -type f ! -type d -print -quit)" ]] || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: в сборке есть ссылки или не обычные файлы"; continue; }
+  files=$(find "$DIR" -type f | wc -l)
+  size=$(du -sb "$DIR" | cut -f1)
+  (( files <= 5000 && size <= 52428800 )) || { A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: сборка слишком большая"; continue; }
 
-# 4. Проверка снаружи. Первый запрос запускает выпуск сертификата (Caddy on_demand): ждем до минуты.
-ok=0
-for _ in 1 2 3 4 5 6; do
-  if body=$(curl -fsS --max-time 30 "https://$HOST/sitemap.xml" 2>/dev/null) && [[ "$body" == *"https://$HOST/"* ]]; then ok=1; break; fi
-  sleep "${BLOG_VERIFY_SLEEP:-10}"
-done
-[[ $ok -eq 1 ]] || die "страницы выложены, но https://$HOST/sitemap.xml не отвечает (DNS еще обновляется или сертификат не выпущен): повторите запуск позже"
-echo "Готово: https://$HOST/ отвечает, sitemap.xml на месте"
+  # 4. Архив (детерминированный: те же страницы дают ту же сумму) и сравнение с тем, что уже на сервере.
+  tar --owner=0 --group=0 --numeric-owner --sort=name --mtime='UTC 2000-01-01' -C "$DIR" -cf "$WORK/blog.tar" .
+  sum=$(sha256sum "$WORK/blog.tar" | cut -d' ' -f1)
+  if run_remote status "$slug" "$host" "$sum" && [[ "$(remote_word)" == "то-же" ]]; then
+    A_SAME=$((A_SAME+1)); fin "$idx" "без изменений, статей $articles"; continue
+  fi
+  # shellcheck disable=SC2029  # корень и slug проверены выше, раскрытие на стороне раннера нужно
+  if ! remote "umask 077; cat > '$BLOGS/.incoming-$slug.tar'" < "$WORK/blog.tar" >/dev/null 2>&1; then
+    A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: загрузка архива не удалась"; continue
+  fi
+  rc=0; run_remote install "$slug" "$host" "$sum" || rc=$?
+  if [[ $rc -eq 3 ]]; then A_TAKEN=$((A_TAKEN+1)); fin "$idx" "имя занято другим каталогом (код 3), ничего не изменено"; continue; fi
+  if [[ $rc -ne 0 ]]; then A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка на сервере (код $rc: $(remote_word))"; continue; fi
+
+  # 5. Проверка снаружи. Первый запрос запускает выпуск сертификата (Caddy on_demand): ждем до минуты.
+  ok=0
+  for _ in 1 2 3 4 5 6; do
+    if body=$(curl -fsS --max-time 30 "https://$host/sitemap.xml" 2>/dev/null) && [[ "$body" == *"https://$host/"* ]]; then ok=1; break; fi
+    sleep "${BLOG_VERIFY_SLEEP:-10}"
+  done
+  if [[ $ok -eq 1 ]]; then A_DELIVERED=$((A_DELIVERED+1)); fin "$idx" "выложено, статей $articles, адрес отвечает"
+  else A_ERRORS=$((A_ERRORS+1)); fin "$idx" "ошибка: страницы выложены, но адрес не отвечает (DNS или сертификат еще не готовы): запуск повторится"; fi
+done < "$WORK/ready.tsv"
+
+# 6. Снятие лишнего: привязки и каталоги, которые создала доставка и которых нет среди готовых блогов.
+pairs=()
+while IFS=$'\t' read -r _ slug host _; do pairs+=("$slug:$host"); done < "$WORK/ready.tsv"
+rc=0; run_remote reconcile "${pairs[@]}" || rc=$?
+if [[ $rc -eq 0 ]]; then echo "Сервер: $(remote_word)"
+else A_ERRORS=$((A_ERRORS+1)); echo "Сервер: снятие лишнего не выполнено (код $rc)"; fi
+
+echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, нет статей на сервере $A_NO_CONTENT, имя занято $A_TAKEN, ошибок $A_ERRORS"
+[[ $((A_TAKEN + A_ERRORS)) -eq 0 ]] || exit 1

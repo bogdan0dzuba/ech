@@ -168,8 +168,10 @@ def set_control(db: Session, client_id, control_url=None, control_reason=None) -
 def _dimensions(source: str, status: str, region, query, device) -> tuple:
     if status != "ok" or source not in DIMENSION_SOURCES:
         if region is not None or query is not None or device is not None:
-            raise BaselineError("bad_dimension")  # измерения есть только у показов и целей, и только у чисел
-        return None, None, None
+            raise BaselineError("bad_dimension")  # измерения задаются только у чисел показов и целей
+        # у «нет данных» по показам и целям хранится «все» (all): ключ совпадает с числом на all, и более поздняя
+        # запись заменяет прежнюю при смене статуса в любую сторону (замечание приемки PR 397)
+        return ("all", "all", "all") if source in DIMENSION_SOURCES else (None, None, None)
     r = _text(region, 64, "region_required")
     q = _text(query, 300, "query_required")
     if device not in DEVICES:
@@ -299,8 +301,8 @@ def capture_projection(db: Session, client_id, user, target_version: str | None 
 
 
 def effective_items(db: Session, baseline_id) -> list[SiteBaselineItem]:
-    """Действующие наблюдения: по каждому ключу (источник, поставщик, объект, регион, запрос, устройство) самое
-    позднее. Прежние остаются в базе, но «действующими» не считаются."""
+    """Действующие наблюдения: по каждому ключу (источник, поставщик, регион, запрос, устройство) самое позднее.
+    Прежние остаются в базе, но «действующими» не считаются."""
     rows = db.scalars(select(SiteBaselineItem).where(SiteBaselineItem.baseline_id == baseline_id)
                       .order_by(SiteBaselineItem.recorded_at, SiteBaselineItem.id)).all()
     last: dict[tuple, SiteBaselineItem] = {}

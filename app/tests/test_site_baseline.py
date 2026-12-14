@@ -474,3 +474,27 @@ def test_gate_is_per_client(db):
     sb.create(db, a, u, control_reason="single_page_site")
     assert sb.publish_gate(db, b) == "baseline_missing" and sb.publish_gate(db, a) == "baseline_unsealed"
     assert sb.view(db, b)["state"] == "none"
+
+
+@pytest.mark.parametrize("source", ["search", "goals"])
+def test_status_change_replaces_previous_record_both_ways(db, draft, source):
+    """Замечание приемки PR 397: у показов и целей «нет данных» и число одного ключа заменяют друг друга."""
+    cid, u = draft
+    b = sb.baseline_of(db, cid)
+    origin = sb.PROJECTION_ORIGIN[source]
+    subject = sh.subject_of(source, db.scalar(select(Site).where(Site.client_id == cid)))
+
+    def unavailable():
+        return sb.add_item(db, cid, u, source=source, origin=origin, status="unavailable", subject=subject,
+                           captured_at=ago(minutes=1), reason="site_new")
+
+    def mine():
+        return [i for i in sb.effective_items(db, b.id) if i.source == source]
+
+    first = unavailable()
+    assert [(i.id, i.region, i.query, i.device) for i in mine()] == [(first.id, "all", "all", "all")]
+    number = item(db, cid, u, source)  # число после «нет данных»
+    assert [i.id for i in mine()] == [number.id]
+    back = unavailable()  # ошибочное число заменено на «нет данных»
+    assert [i.id for i in mine()] == [back.id]
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem).where(SiteBaselineItem.source == source)) == 3

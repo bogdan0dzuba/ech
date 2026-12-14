@@ -332,3 +332,41 @@ def test_cli_exit_codes(monkeypatch, capsys):
     monkeypatch.setattr(d, "Resolver", lambda servers: r)
     assert d._main(["check", "--host", HOST, "--ip", IP]) == 3
     assert json.loads(capsys.readouterr().out) == {"problems": None, "status": None}
+
+
+def test_fuzz_parser_raises_only_dns_error():
+    """Искаженные ответы (подмена, обрыв, мусор) дают только DnsError: другое исключение стало бы 500 в кабинете."""
+    import random
+
+    rng = random.Random(1)
+    q = 1234
+    cases = {
+        "A": (HOST, reply(q, HOST, "A", [rr_a(IP), rr_cname("x.example.org")])),
+        "CAA": (HOST, reply(q, HOST, "CAA", [rr_caa("issue", "letsencrypt.org")])),
+        "TXT": (TXT_HOST, reply(q, TXT_HOST, "TXT", [rr_txt(b"abc", b"def")])),
+        "AAAA": (HOST, reply(q, HOST, "AAAA", [rr_aaaa("2001:db8::1")])),
+    }
+    for _ in range(6000):
+        rtype = rng.choice(list(cases))
+        name, base = cases[rtype]
+        b = bytearray(base)
+        for _ in range(rng.randint(1, 6)):
+            k = rng.random()
+            if k < 0.6:
+                b[rng.randrange(len(b))] = rng.randrange(256)
+            elif k < 0.8:
+                del b[rng.randrange(len(b)):]
+            else:
+                b[rng.randrange(len(b)):rng.randrange(len(b))] = bytes(rng.randrange(256) for _ in range(rng.randint(0, 5)))
+            if not b:
+                b = bytearray(b"\x00")
+        try:
+            d.parse_response(bytes(b), q, name, rtype)
+        except d.DnsError:
+            pass
+
+
+def test_overlong_name_is_dns_error_not_crash():
+    r, _ = resolver({})
+    got = r.lookup(("a" * 60 + ".") * 4 + "example.ru", "A")
+    assert all(isinstance(x, d.DnsError) and x.code == "bad_name" for x in got.values())

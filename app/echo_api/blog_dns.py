@@ -219,8 +219,8 @@ class Resolver:
 
     def _one(self, server, name, rtype):
         qid = self._rng.randrange(65536)
-        query = build_query(name, rtype, qid)
         try:
+            query = build_query(name, rtype, qid)
             try:
                 return parse_response(self._udp(server, query, self.timeout), qid, name, rtype)
             except DnsError as e:

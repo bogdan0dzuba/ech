@@ -79,7 +79,8 @@ def normalize_host(raw: str, site_url: str) -> str:
     Только метка (blog) дополняется доменом сайта клиента. Кириллица переводится в punycode. Принимается только
     поддомен сайта клиента: корень, www, IP-адрес, чужой домен и домен echo-ai.tech отклоняются."""
     value = (raw or "").strip().lower().rstrip(".")
-    if not value or len(value) > 253 or any(c in value for c in "/:@ \t\r\n?#%\\"):
+    # до 240 знаков: к имени добавляется «_echo-blog.», а имя в запросе DNS не длиннее 253 знаков
+    if not value or len(value) > 240 or any(c in value for c in "/:@ \t\r\n?#%\\"):
         raise BlogError("bad_host")
     domain = site_domain(site_url)
     if "." not in value:
@@ -91,7 +92,7 @@ def normalize_host(raw: str, site_url: str) -> str:
     labels = value.split(".")
     if value == OWN_DOMAIN or value.endswith("." + OWN_DOMAIN):
         raise BlogError("host_reserved")
-    if len(value) > 253 or len(labels) < 3 or not all(_LABEL.match(x) for x in labels):
+    if len(value) > 240 or len(labels) < 3 or not all(_LABEL.match(x) for x in labels):
         raise BlogError("bad_host")
     try:
         ip_address(value)

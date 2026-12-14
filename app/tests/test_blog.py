@@ -149,6 +149,7 @@ def test_host_normalized(web, db, gw, dns, raw, expected):
     ("-blog.example.ru", "bad_host"),
     ("blog_.example.ru", "bad_host"),
     ("x" * 64 + ".example.ru", "bad_host"),
+    (".".join(["a" * 60] * 4) + ".example.ru", "bad_host"),  # имя длиннее 240 знаков: запрос TXT не уместился бы в DNS
     ("blog@example.ru", "bad_host"),
 ])
 def test_host_rejected(web, db, gw, dns, raw, code):

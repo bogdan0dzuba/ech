@@ -65,7 +65,8 @@ describe("заявки на удаление данных в админке", ()
     await show("super_admin", { decideDeletion });
     await userEvent.click(screen.getByRole("button", { name: "Одобрить" }));
     await userEvent.click(screen.getByRole("button", { name: "Одобрить заявку" }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("войдите заново"));
+    expect(await screen.findByText("Для изменений подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
   });
 
   it("админ без роли суперадмина видит список, но решать не может", async () => {

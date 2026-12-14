@@ -4,6 +4,8 @@ import type { BriefExports, BriefPublic, BriefRecipient } from "../api/types";
 import { briefPublicProblems } from "../screens/BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
+import { ActionError } from "./Totp";
+import { REAUTH_TEXT } from "./totp";
 
 /** Коды отказов просмотра и выгрузки (409 с сервера) словами. */
 export function briefPublicErrorText(e: unknown): string {
@@ -27,6 +29,8 @@ export function briefPublicErrorText(e: unknown): string {
       return "Бриф внешнего клиента нельзя класть в публичный репозиторий ech: выберите ech-content.";
     case "copy_already_deleted":
       return "Эта копия уже отмечена удаленной.";
+    case "reauth_required":
+      return REAUTH_TEXT;
     default:
       return aiKeyErrorText(e);
   }
@@ -108,7 +112,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       </p>
       <p className="small muted">Прочтите текст целиком: имя человека, название клиента клиента или адрес без шаблона автопроверка может пропустить.</p>
       <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{v.text}</pre>
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <fieldset className="small">
         <legend>Куда выгружается файл (схема полей, версия {v.schema_version ?? "нет данных"})</legend>
         {(j?.recipients ?? []).map((r) => (

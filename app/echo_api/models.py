@@ -111,6 +111,39 @@ class UserSession(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     last_seen_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
+    # когда в этой сессии последний раз введен код TOTP (Issue #64, миграция 0030). У админа без него админка
+    # закрыта; «свежий вход» для опасных действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
+    mfa_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class UserTotp(Base):
+    """Второй фактор входа админа (TOTP, Issue #64, миграция 0030). Одна строка на человека.
+
+    Секрет зашифрован TOKEN_ENC_KEY (AAD: id человека, нельзя перенести в чужую строку). pending_*: новое приложение,
+    которое человек еще не подтвердил кодом; прежнее действует до подтверждения. recovery: sha256 неиспользованных
+    кодов восстановления, сами коды показываются один раз. failed_count (ошибки подряд, сбрасывает только верный
+    код), locked_until и blocked_at: блокировка перебора.
+    """
+
+    __tablename__ = "user_totp"
+    __table_args__ = (
+        CheckConstraint("(secret_enc IS NULL) = (confirmed_at IS NULL)", name="ck_user_totp_confirmed"),
+        CheckConstraint("(pending_enc IS NULL) = (pending_at IS NULL)", name="ck_user_totp_pending"),
+        CheckConstraint("failed_count >= 0", name="ck_user_totp_failed"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    secret_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    pending_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    pending_at: Mapped[datetime | None] = _ts(nullable=True)
+    recovery: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = _ts(nullable=True)
+    # HARD_LIMIT неверных кодов подряд: ввод закрыт до сброса приложения (mfa.py)
+    blocked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now, onupdate=now)
 
 
 class SupportSession(Base):
@@ -309,7 +342,7 @@ class Brief(Base):
 
 
 class BriefExport(Base):
-    """Журнал выгрузки облачного брифа (Issue #371, решение 82, замечание A-DATA-01 аудита): одна строка на выгрузку.
+    """Журнал выгрузки облачного брифа (Issue #371, решение 83, замечание A-DATA-01 аудита): одна строка на выгрузку.
 
     Что ушло (полный sha256 текста, версия схемы, список выгруженных полей без значений), кому (recipient и путь файла),
     кто разрешил (просмотр: approved_by, approved_at) и кто выгрузил. Выгруженный файл это производная копия брифа вне

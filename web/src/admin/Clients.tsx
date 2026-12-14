@@ -6,6 +6,7 @@ import BriefPublicPanel from "./BriefPublic";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { DeletionRequests } from "./DeletionRequests";
 import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
+import { TotpReauth } from "./Totp";
 
 const YANDEX: Record<NonNullable<AdminClient["yandex"]>, { label: string; tone?: "ok" | "warn" }> = {
   connected: { label: "Подключен", tone: "ok" },
@@ -21,6 +22,7 @@ export default function Clients() {
   const [asking, setAsking] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [openError, setOpenError] = useState<string | null>(null);
+  const [reauth, setReauth] = useState(false);
   const [pauseAsk, setPauseAsk] = useState<string | null>(null);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
@@ -47,7 +49,8 @@ export default function Clients() {
       await api.startSupport(id, reason);
       window.location.assign("/"); // кабинет клиента на просмотр: данные подтянутся заново
     } catch (e) {
-      setOpenError(isReauth(e) ? "Для входа в режим поддержки войдите заново: нужен вход не позже 10 минут назад." : aiKeyErrorText(e));
+      if (isReauth(e)) setReauth(true);
+      else setOpenError(aiKeyErrorText(e));
       setOpening(null);
     }
   }
@@ -68,6 +71,7 @@ export default function Clients() {
         Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов» (нужен раздел «ДДС и финансы»).
       </Banner>
       {openError && <Banner kind="crit">{openError}</Banner>}
+      {reauth && <TotpReauth text="Для входа в режим поддержки подтвердите вход кодом из приложения." onDone={() => setReauth(false)} />}
       <DeletionRequests />
       {items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>

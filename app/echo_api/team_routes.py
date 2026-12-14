@@ -5,7 +5,7 @@
 - себе роль не меняют; admin не может ничего здесь, даже читать;
 - раздел «Команда» не выдается: admin не управляет доступами; снятие роли удаляет все его разделы;
 - снятие прав удаляет все сессии человека: он выходит сразу везде;
-- изменения только в первые 10 минут после входа (reauth_required);
+- изменения только в первые 10 минут после ввода кода TOTP в этой сессии (reauth_required, Issue #64);
 - каждое изменение пишется в platform_audit_log без логинов и адресов.
 """
 import uuid
@@ -17,12 +17,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, admin_invite_mail, mail
+from echo_api import access, admin_invite_mail, mail, mfa
 from echo_api import support as support_mod
 from echo_api.admin_routes import Admin, fresh_until, require_super, require_super_fresh
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, now
+from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, UserTotp, now
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
 
@@ -59,12 +59,19 @@ def _uuid(value: str) -> uuid.UUID:
         raise HTTPException(404, "not_found") from None
 
 
-def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None) -> dict:
+def _totp_on(db: Session, ids) -> set:
+    """Кто из людей подключил приложение TOTP (Issue #64): одним запросом."""
+    return set(db.scalars(select(UserTotp.user_id).where(UserTotp.user_id.in_(list(ids)),
+                                                         UserTotp.confirmed_at.is_not(None))))
+
+
+def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None, totp_on=None) -> dict:
     login = getattr(user, "yandex_login", None) or getattr(user, "email", None) or ""
     return {"id": str(user.id), "login": login,
             "display_name": user.display_name, "platform_role": user.platform_role,
             "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id,
             "disabled": user.disabled_at is not None,
+            "totp": user.id in (_totp_on(db, [user.id]) if totp_on is None else totp_on),
             "sections": access.sections_of(db, user) if sections is None else sections}
 
 
@@ -94,7 +101,8 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
             return list(access.SECTION_KEYS)
         return [k for k in access.SECTION_KEYS if k in granted.get(u.id, ()) and k in access.GRANTABLE]
 
-    return {"items": [_admin_view(db, u, admin.user, sections(u)) for u in users],
+    totp_on = _totp_on(db, [u.id for u in users])
+    return {"items": [_admin_view(db, u, admin.user, sections(u), totp_on) for u in users],
             "invites": [dict(_grant_view(g), mail_status=mail_statuses.get(str(g.id), "not_recorded"))
                         for g in invites], "catalog": list(access.SECTIONS),
             "fresh_until": _fresh(admin)}
@@ -180,8 +188,10 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     access.drop_invites(db, user, admin.user)  # иначе висящее приглашение вернет роль при следующем входе
     db.execute(delete(AdminAccess).where(AdminAccess.user_id == uid))  # повторная выдача начнется с умолчаний
     support_mod.end_open(db, uid)
+    totp_removed = mfa.reset(db, uid)  # приложение TOTP относилось к роли; при новой выдаче подключат заново
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
-    access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended, login_restored=was_disabled)
+    access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended, login_restored=was_disabled,
+                 totp_removed=totp_removed)
     db.commit()
     return None
 
@@ -220,6 +230,33 @@ def disable_admin(user_id: str, response: Response, admin: Admin = Depends(requi
 def enable_admin(user_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
                  db: Session = Depends(get_db)):
     return _set_disabled(user_id, False, response, admin, db)
+
+
+@router.post("/admins/{user_id}/totp/reset")
+def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
+               db: Session = Depends(get_db)):
+    """Сбросить приложение TOTP админа (потерял телефон и коды восстановления, Issue #64). Все его сессии
+    закрываются: войти и подключить новое приложение он сможет только заново (первое подключение разрешено лишь в
+    первые 10 минут после входа). Себя и super_admin так не сбросить: свое приложение меняют на экране «Вход и
+    защита» со свежим кодом, суперадмин без кодов восстанавливается только на сервере (docs/ADMIN.md)."""
+    uid = _uuid(user_id)
+    if uid == admin.user.id:
+        return _error(response, "cannot_change_self", 409)
+    user = db.scalar(select(AppUser).where(AppUser.id == uid).with_for_update())
+    if user is None:
+        raise HTTPException(404, "not_found")
+    if user.platform_role == "super_admin":
+        return _error(response, "cannot_change_super_admin", 409)
+    if user.platform_role != "admin":
+        return _error(response, "not_admin", 409)
+    if not mfa.reset(db, uid):
+        db.rollback()
+        return _error(response, "totp_not_enrolled", 409)
+    support_mod.end_open(db, uid)
+    ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
+    access.audit(db, admin.user, "admin.totp_reset", uid, sessions_ended=ended)
+    db.commit()
+    return _admin_view(db, user, admin.user)
 
 
 @router.put("/admins/{user_id}/sections")

@@ -264,6 +264,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("if: ${{ steps.tip.outputs.configured == '1' || inputs.purge }}", self.code)
         self.assertIn("-exec rm -rf -- {} + 2>/dev/null ||", self.code)
         self.assertIn("exec 2>/dev/null", self.code)
+        self.assertIn('ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare" >/dev/null 2>&1', self.code)
         self.assertIn("[0-9a-f]{40}(\\.tmp|\\.up-[0-9a-f]{12})?", self.code)
         self.assertNotIn("tail -n +4", self.code)
 

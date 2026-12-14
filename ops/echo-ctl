@@ -235,6 +235,7 @@ ext_marker_write() {  # ext_marker_write SHA CT MISSING RC; запись цел�
 }
 content_ext_prepare() {  # каталог $EXT для echo-deploy (один раз; существующий молча не меняется) и строка отметки для workflow
   local m s c n r cu
+  stale_work_clean   # каждый запуск доставки, в том числе без внешних статей (files=0) и после purge: импорта может больше не быть
   cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
     install -d -m 2750 -o "$EXT_OWNER" -g "$cu" "$EXT" || die "не удалось создать $EXT"

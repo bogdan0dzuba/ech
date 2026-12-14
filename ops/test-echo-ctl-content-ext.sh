@@ -230,6 +230,10 @@ mkdir -m 0700 /var/tmp/echo-content.STALEtest; : > /var/tmp/echo-content.STALEte
 install -d -o nobody /var/tmp/echo-content.NOTROOT
 run "$C" "$now"; [[ ! -e /var/tmp/echo-content.STALEtest ]] || fail "старый снимок не убран"
 [[ -d /var/tmp/echo-content.NOTROOT ]] || fail "убран каталог не root"; rm -rf /var/tmp/echo-content.NOTROOT
+# путь без импорта (в коммите нет внешних статей, purge): снимок убирает content-ext-prepare
+mkdir -m 0700 /var/tmp/echo-content.STALEprep
+( content_ext_prepare ) >/dev/null 2>&1 || fail "prepare не прошел"
+[[ ! -e /var/tmp/echo-content.STALEprep ]] || fail "старый снимок не убран в content-ext-prepare"
 # граница размера: ровно предел принят, на байт больше отказ (сумма размеров файлов)
 mkdir -p "$T/sz/k/2026-12"; head -c 60 /dev/zero > "$T/sz/k/2026-12/01-a.md"; head -c 40 /dev/zero > "$T/sz/k/2026-12/02-b.md"
 ( set -e; CT_MAX_BYTES=100; check_content_tree "$T/sz" ) >/dev/null 2>&1 || fail "сумма ровно в предел отвергнута"

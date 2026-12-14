@@ -664,6 +664,11 @@ class AuditReport(Base):
         Index("ix_audit_report_created", "created_at"),
         # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0024)
         Index("ix_audit_report_lead_at", "lead_at", postgresql_where=text("lead_at IS NOT NULL")),
+        # отчеты клиента кабинета: список, счетчик предела и ON DELETE SET NULL не обходят таблицу (миграция 0029)
+        Index("ix_audit_report_client", "client_id", postgresql_where=text("client_id IS NOT NULL")),
+        # одноразовый токен привязки: поиск по sha256, строк с токеном единицы (миграция 0029)
+        Index("uq_audit_report_claim_token", "claim_token_sha256", unique=True,
+              postgresql_where=text("claim_token_sha256 IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     key_sha256: Mapped[str] = mapped_column(String(64))
@@ -686,6 +691,9 @@ class AuditReport(Base):
     lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | in_work | done (решает менеджер)
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
     claimed_at: Mapped[datetime | None] = _ts(nullable=True)
+    # одноразовый токен привязки к кабинету (решение 75): в базе только sha256, сам токен знает посетитель
+    claim_token_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claim_token_expires_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class AuditHit(Base):

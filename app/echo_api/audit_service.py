@@ -17,7 +17,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
@@ -42,6 +42,8 @@ LIMIT_HOST = ((3600, 3),)  # настоящих обходов одного до
 LIMIT_GLOBAL = ((3600, 600),)  # настоящих обходов всего за час: потолок на случай распределенного перебора
 LIMIT_LEAD = ((3600, 10),)
 LIMIT_PDF = ((3600, 30),)
+LIMIT_CLAIM_TOKEN = ((3600, 30),)  # выдача токенов привязки с одного посетителя в час
+CLAIM_TOKEN_TTL = 600  # секунд жизни токена привязки к кабинету (решение 75)
 PURGE_DAYS = 30  # отчеты без заявки удаляются через 30 дней
 HIT_KEEP = "1 day"
 
@@ -313,6 +315,8 @@ def reap(db: Session) -> None:
 def housekeeping(db: Session) -> None:
     audit_leads.purge_expired(db)  # срок хранения заявок 365 дней (Issue #202): раньше, чем уберем пустые отчеты
     db.execute(delete(AuditHit).where(AuditHit.at < func.now() - text("interval '%s'" % HIT_KEEP)))
+    db.execute(update(AuditReport).where(AuditReport.claim_token_expires_at < func.now())  # просроченные токены привязки
+               .values(claim_token_sha256=None, claim_token_expires_at=None))
     db.execute(delete(AuditReport).where(
         AuditReport.lead_at.is_(None), AuditReport.client_id.is_(None),
         AuditReport.created_at < func.now() - text("interval '%d days'" % PURGE_DAYS)))
@@ -609,16 +613,44 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
 MAX_CLAIMED = 20  # отчетов в кабинете одного клиента: чужой ключ не раздувает хранение (привязанный отчет не удаляется)
 
 
+def issue_claim_token(db: Session, row: AuditReport) -> tuple[str, int]:
+    """Одноразовый токен привязки отчета к кабинету (решение 75, Issue #284). Человек доказал знание ключа отчета на
+    лендинге; в адрес кабинета (`#audit=`, попадает в историю браузера до замены адреса) уходит не ключ, а этот токен:
+    он живет CLAIM_TOKEN_TTL секунд, срабатывает один раз (успешная привязка стирает его) и дает только привязку, не
+    чтение отчета. У отчета не больше одного токена: новая выдача отзывает прежний. В базе только sha256 токена.
+    Возвращает (токен, секунд жизни)."""
+    token = new_key()
+    row.claim_token_sha256 = key_hash(token)
+    row.claim_token_expires_at = datetime.now(UTC) + timedelta(seconds=CLAIM_TOKEN_TTL)
+    db.commit()
+    return token, CLAIM_TOKEN_TTL
+
+
+def _by_token(db: Session, token: str, lock: bool = False) -> AuditReport | None:
+    """Отчет по действующему токену привязки (не истек, не использован) или None."""
+    query = select(AuditReport).where(AuditReport.claim_token_sha256 == key_hash(token),
+                                      AuditReport.claim_token_expires_at > datetime.now(UTC))
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
 def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]:
-    """Привязать отчет к клиенту кабинета (Issue #203). Ключ знает только тот, кто сам запускал проверку (в базе его нет,
-    только sha256). Один отчет = один клиент: чужой и неизвестный ключ не различаются (404); ключ неверной формы это
-    422 `bad_key` (форма не секрет, ее видно по длине любого ключа).
-    Повтор тем же клиентом безвреден. Возвращает (отчет, привязан_сейчас). Строка отчета и строка клиента блокируются:
-    два клиента с одним ключом получат один успех и один 404, а лимит MAX_CLAIMED не обходится параллельными запросами.
+    """Привязать отчет к клиенту кабинета (Issue #203). Принимает ключ отчета или одноразовый токен привязки (решение 75):
+    оба 43 знака, различает сервер. Ключ знает только тот, кто сам запускал проверку (в базе его нет, только sha256).
+    Один отчет = один клиент: чужой, неизвестный, просроченный и уже использованный ключ или токен не различаются
+    (404); значение неверной формы это 422 `bad_key` (форма не секрет, ее видно по длине любого ключа).
+    Повтор ключа тем же клиентом безвреден (claimed=false); токен одноразовый: после успеха повтор дает 404. Токен
+    стирается и при привязке, и при повторе тем же клиентом; отказ (предел, чужой клиент) его не тратит.
+    Возвращает (отчет, привязан_сейчас). Строка отчета и строка клиента блокируются: два клиента с одним ключом
+    получат один успех и один 404, а лимит MAX_CLAIMED не обходится параллельными запросами.
     Заявку (контакт, согласие, lead_status) не трогаем: ее ведет менеджер."""
     if not isinstance(key, str) or not KEY_RE.fullmatch(key):  # fullmatch: «$» пропускал бы перевод строки в конце
         raise AuditError("bad_key")
-    found = find(db, key)  # заодно оборвет зависшую проверку: клиент увидит честный сбой, а не вечное «идет»
+    found = _by_token(db, key)
+    via_token = found is not None
+    if found is None:
+        found = find(db, key)  # заодно оборвет зависшую проверку: клиент увидит честный сбой, а не вечное «идет»
     if found is None:
         raise AuditError("not_found", 404)
     if db.execute(select(Client.id).where(Client.id == client_id).with_for_update()).first() is None:
@@ -626,16 +658,26 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
         raise AuditError("not_found", 404)
     row = db.scalar(select(AuditReport).where(AuditReport.id == found.id).with_for_update()
                     .execution_options(populate_existing=True))
+    if via_token and (row is None or row.claim_token_sha256 != key_hash(key)
+                      or row.claim_token_expires_at is None or row.claim_token_expires_at <= datetime.now(UTC)):
+        db.rollback()  # токен потрачен или отозван параллельным запросом, пока ждали блокировку
+        raise AuditError("not_found", 404)
     if row is None or (row.client_id is not None and row.client_id != client_id):
         db.rollback()
         raise AuditError("not_found", 404)
     if row.client_id == client_id:
-        db.rollback()
+        if via_token:
+            row.claim_token_sha256 = row.claim_token_expires_at = None
+            db.commit()
+        else:
+            db.rollback()
         return row, False
     if db.scalar(select(func.count()).select_from(AuditReport).where(AuditReport.client_id == client_id)) >= MAX_CLAIMED:
         db.rollback()
         raise AuditError("limit_reached", 409)
     row.client_id, row.claimed_at = client_id, func.now()
+    if via_token:
+        row.claim_token_sha256 = row.claim_token_expires_at = None
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="audit_claimed",
                     object_id=str(row.id), detail={}))  # без ключа, домена и контакта: в журнал клиента ПДн не идут
     db.commit()
@@ -644,10 +686,12 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
 
 
 def peek(db: Session, key, client_id) -> tuple[AuditReport, bool]:
-    """Что будет привязано, без записи: показать человеку, какой отчет он привязывает, до его подтверждения.
-    Те же правила видимости, что у claim: неизвестный, неверный по форме и чужой ключ неразличимы (404). Возвращает
-    (отчет, уже_у_этого_клиента)."""
-    row = find(db, key) if isinstance(key, str) and KEY_RE.fullmatch(key) else None
+    """Что будет привязано, без записи (токен не тратится): показать человеку, какой отчет он привязывает, до его
+    подтверждения. Те же правила видимости, что у claim: неизвестный, неверный по форме, просроченный и чужой ключ или
+    токен неразличимы (404). Возвращает (отчет, уже_у_этого_клиента)."""
+    row = None
+    if isinstance(key, str) and KEY_RE.fullmatch(key):
+        row = _by_token(db, key) or find(db, key)
     if row is None or (row.client_id is not None and row.client_id != client_id):
         raise AuditError("not_found", 404)
     return row, row.client_id == client_id

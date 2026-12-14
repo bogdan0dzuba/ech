@@ -186,15 +186,20 @@ test('с текстом согласия: страница /soglasie/ с title 5
   }
 });
 
-test('кнопка «Уже есть кабинет?»: адрес кабинета только при включенной проверке, ключ только во фрагменте, без referrer', () => {
+test('кнопка «Уже есть кабинет?»: адрес кабинета только при включенной проверке, в адрес уходит одноразовый токен, не ключ', () => {
   const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
   assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
   assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
-  assert.match(js, /app \+ '\/login#audit=' \+ state\.key/); // фрагмент, не параметр запроса: на сервер не уходит
+  assert.match(js, /\/claim-token'\)/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 75)
+  assert.match(js, /app \+ '\/login#audit=' \+ t\b/); // фрагмент, не параметр запроса: на сервер не уходит
+  assert.ok(!/login#audit=' \+ state\.key/.test(js)); // ключ отчета в адрес кабинета не попадает
   assert.ok(!/login\?[^']*audit/.test(js));
+  assert.match(js, /cab\.href = app \+ '\/login';/); // без JavaScript: просто вход, без ключа
   assert.match(js, /cab\.rel = 'noopener noreferrer'/);
-  assert.match(js, /\^\[A-Za-z0-9_-\]\{43\}\$\/\.test\(state\.key/); // ключ неверной формы в адрес не попадает
+  assert.match(js, /w\.opener = null/); // вкладка кабинета не получает доступа к странице отчета
+  assert.match(js, /\^\[A-Za-z0-9_-\]\{43\}\$\/\.test\(t\)/); // чужой ответ формы токена не имеет: в адрес не идет
+  assert.match(js, /\^\[A-Za-z0-9_-\]\{43\}\$\/\.test\(state\.key/); // ключ неверной формы кнопку не рисует
 });
 
 test('ссылки с ключом отчета не отдаются Метрике (trackLinks), подпись кнопки не обещает регистрацию', () => {

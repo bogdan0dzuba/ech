@@ -253,12 +253,17 @@ class Workflow(unittest.TestCase):
         self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" 2>/dev/null\)')
 
     def test_old_dirs_removed_also_without_files(self):
-        self.assertIn("if: ${{ !cancelled() && (steps.pack.outputs.files == '0' || steps.import.outputs.done == '1') }}", self.code)
+        self.assertIn("if: ${{ !cancelled() && (steps.pack.outputs.files == '0' || steps.upload.outcome == 'success') }}", self.code)
         self.assertNotIn("success() &&", self.code)  # при коде 3 запуск красный, а очистка нужна (иначе каталоги копятся)
 
     def test_purge_input(self):
         self.assertIn("PURGE: ${{ inputs.purge || false }}", self.code)
         self.assertIn('if [ "$PURGE" = true ]; then', self.code)
+        # purge не зависит от ключа ech-content (его могли отозвать при заявке на удаление)
+        self.assertIn('if [ "$PURGE" = true ]; then echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0; fi', self.code)
+        self.assertIn("if: ${{ steps.tip.outputs.configured == '1' || inputs.purge }}", self.code)
+        self.assertIn("-exec rm -rf -- {} + 2>/dev/null ||", self.code)
+        self.assertIn("exec 2>/dev/null", self.code)
         self.assertIn("[0-9a-f]{40}(\\.tmp|\\.up-[0-9a-f]{12})?", self.code)
         self.assertNotIn("tail -n +4", self.code)
 

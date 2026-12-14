@@ -248,6 +248,10 @@ content_ext_prepare() {  # каталог $EXT для echo-deploy (один ра
 # Импорт статей внешних клиентов (Issue 348). Имена клиентов и файлов не уходят в канал SSH (журнал Actions публичного репозитория ech):
 # сообщения проверок состава, ошибки tar и отчет импорта только в журнал сервера $LOG, в канал счетчики итога.
 # Происхождение (коммит равен вершине main ech-content) проверяет workflow прямо перед вызовом (git ls-remote), как у релиза (решение 66).
+stale_work_clean() {  # снимки /var/tmp/echo-content.* прошлых запусков (SIGKILL, OOM, перезагрузка: trap EXIT не сработал); вызывать под блокировкой echo-ctl
+  find /var/tmp -mindepth 1 -maxdepth 1 -type d -user 0 -name 'echo-content.*' -exec rm -rf -- {} + 2>/dev/null \
+    || log "ПРЕДУПРЕЖДЕНИЕ: старые снимки /var/tmp/echo-content.* убрать не удалось"
+}
 content_import_ext() {  # content_import_ext SHA CT
   local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
   check_sha "$sha"
@@ -266,6 +270,7 @@ content_import_ext() {  # content_import_ext SHA CT
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  stale_work_clean   # под общей блокировкой echo-ctl другого импорта сейчас нет: любой echo-content.* остался от прерванного запуска
   work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
   trap 'rm -rf -- "$work"' EXIT
   # Каталог снимка виден в /var/tmp (1777): проходит только группа (на время снимка идентификатор копирования, его основная группа;
@@ -313,7 +318,7 @@ live_content_procs() {  # live_content_procs ID: номера не заверш�
     [[ -z $st || $st == Z ]] || echo "$p"
   done
 }
-snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен идентификатору копирования (режим 711); до проверки DEST не существует
+snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST проходим для идентификатора копирования (711 у релиза, 0710 с его группой у ech-content); до проверки DEST не существует
   local src=$1 dest=$2 hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
   [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"

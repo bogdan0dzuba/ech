@@ -25,7 +25,7 @@ eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
 for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
           live_content_procs kill_content_procs snapshot_content content_clients_check ext_marker_file ext_marker ext_marker_write \
-          content_ext_prepare content_import_ext; do
+          content_ext_prepare stale_work_clean content_import_ext; do
   def=$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")
   [[ -n $def ]] || def=$(grep -E "^$fn\(\) \{.*\}$" "$here/echo-ctl" || true)
   [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
@@ -225,6 +225,15 @@ run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "5100 файлов
 ( set -e; check_content_tree "$EXT/$C/content" ) >/dev/null 2>&1 && fail "пределы релиза приняли 5100 файлов"
 [[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 262144000" ]] || fail "пределы ech-content в echo-ctl"
 [[ "$(sed -n 's/^CT_MAX_ENTRIES=\([0-9]*\) CT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "5000 52428800" ]] || fail "пределы релиза в echo-ctl изменились"
+# снимок прерванного запуска (SIGKILL, перезагрузка) в /var/tmp убирается следующим импортом; чужие каталоги не трогаются
+mkdir -m 0700 /var/tmp/echo-content.STALEtest; : > /var/tmp/echo-content.STALEtest/x.md
+install -d -o nobody /var/tmp/echo-content.NOTROOT
+run "$C" "$now"; [[ ! -e /var/tmp/echo-content.STALEtest ]] || fail "старый снимок не убран"
+[[ -d /var/tmp/echo-content.NOTROOT ]] || fail "убран каталог не root"; rm -rf /var/tmp/echo-content.NOTROOT
+# граница размера: ровно предел принят, на байт больше отказ (сумма размеров файлов)
+mkdir -p "$T/sz/k/2026-12"; head -c 60 /dev/zero > "$T/sz/k/2026-12/01-a.md"; head -c 40 /dev/zero > "$T/sz/k/2026-12/02-b.md"
+( set -e; CT_MAX_BYTES=100; check_content_tree "$T/sz" ) >/dev/null 2>&1 || fail "сумма ровно в предел отвергнута"
+( set -e; CT_MAX_BYTES=99; check_content_tree "$T/sz" ) >/dev/null 2>&1 && fail "сумма на байт больше предела принята"
 [[ ! -s $T/probe-leak ]] || { cat "$T/probe-leak" >&2; fail "снимок во время импорта открыт соседям по серверу"; }
 grep -q 'chown root:"\$CONTENT_ID" "\$work"' "$here/echo-ctl" || fail "рабочий каталог снимка не передается группе идентификатора копирования"
 echo "OK: content-import-ext"

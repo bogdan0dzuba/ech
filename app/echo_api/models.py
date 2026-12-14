@@ -432,6 +432,36 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = _ts(default=now)
 
 
+class DeletionRequest(Base):
+    """Заявка владельца клиента на удаление аккаунта и данных (Issue #195, решение 75, 152-ФЗ). Заявка ничего не
+    удаляет: исполнение отдельным шагом и только по разрешению владельца платформы по каждой заявке (AGENTS.md).
+    Одна действующая заявка (new или approved) на клиента: частичный уникальный индекс. client_ref хранит id клиента
+    текстом: после исполнения строка клиента исчезнет (client_id станет NULL), а запись о заявке останется. Статус
+    done пишет только будущий шаг исполнения; withdrawn: клиент отозвал заявку до решения. Без ПДн: имя и почту
+    человека не копируем, note это короткий текст админа (причина отказа, пометка)."""
+
+    __tablename__ = "deletion_request"
+    __table_args__ = (
+        CheckConstraint("status IN ('new', 'approved', 'done', 'declined', 'withdrawn')",
+                        name="ck_deletion_request_status"),
+        Index("ux_deletion_request_active", "client_id", unique=True,
+              postgresql_where=text("status IN ('new', 'approved')")),
+        Index("ix_deletion_request_status", "status", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    client_ref: Mapped[str] = mapped_column(String(64))
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                            nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="new")
+    created_at: Mapped[datetime] = _ts(default=now)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                          nullable=True)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class PlatformSecret(Base):
     """Ключ внешнего сервиса компании (не клиента), который админ вводит в кабинете: сейчас только шлюз ИИ
     (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009. С миграции 0012 еще токен бота

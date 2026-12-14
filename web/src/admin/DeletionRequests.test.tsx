@@ -1,0 +1,87 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type AdminDeletion, type AdminDeletionList, type Api } from "../api/types";
+import { DeletionRequests } from "./DeletionRequests";
+
+const row = (over: Partial<AdminDeletion> = {}): AdminDeletion => ({
+  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, ...over,
+});
+const list = (items: AdminDeletion[], can_decide = true): AdminDeletionList => ({
+  can_decide,
+  counts: { new: items.filter((i) => i.status === "new").length, approved: 0, done: 0, declined: 0, withdrawn: 0 },
+  response_working_days: 10,
+  items,
+});
+
+async function show(role: "super_admin" | "admin", over: Record<string, unknown> = {}) {
+  const api = { listDeletionRequests: vi.fn().mockResolvedValue(list([row()], role === "super_admin")), ...over };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <DeletionRequests />
+    </ApiProvider>,
+  );
+  await screen.findByRole("heading", { name: "Заявки на удаление данных" });
+  return api;
+}
+
+describe("заявки на удаление данных в админке", () => {
+  it("пустой список: «Заявок нет», не ноль и не пустая таблица", async () => {
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([])) });
+    expect(screen.getByText("Заявок нет.")).toBeTruthy();
+  });
+
+  it("суперадмин одобряет заявку, список перечитывается; данные не трогаются", async () => {
+    const decideDeletion = vi.fn().mockResolvedValue(row({ status: "approved" }));
+    const api = await show("super_admin", { decideDeletion });
+    expect(screen.getByText("ВентПром")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Одобрить" }));
+    expect(decideDeletion).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Одобрить заявку" }));
+    await waitFor(() => expect(decideDeletion).toHaveBeenCalledWith("d1", "approve", ""));
+    await waitFor(() => expect(api.listDeletionRequests).toHaveBeenCalledTimes(2));
+  });
+
+  it("отказ без причины недоступен, с причиной уходит на сервер", async () => {
+    const decideDeletion = vi.fn().mockResolvedValue(row({ status: "declined" }));
+    await show("super_admin", { decideDeletion });
+    await userEvent.click(screen.getByRole("button", { name: "Отклонить" }));
+    const send = screen.getByRole("button", { name: "Отклонить заявку" });
+    expect(send.hasAttribute("disabled")).toBe(true);
+    await userEvent.type(screen.getByLabelText(/Причина отказа/), "Заявку подал не владелец");
+    await userEvent.click(send);
+    await waitFor(() => expect(decideDeletion).toHaveBeenCalledWith("d1", "decline", "Заявку подал не владелец"));
+  });
+
+  it("устаревший вход: ошибка по-русски, заявка остается новой", async () => {
+    const decideDeletion = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    await show("super_admin", { decideDeletion });
+    await userEvent.click(screen.getByRole("button", { name: "Одобрить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Одобрить заявку" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("войдите заново"));
+  });
+
+  it("админ без роли суперадмина видит список, но решать не может", async () => {
+    await show("admin");
+    expect(screen.getByText("ВентПром")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();
+    expect(screen.getByText(/Решение принимает суперадмин/)).toBeTruthy();
+  });
+
+  it("просрочка и удаленный клиент помечены, а имен людей в строке нет", async () => {
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ overdue: true, client_name: null, client_id: null })])) });
+    const tr = screen.getByText("клиента уже нет").closest("tr")!;
+    expect(within(tr).getByText("Просрочено")).toBeTruthy();
+  });
+
+  it("список не загрузился: понятная ошибка", async () => {
+    render(
+      <ApiProvider api={{ listDeletionRequests: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) } as unknown as Api}>
+        <DeletionRequests />
+      </ApiProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Нет связи"));
+  });
+});

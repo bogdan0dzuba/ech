@@ -567,6 +567,45 @@ export interface PublishingState {
   channels: { channel: string; counts: Record<string, number> }[];
 }
 
+/** Заявка на удаление аккаунта и данных (Issue #195, решение 75). Заявка ничего не удаляет: исполнение отдельным шагом по разрешению владельца платформы. */
+export type DeletionStatus = "new" | "approved" | "done" | "declined" | "withdrawn";
+export interface DeletionRequestView {
+  status: DeletionStatus;
+  created_at: string;
+  /** Срок ответа: 10 рабочих дней от подачи, праздники не учтены. */
+  due_on: string;
+  decided_at: string | null;
+  /** Пометка администрации: причина отказа или комментарий к одобрению. */
+  note: string | null;
+  can_withdraw: boolean;
+}
+export interface DeletionState {
+  /** Последняя заявка клиента; null: заявок не было. */
+  request: DeletionRequestView | null;
+  response_working_days: number;
+  /** Срок хранения резервных копий, дней (docs/BACKUP.md). */
+  backup_retention_days: number;
+}
+/** Строка списка заявок для админов (раздел clients). Без имен и контактов людей. */
+export interface AdminDeletion {
+  id: string;
+  client_id: string | null;
+  client_name: string | null;
+  status: DeletionStatus;
+  created_at: string;
+  due_on: string;
+  overdue: boolean;
+  decided_at: string | null;
+  note: string | null;
+}
+export interface AdminDeletionList {
+  counts: Record<DeletionStatus, number>;
+  response_working_days: number;
+  /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль и свежий вход). */
+  can_decide: boolean;
+  items: AdminDeletion[];
+}
+
 export interface AdminClientList {
   total: number;
   with_site: number;
@@ -715,6 +754,16 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
+  getDeletionRequest(): Promise<DeletionState>;
+  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут). Данные не удаляются. */
+  requestDeletion(confirm: string): Promise<DeletionState>;
+  /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
+  withdrawDeletion(): Promise<DeletionState>;
+  /** GET /api/admin/deletion-requests (раздел clients). */
+  listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList>;
+  /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
+  decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
   /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */

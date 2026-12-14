@@ -40,13 +40,25 @@ for u in "${units[@]}"; do
       fi
     fi
   fi
-  # предел перезапусков echo-api (Issue 301): в дамп systemd он не попадает, поэтому читается текст секции [Unit]: интервал и число попыток заданы, конечны и не равны нулю
+  # предел перезапусков echo-api (Issue 301): в дамп systemd он не попадает, поэтому читается текст файла. Любое из имен StartLimitIntervalSec, StartLimitInterval и
+  # StartLimitBurst (в [Service] systemd принимает старые имена и они меняют тот же предел), пробелы вокруг «=» допустимы; для каждого параметра действует ПОСЛЕДНЯЯ строка.
+  # Условия: все они только в [Unit], интервал конечный и не ноль, число попыток больше нуля, последний Restart равен on-failure.
   if [[ $(basename "$u") == echo-api.service ]]; then
-    unit_sec=$(awk '/^\[/ { in_unit = ($0 == "[Unit]") ; next } in_unit' "$u")
-    iv=$(sed -n 's/^StartLimitIntervalSec=//p' <<< "$unit_sec" | tail -n1); bu=$(sed -n 's/^StartLimitBurst=//p' <<< "$unit_sec" | tail -n1)
-    [[ $iv =~ ^[1-9][0-9]*(s|min)?$ ]] || { echo "ОШИБКА: в [Unit] echo-api.service нет конечного ненулевого StartLimitIntervalSec (итог: ${iv:-нет})"; fail=1; }
-    [[ $bu =~ ^[1-9][0-9]*$ ]] || { echo "ОШИБКА: в [Unit] echo-api.service нет StartLimitBurst числом больше нуля (итог: ${bu:-нет})"; fail=1; }
-    grep -qE '^Restart=on-failure[[:space:]]*$' "$u" || { echo "ОШИБКА: в echo-api.service Restart не on-failure"; fail=1; }
+    sl=$(awk '
+      /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
+      /^[[:space:]]*(StartLimitIntervalSec|StartLimitInterval|StartLimitBurst|Restart)[[:space:]]*=/ {
+        k = $0; sub(/[[:space:]]*=.*/, "", k); sub(/^[[:space:]]+/, "", k)
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+        if (k == "StartLimitInterval") k = "StartLimitIntervalSec"
+        print sec "\t" k "\t" v
+      }' "$u")
+    bad_sec=$(awk -F'\t' '$2 ~ /^StartLimit/ && $1 != "[Unit]"' <<< "$sl")
+    [[ -z $bad_sec ]] || { echo "ОШИБКА: StartLimit* вне [Unit] в echo-api.service (старые имена в [Service] меняют тот же предел):"; sed 's/^/  /' <<< "$bad_sec"; fail=1; }
+    iv=$(awk -F'\t' '$2 == "StartLimitIntervalSec" { v = $3 } END { print v }' <<< "$sl"); bu=$(awk -F'\t' '$2 == "StartLimitBurst" { v = $3 } END { print v }' <<< "$sl")
+    rs=$(awk -F'\t' '$2 == "Restart" { v = $3 } END { print v }' <<< "$sl")
+    [[ $iv =~ ^[1-9][0-9]*(s|min)?$ ]] || { echo "ОШИБКА: в echo-api.service нет конечного ненулевого StartLimitIntervalSec (итог: ${iv:-нет})"; fail=1; }
+    [[ $bu =~ ^[1-9][0-9]*$ ]] || { echo "ОШИБКА: в echo-api.service нет StartLimitBurst числом больше нуля (итог: ${bu:-нет})"; fail=1; }
+    [[ $rs == on-failure ]] || { echo "ОШИБКА: в echo-api.service последний Restart не on-failure (итог: ${rs:-нет})"; fail=1; }
   fi
   # комментарий в конце строки параметра: systemd его не понимает
   if grep -nE '^[A-Za-z]+=.*[[:space:]]#' "$u" | grep -v "ExecStart=" >/dev/null; then

@@ -115,7 +115,8 @@ id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись �
   local db
   for db in passwd group; do
     getent "$db" | awk -F: -v id="$1" '$1 == id || $3 == id { f = 1 } END { exit !f }' && return 0
-    # источники NSS без перечисления (SSSD при enumerate=false, LDAP) в общий список не попадают: спрашиваем по ключу (число как uid или gid и как имя)
+    # источники NSS без перечисления (SSSD при enumerate=false, LDAP) в общий список не попадают: спрашиваем по ключу. Число как ключ ищется ТОЛЬКО как uid или gid;
+    # запись с ИМЕНЕМ «$1» в таком источнике ловит content_resolves (спрашивает самого потребителя, setpriv)
     getent "$db" "$1" >/dev/null 2>&1 && return 0
   done
   return 1
@@ -125,7 +126,7 @@ subid_files_only() {  # есть ли в NSSWITCH_FILE источник subid к
   [[ -e $f || -L $f ]] || return 0                    # нет файла: источник по умолчанию files
   [[ -f $f && -r $f ]] || return 1
   awk '
-    /^[[:space:]]*subid[[:space:]]*:/ {
+    tolower($0) ~ /^[[:space:]]*subid[[:space:]]*:/ {   # shadow ищет строку без учета регистра (strncasecmp)
       l = $0; sub(/#.*/, "", l); sub(/^[^:]*:/, "", l); sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l)
       if (l != "files") bad = 1
     }
@@ -145,10 +146,14 @@ subid_taken() {  # subid_taken ФАЙЛ ЧИСЛО: попадает ли чис
   [[ $rc -eq 1 ]] && return 1   # только явное «не попадает»; ошибка awk (код 2 и другие) считается занятым
   return 0
 }
+content_resolves() {  # content_resolves: setpriv и install ищут ИМЯ «$CONTENT_ID» раньше номера (getent с числовым ключом ищет только номер): потребитель сам говорит, какой uid и gid получит
+  [[ "$(as_content id -u 2>/dev/null):$(as_content id -g 2>/dev/null)" == "$CONTENT_ID:$CONTENT_ID" ]]
+}
 content_id() {  # печатает числовой идентификатор копирования; отказ, если он занят учетной записью или группой или лежит в диапазоне subuid или subgid
   ! id_taken "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content занят учетной записью или группой (по номеру или по имени): сменить CONTENT_ID в echo-ctl"
   ! subid_taken "$SUBUID_FILE" "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content попадает в диапазон $SUBUID_FILE (или файл нечитаем или непонятен): сменить CONTENT_ID в echo-ctl"
   ! subid_taken "$SUBGID_FILE" "$CONTENT_ID" || die "числовой идентификатор $CONTENT_ID копирования content попадает в диапазон $SUBGID_FILE (или файл нечитаем или непонятен): сменить CONTENT_ID в echo-ctl"
+  content_resolves || die "числовой идентификатор $CONTENT_ID копирования content разрешается setpriv в другой uid или gid (в NSS есть запись с ИМЕНЕМ $CONTENT_ID): сменить CONTENT_ID в echo-ctl"
   subid_files_only || die "в $NSSWITCH_FILE у subid источник кроме files (или файл нечитаем): диапазоны вложенных идентификаторов могут быть вне $SUBUID_FILE, проверить CONTENT_ID вручную и решить"
   printf '%s' "$CONTENT_ID"
 }
@@ -201,6 +206,7 @@ snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST 
   [[ "$cu" =~ ^[0-9]+$ ]] || die "идентификатор копирования content не определен"
   # Каждый шаг ниже с явным отказом: snapshot_content вызывают и там, где errexit подавлен (в составе && или ||), а шаги идут от root.
   install -d -m 0700 -o "$cu" -g "$cu" "$hold" || die "не удалось создать рабочий каталог content"      # закрытый каталог: корневой член архива меняет права только вложенного d
+  [[ "$(stat -c '%u:%g' "$hold")" == "$cu:$cu" ]] || die "рабочий каталог content получил не того владельца (install ищет имя раньше номера)"
   as_content mkdir "$hold/d" || die "не удалось создать каталог копии content"
   as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
@@ -322,7 +328,7 @@ case "$cmd" in
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
-    echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID" || ! subid_files_only; then echo ЗАНЯТ; else echo свободен; fi))"
+    echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID" || ! subid_files_only || ! content_resolves; then echo ЗАНЯТ; else echo свободен; fi))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"

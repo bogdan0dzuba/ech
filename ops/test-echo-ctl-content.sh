@@ -13,7 +13,7 @@ CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 # файлы диапазонов в тесте свои (на машине могут быть настоящие /etc/subuid и /etc/subgid); по умолчанию их нет
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
 [[ "$(sed -n 's/^SUBUID_FILE=//p;s/^SUBGID_FILE=//p;s/^NSSWITCH_FILE=//p' "$here/echo-ctl" | tr '\n' ' ')" == "/etc/subuid /etc/subgid /etc/nsswitch.conf " ]] || { echo "в echo-ctl SUBUID_FILE и SUBGID_FILE не /etc/subuid и /etc/subgid"; exit 1; }
-for fn in check_content_tree id_taken subid_taken subid_files_only content_id as_content live_content_procs kill_content_procs marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+for fn in check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content db_url run_py_as_echo live_content_procs kill_content_procs marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -100,11 +100,23 @@ for db in passwd group; do
   done
 done
 (getent() { [[ -z ${2:-} ]] || return 2; echo "root:x:0:"; echo "daemon:x:1:"; }; content_id >/dev/null 2>&1) || fail "свободный номер отвергнут"
-# источник NSS без перечисления (SSSD с enumerate=false, LDAP): в общем списке его записи нет, они находятся только по ключу (приемка «сломай» PR 304, В3)
+# источник NSS без перечисления (SSSD с enumerate=false, LDAP): в общем списке его записи нет, они находятся только по ключу (приемка «сломай» PR 304, В3).
+# Значение db вшивается в подставную getent через eval: внутри id_taken своя локальная db, и без этого совпадение находилось бы уже на passwd.
 for db in passwd group; do
-  (getent() { if [[ $1 == "$db" && ${2:-} == "$CONTENT_ID" ]]; then echo "remote$CONTENT_ID:x:$CONTENT_ID:"; return 0; fi; [[ -z ${2:-} ]] || return 2; echo "root:x:0:"; }; id_taken "$CONTENT_ID") || fail "запись $db, найденная только по ключу, не замечена"
-  (getent() { [[ -z ${2:-} ]] || return 2; echo "root:x:0:"; }; id_taken "$CONTENT_ID") && fail "свободный номер ($db) принят за занятый при поиске по ключу" || true
+  eval "getent() { if [[ \$1 == $db && \${2:-} == $CONTENT_ID ]]; then echo remote$CONTENT_ID:x:$CONTENT_ID:; return 0; fi; [[ -z \${2:-} ]] || return 2; echo root:x:0:; }"
+  id_taken "$CONTENT_ID" || fail "запись $db, найденная только по ключу, не замечена"
+  eval "getent() { [[ -z \${2:-} ]] || return 2; echo root:x:0:; }"
+  ! id_taken "$CONTENT_ID" || fail "свободный номер ($db) принят за занятый при поиске по ключу"
 done
+unset -f getent
+# имя «58420» с другим uid в источнике без перечисления: getent с числовым ключом его не находит, а setpriv и install ищут имя раньше номера (приемка «сломай», Р2).
+# Спрашиваем самого потребителя.
+content_resolves || fail "content_resolves отвергает свободный идентификатор"
+( as_content() { echo 1500; }; content_resolves ) && fail "content_resolves принял разрешение в чужой uid"
+( as_content() { [[ $2 == -u ]] && echo "$CONTENT_ID" || echo 1500; }; content_resolves ) && fail "content_resolves принял чужой gid"
+( as_content() { return 1; }; content_resolves ) && fail "content_resolves принял отказ id"
+( as_content() { echo 1500; }; content_id >/dev/null 2>&1 ) && fail "content_id принял идентификатор, который разрешается в чужой uid"
+sed -n '/идентификатор копирования content: /p' "$here/echo-ctl" | grep -q 'content_resolves' || fail "status не учитывает разрешение идентификатора потребителем"
 # отметка
 [[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
@@ -183,6 +195,31 @@ mk plantr; ( snapshot_content "$T/plantr/content" "$T/out-plantr" ) >/dev/null 2
 [[ ! -e $T/out-plantr ]] || fail "после подмены r остался каталог снимка"
 PLANT_R=""; rm -f "$T/atk-started"
 eval "$(declare -f as_content_orig | sed '1s/^as_content_orig/as_content/')"
+# 1в. Каждый шаг снимка и отметки отказывает явно, а не через errexit: вызовы идут и в составе &&, где errexit подавлен, а шаги выполняет root.
+# Подставная функция с отказом на нужной команде; снимок не должен быть принят и не должен оставить каталог снимка.
+inj() {  # inj КОМАНДА: подставить отказ вместо команды и вызвать снимок в подавленном errexit
+  local c=$1 n=out-inj-$1
+  if ( eval "$c() { return 1; }"; snapshot_content "$T/good/content" "$T/$n" ) >/dev/null 2>&1; then fail "снимок принят при отказе команды $c"; fi
+  # rm выполняется после переноса: снимок уже на месте, но отказ должен быть замечен (код возврата)
+  [[ $c == rm || ! -e $T/$n ]] || fail "при отказе команды $c появился каталог снимка"
+  rm -rf "${T:?}/$n" "${T:?}/$n.hold"
+}
+for c in install chown chmod mkdir mv rm; do inj "$c"; done
+# install создает рабочий каталог не тому владельцу (имя «58420» в NSS): снимок отвергнут
+( install() { command mkdir -m 0777 "${@: -1}"; }; snapshot_content "$T/good/content" "$T/out-inj-owner" ) >/dev/null 2>&1 && fail "снимок принят при рабочем каталоге не того владельца"
+rm -rf "$T/out-inj-owner.hold"
+# отметка: каждый шаг с отказом, временного файла не остается
+for c in install mktemp printf chmod mv; do
+  rm -f "$STATE"/.marker.* "$STATE/content-imported"
+  if ( eval "$c() { return 1; }"; marker_write "$A" ) >/dev/null 2>&1; then fail "marker_write вернул успех при отказе команды $c"; fi
+  [[ -z "$(find "$STATE" -name '.marker.*' 2>/dev/null)" ]] || fail "при отказе команды $c остался временный файл отметки"
+done
+rm -f "$STATE/content-imported"
+# run_py_as_echo: отказ db_url не должен запускать python с пустым DATABASE_URL даже там, где errexit подавлен
+mkdir -p "$T/etc"; printf 'мусор\n' > "$T/etc/database.env"; rm -f "$T/runuser-called"
+# shellcheck disable=SC2034  # ETC и VENVS читает run_py_as_echo, вынутая из echo-ctl
+( ETC=$T/etc; VENVS=$T/venvs; runuser() { echo called >> "$T/runuser-called"; }; run_py_as_echo vid "$T" -m x ) >/dev/null 2>&1 || true
+[[ ! -e $T/runuser-called ]] || fail "run_py_as_echo запустил python после отказа db_url"
 # 2. Диапазоны /etc/subuid и /etc/subgid (имя:начало:длина; конец не входит).
 sub() { printf '%s' "$1" > "$T/subtest"; subid_taken "$T/subtest" "$CONTENT_ID"; }
 c=$CONTENT_ID
@@ -224,6 +261,9 @@ nss $'passwd: files\nsubid: files\n'                    || fail "subid: files о
 nss $'passwd: files sss\n'                              || fail "файл без строки subid отвергнут (источник по умолчанию files)"
 nss $'subid:\tfiles   # комментарий\n'                  || fail "subid: files с комментарием отвергнут"
 nss $'subid: sss\n'                                     && fail "subid: sss принят"
+nss $'SUBID: sss\n'                                     && fail "SUBID: sss принят (shadow ищет строку без учета регистра)"
+nss $'Subid : sss\n'                                    && fail "Subid : sss принят"
+nss $'SubId:files\n'                                    || fail "SubId:files отвергнут"
 nss $'subid: files sss\n'                               && fail "subid: files sss принят"
 nss $'subid: sss [NOTFOUND=return] files\n'              && fail "subid: sss [NOTFOUND=return] files принят"
 nss $'  subid :ldap\n'                                  && fail "subid: ldap с пробелами принят"

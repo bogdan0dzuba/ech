@@ -222,6 +222,10 @@ test('главная: блок «Как это работает» без обе�
   for (const x of ['Яндекс Вебмастер', 'Google Search Console', 'Яндекс Метрика', 'Google Analytics 4', 'Google PageSpeed', 'Площадка публикации']) assert.ok(sec.includes(x), x);
   assert.ok(!/(^|[^а-я])скоро([^а-я]|$)|в разработке/i.test(sec));
   assert.match(sec, /можно позже/);
+  assert.ok(!sec.includes('class="soon"'));
+  // Нереализованные подключения не отмечены готовыми: галочка только у сайта (#332)
+  const ok = [...sec.matchAll(/<i class="hw-ok"><\/i><span>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(ok, ['Сайт']);
   // Ничего не гарантируем и не обещаем рост
   assert.ok(!/гарант|рост трафика|топ[- ]?\d|позици/i.test(sec));
   // Блок не зависит от скриптов: в разметке нет обработчиков и скрытых по умолчанию шагов

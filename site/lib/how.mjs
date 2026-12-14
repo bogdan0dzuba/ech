@@ -1,7 +1,7 @@
 // Блок «Как это работает» на главной: шкала времени и две дорожки, «делаем мы» и «от вас» (концепция Б).
 // Сроки сверены с возможностями продукта на 14.12.2026: аудит до 100 страниц (решение 71), темп «обычно не больше одной
 // статьи в день» (решение 36), недельного отчета нет (#318), поэтому этап 4 «каждый месяц». Первый этап по уточнению владельца
-// 14.12.2026: Яндекс и Google на равных, внешняя аналитика не обязательна для старта («можно позже»), PageSpeed без подключения,
+// 14.12.2026 (#332): Яндекс и Google на равных, внешняя аналитика не обязательна для старта («можно позже»), PageSpeed без подключения,
 // нереализованные интеграции не показаны работающими, пометок «скоро» нет. Растущих графиков нет (не обещаем рост).
 // Сроки ориентировочные, это сказано под блоком. Экраны условные и подписаны.
 // Весь текст в HTML (поиск, чтение с экрана); анимация только CSS с прокруткой, без нее блок полностью виден.
@@ -16,14 +16,14 @@ export const HOW_STAGES = [
 <ul class="hw-checks">
 <li><i class="hw-ok"></i><span>Сайт</span></li>
 <li><i class="hw-prog" style="--p:70"></i><span>О компании</span><em class="st">7 из 10</em></li>
-<li><i class="hw-ok"></i><span>Google PageSpeed</span></li>
+<li><i class="hw-auto"></i><span>Google PageSpeed</span></li>
 <li><i class="hw-opt"></i><span>Яндекс Вебмастер</span></li>
 <li><i class="hw-opt"></i><span>Google Search Console</span></li>
 <li><i class="hw-opt"></i><span>Яндекс Метрика</span></li>
 <li><i class="hw-opt"></i><span>Google Analytics 4</span></li>
 <li><i class="hw-wait"></i><span>Площадка публикации</span></li>
 </ul>
-<p class="hw-ui-f hw-legend"><span><i class="hw-opt hw-opt-s"></i>по желанию, можно позже</span><span><i class="hw-wait hw-opt-s"></i>выбираем вместе</span></p>`,
+<p class="hw-ui-f hw-legend"><span><i class="hw-opt hw-opt-s"></i>по желанию, можно позже</span><span><i class="hw-auto hw-opt-s"></i>без подключения</span><span><i class="hw-wait hw-opt-s"></i>выбираем вместе</span></p>`,
   },
   {
     id: 'plan', when: 'Неделя 1', title: 'Исследуем и составляем план', tone: 'v',
@@ -57,7 +57,7 @@ export const HOW_STAGES = [
     screen: `<div class="hw-ui-h"><b>Итог месяца</b><span>декабрь</span></div>
 <div class="hw-kpi"><span><small>Вышло статей</small><b>12<i>из 20</i></b></span><span><small>Анонсов</small><b>12</b></span></div>
 <div class="hw-chart"><small>Вышло по неделям</small><span class="hw-bars"><i style="--h:60%"></i><i style="--h:100%"></i><i style="--h:80%"></i><i style="--h:100%"></i></span></div>
-<p class="hw-row"><span>Ссылки на все материалы</span><em class="st st-ok">12</em></p>`,
+<p class="hw-row"><span>Ссылки на статьи</span><em class="st st-ok">12</em></p>`,
   },
 ];
 

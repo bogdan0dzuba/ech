@@ -271,6 +271,19 @@ const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
+/** Как у сервера (site_health._probe_source): совпадает ли счетчик в коде главной с выбранным в кабинете. */
+function metrikaInCode(probe: SiteProbe, site: Site): string | null {
+  const kind = probe.counters.status;
+  if (kind === "found") {
+    const ids = probe.counters.ids ?? [];
+    const chosen = site.metrika_counter_id ? String(site.metrika_counter_id) : null;
+    return chosen && ids.includes(chosen) ? "Счетчик в коде главной совпадает с выбранным" : chosen ? "В коде главной другой счетчик" : "Счетчик найден, в кабинете не выбран";
+  }
+  if (kind === "not_in_html") return "В коде главной не найден (скрипты и теги-менеджеры не читались)";
+  if (kind === "not_determined") return "Определить не удалось (тег-менеджер или страница прочитана не полностью)";
+  return null;
+}
+
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
 function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
@@ -296,6 +309,9 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
     };
   }
   const expired = scenario === "expired";
+  const revoked = state_conn === "revoked";
+  // как у сервера: доступ отозван, числа Яндекса не показываются (ни Вебмастер, ни Метрика), скорость от Яндекса не зависит
+  const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
   return {
     generated_at: gen,
@@ -306,32 +322,43 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             observed_at: probe.checked_at,
             reason: probe.status === "ok" ? null : "site_unreachable",
             note: probe.reason,
-            items: [item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился")],
+            items: probe.status !== "ok" ? [] : [
+              item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился"),
+              item("metrika_in_code", "Метрика в коде главной", null, "", metrikaInCode(probe, site)),
+            ],
           })
         : src("probe", "Проверка сайта", "Проба Echo AI", "no_data", { reason: "not_checked_yet" }),
-      state_conn === "revoked"
-        ? src("connection", "Подключение Яндекса", "Echo AI", "not_connected")
+      revoked
+        ? gone("connection", "Подключение Яндекса", "Echo AI")
         : expired
         ? src("connection", "Подключение Яндекса", "Echo AI", "action_required", { reason: "refresh_rejected", observed_at: NOW })
         : src("connection", "Подключение Яндекса", "Echo AI", "ok", { observed_at: NOW, items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
-      src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
-      src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
+      revoked
+        ? gone("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер")
+        : src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
+      revoked
+        ? gone("indexing", "Индексация статей", "Яндекс Вебмастер")
+        : src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
         reason: expired ? "refresh_rejected" : null,
         observed_at: "2026-12-01T03:00:00Z",
-        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null)],
+        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null, "шт.")],
       }),
-      src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
+      revoked
+        ? gone("search", "Показы и клики в Яндексе", "Яндекс Вебмастер")
+        : src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
         reason: expired ? "refresh_rejected" : null,
         observed_at: "2026-12-04T03:00:00Z",
         period,
         items: [item("impressions", "Показы", 1200, "шт."), item("clicks", "Клики", 34, "шт."), item("avg_position", "Средняя позиция по данным Вебмастера", 12.4)],
       }),
-      src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
-        reason: "yandex_unavailable",
-        observed_at: "2026-12-02T03:00:00Z",
-        period,
-        items: [item("visits", "Визиты", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
-      }),
+      revoked
+        ? gone("goals", "Цели и визиты", "Яндекс Метрика")
+        : src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
+            reason: "yandex_unavailable",
+            observed_at: "2026-12-02T03:00:00Z",
+            period,
+            items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
+          }),
       src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };

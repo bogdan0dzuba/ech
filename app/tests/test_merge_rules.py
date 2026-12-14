@@ -149,7 +149,8 @@ def test_finance_counterparty_rule_blocks_drop(web, box, db, clean_finance):  # 
 
 
 def test_restorable_rows_go_with_the_duplicate(web, box, db):  # noqa: F811
-    """Проба сайта и одноразовый код привязки чата: допустимое удаление, слияние проходит, клиент остается один."""
+    """Проба сайта и одноразовый код привязки чата (вставлен без журнала): допустимое удаление, слияние проходит.
+    Через API выдача кода пишет audit_log и слияние блокирует (test_issued_telegram_code_blocks_drop)."""
     def prepare(cid):
         db.add(SiteProbe(client_id=cid, host="dup.ru"))
         db.add(NotifyLinkCode(client_id=cid, purpose="private", code_sha256=b"h" * 32,
@@ -182,3 +183,64 @@ def test_empty_pair_still_merges_and_both_directions_are_checked(web, box, db): 
     r = link_verify(web, box.code("ivan@mail.ru"))
     assert r.status_code == 200, r.text
     assert count(db, Client) == 1 and count(db, Membership) == 1
+
+
+def test_new_finance_table_in_rule_is_really_checked(web, box, db, monkeypatch, clean_finance):  # noqa: F811
+    """Приемка PR 394, B1: таблица, вписанная в MERGE_BLOCKING_TABLES, проверяется на самом деле, а не только
+    числится в правиле: иначе слияние молча обнулило бы SET NULL-связь."""
+    from sqlalchemy import Column, ForeignKey, Integer, Table
+    from sqlalchemy.dialects.postgresql import UUID
+
+    probe = Table("zz_merge_probe", Base.metadata, Column("id", Integer, primary_key=True),
+                  Column("client_id", UUID(as_uuid=True), ForeignKey("client.id", ondelete="SET NULL")),
+                  schema="finance")
+    probe.create(db.get_bind())
+    try:
+        rules = finance_db.MERGE_BLOCKING_TABLES | {"finance.zz_merge_probe"}
+        monkeypatch.setattr(finance_db, "MERGE_BLOCKING_TABLES", rules)
+        r = _merge_with_other_client(web, box, db, lambda cid: db.execute(probe.insert().values(id=1, client_id=cid)))
+        refused(r, db)
+        assert db.execute(select(probe.c.client_id)).scalar() is not None
+    finally:
+        db.rollback()
+        probe.drop(db.get_bind())
+        Base.metadata.remove(probe)
+
+
+def test_merge_check_locks_the_client_against_concurrent_writes(web, box, db):  # noqa: F811
+    """Приемка PR 394, B3: _droppable берет блокировку клиента (FOR UPDATE): параллельная заявка на удаление
+    ждет конца слияния, а не вставляется в клиента, которого слияние сейчас удалит."""
+    from sqlalchemy.exc import OperationalError
+
+    from echo_api.database import session_factory
+
+    for mail in ("a@mail.ru", "b@mail.ru"):
+        email_login(TestClient(app, follow_redirects=False), box, mail)
+    victim = db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                       .where(AppUser.email == "a@mail.ru"))
+    owner_id = db.scalar(select(AppUser.id).where(AppUser.email == "a@mail.ru"))
+    s1, s2 = session_factory()(), session_factory()()
+    try:
+        assert svc._droppable(s1, s1.get(AppUser, owner_id)) is True  # блокировка клиента взята и держится
+        s2.execute(text("SET lock_timeout = '700ms'"))
+        with pytest.raises(OperationalError):
+            s2.add(DeletionRequest(client_id=victim, client_ref=str(victim), status="new"))
+            s2.flush()
+    finally:
+        s1.rollback()
+        s2.rollback()
+        s1.close()
+        s2.close()
+
+
+def test_issued_telegram_code_blocks_drop(web, box, db):  # noqa: F811
+    """Приемка PR 394, B2: настоящая выдача кода привязки Telegram пишет audit_log, поэтому клиент с кодом слиянием
+    не удаляется (так и записано в CABINET.md и решении 50)."""
+    from echo_api.notify import link
+
+    def prepare(cid):
+        owner = db.scalar(select(AppUser).join(Membership, Membership.user_id == AppUser.id)
+                          .where(Membership.client_id == cid))
+        link.issue(db, cid, owner, "private", "echo_bot")
+    r = _merge_with_other_client(web, box, db, prepare)
+    refused(r, db)

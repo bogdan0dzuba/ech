@@ -4,7 +4,8 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api.finance.models import ClientPayment, FinAccount, FinCounterpartyRule, FinTransaction
+from echo_api.database import Base
+from echo_api.finance.models import FinAccount
 
 # Правило слияния аккаунтов для каждой внешней ссылки на client в схеме finance (Issue #370, A-DB-01). Все три
 # запрещают удалить клиента при слиянии: оплата это учет компании (RESTRICT), метки «чей платеж» и подсказки
@@ -21,8 +22,10 @@ def accounts(db: Session) -> list[FinAccount]:
 def client_has_finance_records(db: Session, client_id) -> bool:
     """Есть ли про клиента запись в finance: оплата (в том числе аннулированная), метка на операции выписки или
     подсказка плательщика. Такой клиент не пустой и при слиянии аккаунтов не удаляется (Issue #93, #362, #370).
-    Возвращает только факт."""
-    for model in (ClientPayment, FinTransaction, FinCounterpartyRule):
-        if db.scalar(select(model.id).where(model.client_id == client_id).limit(1)) is not None:
+    Таблицы берутся из того же MERGE_BLOCKING_TABLES, что и тест на внешние ключи: правило и проверка не расходятся
+    (приемка PR 394, B1). Возвращает только факт."""
+    for name in sorted(MERGE_BLOCKING_TABLES):
+        table = Base.metadata.tables[name]
+        if db.scalar(select(table.c.client_id).where(table.c.client_id == client_id).limit(1)) is not None:
             return True
     return False

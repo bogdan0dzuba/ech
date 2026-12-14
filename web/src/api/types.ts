@@ -159,6 +159,32 @@ export interface BriefPublic {
   exported_at: string | null;
   /** Есть действующая или исполненная заявка клиента на удаление данных (new, approved, done): просмотр и выгрузка закрыты (решение 80). */
   deletion_pending: boolean;
+  /** Версия схемы выгрузки (состав и порядок разделов, решение 82); null: сервер не прислал. */
+  schema_version: number | null;
+}
+
+/** Получатель выгрузки облачного брифа (решение 82): только из списка сервера, значения по умолчанию нет. */
+export type BriefRecipient = "ech-content" | "ech";
+export const BRIEF_RECIPIENTS: readonly BriefRecipient[] = ["ech-content", "ech"];
+/** Строка журнала выгрузки: что ушло (хеш, версия схемы, поля без значений), кому, кто разрешил, удалена ли копия. Люди только по id. */
+export interface BriefExportItem {
+  id: string;
+  sha: string;
+  schema_version: number;
+  fields: BriefField[];
+  recipient: BriefRecipient;
+  recipient_label: string;
+  path: string;
+  approved_at: string | null;
+  exported_at: string;
+  copy_deleted_at: string | null;
+}
+export interface BriefExports {
+  schema_version: number;
+  recipients: { id: BriefRecipient; label: string }[];
+  /** Сколько выгруженных копий не отмечены удаленными у получателя. */
+  outstanding: number;
+  items: BriefExportItem[];
 }
 
 /** Статусы статьи: docs/ARCHITECTURE.md. */
@@ -667,6 +693,8 @@ export interface AdminDeletion {
   overdue: boolean;
   decided_at: string | null;
   note: string | null;
+  /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 82). */
+  brief_copies: number;
 }
 export interface AdminDeletionList {
   counts: Record<DeletionStatus, number>;
@@ -1182,8 +1210,12 @@ export interface Api {
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
   /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
-  /** POST .../brief-public/export (только super_admin): текст для content/<клиент>/brief-public.md, дата выгрузки записывается. */
-  exportClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
+  /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
+  exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
+  getClientBriefExports(clientId: string): Promise<BriefExports>;
+  /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
+  markBriefCopyDeleted(exportId: string): Promise<BriefExports>;
   /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */

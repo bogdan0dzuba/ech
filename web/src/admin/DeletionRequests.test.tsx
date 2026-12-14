@@ -6,7 +6,7 @@ import { ApiRequestError, type AdminDeletion, type AdminDeletionList, type Api }
 import { DeletionRequests } from "./DeletionRequests";
 
 const row = (over: Partial<AdminDeletion> = {}): AdminDeletion => ({
-  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, ...over,
+  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, brief_copies: 0, ...over,
 });
 const list = (items: AdminDeletion[], can_decide = true): AdminDeletionList => ({
   can_decide,
@@ -27,6 +27,12 @@ async function show(role: "super_admin" | "admin", over: Record<string, unknown>
 }
 
 describe("заявки на удаление данных в админке", () => {
+  it("копии брифа вне России видны в строке заявки, без копий отметки нет", async () => {
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ brief_copies: 2 }), row({ id: "d2" })])) });
+    expect(await screen.findByText("Копии брифа вне России: 2")).toBeTruthy();
+    expect(screen.getAllByText(/Копии брифа вне России/)).toHaveLength(1);
+  });
+
   it("пустой список: «Заявок нет», не ноль и не пустая таблица", async () => {
     await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([])) });
     expect(screen.getByText("Заявок нет.")).toBeTruthy();

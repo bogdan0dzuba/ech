@@ -12,6 +12,7 @@ import {
 import {
   ApiRequestError,
   BRIEF_FIELDS,
+  BRIEF_RECIPIENTS,
   type ApiErrorData,
   type FinAccountInput,
   type FinAccountPatch,
@@ -76,7 +77,9 @@ import {
   type Brief,
   type BriefData,
   type BriefField,
+  type BriefExports,
   type BriefPublic,
+  type BriefRecipient,
   type DiscoverResponse,
   type AuthMethods,
   type EmailCodeSent,
@@ -216,6 +219,42 @@ export function normalizeBriefPublic(raw: unknown): BriefPublic {
     exported_sha: strOrNull(r.exported_sha),
     exported_at: strOrNull(r.exported_at),
     deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
+    schema_version: typeof r.schema_version === "number" ? r.schema_version : null,
+  };
+}
+
+const isRecipient = (v: unknown): v is BriefRecipient => typeof v === "string" && (BRIEF_RECIPIENTS as readonly string[]).includes(v);
+
+export function normalizeBriefExports(raw: unknown): BriefExports {
+  const r = asObj(raw);
+  const known = (v: unknown): v is BriefField => typeof v === "string" && (BRIEF_FIELDS as readonly string[]).includes(v);
+  return {
+    schema_version: countOr0(r.schema_version),
+    recipients: Array.isArray(r.recipients)
+      ? r.recipients.flatMap((x) => {
+          const o = asObj(x);
+          return isRecipient(o.id) ? [{ id: o.id, label: str(o.label) }] : [];
+        })
+      : [],
+    outstanding: countOr0(r.outstanding),
+    items: Array.isArray(r.items)
+      ? r.items.flatMap((x) => {
+          const o = asObj(x);
+          if (!isRecipient(o.recipient) || typeof o.id !== "string") return [];
+          return [{
+            id: o.id,
+            sha: str(o.sha),
+            schema_version: countOr0(o.schema_version),
+            fields: Array.isArray(o.fields) ? o.fields.filter(known) : [],
+            recipient: o.recipient,
+            recipient_label: str(o.recipient_label),
+            path: str(o.path),
+            approved_at: strOrNull(o.approved_at),
+            exported_at: str(o.exported_at),
+            copy_deleted_at: strOrNull(o.copy_deleted_at),
+          }];
+        })
+      : [],
   };
 }
 
@@ -598,6 +637,7 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     overdue: r.overdue === true,
     decided_at: strOrNull(r.decided_at),
     note: strOrNull(r.note),
+    brief_copies: countOr0(r.brief_copies),
   };
 }
 
@@ -950,8 +990,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>
       normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/approve`, { sha })),
-    exportClientBriefPublic: async (clientId: string, sha: string) =>
-      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/export`, { sha })),
+    exportClientBriefPublic: async (clientId: string, sha: string, recipient: BriefRecipient) =>
+      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/export`, { sha, recipient })),
+    getClientBriefExports: async (clientId: string) =>
+      normalizeBriefExports(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-exports`)),
+    markBriefCopyDeleted: async (exportId: string) =>
+      normalizeBriefExports(await must<unknown>("POST", `/api/admin/brief-exports/${encodeURIComponent(exportId)}/copy-deleted`)),
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),

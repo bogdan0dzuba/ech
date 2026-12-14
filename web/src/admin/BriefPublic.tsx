@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import type { BriefPublic } from "../api/types";
+import type { BriefExports, BriefPublic, BriefRecipient } from "../api/types";
 import { briefPublicProblems } from "../screens/BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
@@ -21,6 +21,12 @@ export function briefPublicErrorText(e: unknown): string {
       return "Клиент подал заявку на удаление данных: просмотр и выгрузка брифа закрыты.";
     case "no_brief":
       return "Клиент еще не заполнял бриф.";
+    case "bad_recipient":
+      return "Выберите, куда выгружается файл.";
+    case "recipient_not_allowed":
+      return "Бриф внешнего клиента нельзя класть в публичный репозиторий ech: выберите ech-content.";
+    case "copy_already_deleted":
+      return "Эта копия уже отмечена удаленной.";
     default:
       return aiKeyErrorText(e);
   }
@@ -35,6 +41,9 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
+  const [recipient, setRecipient] = useState<BriefRecipient | null>(null);
+  const journal = useAsync(() => api.getClientBriefExports(clientId), [api, clientId]);
+  const [jview, setJview] = useState<BriefExports | null>(null);
 
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем облачный бриф" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить облачный бриф" hint={briefPublicErrorText(q.error)} onRetry={q.retry} />;
@@ -45,9 +54,13 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
     setBusy(true);
     setError(null);
     try {
-      const r = kind === "approve" ? await api.approveClientBriefPublic(clientId, v.full_sha) : await api.exportClientBriefPublic(clientId, v.full_sha);
+      const r = kind === "approve" ? await api.approveClientBriefPublic(clientId, v.full_sha) : await api.exportClientBriefPublic(clientId, v.full_sha, recipient!);
       setView(r);
-      if (kind === "export") setExported(r.text);
+      if (kind === "export") {
+        setExported(r.text);
+        setJview(null);
+        journal.reload();
+      }
     } catch (e) {
       setError(briefPublicErrorText(e));
       if (typeof e === "object" && e && "code" in e && ["stale", "deletion_pending"].includes(String((e as { code: unknown }).code))) {
@@ -58,6 +71,20 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       setBusy(false);
     }
   }
+
+  async function markDeleted(exportId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      setJview(await api.markBriefCopyDeleted(exportId));
+    } catch (e) {
+      setError(briefPublicErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const j = jview ?? (journal.status === "ready" ? journal.data : null);
 
   return (
     <section className="card" aria-labelledby="bp-title">
@@ -82,11 +109,21 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       <p className="small muted">Прочтите текст целиком: имя человека, название клиента клиента или адрес без шаблона автопроверка может пропустить.</p>
       <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{v.text}</pre>
       {error && <Banner kind="crit">{error}</Banner>}
+      <fieldset className="small">
+        <legend>Куда выгружается файл (схема полей, версия {v.schema_version ?? "нет данных"})</legend>
+        {(j?.recipients ?? []).map((r) => (
+          <label key={r.id} className="row">
+            <input type="radio" name="bp-recipient" value={r.id} checked={recipient === r.id} onChange={() => setRecipient(r.id)} />
+            {r.label}
+          </label>
+        ))}
+        {j && j.recipients.length === 0 && <span className="muted">Сервер не прислал список получателей.</span>}
+      </fieldset>
       <div className="row">
         <button className="btn primary sm" disabled={busy || v.deletion_pending || !v.ready || v.approved} onClick={() => void run("approve")}>
           Просмотрено
         </button>
-        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved} onClick={() => void run("export")}>
+        <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient} onClick={() => void run("export")}>
           Выгрузить файл
         </button>
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>
@@ -102,6 +139,51 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
             Скачать файл
           </a>
           <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{exported}</pre>
+        </>
+      )}
+      <h3>Журнал выгрузки</h3>
+      {journal.status === "loading" && <LoadingBlock rows={1} label="Загружаем журнал выгрузки" />}
+      {journal.status === "error" && <ErrorState title="Не удалось загрузить журнал выгрузки" hint={briefPublicErrorText(journal.error)} onRetry={journal.retry} />}
+      {j && j.items.length === 0 && <p className="small muted">Бриф этого клиента еще не выгружался.</p>}
+      {j && j.items.length > 0 && (
+        <>
+          <p className="small">
+            Копий вне России, не отмеченных удаленными: {j.outstanding}. Удалив файл у получателя вместе с историей, отметьте последнюю выгрузку: отметка закроет и более ранние тому же получателю.
+          </p>
+          <table className="small">
+            <thead>
+              <tr>
+                <th>Выгружен</th>
+                <th>Версия</th>
+                <th>Получатель</th>
+                <th>Поля</th>
+                <th>Копия</th>
+              </tr>
+            </thead>
+            <tbody>
+              {j.items.map((e) => (
+                <tr key={e.id}>
+                  <td className="nowrap">{fmtDate(e.exported_at)}</td>
+                  <td>
+                    {e.sha}, схема {e.schema_version}
+                  </td>
+                  <td>
+                    {e.recipient}: <code>{e.path}</code>
+                  </td>
+                  <td>{e.fields.join(", ") || "нет данных"}</td>
+                  <td>
+                    {e.copy_deleted_at ? (
+                      `удалена ${fmtDate(e.copy_deleted_at)}`
+                    ) : (
+                      <button className="btn ghost sm" disabled={busy} onClick={() => void markDeleted(e.id)}>
+                        Копия удалена
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </>
       )}
     </section>

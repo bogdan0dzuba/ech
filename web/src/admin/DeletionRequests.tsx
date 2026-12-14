@@ -76,6 +76,11 @@ export function DeletionRequests() {
                     <td>
                       <Badge tone={st.tone}>{st.label}</Badge>
                       {d.note && <span className="xs muted"> {d.note}</span>}
+                      {d.brief_copies > 0 && (
+                        <div className="xs">
+                          <Badge tone="warn">Копии брифа вне России: {d.brief_copies}</Badge> исполнение не закончено, пока копии не удалены у получателя и не отмечены в журнале выгрузки
+                        </div>
+                      )}
                     </td>
                     <td>
                       {d.status === "new" && canDecide && asking?.id !== d.id && (

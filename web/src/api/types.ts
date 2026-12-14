@@ -166,6 +166,8 @@ export interface AuditReportSummary {
   checked_at: string | null;
   claimed_at: string | null;
   totals: AuditTotals | null;
+  /** Оценки SEO и GEO (v2), null, пока отчет не готов. */
+  scores?: AuditSummary["scores"] | null;
 }
 export interface AuditCheck {
   id: string;
@@ -175,6 +177,44 @@ export interface AuditCheck {
   summary: string;
   detail?: string;
   fix?: string;
+  /** Контракт v2: важность проблемы (у остальных статусов null или нет). */
+  severity?: AuditSeverity | null;
+}
+export type AuditSeverity = "error" | "warning" | "info";
+/** Оценка Echo AI по перечню проверок (не оценка Google или Яндекса). value null: данных мало, причина в explain. */
+export interface AuditScore {
+  value: number | null;
+  basis: string | null;
+  explain: string[];
+}
+export interface AuditSummary {
+  scores: { seo: AuditScore; geo: AuditScore };
+  counts: { errors: number; warnings: number; info: number };
+  top_problems: { id: string; title: string; severity: AuditSeverity }[];
+  note: string;
+  /** false: страницы еще проверяются, оценка предварительная. */
+  final: boolean;
+}
+export interface AuditPageIssue {
+  id: string;
+  title: string;
+  severity: AuditSeverity;
+  count: number;
+  of?: number;
+  /** Пути страниц и совет: только после заявки. */
+  pages?: string[];
+  fix?: string;
+}
+/** Проверка страниц сайта. scope first_10: открыта часть (первые 10 страниц), all: все проверенные (после заявки). */
+export interface AuditPages {
+  status: string;
+  reason: string | null;
+  stop: string | null;
+  scope: "all" | "first_10";
+  checked: number;
+  total: number;
+  partial: boolean;
+  issues: AuditPageIssue[];
 }
 export interface AuditPending {
   id: string;
@@ -190,6 +230,10 @@ export interface AuditReportDetail extends Omit<AuditReportSummary, "totals"> {
   full: { checks: AuditCheck[]; pending: AuditPending[]; totals: AuditTotals } | null;
   /** open: принимаются ли сейчас контакты (сбор может быть выключен до утверждения юридических текстов). */
   lead: { open: boolean };
+  /** Контракт v2 (решение 71): оценки и сводка, проверка страниц, ход обхода. Старые отчеты: null или нет полей. */
+  summary?: AuditSummary | null;
+  pages?: AuditPages | null;
+  progress?: { stage: string; pages_checked: number | null; pages_total: number | null } | null;
   poll_after_ms?: number;
 }
 /** POST /api/audit/claim/check: что будет привязано (ничего не записывается). already: отчет уже в этом кабинете. */

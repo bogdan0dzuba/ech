@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import { beginLogin } from "../auth/login";
 import type { NotifyBot as Bot } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeys";
 import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBot";
+import { TotpReauth } from "./Totp";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 
@@ -20,7 +20,6 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   const [bot, setBot] = useState<Bot | null>(null);
   // Свежесть входа берем у списка ключей ИИ: окно 10 минут общее для всей админки, у ответа бота своего поля нет.
   const [reauth, setReauth] = useState(false);
-  const [reauthError, setReauthError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [nonce, setNonce] = useState(0);
@@ -107,7 +106,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
     } catch (e) {
       if (!alive.current) return;
       // Причину показываем под кнопкой «Сохранить»: плашка входа наверху страницы легко остается незамеченной.
-      setFormError(failure(e) ?? `${REAUTH_TEXT} Нажмите «Войти заново» в плашке вверху страницы, затем сохраните токен снова.`);
+      setFormError(failure(e) ?? `${REAUTH_TEXT} Введите код из приложения в плашке вверху страницы, затем сохраните токен снова.`);
     } finally {
       if (alive.current) setSaving(false);
     }
@@ -132,14 +131,6 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
     }
   }
 
-  const relogin = async () => {
-    setReauthError(null);
-    try {
-      await beginLogin(api);
-    } catch (e) {
-      setReauthError(notifyBotErrorText(e));
-    }
-  };
   const openEdit = () => {
     setEditing(true);
     setToken("");
@@ -187,17 +178,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
     <div className="stack-lg">
       {head}
       {!canEdit && <Banner kind="info">Менять токен бота может только суперадмин. Вы видите состояние и можете нажать «Проверить».</Banner>}
-      {canEdit && reauth && (
-        <Banner kind="admin">
-          <b>{REAUTH_TEXT}</b> Для безопасности менять токен можно только сразу после входа. После входа вернитесь в этот раздел.
-          <span className="row" style={{ marginTop: 10 }}>
-            <button className="btn admin sm" onClick={() => void relogin()}>
-              Войти заново
-            </button>
-          </span>
-          {reauthError && <span className="error-text">{reauthError}</span>}
-        </Banner>
-      )}
+      {canEdit && reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => setReauth(false)} />}
       {notice && <Banner kind="crit">{notice}</Banner>}
 
       <article className="card stack" aria-labelledby="nb-h">

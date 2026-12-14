@@ -108,8 +108,9 @@
   function load() { try { var v = JSON.parse(localStorage.getItem(STORE) || 'null'); return v && typeof v.key === 'string' && /^[A-Za-z0-9_-]{20,100}$/.test(v.key) ? v : null; } catch (e) { return null; } }
   function forget() { try { localStorage.removeItem(STORE); } catch (e) { /* нет доступа */ } }
 
-  function call(api, method, path, body) {
+  function call(api, method, path, body, signal) {
     var opt = { method: method, credentials: 'omit', headers: {} };
+    if (signal) opt.signal = signal;
     if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     return fetch(api + path, opt).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) { return { status: r.status, body: j || {}, retry: +(r.headers.get('Retry-After') || 0) }; });
@@ -320,18 +321,44 @@
       if (!full && leadOpen) a.addEventListener('click', function () { setTimeout(function () { openLead(state); }, 600); });
       acts.appendChild(a);
     }
-    // Привязка отчета к кабинету (Issue #203, docs/CABINET.md раздел 4а): ключ уходит только во фрагмент адреса (#audit=),
-    // фрагмент браузер не отправляет на сервер и в журналы; noreferrer: кабинет не узнает адрес этой страницы.
+    // Привязка отчета к кабинету (Issue #203, #284, docs/CABINET.md раздел 4а): в адрес кабинета уходит не ключ отчета, а
+    // одноразовый токен на 10 минут, его сервер выдает по ключу в момент нажатия (POST /public/audit/{key}/claim-token).
+    // Токен идет во фрагмент (#audit=): фрагмент браузер не отправляет на сервер и в журналы; кабинет убирает его из адреса
+    // сразу. Ключ отчета в адрес не попадает ни до, ни после нажатия. Вкладку открываем сразу по клику (иначе браузер
+    // заблокирует окно), адрес ей задаем после ответа сервера; opener обнуляем: кабинет не получает доступа к странице отчета.
     var app = form.getAttribute('data-app') || '', cabNote = null;
     if (!running && d.status === 'done' && /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(app) && /^[A-Za-z0-9_-]{43}$/.test(state.key || '')) {
-      // ym-disable-tracklink: счетчик Метрики (trackLinks) не должен получить адрес со ключом отчета как внешний переход.
+      // ym-disable-tracklink: счетчик Метрики (trackLinks) не должен получить адрес кабинета со значением привязки как внешний переход.
       var cab = el('a', 'btn btn-ghost ym-disable-tracklink', 'Уже есть кабинет? Сохранить отчет в нем');
       cab.setAttribute('data-act', 'cabinet');
-      cab.href = app + '/login#audit=' + state.key;
-      cab.target = '_blank'; // страница с отчетом не закрывается
+      cab.href = app + '/login'; // без JavaScript: просто вход в кабинет, отчет можно привязать там по ссылке или ключу
       cab.rel = 'noopener noreferrer';
+      cab.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        if (cab.getAttribute('aria-disabled') === 'true') return; // двойной клик: второй токен отозвал бы первый
+        cab.setAttribute('aria-disabled', 'true');
+        var w = null;
+        try { w = window.open('about:blank', '_blank'); if (w) w.opener = null; } catch (e) { w = null; }
+        cabMsg.textContent = '';
+        // срок ожидания 15 секунд: зависший сервер не оставляет кнопку заблокированной до сетевого таймаута браузера
+        var ac = typeof AbortController === 'function' ? new AbortController() : null, timer = ac ? setTimeout(function () { ac.abort(); }, 15000) : 0;
+        call(state.api, 'POST', '/public/audit/' + encodeURIComponent(state.key) + '/claim-token', null, ac && ac.signal).then(function (res) {
+          clearTimeout(timer);
+          var t = res.body && res.body.token;
+          if (res.status !== 200 || typeof t !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(t)) throw new Error('token');
+          var url = app + '/login#audit=' + t;
+          if (w && !w.closed) w.location.replace(url); else window.location.assign(url);
+          setTimeout(function () { cab.removeAttribute('aria-disabled'); }, 3000); // повторное нажатие позже выдаст новый токен
+        }).catch(function () {
+          clearTimeout(timer);
+          cab.removeAttribute('aria-disabled');
+          if (w && !w.closed) w.close();
+          cabMsg.textContent = 'Не получилось открыть кабинет. Попробуйте еще раз или привяжите отчет в кабинете по ссылке на отчет.';
+        });
+      });
       acts.appendChild(cab);
       cabNote = el('p', 'small muted arep-cab-note', 'Кабинет доступен клиентам Echo AI. Чтобы увидеть отчет, он не нужен.');
+      var cabMsg = el('p', 'audit-msg err'); cabMsg.setAttribute('role', 'status'); cabNote.appendChild(cabMsg);
     }
     if (acts.childNodes.length) rep.appendChild(acts);
     if (cabNote) rep.appendChild(cabNote);

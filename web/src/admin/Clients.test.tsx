@@ -6,9 +6,13 @@ import { ApiRequestError, type Api } from "../api/types";
 import Clients from "./Clients";
 
 const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, ...over });
+// блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
+const noDeletions = {
+  listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
+};
 const open = (listClients: ReturnType<typeof vi.fn>) =>
   render(
-    <ApiProvider api={{ listClients } as unknown as Api}>
+    <ApiProvider api={{ ...noDeletions, listClients } as unknown as Api}>
       <Clients />
     </ApiProvider>,
   );
@@ -39,7 +43,7 @@ describe("Клиенты (админка)", () => {
     vi.stubGlobal("location", { ...window.location, assign });
     const startSupport = vi.fn().mockResolvedValueOnce(undefined);
     render(
-      <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
+      <ApiProvider api={{ ...noDeletions, listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
         <Clients />
       </ApiProvider>,
     );
@@ -58,14 +62,15 @@ describe("Клиенты (админка)", () => {
     vi.stubGlobal("location", { ...window.location, assign });
     const startSupport = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
     render(
-      <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
+      <ApiProvider api={{ ...noDeletions, listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] }), startSupport } as unknown as Api}>
         <Clients />
       </ApiProvider>,
     );
     fireEvent.click(await screen.findByText("Войти как поддержка"));
     fireEvent.change(screen.getByLabelText(/Причина входа/), { target: { value: "причина" } });
     fireEvent.click(screen.getByRole("button", { name: "Войти" }));
-    expect(await screen.findByText(/нужен вход не позже 10 минут назад/)).toBeTruthy();
+    expect(await screen.findByText("Для входа в режим поддержки подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
@@ -74,7 +79,7 @@ describe("Клиенты (админка)", () => {
     const pause = vi.fn().mockResolvedValue(undefined);
     const list = vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7")] });
     render(
-      <ApiProvider api={{ listClients: list, pauseClientPublishing: pause } as unknown as Api}>
+      <ApiProvider api={{ ...noDeletions, listClients: list, pauseClientPublishing: pause } as unknown as Api}>
         <Clients />
       </ApiProvider>,
     );
@@ -90,7 +95,7 @@ describe("Клиенты (админка)", () => {
     const resume = vi.fn().mockResolvedValue(undefined);
     const paused = { at: "2026-12-10T10:00:00Z", reason: "ремонт сайта", by: "client" };
     render(
-      <ApiProvider api={{ listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7", { publishing_paused: paused })] }), resumeClientPublishing: resume } as unknown as Api}>
+      <ApiProvider api={{ ...noDeletions, listClients: vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("7", { publishing_paused: paused })] }), resumeClientPublishing: resume } as unknown as Api}>
         <Clients />
       </ApiProvider>,
     );

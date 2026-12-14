@@ -43,7 +43,7 @@ class WordPressChannel:
         parts = urlsplit(site_url)
         # хост и подкаталог установки: две установки WordPress на одном хосте (/blog и /news) разные площадки, иначе после
         # переподключения доступа сверка пошла бы в другую установку и дала дубль (приемка PR 312, С1)
-        self._host = ((parts.hostname or "") + parts.path.rstrip("/")).lower()
+        self._host = (parts.hostname or "").lower() + parts.path.rstrip("/")  # путь с учетом регистра: Apache и nginx различают
         self.auto_reconcile = bool(auto_reconcile)
 
     def target(self) -> str:

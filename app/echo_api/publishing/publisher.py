@@ -267,6 +267,8 @@ class Publisher:
             ).all()
         for pub, slug, title in rows:
             adapter = adapters[pub.channel]
+            if not self._lock_ok(report):  # блокировка пропала посреди сверки: к сайту больше ни одного запроса
+                return
             if not adapter.auto_reconcile:
                 continue  # unknown решает человек; оповещение уже ушло при переходе в unknown
             if pub.attempt_started_at is None or now < pub.attempt_started_at + RECONCILE_DELAY:

@@ -340,11 +340,12 @@ def test_reconnect_to_other_install_on_same_host_does_not_reconcile_there(db):
     assert news.posts == [] and news.requests == [] and len(blog.posts) == 1
 
 
-def test_target_includes_install_path_and_lowercases():
+def test_target_includes_install_path_and_keeps_its_case():
     from echo_api.publishing.wordpress import WordPressCredentials
 
     for url, want in [("https://Client.Example", "client.example"), ("https://client.example/", "client.example"),
-                      ("https://client.example/Blog/", "client.example/blog")]:
+                      ("https://client.example/Blog/", "client.example/Blog"),
+                      ("https://client.example/blog", "client.example/blog")]:
         ch = WordPressChannel(WordPressAdapter(WordPressCredentials(url, "u", PLAIN), marker_secret=SECRET),
                               url)
         assert ch.target() == want
@@ -370,3 +371,27 @@ def test_failing_reconcile_goes_to_human_after_limit_and_stops_polling(db):
     clock.advance(hours=5)
     publisher(source_for(fake), clock, alerts).run_once()
     assert len(fake.requests) == seen and len(fake.posts) == 1
+
+
+def test_lock_lost_in_the_middle_of_reconcile_stops_further_requests(db, monkeypatch):
+    """Приемка PR 312, С2': у клиента две строки unknown, блокировка пропала после первого запроса сверки."""
+    cid = client_with_wp(db)
+    a1 = new_article(db, cid, slug="pervaya-statya")
+    a2 = new_article(db, cid, slug="vtoraya-statya")
+    fake, clock = wp_fake(), FakeClock()
+    fake.fail_post = "timeout_after_accept"
+    publisher(source_for(fake), clock).run_once()
+    clock.advance(minutes=1)
+    publisher(source_for(fake), clock).run_once()
+    assert {pub(db, a1).status, pub(db, a2).status} == {"unknown"}
+    fake.fail_post = None
+    clock.advance(hours=3)
+    start = len(fake.requests)
+
+    monkeypatch.setattr(pubmod, "_run_lock_held", lambda conn: len(fake.requests) == start)  # пропала после первого запроса
+    rep = publisher(source_for(fake), clock).run_once()
+    made = len(fake.requests) - start
+    assert rep.counts.get("run_lock_lost") == 1
+    assert 0 < made <= 6  # одна сверка (до 6 запросов), на вторую строку запросов нет
+    statuses = [pub(db, a1).status, pub(db, a2).status]
+    assert statuses.count("published") == 1 and statuses.count("unknown") == 1

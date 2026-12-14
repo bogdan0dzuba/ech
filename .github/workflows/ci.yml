@@ -110,7 +110,7 @@ jobs:
         # тест шаблона закрытого репозитория импортирует check_articles.py, ему нужна snowballstemmer
         run: |
           python -m pip install --require-hashes -r scripts/requirements-articles.txt
-          (cd scripts && python -m unittest test_check_public_content test_content_repo_template)
+          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack)
           python -I scripts/check_public_content.py
   # Браузерные тесты адаптера Тильды (Issue #126): настоящий Chromium против макета tests/fixtures/fake_tilda.py, без сети и без
   # базы. Python playwright НЕ в основном requirements.lock (он едет на сервер в релизе), а в отдельном requirements-tilda.lock:

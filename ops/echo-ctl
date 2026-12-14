@@ -8,6 +8,8 @@
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
+#   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
+#   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
@@ -40,6 +42,13 @@ CONTENT_ID=58420
 SUBUID_FILE=/etc/subuid
 SUBGID_FILE=/etc/subgid
 NSSWITCH_FILE=/etc/nsswitch.conf
+# Статьи внешних клиентов из закрытого репозитория ech-content (решение 85, Issue 348): каталоги $EXT/<коммит> пишет echo-deploy
+# (workflow content-deliver.yml), root их содержимому не доверяет (тот же snapshot_content, что у релиза).
+EXT=$ROOT/content-ext
+EXT_OWNER=echo-deploy
+# Публичные клиенты: их статьи приходят только релизом кода (content-import), остальные только из ech-content (content-import-ext).
+# Тот же список, что PUBLIC_CLIENTS в scripts/check_public_content.py (сверяет scripts/test_content_ext_pack.py).
+PUBLIC_CLIENTS="echo-ai"
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -180,6 +189,99 @@ marker_write() {  # marker_write SHA; запись целиком через в�
   printf 'sha=%s at=%s\n' "$1" "$(date -u +%FT%TZ)" > "$t" || { rm -f -- "$t"; return 1; }
   chmod 0644 "$t" || { rm -f -- "$t"; return 1; }
   mv -T -- "$t" "$f" || { rm -f -- "$t"; return 1; }
+}
+# Источники статей не пересекаются: релиз (публичный ech) несет только публичных клиентов, ech-content только внешних. Иначе прежний текст
+# клиента из одного источника снимал бы согласование новой версии из другого (решение 65). Вызывать после check_content_tree.
+content_clients_check() {  # content_clients_check DIR release|ext
+  local entries c
+  [[ $2 == release || $2 == ext ]] || die "content_clients_check: неверный режим"
+  entries=$(find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n') || die "content: список клиентов не прочитан"
+  while IFS= read -r c; do
+    [[ -n $c ]] || continue
+    if [[ " $PUBLIC_CLIENTS " == *" $c "* ]]; then
+      [[ $2 == release ]] || die "content-ext: в каталоге публичный клиент $c (его статьи импортирует только релиз, content-import)"
+    else
+      [[ $2 == ext ]] || die "content релиза: клиент $c не публичный (решение 85: статьи внешних клиентов только из ech-content, content-import-ext)"
+    fi
+  done <<< "$entries"
+}
+# Отметка последнего импорта ech-content (корень $STATE, echo-deploy ее не подделает). Формат: «sha=<40 hex> at=<время UTC> ct=<время коммита> missing=<N> rc=<0|3>».
+# missing: каталогов клиентов без записи в базе (workflow повторяет импорт того же коммита, пока их больше нуля); rc 3: статья уже в публикации.
+# ct: время коммита; импорт более старого коммита отвергается (ошибка запуска, а не защита от echo-deploy: время передает он же).
+ext_marker_file() { printf '%s' "$STATE/content-ext-imported"; }
+ext_marker() {  # печатает «SHA CT MISSING RC» из отметки или пусто (нет файла, ссылка, чужой владелец или неверный формат)
+  local f line; f=$(ext_marker_file)
+  [[ -f $f && ! -L $f && $(stat -c '%u' "$f") == 0 ]] || return 0
+  IFS= read -r line < "$f" || true
+  [[ "$line" =~ ^sha=([0-9a-f]{40})\ at=[0-9TZ:-]+\ ct=([0-9]{1,11})\ missing=([0-9]{1,5})\ rc=([03])$ ]] \
+    && printf '%s %s %s %s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+  return 0
+}
+ext_marker_write() {  # ext_marker_write SHA CT MISSING RC; запись целиком через временный файл и переименование, каждый шаг с явным отказом
+  local f t; f=$(ext_marker_file)
+  install -d -m 0755 -o root -g root "$STATE" || return 1
+  [[ ! -L $f ]] || rm -f -- "$f" || return 1
+  t=$(mktemp "$STATE/.ext-marker.XXXXXX") || return 1
+  printf 'sha=%s at=%s ct=%s missing=%s rc=%s\n' "$1" "$(date -u +%FT%TZ)" "$2" "$3" "$4" > "$t" || { rm -f -- "$t"; return 1; }
+  chmod 0644 "$t" || { rm -f -- "$t"; return 1; }
+  mv -T -- "$t" "$f" || { rm -f -- "$t"; return 1; }
+}
+content_ext_prepare() {  # каталог $EXT для echo-deploy (один раз; существующий молча не меняется) и строка отметки для workflow
+  local m s c n r
+  if [[ ! -e $EXT && ! -L $EXT ]]; then
+    install -d -m 0711 -o "$EXT_OWNER" -g root "$EXT" || die "не удалось создать $EXT"
+    log "создан: $EXT ($EXT_OWNER, 0711: идентификатор копирования проходит к каталогу коммита, список не видит)"
+  fi
+  [[ -d $EXT && ! -L $EXT && "$(stat -c '%U %a' "$EXT")" == "$EXT_OWNER 711" ]] \
+    || die "$EXT: не каталог, ссылка или владелец и права не $EXT_OWNER 0711 (права молча не меняются: проверьте, кто их изменил)"
+  m=$(ext_marker)
+  if [[ -n $m ]]; then read -r s c n r <<< "$m"; printf 'content-ext=%s ct=%s missing=%s rc=%s\n' "$s" "$c" "$n" "$r"; else echo "content-ext=нет"; fi
+}
+# Импорт статей внешних клиентов (Issue 348). Имена клиентов и файлов не уходят в канал SSH (журнал Actions публичного репозитория ech):
+# сообщения проверок состава, ошибки tar и отчет импорта только в журнал сервера $LOG, в канал счетчики итога.
+# Происхождение (коммит равен вершине main ech-content) проверяет workflow прямо перед вызовом (git ls-remote), как у релиза (решение 66).
+content_import_ext() {  # content_import_ext SHA CT
+  local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
+  check_sha "$sha"
+  [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || die "неверное время коммита (секунды с 1970 года)"
+  (( ct <= $(date +%s) + 3600 )) || die "время коммита больше чем на час в будущем"
+  m=$(ext_marker)
+  if [[ -n $m ]]; then
+    last=$(cut -d' ' -f2 <<< "$m")
+    (( ct >= last )) || die "коммит $sha старше последнего импортированного (защита от возврата прежнего текста): нужен новый коммит в main ech-content"
+  fi
+  src=$EXT/$sha
+  [[ -d $src && ! -L $src && "$(realpath -e -- "$src")" == "$EXT/$sha" ]] || die "каталог коммита $sha не найден в $EXT"
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1
+  vid=$(lock_id "$api") || die "окружение python текущего релиза не определено"
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
+  trap 'rm -rf -- "$work"' EXIT
+  chmod 711 "$work" || die "не удалось открыть рабочий каталог идентификатору копирования"
+  log "content-import-ext $sha: снимок и проверка состава (подробности только в журнале сервера)"
+  # Подоболочка отдельной командой с set -e внутри (не в составе || или &&, где errexit гасится); ее stderr только в журнал сервера.
+  set +e
+  ( set -e; snapshot_content "$src/content" "$work/content"; content_clients_check "$work/content" ext ) 2>>"$LOG"
+  rc=$?
+  set -e
+  (( rc == 0 )) || die "content-import-ext $sha: снимок или проверка состава не прошли (причина только в журнале сервера $LOG)"
+  [[ -d $work/content && ! -L $work/content ]] || die "content-import-ext $sha: снимка нет"
+  trap '' PIPE   # обрыв SSH не должен убить импорт и запись отметки
+  rc=0
+  run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | sed "s/^/content-import-ext $sha: /" >> "$LOG" || true
+  missing=$(grep -c $'^skipped\t[^\t]*\t[^\t]*\t[^\t]*\tclient_missing$' "$work/out.txt" || true)
+  [[ "$missing" =~ ^[0-9]{1,5}$ ]] || missing=99999
+  summary=$(grep -E '^итого: ' "$work/out.txt" | tail -n 1 || true)
+  [[ "$summary" =~ ^итого:\ (нет\ файлов|[a-z_]+\ [0-9]+(,\ [a-z_]+\ [0-9]+)*)$ ]] || summary="итого: нет данных (отчет в журнале сервера)"
+  log "content-import-ext $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации), без записи в базе: $missing"
+  # Отметка после 0 и 3 (повтор того же коммита дал бы тот же отказ); после 1 workflow повторит импорт следующим запуском.
+  if (( rc == 0 || rc == 3 )); then ext_marker_write "$sha" "$ct" "$missing" "$rc" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта ech-content записать не удалось"; fi
+  { printf '%s\n' "$summary"; printf 'клиентов без записи в базе: %s\n' "$missing"; } || true
+  exit "$rc"
 }
 kill_content_procs() {  # kill_content_procs ID: убить все процессы с этим uid и убедиться, что живых не осталось (открытый дескриптор или рабочий каталог внутри копии)
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -328,6 +430,7 @@ case "$cmd" in
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
+    echo "последний импортированный коммит ech-content: $(ext_marker | cut -d' ' -f1 | grep . || echo нет)"
     echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID" || ! subid_files_only || ! content_resolves; then echo ЗАНЯТ; else echo свободен; fi))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
@@ -412,6 +515,7 @@ case "$cmd" in
     work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
     chmod 711 "$work"   # идентификатор копирования проходит к своему каталогу снимка, но не видит список
     snapshot_content "$ROOT/releases/$sha/content" "$work/content"
+    content_clients_check "$work/content" release
     # Вывод идет в файл, а потом в канал: обрыв SSH (SIGPIPE) не должен убить импорт на середине отчета.
     trap '' PIPE
     rc=0
@@ -421,6 +525,12 @@ case "$cmd" in
     # Отметка для status только после полного успеха (код 0); повторный запуск всегда идет в импорт: он идемпотентен
     if [[ $rc -eq 0 ]]; then marker_write "$sha" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта записать не удалось"; fi
     exit "$rc" ;;
+  content-ext-prepare)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    content_ext_prepare ;;
+  content-import-ext)
+    [[ $# -eq 3 ]] || die "нужны коммит ech-content (40 hex) и время коммита"
+    content_import_ext "$2" "$3" ;;
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
@@ -508,5 +618,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

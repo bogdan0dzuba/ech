@@ -75,6 +75,10 @@ done
 d40=$(printf '0%.0s' {1..40})
 re=$(sed -n "s/^dir_re=\${UPLOAD_DIR_RE:-'\(.*\)'}\$/\1/p" "$here/upload-chunks.sh")
 chk '[[ "/opt/echo/releases/$d40.up-123456789abc" =~ $re ]]' "боевой каталог кусков подходит под шаблон"
+chk '[[ "/opt/echo/content-ext/$d40.up-123456789abc" =~ $re ]]' "каталог кусков статей ech-content подходит под шаблон"
+for bad in "/opt/echo/content-ext" "/opt/echo/content-ext/$d40" "/opt/echo/content-ext/$d40.up-123456789abc/../x" "/opt/echo/content-extra/$d40.up-123456789abc" "/opt/echo/$d40.up-123456789abc"; do
+  chk '! [[ "$bad" =~ $re ]]' "шаблон отвергает $bad"
+done
 bash "$here/upload-chunks.sh" "$T/нет" "$rd" > /dev/null 2>&1; chk '[[ $? == 2 ]]' "нет файла: код 2"
 
 exit $fail

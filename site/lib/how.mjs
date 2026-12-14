@@ -8,13 +8,15 @@ import { html, raw } from './html.mjs';
 export const HOW_STAGES = [
   {
     id: 'podklyuchenie', when: 'День 1', title: 'Подключаем бизнес', tone: 'b',
-    we: ['Проверяем сайт снаружи', 'Определяем движок сайта и счетчик Метрики', 'Готовим инструкции под ваш сайт'],
-    you: ['Войти по почте или через Яндекс ID', 'Дать доступ к Метрике и Вебмастеру только на чтение', 'Заполнить бриф: факты, цены, ограничения'],
+    we: ['Проверяем сайт снаружи, скорость по Google PageSpeed', 'Определяем движок сайта и счетчики аналитики', 'Готовим инструкции под ваш сайт'],
+    you: ['Войти по почте или через Яндекс ID', 'Дать доступ на чтение к Метрике, Вебмастеру и Google Search Console', 'Заполнить бриф: факты, цены, ограничения'],
     screen: `<div class="hw-ui-h"><b>Подключения</b><span>ваш-сайт.ru</span></div>
 <ul class="hw-checks">
 <li><i class="hw-ok"></i><span>Сайт<small>WordPress, определен сам</small></span></li>
 <li><i class="hw-ok"></i><span>Яндекс Метрика<small>только чтение</small></span></li>
 <li><i class="hw-ok"></i><span>Яндекс Вебмастер<small>права подтверждены</small></span></li>
+<li><i class="hw-ok"></i><span>Google PageSpeed<small>скорость сайта</small></span></li>
+<li><i class="hw-soon"></i><span>Google Search Console</span><em class="soon">скоро</em></li>
 <li><i class="hw-wait"></i><span>Telegram-канал<small>добавьте бота</small></span><em class="st st-wait">ждет вас</em></li>
 <li><i class="hw-prog" style="--p:70"></i><span>Бриф<small>факты, цены, ограничения</small></span><em class="st">7 из 10</em></li>
 </ul>`,
@@ -51,7 +53,7 @@ export const HOW_STAGES = [
     screen: `<div class="hw-ui-h"><b>Итог месяца</b><span>декабрь</span></div>
 <div class="hw-kpi"><span><small>Вышло статей</small><b>12<i>из 20</i></b></span><span><small>Анонсов</small><b>12</b></span></div>
 <div class="hw-chart"><small>Вышло по неделям</small><span class="hw-bars"><i style="--h:60%"></i><i style="--h:100%"></i><i style="--h:80%"></i><i style="--h:100%"></i></span></div>
-<p class="hw-row"><span>Страниц в поиске Яндекса</span><em class="soon">в разработке</em></p>
+<p class="hw-row"><span>Поиск Яндекса и Google</span><em class="soon">в разработке</em></p>
 <p class="hw-row"><span>Ответы нейросетей</span><b class="nodata">нет данных</b></p>`,
   },
 ];

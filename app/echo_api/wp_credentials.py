@@ -17,6 +17,8 @@
 """
 import os
 import re
+import threading
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -30,8 +32,13 @@ from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
 PROVIDER = "wordpress"
 CHECK_INTERVAL = 10  # секунд между обращениями к сайту клиента (сохранение, проверка, отключение)
-APP_PASSWORD_RE = re.compile(r"^[A-Za-z0-9]{24}$")
-USERNAME_RE = re.compile(r"^[^\x00-\x1f\x7f:]{1,60}$")  # «:» ломает Basic-авторизацию
+# запрос кабинета ждет сайт клиента в потоке API: один общий срок на все вызовы проверки (как у пробы сайта) и не больше
+# MAX_PARALLEL проверок на процесс, остальным 503 busy (медленный сайт не занимает пул потоков API)
+CABINET_DEADLINE = 25.0
+MAX_PARALLEL = 4
+_SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
+APP_PASSWORD_RE = re.compile(r"[A-Za-z0-9]{24}")  # только fullmatch: «$» пропустил бы перевод строки в конце
+USERNAME_BAD = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})  # управляющие, невидимые, смена направления
 PATH_RE = re.compile(r"^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,39}){0,3}$")  # без «.» и «..» в начале части
 # проблемы проверки, после которых доступ не годится до действия клиента (при повторной проверке: needs_action)
 PERMANENT = frozenset({"credentials", "not_logged_in", "excessive_rights", "insufficient_rights", "forbidden",
@@ -59,14 +66,17 @@ class CheckResult:
 def normalize_password(raw: str) -> str:
     """Пароль приложения без пробелов. Не 24 буквы и цифры: InputError (основной пароль не принимаем)."""
     value = re.sub(r"[ \t]", "", raw or "")
-    if not APP_PASSWORD_RE.match(value):
+    if not APP_PASSWORD_RE.fullmatch(value):
         raise InputError("not_app_password_format")
     return value
 
 
 def normalize_username(raw: str) -> str:
-    value = (raw or "").strip()
-    if not USERNAME_RE.match(value) or value != value.strip():
+    raw = raw or ""
+    if any(unicodedata.category(ch) in USERNAME_BAD for ch in raw):  # до strip: он молча срезал бы U+0085
+        raise InputError("bad_input")
+    value = raw.strip()
+    if not 1 <= len(value) <= 60 or ":" in value:  # «:» ломает Basic-авторизацию
         raise InputError("bad_input")
     return value
 
@@ -88,8 +98,14 @@ def same_site(wp_site_url: str, site_url: str) -> bool:
     return bool(a.hostname) and a.scheme == b.scheme == "https" and a.hostname == b.hostname
 
 
+class Busy(Exception):
+    """Все слоты проверок WordPress заняты: ответ 503 busy, к сайту не обращались."""
+
+
 class Checker:
-    """Проверка на сайте клиента. Тесты подменяют adapter_factory (поддельный WordPress)."""
+    """Проверка на сайте клиента. Тесты подменяют adapter_factory (поддельный WordPress).
+
+    Все вызовы одной проверки укладываются в CABINET_DEADLINE; одновременно не больше MAX_PARALLEL проверок."""
 
     def __init__(self, adapter_factory=None):
         self._factory = adapter_factory or self._real
@@ -107,28 +123,42 @@ class Checker:
             return None
 
     def check(self, creds: WordPressCredentials) -> CheckResult:
+        """Busy, если слотов нет."""
+        if not _SLOTS.acquire(blocking=False):
+            raise Busy()
+        try:
+            return self._check(creds)
+        finally:
+            _SLOTS.release()
+
+    def _check(self, creds):
         adapter = self._adapter(creds)
         if adapter is None:
             return CheckResult("url")
         with adapter:
-            report = adapter.check_access()
+            deadline = adapter.deadline_in(CABINET_DEADLINE)
+            report = adapter.check_access(deadline=deadline)
             if not report.ok:
                 return CheckResult(report.problem or "unexpected")
             if not report.can_publish:
                 return CheckResult("insufficient_rights")
-            kind, uuid = adapter.introspect()
+            kind, uuid = adapter.introspect(deadline=deadline)
         if kind == "not_app_password":
             return CheckResult("not_app_password")
         return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid)
 
     def revoke(self, creds: WordPressCredentials, uuid: str | None) -> bool:
-        if not uuid:
+        """Отзыв на сайте после стирания у нас. Слотов нет: не ждем, клиент отзывает пароль в профиле сам."""
+        if not uuid or not _SLOTS.acquire(blocking=False):
             return False
-        adapter = self._adapter(creds)
-        if adapter is None:
-            return False
-        with adapter:
-            return adapter.revoke_app_password(uuid)
+        try:
+            adapter = self._adapter(creds)
+            if adapter is None:
+                return False
+            with adapter:
+                return adapter.revoke_app_password(uuid, deadline=adapter.deadline_in(CABINET_DEADLINE))
+        finally:
+            _SLOTS.release()
 
 
 def get_checker() -> Checker:
@@ -154,12 +184,8 @@ def get(db: Session, client_id, lock: bool = False) -> WpCredential | None:
     return db.scalar(query)
 
 
-def site_of(db: Session, client_id, fresh: bool = False) -> Site | None:
-    """fresh=True: перечитать строку из базы, а не взять объект сессии (сайт могли сменить во время проверки)."""
-    query = select(Site).where(Site.client_id == client_id)
-    if fresh:
-        query = query.execution_options(populate_existing=True)
-    return db.scalar(query)
+def site_of(db: Session, client_id) -> Site | None:
+    return db.scalar(select(Site).where(Site.client_id == client_id))
 
 
 def allow_call(db: Session, client_id) -> bool:
@@ -186,10 +212,22 @@ def _audit(db: Session, client_id, user_id, action: str, **detail) -> None:
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action, detail=detail))
 
 
+class SiteChanged(Exception):
+    """Сайт клиента сменили, пока шла проверка: проверенный доступ относится к прежнему хосту и не сохраняется."""
+
+
 def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult):
-    """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком."""
+    """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
+
+    Строка site блокируется первой (тот же порядок, что в PUT /api/site: site, затем wp_credential) и хост сверяется
+    под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ."""
     if result.problem is not None:
         raise ValueError("сохраняется только проверенный доступ")
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if site is None or not same_site(site_url, site.url):
+        db.rollback()
+        raise SiteChanged()
     row = get(db, client_id, lock=True)
     if row is None:
         row = WpCredential(client_id=client_id, status="revoked")

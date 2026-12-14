@@ -10,7 +10,7 @@ def main() -> int:
         keys_done, keys_unreadable = ai_keys.rewrap_all(db)  # ключи шлюза ИИ из админки (решение 48)
         bot_done, bot_unreadable = notify_bot.rewrap_all(db)  # токен бота уведомлений Telegram (решение 51)
         lead_done, lead_unreadable = audit_service.rewrap_all(db)  # контакты заявок бесплатного аудита (решение 59)
-        wp_done, wp_unreadable = wp_credentials.rewrap_all(db)  # пароли приложений WordPress (решение 75)
+        wp_done, wp_unreadable = wp_credentials.rewrap_all(db)  # пароли приложений WordPress (решение 76)
     done = done + keys_done + bot_done + lead_done + wp_done
     unreadable = unreadable + keys_unreadable + bot_unreadable + lead_unreadable + wp_unreadable
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются

@@ -44,7 +44,7 @@ def check(db) -> dict:
                 probe("yandex", blob, conn.client_id, PROVIDER, field)
     for rep in db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None))):  # контакты заявок аудита
         probe("audit_contact", rep.contact_enc, rep.id, "audit", "contact")
-    for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None))):  # решение 75
+    for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None))):  # решение 76
         probe("wordpress", row.app_password_enc, row.client_id, wp_credentials.PROVIDER,
               wp_credentials._aad_field(row.site_url, row.username))
     for row in db.scalars(select(PlatformSecret)):

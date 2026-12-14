@@ -23,7 +23,7 @@ ADMIN_ROLES = ("admin", "super_admin")
 # Подключения, способы входа, Telegram и маршруты Вебмастера (код подтверждения, токены клиента) не входят;
 # /api/site/health отдает только состояние и числа, без кодов и токенов.
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/brief", "/api/articles",
-               "/api/connections/wordpress")  # статус доступа WordPress без пароля (решение 75)
+               "/api/connections/wordpress")  # статус доступа WordPress без пароля (решение 76)
 
 
 def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:

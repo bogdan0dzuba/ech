@@ -376,7 +376,7 @@ class WordPressAdapter:
         return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
 
 
-    # --- пароль приложения: подтверждение и отзыв (решение 75) ---------------------------------------------------
+    # --- пароль приложения: подтверждение и отзыв (решение 76) ---------------------------------------------------
 
     def introspect(self):
         """Подтвердить, что вход идет именно паролем приложения (WordPress 5.7+). Один GET, ничего не меняет.

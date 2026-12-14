@@ -315,7 +315,8 @@ def reap(db: Session) -> None:
 def housekeeping(db: Session) -> None:
     audit_leads.purge_expired(db)  # срок хранения заявок 365 дней (Issue #202): раньше, чем уберем пустые отчеты
     db.execute(delete(AuditHit).where(AuditHit.at < func.now() - text("interval '%s'" % HIT_KEEP)))
-    db.execute(update(AuditReport).where(AuditReport.claim_token_expires_at < func.now())  # просроченные токены привязки
+    db.execute(update(AuditReport).where(AuditReport.claim_token_sha256.is_not(None),  # условие частичного индекса
+                                        AuditReport.claim_token_expires_at < func.now())  # просроченные токены привязки
                .values(claim_token_sha256=None, claim_token_expires_at=None))
     db.execute(delete(AuditReport).where(
         AuditReport.lead_at.is_(None), AuditReport.client_id.is_(None),

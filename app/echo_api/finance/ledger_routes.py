@@ -448,7 +448,7 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
         if note is not None:
             t.note = note
     # id операций (не ПДн) нужны, чтобы по журналу найти, чью выручку переразметили; значений полей нет: журнал
-    # видит и admin без раздела «finance» (ADMIN.md, правило 6 раздела 2 сужено решением 80)
+    # видит и admin без раздела «finance» (ADMIN.md, правило 6 раздела 2 сужено решением 77)
     access.audit(db, admin.user, "finance.label", "", rows=len(rows), fields=sorted(fields),
                  ids=[str(t.id) for t in rows])
     db.commit()

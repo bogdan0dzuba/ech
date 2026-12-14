@@ -1,0 +1,93 @@
+name: Дорожная карта
+
+# Живая сводка готовности (docs/ROADMAP.md, docs/roadmap/items.json): статусы пунктов вычисляются из PR,
+# запусков Actions и версии релиза в /health, результат переписывает тело Issue из items.json (status_issue)
+# и попадает в сводку запуска. Секретов и сервера не трогает.
+# Два задания: «Сбор» работает только с правами чтения и отдает сводку артефактом; «Запись» не запускает
+# код репозитория, у него одно право на запись (issues) и одна цель: тело Issue status_issue, и только
+# если это Issue, а не PR. Снимок в docs/ROADMAP.md обновляется не здесь, а PR координатора
+# (scripts/roadmap_status.py --write-doc).
+on:
+  schedule:
+    - cron: '7 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["Выкат", "Живые проверки без входа владельца", "Системные обновления сервера"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: roadmap
+  cancel-in-progress: true
+
+jobs:
+  collect:
+    name: Сбор
+    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_run' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    outputs:
+      issue: ${{ steps.issue.outputs.issue }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Сводка из GitHub
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/roadmap_status.py --out roadmap.md
+          cat roadmap.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Номер Issue и тело
+        id: issue
+        run: |
+          issue=$(python3 -I -c 'import json; v = json.load(open("docs/roadmap/items.json"))["status_issue"]; assert type(v) is int and v > 0; print(v)')
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+          python3 -I - <<'PY'
+          import json
+          body = open("roadmap.md", encoding="utf-8").read()
+          head = ("Обновляет workflow «Дорожная карта» автоматически, руками не править. "
+                  "Методика и управленческая сводка: docs/ROADMAP.md; состав карты: docs/roadmap/items.json.\n\n")
+          text = head + body
+          if len(text) > 60000:  # предел тела Issue 65536 знаков: без подробной таблицы
+              text = text.split("### Все пункты")[0] + "### Все пункты\n\nНе поместились: см. сводку последнего запуска workflow «Дорожная карта».\n"
+          json.dump({"body": text}, open("issue.json", "w", encoding="utf-8"), ensure_ascii=False)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roadmap-issue
+          path: issue.json
+          retention-days: 3
+
+  write:
+    name: Запись
+    needs: collect
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: roadmap-issue
+      - name: Тело Issue живой сводки
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.collect.outputs.issue }}
+        run: |
+          [[ "$ISSUE" =~ ^[1-9][0-9]*$ ]] || { echo "::error::status_issue не номер"; exit 1; }
+          # PR тоже отвечает на /issues/N: писать только в настоящий Issue, открытый
+          kind=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq 'if .pull_request then "pr" else .state end')
+          [ "$kind" = open ] || { echo "::error::#${ISSUE} не открытый Issue (${kind}), запись отменена"; exit 1; }
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --input issue.json --jq '.html_url'

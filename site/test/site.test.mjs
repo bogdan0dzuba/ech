@@ -218,7 +218,10 @@ test('главная: блок «Как это работает» без обе�
   assert.equal((sec.match(/<div class="hw-shot" aria-hidden="true">/g) || []).length, 4);
   assert.match(sec, /данные условные/);
   assert.match(sec, /Сроки ориентировочные/);
-  assert.match(sec, /в разработке/);
+  // Первый этап: Яндекс и Google на равных, аналитика не обязательна для старта, пометок «скоро» нет
+  for (const x of ['Яндекс Вебмастер', 'Google Search Console', 'Яндекс Метрика', 'Google Analytics 4', 'Google PageSpeed', 'Площадка публикации']) assert.ok(sec.includes(x), x);
+  assert.ok(!/(^|[^а-я])скоро([^а-я]|$)|в разработке/i.test(sec));
+  assert.match(sec, /можно позже/);
   // Ничего не гарантируем и не обещаем рост
   assert.ok(!/гарант|рост трафика|топ[- ]?\d|позици/i.test(sec));
   // Блок не зависит от скриптов: в разметке нет обработчиков и скрытых по умолчанию шагов

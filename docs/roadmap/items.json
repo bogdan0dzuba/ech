@@ -28,7 +28,7 @@
         {"id": "B2.1", "title": "Лендинг echo-ai.tech: как работаем, кейс, демо, контакт", "gate": "first", "size": 2, "kind": "app", "issues": [9], "prs": [46, 156, 167, 173, 175], "manual": {"level": "verified", "evidence": "live-checks 49247733886 (сайт и version.txt)"}},
         {"id": "B2.2", "title": "Тексты сайта утверждены владельцем, снят noindex", "gate": "commercial", "size": 0.5, "kind": "owner", "issues": [], "prs": [], "depends": ["B10.1"], "blocked": "владелец: утвердить тексты и кейс"},
         {"id": "B2.3", "title": "Бесплатный аудит: открытый API, очередь, лимиты, PDF, обход до 100 страниц, оценки SEO и GEO", "gate": "commercial", "size": 4, "kind": "app", "issues": [200], "prs": [169, 172, 176, 273], "manual": {"level": "verified", "evidence": "live-audit 48917160595 (12.12.2026: example.com, python.org)"}},
-        {"id": "B2.4", "title": "Отчет аудита в кабинете клиента, PDF v2", "gate": "commercial", "size": 2, "kind": "app", "issues": [203, 284], "prs": [274, 286, 290]},
+        {"id": "B2.4", "title": "Отчет аудита в кабинете клиента, PDF v2", "gate": "commercial", "size": 2, "kind": "app", "issues": [203, 284], "prs": [274, 286, 290, 324]},
         {"id": "B2.5", "title": "Заявки аудита: срок хранения, удаление по отзыву, экран", "gate": "commercial", "size": 1, "kind": "app", "issues": [202], "prs": [277]},
         {"id": "B2.6", "title": "Включение сбора контактов аудита", "gate": "commercial", "size": 0.5, "kind": "owner", "issues": [202], "prs": [], "depends": ["B10.4"], "blocked": "владелец: текст согласия и политика от юриста"},
         {"id": "B2.7", "title": "Аудит: каркас замера видимости в нейросетях (платный режим выключен)", "gate": "full", "size": 0.5, "kind": "app", "issues": [], "prs": [287]},
@@ -135,7 +135,7 @@
       "summary": "Роли, журнал, поддержка, клиенты, ключи ИИ, оплаты и ДДС",
       "items": [
         {"id": "B9.1", "title": "Роли, команда, приглашения админов, журнал действий", "gate": "first", "size": 2, "kind": "app", "issues": [65, 66, 191, 196], "prs": [151, 152, 187, 206, 230, 236]},
-        {"id": "B9.2", "title": "Вход админов: TOTP и повторный ввод для опасных действий", "gate": "first", "size": 1.5, "kind": "app", "issues": [64], "prs": [], "manual": {"level": "in_progress", "evidence": "исполнитель назначен 14.12.2026 (Issue #181, волна 14.12, строка 4), PR еще нет"}},
+        {"id": "B9.2", "title": "Вход админов: TOTP и повторный ввод для опасных действий", "gate": "first", "size": 1.5, "kind": "app", "issues": [64], "prs": [325]},
         {"id": "B9.3", "title": "Режим поддержки (просмотр кабинета клиента)", "gate": "first", "size": 1, "kind": "app", "issues": [90], "prs": [241]},
         {"id": "B9.4", "title": "Список клиентов и пауза публикаций в админке", "gate": "first", "size": 1, "kind": "app", "issues": [192, 242], "prs": [221, 244]},
         {"id": "B9.5", "title": "Ключи шлюза ИИ в админке", "gate": "first", "size": 1, "kind": "app", "issues": [143], "prs": [144, 153, 174]},

@@ -199,21 +199,24 @@ def derive(item: dict, snap: dict) -> dict:
         if n not in numbers:
             numbers.append(n)
     linked = []
+    missing: list[int] = []
     for n in numbers:
         p = prs_all.get(str(n))
         if p is None:
-            warnings.append(f"PR #{n} не найден в снимке")
+            missing.append(n)
             continue
         if p["state"] == "closed":
             continue  # закрыт без слияния или влит не в main: не учитывается
         linked.append((n, p))
+    man = item.get("manual")
     open_prs = [(n, p) for n, p in linked if p["state"] == "open"]
     merged = [(n, p) for n, p in linked if p["state"] == "merged"]
 
     level = "planned"
     if kind != "owner":
         if open_prs:
-            ready = any(p.get("checks") == "success" and not p.get("draft") for _, p in open_prs)
+            # «код готов» только когда все открытые PR пункта зеленые и не черновики
+            ready = all(p.get("checks") == "success" and not p.get("draft") for _, p in open_prs)
             level = "code_ready" if ready else "in_progress"
         elif merged:
             level = "accepted"
@@ -227,12 +230,18 @@ def derive(item: dict, snap: dict) -> dict:
                     level = "deployed"
                 elif any(f is None for f in flags):
                     warnings.append("нет данных, выложен ли код (версия на сервере не определена)")
+    if missing and kind != "owner":
+        # часть работы пункта неизвестна: не выше «в разработке», пока PR не найден
+        warnings.append("нет данных о PR " + ", ".join(f"#{n}" for n in missing) + ": статус не выше «в разработке»")
+        if _lvl(level) > _lvl("in_progress"):
+            level = "in_progress"
+        if man and man.get("level") == "verified":
+            man = None
     cap = item.get("cap")
     if cap and _lvl(level) > _lvl(cap["level"]):
         level = cap["level"]
         warnings.append("не выше «" + LEVEL_RU[cap["level"]] + "»: " + cap["reason"])
     source = "код"
-    man = item.get("manual")
     if man:
         want = man["level"]
         if want == "verified":
@@ -555,6 +564,23 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
             for iid in re.split(r"\s*,\s*", m.group(1).strip()):
                 if iid in item_ids and p["number"] not in marked.setdefault(iid, []):
                     marked[iid].append(p["number"])
+    # явно указанные в items.json PR, не попавшие в постраничный список, запрашиваются по номеру
+    for it in all_items(data):
+        for n in it.get("prs", []):
+            if str(n) in prs:
+                continue
+            try:
+                p = gh.get(f"pulls/{n}")
+            except urllib.error.HTTPError:
+                continue  # нет такого PR: derive понизит пункт и покажет предупреждение
+            base = ((p.get("base") or {}).get("ref") or "")
+            state = p["state"]
+            if p.get("merged_at"):
+                state = "merged" if base == "main" else "closed"
+            head_repo = ((p.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
+            prs[str(n)] = {"state": state, "draft": bool(p.get("draft")),
+                           "merge_sha": p.get("merge_commit_sha") if state == "merged" else None,
+                           "head_sha": (p.get("head") or {}).get("sha"), "fork": head_repo != own_repo}
     for n, p in prs.items():
         if p["state"] == "open" and not p["fork"] and p["head_sha"]:
             runs = gh.get(f"commits/{p['head_sha']}/check-runs?per_page=100").get("check_runs", [])
@@ -577,9 +603,11 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
             r = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=completed")
             wr = (r.get("workflow_runs") or [None])[0]
             # системные обновления применяются только запуском по push (ручной check или status ничего не меняет)
-            extra = "&event=push" if wf == "sysupdate.yml" else ""
-            ok = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=success{extra}")
-            okr = (ok.get("workflow_runs") or [None])[0]
+            if wf == "sysupdate.yml":
+                okr = sysupdate_applied(gh)
+            else:
+                ok = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=success")
+                okr = (ok.get("workflow_runs") or [None])[0]
         except urllib.error.HTTPError:
             wr = okr = None
         runs[wf] = None if not wr else {"id": wr["id"], "date": wr["created_at"], "conclusion": wr.get("conclusion"), "sha": wr["head_sha"]}
@@ -616,6 +644,27 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
                 a["v:" + vsha] = ancestor(gh, m, vsha)
     snap["ancestors"] = anc
     return snap
+
+
+SYSUPDATE_APPLY_STEP = "Применить или проверить на сервере"
+
+
+def sysupdate_applied(gh: GitHub, scan: int = 10) -> dict | None:
+    """Последний запуск sysupdate.yml, который действительно применил архив.
+
+    Зеленый запуск по push еще не доказательство: если механизм на сервере не установлен, шаг
+    применения пропускается (skipped), а запуск остается зеленым. Засчитывается только запуск
+    по push (режим apply), где шаг применения завершился success."""
+    r = gh.get(f"actions/workflows/sysupdate.yml/runs?branch=main&event=push&status=success&per_page={scan}")
+    for run in r.get("workflow_runs") or []:
+        try:
+            jobs = gh.get(f"actions/runs/{run['id']}/jobs").get("jobs", [])
+        except urllib.error.HTTPError:
+            continue
+        steps = [st for j in jobs for st in (j.get("steps") or []) if st.get("name") == SYSUPDATE_APPLY_STEP]
+        if steps and all(st.get("conclusion") == "success" for st in steps):
+            return run
+    return None
 
 
 def ancestor(gh: GitHub, a: str, b: str | None) -> bool | None:

@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -89,7 +90,21 @@ class Derive(unittest.TestCase):
         self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "planned")
 
     def test_missing_pr_warns(self):
-        self.assertIn("не найден", R.derive(item("X", prs=[404]), snap())["warnings"][0])
+        self.assertIn("нет данных о PR #404", R.derive(item("X", prs=[404]), snap())["warnings"][0])
+
+    def test_missing_pr_keeps_item_low_even_with_deployed_and_verified(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "v:" + SHA_A: True}})
+        r = R.derive(item("X", prs=[5, 404], manual=man), s)
+        self.assertEqual(r["level"], "in_progress")
+        self.assertTrue(any("#404" in w for w in r["warnings"]))
+
+    def test_code_ready_needs_all_open_prs_green(self):
+        for other in (opened("failure"), opened("pending"), opened("success", draft=True), opened("none")):
+            s = snap(prs={"5": opened("success"), "6": other})
+            self.assertEqual(R.derive(item("X", prs=[5, 6]), s)["level"], "in_progress", other)
+        s = snap(prs={"5": opened("success"), "6": opened("success")})
+        self.assertEqual(R.derive(item("X", prs=[5, 6]), s)["level"], "code_ready")
 
     def test_verified_applies_only_on_deployed_code(self):
         man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
@@ -249,11 +264,13 @@ class Validate(unittest.TestCase):
 
 class FakeGH:
     """Подставной GitHub для collect: отвечает по префиксу пути и запоминает запросы."""
-    def __init__(self, pulls, runs=None):
+    def __init__(self, pulls, runs=None, jobs=None, extra_pulls=None):
         self.repo = "o/r"
         self.calls = []
         self.pulls = pulls
         self.runs = runs or {}
+        self.jobs = jobs or {}
+        self.extra_pulls = extra_pulls or {}
 
     def get(self, path):
         self.calls.append(path)
@@ -265,6 +282,13 @@ class FakeGH:
             return {"workflow_runs": self.runs.get(path.split("/")[2], [])}
         if path.startswith("compare/"):
             return {"status": "ahead", "ahead_by": 0}
+        if path.startswith("actions/runs/"):
+            return {"jobs": self.jobs.get(int(path.split("/")[2]), [])}
+        if path.startswith("pulls/"):
+            n = int(path.split("/")[1])
+            if n in self.extra_pulls:
+                return self.extra_pulls[n]
+            raise urllib.error.HTTPError(path, 404, "not found", None, None)
         raise AssertionError(path)
 
     def pages(self, path, limit=10):
@@ -278,12 +302,13 @@ def pr(n, body="", state="open", base="main", repo="o/r", merged_at=None, sha="c
 
 
 class Collect(unittest.TestCase):
-    def run_collect(self, pulls, runs=None):
-        gh = FakeGH(pulls, runs)
+    def run_collect(self, pulls, runs=None, jobs=None, extra_pulls=None, items=None):
+        gh = FakeGH(pulls, runs, jobs, extra_pulls)
         orig = R.fetch_health
         R.fetch_health = lambda url: None  # /health недоступен
         try:
-            return R.collect(data(item("B1.1", issues=[98]), item("B1.2")), gh, None, "x"), gh
+            d = data(*(items or [item("B1.1", issues=[98]), item("B1.2")]))
+            return R.collect(d, gh, None, "x"), gh
         finally:
             R.fetch_health = orig
 
@@ -308,6 +333,23 @@ class Collect(unittest.TestCase):
         _, gh = self.run_collect([])
         q = [c for c in gh.calls if c.startswith("actions/workflows/sysupdate.yml") and "status=success" in c]
         self.assertTrue(q and all("event=push" in c for c in q))
+
+    def test_sysupdate_green_push_without_apply_step_is_not_evidence(self):
+        run = {"id": 7, "created_at": "2026-12-14T00:00:00Z", "conclusion": "success", "head_sha": SHA_B}
+        skipped = [{"steps": [{"name": "Установлен ли механизм на сервере", "conclusion": "success"},
+                              {"name": R.SYSUPDATE_APPLY_STEP, "conclusion": "skipped"}]}]
+        s, _ = self.run_collect([], {"sysupdate.yml": [run]}, {7: skipped})
+        self.assertIsNone(s["runs"]["sysupdate.yml:success"])
+        applied = [{"steps": [{"name": R.SYSUPDATE_APPLY_STEP, "conclusion": "success"}]}]
+        s, _ = self.run_collect([], {"sysupdate.yml": [run]}, {7: applied})
+        self.assertEqual(s["runs"]["sysupdate.yml:success"]["sha"], SHA_B)
+
+    def test_listed_pr_outside_page_list_is_fetched_by_number(self):
+        extra = {77: pr(77, state="closed", merged_at="2026-12-14", sha=SHA_A)}
+        s, gh = self.run_collect([], extra_pulls=extra, items=[item("B1.1", prs=[77, 78])])
+        self.assertEqual(s["prs"]["77"]["state"], "merged")
+        self.assertNotIn("78", s["prs"])
+        self.assertIn("pulls/78", gh.calls)
 
     def test_token_never_sent_to_absolute_url(self):
         with self.assertRaises(ValueError):

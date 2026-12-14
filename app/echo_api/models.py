@@ -286,6 +286,43 @@ class Site(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+
+class WpCredential(Base):
+    """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
+    (crypto.py, TOKEN_ENC_KEY, в AAD клиент, адрес сайта и логин). Один на клиента. Отключенный доступ хранит только
+    статус и причину: пароль, логин и адрес стираются."""
+
+    __tablename__ = "wp_credential"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_wp_credential_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_wp_credential_status"),
+        CheckConstraint(
+            "(status = 'revoked' AND app_password_enc IS NULL AND username IS NULL AND site_url IS NULL "
+            "AND app_password_uuid IS NULL) OR (status <> 'revoked' AND app_password_enc IS NOT NULL "
+            "AND username IS NOT NULL AND site_url IS NOT NULL)",
+            name="ck_wp_credential_secret",
+        ),
+        CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in (
+            "credentials", "not_logged_in", "excessive_rights", "insufficient_rights", "forbidden", "rest_disabled",
+            "redirect", "url", "resolve", "tls", "network", "unexpected", "not_app_password", "site_changed",
+            "client")), name="ck_wp_credential_reason"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_url: Mapped[str | None] = mapped_column(String(400), nullable=True)  # https://хост[/подкаталог]
+    username: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    app_password_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    app_password_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)  # подтвержден WordPress
+    can_reconcile: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)  # последняя проверка доступа на сайте
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к сайту
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+
 class Brief(Base):
     """Бриф клиента: один на клиента, полные данные только на сервере в России (docs/ARCHITECTURE.md)."""
 

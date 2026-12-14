@@ -27,6 +27,7 @@ from echo_api import (
     support_routes,
     team_routes,
     webmaster_routes,
+    wp_routes,
 )
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
@@ -95,6 +96,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(webmaster_routes.router)

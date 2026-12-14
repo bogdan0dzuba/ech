@@ -13,6 +13,8 @@ import {
   type Api,
   type ArticleDecision,
   type WebmasterMethod,
+  type WordPressAccess,
+  type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
   type AuditEntry,
@@ -511,6 +513,24 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
   };
 }
 
+const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
+
+/** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
+export function normalizeWordPress(raw: unknown): WordPressAccess {
+  const r = asObj(raw);
+  const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
+  return {
+    status,
+    site_url: strOrNull(r.site_url),
+    username: strOrNull(r.username),
+    can_reconcile: r.can_reconcile === true,
+    app_password_confirmed: r.app_password_confirmed === true,
+    reason: strOrNull(r.reason),
+    checked_at: strOrNull(r.checked_at),
+    updated_at: strOrNull(r.updated_at),
+  };
+}
+
 export function normalizePublishing(raw: unknown): PublishingState {
   const r = asObj(raw);
   const lim = asObj(r.limits);
@@ -739,6 +759,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
+    getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
+    saveWordPressAccess: async (input: WordPressInput) =>
+      normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
+    checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
+    disconnectWordPress: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/wordpress"));
+      return { remote_revoked: r.remote_revoked === true };
+    },
     revokeYandex: async () => {
       await call("DELETE", "/api/connections/yandex");
     },

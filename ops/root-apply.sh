@@ -1,6 +1,6 @@
 #!/bin/bash
 # Обновление root-частей сервера БЕЗ вопросов и БЕЗ секретов (после запуска кабинета, launch-setup.sh уже выполнен).
-# Что делает: кладет echo-ctl и echo-backup, unit-файлы echo-notify и echo-token-health, обновляет Caddyfile (с проверкой и откатом),
+# Что делает: кладет deploy-switch (Issue #392), echo-ctl и echo-backup, unit-файлы echo-notify и echo-token-health, обновляет Caddyfile (с проверкой и откатом),
 # включает таймер echo-notify. Не трогает ключи, базу, sudoers, пользователей, SSH, брандмауэр, данные клиентов.
 # Безопасно повторять: файл без изменений не перезаписывается. Запускает владелец от root: `bash ops/root-apply.sh`
 # (одна короткая команда из «Передать ops на сервер», хэш архива сверяется до запуска). `--dry-run`: только план.
@@ -47,8 +47,10 @@ done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
 units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-publisher.service echo-publisher.timer)
-for f in echo-ctl echo-backup Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
+for f in deploy-switch echo-ctl echo-backup Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
+bash -n "$src/deploy-switch"
+[[ "$(head -n 1 "$src/deploy-switch")" == '#!/bin/bash' ]] || fail "deploy-switch из архива: первая строка не #!/bin/bash"
 bash -n "$src/echo-ctl"
 bash -n "$src/echo-backup"
 bash -n "$src/echo-sysupdate"
@@ -72,11 +74,11 @@ grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" || 
 if [[ -e /opt/echo/lib || -L /opt/echo/lib ]]; then
   [[ -d /opt/echo/lib && ! -L /opt/echo/lib && $(stat -c '%u' /opt/echo/lib) == 0 && $(stat -c '%a' /opt/echo/lib) =~ ^[0-7][0-5][0-5]$ ]] || fail "/opt/echo/lib должен быть каталогом root, закрытым для записи другим"
 fi
-for f in /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}"; do
+for f in /opt/echo/bin/deploy-switch /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}"; do
   [[ ! -L "$f" ]] || fail "симлинк на заменяемом файле: $f"
 done
 [[ -d "$src/systemd" && ! -L "$src/systemd" && $(stat -c '%u' "$src/systemd") == 0 && $(stat -c '%a' "$src/systemd") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src/systemd должен принадлежать root и быть закрыт для записи другим"
-for f in "$src/echo-ctl" "$src/echo-backup" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
+for f in "$src/deploy-switch" "$src/echo-ctl" "$src/echo-backup" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
   [[ $(stat -c '%u' "$f") == 0 && $(stat -c '%a' "$f") =~ ^[0-7][0-5][0-5]$ ]] || fail "файл $f должен принадлежать root и быть закрыт для записи другим"
 done
 if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
@@ -98,6 +100,7 @@ if (( dry )); then
   cat <<'PLAN'
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
+- /opt/echo/bin/deploy-switch (переключение релизов, Issue #392): замена атомарная (rename), перед ней ожидание окончания идущего выката (блокировка /run/echo/deploy-switch.lock), после нее проверка от echo-deploy (status отвечает, неизвестная команда отвергается), при отказе возвращается прежний файл.
 - /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; unit-файлы и таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
@@ -109,6 +112,7 @@ if (( dry )); then
   политика доверия /etc/echo/sysupdate-policy кладется, только если ее нет (замена только вручную --replace-trust-policy).
 PLAN
   if [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]]; then log "каталог блогов: $(stat -c '%U:%G %a' /var/lib/echo-blogs) (нужно echo-deploy:echo 2755; иное остановит запуск, права молча не меняются)"; elif [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then log "ВНИМАНИЕ: /var/lib/echo-blogs не каталог или симлинк: запуск остановится"; else log "каталог блогов будет создан"; fi
+  if cmp -s "$src/deploy-switch" /opt/echo/bin/deploy-switch; then log "без изменений: deploy-switch"; else log "изменится: deploy-switch"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
   if cmp -s "$src/echo-backup" /opt/echo/bin/echo-backup 2>/dev/null; then log "без изменений: echo-backup"; else log "изменится: echo-backup"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
@@ -175,6 +179,40 @@ put() {  # put ИСТОЧНИК НАЗНАЧЕНИЕ РЕЖИМ
   atomic_install "$from" "$dest" "$mode" || fail "не удалось записать $dest (проверьте место: df -h); этот файл остался прежним, копия в $bk"
   log "обновлен: $dest"
 }
+
+log "1а. deploy-switch (Issue #392)"
+# Новый deploy-switch доходит до сервера так же, как echo-ctl, но с тремя отличиями (его запускает выкат из Actions от root):
+# 1) замена только между переключениями: ждем блокировку /run/echo/deploy-switch.lock, которую держит запущенный switch
+#    (так проверка status ниже не упирается в чужой выкат); блокировка снимается сразу после замены, иначе status ждал бы нас;
+# 2) замена атомарная (rename): уже запущенный switch держит прежний файл и дочитывает его (bash читает скрипт по ходу работы,
+#    запись поверх файла испортила бы идущий выкат);
+# 3) проверка от echo-deploy (status отвечает, неизвестная команда отвергается), при отказе прежний файл возвращается.
+ds=/opt/echo/bin/deploy-switch
+ds_changed=0
+cmp -s "$src/deploy-switch" "$ds" || ds_changed=1
+if (( ds_changed )); then
+  exec 8>>/run/echo/deploy-switch.lock
+  flock -w 240 8 || fail "идет выкат: deploy-switch держит блокировку больше 4 минут; deploy-switch не заменен, запустите снова после выката"
+fi
+put "$src/deploy-switch" "$ds" 0755
+if (( ds_changed )); then flock -u 8; exec 8>&-; fi
+ds_ok() {  # status отвечает двумя строками, неизвестная команда отвергнута; от echo-deploy через sudo, как в Actions
+  local out
+  out=$(runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) || return 1
+  grep -q '^current=' <<< "$out" && grep -q '^previous=' <<< "$out" || return 1
+  if runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then return 2; fi
+  return 0
+}
+restore_ds() {  # возвращает прежний deploy-switch только если этот запуск его менял (копия своя, каталог уникален); rename безопасен и без блокировки
+  if (( ds_changed )) && [[ -s "$bk/deploy-switch" ]]; then
+    atomic_install "$bk/deploy-switch" "$ds" 0755 || fail "прежний deploy-switch не возвращен (копия $bk/deploy-switch): нужен агент срочно, выкат не работает"
+    if ds_ok; then log "Прежний deploy-switch возвращен и отвечает на status"
+    else log "ВНИМАНИЕ: прежний deploy-switch возвращен, но status не проходит: нужен агент (правило sudo)"; fi
+  else log "deploy-switch в этом запуске не менялся: проверьте правило sudo и сам файл"; fi
+}
+ds_rc=0; ds_ok || ds_rc=$?
+if (( ds_rc == 1 )); then restore_ds; fail "новый deploy-switch не отвечает на status для echo-deploy (правило sudo или сам скрипт); смотрите строку выше о возврате прежнего"; fi
+if (( ds_rc == 2 )); then restore_ds; fail "deploy-switch принял неизвестную команду; смотрите строку выше о возврате прежнего"; fi
 
 log "1/4. echo-ctl"
 ctl_changed=0

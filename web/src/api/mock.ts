@@ -10,6 +10,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { createLedgerMock } from "./mockLedger";
 import {
   ApiRequestError,
   type ClientPayment,
@@ -661,7 +662,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     };
   };
 
+  // Финансы (Issue #69): чтение суперадмину, изменения со свежим входом; клиенты для разметки из демо оплат.
+  const ledger = createLedgerMock(needSuper, () => {
+    needSuper();
+    if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+  }, () => demoFin.clients.map((c) => ({ id: c.id, name: c.name })));
+
   return {
+    ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
       await delay(80);

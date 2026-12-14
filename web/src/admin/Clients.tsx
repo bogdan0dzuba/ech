@@ -3,6 +3,7 @@ import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
+import { DeletionRequests } from "./DeletionRequests";
 import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 
 const YANDEX: Record<NonNullable<AdminClient["yandex"]>, { label: string; tone?: "ok" | "warn" }> = {
@@ -65,6 +66,7 @@ export default function Clients() {
         Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов» (нужен раздел «ДДС и финансы»).
       </Banner>
       {openError && <Banner kind="crit">{openError}</Banner>}
+      <DeletionRequests />
       {items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (

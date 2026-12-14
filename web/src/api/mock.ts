@@ -14,7 +14,11 @@ import { createLedgerMock } from "./mockLedger";
 import {
   ApiRequestError,
   type ClientPayment,
+  type AdminDeletion,
+  type AdminDeletionList,
   type ClientStatus,
+  type DeletionState,
+  type DeletionStatus,
   type FinClient,
   type FinClientCard,
   type FinClientList,
@@ -74,6 +78,13 @@ export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin"
 const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
+// Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
+let demoDeletion: DeletionState["request"] = null;
+const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
+let demoAdminDeletions: AdminDeletion[] = [
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец" },
+];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
   paused: pausedAt,
@@ -727,6 +738,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       state.signedIn = false;
       save();
+    },
+    async getDeletionRequest(): Promise<DeletionState> {
+      need();
+      await delay(100);
+      return demoDeletionState();
+    },
+    async requestDeletion(confirm: string): Promise<DeletionState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (confirm.trim().toLowerCase() !== "удалить") throw new ApiRequestError("confirm_required", 400);
+      if (demoDeletion && (demoDeletion.status === "new" || demoDeletion.status === "approved")) throw new ApiRequestError("already_requested", 409);
+      await delay(150);
+      demoDeletion = { status: "new", created_at: NOW, due_on: "2026-12-25", decided_at: null, note: null, can_withdraw: true };
+      return demoDeletionState();
+    },
+    async withdrawDeletion(): Promise<DeletionState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!demoDeletion || demoDeletion.status !== "new") throw new ApiRequestError("not_found", 404);
+      await delay(100);
+      demoDeletion = { ...demoDeletion, status: "withdrawn", can_withdraw: false };
+      return demoDeletionState();
+    },
+    async listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList> {
+      needAdmin();
+      await delay(120);
+      const counts = { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 };
+      for (const d of demoAdminDeletions) counts[d.status] += 1;
+      return { counts, response_working_days: 10, can_decide: state.scenario === "admin", items: demoAdminDeletions.filter((d) => !status || d.status === status) };
+    },
+    async decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion> {
+      needFresh();
+      const i = demoAdminDeletions.findIndex((d) => d.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      if (demoAdminDeletions[i].status !== "new") throw new ApiRequestError("bad_transition", 409);
+      if (decision === "decline" && !note.trim()) throw new ApiRequestError("reason_required", 400);
+      await delay(120);
+      demoAdminDeletions[i] = { ...demoAdminDeletions[i], status: decision === "approve" ? "approved" : "declined", decided_at: NOW, note: note.trim() || null };
+      return demoAdminDeletions[i];
     },
     async startSupport(): Promise<void> {
       await delay(100); // демо: режим поддержки показывается только на настоящем сервере

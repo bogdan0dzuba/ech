@@ -19,6 +19,7 @@ from echo_api.models import (
     Brief,
     Client,
     Consent,
+    DeletionRequest,
     Membership,
     NotifyChat,
     OAuthNonce,
@@ -282,6 +283,9 @@ def _droppable(db: Session, user: AppUser) -> bool:
     # вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение записано в test_only_finance_package_touches_...)
     if client_has_payments(db, cid):
         return False
+    if db.scalar(select(DeletionRequest.id).where(DeletionRequest.client_id == cid,
+                                                  DeletionRequest.status.in_(("new", "approved")))) is not None:
+        return False  # заявка на удаление ждет решения (Issue #195): слияние не удалит клиента и не осиротит
     # привязанный чат Telegram (решение 51) и привязанный отчет бесплатного аудита (Issue #360, решение 70) при
     # слиянии не теряем: удаление клиента отвязало бы отчет (ON DELETE SET NULL), и он пропал бы из кабинета молча
     for model in (Site, Brief, Article, NotifyChat, AuditReport):

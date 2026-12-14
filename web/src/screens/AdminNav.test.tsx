@@ -296,15 +296,17 @@ describe("пункты меню по открытым разделам", () => {
     expect(visible()).toEqual(["Финансы", "Журнал"]);
   });
 
-  it("админ без разделов: админского блока нет", async () => {
+  it("админ без разделов: в блоке только «Защита входа»", async () => {
     await show("admin", []);
-    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
+    expect(screen.getByRole("group", { name: ADMIN_GROUP })).toBeTruthy();
     expect(visible()).toEqual([]);
+    expect(screen.getByRole("link", { name: /Защита входа/ })).toBeTruthy();
   });
 
-  it("админ с разделом без экрана админки (статьи): админского блока нет", async () => {
+  it("админ с разделом без экрана админки (статьи): в блоке только «Защита входа»", async () => {
     await show("admin", ["articles"]);
-    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
+    expect(visible()).toEqual([]);
+    expect(screen.getByRole("link", { name: /Защита входа/ })).toBeTruthy();
   });
 
   it("суперадмин видит все пункты, даже если admin_sections пуст", async () => {

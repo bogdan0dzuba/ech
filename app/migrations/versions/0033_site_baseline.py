@@ -9,12 +9,12 @@
 - вставка наблюдения в запечатанный срез запрещена;
 - site_baseline: изменить можно только контрольную страницу (пока не запечатан), поставить печать один раз
   и обнулить автора (ON DELETE SET NULL); прямой DELETE запрещен, каскад клиента проходит.
-Номер 0033 и родитель 0029 назначены предварительно (в очереди PR 325, 339, 352 заняли 0030-0032): при слиянии
-номер и родитель выставляет сливаемый, голова одна (docs/COORDINATION.md, раздел 6). Выкат только после копии базы
-вне сервера (#18).
+Номер 0033 и родитель 0030 назначены предварительно (0030 занят влитым PR 325; PR 339 и 352 в очереди
+держат 0031 и 0032): при слиянии номер и родитель
+выставляет сливаемый, голова одна (docs/COORDINATION.md, раздел 6). Выкат только после копии базы вне сервера (#18).
 
 Revision ID: 0033
-Revises: 0029
+Revises: 0030
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -24,7 +24,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0033'
-down_revision: Union[str, Sequence[str], None] = '0029'
+down_revision: Union[str, Sequence[str], None] = '0030'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -150,6 +150,7 @@ SUPER_ONLY = {
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
     ("/api/admin/admins/{user_id}/disable", "POST"), ("/api/admin/admins/{user_id}/enable", "POST"),
     ("/api/admin/admins/{user_id}/sections", "PUT"),
+    ("/api/admin/admins/{user_id}/totp/reset", "POST"),  # сброс приложения TOTP админа (Issue #64)
     ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),

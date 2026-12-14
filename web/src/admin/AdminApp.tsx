@@ -13,6 +13,7 @@ import Leads from "./Leads";
 import NotifyBot from "./NotifyBot";
 import Payments, { Reconciliation } from "./Payments";
 import Team from "./Team";
+import { Security, TotpGate } from "./Totp";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
@@ -100,15 +101,20 @@ function Finance() {
 /** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
 function AdminIndex() {
   const me = useMe();
-  const first = ADMIN_NAV.find((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
+  // «Защита входа» есть у каждого админа, но стартовым разделом не становится: без разделов показываем «Раздел закрыт»
+  const first = ADMIN_NAV.find((it) => it.section && (!it.superOnly || me.platform_role === "super_admin") && hasSection(me, it.section));
   if (first) return <Navigate to={first.to} replace />;
   return me.admin_sections.length ? <SectionsPendingNotice /> : <SectionClosedNotice />;
 }
 
 export default function AdminApp() {
+  const me = useMe();
+  // Второй фактор (Issue #64): пока сервер не открыл админку этой сессии, вместо разделов подключение или код.
+  if (me.admin_mfa === "setup" || me.admin_mfa === "verify") return <TotpGate mode={me.admin_mfa} />;
   return (
     <Routes>
       <Route index element={<AdminIndex />} />
+      <Route path="security" element={<Security />} />
       <Route
         element={
           <Gate section="ai_keys">

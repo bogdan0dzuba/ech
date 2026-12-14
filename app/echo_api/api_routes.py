@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, site_check
+from echo_api import access, connections, crypto, mfa, site_check
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -46,6 +46,8 @@ def current(
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
     support = support_mod.active(db, request, user)
+    if support is not None and not mfa.session_ok(db, user, sess):
+        support = None  # чужой кабинет только из сессии с введенным кодом TOTP (Issue #64): иначе свой кабинет
     if support is not None:  # режим «поддержка»: кабинет выбранного клиента, только чтение (Issue #90)
         support_mod.restrict(db, request, support, user)
         client = db.get(Client, support.client_id)
@@ -98,6 +100,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
+        # второй фактор админа (Issue #64): null у клиента, setup (подключить приложение), verify (ввести код), ok
+        "admin_mfa": mfa.status(db, cur.user, cur.session),
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id)),

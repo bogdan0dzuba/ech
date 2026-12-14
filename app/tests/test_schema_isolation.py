@@ -8,7 +8,7 @@ FINANCE_SCHEMA = "finance"  # финансы компании: схема иск
 
 # Платформенные таблицы: люди, сессии, согласия, служебное. Новая таблица сюда попадает только решением в PR.
 PLATFORM_TABLES = {
-    "client", "app_user", "user_session", "oauth_nonce", "consent",
+    "client", "app_user", "user_session", "user_totp", "oauth_nonce", "consent",
     "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
     "access_grant", "platform_setting", "admin_access",  # допуск регистрации и приглашения админов (решение 52)
     "email_challenge",  # коды входа по почте до появления аккаунта (решение 50)

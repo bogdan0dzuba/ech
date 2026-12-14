@@ -11,9 +11,28 @@ from echo_api.main import app
 TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_message, notify_link_code, notify_chat, "
     "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
-    "publication, article_variant, article, audit_log, consent, membership, user_session, oauth_nonce, connection, "
+    "publication, article_variant, article, audit_log, consent, membership, user_totp, user_session, oauth_nonce, "
+    "connection, "
     "site, site_probe, site_metric, brief, app_user, client"
 )
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
+
+
+@pytest.fixture(autouse=True)
+def mfa_passed(request, monkeypatch):
+    """Тесты, написанные до Issue #64, проверяют роли, разделы и свежесть входа, а не второй фактор: для них код
+    TOTP считается введенным. Сама проверка кода (и то, что каждый маршрут админки ее требует) проверяется в
+    test_admin_totp.py с меткой real_mfa, где эта подмена не действует. Подменяется только функция в тестах:
+    код приложения не знает о ней ничего."""
+    if request.node.get_closest_marker("real_mfa"):
+        return
+    from echo_api import mfa
+
+    monkeypatch.setattr(mfa, "check_session", lambda db, user, sess: None)
+    monkeypatch.setattr(mfa, "session_ok", lambda db, user, sess: True)
 
 
 @pytest.fixture

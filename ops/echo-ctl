@@ -116,12 +116,13 @@ id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись �
   return 1
 }
 subid_taken() {  # subid_taken ФАЙЛ ЧИСЛО: попадает ли число в диапазон «имя:начало:длина» файла /etc/subuid или /etc/subgid; нет файла: нет диапазонов; непонятная строка: считать занятым
+  # числа только в десятичной записи без ведущих нулей: shadow (newuidmap, getsubids) читает «0162064» как восьмеричное 58420, awk как десятичное; любая другая запись считается занятым
   local f=$1 rc
   [[ -e $f || -L $f ]] || return 1
   [[ -f $f && -r $f ]] || return 0
   awk -F: -v id="$2" '
     /^[[:space:]]*(#|$)/ { next }
-    NF == 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { if (id + 0 >= $2 + 0 && id + 0 < $2 + $3) f = 1; next }
+    NF == 3 && $2 ~ /^(0|[1-9][0-9]*)$/ && $3 ~ /^(0|[1-9][0-9]*)$/ { if (id + 0 >= $2 + 0 && id + 0 < $2 + $3) f = 1; next }
     { bad = 1 }
     END { exit (f || bad) ? 0 : 1 }' "$f" && rc=0 || rc=$?
   [[ $rc -eq 1 ]] && return 1   # только явное «не попадает»; ошибка awk (код 2 и другие) считается занятым
@@ -155,6 +156,23 @@ marker_write() {  # marker_write SHA; запись целиком через в�
   printf 'sha=%s at=%s\n' "$1" "$(date -u +%FT%TZ)" > "$t"
   chmod 0644 "$t"; mv -T -- "$t" "$f"
 }
+kill_content_procs() {  # kill_content_procs ID: убить все процессы с этим uid и убедиться, что живых не осталось (открытый дескриптор или рабочий каталог внутри копии)
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    as_content /bin/bash -c 'kill -s KILL -- -1' >/dev/null 2>&1 || true
+    [[ -z "$(live_content_procs "$1")" ]] && return 0
+    sleep 0.2
+  done
+  die "процессы идентификатора копирования content не завершились"
+}
+live_content_procs() {  # live_content_procs ID: номера не завершенных (не зомби) процессов с этим uid
+  local d p st
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    [[ "$(stat -c %u "$d" 2>/dev/null)" == "$1" ]] || continue
+    st=$(sed -n 's/^.*) \(.\) .*/\1/p' "/proc/$p/stat" 2>/dev/null) || continue
+    [[ -z $st || $st == Z ]] || echo "$p"
+  done
+}
 snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен идентификатору копирования (режим 711); до проверки DEST не существует
   local src=$1 dest=$2 hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
@@ -164,17 +182,22 @@ snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST 
   as_content mkdir "$hold/d"
   as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
-  # Копирование закончено (оба tar завершились): с этого места рабочий каталог принадлежит root и закрыт 0700. Иначе процесс с идентификатором
-  # копирования (например, пользователь со вложенным диапазоном, Issue 285) мог бы между проверкой и переносом заменить $hold/d. Все проверки идут уже в каталоге root.
+  # Копирование закончено (оба tar завершились). Рабочий каталог переходит root (0700): новый процесс идентификатора копирования в него уже не войдет.
+  # Старый процесс мог получить открытый дескриптор файла или рабочий каталог внутри d (Issue 285): такие процессы убиваются, а в снимок идет НОВАЯ копия
+  # (новые файлы, чужих дескрипторов на них нет), которую делает root после проверки состава. Файлы идентификатора копирования на месте не меняются
+  # (ни chown, ни chmod: жесткая ссылка, созданная во время смены владельца, не получила бы чужие права).
   [[ -d $hold && ! -L $hold ]] || die "рабочий каталог content подменен"
   chown -h root:root "$hold"; chmod 0700 "$hold"
   [[ "$(stat -c '%u:%g %a' "$hold")" == "0:0 700" ]] || die "рабочий каталог content не перешел root"
-  check_content_tree "$hold/d"
-  chown -R -h root:root "$hold/d"
-  find "$hold/d" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
-  check_content_tree "$hold/d"
-  mv -T "$hold/d" "$dest"                              # открывается для чтения только после проверки
-  rmdir "$hold"
+  kill_content_procs "$cu"
+  check_content_tree "$hold/d"                         # в d запрещены ссылки и жесткие ссылки, поэтому tar от root ниже не пойдет по чужим путям
+  mkdir -m 0700 "$hold/r"
+  tar -C "$hold/d" -cf - . | tar -C "$hold/r" --no-same-owner --no-same-permissions -xf - || die "не удалось сделать копию content от root"
+  find "$hold/r" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
+  check_content_tree "$hold/r"
+  [[ -z "$(find "$hold/r" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ]] || die "content: в копии остались файлы не root"
+  mv -T "$hold/r" "$dest"                              # открывается для чтения только после проверки
+  rm -rf -- "$hold"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
   sha256sum "$1/requirements.lock" | cut -c1-40

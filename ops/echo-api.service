@@ -6,7 +6,7 @@ Wants=postgresql.service
 # Служба запускается только после успешных миграций (файл создает echo-ctl migrate). Restart без файла ничего не запускает.
 ConditionPathExists=/var/lib/echo/api-enabled
 ConditionPathExists=/opt/echo/current/api
-# Предел перезапусков: 5 за минуту, затем служба остановлена. Эти два параметра относятся к [Unit]; в [Service] systemd их молча отбрасывает (Issue 301).
+# Предел перезапусков: 5 за минуту, затем служба остановлена. Их место [Unit]: StartLimitIntervalSec в [Service] systemd отбрасывал (интервал оставался 10 с, предел не срабатывал, Issue 301).
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

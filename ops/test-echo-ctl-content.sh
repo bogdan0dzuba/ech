@@ -13,7 +13,7 @@ CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 # файлы диапазонов в тесте свои (на машине могут быть настоящие /etc/subuid и /etc/subgid); по умолчанию их нет
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid
 [[ "$(sed -n 's/^SUBUID_FILE=//p;s/^SUBGID_FILE=//p' "$here/echo-ctl" | tr '\n' ' ')" == "/etc/subuid /etc/subgid " ]] || { echo "в echo-ctl SUBUID_FILE и SUBGID_FILE не /etc/subuid и /etc/subgid"; exit 1; }
-for fn in check_content_tree id_taken subid_taken content_id as_content marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+for fn in check_content_tree id_taken subid_taken content_id as_content live_content_procs kill_content_procs marker_file marker_sha marker_write; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 eval "$(sed -n '/^snapshot_content() {/,/^}/p' "$here/echo-ctl")"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 mk() {  # mk NAME: каталог content с нормальной статьей и вариантом
@@ -123,14 +123,14 @@ echo "OK: копирование под числовым идентификат�
 # не может ни войти в него, ни переименовать d, ни положить рядом свое. Проверки подменены обертками, которые пробуют это от имени идентификатора копирования.
 eval "$(declare -f check_content_tree | sed '1s/^check_content_tree/check_content_tree_orig/')"
 check_content_tree() {  # обертка: перед проверкой пробует атаки от идентификатора копирования
-  local h=${1%/d}
-  if [[ $1 == */d && $h == *.hold ]]; then
+  local h=${1%/*}
+  if [[ ( $1 == */d || $1 == */r ) && $h == *.hold ]]; then
     echo probe >> "$T/probes"
     [[ "$(stat -c '%u:%g %a' "$h")" == "0:0 700" ]] || echo "владелец или права $h: $(stat -c '%u:%g %a' "$h")" >> "$T/probe-fail"
-    as_content mv -T "$1" "$h/e" 2>/dev/null && echo "идентификатор копирования переименовал d" >> "$T/probe-fail"
+    as_content mv -T "$1" "$h/e" 2>/dev/null && echo "идентификатор копирования переименовал $(basename "$1")" >> "$T/probe-fail"
     as_content mkdir "$h/x" 2>/dev/null && echo "идентификатор копирования создал каталог в рабочем каталоге" >> "$T/probe-fail"
     as_content ls "$h" >/dev/null 2>&1 && echo "идентификатор копирования читает рабочий каталог" >> "$T/probe-fail"
-    as_content rm -rf "$h/d" 2>/dev/null; [[ -d $1 ]] || echo "идентификатор копирования удалил d" >> "$T/probe-fail"
+    as_content rm -rf "$1" 2>/dev/null; [[ -d $1 ]] || echo "идентификатор копирования удалил $(basename "$1")" >> "$T/probe-fail"
   fi
   check_content_tree_orig "$@"
 }
@@ -139,6 +139,32 @@ mk hold; (snapshot_content "$T/hold/content" "$T/out-hold") >/dev/null 2>"$T/err
 [[ ! -s $T/probe-fail ]] || { cat "$T/probe-fail" >&2; fail "окно рабочего каталога открыто для идентификатора копирования"; }
 [[ -f $T/out-hold/kuhni/2026-12/01-kak-vybrat.md && ! -e $T/out-hold.hold ]] || fail "снимок с пробами неполон"
 eval "$(declare -f check_content_tree_orig | sed '1s/^check_content_tree_orig/check_content_tree/')"
+# 1б. Процесс идентификатора копирования, державший открытый дескриптор файла и рабочий каталог внутри d (получить их он мог во время копирования), не может
+# изменить принятый снимок: он убивается, а снимок делается новой копией от root (приемка «сломай» PR 304, блокер 2).
+eval "$(declare -f as_content | sed '1s/^as_content/as_content_orig/')"
+as_content() {  # обертка: после распаковки (второй tar с -xf) запускает «атакующий» процесс с открытым на запись файлом и рабочим каталогом внутри d
+  as_content_orig "$@"; local rc=$? a d=""
+  if [[ $1 == tar && " $* " == *" -xf "* ]]; then
+    for a in "$@"; do [[ $d == next ]] && { d=$a; break; }; [[ $a == -C ]] && d=next; done
+    if [[ -f $d/kuhni/2026-12/01-kak-vybrat.md ]]; then
+      as_content_orig /bin/bash -c 'cd "$1/kuhni/2026-12" && exec 3>>"$1/kuhni/2026-12/01-kak-vybrat.md" && while :; do echo EVIL >&3; done' _ "$d" >/dev/null 2>&1 &
+      for _ in $(seq 1 50); do   # ждем, пока у процесса появится открытый дескриптор 3
+        for a in $(live_content_procs "$CONTENT_ID"); do [[ -e /proc/$a/fd/3 ]] && : > "$T/atk-started"; done
+        [[ -e $T/atk-started ]] && break; sleep 0.1
+      done
+    fi
+  fi
+  return $rc
+}
+rm -f "$T/atk-started"
+mk atk; (snapshot_content "$T/atk/content" "$T/out-atk") >/dev/null 2>"$T/err" || { cat "$T/err" >&2; fail "снимок при процессе с открытым дескриптором не создан"; }
+[[ -e $T/atk-started ]] || fail "испытание не запустило атакующий процесс"
+sum1=$(sha256sum "$T/out-atk/kuhni/2026-12/01-kak-vybrat.md"); sleep 1; sum2=$(sha256sum "$T/out-atk/kuhni/2026-12/01-kak-vybrat.md")
+[[ "$sum1" == "$sum2" ]] || fail "принятый снимок изменился после проверки через открытый дескриптор"
+[[ -z "$(live_content_procs "$CONTENT_ID")" ]] || fail "процесс идентификатора копирования пережил снимок"
+[[ -z "$(find "$T/out-atk" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ]] || fail "в снимке остались файлы не root"
+[[ ! -e $T/out-atk.hold ]] || fail "рабочий каталог не убран после успеха"
+eval "$(declare -f as_content_orig | sed '1s/^as_content_orig/as_content/')"
 # 2. Диапазоны /etc/subuid и /etc/subgid (имя:начало:длина; конец не входит).
 sub() { printf '%s' "$1" > "$T/subtest"; subid_taken "$T/subtest" "$CONTENT_ID"; }
 c=$CONTENT_ID
@@ -152,6 +178,12 @@ sub "user:$((c+1)):10"$'\n'                          && fail "диапазон �
 sub "user:0:$((c+1))"$'\n'                           || fail "диапазон с нуля не замечен"
 sub "a:100000:65536"$'\n'"b:$((c-5)):10"$'\n'           || fail "второй диапазон файла не замечен"
 sub "user:$c:0"$'\n'                                 && fail "пустой диапазон принят за занятый"
+# shadow (newuidmap, getsubids) читает ведущий ноль как восьмеричное число: «0162064» равно 58420, поэтому такая запись считается занятой (приемка «сломай» PR 304, блокер 1)
+sub "user:$(printf '0%o' "$c"):1"$'\n'               || fail "восьмеричная запись идентификатора (ведущий ноль) принята как безопасная"
+sub "user:0$((c-3)):10"$'\n'                         || fail "ведущий ноль в начале диапазона принят как безопасный"
+sub "user:100000:065536"$'\n'                        || fail "ведущий ноль в длине принят как безопасный"
+sub "user:0:100"$'\n'                               && fail "начало 0 отвергнуто (разбирается как обычное число)"
+sub "user:00:5"$'\n'                                 || fail "«00» принят как безопасный"
 sub "# комментарий"$'\n\n'"user:100000:65536"$'\n'     && fail "комментарий и пустая строка сломали разбор"
 sub "user:100000:65536"                              && fail "файл без перевода строки в конце разобран неверно"
 sub "user:$((c-5)):10"                               || fail "диапазон в последней строке без перевода строки не замечен"
@@ -163,6 +195,11 @@ sub "user:100000:65536"$'\n'"сломано"$'\n'              || fail "непо
 subid_taken "$T/no-such-file" "$c" && fail "нет файла: занято"
 mkdir "$T/subdir"; subid_taken "$T/subdir" "$c" || fail "каталог вместо файла принят как безопасный"
 ln -s "$T/no-such-file" "$T/sublink"; subid_taken "$T/sublink" "$c" || fail "битая ссылка принята как безопасная"
+# ошибка самого awk считается занятым, не свободным
+( awk() { return 2; }; printf 'user:100000:65536\n' > "$T/subtest"; subid_taken "$T/subtest" "$c" ) || fail "ошибка awk принята за «свободно»"
+# status учитывает диапазоны (иначе он покажет «свободен» там, где content-import откажет)
+sed -n '/идентификатор копирования content: /p' "$here/echo-ctl" | grep -q 'subid_taken "\$SUBUID_FILE"' || fail "status не учитывает диапазон subuid"
+sed -n '/идентификатор копирования content: /p' "$here/echo-ctl" | grep -q 'subid_taken "\$SUBGID_FILE"' || fail "status не учитывает диапазон subgid"
 # 3. content_id и snapshot_content отказывают, если идентификатор в диапазоне uid или gid; при отказе ничего не создается
 for v in SUBUID_FILE SUBGID_FILE; do
   printf 'user:%s:10\n' "$((c-3))" > "$T/sub-$v"
@@ -170,5 +207,7 @@ for v in SUBUID_FILE SUBGID_FILE; do
   ( declare -n f=$v; f=$T/sub-$v; snapshot_content "$T/good/content" "$T/out-sub-$v" ) >/dev/null 2>&1 && fail "снимок создан при идентификаторе из диапазона ($v)"
   [[ ! -e $T/out-sub-$v && ! -e $T/out-sub-$v.hold ]] || fail "при отказе по диапазону ($v) остался каталог"
 done
-printf 'user:100000:65536\n' > "$T/sub-ok"; ( SUBUID_FILE=$T/sub-ok; SUBGID_FILE=$T/sub-ok; [[ "$(content_id)" == "$c" ]] ) || fail "content_id отвергает идентификатор при стандартных диапазонах"
+printf 'user:100000:65536\n' > "$T/sub-ok"
+# shellcheck disable=SC2034  # переменные читает content_id, вынутый из echo-ctl
+( SUBUID_FILE=$T/sub-ok; SUBGID_FILE=$T/sub-ok; [[ "$(content_id)" == "$c" ]] ) || fail "content_id отвергает идентификатор при стандартных диапазонах"
 echo "OK: окно рабочего каталога закрыто, диапазоны subuid и subgid проверяются"

@@ -177,7 +177,8 @@ snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST 
   local src=$1 dest=$2 hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
   [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"
-  cu=$(content_id)
+  cu=$(content_id) || exit 1                         # отказ content_id (занятый идентификатор, диапазон) останавливает копирование и там, где errexit подавлен (вызов в составе && или ||)
+  [[ "$cu" =~ ^[0-9]+$ ]] || die "идентификатор копирования content не определен"
   install -d -m 0700 -o "$cu" -g "$cu" "$hold"      # закрытый каталог: корневой член архива меняет права только вложенного d
   as_content mkdir "$hold/d"
   as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \

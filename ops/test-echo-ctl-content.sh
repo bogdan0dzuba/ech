@@ -204,7 +204,10 @@ sed -n '/идентификатор копирования content: /p' "$here/e
 for v in SUBUID_FILE SUBGID_FILE; do
   printf 'user:%s:10\n' "$((c-3))" > "$T/sub-$v"
   ( declare -n f=$v; f=$T/sub-$v; content_id >/dev/null 2>&1 ) && fail "content_id принял идентификатор из диапазона ($v)"
-  ( declare -n f=$v; f=$T/sub-$v; snapshot_content "$T/good/content" "$T/out-sub-$v" ) >/dev/null 2>&1 && fail "снимок создан при идентификаторе из диапазона ($v)"
+  # вызов в составе && подавляет errexit: отказ content_id все равно не должен пустить копирование дальше (в CI на Ubuntu 26.04 install с пустым владельцем создал каталог)
+  rm -f "$T/install-called"
+  ( declare -n f=$v; f=$T/sub-$v; install() { echo called >> "$T/install-called"; command install "$@"; }; snapshot_content "$T/good/content" "$T/out-sub-$v" ) >/dev/null 2>&1 && fail "снимок создан при идентификаторе из диапазона ($v)"
+  [[ ! -e $T/install-called ]] || fail "после отказа по диапазону ($v) копирование пошло дальше (install вызван)"
   [[ ! -e $T/out-sub-$v && ! -e $T/out-sub-$v.hold ]] || fail "при отказе по диапазону ($v) остался каталог"
 done
 printf 'user:100000:65536\n' > "$T/sub-ok"

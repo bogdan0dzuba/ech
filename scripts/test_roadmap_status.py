@@ -70,6 +70,9 @@ class Derive(unittest.TestCase):
         self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "deployed")
         s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": False, "sysupdate": True}})
         self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "accepted")
+        # ops: применено sysupdate, но код приложения из того же PR еще не в релизе
+        self.assertEqual(R.derive(item("X", kind="ops", prs=[5]), s)["level"], "accepted")
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "sysupdate": True}})
         self.assertEqual(R.derive(item("X", kind="ops", prs=[5]), s)["level"], "deployed")
 
     def test_unknown_release_is_accepted_with_warning_not_deployed(self):
@@ -276,6 +279,11 @@ class FakeGH:
         self.calls.append(path)
         if path.startswith("branches/main"):
             return {"commit": {"sha": SHA_B}}
+        if path.startswith("commits/") and "/check-runs" not in path:
+            sha = path.split("/")[1]
+            if sha in getattr(self, "commit_dates", {}):
+                return {"commit": {"committer": {"date": self.commit_dates[sha]}}}
+            raise urllib.error.HTTPError(path, 404, "not found", None, None)
         if path.startswith("commits/"):
             return {"check_runs": [{"status": "completed", "conclusion": "success"}]}
         if path.startswith("actions/workflows/"):
@@ -293,6 +301,8 @@ class FakeGH:
 
     def pages(self, path, limit=10):
         self.calls.append(path)
+        if path.startswith("pulls/") and path.endswith("/files"):
+            return [{"filename": f} for f in getattr(self, "files", {}).get(int(path.split("/")[1]), [])]
         return self.pulls if path.startswith("pulls") else []
 
 
@@ -350,6 +360,25 @@ class Collect(unittest.TestCase):
         self.assertEqual(s["prs"]["77"]["state"], "merged")
         self.assertNotIn("78", s["prs"])
         self.assertIn("pulls/78", gh.calls)
+
+    def test_unmapped_code_merge_after_verification_is_listed(self):
+        man = {"level": "verified", "evidence": "запуск", "sha": SHA_A}
+        gh = FakeGH([pr(331, state="closed", merged_at="2026-12-14T13:00:00Z", sha=SHA_B),
+                     pr(330, state="closed", merged_at="2026-12-14T12:00:00Z", sha=SHA_B),
+                     pr(329, state="closed", merged_at="2026-12-14T11:00:00Z", sha=SHA_B),
+                     pr(5, state="closed", merged_at="2026-12-14T10:00:00Z", sha=SHA_B),
+                     pr(1, state="closed", merged_at="2026-12-01T00:00:00Z", sha=SHA_B)])
+        gh.commit_dates = {SHA_A: "2026-12-14T08:00:00Z"}
+        gh.files = {331: ["site/lib/how.mjs", "docs/X.md"], 330: ["docs/ROADMAP.md"], 329: ["app/x.py"], 1: ["app/y.py"]}
+        d = data(item("B1.1", prs=[5], manual=man), item("B1.2", prs=[329]))
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None
+        try:
+            s = R.collect(d, gh, None, "x")
+        finally:
+            R.fetch_health = orig
+        self.assertEqual(s["unmapped"], [{"number": 331, "merged_at": "2026-12-14T13:00:00Z", "areas": ["site/"]}])
+        self.assertIn("#331", R.render(d, s, R.compute(d, s)))
 
     def test_token_never_sent_to_absolute_url(self):
         with self.assertRaises(ValueError):

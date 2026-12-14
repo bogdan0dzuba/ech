@@ -185,6 +185,15 @@ def _lvl(name: str) -> int:
     return LEVELS.index(name)
 
 
+def _both(a: dict) -> bool | None:
+    d, u = a.get("deployed"), a.get("sysupdate")
+    if d is False or u is False:
+        return False
+    if d is True and u is True:
+        return True
+    return None
+
+
 def derive(item: dict, snap: dict) -> dict:
     """Статус пункта по снимку. Возвращает level, source (код, вручную), warnings, open_prs.
 
@@ -223,9 +232,13 @@ def derive(item: dict, snap: dict) -> dict:
             if kind == "ci":
                 level = "deployed"
             else:
-                key = "deployed" if kind == "app" else "sysupdate"
                 anc = snap.get("ancestors", {})
-                flags = [anc.get(p.get("merge_sha") or "", {}).get(key) for _, p in merged]
+                if kind == "app":
+                    flags = [anc.get(p.get("merge_sha") or "", {}).get("deployed") for _, p in merged]
+                else:
+                    # ops: root-части применяет sysupdate, а код приложения в тех же PR выкатывается релизом;
+                    # засчитываем, только когда коммит есть и в применении, и в релизе
+                    flags = [_both(anc.get(p.get("merge_sha") or "", {})) for _, p in merged]
                 if flags and all(f is True for f in flags):
                     level = "deployed"
                 elif any(f is None for f in flags):
@@ -441,6 +454,19 @@ def render(data: dict, snap: dict, res: dict) -> str:
     if not res["waiting"]:
         out.append("- нет")
     out.append("")
+    out.append("### Влито вне карты")
+    out.append("")
+    out.append("PR с кодом (не только docs/ и .md в корне), влитые в main после самой ранней проверки в эксплуатации и не привязанные ни к одному пункту. Они могли изменить проверенное: координатор привязывает их к пунктам (items.json или строка «Карта:»).")
+    out.append("")
+    um = snap.get("unmapped")
+    if um is None:
+        out.append("- нет данных")
+    for u in um or []:
+        areas = ", ".join(clean(a, 40) for a in u.get("areas", []))
+        out.append(f"- {link_pr(u['number'])}, влит {str(u.get('merged_at', ''))[:10]}: {areas}")
+    if um == []:
+        out.append("- нет")
+    out.append("")
     out.append("### Все пункты")
     out.append("")
     for b in data["blocks"]:
@@ -555,6 +581,7 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
         head_repo = ((p.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
         prs[str(p["number"])] = {"state": state, "draft": bool(p.get("draft")),
                                  "merge_sha": p.get("merge_commit_sha") if state == "merged" else None,
+                                 "merged_at": p.get("merged_at") if state == "merged" else None,
                                  "head_sha": (p.get("head") or {}).get("sha"), "fork": head_repo != own_repo}
         if state == "open":
             open_count += 1
@@ -643,7 +670,44 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
             if vsha and "v:" + vsha not in a:
                 a["v:" + vsha] = ancestor(gh, m, vsha)
     snap["ancestors"] = anc
+    snap["unmapped"] = unmapped_merges(data, gh, prs, marked)
     return snap
+
+
+def _is_doc(path: str) -> bool:
+    """Документ: docs/ или файл .md в корне (AGENTS.md, CLAUDE.md). Код и workflow документом не считаются."""
+    return path.startswith("docs/") or ("/" not in path and path.endswith(".md"))
+
+
+def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dict]:
+    """Влитые в main PR с кодом (не только docs/), которые не привязаны ни к одному пункту и влиты после
+    самой ранней проверки в эксплуатации. Такой код мог изменить проверенное, а отметка этого не видит:
+    координатор привязывает PR к пункту (и пункт теряет «проверено» до новой живой проверки)."""
+    linked = {n for it in all_items(data) for n in it.get("prs", [])} | {n for v in marked.values() for n in v}
+    shas = sorted({(it.get("manual") or {}).get("sha") for it in all_items(data)} - {None, ""})
+    dates = []
+    for sha in shas:
+        try:
+            dates.append(gh.get(f"commits/{sha}")["commit"]["committer"]["date"])
+        except (urllib.error.HTTPError, KeyError, TypeError):
+            continue
+    if not dates:
+        return []
+    since = min(dates)
+    out = []
+    for n, p in prs.items():
+        if p["state"] != "merged" or p.get("fork") or int(n) in linked or not p.get("merged_at") or p["merged_at"] <= since:
+            continue
+        try:
+            files = gh.pages(f"pulls/{n}/files", limit=3)
+        except urllib.error.HTTPError:
+            out.append({"number": int(n), "merged_at": p["merged_at"], "areas": ["нет данных"]})
+            continue
+        code = [f.get("filename", "") for f in files if not _is_doc(f.get("filename", ""))]
+        if code:
+            areas = sorted({c.split("/")[0] + ("/" if "/" in c else "") for c in code})
+            out.append({"number": int(n), "merged_at": p["merged_at"], "areas": areas})
+    return sorted(out, key=lambda x: x["number"])
 
 
 SYSUPDATE_APPLY_STEP = "Применить или проверить на сервере"

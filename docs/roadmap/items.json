@@ -7,7 +7,7 @@
       "title": "Инфраструктура и эксплуатация",
       "summary": "Сервер, выкаты с откатом, root-обновления без владельца, копии, мониторинг",
       "items": [
-        {"id": "B1.1", "title": "Сервер Beget, Caddy, HTTPS, DNS, брандмауэр", "gate": "first", "size": 2, "kind": "ops", "issues": [20], "prs": [25, 51, 61], "manual": {"level": "verified", "evidence": "server-verify 49247737427 (14.12.2026, релиз a462c74)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}},
+        {"id": "B1.1", "title": "Сервер Beget, Caddy, HTTPS, DNS, брандмауэр", "gate": "first", "size": 2, "kind": "ops", "issues": [20], "prs": [25, 51, 61, 154, 157, 158, 159, 161, 166, 251, 253, 255, 257], "manual": {"level": "verified", "evidence": "server-verify 49301179696 (14.12.2026 13:48 UTC, релиз 4a146b3)", "sha": "4a146b394b0e52243399e17f718376c293e6e66b"}},
         {"id": "B1.2", "title": "Выкат релизов: копия перед миграцией, проверка, откат, загрузка кусками", "gate": "first", "size": 2, "kind": "ci", "issues": [263], "prs": [51, 54, 79, 162, 272], "manual": {"level": "verified", "evidence": "deploy 49247411899 (14.12.2026, релиз a462c74, миграции до 0024)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}},
         {"id": "B1.3", "title": "Root-части сервера обновляются сами (подпись GitHub OIDC, снимок, откат)", "gate": "first", "size": 2, "kind": "ops", "issues": [], "prs": [168, 223, 247, 297, 300], "manual": {"level": "verified", "evidence": "sysupdate 48923757539 (12.12.2026, apply по push, 41849e9)", "sha": "41849e95b49199cae5d5b45664087865a6173d0a"}},
         {"id": "B1.4", "title": "Копии базы и файлов: ежедневно, шифрование, внешний контроль", "gate": "first", "size": 2, "kind": "ops", "issues": [18], "prs": [132, 269, 283, 291], "manual": {"level": "verified", "evidence": "backup-watch 49156256883 (13.12.2026, зеленый, релиз a462c74)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}},
@@ -15,8 +15,8 @@
         {"id": "B1.6", "title": "Копии: проверка восстановления боевой копии на сервере", "gate": "first", "size": 1, "kind": "ops", "issues": [], "prs": [305], "cap": {"level": "accepted", "reason": "таймер проверки восстановления на сервере выключен до решения владельца (решение 75, Issue #303)"}},
         {"id": "B1.7", "title": "Unit-файлы systemd и окно hold: исправления по приемкам", "gate": "first", "size": 0.5, "kind": "ops", "issues": [298, 301, 285], "prs": [304]},
         {"id": "B1.8", "title": "Мониторинг сервера каждые 5 минут с оповещением", "gate": "commercial", "size": 1, "kind": "ops", "issues": [7], "prs": []},
-        {"id": "B1.9", "title": "CI: тесты, e2e, проверка bootstrap, одна версия Node, проверка документов", "gate": "first", "size": 1, "kind": "ci", "issues": [218], "prs": [12, 213, 219, 262, 275]},
-        {"id": "B1.10", "title": "Живые проверки без входа (22 пункта) после каждого выката", "gate": "first", "size": 1, "kind": "ci", "issues": [], "prs": [282, 292], "manual": {"level": "verified", "evidence": "live-checks 49247733886 (14.12.2026, 22 из 22, релиз a462c74)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}, "note": "расширение проверками оплат: PR #293 (новый объем, в пункт не входит)"},
+        {"id": "B1.9", "title": "CI: тесты, e2e, проверка bootstrap, одна версия Node, проверка документов", "gate": "first", "size": 1, "kind": "ci", "issues": [218], "prs": [12, 213, 219, 262, 275, 215, 233]},
+        {"id": "B1.10", "title": "Живые проверки без входа (22 пункта) после каждого выката", "gate": "first", "size": 1, "kind": "ci", "issues": [], "prs": [282, 292], "manual": {"level": "verified", "evidence": "live-checks 49301175861 (14.12.2026 13:48 UTC, 22 из 22, релиз 4a146b3)", "sha": "4a146b394b0e52243399e17f718376c293e6e66b"}, "note": "расширение проверками оплат: PR #293 (новый объем, в пункт не входит)"},
         {"id": "B1.11", "title": "Живые проверки с входом владельца (Яндекс ID, почта, Telegram, роли)", "gate": "first", "size": 1, "kind": "owner", "issues": [264], "prs": [], "depends": ["B3.1", "B3.2"], "blocked": "владелец: около 30 минут личных входов по списку в Issue #264"}
       ]
     },
@@ -25,7 +25,7 @@
       "title": "Сайт echo-ai.tech и бесплатный аудит",
       "summary": "Лендинг, аудит сайта как приманка, справочник обновлений поиска",
       "items": [
-        {"id": "B2.1", "title": "Лендинг echo-ai.tech: как работаем, кейс, демо, контакт", "gate": "first", "size": 2, "kind": "app", "issues": [9], "prs": [46, 156, 167, 173, 175], "manual": {"level": "verified", "evidence": "live-checks 49247733886 (сайт и version.txt, релиз a462c74)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}},
+        {"id": "B2.1", "title": "Лендинг echo-ai.tech: как работаем, кейс, демо, контакт", "gate": "first", "size": 2, "kind": "app", "issues": [9], "prs": [46, 156, 167, 173, 175, 331], "manual": {"level": "verified", "evidence": "live-checks 49301175861 (сайт и version.txt, релиз 4a146b3 с PR #331)", "sha": "4a146b394b0e52243399e17f718376c293e6e66b"}},
         {"id": "B2.2", "title": "Тексты сайта утверждены владельцем, снят noindex", "gate": "commercial", "size": 0.5, "kind": "owner", "issues": [], "prs": [], "depends": ["B10.1"], "blocked": "владелец: утвердить тексты и кейс"},
         {"id": "B2.3", "title": "Бесплатный аудит: открытый API, очередь, лимиты, PDF, обход до 100 страниц, оценки SEO и GEO", "gate": "commercial", "size": 4, "kind": "app", "issues": [200], "prs": [169, 172, 176, 273], "manual": {"level": "verified", "evidence": "live-audit 49255723275 (14.12.2026, www.python.org: готово, 99 страниц; сервер на релизе a462c74)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}},
         {"id": "B2.4", "title": "Отчет аудита в кабинете клиента, PDF v2", "gate": "commercial", "size": 2, "kind": "app", "issues": [203, 284], "prs": [274, 286, 290, 324]},
@@ -55,7 +55,7 @@
       "title": "Кабинет клиента: бриф и подключения",
       "summary": "Мастер подключений, проба сайта, Яндекс, бриф, доступы к площадкам",
       "items": [
-        {"id": "B4.1", "title": "Мастер подключений и инструкции по движкам", "gate": "first", "size": 2, "kind": "app", "issues": [], "prs": [75, 76, 81, 134]},
+        {"id": "B4.1", "title": "Мастер подключений и инструкции по движкам", "gate": "first", "size": 2, "kind": "app", "issues": [], "prs": [75, 76, 81, 134, 164]},
         {"id": "B4.2", "title": "Проба сайта: движок, счетчик, sitemap, защита от SSRF", "gate": "first", "size": 1, "kind": "app", "issues": [104], "prs": [120], "note": "живая проверка только частичная: live-audit проходит пробу публичного сайта, но не экран мастера (нужен вход, #264)"},
         {"id": "B4.3", "title": "Подключение Яндекса: шифрованные токены, живость, плашка", "gate": "first", "size": 2, "kind": "app", "issues": [48, 111], "prs": [82, 135], "note": "включен ли таймер echo-token-health на сервере: нет данных (включает владелец, root-apply.sh --enable-token-health)"},
         {"id": "B4.4", "title": "Вебмастер: добавить сайт и подтвердить права по нажатию", "gate": "first", "size": 1, "kind": "app", "issues": [113, 194], "prs": [128, 209]},
@@ -82,7 +82,7 @@
         {"id": "B5.8", "title": "IndexNow: ключ, файл и пинг по публикации", "gate": "commercial", "size": 0.5, "kind": "app", "issues": [39], "prs": []},
         {"id": "B5.9", "title": "Недельный отчет клиенту: четыре слоя, нулевая точка, перенос ядра «Контур»", "gate": "commercial", "size": 4, "kind": "app", "issues": [318], "prs": [], "depends": ["B5.5", "B5.6"]},
         {"id": "B5.10", "title": "Страница «Данные по ключам»", "gate": "full", "size": 1.5, "kind": "app", "issues": [41], "prs": [], "depends": ["B5.5", "B5.6"]},
-        {"id": "B5.11", "title": "Search Console по желанию клиента через нашу техническую учетную запись", "gate": "full", "size": 1.5, "kind": "app", "issues": [], "prs": [], "depends": ["B5.9"]}
+        {"id": "B5.11", "title": "Google Search Console и GA4 клиента по желанию: подключение (только чтение), хранение доступа, сборщики в отчет", "gate": "commercial", "size": 3, "kind": "app", "issues": [332], "prs": [], "note": "решение владельца 14.12.2026 (PR #331); трансграничная передача данных: вопрос юристу (#16)"}
       ]
     },
     {

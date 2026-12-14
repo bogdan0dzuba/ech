@@ -389,12 +389,12 @@ class SiteMetric(Base):
 
 
 class SiteBaseline(Base):
-    """Исходный срез показателей сайта до первого изменения нашей стороной (Issue #377, решение 87).
+    """Исходный срез показателей сайта до первого изменения нашей стороной (Issue #377, решение 85).
 
     Один на клиента и адрес сайта (переезд на новый адрес начинает новый срез, прежний остается историей).
     Пока не запечатан (sealed_at пуст), в него добавляют наблюдения; после печати он неизменен.
     Не заменяет «Здоровье сайта» (site_metric держит только последнее значение): срез хранится отдельно и только
-    на добавление. Правила неизменности держит триггер в базе (миграция 0033), а не только код."""
+    на добавление. Правила неизменности держит триггер в базе (миграция 0032), а не только код."""
 
     __tablename__ = "site_baseline"
     __table_args__ = (
@@ -490,6 +490,9 @@ class Article(Base):
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    # статью сняли (в main `status: draft`): согласовать и опубликовать можно только после нового подтвержденного
+    # импорта (решение 84, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу

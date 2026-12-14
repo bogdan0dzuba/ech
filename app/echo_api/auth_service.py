@@ -269,7 +269,7 @@ MERGE_RULES = {
     "membership": OWNER_ONLY,
     "site": BLOCK,
     "site_metric": BLOCK,
-    # исходный срез показателей сайта (решение 87): доказательство «до», каскад при слиянии стер бы его
+    # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его
     "site_baseline": BLOCK,
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)

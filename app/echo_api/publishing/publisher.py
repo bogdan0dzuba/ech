@@ -315,7 +315,7 @@ class Publisher:
                        Publication.mode == "auto", Publication.channel.in_(list(adapters)),
                        or_(Publication.not_before.is_(None), Publication.not_before <= now),
                        Article.client_id == client_id, Article.status == "approved",
-                       Article.approved_sha256 == Article.content_sha256,
+                       Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)

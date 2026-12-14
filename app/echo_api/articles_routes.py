@@ -169,7 +169,10 @@ def _status(art: Article, site: Publication | None) -> str:
     """Статус для клиента из статуса статьи и строки публикации на сайт.
 
     draft в базе не бывает (статья появляется уже на согласовании). unknown (результат публикации не подтвержден)
-    показываем как failed: клиенту нужно внимание команды, а не обещание «вышло»."""
+    показываем как failed: клиенту нужно внимание команды, а не обещание «вышло». Снятая статья (`withdrawn_at`:
+    в main у нее `status: draft`) показывается как withdrawn: решить по ней нельзя, пока ее не вернет новый импорт."""
+    if art.withdrawn_at is not None:
+        return "withdrawn"
     if art.status != "approved":
         return art.status
     if site is None:
@@ -265,6 +268,8 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_found", 404)
     if body.content_sha256 != art.content_sha256:
         return _error("stale_version", 409)  # текст изменился, пока клиент читал: сначала открыть новую версию
+    if art.withdrawn_at is not None:
+        return _error("withdrawn", 409)  # статью сняли: решение возможно только после нового импорта (решение 84)
     moment = now()
     common = dict(user_id=cur.user.id, role="client", now=moment)
     if body.decision == "approve":
@@ -283,6 +288,8 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         db.refresh(art)
         if art.content_sha256 != body.content_sha256:  # импорт подменил текст между проверкой и записью
             return _error("stale_version", 409)
+        if art.withdrawn_at is not None:  # статью сняли между проверкой и записью
+            return _error("withdrawn", 409)
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)

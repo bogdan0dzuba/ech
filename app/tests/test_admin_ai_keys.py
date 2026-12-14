@@ -129,7 +129,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
               ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
               ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
-              # исходный срез показателей сайта: раздел «clients» (Issue #377, решение 87)
+              # исходный срез показателей сайта: раздел «clients» (Issue #377, решение 85)
               ("/api/admin/clients/{client_id}/baseline", "GET"), ("/api/admin/clients/{client_id}/baseline", "POST"),
               ("/api/admin/clients/{client_id}/baseline/control", "PUT"),
               ("/api/admin/clients/{client_id}/baseline/items", "POST"),

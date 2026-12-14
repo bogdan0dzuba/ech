@@ -25,7 +25,7 @@ if printf '%s' "$h" | grep -Eq '"status" *: *"ok"' && [[ -n "$ver" && "$ver" == 
 else va=${ver:0:7}; vs=${site_ver:0:7}; row "0.1 /health и версия релиза" "не прошло" "api=${va:-нет} сайт=${vs:-нет}"; fi
 
 # 1.1 без сессии данные не отдаются (кабинет и админка): только 401/403 и пустые тела
-for path in /api/me /api/articles /api/brief /api/admin/clients /api/admin/admins /api/admin/audit /api/admin/finance /api/publishing; do
+for path in /api/me /api/articles /api/brief /api/admin/clients /api/admin/admins /api/admin/audit /api/admin/finance /api/admin/finance/clients /api/admin/finance/reconciliation /api/publishing; do
   c=$(code "$API$path"); b=$(body "$API$path" | head -c 300)
   if [[ "$c" == 401 || "$c" == 403 ]]; then
     if printf '%s' "$b" | grep -Eqi '@|token|secret|password|login"'; then row "1.x $path без сессии" "не прошло" "код $c, в теле похоже на данные"
@@ -35,7 +35,7 @@ for path in /api/me /api/articles /api/brief /api/admin/clients /api/admin/admin
 done
 
 # 1.5 чужой Origin на изменяющий запрос: только 403 (его отдает защита Origin до проверки входа; 401 означает, что защиты нет)
-for path in /auth/logout /auth/yandex/start /api/admin/clients/1/publishing/pause; do
+for path in /auth/logout /auth/yandex/start /api/admin/clients/1/publishing/pause /api/admin/finance/clients/1/payments; do
   c=$(code -X POST -H 'Origin: https://evil.example' -H 'Content-Type: application/json' "$API$path")
   if [[ "$c" == 403 ]]; then row "1.5 POST $path с чужим Origin" "прошло" "код 403"; else row "1.5 POST $path с чужим Origin" "не прошло" "код $c, ожидалось 403"; fi
 done

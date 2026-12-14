@@ -102,7 +102,7 @@ jobs:
           # статьи клиентов для импорта в базу (echo-ctl content-import, Issue #226): только файлы статей и вариантов
           mkdir release/content
           # шаблон имен тот же, что в check_content_tree (ops/echo-ctl): иначе один лишний файл остановит импорт всех клиентов.
-          # Только публичные клиенты (PUBLIC_CLIENTS в scripts/check_public_content.py, решение 84): релиз уходит артефактом
+          # Только публичные клиенты (PUBLIC_CLIENTS в scripts/check_public_content.py, решение 83): релиз уходит артефактом
           # публичного репозитория, статьи внешних клиентов доставляются отдельно из закрытого репозитория (Issue #348)
           find content -type f -regextype posix-extended -regex 'content/(echo-ai)/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md' -print0 | xargs -0 -r cp --parents -t release
           test -z "$(find release/content -type l -print -quit)"

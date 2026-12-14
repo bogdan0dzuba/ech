@@ -483,7 +483,7 @@ class Config(Base):
 
 
 class ExternalRepo(Base):
-    """Закрытый репозиторий содержимого клиентов (решение 84): скрипт и пороги из ech, content/ и git из другого корня."""
+    """Закрытый репозиторий содержимого клиентов (решение 83): скрипт и пороги из ech, content/ и git из другого корня."""
 
     def git(self, *args):
         ca.subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True,

@@ -43,12 +43,19 @@ SUBUID_FILE=/etc/subuid
 SUBGID_FILE=/etc/subgid
 NSSWITCH_FILE=/etc/nsswitch.conf
 # Статьи внешних клиентов из закрытого репозитория ech-content (решение 85, Issue 348): каталоги $EXT/<коммит> пишет echo-deploy
-# (workflow content-deliver.yml), root их содержимому не доверяет (тот же snapshot_content, что у релиза).
+# (workflow content-deliver.yml), root их содержимому не доверяет (тот же snapshot_content, что у релиза). Каталог $EXT: владелец
+# echo-deploy, группа CONTENT_ID (число без записи в group), 2750: читает только идентификатор копирования (его основная группа),
+# прочие локальные пользователи (caddy, postgres, служба API) не проходят даже по известному из журнала SHA; setgid передает группу
+# новым каталогам и файлам echo-deploy. Это защита от соседей по серверу, не от echo-deploy (он пишет текст и так).
 EXT=$ROOT/content-ext
 EXT_OWNER=echo-deploy
 # Публичные клиенты: их статьи приходят только релизом кода (content-import), остальные только из ech-content (content-import-ext).
 # Тот же список, что PUBLIC_CLIENTS в scripts/check_public_content.py (сверяет scripts/test_content_ext_pack.py).
 PUBLIC_CLIENTS="echo-ai"
+# Пределы состава: релиз несет статьи одного коммита ech, а каталог ech-content всю историю всех внешних клиентов (импорт ничего не
+# удаляет, поэтому возить надо все: правка старой статьи тоже доставляется). Такие же пределы в scripts/content_ext_pack.py.
+CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
+EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -101,10 +108,10 @@ snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
 # не доверяет: копирование делает НЕПРИВИЛЕГИРОВАННЫЙ числовой идентификатор (CONTENT_ID, без учетной записи) в закрытый каталог (подмена content ссылкой на
 # каталог root ничего не отдаст: у этого идентификатора нет прав), состав проверяется уже в копии, и только после проверки копия
 # переходит root и открывается для чтения пользователю echo. Допустимо: каталоги и обычные файлы *.md по шаблону имен
-# (тот же, что в deploy.yml, find -regex), без ссылок и жестких ссылок, не больше 5000 файлов, 1 МБ на файл и 50 МБ всего.
+# (тот же, что в deploy.yml, find -regex), без ссылок и жестких ссылок, не больше CT_MAX_ENTRIES записей (файлы и каталоги), 1 МБ на файл и CT_MAX_BYTES всего (du -sb).
 # Доверие к тексту равно доверию к каналу echo-deploy; происхождение (релиз равен вершине main) проверяет workflow.
-check_content_tree() {  # check_content_tree DIR
-  local d=$1 t rel n=0 size
+check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES (записи find: файлы и каталоги) и CT_MAX_BYTES (du -sb)
+  local d=$1 t rel n=0 size max_n=${CT_MAX_ENTRIES:-5000} max_b=${CT_MAX_BYTES:-52428800}
   [[ -d $d && ! -L $d ]] || die "в релизе нет каталога content"
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
@@ -114,11 +121,11 @@ check_content_tree() {  # check_content_tree DIR
       *) die "content: ссылка или не обычный файл: $rel" ;;
     esac
   done < <(find "$d" -mindepth 1 -printf '%y %P\0')
-  [[ $n -le 5000 ]] || die "content: больше 5000 файлов"
+  [[ $n -le $max_n ]] || die "content: больше $max_n файлов и каталогов"
   [[ -z "$(find "$d" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
   [[ -z "$(find "$d" -type f -links +1 -print -quit)" ]] || die "content: жесткая ссылка"
   size=$(du -sb "$d" | cut -f1)
-  [[ "$size" =~ ^[0-9]+$ && $size -le 52428800 ]] || die "content: больше 50 МБ"
+  [[ "$size" =~ ^[0-9]+$ && $size -le $max_b ]] || die "content: больше $max_b байт"
 }
 id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись или группа с таким uid/gid ИЛИ с таким ИМЕНЕМ (setpriv ищет имя раньше номера)
   local db
@@ -227,13 +234,14 @@ ext_marker_write() {  # ext_marker_write SHA CT MISSING RC; запись цел�
   mv -T -- "$t" "$f" || { rm -f -- "$t"; return 1; }
 }
 content_ext_prepare() {  # каталог $EXT для echo-deploy (один раз; существующий молча не меняется) и строка отметки для workflow
-  local m s c n r
+  local m s c n r cu
+  cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
-    install -d -m 0711 -o "$EXT_OWNER" -g root "$EXT" || die "не удалось создать $EXT"
-    log "создан: $EXT ($EXT_OWNER, 0711: идентификатор копирования проходит к каталогу коммита, список не видит)"
+    install -d -m 2750 -o "$EXT_OWNER" -g "$cu" "$EXT" || die "не удалось создать $EXT"
+    log "создан: $EXT ($EXT_OWNER, группа $cu, 2750: читает только идентификатор копирования)"
   fi
-  [[ -d $EXT && ! -L $EXT && "$(stat -c '%U %a' "$EXT")" == "$EXT_OWNER 711" ]] \
-    || die "$EXT: не каталог, ссылка или владелец и права не $EXT_OWNER 0711 (права молча не меняются: проверьте, кто их изменил)"
+  [[ -d $EXT && ! -L $EXT && "$(stat -c '%U %g %a' "$EXT")" == "$EXT_OWNER $cu 2750" ]] \
+    || die "$EXT: не каталог, ссылка или владелец, группа и права не $EXT_OWNER $cu 2750 (права молча не меняются: проверьте, кто их изменил)"
   m=$(ext_marker)
   if [[ -n $m ]]; then read -r s c n r <<< "$m"; printf 'content-ext=%s ct=%s missing=%s rc=%s\n' "$s" "$c" "$n" "$r"; else echo "content-ext=нет"; fi
 }
@@ -264,7 +272,8 @@ content_import_ext() {  # content_import_ext SHA CT
   log "content-import-ext $sha: снимок и проверка состава (подробности только в журнале сервера)"
   # Подоболочка отдельной командой с set -e внутри (не в составе || или &&, где errexit гасится); ее stderr только в журнал сервера.
   set +e
-  ( set -e; snapshot_content "$src/content" "$work/content"; content_clients_check "$work/content" ext ) 2>>"$LOG"
+  ( set -e; CT_MAX_ENTRIES=$EXT_MAX_ENTRIES CT_MAX_BYTES=$EXT_MAX_BYTES
+    snapshot_content "$src/content" "$work/content"; content_clients_check "$work/content" ext ) 2>>"$LOG"
   rc=$?
   set -e
   (( rc == 0 )) || die "content-import-ext $sha: снимок или проверка состава не прошли (причина только в журнале сервера $LOG)"

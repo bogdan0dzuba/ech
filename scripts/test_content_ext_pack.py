@@ -68,6 +68,31 @@ class Pack(unittest.TestCase):
         for n in self.names():  # тот же шаблон, что проверяет сервер
             self.assertRegex(n[len("content/"):], SERVER_RE)
 
+    def test_name_with_trailing_newline_is_skipped(self):
+        # в Python `$` совпадает перед последним \n, сервер (bash =~) такое имя отвергает и останавливает весь каталог
+        write(self.root, "content/kuhni/2026-12/02-bad.md\n")
+        write(self.root, "content/kuhni/2026-12/Плохое.md")
+        r = run(self.root, self.out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.names()), 3)
+        self.assertTrue(all("\n" not in n for n in self.names()))
+        self.assertIn("пропущено .md не по шаблону: 2", r.stdout)
+
+    def test_limits_count_directories_like_server(self):
+        import contextlib
+        old = pack.MAX_ENTRIES
+        try:
+            pack.MAX_ENTRIES = 3 + 4   # 3 файла и 5 каталогов (kuhni, kuhni/2026-12, kuhni/2026-12/channels, okna, okna/2027-01)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(pack.main(["p", str(self.root), str(self.out), CT]), 1)
+            pack.MAX_ENTRIES = 3 + 5
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(pack.main(["p", str(self.root), str(self.out), CT]), 0)
+        finally:
+            pack.MAX_ENTRIES = old
+        self.assertEqual(pack.entries(["content/a/2026-12/x.md", "content/a/2026-12/channels/y.md"]),
+                         ["content/a", "content/a/2026-12", "content/a/2026-12/channels"])
+
     def test_symlinks_are_not_followed(self):
         secret = Path(self.tmp.name) / "secret.md"
         secret.write_text("СЕКРЕТ РАННЕРА", encoding="utf-8")
@@ -89,7 +114,7 @@ class Pack(unittest.TestCase):
     def test_output_has_counts_only(self):
         r = run(self.root, self.out)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertRegex(r.stdout, r"^файлов: 3, байт: [0-9]+\n$")
+        self.assertRegex(r.stdout, r"^файлов: 3, байт: [0-9]+, пропущено \.md не по шаблону: 0\n$")
         self.assertEqual(r.stderr, "")
 
     def test_deterministic_and_normalized(self):
@@ -152,6 +177,14 @@ class Boundary(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(set(m.group(1).split()), set(cpc.PUBLIC_CLIENTS))
         self.assertIs(pack.PUBLIC_CLIENTS, cpc.PUBLIC_CLIENTS)
+
+    def test_limits_same_as_server_ext(self):
+        ctl = ECHO_CTL.read_text(encoding="utf-8")
+        m = re.search(r"^EXT_MAX_ENTRIES=([0-9]+) EXT_MAX_BYTES=([0-9]+)$", ctl, re.M)
+        self.assertIsNotNone(m)
+        self.assertEqual((int(m.group(1)), int(m.group(2))), (pack.MAX_ENTRIES, pack.MAX_TOTAL))
+        self.assertIn("-size +1024k", ctl)
+        self.assertEqual(pack.MAX_FILE, 1024 * 1024)
 
     def test_same_file_pattern_as_server(self):
         ctl = ECHO_CTL.read_text(encoding="utf-8")

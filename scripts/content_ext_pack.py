@@ -7,7 +7,9 @@
 Отбор тот же, что у deploy.yml и check_content_tree (ops/echo-ctl): обычные файлы
 content/<клиент>/<ГГГГ-ММ>[/channels]/<имя>.md, без ссылок (ни сам файл, ни каталог на пути), и только клиенты не из
 PUBLIC_CLIENTS (scripts/check_public_content.py): публичного клиента импортирует релиз кода. Пределы те же, что проверяет
-сервер: не больше 5000 файлов, 1 МБ на файл и 50 МБ всего (иначе сервер откажет целиком, лучше понятный отказ здесь).
+сервер для ech-content (EXT_MAX_ENTRIES и EXT_MAX_BYTES в ops/echo-ctl): записей (файлы и каталоги, как считает find) не
+больше 50000, 1 МБ на файл, всего не больше 250 МБ с учетом каталогов (du -sb), иначе сервер откажет целиком всем клиентам.
+Имя сверяется целиком (fullmatch): в Python `$` совпадает и перед последним переводом строки, а сервер такой файл отвергает.
 Архив детерминированный: порядок имен, время, владелец и права фиксированы, gzip без времени.
 
 Запуск: python3 -I scripts/content_ext_pack.py КОРЕНЬ_ECH_CONTENT АРХИВ.tgz ВРЕМЯ_КОММИТА
@@ -29,30 +31,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  один список публичных клиентов на весь репозиторий
 
 FILE_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$")
-MAX_FILES = 5000
-MAX_FILE = 1024 * 1024
-MAX_TOTAL = 50 * 1024 * 1024
+MAX_ENTRIES = 50000          # EXT_MAX_ENTRIES в ops/echo-ctl
+MAX_FILE = 1024 * 1024       # check_content_tree: -size +1024k
+MAX_TOTAL = 262144000        # EXT_MAX_BYTES в ops/echo-ctl
+DIR_BYTES = 4096             # du -sb считает и каталоги (ext4: 4096 на каталог), с запасом
 
 
-def select(root: Path) -> list[str]:
-    """Пути файлов для архива (относительно корня, через /), по порядку имен. Ссылки не идут: os.walk не заходит в
-    каталоги-ссылки, а файл проверяется lstat."""
-    out = []
+def select(root: Path) -> tuple[list[str], int]:
+    """Пути файлов для архива (относительно корня, через /), по порядку имен, и число пропущенных .md внешних клиентов
+    (имя не по шаблону). Ссылки не идут: os.walk не заходит в каталоги-ссылки, а файл проверяется lstat."""
+    out, skipped = [], 0
     base = root / "content"
     if not base.is_dir() or base.is_symlink():
-        return out
+        return out, skipped
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
         for name in filenames:
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
-            m = FILE_RE.match(rel)
-            if not m or m.group(1) in PUBLIC_CLIENTS:
+            m = FILE_RE.fullmatch(rel)
+            if m and m.group(1) in PUBLIC_CLIENTS:
+                continue
+            if not m:
+                parts = rel.split("/")
+                if ".md" in parts[-1] and len(parts) >= 4 and parts[1] not in PUBLIC_CLIENTS:
+                    skipped += 1  # файл в каталоге месяца, но имя сервер не примет: видно в журнале числом (бриф и цены не в счет)
                 continue
             if not stat.S_ISREG(os.lstat(full).st_mode):
                 continue
             out.append(rel)
-    return sorted(out)
+    return sorted(out), skipped
+
+
+def entries(files: list[str]) -> list[str]:
+    """Каталоги внутри content/, которые увидит сервер (find -mindepth 1 под content)."""
+    return sorted({"/".join(f.split("/")[:i]) for f in files for i in range(2, f.count("/") + 1)})
 
 
 def build(root: Path, files: list[str], mtime: int) -> bytes:
@@ -80,13 +93,15 @@ def main(argv: list[str]) -> int:
         print("вызов: content_ext_pack.py КОРЕНЬ АРХИВ.tgz ВРЕМЯ_КОММИТА", file=sys.stderr)
         return 2
     root, out, mtime = Path(argv[1]), Path(argv[2]), int(argv[3])
-    files = select(root)
+    files, skipped = select(root)
     sizes = [os.lstat(root / f).st_size for f in files]
-    if len(files) > MAX_FILES or any(s > MAX_FILE for s in sizes) or sum(sizes) > MAX_TOTAL:
-        print(f"предел превышен: файлов {len(files)} (не больше {MAX_FILES}), больших файлов "
-              f"{sum(s > MAX_FILE for s in sizes)} (не больше 1 МБ каждый), байт {sum(sizes)} (не больше 50 МБ)", file=sys.stderr)
+    dirs = entries(files)
+    n, total = len(files) + len(dirs), sum(sizes) + DIR_BYTES * (len(dirs) + 1)
+    if n > MAX_ENTRIES or any(s > MAX_FILE for s in sizes) or total > MAX_TOTAL:
+        print(f"предел превышен: записей {n} (не больше {MAX_ENTRIES}), больших файлов {sum(s > MAX_FILE for s in sizes)} "
+              f"(не больше 1 МБ каждый), байт с каталогами {total} (не больше {MAX_TOTAL})", file=sys.stderr)
         return 1
-    print(f"файлов: {len(files)}, байт: {sum(sizes)}")
+    print(f"файлов: {len(files)}, байт: {sum(sizes)}, пропущено .md не по шаблону: {skipped}")
     if files:
         out.write_bytes(build(root, files, mtime))
     return 0

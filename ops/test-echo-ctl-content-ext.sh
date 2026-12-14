@@ -16,6 +16,8 @@ STATE=$T/state
 ROOT=$T/opt; VENVS=$T/venvs; EXT=$ROOT/content-ext; EXT_OWNER=nobody
 CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 PUBLIC_CLIENTS=$(sed -n 's/^PUBLIC_CLIENTS="\([a-z0-9 -]*\)".*/\1/p' "$here/echo-ctl")
+eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here/echo-ctl")"
+[[ -n ${EXT_MAX_ENTRIES:-} && -n ${CT_MAX_ENTRIES:-} ]] || fail "в echo-ctl нет пределов"
 [[ "$PUBLIC_CLIENTS" == echo-ai ]] || fail "PUBLIC_CLIENTS в echo-ctl: «$PUBLIC_CLIENTS»"
 [[ "$(sed -n 's/^EXT=//p;s/^EXT_OWNER=//p' "$here/echo-ctl" | tr '\n' ' ')" == '$ROOT/content-ext echo-deploy ' ]] || fail "EXT и EXT_OWNER в echo-ctl не /opt/echo/content-ext и echo-deploy"
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
@@ -68,13 +70,16 @@ echo "OK: отметка"
 mkdir -p "$ROOT"
 out=$( ( set -e; content_ext_prepare ) 2>/dev/null ) || fail "prepare не прошел"
 [[ "$out" == "content-ext=нет" ]] || fail "prepare без отметки: $out"
-[[ "$(stat -c '%U %a' "$EXT")" == "nobody 711" ]] || fail "права каталога: $(stat -c '%U %a' "$EXT")"
+[[ "$(stat -c '%U %g %a' "$EXT")" == "nobody $CONTENT_ID 2750" ]] || fail "права каталога: $(stat -c '%U %g %a' "$EXT")"
 ext_marker_write "$A" 1700000000 1 0
 [[ "$( ( set -e; content_ext_prepare ) 2>/dev/null )" == "content-ext=$A ct=1700000000 missing=1 rc=0" ]] || fail "prepare не печатает отметку"
 rm -f "$STATE/content-ext-imported"
-chmod 0755 "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "каталог 0755 принят"
-[[ "$(stat -c %a "$EXT")" == 755 ]] || fail "права изменены молча"; chmod 0711 "$EXT"
-chown root "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "чужой владелец принят"; chown nobody "$EXT"
+chmod 2755 "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "каталог 2755 принят"
+[[ "$(stat -c %a "$EXT")" == 2755 ]] || fail "права изменены молча"; chmod 2750 "$EXT"
+chown root "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "чужой владелец принят"; chown nobody "$EXT"; chmod 2750 "$EXT"
+chgrp 0 "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "чужая группа принята"; chgrp "$CONTENT_ID" "$EXT"; chmod 2750 "$EXT"
+# занятый идентификатор копирования: каталог не создается и не принимается
+( content_id() { die "занят"; }; set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "prepare прошел при занятом идентификаторе"
 mv "$EXT" "$T/ext-real"; ln -s "$T/ext-real" "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "ссылка вместо каталога принята"
 rm "$EXT"; mv "$T/ext-real" "$EXT"
 echo "OK: prepare"
@@ -97,14 +102,18 @@ run_py_as_echo() {  # подставной python: alembic на head; импор
   printf '%s\n' "$PY_SUMMARY"
   return "$PY_RC"
 }
-mkext() {  # mkext SHA [КЛИЕНТ...]: каталог коммита, как его кладет workflow (echo-deploy, a+rX)
-  local s=$1 c; shift; rm -rf "${EXT:?}/$s"
-  for c in "${@:-kuhni}"; do
-    mkdir -p "$EXT/$s/content/$c/2026-12/channels"
-    printf -- '---\ntitle: x\n---\nтекст\n' > "$EXT/$s/content/$c/2026-12/01-kak-vybrat.md"
-    printf -- '---\narticle: 01-kak-vybrat\n---\nx\n' > "$EXT/$s/content/$c/2026-12/channels/01-kak-vybrat.tg.md"
-  done
-  chown -R nobody "$EXT/$s"; chmod -R a+rX "$EXT/$s"
+mkext() {  # mkext SHA [КЛИЕНТ...]: каталог коммита, как его кладет workflow: от echo-deploy (здесь nobody), umask 027, группу дает setgid.
+  # Как в workflow: сначала все файлы (tar), потом chmod -R. chmod от не члена группы снимает setgid с каталогов, поэтому файлы после него
+  # получили бы основную группу echo-deploy: это не открывает их соседям (o-rwx, каталог 2750), но копирование откажет. EXTRA: сколько еще файлов.
+  local s=$1; shift; rm -rf "${EXT:?}/$s"
+  runuser -u nobody -- /bin/bash -c 'umask 027; set -e; d=$1/$2; n=$3; shift 3
+    for c in "${@:-kuhni}"; do
+      mkdir -p "$d/content/$c/2026-12/channels"
+      printf -- "---\ntitle: x\n---\nтекст\n" > "$d/content/$c/2026-12/01-kak-vybrat.md"
+      printf -- "---\narticle: 01-kak-vybrat\n---\nx\n" > "$d/content/$c/2026-12/channels/01-kak-vybrat.tg.md"
+    done
+    for ((i = 1; i <= n; i++)); do : > "$d/content/${1:-kuhni}/2026-12/$(printf %05d "$i")-x.md"; done
+    chmod -R u+rwX,g+rX,g-w,o-rwx "$d"' _ "$EXT" "$s" "${EXTRA:-0}" "$@"
 }
 run() {  # run SHA CT: вызов отдельной командой (errexit как в echo-ctl), stdout и stderr раздельно, код в $rc
   : > "$T/py-calls"; set +e
@@ -149,7 +158,7 @@ mkext "$C" kuhni echo-ai; : > "$LOG"; run "$C" "$now"
 [[ $rc != 0 && ! -s $T/py-calls ]] || fail "публичный клиент из ech-content импортирован"
 noleak "публичный клиент"; grep -q 'публичный клиент echo-ai' "$LOG" || fail "причина отказа не в журнале сервера"
 # недопустимый файл (имя клиента в пути) и ссылка: отказ, путь только в журнале сервера
-mkext "$C"; : > "$EXT/$C/content/kuhni/2026-12/bad name.md"; : > "$LOG"; run "$C" "$now"
+mkext "$C"; runuser -u nobody -- touch "$EXT/$C/content/kuhni/2026-12/bad name.md"; : > "$LOG"; run "$C" "$now"
 [[ $rc != 0 && ! -s $T/py-calls ]] || fail "недопустимый файл принят"
 noleak "недопустимый файл"; grep -qF 'kuhni/2026-12/bad name.md' "$LOG" || fail "путь недопустимого файла не в журнале сервера"
 mkext "$C"; ln -s /etc/hostname "$EXT/$C/content/kuhni/2026-12/02-x.md"; run "$C" "$now"
@@ -181,5 +190,35 @@ run "$C" "$now"; [[ $rc == 0 ]] || fail "после восстановления
 # диспетчер: число аргументов
 grep -A2 '^  content-import-ext)' "$here/echo-ctl" | grep -q '\[\[ \$# -eq 3 \]\]' || fail "content-import-ext не проверяет число аргументов"
 grep -A2 '^  content-ext-prepare)' "$here/echo-ctl" | grep -q '\[\[ \$# -eq 1 \]\]' || fail "content-ext-prepare не проверяет число аргументов"
+# распаковка тем же порядком, что в workflow (umask 027, tar -xzf от echo-deploy, затем chmod -R, mv -T): все файлы получают группу
+# каталога, соседям не видны, импорт проходит
+mkdir -p "$T/src/content/kuhni/2026-12/channels"; printf 'x\n' > "$T/src/content/kuhni/2026-12/01-kak-vybrat.md"
+printf 'x\n' > "$T/src/content/kuhni/2026-12/channels/01-kak-vybrat.tg.md"
+tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$T/src.tgz" -C "$T/src" content; chmod 644 "$T/src.tgz"
+rm -rf "${EXT:?}/$B"
+runuser -u nobody -- /bin/bash -c 'set -e; umask 027; d=$1; mkdir "$d.tmp"; tar -xzf "$2" -C "$d.tmp" 2>/dev/null; test -d "$d.tmp/content"
+  chmod -R u+rwX,g+rX,g-w,o-rwx "$d.tmp"; mv -T "$d.tmp" "$d"' _ "$EXT/$B" "$T/src.tgz"
+[[ -z "$(find "$EXT/$B" ! -gid "$CONTENT_ID" -print -quit)" ]] || fail "после распаковки tar не все файлы в группе каталога: $(find "$EXT/$B" ! -gid "$CONTENT_ID" | head -3)"
+! runuser -u daemon -- cat "$EXT/$B/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний читает распакованную статью"
+run "$B" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "распакованный как в workflow каталог не импортирован"; }
+grep -q 'channels/01-kak-vybrat.tg.md' "$T/py-calls" || fail "вариант из распакованного архива не попал в снимок"
+grep -q 'chmod -R u+rwX,g+rX,g-w,o-rwx \$d.tmp' "$here/../.github/workflows/content-deliver.yml" || fail "workflow распаковывает не так, как проверено здесь"
+grep -q 'set -e; umask 027;' "$here/../.github/workflows/content-deliver.yml" || fail "workflow распаковывает без umask 027"
+# соседи по серверу (любой локальный пользователь, кроме echo-deploy и идентификатора копирования) статьи не читают даже по известному SHA
+mkext "$A"
+! runuser -u daemon -- cat "$EXT/$A/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний пользователь читает статью по SHA"
+! runuser -u daemon -- ls "$EXT/$A" >/dev/null 2>&1 || fail "посторонний пользователь видит каталог коммита"
+as_content cat "$EXT/$A/content/kuhni/2026-12/channels/01-kak-vybrat.tg.md" >/dev/null || fail "идентификатор копирования не читает статью"
+[[ -z "$(find "$EXT/$A" ! -gid "$CONTENT_ID" -print -quit)" ]] || fail "не все файлы получили группу каталога (setgid)"
+# файл с основной группой echo-deploy (создан после снятия setgid) соседям тоже не виден, а копирование честно отказывает
+runuser -u nobody -- /bin/bash -c 'umask 027; : > "$1/03-late.md"' _ "$EXT/$A/content/kuhni/2026-12"
+! runuser -u daemon -- cat "$EXT/$A/content/kuhni/2026-12/03-late.md" >/dev/null 2>&1 || fail "посторонний читает файл без группы каталога"
+run "$A" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "нечитаемый файл молча пропущен"; noleak "нечитаемый файл"
+# пределы ech-content шире пределов релиза (вся история всех клиентов): 5100 записей проходят, а пределы релиза нет
+EXTRA=5100 mkext "$C"
+run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "5100 файлов ech-content отвергнуты"; }
+( set -e; check_content_tree "$EXT/$C/content" ) >/dev/null 2>&1 && fail "пределы релиза приняли 5100 файлов"
+[[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 262144000" ]] || fail "пределы ech-content в echo-ctl"
+[[ "$(sed -n 's/^CT_MAX_ENTRIES=\([0-9]*\) CT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "5000 52428800" ]] || fail "пределы релиза в echo-ctl изменились"
 echo "OK: content-import-ext"
 echo "echo-ctl content-ext: все проверки прошли"

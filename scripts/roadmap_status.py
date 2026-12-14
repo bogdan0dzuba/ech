@@ -587,7 +587,7 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
             open_count += 1
         if head_repo != own_repo or base != "main" or state == "closed":
             continue  # разметку «Карта:» принимаем только у PR этого репозитория в main
-        for m in MARK.finditer(p.get("body") or ""):
+        for m in MARK.finditer(visible_text(p.get("body") or "")):
             for iid in re.split(r"\s*,\s*", m.group(1).strip()):
                 if iid in item_ids and p["number"] not in marked.setdefault(iid, []):
                     marked[iid].append(p["number"])
@@ -674,12 +674,18 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
     return snap
 
 
+def visible_text(body: str) -> str:
+    """Текст описания без HTML-комментариев и блоков кода: разметка «Карта:» должна быть видна читателю PR."""
+    body = re.sub(r"<!--.*?(-->|$)", "", body, flags=re.S)
+    return re.sub(r"(?ms)^\s*(```|~~~).*?(^\s*\1|\Z)", "", body)
+
+
 def _is_doc(path: str) -> bool:
     """Документ: docs/ или файл .md в корне (AGENTS.md, CLAUDE.md). Код и workflow документом не считаются."""
     return path.startswith("docs/") or ("/" not in path and path.endswith(".md"))
 
 
-def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dict]:
+def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dict] | None:
     """Влитые в main PR с кодом (не только docs/), которые не привязаны ни к одному пункту и влиты после
     самой ранней проверки в эксплуатации. Такой код мог изменить проверенное, а отметка этого не видит:
     координатор привязывает PR к пункту (и пункт теряет «проверено» до новой живой проверки)."""
@@ -691,15 +697,18 @@ def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dic
             dates.append(gh.get(f"commits/{sha}")["commit"]["committer"]["date"])
         except (urllib.error.HTTPError, KeyError, TypeError):
             continue
-    if not dates:
-        return []
+    if not shas:
+        return []  # проверок в эксплуатации нет: сравнивать не с чем
+    if len(dates) < len(shas):
+        return None  # дата хотя бы одной проверки неизвестна: «нет данных», а не «нет»
     since = min(dates)
     out = []
     for n, p in prs.items():
-        if p["state"] != "merged" or p.get("fork") or int(n) in linked or not p.get("merged_at") or p["merged_at"] <= since:
+        # PR из форка тоже показывается: его разметку «Карта:» не принимаем, а код в main он меняет
+        if p["state"] != "merged" or int(n) in linked or not p.get("merged_at") or p["merged_at"] <= since:
             continue
         try:
-            files = gh.pages(f"pulls/{n}/files", limit=3)
+            files = gh.pages(f"pulls/{n}/files", limit=30)  # предел API 3000 файлов
         except urllib.error.HTTPError:
             out.append({"number": int(n), "merged_at": p["merged_at"], "areas": ["нет данных"]})
             continue

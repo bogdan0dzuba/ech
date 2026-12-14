@@ -380,6 +380,25 @@ class Collect(unittest.TestCase):
         self.assertEqual(s["unmapped"], [{"number": 331, "merged_at": "2026-12-14T13:00:00Z", "areas": ["site/"]}])
         self.assertIn("#331", R.render(d, s, R.compute(d, s)))
 
+    def test_unmapped_unknown_when_verification_date_unreadable(self):
+        man = {"level": "verified", "evidence": "запуск", "sha": SHA_A}
+        gh = FakeGH([pr(331, state="closed", merged_at="2026-12-14T13:00:00Z", sha=SHA_B)])
+        d = data(item("B1.1", manual=man))
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None
+        try:
+            s = R.collect(d, gh, None, "x")
+        finally:
+            R.fetch_health = orig
+        self.assertIsNone(s["unmapped"])
+        self.assertIn("Влито вне карты\n\nPR", R.render(d, s, R.compute(d, s)))
+        self.assertIn("- нет данных", R.render(d, s, R.compute(d, s)))
+
+    def test_hidden_mark_in_comment_or_code_block_ignored(self):
+        body = "<!--\nКарта: B1.1\n-->\n```\nКарта: B1.1\n```\nКарта: B1.2"
+        s, _ = self.run_collect([pr(9, body=body)])
+        self.assertEqual(s["marked"], {"B1.2": [9]})
+
     def test_token_never_sent_to_absolute_url(self):
         with self.assertRaises(ValueError):
             R.GitHub("o/r", "t").get("https://evil.example/x")

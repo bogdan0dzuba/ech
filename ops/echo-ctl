@@ -283,7 +283,7 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
   else rm -f -- "$PUB_TMP"; die "publisher.env появился во время записи, не перезаписан"; fi
 }
 
-blog_export() {  # blog_export SLUG: выгрузка блога клиента для доставки (Issue #323, решение 78). Читает базу от пользователя echo, ничего не меняет.
+blog_export() {  # blog_export SLUG: выгрузка блога клиента для доставки (Issue #323, решение 86). Читает базу от пользователя echo, ничего не меняет.
   local slug=$1 cur api vid heads work rc=0 line
   [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "неверный slug клиента"
   # Только текущий релиз: выгрузку читает код, который сейчас работает с базой.

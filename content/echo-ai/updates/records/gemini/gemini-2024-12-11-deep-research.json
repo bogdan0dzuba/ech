@@ -4,7 +4,7 @@
   "category": "ai_search",
   "event_date": "2024-12-11",
   "end_date": null,
-  "status": "rolling_out",
+  "status": "published",
   "scope": "availability_varies",
   "importance": "major",
   "title": "Google представила Deep Research в приложении Gemini",
@@ -16,7 +16,8 @@
   "guide_id": "ai-visibility",
   "source_url": "https://blog.google/products-and-platforms/products/gemini/google-gemini-deep-research/",
   "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
-  "checked_at": "2026-12-12",
+  "checked_at": "2026-12-14",
   "editorial_status": "published",
-  "published_at": "2026-12-12"
+  "published_at": "2026-12-12",
+  "specialist_note": "Историческое сообщение: указанные ограничения и этап развертывания относятся к моменту объявления, а не к текущей доступности функции."
 }

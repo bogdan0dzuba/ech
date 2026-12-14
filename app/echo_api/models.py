@@ -420,7 +420,7 @@ class Article(Base):
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
     # статью сняли (в main `status: draft`): согласовать и опубликовать можно только после нового подтвержденного
-    # импорта (решение 87, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
+    # импорта (решение 84, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
     withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")

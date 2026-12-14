@@ -162,7 +162,7 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
     не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
     in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
     (`approve_article`, `approve_variant`) и взять в публикацию (захват), даже если хеш содержимого прежний: право
-    возвращает только новый подтвержденный импорт (`import_article`), в том числе тех же байтов (решение 87).
+    возвращает только новый подтвержденный импорт (`import_article`), в том числе тех же байтов (решение 84).
     Начатую публикацию не трогаем: отказ с причиной, дальше решает человек. Нет строки: ничего."""
     lock_client(db, client_id)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == slug))
@@ -235,7 +235,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
 def approve_article(db: Session, client_id, article_id, expected_sha256: str, *, user_id, role: str,
                     now: datetime) -> bool:
     """Согласует ровно ту версию, которую видел человек: expected_sha256 должен совпасть с текущим хешем. Снятую статью
-    (`withdrawn_at`) не согласует, пока ее не вернет новый импорт (решение 87)."""
+    (`withdrawn_at`) не согласует, пока ее не вернет новый импорт (решение 84)."""
     lock_client(db, client_id)
     done = db.execute(
         update(Article)
@@ -289,7 +289,7 @@ def approve_variant(db: Session, client_id, article_id, channel: str, expected_s
                     now: datetime) -> bool:
     lock_client(db, client_id)
     withdrawn = db.scalar(select(Article.withdrawn_at).where(Article.id == article_id, Article.client_id == client_id))
-    if withdrawn is not None:  # снятая статья: варианты тоже не согласуются до нового импорта (решение 87)
+    if withdrawn is not None:  # снятая статья: варианты тоже не согласуются до нового импорта (решение 84)
         return False
     done = db.execute(
         update(ArticleVariant)

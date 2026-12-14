@@ -269,7 +269,7 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     if body.content_sha256 != art.content_sha256:
         return _error("stale_version", 409)  # текст изменился, пока клиент читал: сначала открыть новую версию
     if art.withdrawn_at is not None:
-        return _error("withdrawn", 409)  # статью сняли: решение возможно только после нового импорта (решение 87)
+        return _error("withdrawn", 409)  # статью сняли: решение возможно только после нового импорта (решение 84)
     moment = now()
     common = dict(user_id=cur.user.id, role="client", now=moment)
     if body.decision == "approve":

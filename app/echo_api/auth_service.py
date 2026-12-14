@@ -11,17 +11,13 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
-from echo_api.finance.finance_db import client_has_payments
+from echo_api.database import Base
+from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
-    Article,
-    AuditReport,
-    Brief,
     Client,
     Consent,
-    DeletionRequest,
     Membership,
-    NotifyChat,
     OAuthNonce,
     PlatformAuditLog,
     Site,
@@ -259,9 +255,45 @@ class LinkError(RuntimeError):
         self.code = code
 
 
+BLOCK = "block"  # строки про клиента есть: клиента не удаляем, слияние отвечает merge_needs_support
+DROP = "drop"  # строки уходят вместе с клиентом (ON DELETE CASCADE), их восстанавливает один шаг человека
+OWNER_ONLY = "owner_only"  # членство: клиент должен принадлежать одному владельцу
+
+# Правило слияния для каждой внешней ссылки на client (Issue #370, A-DB-01, решения 50, 70, 79): таблица -> правило.
+# Принцип: удалить при слиянии можно только то, что человек восстановит сам; всё остальное, а также всё неясное,
+# блокирует слияние (объединяет поддержка вручную, Issue #363). Тест test_merge_rules_cover_every_client_foreign_key
+# перечисляет внешние ключи на client из метаданных SQLAlchemy и падает на ссылке без правила (в том числе в схеме
+# finance: ее правила в finance_db.MERGE_BLOCKING_TABLES), поэтому новая таблица с client_id не может молча
+# оказаться в удаляемом клиенте. ON DELETE SET NULL и RESTRICT допустимы только с правилом BLOCK.
+MERGE_RULES = {
+    "membership": OWNER_ONLY,
+    "site": BLOCK,
+    "site_metric": BLOCK,
+    "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
+    "brief": BLOCK,
+    "article": BLOCK,
+    "article_variant": BLOCK,
+    "publication": BLOCK,
+    "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
+    "notify_message": BLOCK,
+    "audit_report": BLOCK,  # привязанный отчет аудита, ON DELETE SET NULL (Issue #360, решение 70)
+    "deletion_request": BLOCK,  # любая заявка, даже решенная: ON DELETE SET NULL, запись истории (решение 79)
+    # журнал действий админа и клиента по клиенту: каскад стер бы его вместе с клиентом (приемка PR 386)
+    "audit_log": BLOCK,
+    "support_session": BLOCK,  # входы поддержки в кабинет клиента с причиной (решение 31)
+    # восстанавливает одна кнопка или человек сам: подключение Яндекса, проба сайта; одноразовый код привязки чата тоже
+    # уходит каскадом, но его выдача пишет audit_log (BLOCK), поэтому на деле такой клиент остается
+    "connection": DROP,
+    "site_probe": DROP,
+    "notify_link_code": DROP,
+}
+
+
 def _droppable(db: Session, user: AppUser) -> bool:
-    """Аккаунт можно удалить при слиянии: обычный клиент, не отключен, один клиент, где он единственный владелец, и у
-    клиента нет сайта, брифа, статей, привязанного чата Telegram, статуса, оплат и привязанного отчета аудита.
+    """Аккаунт можно удалить при слиянии: обычный клиент, не отключен, один клиент, где он единственный владелец, и
+    у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи, чат Telegram, отчет аудита, заявка
+    на удаление, журнал действий, входы поддержки), статуса и записей finance (оплаты, метки операций, подсказки
+    плательщика).
     Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает одна кнопка «Подключить»."""
     if user.platform_role != "client" or user.disabled_at is not None:
         return False
@@ -279,17 +311,15 @@ def _droppable(db: Session, user: AppUser) -> bool:
         return False
     if db.scalar(select(Client.status).where(Client.id == cid)) is not None:
         return False  # статус аккаунта задан админом (Issue #93): учет компании при слиянии не теряем
-    # оплаты клиента (Issue #93): учет компании, такой клиент не пустой. Единственное разрешенное обращение к finance
-    # вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение записано в test_only_finance_package_touches_...)
-    if client_has_payments(db, cid):
+    # записи finance (Issue #93, #362): учет компании, такой клиент не пустой. Единственное разрешенное обращение к
+    # finance вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение: test_only_finance_package_touches_...)
+    if client_has_finance_records(db, cid):
         return False
-    if db.scalar(select(DeletionRequest.id).where(DeletionRequest.client_id == cid,
-                                                  DeletionRequest.status.in_(("new", "approved")))) is not None:
-        return False  # заявка на удаление ждет решения (Issue #195): слияние не удалит клиента и не осиротит
-    # привязанный чат Telegram (решение 51) и привязанный отчет бесплатного аудита (Issue #360, решение 70) при
-    # слиянии не теряем: удаление клиента отвязало бы отчет (ON DELETE SET NULL), и он пропал бы из кабинета молча
-    for model in (Site, Brief, Article, NotifyChat, AuditReport):
-        if db.scalar(select(model.client_id).where(model.client_id == cid).limit(1)) is not None:
+    for name, rule in MERGE_RULES.items():
+        if rule != BLOCK:
+            continue
+        table = Base.metadata.tables[name]
+        if db.scalar(select(table.c.client_id).where(table.c.client_id == cid).limit(1)) is not None:
             return False
     return True
 

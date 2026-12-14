@@ -339,7 +339,7 @@ def test_html_is_text_only():
 
 
 def test_withdrawn_article_cannot_be_decided_until_reimport(owner, db):
-    """A-PUB-01 (решение 87): снятая в main статья в кабинете «снята», решение по ней 409 withdrawn, хеш прежний."""
+    """A-PUB-01 (решение 84): снятая в main статья в кабинете «снята», решение по ней 409 withdrawn, хеш прежний."""
     web, client = owner
     aid = add_article(db, client)
     assert decide(web, aid, "approve").status_code == 200

@@ -8,7 +8,9 @@
 - обещаний позиций и трафика здесь нет: только то, что измерено, с датой.
 
 Числа от сборщиков (Вебмастер, Метрика, PageSpeed) приходят через record(): значения проверяются по каталогу SOURCES,
-токены и ответы Яндекса в базу не пишутся. Сами сборщики (Issue #35, #36, #38) в этом модуле не живут и платных
+токены и ответы Яндекса в базу не пишутся. Успех и сбой одного источника сравниваются по времени попытки
+(attempted_at), а не по дате данных; у источников с периодом (search, goals) период обязателен с обоими краями.
+Сами сборщики (Issue #35, #36, #38) в этом модуле не живут и платных
 запросов не делают.
 """
 import logging
@@ -16,7 +18,7 @@ import math
 import sys
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -46,6 +48,7 @@ SOURCES = {
         "origin": "Яндекс Вебмастер",
         "fresh_days": 3,
         "needs": "webmaster",
+        "period": True,  # числа за отрезок дат: оба края обязательны
         "metrics": [
             ("impressions", "Показы", "шт.", True, 0, 10**12),
             ("clicks", "Клики", "шт.", True, 0, 10**12),
@@ -57,6 +60,7 @@ SOURCES = {
         "origin": "Яндекс Метрика",
         "fresh_days": 3,
         "needs": "metrika",
+        "period": True,
         "metrics": [
             ("visits", "Визиты на сайт (все источники)", "шт.", True, 0, 10**12),
             ("goal_reaches", "Достижения целей", "шт.", True, 0, 10**12),
@@ -81,6 +85,7 @@ MAX_ERROR = 32
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
                          "quota_exceeded", "not_found", "forbidden"})
 PROBE_FRESH_DAYS = 14
+PERIOD_SLACK = timedelta(days=1)  # конец периода не позже времени получения чисел плюс запас на часовые пояса
 PERIOD_LAG_DAYS = 4  # данные Вебмастера и Метрики приходят с задержкой (SEO-INTEGRATIONS, раздел 7)
 CONNECTION_FRESH_DAYS = 3  # ежедневная проверка живости токена (token_health)
 FIXED_TITLES = {
@@ -145,7 +150,9 @@ def subject_of(source: str, site: Site) -> str | None:
 def _check_time(value: datetime | None, moment: datetime, slack: timedelta) -> None:
     if value is None:
         return
-    if value.tzinfo is None:
+    if not isinstance(value, datetime):
+        raise MetricError("not_datetime")  # date, строка и число не время: у них нет пояса, а у date и сравнения
+    if value.utcoffset() is None:  # tzinfo есть, а смещения нет: сравнение с aware-временем падало бы TypeError
         raise MetricError("naive_time")  # время без пояса база положила бы по настройке сессии
     if value > moment + slack:
         raise MetricError("future_date")
@@ -174,12 +181,36 @@ def _check_consistency(source: str, c: dict) -> None:
             raise MetricError("inconsistent")  # позиции без показов не бывает
 
 
+def _not_newer(moment: datetime):
+    """Условие записи: в базе нет прогона новее. Время строки это позднее из «начала прогона» и «получения чисел»:
+    прежний код (откат релиза) обновляет строку, не трогая attempted_at, и тогда fetched_at тоже считается."""
+    return func.greatest(SiteMetric.attempted_at, SiteMetric.fetched_at) <= moment
+
+
+def _finish(db: Session, savepoint, written: bool) -> bool:
+    """Записано: фиксируем сессию. Отброшено: возврат к точке сохранения, чтобы не держать блокировку строки
+    (INSERT ... ON CONFLICT блокирует строку, даже если условие обновления ложно); остальное в сессии не трогаем."""
+    if written:
+        savepoint.commit()
+        db.commit()
+    else:
+        savepoint.rollback()
+    return written
+
+
 def record(db: Session, client_id, source: str, subject: str, data: dict, period_from: datetime | None = None,
-           period_to: datetime | None = None, fetched_at: datetime | None = None) -> bool:
+           period_to: datetime | None = None, fetched_at: datetime | None = None,
+           attempted_at: datetime | None = None) -> bool:
     """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент.
 
-    subject: объект измерения (см. subject_of), приводится к общему виду. Время только с поясом. Возвращает False,
-    если запись не легла, потому что в базе уже более новая: сборщик об этом должен знать."""
+    subject: объект измерения (см. subject_of), приводится к общему виду. Время только с поясом (datetime).
+    fetched_at: когда получены числа; attempted_at: когда начался прогон (по умолчанию fetched_at, не позже него).
+    Источникам с периодом (search, goals) нужны оба края, конец периода не позже fetched_at плюс запас.
+    Возвращает False, если запись не легла, потому что в базе уже прогон новее: сборщик об этом должен знать.
+    Сравнение с базой несимметрично, см. record_error и решение 78: прогоны одного клиента и источника не пересекаются.
+    Сессия фиксируется (commit) только при записи; отброшенная запись откатывается к точке сохранения: блокировки
+    строки она не держит, чужие незавершенные изменения сессии не трогает. Сборщик передает attempted_at (начало
+    прогона); без него это fetched_at (у record_error без started_at: сейчас)."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
     if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
@@ -192,25 +223,39 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
     _check_time(fetched_at, moment, FUTURE_SLACK)
     _check_time(period_to, moment, timedelta(days=1))
     _check_time(period_from, moment, timedelta(days=1))
+    _check_time(attempted_at, moment, FUTURE_SLACK)
+    if SOURCES[source].get("period") and (period_from is None or period_to is None):
+        raise MetricError("period_required")
     if period_from and period_to and period_from > period_to:
         raise MetricError("bad_period")
     stamp = fetched_at or moment
+    if period_to is not None and period_to > stamp + PERIOD_SLACK:
+        raise MetricError("period_after_fetch")  # числа не могут быть за дни, которые еще не наступили к их получению
+    started = attempted_at or stamp
+    if started > stamp:
+        raise MetricError("bad_attempt")  # прогон не мог начаться позже, чем получены его числа
     values = {"client_id": client_id, "source": source, "subject": norm_subject(subject), "status": "ok",
-              "data": clean, "period_from": period_from, "period_to": period_to, "fetched_at": stamp, "error": None}
+              "data": clean, "period_from": period_from, "period_to": period_to, "fetched_at": stamp, "error": None,
+              "attempted_at": started}
+    savepoint = db.begin_nested()  # отброшенная запись держала бы блокировку строки до конца транзакции сессии
     result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
         set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
-        where=SiteMetric.fetched_at <= stamp).returning(SiteMetric.client_id))
+        where=_not_newer(started)).returning(SiteMetric.client_id))
     written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
-    db.commit()
-    return written
+    return _finish(db, savepoint, written)
 
 
 def record_error(db: Session, client_id, source: str, subject: str, code: str,
                  started_at: datetime | None = None) -> bool:
     """Сбор не удался: прежние числа и их дата остаются (если объект измерения тот же), строка получает статус error
-    с кодом из закрытого списка ERROR_CODES (иное становится «error»). started_at: когда начался прогон сборщика;
-    сбой более старого прогона, чем уже записанные числа, не перекрывает их. Возвращает False, если запись не легла."""
+    с кодом из закрытого списка ERROR_CODES (иное становится «error»). started_at: когда начался прогон сборщика
+    (по умолчанию сейчас). Запись ложится, если время строки в базе greatest(attempted_at, fetched_at) не позже
+    started_at (при равенстве побеждает поздний вызов), иначе False. Сравнение несимметрично (решение 78): у входящей
+    записи берется только начало прогона, у строки еще и дата получения чисел, поэтому при пересекающихся прогонах
+    одного клиента и источника исход зависит от порядка записи; сборщик не запускает их одновременно. Повтор той же
+    записи может вернуть False, если attempted_at < fetched_at. Commit только при записи; закрывать или фиксировать
+    сессию после вызова должен сборщик (после отброшенной записи она остается в транзакции без блокировок)."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
     if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
@@ -221,19 +266,20 @@ def record_error(db: Session, client_id, source: str, subject: str, code: str,
     stamp = started_at or moment
     subj = norm_subject(subject)
     values = {"client_id": client_id, "source": source, "subject": subj, "status": "error", "error": code,
-              "fetched_at": stamp}
+              "fetched_at": stamp, "attempted_at": stamp}
     same = SiteMetric.subject == subj
+    savepoint = db.begin_nested()
     result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
         set_={"status": "error", "error": code, "subject": subj,
               "data": case((same, SiteMetric.data), else_=None),  # объект сменился: прежние числа не его
               "period_from": case((same, SiteMetric.period_from), else_=None),
               "period_to": case((same, SiteMetric.period_to), else_=None),
-              "fetched_at": case((same, SiteMetric.fetched_at), else_=stamp)},
-        where=SiteMetric.fetched_at <= stamp).returning(SiteMetric.client_id))
+              "fetched_at": case((same, SiteMetric.fetched_at), else_=stamp),  # дата данных, не попытки
+              "attempted_at": stamp},
+        where=_not_newer(stamp)).returning(SiteMetric.client_id))
     written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
-    db.commit()
-    return written
+    return _finish(db, savepoint, written)
 
 
 # ---------- ответ ----------
@@ -308,7 +354,12 @@ def _connection_source(conn) -> dict:
              "unit": ""}]
     if conn.checked_at is None:
         return _source("connection", title, origin, "no_data", reason="not_checked_yet", items=item)
-    if conn.check_result not in (None, "ok", "expiring"):
+    if conn.check_result in ("expiring", "refresh_lost"):
+        # токен скоро истечет и не продлился (expiring), либо Яндекс отклонил плановое обновление, пока токен еще
+        # работает (refresh_lost, token_health): клиенту нужно подключиться заново, зеленым это не показываем
+        return _source("connection", title, origin, "action_required", reason="token_expiring",
+                       observed_at=_iso(conn.checked_at))
+    if conn.check_result not in (None, "ok"):
         # последняя проверка не удалась (сеть, Яндекс, наш сбой): «работает» не утверждаем, статус клиента не менялся
         return _source("connection", title, origin, "error", reason="last_check_failed",
                        observed_at=_iso(conn.checked_at))
@@ -323,6 +374,8 @@ def _webmaster_source(site: Site | None, conn) -> dict:
         return _source("webmaster", title, origin, "no_data", reason="site_missing")
     if conn is None or conn.status == "revoked":
         return _source("webmaster", title, origin, "not_connected")
+    if not site.webmaster_host_id:
+        return _source("webmaster", title, origin, "no_data", reason="host_not_selected")  # проверять нечего
     v = wm.view(site)
     state = v["state"]
     if v["host_mismatch"]:
@@ -331,7 +384,9 @@ def _webmaster_source(site: Site | None, conn) -> dict:
         return _source("webmaster", title, origin, "no_data", reason="not_checked_yet")
     observed = v["checked_at"]
     if state == "verified":
-        stale = site.wm_checked_at is not None and _old(site.wm_checked_at, 30)  # права меняются редко
+        if site.wm_checked_at is None:
+            return _source("webmaster", title, origin, "no_data", reason="not_checked_yet")  # «в порядке» без даты нет
+        stale = _old(site.wm_checked_at, 30)  # права меняются редко
         return _source("webmaster", title, origin, "stale" if stale else "ok", observed_at=observed,
                        items=[{"key": "verified", "label": "Права на сайт", "value": None, "text": "Подтверждены",
                                "unit": ""}])
@@ -342,6 +397,22 @@ def _webmaster_source(site: Site | None, conn) -> dict:
     if state == "checking":
         return _source("webmaster", title, origin, "pending", reason="verification_running", observed_at=observed)
     return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=observed)
+
+
+def _check_row(spec: dict, row: SiteMetric) -> None:
+    """Глубокая защита при чтении: строку мог записать не record() (ручная правка, старый код, ошибка сборщика)."""
+    if row.status not in ("ok", "error"):
+        raise MetricError("bad_status")
+    if row.status == "ok":
+        if row.error is not None:
+            raise MetricError("ok_with_error")
+        if _aware(row.fetched_at) > now() + FUTURE_SLACK:
+            raise MetricError("future_date")  # «свежее» навсегда: такая дата никогда не устареет
+        if spec.get("period") and (row.period_from is None or row.period_to is None
+                                   or _aware(row.period_to) > _aware(row.fetched_at) + PERIOD_SLACK):
+            raise MetricError("bad_period")
+        if row.period_from is not None and row.period_to is not None and row.period_from > row.period_to:
+            raise MetricError("bad_period")
 
 
 def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) -> dict:
@@ -364,6 +435,7 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) ->
         return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
     try:
         data = _clean(key, row.data or {})
+        _check_row(spec, row)
     except MetricError:
         # испорченные числа не показываем: лучше «нет данных», чем неверное число; статус не «свежо»
         return _source(key, title, origin, "error", reason="data_unreadable")
@@ -383,7 +455,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) ->
     if yandex and conn is not None and conn.status == "needs_action":
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
     if row.status == "error":
-        return _source(key, title, origin, "error", reason=row.error or "error", **common)
+        code = row.error if row.error in ERROR_CODES else "error"  # в базе мог оказаться текст: наружу только код
+        return _source(key, title, origin, "error", reason=code, **common)
     # устарели и сами сборы, и данные: период, закончившийся давно, не «свежий» даже при недавнем сборе
     old = _old(row.fetched_at, spec["fresh_days"]) or (
         row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))

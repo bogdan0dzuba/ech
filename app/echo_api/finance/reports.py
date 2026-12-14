@@ -1,0 +1,365 @@
+"""Отчеты финансов: ДДС, приходы по клиентам, остатки, покрытие выписками (docs/ADMIN.md, разделы 6, 7; Issue #69).
+
+Только чтение и расчеты. Деньги считаются только по операциям выписок (fin_transaction); оплаты клиентов
+(client_payment) описывают период и в суммы не входят (раздел 4а, правило 3). Суммы целыми копейками, валюты не
+смешиваются и не пересчитываются (курса нет). Нет выписки за период по счету: «нет выписки», не ноль; остаток, для
+которого не хватает выписок, не считается (null с причиной), а не показывается неверным числом.
+"""
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api.finance import payments
+from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
+from echo_api.finance.payments import merged
+from echo_api.models import Client
+
+ONE_DAY = timedelta(days=1)
+SECTIONS = ("operating", "investing", "financing")
+_MONTH = re.compile(r"(\d{4})-(\d{2})")
+_QUARTER = re.compile(r"(\d{4})-Q([1-4])")
+_YEAR = re.compile(r"(\d{4})")
+FIRST_YEAR, LAST_YEAR = 2020, 2100
+
+
+def today() -> date:
+    """Сегодня по Москве (через payments.today, чтобы тесты задавали дату в одном месте)."""
+    return payments.today()
+
+
+@dataclass(frozen=True)
+class Period:
+    kind: str  # month, quarter, year
+    key: str  # 2026-12, 2026-Q4, 2026
+    start: date
+    end: date
+
+    def previous(self) -> "Period":
+        return parse_period(_key_of(self.kind, self.start - ONE_DAY))
+
+
+def _key_of(kind: str, day: date) -> str:
+    if kind == "month":
+        return f"{day.year:04d}-{day.month:02d}"
+    if kind == "quarter":
+        return f"{day.year:04d}-Q{(day.month - 1) // 3 + 1}"
+    return f"{day.year:04d}"
+
+
+def _month_end(year: int, month: int) -> date:
+    return (date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)) - ONE_DAY
+
+
+def parse_period(raw: str) -> Period:
+    """«2026-12» месяц, «2026-Q4» квартал, «2026» год. Иное, в том числе годы вне 2020..2100: ValueError."""
+    raw = raw or ""
+    if m := _MONTH.fullmatch(raw):
+        year, month = int(m[1]), int(m[2])
+        if not 1 <= month <= 12:
+            raise ValueError("period")
+        kind, start, end = "month", date(year, month, 1), _month_end(year, month)
+    elif m := _QUARTER.fullmatch(raw):
+        year, q = int(m[1]), int(m[2])
+        kind, start, end = "quarter", date(year, 3 * q - 2, 1), _month_end(year, 3 * q)
+    elif m := _YEAR.fullmatch(raw):
+        year = int(m[1])
+        kind, start, end = "year", date(year, 1, 1), date(year, 12, 31)
+    else:
+        raise ValueError("period")
+    if not FIRST_YEAR <= year <= LAST_YEAR:
+        raise ValueError("period")
+    return Period(kind, raw, start, end)
+
+
+def current_period(kind: str, on: date | None = None) -> Period:
+    return parse_period(_key_of(kind, on or today()))
+
+
+# --- отрезки дат ---------------------------------------------------------------------------------------------
+
+def _clip(ranges, start: date, end: date) -> list[tuple[date, date]]:
+    return [(max(a, start), min(b, end)) for a, b in ranges if a <= end and b >= start]
+
+
+def _minus(ranges, cut) -> list[tuple[date, date]]:
+    """Отрезки ranges без дней из cut (оба списка слитые и упорядоченные)."""
+    out = []
+    for a, b in ranges:
+        pieces = [(a, b)]
+        for c, d in cut:
+            nxt = []
+            for x, y in pieces:
+                if d < x or c > y:
+                    nxt.append((x, y))
+                    continue
+                if c > x:
+                    nxt.append((x, c - ONE_DAY))
+                if d < y:
+                    nxt.append((d + ONE_DAY, y))
+            pieces = nxt
+        out.extend(pieces)
+    return out
+
+
+def _iso(ranges) -> list[list[str]]:
+    return [[a.isoformat(), b.isoformat()] for a, b in ranges]
+
+
+# --- покрытие выписками ----------------------------------------------------------------------------------------
+
+@dataclass
+class Statement:
+    id: str
+    filename: str
+    period_from: date
+    period_to: date
+    rows_error: int
+
+
+def statements(db: Session) -> dict:
+    """Подтвержденные импорты по счетам. Период импорта это период выписки (указан при загрузке) или, если не указан,
+    от первой до последней даты операций в файле."""
+    out: dict = {}
+    for imp in db.scalars(select(FinImport).where(FinImport.status == "confirmed", FinImport.period_from.is_not(None),
+                                                  FinImport.period_to.is_not(None))
+                          .order_by(FinImport.period_from, FinImport.id)):
+        out.setdefault(imp.account_id, []).append(
+            Statement(str(imp.id), imp.filename, imp.period_from, imp.period_to, imp.rows_error))
+    return out
+
+
+def coverage(stmts: list[Statement], start: date, end: date, on: date) -> dict:
+    """Покрыт ли отрезок [start, end] выписками (будущие дни не считаются). full: каждый прошедший день в выписке без
+    ошибочных строк; partial: есть дни без выписки (gaps) или только в выписке с непринятыми строками (error_ranges);
+    none: ни одного дня; future: отрезок целиком в будущем."""
+    until = min(end, on)
+    if until < start:
+        return {"state": "future", "until": None, "gaps": [], "error_ranges": []}
+    good = merged([(s.period_from, s.period_to) for s in stmts if s.rows_error == 0])
+    bad = merged([(s.period_from, s.period_to) for s in stmts if s.rows_error > 0])
+    covered = merged(_clip(good + bad, start, until))
+    gaps = _minus([(start, until)], covered)
+    errors = _minus(merged(_clip(bad, start, until)), merged(_clip(good, start, until)))
+    state = "full" if not gaps and not errors else ("none" if not covered else "partial")
+    return {"state": state, "until": until.isoformat(), "gaps": _iso(gaps), "error_ranges": _iso(errors)}
+
+
+def last_statement(stmts: list[Statement]) -> str | None:
+    return max((s.period_to for s in stmts), default=None).isoformat() if stmts else None
+
+
+# --- остатки -------------------------------------------------------------------------------------------------
+
+def _flows(db: Session, account: FinAccount, start: date, end: date) -> tuple[int, int]:
+    """Приходы и расходы по счету за [start, end] в валюте счета (операции в другой валюте в остаток не входят)."""
+    rows = db.execute(select(FinTransaction.direction, func.coalesce(func.sum(FinTransaction.amount_minor), 0))
+                      .where(FinTransaction.account_id == account.id, FinTransaction.deleted_at.is_(None),
+                             FinTransaction.currency == account.currency,
+                             FinTransaction.occurred_on >= start, FinTransaction.occurred_on <= end)
+                      .group_by(FinTransaction.direction)).all()
+    sums = {d: int(s) for d, s in rows}
+    return sums.get("in", 0), sums.get("out", 0)
+
+
+def balance_at_start(db: Session, account: FinAccount, day: date, stmts: list[Statement], on: date) -> dict:
+    """Остаток на начало дня day. Начальный остаток счета задан на начало opening_date. Нет даты начального остатка,
+    день раньше нее или не хватает выписок между ними: остаток не считается (amount_minor null, reason)."""
+    if account.opening_date is None:
+        return {"amount_minor": None, "reason": "no_opening"}
+    if day < account.opening_date:
+        return {"amount_minor": None, "reason": "before_opening"}
+    if day > on + ONE_DAY:
+        return {"amount_minor": None, "reason": "future"}
+    if day > account.opening_date:
+        cov = coverage(stmts, account.opening_date, day - ONE_DAY, on)
+        if cov["state"] != "full":
+            return {"amount_minor": None, "reason": "no_statement", "gaps": cov["gaps"],
+                    "error_ranges": cov["error_ranges"]}
+        inflow, outflow = _flows(db, account, account.opening_date, day - ONE_DAY)
+    else:
+        inflow = outflow = 0
+    return {"amount_minor": account.opening_balance_minor + inflow - outflow, "reason": None}
+
+
+# --- ДДС -----------------------------------------------------------------------------------------------------
+
+def _categories(db: Session) -> dict:
+    return {c.id: c for c in db.scalars(select(FinCategory))}
+
+
+def _grouped(db: Session, start: date, end: date):
+    return db.execute(
+        select(FinTransaction.account_id, FinTransaction.currency, FinTransaction.direction,
+               FinTransaction.category_id, func.sum(FinTransaction.amount_minor), func.count())
+        .where(FinTransaction.deleted_at.is_(None), FinTransaction.occurred_on >= start,
+               FinTransaction.occurred_on <= end)
+        .group_by(FinTransaction.account_id, FinTransaction.currency, FinTransaction.direction,
+                  FinTransaction.category_id)).all()
+
+
+def _blank_block(currency: str) -> dict:
+    sections = {}
+    for key in SECTIONS:
+        sections[key] = {"key": key, "in_minor": 0, "out_minor": 0, "categories": {}}
+    return {"currency": currency, "sections": sections, "uncategorized": {"in_minor": 0, "out_minor": 0, "count": 0},
+            "transfers": {"in_minor": 0, "out_minor": 0, "count": 0}}
+
+
+def dds(db: Session, period: Period, on: date | None = None) -> dict:
+    """ДДС за период по валютам операций: статьи внутри разделов, «Без статьи», переводы между своими счетами (в
+    итоги не входят), остатки на начало и конец по счетам и по валюте (сумма только если остаток известен у всех
+    счетов этой валюты), покрытие выписками и источники (импорты)."""
+    on = on or today()
+    cats = _categories(db)
+    accounts = list(db.scalars(select(FinAccount).order_by(FinAccount.name, FinAccount.id)))
+    stmts = statements(db)
+    blocks: dict[str, dict] = {}
+    per_account: dict = {}
+    for account_id, currency, direction, category_id, total, count in _grouped(db, period.start, period.end):
+        total, key = int(total), "in_minor" if direction == "in" else "out_minor"
+        block = blocks.setdefault(currency, _blank_block(currency))
+        acc = per_account.setdefault(account_id, {"in_minor": 0, "out_minor": 0, "foreign_rows": 0})
+        cat = cats.get(category_id)
+        if cat is None:
+            block["uncategorized"][key] += total
+            block["uncategorized"]["count"] += count
+        elif cat.direction == "transfer":
+            block["transfers"][key] += total
+            block["transfers"]["count"] += count
+        else:
+            sec = block["sections"][cat.dds_section]
+            sec[key] += total
+            line = sec["categories"].setdefault(cat.id, {
+                "id": str(cat.id), "name": cat.name, "direction": cat.direction, "sort": cat.sort,
+                "is_active": cat.is_active, "in_minor": 0, "out_minor": 0, "count": 0})
+            line[key] += total
+            line["count"] += count
+        acc_row = next((a for a in accounts if a.id == account_id), None)
+        if acc_row is not None and currency != acc_row.currency:
+            acc["foreign_rows"] += count
+        else:
+            acc[key] += total
+    acc_views = []
+    for a in accounts:
+        mine = stmts.get(a.id, [])
+        opening = balance_at_start(db, a, period.start, mine, on)
+        closing_day = min(period.end, on) + ONE_DAY
+        closing = balance_at_start(db, a, closing_day, mine, on) if period.start <= on else {
+            "amount_minor": None, "reason": "future"}
+        flows = per_account.get(a.id, {"in_minor": 0, "out_minor": 0, "foreign_rows": 0})
+        cov = coverage(mine, period.start, period.end, on)
+        unknown = cov["state"] in ("none", "future") and not flows["in_minor"] and not flows["out_minor"]
+        used = [s for s in mine if s.period_from <= period.end and s.period_to >= period.start]
+        acc_views.append({
+            "id": str(a.id), "name": a.name, "currency": a.currency, "is_active": a.is_active,
+            "coverage": cov, "last_statement": last_statement(mine),
+            # нет выписки за период: приходы и расходы неизвестны (null), а не ноль
+            "in_minor": None if unknown else flows["in_minor"],
+            "out_minor": None if unknown else flows["out_minor"],
+            "foreign_rows": flows["foreign_rows"],
+            "opening": opening, "closing": {**closing, "as_of": closing_day.isoformat()},
+            "sources": [{"id": s.id, "filename": s.filename, "period_from": s.period_from.isoformat(),
+                         "period_to": s.period_to.isoformat(), "rows_error": s.rows_error} for s in used],
+        })
+    for a in accounts:  # у валюты счета блок есть даже без операций: остатки видны
+        blocks.setdefault(a.currency, _blank_block(a.currency))
+    out_blocks = []
+    for currency in sorted(blocks, key=lambda c: (c != "RUB", c)):
+        b = blocks[currency]
+        sections = []
+        for key in SECTIONS:
+            sec = b["sections"][key]
+            lines = sorted(sec["categories"].values(), key=lambda x: (x["sort"], x["name"], x["id"]))
+            sections.append({"key": key, "in_minor": sec["in_minor"], "out_minor": sec["out_minor"],
+                             "net_minor": sec["in_minor"] - sec["out_minor"], "categories": lines})
+        inflow = sum(s["in_minor"] for s in sections) + b["uncategorized"]["in_minor"]
+        outflow = sum(s["out_minor"] for s in sections) + b["uncategorized"]["out_minor"]
+        mine = [v for v in acc_views if v["currency"] == currency]
+        opening = _sum_known([v["opening"]["amount_minor"] for v in mine])
+        closing = _sum_known([v["closing"]["amount_minor"] for v in mine])
+        out_blocks.append({
+            "currency": currency, "sections": sections, "uncategorized": b["uncategorized"],
+            "transfers": {**b["transfers"], "net_minor": b["transfers"]["in_minor"] - b["transfers"]["out_minor"]},
+            "in_minor": inflow, "out_minor": outflow, "net_minor": inflow - outflow,
+            "opening_minor": opening, "closing_minor": closing,
+            "accounts": len(mine),
+            "complete": bool(mine) and all(v["coverage"]["state"] == "full" for v in mine),
+        })
+    return {"period": period.key, "kind": period.kind, "from": period.start.isoformat(),
+            "to": period.end.isoformat(), "today": on.isoformat(), "currencies": out_blocks, "accounts": acc_views}
+
+
+def _sum_known(values: list[int | None]) -> int | None:
+    """Сумма остатков только если известны все; иначе null («нет данных»), а не частичная сумма."""
+    if not values or any(v is None for v in values):
+        return None
+    return sum(values)
+
+
+def dds_compare(db: Session, period: Period, on: date | None = None) -> dict:
+    """ДДС за период и за прошлый такой же период (сравнение)."""
+    report = dds(db, period, on)
+    try:
+        prev = dds(db, period.previous(), on)
+    except ValueError:  # раньше 2020 года данных нет
+        report["previous"] = None
+        return report
+    report["previous"] = {
+        "period": prev["period"], "from": prev["from"], "to": prev["to"],
+        "currencies": [{"currency": b["currency"], "in_minor": b["in_minor"], "out_minor": b["out_minor"],
+                        "net_minor": b["net_minor"], "complete": b["complete"],
+                        "categories": {line["id"]: {"in_minor": line["in_minor"], "out_minor": line["out_minor"]}
+                                       for s in b["sections"] for line in s["categories"]}}
+                       for b in prev["currencies"]],
+    }
+    return report
+
+
+# --- приходы по клиентам -------------------------------------------------------------------------------------
+
+def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
+    """Клиент x месяц за год: приходы (direction in, не удаленные, кроме переводов между своими счетами), число
+    платежей, дата последнего. Строка «Без клиента» показывает неразмеченное; доля неразмеченного считается от всех
+    приходов валюты. Валюты не смешиваются."""
+    on = on or today()
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    transfer_ids = [c.id for c in db.scalars(select(FinCategory).where(FinCategory.direction == "transfer"))]
+    month = func.extract("month", FinTransaction.occurred_on)
+    q = (select(FinTransaction.currency, FinTransaction.client_id, month, func.sum(FinTransaction.amount_minor),
+                func.count(), func.max(FinTransaction.occurred_on))
+         .where(FinTransaction.deleted_at.is_(None), FinTransaction.direction == "in",
+                FinTransaction.occurred_on >= start, FinTransaction.occurred_on <= end)
+         .group_by(FinTransaction.currency, FinTransaction.client_id, month))
+    if transfer_ids:
+        q = q.where((FinTransaction.category_id.is_(None)) | (FinTransaction.category_id.not_in(transfer_ids)))
+    names = dict(db.execute(select(Client.id, Client.name)).all())
+    blocks: dict[str, dict] = {}
+    for currency, client_id, m, total, count, last in db.execute(q).all():
+        block = blocks.setdefault(currency, {"rows": {}, "months": [0] * 12})
+        row = block["rows"].setdefault(client_id, {
+            "client_id": str(client_id) if client_id else None,
+            "client_name": names.get(client_id, "") if client_id else None,
+            "months": [0] * 12, "total_minor": 0, "count": 0, "last_on": None})
+        i = int(m) - 1
+        row["months"][i] += int(total)
+        row["total_minor"] += int(total)
+        row["count"] += count
+        row["last_on"] = max(row["last_on"] or last.isoformat(), last.isoformat())
+        block["months"][i] += int(total)
+    out = []
+    for currency in sorted(blocks, key=lambda c: (c != "RUB", c)):
+        b = blocks[currency]
+        unlabeled = b["rows"].pop(None, None)
+        rows = sorted(b["rows"].values(), key=lambda r: (-r["total_minor"], r["client_name"] or "", r["client_id"]))
+        total = sum(b["months"])
+        out.append({"currency": currency, "rows": rows, "unlabeled": unlabeled, "months": b["months"],
+                    "total_minor": total, "unlabeled_minor": unlabeled["total_minor"] if unlabeled else 0})
+    stmts = statements(db)
+    accounts = list(db.scalars(select(FinAccount).order_by(FinAccount.name, FinAccount.id)))
+    return {"year": year, "today": on.isoformat(), "currencies": out,
+            "accounts": [{"id": str(a.id), "name": a.name, "currency": a.currency,
+                          "coverage": coverage(stmts.get(a.id, []), start, end, on),
+                          "last_statement": last_statement(stmts.get(a.id, []))} for a in accounts]}

@@ -104,6 +104,23 @@ def lead(key: str, body: LeadBody, request: Request, db: Session = Depends(get_d
     return reply(audit_service.view(row, db, get_settings()), 200)
 
 
+@router.post("/{key}/claim-token")
+def claim_token(key: str, request: Request, db: Session = Depends(get_db)):
+    """Одноразовый токен привязки к кабинету вместо ключа отчета в адресе (решение 81, Issue #284). Тело пустое: знание
+    ключа в пути и есть доказательство. Токен живет `expires_in` секунд и срабатывает один раз; прежний токен отчета
+    отзывается. Токен не открывает отчет для чтения: только привязку в кабинете."""
+    if not origin_ok(request):
+        return reply({"error": "forbidden_origin"}, 403)
+    try:
+        row = load(db, request, key)
+        audit_service.check_hit(db, "claim_token", audit_service.visitor_subject(client_ip(request)),
+                                audit_service.LIMIT_CLAIM_TOKEN, scope="visitor")
+        token, ttl = audit_service.issue_claim_token(db, row)
+    except AuditError as exc:
+        return error(exc)
+    return reply({"token": token, "expires_in": ttl})
+
+
 @router.get("/{key}/pdf")
 def pdf(key: str, request: Request, db: Session = Depends(get_db)):
     try:

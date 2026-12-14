@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import { beginLogin } from "../auth/login";
 import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
@@ -23,11 +22,11 @@ import {
   serverAllowlistText,
   SERVER_SOURCE_TEXT,
   SIGNUP_MODES,
-  TEAM_REAUTH_HINT,
   TEAM_REAUTH_TEXT,
   teamErrorText,
   toggleSection,
 } from "./team";
+import { TotpReauth } from "./Totp";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
@@ -92,7 +91,6 @@ export default function Team() {
   const [sectionError, setSectionError] = useState<{ id: string; text: string } | null>(null);
   const [signup, setSignup] = useState<SignupSettings | null>(null);
   const [reauth, setReauth] = useState(false);
-  const [reauthError, setReauthError] = useState<string | null>(null);
   const [adminNotice, setAdminNotice] = useState<Notice | null>(null);
   const [signupNotice, setSignupNotice] = useState<Notice | null>(null);
   const [grantError, setGrantError] = useState<string | null>(null);
@@ -101,6 +99,7 @@ export default function Team() {
   const [allowing, setAllowing] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [disablingId, setDisablingId] = useState<string | null>(null);
+  const [resetAsk, setResetAsk] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [busyInvite, setBusyInvite] = useState<string | null>(null);
   const [busyAllow, setBusyAllow] = useState<string | null>(null);
@@ -141,15 +140,6 @@ export default function Team() {
     }
     if (isStale(e)) void fetchAll().catch(() => {});
     return teamErrorText(e);
-  };
-
-  const relogin = async () => {
-    setReauthError(null);
-    try {
-      await beginLogin(api);
-    } catch (e) {
-      setReauthError(teamErrorText(e));
-    }
   };
 
   async function grant(login: string): Promise<boolean> {
@@ -200,6 +190,26 @@ export default function Team() {
       setReauth(false);
       setAdmins((xs) => xs.map((x) => (x.id === u.id ? { ...x, disabled: next.disabled } : x)));
       toast(next.disabled ? "Вход отключен, сессии закрыты" : "Вход включен");
+    } catch (e) {
+      if (!alive.current) return;
+      const text = failure(e);
+      if (text) setAdminNotice({ kind: "crit", text });
+    } finally {
+      if (alive.current) setDisablingId(null);
+    }
+  }
+
+  /** Сброс приложения TOTP админа (потерял телефон и коды, Issue #64): его сессии закрываются на сервере. */
+  async function resetTotp(u: AdminUser) {
+    setResetAsk(null);
+    setDisablingId(u.id);
+    setAdminNotice(null);
+    try {
+      const next = await api.resetAdminTotp(u.id);
+      if (!alive.current) return;
+      setReauth(false);
+      setAdmins((xs) => xs.map((x) => (x.id === u.id ? { ...x, totp: next.totp } : x)));
+      toast("Приложение сброшено: админ войдет заново и подключит новое");
     } catch (e) {
       if (!alive.current) return;
       const text = failure(e);
@@ -349,17 +359,7 @@ export default function Team() {
   return (
     <div className="stack-lg">
       {head}
-      {reauth && (
-        <Banner kind="admin">
-          <b>{TEAM_REAUTH_TEXT}</b> {TEAM_REAUTH_HINT}
-          <span className="row" style={{ marginTop: 10 }}>
-            <button className="btn admin sm" onClick={() => void relogin()}>
-              Войти заново
-            </button>
-          </span>
-          {reauthError && <span className="error-text">{reauthError}</span>}
-        </Banner>
-      )}
+      {reauth && <TotpReauth text={TEAM_REAUTH_TEXT} onDone={() => setReauth(false)} />}
 
       <section className="card stack" aria-labelledby="t-admins-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>
@@ -383,11 +383,28 @@ export default function Team() {
                   <span className="row" style={{ gap: 8 }}>
                     {u.is_me && <Badge plain>это вы</Badge>}
                     {u.disabled && <Badge tone="warn">Вход отключен</Badge>}
+                    {!u.totp && <Badge tone="warn">Приложение для кодов не подключено</Badge>}
                     <Badge tone={u.platform_role === "super_admin" ? "accent" : undefined}>{u.platform_role === "super_admin" ? "Суперадмин" : "Админ"}</Badge>
                     {canRevoke && (
                       <button className="btn sm" disabled={disablingId !== null} onClick={() => void toggleDisabled(u)} aria-label={`${u.disabled ? "Включить" : "Отключить"} вход у «${u.login}»`}>
                         {disablingId === u.id ? "Сохраняем…" : u.disabled ? "Включить вход" : "Отключить вход"}
                       </button>
+                    )}
+                    {canRevoke && u.totp && resetAsk !== u.id && (
+                      <button className="btn sm" disabled={disablingId !== null} onClick={() => setResetAsk(u.id)} aria-label={`Сбросить приложение для кодов у «${u.login}»`}>
+                        Сбросить приложение
+                      </button>
+                    )}
+                    {canRevoke && resetAsk === u.id && (
+                      <span className="row" style={{ gap: 6 }} role="group" aria-label={`Подтверждение сброса у «${u.login}»`}>
+                        <span className="small">Админ выйдет везде и подключит новое приложение после входа.</span>
+                        <button className="btn sm danger" disabled={disablingId !== null} onClick={() => void resetTotp(u)}>
+                          Да, сбросить
+                        </button>
+                        <button className="btn sm ghost" disabled={disablingId !== null} onClick={() => setResetAsk(null)}>
+                          Отмена
+                        </button>
+                      </span>
                     )}
                     {canRevoke && confirmId !== u.id && (
                       <button className="btn sm danger" onClick={() => setConfirmId(u.id)} aria-label={`Снять права у «${u.login}»`}>

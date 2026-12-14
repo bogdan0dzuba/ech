@@ -19,8 +19,10 @@ from echo_api import (
     blog_routes,
     clients_routes,
     crypto,
+    deletion_routes,
     email_routes,
     finance_routes,
+    mfa_routes,
     notify_routes,
     publishing_routes,
     site_health_routes,
@@ -97,6 +99,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
@@ -105,10 +108,12 @@ app.include_router(blog_routes.router)  # /api/blog: блог клиента н�
 app.include_router(site_health_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
+app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
 app.include_router(admin_routes.router)
 app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
+app.include_router(deletion_routes.admin_router)  # заявки на удаление данных, админ (Issue #195)
 app.include_router(finance_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)

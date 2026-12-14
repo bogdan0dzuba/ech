@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import { beginLogin } from "../auth/login";
 import type { AuditConsent, AuditLead, AuditLeadPage, LeadErase, LeadStatus } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leads";
-import { needsReauth, TEAM_REAUTH_HINT, TEAM_REAUTH_TEXT } from "./team";
+import { needsReauth, TEAM_REAUTH_TEXT } from "./team";
+import { TotpReauth } from "./Totp";
 
 const FILTERS: { id: "" | LeadStatus; label: string }[] = [
   { id: "", label: "Все заявки" },
@@ -24,7 +24,7 @@ function eraseText(r: LeadErase, limit: number): string {
 }
 
 /** Сбор контактов: чего не хватает, включение для версии согласия (только суперадмин со свежим входом), выключение. */
-function ConsentCard({ consent, onChanged, relogin }: { consent: AuditConsent; onChanged: (c: AuditConsent) => void; relogin: () => void }) {
+function ConsentCard({ consent, onChanged, onReauth }: { consent: AuditConsent; onChanged: (c: AuditConsent) => void; onReauth: () => void }) {
   const api = useApi();
   const [version, setVersion] = useState("");
   const [checked, setChecked] = useState<string[]>([]);
@@ -117,14 +117,7 @@ function ConsentCard({ consent, onChanged, relogin }: { consent: AuditConsent; o
       )}
       {error !== null &&
         (isReauth(error) || needsReauth(consent.fresh_until) ? (
-          <Banner kind="admin">
-            <b>{TEAM_REAUTH_TEXT}</b> {TEAM_REAUTH_HINT}
-            <span className="row" style={{ marginTop: 10 }}>
-              <button className="btn admin sm" type="button" onClick={relogin}>
-                Войти заново
-              </button>
-            </span>
-          </Banner>
+          <TotpReauth text={TEAM_REAUTH_TEXT} onDone={onReauth} />
         ) : (
           <Banner kind="crit">{leadErrorText(error)}</Banner>
         ))}
@@ -255,14 +248,6 @@ export default function Leads() {
     void load();
   }, [load]);
 
-  const relogin = async () => {
-    try {
-      await beginLogin(api);
-    } catch (e) {
-      setActionError(e);
-    }
-  };
-
   async function act<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
     setBusy(id);
     setActionError(null);
@@ -316,7 +301,7 @@ export default function Leads() {
       />
       {state === "loading" && <LoadingBlock rows={4} label="Загружаем заявки" />}
       {state === "error" && <ErrorState title="Не удалось загрузить заявки" hint={leadErrorText(error)} onRetry={() => void load()} />}
-      {state === "ready" && consent && <ConsentCard consent={consent} onChanged={setConsent} relogin={() => void relogin()} />}
+      {state === "ready" && consent && <ConsentCard consent={consent} onChanged={setConsent} onReauth={() => void load()} />}
       {state === "ready" && (
         <section className="stack" aria-labelledby="leads-list-h">
           <div className="panel-title" style={{ marginBottom: 0 }}>

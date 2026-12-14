@@ -11,6 +11,7 @@ import {
 } from "./ledger";
 import {
   ApiRequestError,
+  BRIEF_FIELDS,
   type ApiErrorData,
   type FinAccountInput,
   type FinAccountPatch,
@@ -51,6 +52,10 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type AdminDeletion,
+  type AdminDeletionList,
+  type DeletionState,
+  type DeletionStatus,
   type ClientPayment,
   type ClientStatus,
   type FinClientCard,
@@ -74,6 +79,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type BriefField,
+  type BriefPublic,
   type DiscoverResponse,
   type AuthMethods,
   type EmailCodeSent,
@@ -93,6 +100,9 @@ import {
   type SignupAllowItem,
   type SignupMode,
   type SignupSettings,
+  type TotpSetup,
+  type TotpState,
+  type TotpVerifyResult,
 } from "./types";
 import { emitUnauthorized } from "./events";
 
@@ -132,7 +142,43 @@ export function normalizeMe(raw: unknown): Me {
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
+    // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
+    admin_mfa: r.admin_mfa === "setup" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
+}
+
+export function normalizeTotpState(raw: unknown): TotpState {
+  const r = asObj(raw);
+  const left = typeof r.recovery_left === "number" && Number.isFinite(r.recovery_left) && r.recovery_left >= 0 ? Math.floor(r.recovery_left) : 0;
+  return {
+    enrolled: r.enrolled === true,
+    session_verified: r.session_verified === true,
+    fresh_until: strOrNull(r.fresh_until),
+    setup_allowed: r.setup_allowed === true,
+    confirmed_at: strOrNull(r.confirmed_at),
+    recovery_left: left,
+    locked_until: strOrNull(r.locked_until),
+    blocked: r.blocked === true,
+  };
+}
+/** Секрет показывается человеку для ручного ввода, QR рисуется картинкой (img: скрипты внутри SVG не выполняются). */
+export function normalizeTotpSetup(raw: unknown): TotpSetup {
+  const r = asObj(raw);
+  if (typeof r.secret !== "string" || !/^[A-Z2-7]{16,64}$/.test(r.secret)) throw new ApiRequestError("bad_response", 502);
+  if (typeof r.otpauth_uri !== "string" || !r.otpauth_uri.startsWith("otpauth://totp/")) throw new ApiRequestError("bad_response", 502);
+  const svg = typeof r.qr_svg === "string" && r.qr_svg.startsWith("<svg") ? r.qr_svg : "";
+  return { secret: r.secret, otpauth_uri: r.otpauth_uri, qr_svg: svg, expires_in: posInt(r.expires_in, 900) };
+}
+export function normalizeRecoveryCodes(raw: unknown): string[] {
+  const r = asObj(raw);
+  const codes = stringList(r.recovery_codes);
+  if (!codes.length) throw new ApiRequestError("bad_response", 502);
+  return codes;
+}
+export function normalizeTotpVerify(raw: unknown): TotpVerifyResult {
+  const r = asObj(raw);
+  const left = typeof r.recovery_left === "number" && Number.isFinite(r.recovery_left) && r.recovery_left >= 0 ? Math.floor(r.recovery_left) : 0;
+  return { method: r.method === "recovery" ? "recovery" : "totp", fresh_until: strOrNull(r.fresh_until), recovery_left: left };
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
@@ -192,6 +238,30 @@ const reqId = (v: unknown): string => {
   return String(v);
 };
 
+export function normalizeBriefPublic(raw: unknown): BriefPublic {
+  const r = asObj(raw);
+  if (typeof r.text !== "string" || typeof r.sha !== "string" || typeof r.full_sha !== "string") throw new ApiRequestError("bad_response", 502);
+  const known = (v: unknown): v is BriefField => typeof v === "string" && (BRIEF_FIELDS as readonly string[]).includes(v);
+  return {
+    text: r.text,
+    sha: r.sha,
+    full_sha: r.full_sha,
+    findings: Array.isArray(r.findings)
+      ? r.findings.flatMap((f) => {
+          const o = f && typeof f === "object" ? (f as Record<string, unknown>) : {};
+          return known(o.field) ? [{ field: o.field, kind: str(o.kind) }] : [];
+        })
+      : [],
+    missing: Array.isArray(r.missing) ? r.missing.filter(known) : [],
+    ready: r.ready === true,
+    approved: r.approved === true,
+    approved_at: strOrNull(r.approved_at),
+    exported_sha: strOrNull(r.exported_sha),
+    exported_at: strOrNull(r.exported_at),
+    deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
+  };
+}
+
 export function normalizeAdminUser(raw: unknown): AdminUser {
   const r = asObj(raw);
   return {
@@ -202,6 +272,7 @@ export function normalizeAdminUser(raw: unknown): AdminUser {
     last_login_at: strOrNull(r.last_login_at),
     is_me: r.is_me === true,
     disabled: r.disabled === true,
+    totp: r.totp === true,
     sections: stringList(r.sections),
   };
 }
@@ -567,6 +638,57 @@ export function normalizePublishing(raw: unknown): PublishingState {
   };
 }
 
+const DELETION_STATUSES: DeletionStatus[] = ["new", "approved", "done", "declined", "withdrawn"];
+const delStatus = (v: unknown): DeletionStatus => {
+  if (DELETION_STATUSES.includes(v as DeletionStatus)) return v as DeletionStatus;
+  throw new ApiRequestError("bad_response", 502);
+};
+
+export function normalizeDeletionState(raw: unknown): DeletionState {
+  const r = asObj(raw);
+  const q = r.request ? asObj(r.request) : null;
+  return {
+    request: q
+      ? {
+          status: delStatus(q.status),
+          created_at: str(q.created_at),
+          due_on: str(q.due_on),
+          decided_at: strOrNull(q.decided_at),
+          note: strOrNull(q.note),
+          can_withdraw: q.can_withdraw === true,
+        }
+      : null,
+    response_working_days: countOr0(r.response_working_days),
+    backup_retention_days: countOr0(r.backup_retention_days),
+  };
+}
+
+export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
+  const r = asObj(raw);
+  return {
+    id: reqId(r.id),
+    client_id: strOrNull(r.client_id),
+    client_name: strOrNull(r.client_name),
+    status: delStatus(r.status),
+    created_at: str(r.created_at),
+    due_on: str(r.due_on),
+    overdue: r.overdue === true,
+    decided_at: strOrNull(r.decided_at),
+    note: strOrNull(r.note),
+  };
+}
+
+export function normalizeAdminDeletionList(raw: unknown): AdminDeletionList {
+  const r = asObj(raw);
+  const c = asObj(r.counts);
+  return {
+    counts: { new: countOr0(c.new), approved: countOr0(c.approved), done: countOr0(c.done), declined: countOr0(c.declined), withdrawn: countOr0(c.withdrawn) },
+    response_working_days: countOr0(r.response_working_days),
+    can_decide: r.can_decide === true,
+    items: Array.isArray(r.items) ? r.items.map(normalizeAdminDeletion) : [],
+  };
+}
+
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
@@ -781,6 +903,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
     },
+    getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
+    requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
+    withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
+    listDeletionRequests: async (status?: DeletionStatus) =>
+      normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
+    decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>
+      normalizeAdminDeletion(await must<unknown>("POST", `/api/admin/deletion-requests/${encodeURIComponent(id)}/${decision}`, { note })),
     startSupport: async (clientId: string, reason: string) => {
       await call("POST", "/api/support/start", { client_id: clientId, reason });
     },
@@ -813,6 +942,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
+    getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
@@ -897,6 +1027,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientBriefPublic: async (clientId: string) =>
+      normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
+    approveClientBriefPublic: async (clientId: string, sha: string) =>
+      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/approve`, { sha })),
+    exportClientBriefPublic: async (clientId: string, sha: string) =>
+      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/export`, { sha })),
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),
@@ -959,6 +1095,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
     },
+    resetAdminTotp: async (userId: string) => normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/totp/reset`)),
+    totpState: async () => normalizeTotpState(await must<unknown>("GET", "/api/account/totp")),
+    totpSetup: async () => normalizeTotpSetup(await must<unknown>("POST", "/api/account/totp/setup")),
+    totpConfirm: async (code: string) => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/confirm", { code })),
+    totpVerify: async (code: string) => normalizeTotpVerify(await must<unknown>("POST", "/api/account/totp/verify", { code })),
+    totpRecovery: async () => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/recovery")),
     getSignup: async () => normalizeSignup(await must<unknown>("GET", "/api/admin/signup")),
     setSignupMode: async (mode: SignupMode) => normalizeSignup(await must<unknown>("PUT", "/api/admin/signup", { mode })),
     addSignupLogin: async (login: string) => normalizeSignupItem(await must<unknown>("POST", "/api/admin/signup/allowlist", { login: login })),

@@ -2,8 +2,11 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import BriefPublicPanel from "./BriefPublic";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
+import { DeletionRequests } from "./DeletionRequests";
 import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
+import { TotpReauth } from "./Totp";
 
 const YANDEX: Record<NonNullable<AdminClient["yandex"]>, { label: string; tone?: "ok" | "warn" }> = {
   connected: { label: "Подключен", tone: "ok" },
@@ -19,9 +22,11 @@ export default function Clients() {
   const [asking, setAsking] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [openError, setOpenError] = useState<string | null>(null);
+  const [reauth, setReauth] = useState(false);
   const [pauseAsk, setPauseAsk] = useState<string | null>(null);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
+  const [briefFor, setBriefFor] = useState<{ id: string; name: string } | null>(null);
   async function setPause(id: string, pause: boolean) {
     setPauseBusy(id);
     setOpenError(null);
@@ -44,7 +49,8 @@ export default function Clients() {
       await api.startSupport(id, reason);
       window.location.assign("/"); // кабинет клиента на просмотр: данные подтянутся заново
     } catch (e) {
-      setOpenError(isReauth(e) ? "Для входа в режим поддержки войдите заново: нужен вход не позже 10 минут назад." : aiKeyErrorText(e));
+      if (isReauth(e)) setReauth(true);
+      else setOpenError(aiKeyErrorText(e));
       setOpening(null);
     }
   }
@@ -65,6 +71,8 @@ export default function Clients() {
         Всего клиентов: {total}. С сайтом: {with_site}. Яндекс подключен: {yandex_connected}. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов» (нужен раздел «ДДС и финансы»).
       </Banner>
       {openError && <Banner kind="crit">{openError}</Banner>}
+      {reauth && <TotpReauth text="Для входа в режим поддержки подтвердите вход кодом из приложения." onDone={() => setReauth(false)} />}
+      <DeletionRequests />
       {items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (
@@ -79,6 +87,7 @@ export default function Clients() {
                 <th>Яндекс</th>
                 <th>Публикации</th>
                 <th>Кабинет</th>
+                <th>Облачный бриф</th>
               </tr>
             </thead>
             <tbody>
@@ -135,6 +144,11 @@ export default function Clients() {
                         </button>
                       )}
                     </td>
+                    <td>
+                      <button className="btn sm" onClick={() => setBriefFor({ id: c.id, name: c.name })}>
+                        Открыть
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
@@ -142,6 +156,7 @@ export default function Clients() {
           </table>
         </div>
       )}
+      {briefFor && <BriefPublicPanel key={briefFor.id} clientId={briefFor.id} name={briefFor.name} onClose={() => setBriefFor(null)} />}
       <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>
           Назад

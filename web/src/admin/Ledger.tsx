@@ -5,6 +5,7 @@ import type { DdsCurrency, DdsReport, FinAccount, FinAccountKind, FinCategory, F
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isSectionClosed } from "./aiKeys";
+import { ActionError } from "./Totp";
 import {
   assignable,
   balanceText,
@@ -445,7 +446,7 @@ function LabelPanel({ selected, categories, clients, onDone }: { selected: Ledge
         </div>
       </div>
       {options.length === 0 && categories.length > 0 && <span className="xs muted">Для смеси приходов и расходов подходит только «перевод между счетами».</span>}
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy || (!cat && !client && !note)} onClick={() => void apply()}>{busy ? "Сохраняем…" : "Применить"}</button>
       </span>
@@ -643,7 +644,7 @@ function Preview({ p, onDone }: { p: FinImportPreview; onDone: (text: string) =>
           {p.rows_error > p.errors.length ? ` и еще ${p.rows_error - p.errors.length}` : ""}. Отчеты за период такой выписки будут помечены как неполные; лучше исправить файл и загрузить заново.
         </Banner>
       )}
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy} onClick={() => void run(true)}>Подтвердить и записать</button>
         <button className="btn ghost" disabled={busy} onClick={() => void run(false)}>Отменить</button>
@@ -734,7 +735,7 @@ export function Imports() {
             </div>
           </div>
           <span className="xs muted">Период лучше указать: без него дни выписки без операций в отчетах считаются днями без выписки («нет данных»).</span>
-          {error && <Banner kind="crit">{error}</Banner>}
+          <ActionError error={error} onReauthDone={() => setError(null)} />
           <span className="row">
             <button className="btn primary" disabled={busy || !file || !account || Boolean(periodBad)} onClick={() => void upload()}>{busy ? "Проверяем…" : "Проверить файл"}</button>
             <button className="btn ghost" onClick={() => void template()}>Скачать шаблон CSV</button>
@@ -837,7 +838,7 @@ function AccountForm({ initial, onDone, onCancel }: { initial: FinAccount | null
         </div>
       </div>
       <span className="xs muted">Без даты начального остатка остатки не считаются («нет данных»). Остаток берите из выписки банка на начало этого дня.</span>
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy || !name.trim() || minor === null} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить счет"}</button>
         <button className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
@@ -893,7 +894,7 @@ function CategoryForm({ initial, onDone, onCancel }: { initial: FinCategory | nu
         </div>
       </div>
       {initial && initial.used > 0 && <span className="xs muted">У статьи есть операции ({initial.used}): направление не меняется.</span>}
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy || !name.trim() || sortN === null} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить статью"}</button>
         <button className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
@@ -929,7 +930,7 @@ export function FinanceSettings() {
   return (
     <div className="stack-lg">
       {head}
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <h3>Счета</h3>
       {accounts.length === 0 && <EmptyState title="Счетов нет">Добавьте расчетный счет, кассу или платежную систему.</EmptyState>}
       {accounts.length > 0 && (

@@ -1,0 +1,151 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { normalizeBriefPublic } from "../api/client";
+import { ApiRequestError, type Api, type BriefPublic } from "../api/types";
+import BriefPublicPanel, { briefPublicErrorText } from "../admin/BriefPublic";
+import BriefPublicCard, { briefPublicProblems } from "./BriefPublicCard";
+
+const base: BriefPublic = {
+  text: "# Облачный бриф\n\n## Компания\n\nВентПром\n",
+  sha: "abc123def456",
+  full_sha: "abc123def456".padEnd(64, "0"),
+  findings: [],
+  missing: [],
+  ready: true,
+  approved: false,
+  approved_at: null,
+  exported_sha: null,
+  exported_at: null,
+  deletion_pending: false,
+};
+
+describe("облачный бриф: нормализация", () => {
+  it("мусорный ответ не принимается, неизвестные поля находок отбрасываются", () => {
+    expect(() => normalizeBriefPublic({})).toThrow();
+    const v = normalizeBriefPublic({ ...base, findings: [{ field: "experience", kind: "ФИО" }, { field: "nope", kind: "x" }, 5], missing: ["company", "zzz"], ready: "yes" });
+    expect(v.findings).toEqual([{ field: "experience", kind: "ФИО" }]);
+    expect(v.missing).toEqual(["company"]);
+    expect(v.ready).toBe(false); // только строгое true
+    expect(v.exported_at).toBeNull(); // нет данных, не дата
+    expect(v.deletion_pending).toBe(false);
+  });
+
+  it("deletion_pending только строгое true", () => {
+    expect(normalizeBriefPublic({ ...base, deletion_pending: true }).deletion_pending).toBe(true);
+    expect(normalizeBriefPublic({ ...base, deletion_pending: "true" }).deletion_pending).toBe(false);
+    expect(normalizeBriefPublic({ ...base, deletion_pending: 1 }).deletion_pending).toBe(false);
+  });
+});
+
+describe("облачный бриф: слова для клиента", () => {
+  it("находки и недостающие поля называются по-русски", () => {
+    const p = briefPublicProblems({ findings: [{ field: "experience", kind: "телефон" }], missing: ["regions"] });
+    expect(p[0]).toContain("«Опыт компании»");
+    expect(p[0]).toContain("телефон");
+    expect(p[1]).toContain("«Регионы работы»");
+  });
+});
+
+describe("облачный бриф: смешение букв", () => {
+  it("свой текст, без совета «в контакты»", () => {
+    const p = briefPublicProblems({ findings: [{ field: "company", kind: "смешение букв" }], missing: [] });
+    expect(p[0]).toContain("другого алфавита");
+    expect(p[0]).not.toContain("Контакт для связи");
+  });
+});
+
+describe("карточка «Что прочтет ИИ-автор»", () => {
+  const show = (v: BriefPublic | Error) =>
+    render(
+      <ApiProvider api={{ getBriefPublic: vi.fn().mockImplementation(() => (v instanceof Error ? Promise.reject(v) : Promise.resolve(v))) } as unknown as Api}>
+        <BriefPublicCard version="v1" />
+      </ApiProvider>,
+    );
+
+  it("готовый бриф: хеш, «не выгружался», текст", async () => {
+    show(base);
+    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(screen.getByText("abc123def456")).toBeTruthy();
+    expect(screen.getByText("еще не выгружался")).toBeTruthy();
+    expect(screen.getByText("не пройден для этой версии")).toBeTruthy();
+  });
+
+  it("находка ПДн: «Не готов» и причина", async () => {
+    show({ ...base, ready: false, findings: [{ field: "experience", kind: "ФИО" }] });
+    expect(await screen.findByText("Не готов")).toBeTruthy();
+    expect(screen.getByText(/«Опыт компании»: похоже на личные данные \(ФИО\)/)).toBeTruthy();
+  });
+
+  it("ошибка загрузки показывается", async () => {
+    show(new ApiRequestError("server_error", 500));
+    expect(await screen.findByText("Не удалось загрузить облачный бриф")).toBeTruthy();
+  });
+});
+
+describe("панель владельца: просмотр и выгрузка", () => {
+  const open = (api: Partial<Api>) =>
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <BriefPublicPanel clientId="c1" name="ВентПром" onClose={() => {}} />
+      </ApiProvider>,
+    );
+
+  it("выгрузка закрыта, пока версия не просмотрена; после просмотра выдает текст файла", async () => {
+    const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
+    const exportClientBriefPublic = vi.fn().mockResolvedValue({ ...approved, exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z" });
+    const approveClientBriefPublic = vi.fn().mockResolvedValue(approved);
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), approveClientBriefPublic, exportClientBriefPublic });
+    const exp = (await screen.findByRole("button", { name: "Выгрузить файл" })) as HTMLButtonElement;
+    expect(exp.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Просмотрено" }));
+    await screen.findByText(/пройден/);
+    expect(approveClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
+    fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
+    expect(await screen.findByText(/brief-public\.md/)).toBeTruthy();
+    expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
+  });
+
+  it("находки закрывают просмотр и выгрузку", async () => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, ready: false, findings: [{ field: "facts", kind: "email" }] }) });
+    expect(((await screen.findByRole("button", { name: "Просмотрено" })) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("действующая заявка на удаление: баннер, просмотр и выгрузка закрыты, текст читается", async () => {
+    const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", deletion_pending: true };
+    const approveClientBriefPublic = vi.fn();
+    const exportClientBriefPublic = vi.fn();
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(approved), approveClientBriefPublic, exportClientBriefPublic });
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Просмотрено" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/## Компания/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
+    expect(exportClientBriefPublic).not.toHaveBeenCalled();
+    expect(approveClientBriefPublic).not.toHaveBeenCalled();
+  });
+
+  it("заявка пришла, пока панель открыта: после 409 экран перечитывается и показывает баннер", async () => {
+    const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue({ ...base, deletion_pending: true });
+    const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("deletion_pending", 409));
+    open({ getClientBriefPublic, approveClientBriefPublic });
+    fireEvent.click(await screen.findByRole("button", { name: "Просмотрено" }));
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    expect(getClientBriefPublic).toHaveBeenCalledTimes(2);
+  });
+
+  it("без заявки баннера нет", async () => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base) });
+    await screen.findByRole("button", { name: "Просмотрено" });
+    expect(screen.queryByText(/заявку на удаление данных/)).toBeNull();
+  });
+
+  it("коды отказов объяснены", () => {
+    expect(briefPublicErrorText(new ApiRequestError("deletion_pending", 409))).toContain("заявку на удаление");
+    expect(briefPublicErrorText(new ApiRequestError("stale", 409))).toContain("изменился");
+    expect(briefPublicErrorText(new ApiRequestError("pii_found", 409))).toContain("личные данные");
+    expect(briefPublicErrorText(new ApiRequestError("not_approved", 409))).toContain("Просмотрено");
+    expect(briefPublicErrorText(new ApiRequestError("super_admin_only", 403))).toContain("суперадмин");
+  });
+});

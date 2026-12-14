@@ -3,54 +3,22 @@ import { Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
-import { Banner, EmptyState, InTabs, PageHead } from "../ui/kit";
+import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
 import Audit from "./Audit";
 import Clients from "./Clients";
+import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Leads from "./Leads";
 import NotifyBot from "./NotifyBot";
 import Payments, { Reconciliation } from "./Payments";
 import Team from "./Team";
+import { Security, TotpGate } from "./Totp";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
-// Финансы: вкладки «Обзор» (заглушка до экрана счетов и выписок), «Оплаты клиентов» и «Сверка оплат» (Issue #93).
-
-interface Plan {
-  path: string;
-  /** Ключ раздела в каталоге сервера. */
-  section: string;
-  title: string;
-  sub: string;
-  planned: string[];
-  needs: string;
-}
-
-export const ADMIN_SCREENS: Plan[] = [
-  {
-    path: "finance",
-    section: "finance",
-    title: "Обзор финансов",
-    sub: "Остатки по счетам, ДДС текущего месяца, очередь «Разметить», дата последней выписки.",
-    planned: ["ДДС за месяц, квартал, год", "Приходы по клиентам", "Операции и разметка", "Загрузка выписок: предпросмотр, дубли, сверка остатка", "Счета, категории, правила контрагентов"],
-    needs: "серверная часть финансов (схема, импорт выписок)",
-  },
-];
-
-function Stub({ plan }: { plan: Plan }) {
-  return (
-    <div className="stack-lg">
-      <PageHead title={plan.title} sub={plan.sub} />
-      <Banner kind="admin">Раздел администратора. Данных пока нет: экран появится вместе с серверной частью.</Banner>
-      <EmptyState title="Нет данных">
-        <span>
-          Здесь будет: {plan.planned.join("; ")}. Ждет: {plan.needs}.
-        </span>
-      </EmptyState>
-    </div>
-  );
-}
+// Финансы: «Обзор», «ДДС», «По клиентам», «Операции», «Загрузка», «Настройки» (Issue #69), «Оплаты клиентов» и
+// «Сверка оплат» (Issue #93).
 
 /** Раздел открыт: суперадмину всегда, админу только если суперадмин его открыл. Закрытый раздел не грузит данные: экран даже не монтируется. */
 function Gate({ section, children }: { section: string; children: ReactNode }) {
@@ -102,6 +70,11 @@ function KeysAndBots() {
 
 const FINANCE_TABS = [
   { to: "/admin/finance", label: "Обзор", end: true },
+  { to: "/admin/finance/dds", label: "ДДС", end: false },
+  { to: "/admin/finance/clients", label: "По клиентам", end: false },
+  { to: "/admin/finance/transactions", label: "Операции", end: false },
+  { to: "/admin/finance/import", label: "Загрузка", end: false },
+  { to: "/admin/finance/settings", label: "Настройки", end: false },
   { to: "/admin/finance/payments", label: "Оплаты клиентов", end: false },
   { to: "/admin/finance/reconciliation", label: "Сверка оплат", end: false },
 ];
@@ -128,15 +101,20 @@ function Finance() {
 /** Первый доступный раздел в порядке меню. Админ без разделов: «Раздел закрыт». */
 function AdminIndex() {
   const me = useMe();
-  const first = ADMIN_NAV.find((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
+  // «Защита входа» есть у каждого админа, но стартовым разделом не становится: без разделов показываем «Раздел закрыт»
+  const first = ADMIN_NAV.find((it) => it.section && (!it.superOnly || me.platform_role === "super_admin") && hasSection(me, it.section));
   if (first) return <Navigate to={first.to} replace />;
   return me.admin_sections.length ? <SectionsPendingNotice /> : <SectionClosedNotice />;
 }
 
 export default function AdminApp() {
+  const me = useMe();
+  // Второй фактор (Issue #64): пока сервер не открыл админку этой сессии, вместо разделов подключение или код.
+  if (me.admin_mfa === "setup" || me.admin_mfa === "verify") return <TotpGate mode={me.admin_mfa} />;
   return (
     <Routes>
       <Route index element={<AdminIndex />} />
+      <Route path="security" element={<Security />} />
       <Route
         element={
           <Gate section="ai_keys">
@@ -181,7 +159,12 @@ export default function AdminApp() {
           </Gate>
         }
       >
-        <Route index element={<Stub plan={ADMIN_SCREENS[0]} />} />
+        <Route index element={<FinanceOverview />} />
+        <Route path="dds" element={<Dds />} />
+        <Route path="clients" element={<Income />} />
+        <Route path="transactions" element={<Transactions />} />
+        <Route path="import" element={<Imports />} />
+        <Route path="settings" element={<FinanceSettings />} />
         <Route path="payments/*" element={<Payments />} />
         <Route path="reconciliation" element={<Reconciliation />} />
         <Route path="*" element={<Navigate to="/admin/finance" replace />} />

@@ -1,0 +1,121 @@
+import { useState } from "react";
+import { useApi } from "../api/context";
+import type { AdminDeletion } from "../api/types";
+import { DELETION_STATUS } from "../screens/deletion";
+import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { deletionAdminErrorText } from "./deletion";
+import { ActionError } from "./Totp";
+
+/**
+ * Заявки клиентов на удаление аккаунта и данных (Issue #195, решение 79). Список видит раздел «Клиенты»; решение принимает
+ * только суперадмин со свежим входом. Одобрение это отметка: ничего не удаляется, исполнение отдельным шагом по разрешению владельца.
+ */
+export function DeletionRequests() {
+  const api = useApi();
+  const [version, setVersion] = useState(0);
+  const q = useAsync(() => api.listDeletionRequests(), [api, version]);
+  const [asking, setAsking] = useState<{ id: string; kind: "approve" | "decline" } | null>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем заявки на удаление" />;
+  if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)}</Banner>;
+  const { counts, items, response_working_days, can_decide: canDecide } = q.data;
+  const open = items.filter((d) => d.status === "new" || d.status === "approved");
+
+  async function decide(d: AdminDeletion, kind: "approve" | "decline") {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.decideDeletion(d.id, kind, note);
+      setAsking(null);
+      setNote("");
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError(deletionAdminErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card stack" aria-labelledby="delreq-h">
+      <div className="panel-title">
+        <h2 id="delreq-h">Заявки на удаление данных</h2>
+        <Badge tone={counts.new ? "warn" : undefined}>Новых: {counts.new}</Badge>
+      </div>
+      <p className="small muted">
+        Клиент просит удалить аккаунт и данные (152-ФЗ). Ответить нужно за {response_working_days} рабочих дней, праздники в счете не учтены. Одобрение только отмечает заявку: данные не удаляются, удаление выполняется отдельным шагом по разрешению владельца.
+        {!canDecide && " Решение принимает суперадмин."}
+      </p>
+      <ActionError error={error} onReauthDone={() => setError(null)} />
+      {items.length === 0 ? (
+        <p className="small muted">Заявок нет.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="t">
+            <thead>
+              <tr>
+                <th>Клиент</th>
+                <th>Подана</th>
+                <th>Срок ответа</th>
+                <th>Статус</th>
+                <th>Решение</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((d) => {
+                const st = DELETION_STATUS[d.status];
+                return (
+                  <tr key={d.id}>
+                    <td>{d.client_name ?? "клиента уже нет"}</td>
+                    <td className="nowrap">{fmtDate(d.created_at)}</td>
+                    <td className="nowrap">
+                      {fmtDate(d.due_on)} {d.overdue && <Badge tone="crit">Просрочено</Badge>}
+                    </td>
+                    <td>
+                      <Badge tone={st.tone}>{st.label}</Badge>
+                      {d.note && <span className="xs muted"> {d.note}</span>}
+                    </td>
+                    <td>
+                      {d.status === "new" && canDecide && asking?.id !== d.id && (
+                        <span className="row">
+                          <button className="btn sm" disabled={busy} onClick={() => { setAsking({ id: d.id, kind: "approve" }); setNote(""); setError(null); }}>
+                            Одобрить
+                          </button>
+                          <button className="btn sm" disabled={busy} onClick={() => { setAsking({ id: d.id, kind: "decline" }); setNote(""); setError(null); }}>
+                            Отклонить
+                          </button>
+                        </span>
+                      )}
+                      {d.status === "new" && canDecide && asking?.id === d.id && (
+                        <span className="stack">
+                          <label className="xs" htmlFor={`del-note-${d.id}`}>
+                            {asking.kind === "decline" ? "Причина отказа (обязательно, ее увидит клиент)" : "Комментарий (по желанию, его увидит клиент)"}
+                          </label>
+                          <input id={`del-note-${d.id}`} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+                          <span className="row">
+                            <button
+                              className={`btn sm ${asking.kind === "decline" ? "danger" : "primary"}`}
+                              disabled={busy || (asking.kind === "decline" && !note.trim())}
+                              onClick={() => void decide(d, asking.kind)}
+                            >
+                              {busy ? "Сохраняем…" : asking.kind === "decline" ? "Отклонить заявку" : "Одобрить заявку"}
+                            </button>
+                            <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(null)}>Отмена</button>
+                          </span>
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {open.length > 0 && <p className="xs faint">Действующих заявок: {open.length}.</p>}
+    </section>
+  );
+}

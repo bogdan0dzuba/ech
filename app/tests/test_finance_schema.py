@@ -92,10 +92,12 @@ def test_finance_route_roles(web, db, gw, monkeypatch):
 
 def test_overview_has_no_invented_numbers(db, web, gw, monkeypatch):
     admin, _ = admin_and_client(web, gw, monkeypatch)
-    assert admin.get("/api/admin/finance").json() == {"accounts": []}  # нет счетов: пусто, не ноль
+    empty = admin.get("/api/admin/finance").json()  # нет счетов: пусто, не ноль
+    assert (empty["accounts"], empty["balances"], empty["month"]["currencies"]) == ([], [], [])
     account(db, name="Касса", opening_balance_minor=500)  # даты начального остатка нет: остаток не показываем
     item = admin.get("/api/admin/finance").json()["accounts"][0]
     assert item["name"] == "Касса" and item["opening_date"] is None and item["opening_balance_minor"] is None
+    assert admin.get("/api/admin/finance").json()["balances"][0]["closing"]["amount_minor"] is None
     assert db.scalar(select(FinAccount.opening_balance_minor)) == 500
 
 
@@ -151,8 +153,8 @@ def test_only_finance_package_touches_finance_tables():
 
     root = Path(__file__).resolve().parents[1] / "echo_api"
     allowed = {"finance_routes.py", "main.py"}  # маршрут (через finance_db) и регистрация схемы
-    # исключение (docs/ADMIN.md, раздел 3): слияние аккаунтов знает только факт «у клиента есть оплата» (Issue #93)
-    exceptions = {"auth_service.py": {"echo_api.finance.finance_db", "client_has_payments"}}
+    # исключение (docs/ADMIN.md, раздел 3): слияние аккаунтов знает только факт «есть запись в finance» (#93, #370)
+    exceptions = {"auth_service.py": {"echo_api.finance.finance_db", "client_has_finance_records"}}
     import re
     raw_sql = re.compile(r"\bfinance\.(fin_|client_payment)")  # прямой SQL в схему finance мимо импортов
     for path in root.rglob("*.py"):

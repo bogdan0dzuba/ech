@@ -3,6 +3,7 @@ import { useApi } from "../api/context";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { BRIEF_SECTIONS, briefFilled, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
 import { errorText } from "../errors";
+import BriefPublicCard from "./BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 
 function WhereTag({ where }: { where: FieldDef["where"] }) {
@@ -113,6 +114,7 @@ export default function Brief() {
       {BRIEF_SECTIONS.map((s) => (
         <Section key={s.id} def={s} saved={brief.data} onSaved={setOverride} />
       ))}
+      <BriefPublicCard version={brief.updated_at} />
     </>
   );
 }

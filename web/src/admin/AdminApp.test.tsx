@@ -24,8 +24,10 @@ async function open(path: string, role: Me["platform_role"], sections: string[])
   const api = {
     me: vi.fn().mockResolvedValue(me(role, sections)),
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, items: [] }),
+    listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
     listPaymentClients: vi.fn().mockResolvedValue({ total: 0, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", items: [] }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),
+    getFinanceOverview: vi.fn().mockResolvedValue({ accounts: [], today: "2026-12-11", balances: [], month: { period: "2026-12", currencies: [] }, to_label: 0, imports_parsed: 0 }),
     listAdmins: vi.fn().mockResolvedValue({ items: [], invites: [], catalog: [], fresh_until: null }),
     getSignup: vi.fn().mockResolvedValue({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: null }),
   } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
@@ -59,15 +61,18 @@ describe("закрытые разделы админки", () => {
     expect(api.listAiKeys).not.toHaveBeenCalled();
   });
 
-  it("заглушка финансов закрыта админу без finance, открыта с finance", async () => {
-    await open("/admin/finance", "admin", ["audit"]);
+  it("финансы закрыты админу без finance, запрос обзора не уходит", async () => {
+    const api = await open("/admin/finance", "admin", ["audit"]);
     await screen.findByText("Раздел закрыт");
+    expect(api.getFinanceOverview).not.toHaveBeenCalled();
   });
 
   it("открытый раздел показывается", async () => {
     await open("/admin/finance", "admin", ["finance"]);
     await screen.findByRole("heading", { name: "Финансы" });
     expect(screen.queryByText("Раздел закрыт")).toBeNull();
+    await screen.findByText("Счетов нет"); // обзор без счетов: пусто, не ноль
+    for (const tab of ["ДДС", "По клиентам", "Операции", "Загрузка", "Настройки"]) expect(screen.getAllByRole("link", { name: tab }).length).toBeGreaterThan(0);
   });
 
   it("оплаты клиентов: только с разделом finance, запрос не уходит без него", async () => {

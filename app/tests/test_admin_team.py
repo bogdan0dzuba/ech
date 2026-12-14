@@ -189,7 +189,7 @@ def test_revoke_admin_ends_all_sessions(boss, db, gw, monkeypatch):
         assert c.get("/api/me").status_code == 401
         assert c.get("/api/admin/ai-keys").status_code == 401
     detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.revoke"))
-    assert detail == {"sessions_ended": 2, "login_restored": False}
+    assert detail == {"sessions_ended": 2, "login_restored": False, "totp_removed": False}
     r = boss.delete(f"/api/admin/admins/{oid}", headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "not_admin"})
 

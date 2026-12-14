@@ -30,14 +30,14 @@ require_finance = require_section("finance")
 MAX_AMOUNT_MINOR = 10**12  # 10 млрд рублей: больше это опечатка, а не оплата
 MAX_PERIOD_DAYS = 1100  # около трех лет вперед
 EARLIEST = date(2020, 1, 1)
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # только ASCII-цифры
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # перевод строки и табуляция в заметке допустимы
 _CONTROL_LINE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
-    """Изменение денег и статусов: свежий вход не старше 10 минут (как у ролей и выписок, ADMIN.md правило 5)."""
+    """Изменение денег и статусов: свежий код TOTP не старше 10 минут (как у ролей и выписок, ADMIN.md правило 5)."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin

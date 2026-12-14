@@ -1,7 +1,7 @@
 """Здоровье сайта (Issue #114): GET /api/site/health. Яндекс и сайты не вызываются, числа записывает сборщик
 (site_health.record) с синтетическими значениями."""
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN, TOKEN, sign_in
@@ -36,9 +36,13 @@ def put_probe(db, url="https://example.ru", **over):
 
 
 def rec(db, cid, source, data, *a, **kw):
-    """Как сборщик: объект измерения берется из текущего сайта клиента."""
+    """Как сборщик: объект измерения берется из текущего сайта клиента. У источников с периодом (search, goals), если
+    тест период не задал, берется отрезок «31-1 день до получения чисел»."""
     site = db.scalar(select(Site).where(Site.client_id == cid))
     subject = sh.subject_of(source, site) if site and source in sh.SOURCES else "x"
+    if source in sh.SOURCES and sh.SOURCES[source].get("period") and not a and "period_to" not in kw:
+        got = kw.get("fetched_at") or now()
+        kw["period_from"], kw["period_to"] = got - timedelta(days=31), got - timedelta(days=1)
     return sh.record(db, cid, source, subject, data, *a, **kw)
 
 
@@ -457,8 +461,8 @@ def test_failing_sql_in_one_source_rolls_back_and_leaves_others(web, db, gw, mon
 def test_failed_last_check_does_not_show_connection_as_working(web, db, gw):
     sign_in(web)
     make_site(db)
-    for result, expected in [("ok", "ok"), ("expiring", "ok"), ("unavailable", "error"), ("app_rejected", "error"),
-                             ("error", "error"), ("unreadable", "error")]:
+    for result, expected in [("ok", "ok"), ("expiring", "action_required"), ("unavailable", "error"),
+                             ("app_rejected", "error"), ("error", "error"), ("unreadable", "error")]:
         db.execute(text("UPDATE connection SET checked_at = now(), check_result = :r"), {"r": result})
         db.commit()
         s = src(get(web), "connection")
@@ -569,3 +573,448 @@ def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):
     logged = db.scalar(text("SELECT count(*) FROM platform_audit_log WHERE action = 'support.request' "
                             "AND detail->>'route' = '/api/site/health'"))
     assert logged >= 1
+
+
+# ---- замечания приемок PR 276 (Issue #289) ------------------------------------------------------------------
+
+def subj(db, source="search"):
+    return sh.subject_of(source, db.scalar(select(Site)))
+
+
+def test_attempt_time_orders_failure_and_success_not_data_date(db, web, gw):
+    """Более старый успех не перекрывает более новый сбой того же объекта: сравнение по времени попытки."""
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), None
+    s = subj(db)
+    t0, t1, t2 = days_ago(2), days_ago(1), days_ago(0)
+    assert sh.record(db, cid, "search", s, SEARCH, t0 - timedelta(days=30), t0, fetched_at=t0) is True
+    assert sh.record_error(db, cid, "search", s, "timeout", started_at=t2) is True
+    # опоздавший успех: числа получены позже прежних (t1 > t0), но прогон начался раньше сбоя (t1 < t2)
+    assert sh.record(db, cid, "search", s, {"impressions": 1}, t1 - timedelta(days=30), t1, fetched_at=t1) is False
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "search"))
+    assert (row.status, row.error, row.data) == ("error", "timeout", SEARCH)
+    assert src(get(web), "search")["status"] == "error"
+    # прогон новее сбоя заменяет его и снимает код сбоя
+    assert sh.record(db, cid, "search", s, {"impressions": 2}, now() - timedelta(days=30), now()) is True
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "search"))
+    assert (row.status, row.error, row.data) == ("ok", None, {"impressions": 2})
+
+
+def test_failure_codes_are_ordered_by_attempt_time(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, "speed")
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=days_ago(1)) is True
+    assert sh.record_error(db, cid, "speed", s, "rate_limited", started_at=days_ago(3)) is False  # старее: не затирает
+    db.expire_all()
+    assert db.get(SiteMetric, (cid, "speed")).error == "timeout"
+    assert sh.record_error(db, cid, "speed", s, "quota_exceeded", started_at=days_ago(0)) is True
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "speed"))
+    assert row.error == "quota_exceeded" and row.attempted_at > days_ago(1)
+
+
+def test_attempted_at_defaults_and_validation(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, "speed")
+    got = days_ago(2)
+    sh.record(db, cid, "speed", s, SPEED, fetched_at=got)
+    assert db.get(SiteMetric, (cid, "speed")).attempted_at == got  # без attempted_at: время получения чисел
+    sh.record(db, cid, "speed", s, SPEED, fetched_at=now(), attempted_at=now() - timedelta(minutes=3))
+    db.expire_all()
+    assert db.get(SiteMetric, (cid, "speed")).attempted_at < now() - timedelta(minutes=2)
+    with pytest.raises(sh.MetricError):  # прогон не мог начаться позже, чем получены его числа
+        sh.record(db, cid, "speed", s, SPEED, fetched_at=days_ago(1), attempted_at=days_ago(0))
+    with pytest.raises(sh.MetricError):
+        sh.record(db, cid, "speed", s, SPEED, attempted_at=now() + timedelta(days=2))
+
+
+def test_error_after_success_keeps_date_of_earlier_numbers(db, web, gw):
+    """Сбой обновляет время попытки, но не дату данных: «данные от» остается прежней, период тоже."""
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db)
+    got = days_ago(2)
+    p_from, p_to = got - timedelta(days=30), got - timedelta(days=1)
+    sh.record(db, cid, "search", s, SEARCH, p_from, p_to, fetched_at=got)
+    sh.record_error(db, cid, "search", s, "timeout", started_at=days_ago(0))
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "search"))
+    assert row.fetched_at == got and row.period_from == p_from and row.period_to == p_to and row.data == SEARCH
+    assert row.attempted_at > got
+    shown = src(get(web), "search")
+    assert shown["observed_at"] == got.isoformat() and shown["period"]["to"] == p_to.isoformat()
+
+
+def test_error_for_new_subject_drops_period_and_date_of_old_one(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    rec(db, cid, "search", SEARCH)
+    at = days_ago(0)
+    sh.record_error(db, cid, "search", "https:new.ru:443", "timeout", started_at=at)
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "search"))
+    assert (row.data, row.period_from, row.period_to, row.fetched_at) == (None, None, None, at)
+
+
+@pytest.mark.parametrize("source,data", [("search", SEARCH), ("goals", GOALS)])
+def test_period_is_required_with_both_edges_for_search_and_goals(db, web, gw, source, data):
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, source)
+    edge = days_ago(1)
+    for kw in ({}, {"period_from": edge}, {"period_to": edge}):
+        with pytest.raises(sh.MetricError, match="period_required"):
+            sh.record(db, cid, source, s, data, **kw)
+    assert db.scalar(select(SiteMetric)) is None
+    assert sh.record(db, cid, source, s, data, days_ago(31), days_ago(1)) is True
+
+
+@pytest.mark.parametrize("source,data", [("indexing", INDEXING), ("speed", SPEED)])
+def test_snapshot_sources_need_no_period(db, web, gw, source, data):
+    sign_in(web)
+    make_site(db)
+    assert sh.record(db, client_id(db), source, subj(db, source), data) is True
+
+
+def test_period_end_cannot_be_after_fetch_time(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db)
+    got = days_ago(10)
+    with pytest.raises(sh.MetricError, match="period_after_fetch"):
+        sh.record(db, cid, "search", s, SEARCH, days_ago(40), days_ago(2), fetched_at=got)  # числа «из будущего»
+    sh.record(db, cid, "search", s, SEARCH, got - timedelta(days=30), got + timedelta(hours=23), fetched_at=got)
+    with pytest.raises(sh.MetricError, match="period_after_fetch"):
+        sh.record(db, cid, "search", s, SEARCH, got - timedelta(days=30), got + timedelta(days=1, hours=1),
+                  fetched_at=got)
+
+
+def test_reading_rejects_rows_not_written_by_record(db, web, gw):
+    """Глубокая защита при чтении: период, конец периода после получения, код сбоя как текст."""
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    subject = subj(db)
+    got = days_ago(1)
+    base = {"client_id": cid, "source": "search", "subject": subject, "status": "ok", "data": SEARCH, "fetched_at": got,
+            "attempted_at": got}
+    for bad in ({"period_from": None, "period_to": None},
+                {"period_from": got - timedelta(days=30), "period_to": None},
+                {"period_from": got - timedelta(days=30), "period_to": got + timedelta(days=3)}):
+        db.execute(text("DELETE FROM site_metric"))
+        db.add(SiteMetric(**{**base, **bad}))
+        db.commit()
+        s = src(get(web), "search")
+        assert (s["status"], s["reason"], s["items"]) == ("error", "data_unreadable", []), bad
+    db.execute(text("DELETE FROM site_metric"))
+    db.add(SiteMetric(**{**base, "period_from": got - timedelta(days=30), "period_to": got}))
+    db.commit()
+    assert src(get(web), "search")["status"] == "ok"
+
+
+def test_reading_never_returns_free_text_error_code(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    rec_err(db, cid, "speed", "timeout")
+    db.execute(text("UPDATE site_metric SET error = 'Bearer y0_AgAAAAAAxxxxAATuwQ'"))
+    db.commit()
+    r = web.get("/api/site/health")
+    assert src(r.json(), "speed")["reason"] == "error" and "y0_AgAAAA" not in r.text
+    db.execute(text("UPDATE site_metric SET error = 'timeout'"))
+    db.commit()
+    assert src(get(web), "speed")["reason"] == "timeout"  # код из списка проходит как есть
+
+
+def test_database_refuses_ok_with_error_code_and_other_bad_rows(db, web, gw):
+    sign_in(web)
+    cid = client_id(db)
+    for status, error, data in (("ok", "'timeout'", "'{\"perf_mobile\": 1}'"), ("error", "NULL", "NULL"),
+                                ("ok", "NULL", "NULL")):
+        with pytest.raises(Exception, match="ck_site_metric"):
+            db.execute(text("INSERT INTO site_metric (client_id, source, subject, status, error, data, fetched_at, "
+                            "attempted_at) VALUES (:c, 'speed', 'x', :s, %s, %s, now(), now())" % (error, data)),
+                       {"c": cid, "s": status})
+        db.rollback()
+
+
+def test_dropped_write_does_not_commit_foreign_session_changes(db, web, gw):
+    """record и record_error фиксируют сессию только при записи; отброшенная запись чужие правки не коммитит."""
+    from echo_api.database import session_factory
+
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, "speed")
+    sh.record(db, cid, "speed", s, SPEED, fetched_at=now())
+
+    def url_in_other_session():
+        with session_factory()() as other:
+            return other.scalar(text("SELECT url FROM site"))
+
+    db.execute(text("UPDATE site SET url = 'https://pending.example'"))  # чужая правка сессии, еще не зафиксирована
+    assert sh.record(db, cid, "speed", s, SPEED, fetched_at=days_ago(2)) is False
+    assert url_in_other_session() == "https://example.ru"
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=days_ago(2)) is False
+    assert url_in_other_session() == "https://example.ru"
+    db.rollback()
+    # записанный результат фиксируется
+    assert sh.record(db, cid, "speed", s, SPEED, fetched_at=now()) is True
+    with session_factory()() as other:
+        assert other.get(SiteMetric, (cid, "speed")).status == "ok"
+
+
+@pytest.mark.parametrize("kw", [{"fetched_at": date(2026, 12, 1)}, {"attempted_at": date(2026, 12, 1)},
+                                {"period_from": date(2026, 11, 1)}, {"period_to": date(2026, 11, 30)},
+                                {"fetched_at": "2026-12-01T00:00:00Z"}, {"period_to": 5}])
+def test_date_or_text_instead_of_datetime_is_metric_error(db, web, gw, kw):
+    sign_in(web)
+    make_site(db)
+    base = {"period_from": days_ago(31), "period_to": days_ago(1)}
+    with pytest.raises(sh.MetricError):
+        sh.record(db, client_id(db), "search", subj(db), SEARCH, **{**base, **kw})
+    assert db.scalar(select(SiteMetric)) is None
+
+
+def test_date_instead_of_datetime_in_record_error(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    with pytest.raises(sh.MetricError):
+        sh.record_error(db, client_id(db), "speed", subj(db, "speed"), "timeout", started_at=date(2026, 12, 1))
+
+
+def test_expiring_token_is_not_shown_as_green(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    db.execute(text("UPDATE connection SET checked_at = now(), check_result = 'expiring'"))
+    db.commit()
+    s = src(get(web), "connection")
+    assert (s["status"], s["reason"]) == ("action_required", "token_expiring")
+    assert s["observed_at"] is not None and s["items"] == []
+
+
+def test_webmaster_without_selected_host_says_host_not_selected(web, db, gw):
+    sign_in(web)
+    make_site(db, webmaster_host_id=None)
+    db.execute(text("UPDATE site SET wm_state = 'VERIFIED', wm_checked_at = now()"))  # остаток прежнего выбора
+    db.commit()
+    s = src(get(web), "webmaster")
+    assert (s["status"], s["reason"], s["items"]) == ("no_data", "host_not_selected", [])
+
+
+def test_webmaster_verified_without_date_is_not_ok(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    db.execute(text("UPDATE site SET wm_state = 'VERIFIED', wm_checked_at = NULL"))
+    db.commit()
+    s = src(get(web), "webmaster")
+    assert (s["status"], s["reason"], s["observed_at"]) == ("no_data", "not_checked_yet", None)
+    db.execute(text("UPDATE site SET wm_checked_at = now()"))
+    db.commit()
+    assert src(get(web), "webmaster")["status"] == "ok"
+
+
+def test_no_source_is_ok_without_a_date(web, db, gw):
+    """Общее правило страницы: статус «данные свежие» не выдается без даты наблюдения."""
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    put_probe(db, checked_at=None)
+    for source, data in [("search", SEARCH), ("indexing", INDEXING), ("goals", GOALS), ("speed", SPEED)]:
+        rec(db, cid, source, data)
+    db.execute(text("UPDATE site SET wm_state = 'VERIFIED', wm_checked_at = now()"))
+    db.execute(text("UPDATE connection SET checked_at = now(), check_result = 'ok'"))
+    db.commit()
+    for s in get(web)["sources"]:
+        if s["status"] == "ok":
+            assert s["observed_at"], s["key"]
+
+
+def test_failed_source_is_logged_by_name_and_class_without_values(web, db, gw, monkeypatch, caplog):
+    import logging
+
+    sign_in(web)
+    make_site(db)
+
+    def boom(*a, **k):
+        raise RuntimeError("SECRET-VALUE " + TOKEN)
+
+    monkeypatch.setattr(sh, "_probe_source", boom)
+    with caplog.at_level(logging.WARNING, logger="echo_api.site_health"):
+        assert web.get("/api/site/health").status_code == 200
+    records = [r for r in caplog.records if r.name == "echo_api.site_health"]
+    assert len(records) == 1 and records[0].levelno == logging.WARNING
+    line = records[0].getMessage()
+    assert "probe" in line and "RuntimeError" in line
+    assert "SECRET-VALUE" not in caplog.text and TOKEN not in caplog.text
+    assert records[0].exc_info is None  # трассировка с значениями в журнал не идет
+
+
+def test_record_returns_to_clean_session_state_after_validation_error(db, web, gw):
+    """Ошибка проверки случается до обращения к базе: сессия остается рабочей, ничего не записано."""
+    sign_in(web)
+    make_site(db)
+    with pytest.raises(sh.MetricError):
+        sh.record(db, client_id(db), "search", subj(db), {"impressions": -1}, days_ago(31), days_ago(1))
+    assert db.scalar(select(SiteMetric)) is None and db.scalar(select(Site)) is not None
+
+
+def test_older_failure_does_not_override_newer_failure_after_success(db, web, gw):
+    """Дата данных после сбоев остается прежней (t0), поэтому сравнивать надо по времени попытки (t2), не по ней."""
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db)
+    t0, t1, t2 = days_ago(3), days_ago(2), days_ago(1)
+    sh.record(db, cid, "search", s, SEARCH, t0 - timedelta(days=30), t0, fetched_at=t0)
+    assert sh.record_error(db, cid, "search", s, "quota_exceeded", started_at=t2) is True
+    assert sh.record_error(db, cid, "search", s, "timeout", started_at=t1) is False
+    db.expire_all()
+    row = db.get(SiteMetric, (cid, "search"))
+    assert (row.error, row.attempted_at, row.fetched_at) == ("quota_exceeded", t2, t0)
+
+
+def test_first_failure_stores_its_attempt_time(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid, started = client_id(db), days_ago(2)
+    sh.record_error(db, cid, "speed", subj(db, "speed"), "timeout", started_at=started)
+    assert db.get(SiteMetric, (cid, "speed")).attempted_at == started
+
+
+# ---- правки после приемок PR 308 -------------------------------------------------------------------------
+
+def test_dropped_write_releases_row_lock(db, web, gw):
+    """INSERT ... ON CONFLICT блокирует строку, даже если условие ложно: отброшенная запись обязана снять блокировку."""
+    from echo_api.database import session_factory
+
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, "speed")
+    sh.record(db, cid, "speed", s, SPEED, fetched_at=now())
+    assert sh.record(db, cid, "speed", s, SPEED, fetched_at=days_ago(2)) is False
+    with session_factory()() as other:
+        other.execute(text("SET lock_timeout = '1s'"))
+        assert sh.record_error(other, cid, "speed", s, "timeout", started_at=now()) is True  # не ждет блокировки
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=days_ago(3)) is False
+    with session_factory()() as other:
+        other.execute(text("SET lock_timeout = '1s'"))
+        assert sh.record(other, cid, "speed", s, SPEED, fetched_at=now()) is True
+
+
+def test_dropped_write_keeps_foreign_pending_changes_in_session(db, web, gw):
+    """Возврат к точке сохранения не откатывает чужие незавершенные изменения той же сессии и не фиксирует их."""
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, "speed")
+    sh.record(db, cid, "speed", s, SPEED, fetched_at=now())
+    db.execute(text("UPDATE site SET url = 'https://pending.example'"))
+    assert sh.record(db, cid, "speed", s, SPEED, fetched_at=days_ago(2)) is False
+    assert db.scalar(text("SELECT url FROM site")) == "https://pending.example"  # правка на месте
+    db.rollback()
+    assert db.scalar(text("SELECT url FROM site")) == "https://example.ru"
+
+
+def test_time_with_tzinfo_but_no_offset_is_metric_error(db, web, gw):
+    from datetime import tzinfo
+
+    class NoOffset(tzinfo):
+        def utcoffset(self, dt):
+            return None
+
+        def dst(self, dt):
+            return None
+
+        def tzname(self, dt):
+            return None
+
+    sign_in(web)
+    make_site(db)
+    bad = datetime(2026, 12, 1, tzinfo=NoOffset())
+    base = {"period_from": days_ago(31), "period_to": days_ago(1)}
+    for kw in ({"fetched_at": bad}, {"attempted_at": bad}, {"period_from": bad}, {"period_to": bad}):
+        with pytest.raises(sh.MetricError):
+            sh.record(db, client_id(db), "search", subj(db), SEARCH, **{**base, **kw})
+    with pytest.raises(sh.MetricError):
+        sh.record_error(db, client_id(db), "speed", subj(db, "speed"), "timeout", started_at=bad)
+
+
+def test_equal_attempt_time_last_call_wins(db, web, gw):
+    """Правило при равном времени попытки: побеждает поздний вызов (и успех, и сбой)."""
+    sign_in(web)
+    make_site(db)
+    cid, s, t = client_id(db), subj(db, "speed"), days_ago(1)
+    assert sh.record(db, cid, "speed", s, SPEED, fetched_at=t) is True
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=t) is True
+    assert db.get(SiteMetric, (cid, "speed")).status == "error"
+    assert sh.record(db, cid, "speed", s, SPEED, fetched_at=t) is True
+    db.expire_all()
+    assert db.get(SiteMetric, (cid, "speed")).status == "ok"
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=t - timedelta(microseconds=1)) is False
+
+
+def test_period_end_boundary_at_write_and_read(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db)
+    got = days_ago(5)
+    one = timedelta(days=1)
+    sh.record(db, cid, "search", s, SEARCH, got - timedelta(days=30), got + one, fetched_at=got)  # ровно сутки: можно
+    with pytest.raises(sh.MetricError, match="period_after_fetch"):
+        sh.record(db, cid, "search", s, SEARCH, got - timedelta(days=30), got + one + timedelta(microseconds=1),
+                  fetched_at=got)
+    assert src(get(web), "search")["status"] in ("ok", "stale")  # граница при чтении та же: строка читается
+    db.execute(text("UPDATE site_metric SET period_to = fetched_at + interval '1 day 1 second'"))
+    db.commit()
+    assert (src(get(web), "search")["status"], src(get(web), "search")["reason"]) == ("error", "data_unreadable")
+
+
+def test_reading_period_from_missing_or_inverted_and_future_fetch(db, web, gw):
+    sign_in(web)
+    make_site(db)
+    cid = client_id(db)
+    got = days_ago(1)
+    base = {"client_id": cid, "source": "search", "subject": subj(db), "status": "ok", "data": SEARCH,
+            "fetched_at": got, "attempted_at": got}
+    for bad in ({"period_from": None, "period_to": got},
+                {"period_from": got, "period_to": got - timedelta(days=5)},
+                {"period_from": got - timedelta(days=30), "period_to": got, "fetched_at": now() + timedelta(days=30)}):
+        db.execute(text("DELETE FROM site_metric"))
+        db.add(SiteMetric(**{**base, **bad}))
+        db.commit()
+        s = src(get(web), "search")
+        assert (s["status"], s["reason"], s["items"]) == ("error", "data_unreadable", []), bad
+    # снимок без периода (indexing, speed): перевернутого периода нет, но дата из будущего тоже не принимается
+    db.execute(text("DELETE FROM site_metric"))
+    db.add(SiteMetric(client_id=cid, source="speed", subject=subj(db, "speed"), status="ok", data=SPEED,
+                      fetched_at=now() + timedelta(days=30), attempted_at=got))
+    db.commit()
+    assert src(get(web), "speed")["reason"] == "data_unreadable"
+
+
+def test_refresh_lost_connection_is_not_green(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    db.execute(text("UPDATE connection SET checked_at = now(), check_result = 'refresh_lost'"))
+    db.commit()
+    s = src(get(web), "connection")
+    assert (s["status"], s["reason"]) == ("action_required", "token_expiring")
+
+
+def test_old_code_update_does_not_let_older_run_override_newer_success(db, web, gw):
+    """Окно отката релиза: прежний код обновляет строку, не трогая attempted_at; новый код это учитывает."""
+    sign_in(web)
+    make_site(db)
+    cid, s = client_id(db), subj(db, "speed")
+    t2, t25, t3 = days_ago(3), days_ago(2) - timedelta(hours=12), days_ago(2)
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=t2) is True
+    db.execute(text("UPDATE site_metric SET status = 'ok', error = NULL, data = CAST(:d AS jsonb), fetched_at = :f"),
+               {"d": json.dumps(SPEED), "f": t3})  # как писал прежний код: attempted_at остался t2
+    db.commit()
+    assert sh.record_error(db, cid, "speed", s, "timeout", started_at=t25) is False
+    db.expire_all()
+    assert db.get(SiteMetric, (cid, "speed")).status == "ok"

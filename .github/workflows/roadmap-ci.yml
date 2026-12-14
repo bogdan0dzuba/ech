@@ -1,0 +1,28 @@
+name: Дорожная карта, тесты
+
+# Тесты scripts/roadmap_status.py, проверка структуры docs/roadmap/items.json и сверка рубежей
+# реестра требований docs/REQUIREMENTS.md с картой (без сети).
+on:
+  pull_request:
+    paths:
+      - 'scripts/roadmap_status.py'
+      - 'scripts/test_roadmap_status.py'
+      - 'docs/roadmap/**'
+      - 'docs/REQUIREMENTS.md'
+      - '.github/workflows/roadmap*.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Тесты и проверка карты
+        run: |
+          python3 -I -m unittest discover -s scripts -p 'test_roadmap_status.py' -v
+          python3 -I scripts/roadmap_status.py --check

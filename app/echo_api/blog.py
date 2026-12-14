@@ -1,0 +1,351 @@
+"""Блог клиента на поддомене: настройки, подтверждение владения, выгрузка для доставки (Issue #323, решение 76).
+
+Правила и схема: docs/CLIENT-BLOG.md. Модуль без обращений к сети: DNS проверяет echo_api.blog_dns (подменяемый
+резолвер), страницы собирает генератор site/client-blog.mjs в Actions. В выгрузку (`export`) попадает только то, что
+публично и без ПДн: имя поддомена, название блога, описание, номер счетчика Метрики, карта «slug -> sha256» вышедших
+статей и адрес нашего сервера.
+"""
+import json
+import os
+import re
+import secrets
+import sys
+from datetime import datetime
+from ipaddress import IPv4Address, ip_address
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.orm import Session
+
+from echo_api import blog_dns
+from echo_api.models import AuditLog, Client, ClientBlog, Site, now
+
+# адрес сервера Echo AI (docs/dns-beget.md); ECHO_BLOG_IP заменяет его только другим IPv4
+SERVER_IP = "159.194.252.11"
+OWN_DOMAIN = "echo-ai.tech"
+CHECK_INTERVAL = 10  # секунд между проверками DNS одного клиента
+_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f<>]")
+
+HOST_ERRORS = ("bad_host", "host_not_subdomain", "host_reserved", "host_taken")
+
+
+class BlogError(Exception):
+    """code: короткий код ответа кабинета (ошибки одной формы {"error": код})."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def server_ip() -> str:
+    raw = os.getenv("ECHO_BLOG_IP", "").strip()
+    if not raw:
+        return SERVER_IP
+    try:
+        return str(IPv4Address(raw))
+    except ValueError:
+        return SERVER_IP  # неверное значение не должно уводить клиентов на чужой адрес
+
+
+def resolvers() -> tuple:
+    raw = [x.strip() for x in os.getenv("ECHO_DNS_RESOLVERS", "").split(",") if x.strip()]
+    good = []
+    for item in raw:
+        try:
+            good.append(str(IPv4Address(item)))
+        except ValueError:
+            continue
+    return tuple(good) or blog_dns.DEFAULT_RESOLVERS
+
+
+def get_resolver() -> blog_dns.Resolver:
+    """Зависимость FastAPI: в тестах подменяется на резолвер без сети."""
+    return blog_dns.Resolver(resolvers())
+
+
+# ---------- имя поддомена ----------
+
+
+def site_domain(site_url: str) -> str:
+    """Имя сайта клиента без схемы и без www: https://www.example.ru -> example.ru."""
+    host = site_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower().rstrip(".")
+    return host[4:] if host.startswith("www.") else host
+
+
+def normalize_host(raw: str, site_url: str) -> str:
+    """Имя блога по тем же правилам, что у генератора (site/lib/client-blog.mjs, validateHost и parseClientConfig).
+
+    Только метка (blog) дополняется доменом сайта клиента. Кириллица переводится в punycode. Принимается только
+    поддомен сайта клиента: корень, www, IP-адрес, чужой домен и домен echo-ai.tech отклоняются."""
+    value = (raw or "").strip().lower().rstrip(".")
+    if not value or len(value) > 253 or any(c in value for c in "/:@ \t\r\n?#%\\"):
+        raise BlogError("bad_host")
+    domain = site_domain(site_url)
+    if "." not in value:
+        value = "%s.%s" % (value, domain)
+    try:
+        value = value.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise BlogError("bad_host") from None
+    labels = value.split(".")
+    if value == OWN_DOMAIN or value.endswith("." + OWN_DOMAIN):
+        raise BlogError("host_reserved")
+    if len(value) > 253 or len(labels) < 3 or not all(_LABEL.match(x) for x in labels):
+        raise BlogError("bad_host")
+    try:
+        ip_address(value)
+    except ValueError:
+        pass
+    else:
+        raise BlogError("bad_host")
+    if labels[-1].isdigit() or labels[0] == "www":
+        raise BlogError("bad_host")
+    if not value.endswith("." + domain):
+        raise BlogError("host_not_subdomain")
+    return value
+
+
+def clean_description(value) -> str:
+    text = (value or "").strip()
+    if len(text) > 160 or _CONTROL.search(text):
+        raise BlogError("bad_description")
+    return text
+
+
+def clean_metrika(value) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not (isinstance(value, int) or re.fullmatch(r"[0-9]{4,12}", str(value))):
+        raise BlogError("bad_counter")
+    number = int(value)
+    if not 1000 <= number < 10**12:
+        raise BlogError("bad_counter")
+    return number
+
+
+# ---------- настройки ----------
+
+
+def get(db: Session, client_id) -> ClientBlog | None:
+    return db.scalar(select(ClientBlog).where(ClientBlog.client_id == client_id))
+
+
+def _verified_elsewhere(db: Session, host: str, client_id) -> bool:
+    return db.scalar(
+        select(ClientBlog.id).where(ClientBlog.host == host, ClientBlog.client_id != client_id,
+                                    ClientBlog.verified_at.is_not(None))
+    ) is not None
+
+
+def _log(db: Session, client_id, user_id, action: str, host: str):
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action,
+                    detail={"host": host}))
+
+
+def save(db: Session, client: Client, site: Site | None, user_id, *, host, description, metrika_id,
+         indexable) -> ClientBlog:
+    """Создает или меняет настройки. Смена имени сбрасывает подтверждение владения и выдает новый токен."""
+    if site is None:
+        raise BlogError("no_site")
+    host = normalize_host(host, site.url)
+    description = clean_description(description)
+    counter = clean_metrika(metrika_id)
+    if not isinstance(indexable, bool):
+        raise BlogError("bad_indexable")
+    if _verified_elsewhere(db, host, client.id):
+        raise BlogError("host_taken")
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update())
+    stamp = now()
+    if blog is None:
+        blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16))
+        db.add(blog)
+        _log(db, client.id, user_id, "blog_created", host)
+    elif blog.host != host:
+        blog.host = host
+        blog.verify_token = secrets.token_hex(16)  # прежний токен относился к другому имени
+        blog.verified_at = None
+        blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
+        _log(db, client.id, user_id, "blog_host_changed", host)
+    elif not blog.enabled:
+        _log(db, client.id, user_id, "blog_enabled", host)
+    blog.enabled = True
+    blog.description, blog.metrika_id, blog.indexable = description, counter, indexable
+    blog.updated_at = stamp
+    db.flush()
+    return blog
+
+
+def disable(db: Session, client: Client, user_id) -> ClientBlog | None:
+    """Блог выключен: выгрузка скажет «снять», подтверждение владения снимается и имя освобождается."""
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update())
+    if blog is None or not blog.enabled:
+        return blog
+    blog.enabled = False
+    blog.verified_at = None
+    blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
+    blog.updated_at = now()
+    _log(db, client.id, user_id, "blog_disabled", blog.host)
+    db.flush()
+    return blog
+
+
+def allow_check(db: Session, blog: ClientBlog) -> bool:
+    """Не чаще одной проверки в CHECK_INTERVAL секунд на клиента (условный UPDATE, верно для нескольких процессов)."""
+    result = db.execute(
+        update(ClientBlog)
+        .where(
+            ClientBlog.id == blog.id,
+            (ClientBlog.dns_checked_at.is_(None))
+            | (ClientBlog.dns_checked_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)),
+        )
+        .values(dns_checked_at=func.now())
+    )
+    db.commit()
+    return result.rowcount == 1
+
+
+def run_check(db: Session, blog: ClientBlog, resolver, user_id) -> blog_dns.DnsCheck:
+    """Проверка DNS и владения. Нет ответов резолверов: статус «нет данных» (None), ничего не «подтверждается»."""
+    db.refresh(blog)
+    res = blog_dns.check_dns(blog.host, server_ip(), blog.verify_token, resolver)
+    blog.dns_status = res.status
+    blog.dns_problems = res.problems
+    blog.dns_checked_at = now()
+    if res.ownership and blog.enabled and blog.verified_at is None:
+        if _verified_elsewhere(db, blog.host, blog.client_id):
+            raise BlogError("host_taken")
+        blog.verified_at = now()
+        _log(db, blog.client_id, user_id, "blog_verified", blog.host)
+    blog.updated_at = now()
+    db.flush()
+    return res
+
+
+# ---------- что видит кабинет ----------
+
+
+def issues(blog: ClientBlog, site: Site | None) -> list:
+    """Расхождения, из-за которых блог не выпускается: адрес сайта сменили, и имя перестало быть его поддоменом."""
+    found = []
+    if site is None:
+        found.append("no_site")
+    else:
+        try:
+            normalize_host(blog.host, site.url)
+        except BlogError:
+            found.append("site_mismatch")
+    return found
+
+
+def _iso(value: datetime | None):
+    return value.isoformat() if value else None
+
+
+def view(blog: ClientBlog | None, site: Site | None) -> dict:
+    domain = site_domain(site.url) if site is not None else None
+    if blog is None:
+        return {"configured": False, "state": "not_configured", "site_url": site.url if site else None,
+                "suggested_host": "blog.%s" % domain if domain else None}
+    found = issues(blog, site)
+    if not blog.enabled:
+        state = "disabled"
+    elif blog.verified_at is None:
+        state = "unverified"
+    elif found:
+        state = "blocked"
+    else:
+        state = "ready"
+    return {
+        "configured": True,
+        "state": state,
+        "enabled": blog.enabled,
+        "host": blog.host,
+        "site_url": site.url if site else None,
+        "description": blog.description,
+        "metrika_id": None if blog.metrika_id is None else str(blog.metrika_id),
+        "indexable": blog.indexable,
+        "records": {
+            "a": {"type": "A", "name": blog.host, "value": server_ip()},
+            "txt": {"type": "TXT", "name": blog_dns.OWNERSHIP_PREFIX + blog.host,
+                    "value": blog_dns.OWNERSHIP_VALUE + blog.verify_token},
+        },
+        "ownership": {"verified": blog.verified_at is not None, "verified_at": _iso(blog.verified_at)},
+        "dns": {"status": blog.dns_status, "problems": list(blog.dns_problems or []),
+                "checked_at": _iso(blog.dns_checked_at)},
+        "issues": found,
+    }
+
+
+# ---------- выгрузка для доставки (Actions через echo-ctl blog-export) ----------
+
+
+def blog_title(client: Client) -> str:
+    """Название блога: имя клиента в пределах правил генератора (до 80 знаков, без угловых скобок и управляющих)."""
+    title = _CONTROL.sub("", client.name or "").strip()[:80].strip()
+    return title or client.slug
+
+
+def export(db: Session, slug: str) -> tuple[dict, int]:
+    """(выгрузка, код выхода). 0: ready или disabled; 3: выгружать нечего (причина в reason). Секретов и ПДн нет."""
+    from echo_api.publishing.publisher import blog_export_map
+
+    if not _SLUG.match(slug or ""):
+        return {"state": "not_ready", "reason": "bad_slug"}, 3
+    client = db.scalar(select(Client).where(Client.slug == slug))
+    blog = get(db, client.id) if client else None
+    if client is None or blog is None:
+        return {"state": "not_ready", "reason": "no_blog"}, 3
+    base = {"schema": 1, "client_id": client.slug, "host": blog.host}
+    if not blog.enabled:
+        return {**base, "state": "disabled"}, 0
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    if blog.verified_at is None:
+        return {**base, "state": "not_ready", "reason": "not_verified"}, 3
+    if issues(blog, site):
+        return {**base, "state": "not_ready", "reason": "site_mismatch"}, 3
+    return {
+        **base,
+        "state": "ready",
+        "name": blog_title(client),
+        "site_url": site.url,
+        "description": blog.description,
+        "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
+        "indexable": blog.indexable,
+        "approved": blog_export_map(db, client.id),
+        "ip": server_ip(),
+    }, 0
+
+
+def blog_channel_for(db: Session, client_id):
+    """Канал публикации «блог» для клиента с подтвержденным и согласованным именем, иначе None.
+
+    Подключение к LiveSource публикатора отдельным шагом после PR 312 (там тот же класс), здесь только решение."""
+    from echo_api.publishing.channels import BlogChannel
+
+    blog = get(db, client_id)
+    if blog is None or not blog.enabled or blog.verified_at is None:
+        return None
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if issues(blog, site):
+        return None
+    return BlogChannel(blog.host)
+
+
+def main(argv=None) -> int:
+    """python -m echo_api.blog export <slug клиента>: JSON одной строкой в stdout.
+    Код выхода: 0, 3 (нечего выгружать), 2 (аргументы)."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 2 or argv[0] != "export":
+        print("использование: python -m echo_api.blog export <slug клиента>", file=sys.stderr)
+        return 2
+    from echo_api.database import session_factory
+
+    with session_factory()() as db:
+        data, code = export(db, argv[1])
+    print(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

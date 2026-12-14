@@ -58,6 +58,8 @@ import {
   type WebmasterMethod,
   type WebmasterStatus,
   type AuditConsent,
+  type BlogInput,
+  type BlogView,
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
@@ -601,6 +603,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
     }
   };
+  // Демо блога на поддомене: проверка DNS «находит» записи со второго нажатия, как после обновления DNS у регистратора.
+  let blog: { host: string; description: string; metrika_id: string | null; indexable: boolean; enabled: boolean; checks: number; verified: boolean } | null = null;
+  const blogView = (): BlogView => {
+    const url = state.site?.url ?? null;
+    const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
+    if (!blog)
+      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
+    const seen = blog.checks > 0;
+    return {
+      configured: true,
+      state: !blog.enabled ? "disabled" : blog.verified ? "ready" : "unverified",
+      site_url: url,
+      suggested_host: domain ? `blog.${domain}` : null,
+      enabled: blog.enabled,
+      host: blog.host,
+      description: blog.description,
+      metrika_id: blog.metrika_id,
+      indexable: blog.indexable,
+      records: { a: { type: "A", name: blog.host, value: "159.194.252.11" }, txt: { type: "TXT", name: `_echo-blog.${blog.host}`, value: "echo-blog-verify=0123456789abcdef0123456789abcdef" } },
+      ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null },
+      dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
+      issues: [],
+    };
+  };
   const wmView = (): WebmasterStatus => {
     const site = state.site?.url ?? null;
     const uin = "demo0123456789";
@@ -718,6 +744,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
       save();
       return `${location.origin}/?connected=1`;
+    },
+    async getBlog(): Promise<BlogView> {
+      need();
+      await delay(150);
+      return blogView();
+    },
+    async saveBlog(input: BlogInput): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+      const raw = input.host.trim().toLowerCase();
+      const host = raw.includes(".") ? raw : `${raw}.${domain}`;
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(host) || host.startsWith("www.")) throw new ApiRequestError("bad_host", 422);
+      if (!host.endsWith(`.${domain}`)) throw new ApiRequestError("host_not_subdomain", 422);
+      const same = blog?.host === host && blog.enabled;
+      blog = { host, description: input.description, metrika_id: input.metrika_id, indexable: input.indexable, enabled: true, checks: same ? blog!.checks : 0, verified: same ? blog!.verified : false };
+      return blogView();
+    },
+    async checkBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!blog || !blog.enabled) throw new ApiRequestError("no_blog", 409);
+      await delay(400);
+      blog.checks += 1;
+      if (blog.checks >= 2) blog.verified = true;
+      return blogView();
+    },
+    async disableBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      if (blog) blog = { ...blog, enabled: false, verified: false, checks: 0 };
+      return blogView();
     },
     async webmasterStatus(): Promise<WebmasterStatus> {
       need();

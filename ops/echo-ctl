@@ -8,6 +8,7 @@
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
+#   blog-export SLUG         настройки блога клиента на поддомене и карта согласованных хешей: одна строка JSON в stdout (Issue #323); только чтение базы; коды 0 (готов или выключен), 3 (выгружать нечего)
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
@@ -209,6 +210,27 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
   else rm -f -- "$PUB_TMP"; die "publisher.env появился во время записи, не перезаписан"; fi
 }
 
+blog_export() {  # blog_export SLUG: выгрузка блога клиента для доставки (Issue #323, решение 76). Читает базу от пользователя echo, ничего не меняет.
+  local slug=$1 cur api vid heads work rc=0 line
+  [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "неверный slug клиента"
+  # Только текущий релиз: выгрузку читает код, который сейчас работает с базой.
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur"); vid=$(lock_id "$api")
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  work=$(mktemp -d /var/tmp/echo-blog.XXXXXX)
+  run_py_as_echo "$vid" "$api" -m echo_api.blog export "$slug" >"$work/out" 2>"$work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 >&2 || true   # ошибки python без адреса базы
+  if [[ $rc -ne 0 && $rc -ne 3 ]]; then rm -rf -- "$work"; die "blog-export $slug: python завершился с кодом $rc"; fi
+  # stdout: ровно одна строка JSON-объекта не больше 1 МБ; больше ничего наружу не идет
+  if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt 1048576 ]]; then rm -rf -- "$work"; die "blog-export $slug: вывод не одна строка"; fi
+  line=$(<"$work/out"); rm -rf -- "$work"
+  [[ "$line" == '{'*'}' ]] || die "blog-export $slug: вывод не JSON-объект"
+  printf '%s\n' "$line"
+  return "$rc"
+}
+
 cmd=${1:-}
 case "$cmd" in
   status)
@@ -348,6 +370,11 @@ case "$cmd" in
     # Отметка для status только после полного успеха (код 0); повторный запуск всегда идет в импорт: он идемпотентен
     if [[ $rc -eq 0 ]]; then marker_write "$sha" || log "ПРЕДУПРЕЖДЕНИЕ: отметку импорта записать не удалось"; fi
     exit "$rc" ;;
+  blog-export)
+    [[ $# -eq 2 ]] || die "нужен slug клиента"
+    rc=0; blog_export "$2" || rc=$?
+    log "blog-export $2: код выхода $rc (0 готов или выключен, 3 выгружать нечего)"
+    exit "$rc" ;;
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
@@ -435,5 +462,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | blog-export SLUG | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

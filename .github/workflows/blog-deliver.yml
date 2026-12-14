@@ -1,0 +1,69 @@
+name: Доставка блога клиента на поддомене
+
+# Выкладывает блог клиента (Issue #323, решение 76, docs/CLIENT-BLOG.md): настройки и карта согласованных хешей берутся
+# из базы на сервере через echo-ctl blog-export, страницы собирает генератор site/client-blog.mjs из content/<клиент> main.
+# Только из main, только через SSH с проверкой ключа сервера. Секреты и ПДн в сборку не попадают.
+# Расписания нет: запуск вручную после согласования первой статьи и после подтверждения домена клиентом.
+on:
+  workflow_dispatch:
+    inputs:
+      client:
+        description: 'slug клиента (каталог content/<клиент>), у которого подтвержден домен блога'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blog-deliver-${{ inputs.client }}
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      CLIENT: ${{ inputs.client }}
+    steps:
+      - name: Проверить slug клиента
+        run: |
+          [[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::client: slug клиента (латиница, цифры, дефис)"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Зависимости генератора
+        run: npm ci
+        working-directory: site
+      - name: SSH (ключ сервера проверяется)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl' || { echo "::error::На сервере нет echo-ctl: владелец еще не запускал ops/launch-setup.sh"; exit 3; }
+      - name: Выгрузка настроек блога из базы
+        run: |
+          set +e
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl blog-export $CLIENT" > "$RUNNER_TEMP/blog-export.json"
+          rc=$?
+          set -e
+          # В выгрузке нет секретов и ПДн (имя поддомена, название блога, описание, номер счетчика, хеши статей): ее можно показать.
+          cat "$RUNNER_TEMP/blog-export.json"
+          if [ $rc -eq 3 ]; then echo "::error::Выгружать нечего (подробности в строке выше): домен не подтвержден клиентом, блог не настроен или адрес сайта изменен"; exit 1; fi
+          [ $rc -eq 0 ] || { echo "::error::echo-ctl blog-export завершился с кодом $rc"; exit 1; }
+      - name: Собрать и выложить блог
+        run: EXPORT="$RUNNER_TEMP/blog-export.json" scripts/blog-deliver.sh

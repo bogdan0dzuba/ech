@@ -1,0 +1,408 @@
+"""Тесты scripts/roadmap_status.py: python3 -I -m unittest discover -s scripts -p 'test_roadmap_status.py'
+Без сети: снимок GitHub подставляется словарем."""
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import roadmap_status as R  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+
+
+def item(iid, kind="app", gate="first", size=1, prs=(), issues=(), **kw):
+    d = {"id": iid, "title": f"пункт {iid}", "gate": gate, "size": size, "kind": kind, "issues": list(issues), "prs": list(prs)}
+    d.update(kw)
+    return d
+
+
+def data(*items):
+    return {"status_issue": 316, "blocks": [{"id": "B1", "title": "Блок", "summary": "", "items": list(items)}]}
+
+
+def snap(prs=None, marked=None, anc=None):
+    return {"generated_at": "2026-12-14T09:00:00+00:00", "main_sha": SHA_B, "deployed": {"sha": SHA_A, "source": "health"},
+            "prs": prs or {}, "marked": marked or {}, "ancestors": anc or {}, "runs": {}}
+
+
+def merged(sha):
+    return {"state": "merged", "merge_sha": sha, "draft": False, "title": "t"}
+
+
+def opened(checks="success", draft=False):
+    return {"state": "open", "merge_sha": None, "draft": draft, "checks": checks, "title": "t"}
+
+
+class Derive(unittest.TestCase):
+    def test_no_pr_is_planned(self):
+        self.assertEqual(R.derive(item("X"), snap())["level"], "planned")
+
+    def test_open_pr_green_is_code_ready_red_is_in_progress(self):
+        s = snap(prs={"5": opened("success")})
+        self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "code_ready")
+        s = snap(prs={"5": opened("pending")})
+        self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "in_progress")
+        s = snap(prs={"5": opened("success", draft=True)})
+        self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "in_progress")
+
+    def test_open_pr_found_only_by_explicit_mark(self):
+        s = snap(prs={"9": opened()}, marked={"X": [9]})
+        r = R.derive(item("X", issues=[77]), s)
+        self.assertEqual((r["level"], r["open_prs"]), ("code_ready", [9]))
+        # тот же PR без разметки (упоминание Issue в описании) пункт не двигает
+        self.assertEqual(R.derive(item("X", issues=[77]), snap(prs={"9": opened()}))["level"], "planned")
+
+    def test_cap_limits_disabled_code_with_reason(self):
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True}})
+        r = R.derive(item("X", prs=[5], cap={"level": "accepted", "reason": "таймер выключен"}), s)
+        self.assertEqual(r["level"], "accepted")
+        self.assertTrue(any("таймер выключен" in w for w in r["warnings"]))
+
+    def test_merged_app_deployed_only_if_ancestor_of_release(self):
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "sysupdate": False}})
+        self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "deployed")
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": False, "sysupdate": True}})
+        self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "accepted")
+        # ops: применено sysupdate, но код приложения из того же PR еще не в релизе
+        self.assertEqual(R.derive(item("X", kind="ops", prs=[5]), s)["level"], "accepted")
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "sysupdate": True}})
+        self.assertEqual(R.derive(item("X", kind="ops", prs=[5]), s)["level"], "deployed")
+
+    def test_unknown_release_is_accepted_with_warning_not_deployed(self):
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": None}})
+        r = R.derive(item("X", prs=[5]), s)
+        self.assertEqual(r["level"], "accepted")
+        self.assertTrue(r["warnings"])
+
+    def test_ci_kind_counts_as_deployed_after_merge(self):
+        self.assertEqual(R.derive(item("X", kind="ci", prs=[5]), snap(prs={"5": merged("m1")}))["level"], "deployed")
+
+    def test_one_open_pr_among_merged_keeps_in_progress(self):
+        s = snap(prs={"5": merged("m1"), "6": opened("failure")}, anc={"m1": {"deployed": True}})
+        self.assertEqual(R.derive(item("X", prs=[5, 6]), s)["level"], "in_progress")
+
+    def test_closed_unmerged_pr_ignored(self):
+        s = snap(prs={"5": {"state": "closed", "merge_sha": None}})
+        self.assertEqual(R.derive(item("X", prs=[5]), s)["level"], "planned")
+
+    def test_missing_pr_warns(self):
+        self.assertIn("нет данных о PR #404", R.derive(item("X", prs=[404]), snap())["warnings"][0])
+
+    def test_missing_pr_keeps_item_low_even_with_deployed_and_verified(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "v:" + SHA_A: True}})
+        r = R.derive(item("X", prs=[5, 404], manual=man), s)
+        self.assertEqual(r["level"], "in_progress")
+        self.assertTrue(any("#404" in w for w in r["warnings"]))
+
+    def test_code_ready_needs_all_open_prs_green(self):
+        for other in (opened("failure"), opened("pending"), opened("success", draft=True), opened("none")):
+            s = snap(prs={"5": opened("success"), "6": other})
+            self.assertEqual(R.derive(item("X", prs=[5, 6]), s)["level"], "in_progress", other)
+        s = snap(prs={"5": opened("success"), "6": opened("success")})
+        self.assertEqual(R.derive(item("X", prs=[5, 6]), s)["level"], "code_ready")
+
+    def test_verified_applies_only_on_deployed_code(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "v:" + SHA_A: True}})
+        self.assertEqual(R.derive(item("X", prs=[5], manual=man), s)["level"], "verified")
+        s = snap(prs={"5": merged("m1"), "6": merged("m2")}, anc={"m1": {"deployed": True}, "m2": {"deployed": False}})
+        r = R.derive(item("X", prs=[5, 6], manual=man), s)
+        self.assertEqual(r["level"], "accepted")
+        self.assertTrue(any("не применена" in w for w in r["warnings"]))
+
+    def test_verified_goes_stale_after_new_code(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1"), "6": merged("m2")},
+                 anc={"m1": {"deployed": True, "v:" + SHA_A: True}, "m2": {"deployed": True, "v:" + SHA_A: False}})
+        r = R.derive(item("X", prs=[5, 6], manual=man), s)
+        self.assertEqual(r["level"], "deployed")
+        self.assertTrue(any("устарела" in w for w in r["warnings"]))
+
+    def test_verified_not_applied_when_disabled_by_cap(self):
+        man = {"level": "verified", "evidence": "запуск 1", "sha": SHA_A}
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True, "v:" + SHA_A: True}})
+        r = R.derive(item("X", prs=[5], manual=man, cap={"level": "accepted", "reason": "выключено"}), s)
+        self.assertEqual(r["level"], "accepted")
+
+    def test_owner_status_only_manual(self):
+        self.assertEqual(R.derive(item("X", kind="owner"), snap())["level"], "planned")
+        man = {"level": "verified", "evidence": "решение владельца"}
+        self.assertEqual(R.derive(item("X", kind="owner", manual=man), snap())["level"], "verified")
+
+    def test_manual_floor_raises_but_never_lowers(self):
+        man = {"level": "in_progress", "evidence": "тред"}
+        self.assertEqual(R.derive(item("X", manual=man), snap())["level"], "in_progress")
+        s = snap(prs={"5": merged("m1")}, anc={"m1": {"deployed": True}})
+        self.assertEqual(R.derive(item("X", prs=[5], manual=man), s)["level"], "deployed")
+
+
+class Compute(unittest.TestCase):
+    def test_percent_weighted_by_size(self):
+        d = data(item("A", size=3, kind="ci", prs=[1]), item("B", size=1))
+        res = R.compute(d, snap(prs={"1": merged("m")}))
+        self.assertEqual(res["milestones"]["first"]["pct"], round(3 * 85 / 4, 1))
+        self.assertEqual(res["milestones"]["first"]["agent_days"], round(3 * 0.15 + 1, 1))
+
+    def test_milestones_nested(self):
+        d = data(item("A", gate="first"), item("B", gate="commercial"), item("C", gate="full"))
+        m = R.compute(d, snap())["milestones"]
+        self.assertEqual((m["first"]["count"], m["commercial"]["count"], m["full"]["count"]), (1, 2, 3))
+
+    def test_critical_path_follows_longest_chain(self):
+        d = data(item("A", size=2), item("B", size=1, depends=["A"]), item("C", size=0.5), item("D", size=1, depends=["B", "C"]))
+        m = R.compute(d, snap())["milestones"]["first"]
+        self.assertEqual(m["critical"], ["A", "B", "D"])
+        self.assertEqual(m["critical_days"], 4)
+
+    def test_done_dependency_not_on_path_and_startable(self):
+        d = data(item("A", kind="ci", prs=[1]), item("B", depends=["A"]), item("C", depends=["B"]))
+        res = R.compute(d, snap(prs={"1": merged("m")}))
+        self.assertEqual(res["milestones"]["first"]["critical"], ["B", "C"])
+        self.assertIn("B", res["startable"])
+        self.assertNotIn("C", res["startable"])
+
+    def test_owner_and_blocked_go_to_waiting(self):
+        d = data(item("A", kind="owner"), item("B", blocked="владелец: расходы"))
+        res = R.compute(d, snap())
+        self.assertEqual(res["waiting"], ["A", "B"])
+        self.assertEqual(res["milestones"]["first"]["agent_days"], 1)
+
+
+class Render(unittest.TestCase):
+    def test_render_cleans_text_from_github(self):
+        d = data(item("A", title="Ёлка | `код` <b> @owner [x](y)"))
+        md = R.render(d, snap(), R.compute(d, snap()))
+        self.assertNotIn("ё", md.lower().replace("«ё»", ""))
+        self.assertNotIn("<b>", md)
+        self.assertNotIn("@owner", md)
+        self.assertIn("Елка", md)
+
+    def test_write_doc_replaces_only_between_markers(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.md")
+            Path(p).write_text(f"до\n{R.START}\nстарое\n{R.END}\nпосле\n", encoding="utf-8")
+            self.assertTrue(R.write_doc(p, "новое\n"))
+            self.assertEqual(Path(p).read_text(encoding="utf-8"), f"до\n{R.START}\nновое\n{R.END}\nпосле\n")
+            self.assertFalse(R.write_doc(p, "новое\n"))
+
+    def test_write_doc_without_markers_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.md")
+            Path(p).write_text("нет меток", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                R.write_doc(p, "x")
+
+    def test_snapshot_cli_roundtrip(self):
+        d = data(item("B1.1", kind="ci", prs=[1]))
+        with tempfile.TemporaryDirectory() as t:
+            ip, sp, op = (os.path.join(t, n) for n in ("i.json", "s.json", "o.md"))
+            Path(ip).write_text(json.dumps(d), encoding="utf-8")
+            Path(sp).write_text(json.dumps(snap(prs={"1": merged("m")})), encoding="utf-8")
+            self.assertEqual(R.main(["--items", ip, "--snapshot", sp, "--out", op]), 0)
+            self.assertIn("**85%**", Path(op).read_text(encoding="utf-8"))
+
+
+class Validate(unittest.TestCase):
+    def test_repository_items_are_valid(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertEqual(R.validate(d), [])
+
+    def test_validation_errors(self):
+        bad = data(item("A", gate="x"), item("A", kind="owner", prs=[1]), item("C", size=0, depends=["Z"]),
+                   item("D", manual={"level": "verified", "evidence": ""}))
+        errs = "\n".join(R.validate(bad))
+        for frag in ("gate", "повтор id", "PR", "size", "Z не найдена", "доказательство"):
+            self.assertIn(frag, errs)
+
+    def test_repository_requirements_match_map(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertEqual(R.check_requirements(d, str(ROOT / "docs/REQUIREMENTS.md")), [])
+
+    def test_requirements_gate_mismatch(self):
+        d = data(item("B1.1", gate="first"), item("B1.2", gate="commercial"))
+        head = "| ID | Требование | Источник | Блок | Рубеж | Задача / PR | Покрытие | Пункты карты |\n|---|---|---|---|---|---|---|---|\n"
+        rows = [
+            "| R01 | а | б | Б1 | первый клиент | - | код есть | B1.1 |",
+            "| R02 | а | б | Б1 | первый клиент | - | код есть | B1.1, B1.2 |",
+            "| R03 | а | б | Б1 | коммерческий запуск | - | код есть | B9.9 |",
+            "| R04 | а | б | Б1 | первый клиент | - | код есть | правило |",
+            "| R05 | а | б | Б1 | первый клиент | - | код есть |  |",
+            "| R06 | а | б | Б1 | первый клиент | - | код есть |",
+        ]
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.md")
+            Path(p).write_text(head + "\n".join(rows) + "\n", encoding="utf-8")
+            errs = R.check_requirements(d, p)
+        text = "\n".join(errs)
+        self.assertEqual(len(errs), 4, text)
+        self.assertIn("R02: рубеж требования", text)
+        self.assertIn("R03: пункты B9.9", text)
+        self.assertIn("R05: не указан", text)
+        self.assertIn("R06: нет столбца", text)
+
+    def test_cycle_detected(self):
+        d = data(item("A", depends=["B"]), item("B", depends=["A"]))
+        self.assertTrue(any("цикл" in e for e in R.validate(d)))
+
+    def test_status_issue_and_cap_validated(self):
+        d = data(item("A", cap={"level": "accepted"}), item("B1.x"))
+        d["status_issue"] = "316"
+        errs = "\n".join(R.validate(d))
+        self.assertIn("status_issue", errs)
+        self.assertIn("cap", errs)
+        self.assertIn("id должен", errs)
+
+    def test_verified_needs_sha(self):
+        d = data(item("B1.1", manual={"level": "verified", "evidence": "запуск"}))
+        self.assertTrue(any("sha" in e for e in R.validate(d)))
+
+
+class FakeGH:
+    """Подставной GitHub для collect: отвечает по префиксу пути и запоминает запросы."""
+    def __init__(self, pulls, runs=None, jobs=None, extra_pulls=None):
+        self.repo = "o/r"
+        self.calls = []
+        self.pulls = pulls
+        self.runs = runs or {}
+        self.jobs = jobs or {}
+        self.extra_pulls = extra_pulls or {}
+
+    def get(self, path):
+        self.calls.append(path)
+        if path.startswith("branches/main"):
+            return {"commit": {"sha": SHA_B}}
+        if path.startswith("commits/") and "/check-runs" not in path:
+            sha = path.split("/")[1]
+            if sha in getattr(self, "commit_dates", {}):
+                return {"commit": {"committer": {"date": self.commit_dates[sha]}}}
+            raise urllib.error.HTTPError(path, 404, "not found", None, None)
+        if path.startswith("commits/"):
+            return {"check_runs": [{"status": "completed", "conclusion": "success"}]}
+        if path.startswith("actions/workflows/"):
+            return {"workflow_runs": self.runs.get(path.split("/")[2], [])}
+        if path.startswith("compare/"):
+            return {"status": "ahead", "ahead_by": 0}
+        if path.startswith("actions/runs/"):
+            return {"jobs": self.jobs.get(int(path.split("/")[2]), [])}
+        if path.startswith("pulls/"):
+            n = int(path.split("/")[1])
+            if n in self.extra_pulls:
+                return self.extra_pulls[n]
+            raise urllib.error.HTTPError(path, 404, "not found", None, None)
+        raise AssertionError(path)
+
+    def pages(self, path, limit=10):
+        self.calls.append(path)
+        if path.startswith("pulls/") and path.endswith("/files"):
+            return [{"filename": f} for f in getattr(self, "files", {}).get(int(path.split("/")[1]), [])]
+        return self.pulls if path.startswith("pulls") else []
+
+
+def pr(n, body="", state="open", base="main", repo="o/r", merged_at=None, sha="c" * 40):
+    return {"number": n, "title": "t", "body": body, "state": state, "draft": False, "merged_at": merged_at,
+            "merge_commit_sha": sha, "base": {"ref": base}, "head": {"sha": "h" * 40, "repo": {"full_name": repo}}}
+
+
+class Collect(unittest.TestCase):
+    def run_collect(self, pulls, runs=None, jobs=None, extra_pulls=None, items=None):
+        gh = FakeGH(pulls, runs, jobs, extra_pulls)
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None  # /health недоступен
+        try:
+            d = data(*(items or [item("B1.1", issues=[98]), item("B1.2")]))
+            return R.collect(d, gh, None, "x"), gh
+        finally:
+            R.fetch_health = orig
+
+    def test_issue_mention_does_not_mark_but_explicit_mark_does(self):
+        s, _ = self.run_collect([pr(1, "Refs #98, закрывает #98"), pr(2, "Что сделано\nКарта: B1.1, B1.2\n")])
+        self.assertEqual(s["marked"], {"B1.1": [2], "B1.2": [2]})
+
+    def test_fork_and_non_main_base_ignored(self):
+        s, _ = self.run_collect([pr(3, "Карта: B1.1", repo="evil/r"), pr(4, "Карта: B1.1", base="feature"),
+                                 pr(5, "Карта: B1.1", state="closed", base="feature", merged_at="2026-12-14")])
+        self.assertEqual(s["marked"], {})
+        self.assertEqual(s["prs"]["5"]["state"], "closed")
+
+    def test_without_health_release_is_unknown_not_last_deploy_run(self):
+        runs = {"deploy.yml": [{"id": 1, "created_at": "2026-12-14T00:00:00Z", "conclusion": "success", "head_sha": SHA_B}]}
+        s, _ = self.run_collect([pr(6, state="closed", merged_at="2026-12-14", sha=SHA_B)], runs)
+        self.assertEqual(s["deployed"], {})
+        d = data(item("B1.1", prs=[6]))
+        self.assertEqual(R.derive(d["blocks"][0]["items"][0], s)["level"], "accepted")
+
+    def test_sysupdate_counts_only_push_runs(self):
+        _, gh = self.run_collect([])
+        q = [c for c in gh.calls if c.startswith("actions/workflows/sysupdate.yml") and "status=success" in c]
+        self.assertTrue(q and all("event=push" in c for c in q))
+
+    def test_sysupdate_green_push_without_apply_step_is_not_evidence(self):
+        run = {"id": 7, "created_at": "2026-12-14T00:00:00Z", "conclusion": "success", "head_sha": SHA_B}
+        skipped = [{"steps": [{"name": "Установлен ли механизм на сервере", "conclusion": "success"},
+                              {"name": R.SYSUPDATE_APPLY_STEP, "conclusion": "skipped"}]}]
+        s, _ = self.run_collect([], {"sysupdate.yml": [run]}, {7: skipped})
+        self.assertIsNone(s["runs"]["sysupdate.yml:success"])
+        applied = [{"steps": [{"name": R.SYSUPDATE_APPLY_STEP, "conclusion": "success"}]}]
+        s, _ = self.run_collect([], {"sysupdate.yml": [run]}, {7: applied})
+        self.assertEqual(s["runs"]["sysupdate.yml:success"]["sha"], SHA_B)
+
+    def test_listed_pr_outside_page_list_is_fetched_by_number(self):
+        extra = {77: pr(77, state="closed", merged_at="2026-12-14", sha=SHA_A)}
+        s, gh = self.run_collect([], extra_pulls=extra, items=[item("B1.1", prs=[77, 78])])
+        self.assertEqual(s["prs"]["77"]["state"], "merged")
+        self.assertNotIn("78", s["prs"])
+        self.assertIn("pulls/78", gh.calls)
+
+    def test_unmapped_code_merge_after_verification_is_listed(self):
+        man = {"level": "verified", "evidence": "запуск", "sha": SHA_A}
+        gh = FakeGH([pr(331, state="closed", merged_at="2026-12-14T13:00:00Z", sha=SHA_B),
+                     pr(330, state="closed", merged_at="2026-12-14T12:00:00Z", sha=SHA_B),
+                     pr(329, state="closed", merged_at="2026-12-14T11:00:00Z", sha=SHA_B),
+                     pr(5, state="closed", merged_at="2026-12-14T10:00:00Z", sha=SHA_B),
+                     pr(1, state="closed", merged_at="2026-12-01T00:00:00Z", sha=SHA_B)])
+        gh.commit_dates = {SHA_A: "2026-12-14T08:00:00Z"}
+        gh.files = {331: ["site/lib/how.mjs", "docs/X.md"], 330: ["docs/ROADMAP.md"], 329: ["app/x.py"], 1: ["app/y.py"]}
+        d = data(item("B1.1", prs=[5], manual=man), item("B1.2", prs=[329]))
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None
+        try:
+            s = R.collect(d, gh, None, "x")
+        finally:
+            R.fetch_health = orig
+        self.assertEqual(s["unmapped"], [{"number": 331, "merged_at": "2026-12-14T13:00:00Z", "areas": ["site/"]}])
+        self.assertIn("#331", R.render(d, s, R.compute(d, s)))
+
+    def test_unmapped_unknown_when_verification_date_unreadable(self):
+        man = {"level": "verified", "evidence": "запуск", "sha": SHA_A}
+        gh = FakeGH([pr(331, state="closed", merged_at="2026-12-14T13:00:00Z", sha=SHA_B)])
+        d = data(item("B1.1", manual=man))
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None
+        try:
+            s = R.collect(d, gh, None, "x")
+        finally:
+            R.fetch_health = orig
+        self.assertIsNone(s["unmapped"])
+        self.assertIn("Влито вне карты\n\nPR", R.render(d, s, R.compute(d, s)))
+        self.assertIn("- нет данных", R.render(d, s, R.compute(d, s)))
+
+    def test_hidden_mark_in_comment_or_code_block_ignored(self):
+        body = "<!--\nКарта: B1.1\n-->\n```\nКарта: B1.1\n```\nКарта: B1.2"
+        s, _ = self.run_collect([pr(9, body=body)])
+        self.assertEqual(s["marked"], {"B1.2": [9]})
+
+    def test_token_never_sent_to_absolute_url(self):
+        with self.assertRaises(ValueError):
+            R.GitHub("o/r", "t").get("https://evil.example/x")
+
+
+if __name__ == "__main__":
+    unittest.main()

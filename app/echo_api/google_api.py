@@ -1,0 +1,273 @@
+"""Чтение Google Search Console и GA4 клиента: списки сайтов и ресурсов для подключения, итоги для отчетов (Issue #332).
+
+Только чтение, права webmasters.readonly и analytics.readonly (google_oauth.py). Форматы ответов взяты из документации
+Google (прочитано 14.12.2026) и НЕ проверены на живом аккаунте: приложения Google у сервиса еще нет.
+- Search Console: GET https://www.googleapis.com/webmasters/v3/sites (siteEntry: siteUrl, permissionLevel),
+  POST .../sites/{siteUrl}/searchAnalytics/query;
+  https://developers.google.com/webmaster-tools/v1/sites/list
+- GA4 Admin API: GET https://analyticsadmin.googleapis.com/v1beta/accountSummaries (propertySummaries),
+  GET .../v1beta/properties/{id}/dataStreams (webStreamData: measurementId, defaultUri);
+  https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list
+- GA4 Data API: POST https://analyticsdata.googleapis.com/v1beta/properties/{id}:runReport.
+Наружу отдаются только нужные поля: без адресов почты владельцев и прочих данных аккаунта.
+
+Коды ошибок (ApiError.code):
+- token_rejected: 401, токен недействителен (одно обновление и повтор, потом «нужно действие»);
+- scope_missing: 403 из-за недостающего права (клиент не дал доступ к этому сервису);
+- app_unavailable: 403 из-за нашего приложения (API не включен в проекте Google Cloud и т. п.): сбой у нас,
+  клиента переподключать не просим;
+- forbidden: прочий 403 (например, нет доступа к выбранному сайту или ресурсу);
+- rate_limited (429), unavailable (сеть, 5xx, неожиданный ответ), bad_id (неверный идентификатор в запросе).
+"""
+import http.client
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from echo_api.yandex_api import host_of
+
+GSC_SITES = "https://www.googleapis.com/webmasters/v3/sites"
+GSC_QUERY = "https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query"
+GA_ACCOUNTS = "https://analyticsadmin.googleapis.com/v1beta/accountSummaries"
+GA_STREAMS = "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams"
+GA_REPORT = "https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport"
+MAX_ITEMS = 100
+MAX_PAGES = 3  # страниц списка ресурсов GA4 (по 200): дальше не идем, список обрезан
+MAX_STREAM_LOOKUPS = 20  # ресурсов, у которых читаем потоки данных (адрес сайта и идентификатор G-...)
+STREAMS_BUDGET = 10.0  # секунд на чтение потоков в одном поиске: медленный Google не держит процесс минутами
+MAX_BODY = 1024 * 1024
+
+PERMISSIONS = ("siteOwner", "siteFullUser", "siteRestrictedUser", "siteUnverifiedUser")
+# идентификатор сайта Search Console: свойство домена (sc-domain:имя) или адрес-префикс (https://имя/путь/)
+GSC_SITE_RE = re.compile(r"(?:sc-domain:[a-z0-9.-]{1,253}|https?://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?/[^\s<>\"']{0,200})")
+PROPERTY_RE = re.compile(r"[0-9]{1,20}")
+MEASUREMENT_RE = re.compile(r"G-[A-Z0-9]{4,20}")
+_REASON_RE = re.compile(r"[A-Za-z_]{1,60}")
+_SCOPE_REASONS = {"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"}
+_APP_REASONS = {"SERVICE_DISABLED", "accessNotConfigured", "API_DISABLED", "CONSUMER_INVALID", "PROJECT_DENIED"}
+
+
+class ApiError(RuntimeError):
+    """code: см. описание модуля. Без тел ответов и токенов."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Токен в заголовке не должен уйти на другой адрес: перенаправления не выполняем."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _reasons(raw):
+    """Коды причин из тела ошибки Google (error.errors[].reason, error.details[].reason), белый список символов."""
+    try:
+        err = json.loads(raw).get("error") or {}
+        items = list(err.get("errors") or []) + list(err.get("details") or [])
+        found = {i.get("reason") for i in items if isinstance(i, dict)}
+    except (ValueError, TypeError, AttributeError):
+        return set()
+    return {r for r in found if isinstance(r, str) and _REASON_RE.fullmatch(r)}
+
+
+def error_code(status, raw=b""):
+    if status == 401:
+        return "token_rejected"
+    if status == 403:
+        reasons = _reasons(raw)
+        if reasons & _APP_REASONS:
+            return "app_unavailable"
+        if reasons & _SCOPE_REASONS:
+            return "scope_missing"
+        return "forbidden"
+    if status == 429:
+        return "rate_limited"
+    return "unavailable"
+
+
+def _http(method, url, headers, body=None):
+    """JSON-ответ 2xx или ApiError с кодом. Тело запроса: JSON-объект или None."""
+    data = None
+    hdrs = dict(headers)
+    if body is not None:
+        data = json.dumps(body).encode()
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with _OPENER.open(req, timeout=20) as r:
+            parsed = json.loads(r.read(MAX_BODY) or b"{}")
+    except urllib.error.HTTPError as e:
+        status = e.code
+        try:
+            raw = e.read(64 * 1024) if status == 403 else b""
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        e.close()
+        raise ApiError(error_code(status, raw)) from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ApiError("unavailable") from None
+    if not isinstance(parsed, dict):
+        raise ApiError("unavailable")
+    return parsed
+
+
+def site_host(url):
+    """Полное имя сайта клиента (с www, если оно есть), строчными, кириллица в punycode."""
+    value = (url or "").strip().lower()
+    host = urllib.parse.urlsplit(value if "//" in value else "//" + value).hostname or ""
+    try:
+        return host.encode("idna").decode()
+    except UnicodeError:
+        return host
+
+
+def gsc_matches(site_url, client_url):
+    """Подходит ли сайт Search Console к сайту клиента (client_url: адрес сайта клиента).
+
+    Свойство домена sc-domain:имя покрывает это имя и его поддомены, но не родительский домен: sc-domain:www.x.ru
+    к x.ru и shop.x.ru не подходит. Адрес-префикс сравнивается по имени без www (сайт с переадресацией на www)."""
+    host = site_host(client_url)
+    if not host or not isinstance(site_url, str):
+        return False
+    if site_url.startswith("sc-domain:"):
+        domain = site_host(site_url[len("sc-domain:"):])
+        return bool(domain) and (host == domain or host.endswith("." + domain))
+    return host_of(site_url) == host_of(host)
+
+
+def valid_site_url(value):
+    return isinstance(value, str) and len(value) <= 300 and GSC_SITE_RE.fullmatch(value) is not None
+
+
+def valid_property(value):
+    return isinstance(value, str) and PROPERTY_RE.fullmatch(value) is not None
+
+
+class GoogleApi:
+    def __init__(self, request=_http):
+        self.request = request
+
+    @staticmethod
+    def _auth(token):
+        return {"Authorization": "Bearer " + token}
+
+    def _get(self, url, token):
+        return self.request("GET", url, self._auth(token))
+
+    def gsc_sites(self, token):
+        """[{site_url, permission, verified}]: verified False у siteUnverifiedUser (права на сайт не подтверждены)."""
+        data = self._get(GSC_SITES, token)
+        out = []
+        try:
+            for e in (data.get("siteEntry") or [])[:MAX_ITEMS]:
+                url = e["siteUrl"]
+                perm = e.get("permissionLevel")
+                if not valid_site_url(url):
+                    continue  # непривычная форма адреса: не показываем, чем подставлять в запросы
+                perm = perm if perm in PERMISSIONS else None
+                out.append({"site_url": url, "permission": perm, "verified": perm not in (None, "siteUnverifiedUser")})
+        except (KeyError, TypeError, AttributeError):
+            raise ApiError("unavailable") from None
+        return out
+
+    def ga4_properties(self, token):
+        """[{property_id, name, account, streams: [{measurement_id, uri}] или None}]. streams None = «не читали»
+        (ресурсов больше MAX_STREAM_LOOKUPS или чтение потоков не удалось): это не «потоков нет»."""
+        props = []
+        page = None
+        try:
+            for _ in range(MAX_PAGES):
+                query = {"pageSize": 200}
+                if page:
+                    query["pageToken"] = page
+                data = self._get(GA_ACCOUNTS + "?" + urllib.parse.urlencode(query), token)
+                for acc in data.get("accountSummaries") or []:
+                    account = str(acc.get("displayName") or "")[:200]
+                    for p in acc.get("propertySummaries") or []:
+                        pid = str(p["property"]).removeprefix("properties/")
+                        if not valid_property(pid) or len(props) >= MAX_ITEMS:
+                            continue
+                        props.append({"property_id": pid, "name": str(p.get("displayName") or "")[:200],
+                                      "account": account, "streams": None})
+                page = data.get("nextPageToken")
+                if not page or not isinstance(page, str) or len(props) >= MAX_ITEMS:
+                    break
+        except (KeyError, TypeError, AttributeError):
+            raise ApiError("unavailable") from None
+        started = time.monotonic()
+        for p in props[:MAX_STREAM_LOOKUPS]:
+            if time.monotonic() - started > STREAMS_BUDGET:
+                break  # остальные остаются streams: None («не читали»)
+            try:
+                p["streams"] = self.ga4_streams(token, p["property_id"])
+            except ApiError as e:
+                if e.code == "token_rejected":
+                    raise
+                p["streams"] = None
+        return props
+
+    def ga4_streams(self, token, property_id):
+        if not valid_property(property_id):
+            raise ApiError("bad_id")
+        data = self._get(GA_STREAMS % property_id, token)
+        out = []
+        try:
+            for s in (data.get("dataStreams") or [])[:MAX_ITEMS]:
+                web = s.get("webStreamData")
+                if s.get("type") != "WEB_DATA_STREAM" or not isinstance(web, dict):
+                    continue
+                mid = web.get("measurementId")
+                uri = web.get("defaultUri")
+                out.append({
+                    "measurement_id": mid if isinstance(mid, str) and MEASUREMENT_RE.fullmatch(mid) else None,
+                    "uri": str(uri)[:255] if isinstance(uri, str) else "",
+                })
+        except (TypeError, AttributeError):
+            raise ApiError("unavailable") from None
+        return out
+
+    def gsc_totals(self, token, site_url, start, end):
+        """Показы, клики, CTR и средняя позиция Google за даты start..end (YYYY-MM-DD) по сайту Search Console.
+        Нет строк в ответе = None («нет данных»), в ноль не превращается."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        data = self.request("POST", url, self._auth(token), {"startDate": start, "endDate": end, "dataState": "final"})
+        rows = data.get("rows")
+        if not rows:
+            return None
+        try:
+            r = rows[0]
+            return {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]),
+                    "ctr": float(r["ctr"]), "avg_position": float(r["position"])}
+        except (KeyError, TypeError, ValueError, IndexError):
+            raise ApiError("unavailable") from None
+
+    def ga4_totals(self, token, property_id, start, end):
+        """Сеансы и пользователи GA4 за даты start..end. Нет строк = None («нет данных»)."""
+        if not valid_property(property_id):
+            raise ApiError("bad_id")
+        body = {"dateRanges": [{"startDate": start, "endDate": end}],
+                "metrics": [{"name": "sessions"}, {"name": "totalUsers"}]}
+        data = self.request("POST", GA_REPORT % property_id, self._auth(token), body)
+        rows = data.get("rows")
+        if not rows:
+            return None
+        try:
+            values = [int(v["value"]) for v in rows[0]["metricValues"][:2]]
+            return {"sessions": values[0], "users": values[1]}
+        except (KeyError, TypeError, ValueError, IndexError):
+            raise ApiError("unavailable") from None
+
+
+def get_google_api() -> GoogleApi:
+    return GoogleApi()

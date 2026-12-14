@@ -249,6 +249,9 @@ class Site(Base):
     wm_fail_reason: Mapped[str | None] = mapped_column(String(60), nullable=True)
     wm_checked_at: Mapped[datetime | None] = _ts(nullable=True)  # когда мы последний раз прочли состояние у Яндекса
     wm_last_call_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты вызовов Вебмастера
+    # Google (Issue #332, миграция 0031): выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4
+    gsc_site_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    ga4_property_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

@@ -20,6 +20,7 @@ from echo_api import (
     crypto,
     email_routes,
     finance_routes,
+    google_routes,
     notify_routes,
     publishing_routes,
     site_health_routes,
@@ -94,6 +95,7 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(webmaster_routes.router)

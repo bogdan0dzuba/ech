@@ -114,3 +114,15 @@ def test_check_failure_is_not_unreadable(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert code == 3 and "проверка не выполнена (OperationalError)" in out
     assert "SECRETPW" not in out and "nobody" not in out
+
+
+def test_unknown_provider_counts_unreadable(db, conn):
+    from echo_api import crypto as c
+
+    db.add(Connection(client_id=conn.client_id, provider="vk", provider_uid="x", status="active",
+                      access_token_enc=c.encrypt("t", conn.client_id, "vk", "access")))
+    db.commit()
+    with session_factory()() as s:
+        res = backup_check.check(s)
+        s.rollback()
+    assert res["yandex"] == (3, 1)  # неизвестный релизу сервис не выдается за прочитанный

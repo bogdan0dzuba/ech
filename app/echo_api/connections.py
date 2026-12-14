@@ -1,34 +1,60 @@
-"""Подключения клиента к Яндексу: сохранение, чтение и отзыв токенов. Все запросы с client_id из сессии."""
+"""Подключения клиента к Яндексу и Google: сохранение, чтение и отзыв токенов. Все запросы с client_id из сессии.
+
+Одна строка connection на пару (клиент, сервис): provider = "yandex" (Метрика и Вебмастер) или "google" (Search
+Console и GA4, Issue #332). Токены шифруются с привязкой к сервису (crypto: client_id|provider|поле), поэтому токен
+одного сервиса нельзя подставить в строку другого."""
 import time
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
+from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import Connection, Site, now
 
 PROVIDER = "yandex"
+GOOGLE = "google"
+PROVIDERS = (PROVIDER, GOOGLE)
+
+
+def complete(provider: str, scope: str | None) -> bool:
+    """Выданы ли права, нужные для работы. Яндекс: все запрошенные. Google: хотя бы одно право на данные (клиент мог
+    подключить только Search Console или только Analytics). scope None: сервис не прислал список, права полные."""
+    if scope is None:
+        return True
+    if provider == GOOGLE:
+        return g.complete(scope)
+    return set(y.SCOPES) <= set(scope.split())
+
+
+def _requested(provider: str):
+    return g.SCOPES if provider == GOOGLE else y.SCOPES
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем
 
 
-def get(db: Session, client_id, lock: bool = False) -> Connection | None:
+def get(db: Session, client_id, lock: bool = False, provider: str = PROVIDER) -> Connection | None:
     """lock=True: строка блокируется до конца транзакции и перечитывается из базы (не из устаревшего объекта сессии)."""
-    query = select(Connection).where(Connection.client_id == client_id, Connection.provider == PROVIDER)
+    query = select(Connection).where(Connection.client_id == client_id, Connection.provider == provider)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return db.scalar(query)
 
 
-def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> Connection:
-    """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся."""
+def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, provider: str = PROVIDER) -> Connection:
+    """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся.
+
+    Google: provider_uid пустой (личность в Google не запрашиваем, google_oauth.py), выбор сайта и ресурса при смене
+    аккаунта не сбрасывается здесь: поиск показывает, есть ли выбранное в списке нового доступа."""
+    if provider not in PROVIDERS:
+        raise ValueError(provider)
     granted = set((tokens.scope or "").split())
-    full = set(y.SCOPES) <= granted if tokens.scope is not None else True
-    conn = get(db, client_id, lock=True)
+    full = complete(provider, tokens.scope)
+    conn = get(db, client_id, lock=True, provider=provider)
     if conn is None:
-        conn = Connection(client_id=client_id, provider=PROVIDER, created_by=user_id)
+        conn = Connection(client_id=client_id, provider=provider, created_by=user_id)
         db.add(conn)
-    if conn.provider_uid is not None and conn.provider_uid != provider_uid:
+    if provider == PROVIDER and conn.provider_uid is not None and conn.provider_uid != provider_uid:
         conn.refresh_token_enc = None  # другой Яндекс-аккаунт: прежний refresh-токен чужой
         # и сайт Вебмастера прежнего аккаунта: «подтвержден» относился к нему, в списке нового его может не быть
         db.execute(
@@ -38,10 +64,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens) -> C
                     wm_checked_at=None)
         )
     conn.provider_uid = provider_uid
-    conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(y.SCOPES)
-    conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, PROVIDER, "access")
+    conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(_requested(provider))
+    conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
     if tokens.refresh_token:
-        conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, client_id, PROVIDER, "refresh")
+        conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, client_id, provider, "refresh")
     conn.expires_at = _dt(tokens.expires_at)
     conn.status = "active" if full else "needs_action"
     conn.reason = None if full else "scopes_missing"
@@ -88,7 +114,7 @@ def access(db: Session, conn: Connection, gateway) -> tuple[str, bytes]:
     if conn.status == "revoked" or blob is None:
         raise y.OAuthError("Подключение отозвано")
     if not _expiring(conn):
-        return crypto.decrypt(blob, conn.client_id, PROVIDER, "access"), blob
+        return crypto.decrypt(blob, conn.client_id, conn.provider, "access"), blob
     return refresh(db, conn, gateway, lambda c: _expiring(c))
 
 
@@ -101,7 +127,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     mark_rejected=False: отказ в обновлении только бросает OAuthRejected, статус решает вызывающий (плановое
     обновление еще рабочего токена: прошлый ответ Яндекса мог потеряться, а access-токен жив).
     """
-    cid = conn.client_id
+    cid, provider = conn.client_id, conn.provider
     db.refresh(conn, with_for_update=True)
     if conn.status == "revoked" or conn.access_token_enc is None:
         db.rollback()
@@ -109,7 +135,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     try:
         current = conn.access_token_enc
         if not needed(conn):
-            token = crypto.decrypt(current, cid, PROVIDER, "access")
+            token = crypto.decrypt(current, cid, provider, "access")
             db.rollback()
             return token, current
         if conn.refresh_token_enc is None:
@@ -118,7 +144,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
             else:
                 db.rollback()
             raise y.OAuthRejected("Нет refresh-токена")
-        old_refresh = crypto.decrypt(conn.refresh_token_enc, cid, PROVIDER, "refresh")
+        old_refresh = crypto.decrypt(conn.refresh_token_enc, cid, provider, "refresh")
     except crypto.CryptoError:
         db.rollback()
         raise
@@ -138,16 +164,19 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     except y.OAuthError:
         db.rollback()
         raise TemporaryError from None
-    blob = crypto.encrypt(tokens.access_token, cid, PROVIDER, "access")
+    blob = crypto.encrypt(tokens.access_token, cid, provider, "access")
     conn.access_token_enc = blob
     if tokens.refresh_token:
-        conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, cid, PROVIDER, "refresh")
+        conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, cid, provider, "refresh")
     conn.expires_at = _dt(tokens.expires_at)
     conn.updated_at = conn.refreshed_at = now()
-    if tokens.scope is not None and not set(y.SCOPES) <= set(tokens.scope.split()) and conn.status == "active":
+    if tokens.scope is not None and not complete(provider, tokens.scope) and conn.status == "active":
         # права урезаны: новые токены сохраняем (старый refresh-токен мог стать недействительным), клиента просим
         # подключиться заново; строка под блокировкой и перечитана, поэтому запись по объекту здесь безопасна
         conn.status, conn.reason = "needs_action", "scopes_missing"
+        conn.scopes = " ".join(sorted(set(tokens.scope.split())))
+    elif tokens.scope is not None and provider == GOOGLE:
+        # Google: рабочее подключение может потерять одно из двух прав (клиент снял его в аккаунте Google)
         conn.scopes = " ".join(sorted(set(tokens.scope.split())))
     db.commit()
     return tokens.access_token, blob
@@ -170,9 +199,9 @@ def rewrap_all(db: Session) -> tuple[int, int]:
             if blob is None:
                 continue
             try:
-                if crypto.needs_rewrap(blob, conn.client_id, PROVIDER, field):
-                    plain = crypto.decrypt(blob, conn.client_id, PROVIDER, field)
-                    setattr(conn, attr, crypto.encrypt(plain, conn.client_id, PROVIDER, field))
+                if crypto.needs_rewrap(blob, conn.client_id, conn.provider, field):
+                    plain = crypto.decrypt(blob, conn.client_id, conn.provider, field)
+                    setattr(conn, attr, crypto.encrypt(plain, conn.client_id, conn.provider, field))
                     done += 1
             except crypto.KeyUnavailable:
                 db.rollback()
@@ -209,13 +238,13 @@ def mark_needs_action(db: Session, conn: Connection, reason: str = "api_rejected
 DISCOVER_INTERVAL = 15  # секунд между поисками счетчиков у одного клиента (квоты Яндекса общие для приложения)
 
 
-def allow_discover(db: Session, client_id) -> bool:
-    """Один поиск в 15 секунд на клиента, счетчик в базе (работает при нескольких процессах)."""
+def allow_discover(db: Session, client_id, provider: str = PROVIDER) -> bool:
+    """Один поиск в 15 секунд на клиента и сервис, счетчик в базе (работает при нескольких процессах)."""
     result = db.execute(
         update(Connection)
         .where(
             Connection.client_id == client_id,
-            Connection.provider == PROVIDER,
+            Connection.provider == provider,
             (Connection.last_discover_at.is_(None))
             | (Connection.last_discover_at < func.now() - text("interval '%d seconds'" % DISCOVER_INTERVAL)),
         )
@@ -225,14 +254,15 @@ def allow_discover(db: Session, client_id) -> bool:
     return result.rowcount == 1
 
 
-def revoke(db: Session, client_id) -> bool:
-    """Стереть токены у нас. У Яндекса клиент отзывает доступ в настройках Яндекс ID (инструкция в кабинете).
+def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
+    """Стереть токены у нас. У Яндекса клиент отзывает доступ в настройках Яндекс ID (инструкция в кабинете);
+    у Google доступ дополнительно отзывает маршрут отключения (google_routes.py) по прочитанному до стирания токену.
 
     Один UPDATE по строке в базе, а не запись устаревшего объекта: если строку держит обновление токена, отзыв ждет
     блокировку и стирает уже новые токены (поле, совпавшее со старым значением в памяти, не пропускается)."""
     result = db.execute(
         update(Connection)
-        .where(Connection.client_id == client_id, Connection.provider == PROVIDER, Connection.status != "revoked")
+        .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
         .values(
             access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked", reason=None,
             revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
@@ -246,9 +276,8 @@ def revoke(db: Session, client_id) -> bool:
 STATUS_VIEW = {"active": "connected", "needs_action": "action_required", "revoked": "revoked"}
 
 
-def summary(conn: Connection | None):
-    if conn is None:
-        return []
+def summary(*conns: Connection | None):
+    """Подключения для /api/me: Яндекс первым (кабинет ищет его по provider), отсутствующие пропускаются."""
     return [
         {
             "provider": conn.provider,
@@ -258,4 +287,6 @@ def summary(conn: Connection | None):
             "reason": conn.reason if conn.status == "needs_action" else None,  # null = нет данных или не нужно
             "checked_at": _aware(conn.checked_at).isoformat() if conn.checked_at else None,
         }
+        for conn in conns
+        if conn is not None
     ]

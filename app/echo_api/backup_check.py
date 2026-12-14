@@ -16,7 +16,7 @@ import sys
 from sqlalchemy import select, text
 
 from echo_api import ai_keys, crypto
-from echo_api.connections import PROVIDER
+from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
 from echo_api.models import AuditReport, Connection, PlatformSecret
 from echo_api.notify import bot as notify_bot
@@ -25,7 +25,7 @@ from echo_api.notify import bot as notify_bot
 def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
-    out = {"yandex": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0]}
+    out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
         out[kind][0] += 1
@@ -40,7 +40,11 @@ def check(db) -> dict:
         for field, attr in (("access", "access_token_enc"), ("refresh", "refresh_token_enc")):
             blob = getattr(conn, attr)
             if blob is not None:
-                probe("yandex", blob, conn.client_id, PROVIDER, field)
+                if conn.provider not in PROVIDERS:  # неизвестный сервис: код релиза его не знает, считаем нечитаемым
+                    out[PROVIDER][0] += 1
+                    out[PROVIDER][1] += 1
+                    continue
+                probe(conn.provider, blob, conn.client_id, conn.provider, field)
     for rep in db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None))):  # контакты заявок аудита
         probe("audit_contact", rep.contact_enc, rep.id, "audit", "contact")
     for row in db.scalars(select(PlatformSecret)):

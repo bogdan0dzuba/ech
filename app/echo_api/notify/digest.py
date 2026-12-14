@@ -35,7 +35,9 @@ KINDS = ("published", "awaiting", "connections")
 FOOTER = "Остановить: /stop в этом чате или кабинет Echo AI, Уведомления"  # отписка в каждой сводке, как в письмах
 CHANNEL_LABELS = {"site": "", "tg": " (Telegram)", "max": " (MAX)", "vk": " (ВКонтакте)", "ok": " (Одноклассники)",
                   "dzen": " (Дзен)"}
-PROVIDER_LABELS = {"yandex": "Яндекса"}
+PROVIDER_LABELS = {"yandex": "Яндекса", "google": "Google"}  # Google: Search Console и GA4 (Issue #332)
+# что сделать клиенту: Google не способ входа, его подключают заново, а не входят
+PROVIDER_ACTIONS = {"google": "подключите Google заново в кабинете"}
 
 
 def due_slots(frequency: str, moment: datetime) -> list[datetime]:
@@ -117,8 +119,9 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
                                     .order_by(Connection.provider)))
         for provider in providers:
             label = PROVIDER_LABELS.get(provider)
-            lines.append("Подключение %s требует действия: войдите заново в кабинете"
-                         % (label if label else "«%s»" % clean(provider, 32)))
+            lines.append("Подключение %s требует действия: %s"
+                         % (label if label else "«%s»" % clean(provider, 32),
+                            PROVIDER_ACTIONS.get(provider, "войдите заново в кабинете")))
     return lines
 
 

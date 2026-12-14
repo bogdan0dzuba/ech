@@ -18,6 +18,10 @@
 | POST /api/connections/yandex/discover | мастер | `{metrika, webmaster}`, у каждого `status` ok, none, error; `error` это код (token_rejected, unavailable), `items[].suggested` совпадает с сайтом клиента. 409 not_connected, reconnect_needed; 503 yandex_unavailable, storage_unavailable | PR 82 |
 | PUT /api/site | мастер | тело `SiteInput`, ответ `Site` | описан, **поля предложены** |
 | DELETE /api/connections/yandex | настройки | 204 | описан |
+| POST /api/connections/google/start | настройки, мастер | `{"url"}` Google, возврат на `/?connected=google` или `/?connect_error=...&provider=google`; 503 not_configured (см. `Me.google_available`) | серверная часть Issue #332, экран не сделан |
+| POST /api/connections/google/discover | мастер | `{search_console, analytics}`, `status` ok, none, error, not_granted; `items[].suggested`, `items[].selected` | серверная часть Issue #332, экран не сделан |
+| PUT /api/site/google | мастер | `{gsc_site_url?, ga4_property_id?}`, ответ `Site` | серверная часть Issue #332, экран не сделан |
+| DELETE /api/connections/google | настройки | `{"google_revoked": boolean}` | серверная часть Issue #332, экран не сделан |
 | GET, PUT /api/brief | бриф | `{data, updated_at}`; PUT принимает `{data: {часть полей}}` | описан, **поля предложены** |
 | GET /api/articles, GET /api/articles/{id} | статьи | `ArticleSummary[]`, `ArticleDetail` | **не описан** |
 | POST /api/articles/{id}/decision | статьи | `{decision: approve | request_revision | reject, comment?}` | **не описан** |

@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 import test_audit_api as base
+import test_audit_v2 as v2
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from notify_support import client_of, web_user
@@ -34,11 +35,11 @@ def fresh_limiters():
 _ip = [0]
 
 
-def report(db, host="example.ru", lead=False, runner=None):
+def report(db, host="example.ru", lead=False, runner=None, prober=None):
     """Отчет, запущенный посетителем лендинга. Возвращает (строка, ключ). Посетитель у каждого вызова свой."""
     _ip[0] += 1
-    prober = base.Prober()
-    row = audit_service.create(db, host, "198.51.100.%d" % _ip[0], prober, runner or audit_service.InlineRunner())
+    row = audit_service.create(db, host, "198.51.100.%d" % _ip[0], prober or base.Prober(),
+                               runner or audit_service.InlineRunner())
     key = row.key
     if lead:
         db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
@@ -398,3 +399,73 @@ def test_claim_for_deleted_client_is_404_not_500(owner, db):
         audit_service.claim(db, key, uuid.uuid4())  # клиента нет (удален между проверкой сессии и привязкой)
     assert (e.value.code, e.value.status) == ("not_found", 404)
     assert db.scalar(select(AuditReport.client_id)) is None
+
+
+# ---------------------------------------------------------------- контракт v2 (решение 71): оценки, страницы, прогресс
+
+def test_v2_detail_locked_then_unlocked(owner, db):
+    web, _ = owner
+    row, key = report(db, "shop.ru", prober=v2.CrawlingProber())
+    claim(web, key)
+    d = web.get(f"{LIST}/{row.id}").json()
+    assert d["summary"]["scores"]["seo"]["value"] is not None and d["summary"]["final"] is True
+    assert d["pages"]["scope"] == "first_10" and d["pages"]["checked"] == 10 and d["progress"] is None
+    assert d["locked"] is True and d["full"] is None
+    dump = json.dumps(d, ensure_ascii=False)
+    assert '"fix"' not in dump and '"detail"' not in dump and "/p3" not in dump  # закрытая часть и адреса страниц не в ответе
+    assert key not in dump
+    listed = web.get(LIST).json()[0]
+    assert listed["scores"]["seo"]["value"] == d["summary"]["scores"]["seo"]["value"]
+    _consent(db)
+    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.230", "telegram", SECRET_CONTACT, CONSENT,
+                              get_settings())
+    full = web.get(f"{LIST}/{row.id}").json()
+    assert full["locked"] is False and full["pages"]["scope"] == "all" and full["pages"]["checked"] == 30
+    assert full["full"]["totals"]["checks"] == 13  # после заявки открыты все проверки, включая GEO
+    assert SECRET_CONTACT not in json.dumps(full) and CONSENT not in json.dumps(full)  # слово «contact» бывает в тексте проверок
+
+
+def _consent(db):
+    db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
+    db.commit()
+    return True
+
+
+def test_v2_progress_and_preview_while_pages_run(owner, db):
+    web, _ = owner
+    seen = {}
+    queue = base.Deferred()
+    prober = v2.CrawlingProber()
+
+    def spy(result, progress=None):
+        seen["view"] = web.get(f"{LIST}/{seen['id']}").json()
+        return v2.crawl_of([v2.pg(n) for n in range(30)], found=120)
+
+    prober.crawl = spy
+    row, key = report(db, "shop.ru", runner=queue, prober=prober)
+    seen["id"] = str(row.id)
+    claim(web, key)
+    queue.run()
+    v = seen["view"]
+    assert v["status"] == "running" and v["preview"] is not None and v["summary"]["final"] is False
+    assert v["pages"] is None and v["progress"]["stage"] == "pages" and v["full"] is None
+    done = web.get(f"{LIST}/{row.id}").json()
+    assert done["status"] == "done" and done["summary"]["final"] is True and done["progress"] is None
+
+
+def test_cabinet_pdf_carries_v2_summary_and_pages(owner, db, monkeypatch):
+    web, _ = owner
+    row, key = report(db, "shop.ru", prober=v2.CrawlingProber())
+    claim(web, key)
+    seen = {}
+    real = audit_cabinet_routes.audit_pdf.render
+
+    def spy(*args, **kw):
+        seen.update(kw, args=args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(audit_cabinet_routes.audit_pdf, "render", spy)
+    r = web.get(f"{LIST}/{row.id}/pdf")
+    assert r.status_code == 200 and r.content[:4] == b"%PDF"
+    assert seen["summary"]["scores"]["seo"]["value"] is not None and seen["pages"]["scope"] == "first_10"
+    assert seen["args"][4] is False  # до заявки закрытая часть

@@ -265,3 +265,51 @@ def test_lost_run_lock_stops_new_calls(db, monkeypatch):
     rep = publisher(source_for(fake), FakeClock()).run_once()
     assert rep.counts.get("run_lock_lost") == 1
     assert pub(db, aid).status == "pending" and fake.posts == [] and db.scalar(select(Publication.attempts)) == 0
+
+
+def two_clients(db):
+    a = client_with_wp(db, slug="a")
+    b = make_client(db, slug="b", site="https://b.example")
+    connect(db, b, site_url="https://b.example")
+    return a, b
+
+
+def test_lost_run_lock_stops_reconcile_and_publish_for_every_client(db, monkeypatch):
+    """Приемка PR 312, Д1: после потери блокировки запросов на сайты нет ни у одного клиента (и сверки, и публикации)."""
+    a, b = two_clients(db)
+    bid = new_article(db, b)
+    fake_a, fake_b = wp_fake(), wp_fake()
+    fake_b.fail_post = "timeout_after_accept"
+    clock = FakeClock()
+    publisher(source_for(fake_b), clock).run_once()  # у клиента b уже есть unknown, пост на сайте есть
+    assert pub(db, bid).status == "unknown"
+    aid = new_article(db, a, slug="drugaya-statya")
+    clock.advance(hours=3)
+    before = len(fake_b.requests)
+
+    def factory_for(creds):
+        fake = fake_a if creds.site_url == SITE else fake_b
+        return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(fake), resolver=resolve_public)
+
+    monkeypatch.setattr(pubmod, "_run_lock_held", lambda conn: False)
+    rep = publisher(LiveSource(SECRET, adapter_factory=factory_for), clock).run_once()
+    assert rep.counts.get("run_lock_lost") == 1
+    assert fake_a.requests == [] and len(fake_b.requests) == before
+    assert pub(db, aid).status == "pending" and pub(db, bid).status == "unknown"
+
+
+def test_lock_lost_after_first_client_leaves_second_client_untouched(db, monkeypatch):
+    a, b = two_clients(db)
+    aid, bid = new_article(db, a), new_article(db, b)
+    fake = wp_fake()
+    state = {"calls": 0}
+
+    def held(conn):
+        state["calls"] += 1
+        return not fake.posts  # блокировка «пропала» сразу после первой публикации
+
+    monkeypatch.setattr(pubmod, "_run_lock_held", held)
+    rep = publisher(source_for(fake), FakeClock()).run_once()
+    statuses = {pub(db, aid).status, pub(db, bid).status}
+    assert statuses == {"published", "pending"} and len(fake.posts) == 1
+    assert rep.counts.get("run_lock_lost") == 1

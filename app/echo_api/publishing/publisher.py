@@ -133,12 +133,14 @@ class Publisher:
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
+        self._lock_lost = False
         self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
 
     # ---------- запуск ----------
     def run_once(self) -> RunReport:
         """Один запуск. Второй одновременный запуск выходит сразу (блокировка сессии PostgreSQL)."""
         report = RunReport()
+        self._lock_lost = False
         if not self._single_run:
             return self._run(report)
         with self._sessions() as lock_db:
@@ -165,15 +167,15 @@ class Publisher:
     def _run(self, report: RunReport) -> RunReport:
         self.recover_stale(report)
         for client_id in self._clients_with_work():
+            if not self._lock_ok(report):  # блокировка потеряна: весь проход по клиентам кончается (оповещения ниже уходят)
+                break
             adapters = {}
             try:
                 adapters = self._adapters(client_id, report)
-                if adapters:
+                if adapters and self._lock_ok(report):
                     self.reconcile_client(client_id, adapters, report)
                     for _ in range(self._max_claims):
-                        if self._lock_held is not None and not self._lock_held():
-                            # соединение с блокировкой запуска оборвалось: ее уже мог взять второй запуск, новых вызовов не делаем
-                            report.add("run_lock_lost")
+                        if not self._lock_ok(report):
                             break
                         ready = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
                         claimed = self.claim(client_id, ready, report) if ready else None
@@ -188,6 +190,16 @@ class Publisher:
                 self._close_all(adapters)
         self.send_alerts(report)
         return report
+
+    def _lock_ok(self, report: RunReport) -> bool:
+        """Блокировка запуска еще за нами. Нет (соединение оборвалось, ее мог взять второй запуск): запросов на площадки
+        этот запуск больше не делает ни для сверки, ни для публикации; счетчик run_lock_lost растет один раз за запуск."""
+        if self._lock_held is None or self._lock_held():
+            return True
+        if not self._lock_lost:
+            self._lock_lost = True
+            report.add("run_lock_lost")
+        return False
 
     @staticmethod
     def _close_all(adapters) -> None:

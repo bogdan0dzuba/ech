@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access
 from echo_api import brief as brief_svc
-from echo_api.admin_routes import Admin, require_admin, require_section, require_super
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, now
 from echo_api.publishing import content
@@ -136,7 +136,7 @@ def resume_publishing(client_id: str, admin: Admin = Depends(require_clients), d
 
 
 class BriefShaIn(BaseModel):
-    sha: StrictStr
+    sha: StrictStr  # полный sha256 версии (`full_sha`): короткий хеш допуском быть не может
 
 
 @router.get("/clients/{client_id}/brief-public")
@@ -147,9 +147,10 @@ def brief_public(client_id: str, admin: Admin = Depends(require_clients), db: Se
 
 
 @router.post("/clients/{client_id}/brief-public/approve")
-def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super),
+def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super_fresh),
                          db: Session = Depends(get_db)):
-    """Только владелец (super_admin). Просмотрено: версия с хешем sha.
+    """Только владелец (super_admin) со свежим входом (передача брифа за пределы России).
+    Просмотрено: версия с полным хешем sha.
     Правка облачного поля делает просмотр недействительным."""
     client = _client(db, client_id)
     try:
@@ -163,9 +164,9 @@ def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depend
 
 
 @router.post("/clients/{client_id}/brief-public/export")
-def brief_public_export(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super),
+def brief_public_export(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super_fresh),
                         db: Session = Depends(get_db)):
-    """Только владелец (super_admin). Отдать текст для файла
+    """Только владелец (super_admin) со свежим входом (передача брифа за пределы России). Отдать текст для файла
     content/<клиент>/brief-public.md и записать дату выгрузки (только просмотренная версия)."""
     client = _client(db, client_id)
     try:

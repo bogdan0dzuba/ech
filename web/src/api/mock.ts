@@ -215,8 +215,9 @@ function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let h = 0;
   for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
   const sha = h.toString(16).padStart(8, "0") + "0000";
+  const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === sha, approved_at: meta.approved_sha === sha ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at };
 }
 
 function articles(): ArticleDetail[] {

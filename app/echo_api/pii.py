@@ -47,6 +47,18 @@ NAME_RE = re.compile(
     r"|(?:\b" + _CAP + _SP + r"(?:" + "|".join(_NAME_STEMS) + r")[а-яё]{0,3}\b)"
 )
 
+# Дополнительные шаблоны сверх проверки статей (там их нет): обходы, найденные приемкой PR 311.
+PHONE_LOOSE_RE = re.compile(r"(?<![\w.])(?:(?:\+7|8)[\s\-.]*)?\(?\d{3}\)?[\s\-.]*\d{3}[\s\-.]*\d{2}[\s\-.]*\d{2}(?!\d)")
+EMAIL_LOOSE_RE = re.compile(
+    r"[\w.+-]+[ \t]*(?:\(at\)|\[at\]|\{at\}|собака|\bat\b)[ \t]*[\w-]+(?:[ \t]*(?:\.|\(dot\)|точка)[ \t]*[\w-]+)+",
+    re.IGNORECASE,
+)
+# «ИП Иванов Иван»: ФИО предпринимателя это ПДн (docs/ARCHITECTURE.md), ловится и там, где имена из словаря не ищем.
+SOLE_TRADER_RE = re.compile(rf"\b(?:ИП|индивидуальный предприниматель)[ \t]+{_CAP}[ \t]+{_CAP}\b")
+INN_LOOSE_RE = re.compile(r"\bинн\b[\s:№]*(?:\d[ \t]*){10,12}", re.IGNORECASE)
+# Слово из латинских и кириллических букв сразу («Пeтр» с латинской e): так обходят словарь имен.
+MIXED_ALPHABET_RE = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[А-Яа-яЁё])\w+")
+
 RULES = (
     ("email", EMAIL_RE),
     ("телефон", PHONE_RE),
@@ -58,20 +70,47 @@ RULES = (
     ("ФИО", INITIALS_RE),
     ("ФИО", INTRO_RE),
     ("ФИО", NAME_RE),
+    ("ФИО", SOLE_TRADER_RE),
+    ("email", EMAIL_LOOSE_RE),
+    ("телефон", PHONE_LOOSE_RE),
+    ("ИНН", INN_LOOSE_RE),
+    ("смешение букв", MIXED_ALPHABET_RE),
 )
-_INVISIBLE = re.compile(r"[­​-‏⁠⁦-⁩﻿]")
+_NAME_RULES = (PATRONYMIC_RE, INITIALS_RE, INTRO_RE, NAME_RE)
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\u2066-\u2069\ufeff]")
+
+
+_LINE_BREAKS = re.compile(r"\r\n|[\r\x85\u2028\u2029]")
+
+
+def strip_invisible(text: str) -> str:
+    return _INVISIBLE.sub("", text)
+
+
+def unify_lines(text: str) -> str:
+    """Все переводы строки это \\n: проверка статей читает файл с универсальными переводами строк."""
+    return _LINE_BREAKS.sub("\n", text)
 
 
 def normalize(text: str) -> str:
     """Склеенный из невидимых знаков и «широких» форм текст не должен обходить шаблоны."""
-    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
+    return unify_lines(strip_invisible(unicodedata.normalize("NFKC", text)))
 
 
-def kinds(text: str) -> list[str]:
-    """Виды находок без повторов, в порядке правил. Пусто значит «шаблонов не нашли», а не «ПДн нет»."""
+_ALL_CAPS = re.compile(r"[А-ЯЁ]{3,}")
+
+
+def kinds(text: str, *, names: bool = True) -> list[str]:
+    """Виды находок без повторов, в порядке правил. Пусто значит «шаблонов не нашли», а не «ПДн нет».
+
+    names=False: не искать имя из словаря рядом со словом с заглавной буквы (NAME_RE). Для полей, где обычно названия
+    компаний и городов («Салон Анна», «Город Владимир»): отчество, инициалы и «меня зовут» там ищутся по-прежнему."""
     text = normalize(text)
+    caps = _ALL_CAPS.sub(lambda m: m.group(0).capitalize(), text)  # «ИВАН ПЕТРОВ» читается как «Иван Петров»
     out: list[str] = []
     for kind, rx in RULES:
-        if kind not in out and rx.search(text):
+        if kind in out or (rx is NAME_RE and not names):
+            continue
+        if rx.search(text) or (rx in _NAME_RULES and rx.search(caps)):
             out.append(kind)
     return out

@@ -21,10 +21,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column('brief', sa.Column('approved_sha', sa.String(length=12), nullable=True))
+    op.add_column('brief', sa.Column('approved_sha', sa.String(length=64), nullable=True))
     op.add_column('brief', sa.Column('approved_at', sa.DateTime(timezone=True), nullable=True))
     op.add_column('brief', sa.Column('approved_by', sa.Uuid(), nullable=True))
-    op.add_column('brief', sa.Column('exported_sha', sa.String(length=12), nullable=True))
+    op.add_column('brief', sa.Column('exported_sha', sa.String(length=64), nullable=True))
     op.add_column('brief', sa.Column('exported_at', sa.DateTime(timezone=True), nullable=True))
     op.create_foreign_key('fk_brief_approved_by', 'brief', 'app_user', ['approved_by'], ['id'], ondelete='SET NULL')
 

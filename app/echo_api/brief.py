@@ -65,7 +65,7 @@ def clean(patch) -> dict:
             value.encode("utf-8")  # одиночные суррогаты (\ud800) база не примет
         except UnicodeEncodeError:
             raise BriefError("bad_value") from None
-        value = _CONTROL.sub("", value).replace("\r\n", "\n").strip()
+        value = pii.unify_lines(pii.strip_invisible(_CONTROL.sub("", value))).strip()
         if len(value) > LIMITS.get(key, DEFAULT_LIMIT):
             raise BriefError("too_long")
         out[key] = value
@@ -137,6 +137,9 @@ PUBLIC_SECTIONS = (
     ("facts", "Факты и ограничения"),
 )
 REQUIRED = ("company", "services", "regions")
+# Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
+# ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
+NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
 assert {k for k, _ in PUBLIC_SECTIONS} == CLOUD_FIELDS
 SHA_LEN = 12
 
@@ -156,7 +159,9 @@ def site_domain(db: Session, client_id) -> str | None:
 
 
 # Настройки, которые scripts/check_articles.py читает из файла брифа построчно: в тексте клиента они не действуют.
-_SETTING_LINE = re.compile(r"(?im)^([ \t]*[-*]?[ \t]*(?:domain|домен|сайт|channels|каналы)[ \t]*:)")
+# Правило то же, что в scripts/check_articles.py (brief_domain, brief_channels), но с запасом: любой пробел, кроме
+# перевода строки, и без учета регистра. Текст перед этим приводится к NFKC и единым переводам строк.
+_SETTING_LINE = re.compile(r"(?im)^([^\S\n]*[-*]?[^\S\n]*(?:domain|домен|сайт|channels|каналы)\s*:)")
 
 
 def public_text(data: dict, domain: str | None = None) -> str:
@@ -167,19 +172,27 @@ def public_text(data: dict, domain: str | None = None) -> str:
     for key, title in PUBLIC_SECTIONS:
         value = (data.get(key) or "").strip()
         if value:
+            value = pii.unify_lines(pii.normalize(value))
             lines += [f"## {title}", "", _SETTING_LINE.sub(r"\\\1", value), ""]
     return "\n".join(lines)
 
 
+def public_full_sha(text: str) -> str:
+    """Полный sha256: им владелец подтверждает версию. Короткий хеш подбирается за секунды (пара текстов с равными
+    12 знаками), поэтому допуск по нему недопустим."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def public_sha(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:SHA_LEN]
+    """brief_sha карточки статьи: подсказка проверяющему, не допуск."""
+    return public_full_sha(text)[:SHA_LEN]
 
 
 def cloud_findings(data: dict) -> list[dict]:
     """Находки автопроверки ПДн по полям облачного брифа: [{field, kind}], без самих фрагментов."""
     out = []
     for key, _ in PUBLIC_SECTIONS:
-        for kind in pii.kinds(data.get(key) or ""):
+        for kind in pii.kinds(data.get(key) or "", names=key not in NAME_FREE_FIELDS):
             out.append({"field": key, "kind": kind})
     return out
 
@@ -190,18 +203,19 @@ def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
     row = row if row is not None else db.get(Brief, client_id)
     data = row.data if row else {}
     text = public_text(data, site_domain(db, client_id))
-    sha = public_sha(text)
+    full = public_full_sha(text)
     findings = cloud_findings(data)
     missing = [k for k in REQUIRED if not (data.get(k) or "").strip()]
     return {
         "text": text,
-        "sha": sha,
+        "sha": full[:SHA_LEN],
+        "full_sha": full,
         "findings": findings,
         "missing": missing,
         "ready": not findings and not missing,
-        "approved": bool(row and row.approved_sha and row.approved_sha == sha),
-        "approved_at": row.approved_at.isoformat() if row and row.approved_at and row.approved_sha == sha else None,
-        "exported_sha": row.exported_sha if row else None,
+        "approved": bool(row and row.approved_sha and row.approved_sha == full),
+        "approved_at": row.approved_at.isoformat() if row and row.approved_at and row.approved_sha == full else None,
+        "exported_sha": row.exported_sha[:SHA_LEN] if row and row.exported_sha else None,
         "exported_at": row.exported_at.isoformat() if row and row.exported_at else None,
     }
 
@@ -216,7 +230,7 @@ def _locked(db: Session, client_id) -> Brief:
 def _check_ready(db: Session, row: Brief, sha: str) -> dict:
     """Общая проверка для просмотра и выгрузки. Порядок кодов: версия устарела, пусто, найдены ПДн."""
     state = public_state(db, row.client_id, row)
-    if not isinstance(sha, str) or sha != state["sha"]:
+    if not isinstance(sha, str) or sha != state["full_sha"]:
         raise BriefError("stale")  # бриф изменился после того, как владелец его открыл
     if state["missing"]:
         raise BriefError("incomplete")
@@ -226,7 +240,8 @@ def _check_ready(db: Session, row: Brief, sha: str) -> dict:
 
 
 def approve_public(db: Session, client_id, user_id, sha: str) -> dict:
-    """Владелец просмотрел облачный бриф версии sha. Только версия без находок и с обязательными полями."""
+    """Владелец просмотрел облачный бриф версии sha (полный sha256).
+    Только версия без находок и с обязательными полями."""
     row = _locked(db, client_id)
     _check_ready(db, row, sha)
     row.approved_sha, row.approved_at, row.approved_by = sha, now(), user_id

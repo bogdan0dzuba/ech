@@ -146,7 +146,10 @@ export interface BriefPublicFinding {
 }
 export interface BriefPublic {
   text: string;
+  /** brief_sha карточки статьи: первые 12 знаков sha256 текста, для показа. */
   sha: string;
+  /** Полный sha256: им подтверждаются просмотр и выгрузка (короткий хеш подбирается). */
+  full_sha: string;
   findings: BriefPublicFinding[];
   missing: BriefField[];
   ready: boolean;
@@ -832,7 +835,7 @@ export interface Api {
   resumeClientPublishing(clientId: string): Promise<void>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
-  /** POST .../brief-public/approve (только super_admin): версия с хешем sha просмотрена. 409: stale, incomplete, pii_found. */
+  /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin): текст для content/<клиент>/brief-public.md, дата выгрузки записывается. */
   exportClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;

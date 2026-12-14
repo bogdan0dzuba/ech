@@ -9,6 +9,7 @@ import BriefPublicCard, { briefPublicProblems } from "./BriefPublicCard";
 const base: BriefPublic = {
   text: "# Облачный бриф\n\n## Компания\n\nВентПром\n",
   sha: "abc123def456",
+  full_sha: "abc123def456".padEnd(64, "0"),
   findings: [],
   missing: [],
   ready: true,
@@ -83,10 +84,10 @@ describe("панель владельца: просмотр и выгрузка"
     expect(exp.disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Просмотрено" }));
     await screen.findByText(/пройден/);
-    expect(approveClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456");
+    expect(approveClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
     fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
     expect(await screen.findByText(/brief-public\.md/)).toBeTruthy();
-    expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456");
+    expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
   });
 
   it("находки закрывают просмотр и выгрузку", async () => {

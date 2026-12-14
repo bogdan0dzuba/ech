@@ -174,11 +174,12 @@ const reqId = (v: unknown): string => {
 
 export function normalizeBriefPublic(raw: unknown): BriefPublic {
   const r = asObj(raw);
-  if (typeof r.text !== "string" || typeof r.sha !== "string") throw new ApiRequestError("bad_response", 502);
+  if (typeof r.text !== "string" || typeof r.sha !== "string" || typeof r.full_sha !== "string") throw new ApiRequestError("bad_response", 502);
   const known = (v: unknown): v is BriefField => typeof v === "string" && (BRIEF_FIELDS as readonly string[]).includes(v);
   return {
     text: r.text,
     sha: r.sha,
+    full_sha: r.full_sha,
     findings: Array.isArray(r.findings)
       ? r.findings.flatMap((f) => {
           const o = f && typeof f === "object" ? (f as Record<string, unknown>) : {};

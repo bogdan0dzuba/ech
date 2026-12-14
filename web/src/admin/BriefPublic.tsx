@@ -43,7 +43,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
     setBusy(true);
     setError(null);
     try {
-      const r = kind === "approve" ? await api.approveClientBriefPublic(clientId, v.sha) : await api.exportClientBriefPublic(clientId, v.sha);
+      const r = kind === "approve" ? await api.approveClientBriefPublic(clientId, v.full_sha) : await api.exportClientBriefPublic(clientId, v.full_sha);
       setView(r);
       if (kind === "export") setExported(r.text);
     } catch (e) {

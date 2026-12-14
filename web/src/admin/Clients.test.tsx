@@ -69,7 +69,8 @@ describe("Клиенты (админка)", () => {
     fireEvent.click(await screen.findByText("Войти как поддержка"));
     fireEvent.change(screen.getByLabelText(/Причина входа/), { target: { value: "причина" } });
     fireEvent.click(screen.getByRole("button", { name: "Войти" }));
-    expect(await screen.findByText(/нужен вход не позже 10 минут назад/)).toBeTruthy();
+    expect(await screen.findByText("Для входа в режим поддержки подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });

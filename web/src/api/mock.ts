@@ -42,6 +42,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type BriefField,
+  type BriefPublic,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -72,6 +74,9 @@ import {
   type AuditQuery,
   type AdminClientList,
   type PublishingState,
+  type TotpSetup,
+  type TotpState,
+  type TotpVerifyResult,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -159,9 +164,9 @@ const ALL_SECTIONS = SECTION_CATALOG.map((x) => x.key);
 /** Открытые разделы сценария staff (админ без прав суперадмина). */
 const STAFF_SECTIONS = ["clients", "articles", "ai_keys"];
 const adminsInitial = (): AdminUser[] => [
-  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, sections: [...ALL_SECTIONS] },
-  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, sections: ["clients", "articles"] },
-  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: ["clients", "articles", "ai_keys", "finance"] },
+  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: [...ALL_SECTIONS] },
+  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"] },
+  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: ["clients", "articles", "ai_keys", "finance"] },
 ];
 const invitesInitial = (): AdminInvite[] => [{ id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" }];
 const signupInitial = (): State["signup"] => ({
@@ -213,6 +218,28 @@ const hintOf = (key: string) => (key.length >= 20 ? `…${key.slice(-4)}` : "");
 
 const NOW = "2026-12-08T12:00:00Z";
 const scopes = ["login:info", "metrika:read", "webmaster:hostinfo"];
+
+// Облачный бриф в демо: тот же порядок и заголовки, что в app/echo_api/brief.py (PUBLIC_SECTIONS); хеш условный.
+const DEMO_BRIEF: BriefData = { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" };
+const DEMO_SECTIONS: [BriefField, string][] = [
+  ["company", "Компания"], ["services", "Услуги и товары"], ["price_note", "Цены"], ["experience", "Опыт компании"],
+  ["sources", "Разрешенные источники фактов"], ["topic", "Тематика"], ["audience", "Клиенты"], ["regions", "Регионы"],
+  ["competitors", "Конкуренты"], ["goal", "Цель"], ["tone", "Тон текстов"], ["banned_words", "Запретные слова и обещания"],
+  ["facts", "Факты и ограничения"],
+];
+let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
+  approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
+};
+function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
+  let text = "# Облачный бриф\n\n";
+  for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  const sha = h.toString(16).padStart(8, "0") + "0000";
+  const full = sha.padEnd(64, "0");
+  const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false };
+}
 
 function articles(): ArticleDetail[] {
   const mk = (id: string, slug: string, title: string, status: ArticleDetail["status"], publish_at: string | null, extra: Partial<ArticleDetail> = {}): ArticleDetail => ({
@@ -727,6 +754,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site: state.site,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
+        // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
+        admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
       };
     },
     async logout() {
@@ -942,6 +971,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return state.brief;
     },
+    async getBriefPublic() {
+      need();
+      await delay(150);
+      return demoBriefPublic(state.brief.data);
+    },
     async listArticles() {
       need();
       await delay(200);
@@ -1094,7 +1128,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.invites.some((i) => canon(i.login) === key)) throw new ApiRequestError("already_invited", 409);
       if (key === "ya:disabled-user") throw new ApiRequestError("user_disabled", 409);
       if (key === "ya:existing-user") {
-        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key) };
+        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key) };
         state.admins.push(item);
         save();
         return { result: "granted", item: { ...item, sections: [...item.sections] } };
@@ -1139,6 +1173,44 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       u.disabled = disabled;
       save();
       return { ...u };
+    },
+    async resetAdminTotp(userId: string): Promise<AdminUser> {
+      needFresh();
+      await delay();
+      const u = state.admins.find((x) => x.id === userId);
+      if (!u) throw new ApiRequestError("not_found", 404);
+      if (u.is_me) throw new ApiRequestError("cannot_change_self", 409);
+      if (u.platform_role === "super_admin") throw new ApiRequestError("cannot_change_super_admin", 409);
+      if (!u.totp) throw new ApiRequestError("totp_not_enrolled", 409);
+      u.totp = false;
+      save();
+      return { ...u };
+    },
+    async totpState(): Promise<TotpState> {
+      await delay(80);
+      const fresh = state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString();
+      return { enrolled: true, session_verified: true, fresh_until: fresh, setup_allowed: !state.reauth, confirmed_at: "2026-12-01T09:00:00Z", recovery_left: 10, locked_until: null, blocked: false };
+    },
+    async totpSetup(): Promise<TotpSetup> {
+      await delay(80);
+      // демо-секрет: в демо нет сервера, подключать его в настоящее приложение незачем
+      return { secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", otpauth_uri: "otpauth://totp/Echo%20AI%3Ademo?secret=DEMODEMODEMODEMODEMODEMODEMODEMO&issuer=Echo%20AI", qr_svg: "", expires_in: 900 };
+    },
+    async totpConfirm(code: string): Promise<string[]> {
+      await delay(80);
+      if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+      return Array.from({ length: 10 }, (_, i) => `demo${i}-codes`);
+    },
+    async totpVerify(code: string): Promise<TotpVerifyResult> {
+      await delay(80);
+      if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+      state.reauth = false;
+      save();
+      return { method: "totp", fresh_until: new Date(Date.now() + 10 * 60_000).toISOString(), recovery_left: 10 };
+    },
+    async totpRecovery(): Promise<string[]> {
+      await delay(80);
+      return Array.from({ length: 10 }, (_, i) => `demo${i}-codes`);
     },
     async cancelAdminInvite(inviteId: string) {
       needFresh();
@@ -1228,6 +1300,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
+    },
+    // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
+    async getClientBriefPublic(): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async approveClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async exportClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

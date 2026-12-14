@@ -57,6 +57,39 @@ export interface Me {
   admin_sections: string[];
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
+  /**
+   * Второй фактор админа (Issue #64): null у клиента; setup: приложение-аутентификатор не подключено (админка
+   * закрыта); verify: в этой сессии код еще не введен; ok: можно в админку. Решение всегда у сервера.
+   */
+  admin_mfa?: AdminMfa | null;
+}
+export type AdminMfa = "setup" | "verify" | "ok";
+/** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
+export interface TotpState {
+  enrolled: boolean;
+  session_verified: boolean;
+  /** Конец окна опасных действий (10 минут после ввода кода). null = окна нет. */
+  fresh_until: string | null;
+  /** Можно ли сейчас подключить (или заменить) приложение. */
+  setup_allowed: boolean;
+  confirmed_at: string | null;
+  recovery_left: number;
+  /** Ввод временно закрыт после неверных кодов (срок растет: 15 минут, час, 4 часа). null = не закрыт. */
+  locked_until: string | null;
+  /** 20 неверных кодов подряд: ввод закрыт до сброса приложения. */
+  blocked: boolean;
+}
+/** POST /api/account/totp/setup: секрет показывается один раз. */
+export interface TotpSetup {
+  secret: string;
+  otpauth_uri: string;
+  qr_svg: string;
+  expires_in: number;
+}
+export interface TotpVerifyResult {
+  method: "totp" | "recovery";
+  fresh_until: string | null;
+  recovery_left: number;
 }
 
 export interface MetrikaCounter {
@@ -117,6 +150,9 @@ export const BRIEF_FIELDS = [
   "company",
   "services",
   "price_note",
+  "experience",
+  "sources",
+  "topic",
   "audience",
   "regions",
   "competitors",
@@ -133,6 +169,29 @@ export type BriefData = Partial<Record<BriefField, string>>;
 export interface Brief {
   data: BriefData;
   updated_at: string | null;
+}
+
+/** Облачный бриф (Issue #96): что прочтет ИИ-автор. sha это brief_sha карточки статьи (первые 12 знаков sha256 текста).
+ * findings: находки автопроверки ПДн по полям, без самих фрагментов; ready: обязательные поля есть и находок нет. */
+export interface BriefPublicFinding {
+  field: BriefField;
+  kind: string;
+}
+export interface BriefPublic {
+  text: string;
+  /** brief_sha карточки статьи: первые 12 знаков sha256 текста, для показа. */
+  sha: string;
+  /** Полный sha256: им подтверждаются просмотр и выгрузка (короткий хеш подбирается). */
+  full_sha: string;
+  findings: BriefPublicFinding[];
+  missing: BriefField[];
+  ready: boolean;
+  approved: boolean;
+  approved_at: string | null;
+  exported_sha: string | null;
+  exported_at: string | null;
+  /** Есть действующая или исполненная заявка клиента на удаление данных (new, approved, done): просмотр и выгрузка закрыты (решение 80). */
+  deletion_pending: boolean;
 }
 
 /** Статусы статьи: docs/ARCHITECTURE.md. */
@@ -418,6 +477,8 @@ export interface AdminUser {
   is_me: boolean;
   /** Вход отключен суперадмином: сессий нет, войти нельзя, роль и доступы сохранены. */
   disabled: boolean;
+  /** Приложение-аутентификатор подключено (Issue #64). Без него админка этому человеку закрыта. */
+  totp: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
 }
@@ -1050,7 +1111,7 @@ export interface Api {
   logoutAll(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
-  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут). Данные не удаляются. */
+  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
   withdrawDeletion(): Promise<DeletionState>;
@@ -1081,6 +1142,8 @@ export interface Api {
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;
+  /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
+  getBriefPublic(): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
@@ -1150,6 +1213,12 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
+  /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
+  getClientBriefPublic(clientId: string): Promise<BriefPublic>;
+  /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
+  approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
+  /** POST .../brief-public/export (только super_admin): текст для content/<клиент>/brief-public.md, дата выгрузки записывается. */
+  exportClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */
@@ -1206,6 +1275,18 @@ export interface Api {
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
+  /** POST /api/admin/admins/{user_id}/totp/reset: сбросить приложение админа, его сессии закрываются (свежий код). */
+  resetAdminTotp(userId: string): Promise<AdminUser>;
+  /** GET /api/account/totp (только админ). */
+  totpState(): Promise<TotpState>;
+  /** POST /api/account/totp/setup: новый секрет и QR. */
+  totpSetup(): Promise<TotpSetup>;
+  /** POST /api/account/totp/confirm: код из нового приложения. Ответ: коды восстановления (один раз). */
+  totpConfirm(code: string): Promise<string[]>;
+  /** POST /api/account/totp/verify: код из приложения или код восстановления. */
+  totpVerify(code: string): Promise<TotpVerifyResult>;
+  /** POST /api/account/totp/recovery: новый набор кодов восстановления (свежий код). */
+  totpRecovery(): Promise<string[]>;
   /** GET /api/admin/signup. */
   getSignup(): Promise<SignupSettings>;
   /** PUT /api/admin/signup. */

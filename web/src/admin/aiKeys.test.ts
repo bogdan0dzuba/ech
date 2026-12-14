@@ -67,7 +67,7 @@ describe("тексты", () => {
   });
 
   it("коды ошибок запросов", () => {
-    expect(aiKeyErrorText(new ApiRequestError("reauth_required", 403))).toBe("Для изменения ключей войдите заново.");
+    expect(aiKeyErrorText(new ApiRequestError("reauth_required", 403))).toBe("Для изменения ключей подтвердите вход кодом из приложения.");
     expect(aiKeyErrorText(new ApiRequestError("admin_only", 403))).toContain("только для администраторов");
     expect(aiKeyErrorText(new ApiRequestError("name_taken", 409))).toContain("уже есть");
     expect(aiKeyErrorText(new ApiRequestError("rate_limited", 429))).toContain("10 секунд");

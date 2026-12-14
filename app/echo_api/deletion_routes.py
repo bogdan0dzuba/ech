@@ -21,9 +21,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access
-from echo_api import auth_service as svc
-from echo_api.admin_routes import FRESH_LOGIN, Admin, require_admin, require_section, require_super_fresh
+from echo_api import access, mfa
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
 from echo_api.models import AuditLog, Client, DeletionRequest, now
@@ -103,11 +102,12 @@ def member(cur: Current = Depends(current)) -> Current:
     return cur
 
 
-def owner_fresh(cur: Current = Depends(member)) -> Current:
+def owner_fresh(cur: Current = Depends(member), db: Session = Depends(get_db)) -> Current:
     if cur.role != "owner":
         raise HTTPException(403, "owner_only")
-    if svc._aware(cur.session.created_at) + FRESH_LOGIN <= now():
-        raise HTTPException(403, "reauth_required")  # заявку подает человек, только что подтвердивший вход
+    if mfa.fresh_until(db, cur.user, cur.session) is None:
+        # заявку подает человек, только что подтвердивший вход; с подключенным TOTP: свежий код (решение 82)
+        raise HTTPException(403, "reauth_required")
     return cur
 
 

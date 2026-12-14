@@ -24,6 +24,7 @@ from echo_api import (
     finance_routes,
     mfa_routes,
     notify_routes,
+    publisher_guard_routes,
     publishing_routes,
     site_health_routes,
     support_routes,
@@ -121,6 +122,7 @@ app.include_router(audit_routes.router)  # /public/audit без входа: ли
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
+app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

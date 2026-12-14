@@ -721,7 +721,8 @@ export const scenarios = {
     check(bg === "rgb(233, 236, 243)", `админский блок нейтрально-серый #e9ecf3, а сейчас ${bg}`);
     await group.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
-    check(await page.getByText("Нет данных").first().isVisible(), "раздел честно пишет «нет данных»");
+    await page.getByRole("link", { name: /^Разметить: \d+$/ }).waitFor(); // обзор финансов вместо заглушки (Issue #69)
+    check(await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().isVisible(), "остаток показан с датой, на которую он известен");
     await noOverflow("админка");
     await noYo("админка");
     await shot("14-admin");

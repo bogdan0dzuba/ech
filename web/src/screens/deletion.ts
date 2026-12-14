@@ -25,7 +25,9 @@ export function deletionErrorText(e: unknown): string {
       case "already_requested":
         return "Заявка уже подана и еще действует. Обновите страницу.";
       case "reauth_required":
-        return "Для подачи заявки войдите заново: нужен вход не позже 10 минут назад.";
+        return "Для подачи или отзыва заявки войдите заново: нужен вход не позже 10 минут назад.";
+      case "too_many_requests":
+        return "Сегодня уже подано слишком много заявок. Повторите завтра или напишите нам.";
       case "not_withdrawable":
         return "Одобренную заявку здесь отозвать нельзя. Напишите нам, и мы остановим удаление.";
       case "owner_only":

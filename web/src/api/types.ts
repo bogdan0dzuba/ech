@@ -630,7 +630,7 @@ export interface DeletionState {
   /** Срок хранения резервных копий, дней (docs/BACKUP.md). */
   backup_retention_days: number;
 }
-/** Строка списка заявок для админов (раздел clients). Без имен и контактов людей. */
+/** Строка списка заявок для админов (раздел clients). Логинов и почт нет; название клиента может совпадать с именем человека. */
 export interface AdminDeletion {
   id: string;
   client_id: string | null;

@@ -7,7 +7,8 @@
 Админ (/api/admin/deletion-requests): список видит раздел «clients»; решение (одобрить, отклонить) только super_admin со
 свежим входом: удаление данных клиентов разрешает владелец платформы (AGENTS.md). Одобрение это только отметка: данные
 остаются на месте до отдельного шага исполнения по разрешению владельца по каждой заявке (исполнения в этом коде нет).
-В ответах нет логинов, почт и имен людей: название клиента, даты, статус, краткая пометка админа.
+В ответах нет логинов, почт и ключей людей: название клиента (может совпадать с именем человека, как в списке
+клиентов), даты, статус, краткая пометка админа.
 """
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -34,6 +35,7 @@ ACTIVE = ("new", "approved")
 STATUSES = ("new", "approved", "done", "declined", "withdrawn")
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_NOTE = 500
+MAX_REQUESTS_PER_DAY = 3  # подач в сутки на клиента: цикл «подать, отозвать» не плодит строки и записи журнала
 
 
 def due_on(created: datetime, days: int = RESPONSE_WORKING_DAYS) -> date:
@@ -128,6 +130,11 @@ def create(body: RequestIn, cur: Current = Depends(owner_fresh), db: Session = D
                                                   DeletionRequest.status.in_(ACTIVE))) is not None:
         db.rollback()
         raise HTTPException(409, "already_requested")
+    since = now() - timedelta(days=1)
+    if db.scalar(select(func.count()).select_from(DeletionRequest).where(
+            DeletionRequest.client_id == cur.client.id, DeletionRequest.created_at > since)) >= MAX_REQUESTS_PER_DAY:
+        db.rollback()
+        raise HTTPException(429, "too_many_requests")
     row = DeletionRequest(client_id=cur.client.id, client_ref=str(cur.client.id), requested_by=cur.user.id,
                           status="new", created_at=now())
     db.add(row)
@@ -143,10 +150,9 @@ def create(body: RequestIn, cur: Current = Depends(owner_fresh), db: Session = D
 
 
 @router.delete("")
-def withdraw(cur: Current = Depends(member), db: Session = Depends(get_db)):
-    """Отзыв заявки, пока ее не рассмотрели. Одобренную онлайн не отозвать: напишите нам (409 not_withdrawable)."""
-    if cur.role != "owner":
-        raise HTTPException(403, "owner_only")
+def withdraw(cur: Current = Depends(owner_fresh), db: Session = Depends(get_db)):
+    """Отзыв заявки, пока ее не рассмотрели; как и подача, только со свежим входом (старая, возможно украденная сессия
+    не должна молча отменять законное требование). Одобренную онлайн не отозвать (409 not_withdrawable)."""
     row = db.scalar(select(DeletionRequest).where(DeletionRequest.client_id == cur.client.id,
                                                   DeletionRequest.status.in_(ACTIVE)).with_for_update())
     if row is None:

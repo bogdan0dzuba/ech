@@ -75,7 +75,7 @@ export function DeletionCard() {
       )}
       {req?.status === "approved" && (
         <Banner kind="warn">
-          Заявка одобрена {fmtDate(req.decided_at)}.{req.note ? ` Комментарий: ${req.note}.` : ""} Удаление выполняется отдельным шагом после подтверждения владельца Echo AI: до него данные остаются, мы сообщим о выполнении.
+          Заявка одобрена {fmtDate(req.decided_at)}.{req.note ? ` Комментарий: ${req.note}.` : ""} Удаление выполняется отдельным шагом после подтверждения владельца Echo AI: до него данные остаются, статус выполнения появится здесь.
         </Banner>
       )}
       {req?.status === "declined" && (
@@ -84,7 +84,7 @@ export function DeletionCard() {
         </Banner>
       )}
       {req?.status === "withdrawn" && <Banner kind="info">Заявка отозвана. Данные не менялись.</Banner>}
-      {req?.status === "done" && <Banner kind="info">Заявка исполнена {fmtDate(req.decided_at)}.</Banner>}
+      {req?.status === "done" && <Banner kind="info">Заявка исполнена.</Banner>}
       {!state && !error && <p className="small muted">Загружаем состояние заявки…</p>}
       {state && !owner && <Banner kind="info">Заявку на удаление подает и отзывает только владелец клиента.</Banner>}
       {state && owner && req?.can_withdraw && (

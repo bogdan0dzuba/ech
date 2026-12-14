@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select, text
+from test_email_login import age, box, email_login, link_email, link_verify  # noqa: F401
 
 from echo_api import deletion_routes as dr
 from echo_api import yandex_oauth as y
@@ -17,6 +18,7 @@ from echo_api.models import (
     DeletionRequest,
     Membership,
     PlatformAuditLog,
+    Site,
     UserSession,
 )
 
@@ -168,6 +170,47 @@ def test_withdraw_then_new_request(petr, db):
     assert sorted(actions) == ["deletion.request", "deletion.request", "deletion.withdraw"]
 
 
+def test_withdraw_needs_fresh_login_like_create(petr, db):
+    assert ask(petr).status_code == 201
+    stale(db)
+    r = petr.delete(URL, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert rows(db)[0].status == "new"  # старая сессия не отменяет требование удаления
+
+
+def test_create_withdraw_cycle_is_bounded(petr, db):
+    for _ in range(dr.MAX_REQUESTS_PER_DAY):
+        assert ask(petr).status_code == 201
+        assert petr.delete(URL, headers=H).status_code == 200
+    r = ask(petr)
+    assert (r.status_code, r.json()) == (429, {"error": "too_many_requests"})
+    assert len(rows(db)) == dr.MAX_REQUESTS_PER_DAY
+    db.execute(text("UPDATE deletion_request SET created_at = now() - interval '25 hours'"))
+    db.commit()
+    assert ask(petr).status_code == 201  # сутки прошли
+
+
+def test_merge_does_not_drop_client_with_active_request(web, box, db):  # noqa: F811
+    """Пустой аккаунт по почте подал заявку, затем та же почта привязывается к аккаунту с данными: слияние не должно
+    удалить клиента и осиротить заявку (она осталась бы new без клиента, решить ее нельзя)."""
+    dup = TestClient(app, follow_redirects=False)
+    email_login(dup, box, "ivan@mail.ru")
+    assert ask(dup).status_code == 201
+    dup_id = db.scalar(select(AppUser.id).where(AppUser.email == "ivan@mail.ru"))
+    sign_in(web)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id).where(Membership.user_id != dup_id)),
+                url="https://ivan.ru", engine="other"))
+    db.commit()
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
+    db.expire_all()
+    (row,) = rows(db)
+    assert row.client_id is not None and row.status == "new"  # клиент и заявка на месте
+    assert db.get(AppUser, dup_id) is not None
+
+
 def test_db_allows_one_active_request_per_client(petr, db):
     from sqlalchemy.exc import IntegrityError
 
@@ -203,7 +246,7 @@ def listing(c, **q):
     return c.get("/api/admin/deletion-requests", params=q)
 
 
-def test_admin_list_has_no_personal_data(boss, petr, db):
+def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     assert ask(petr).status_code == 201
     r = listing(boss)
     assert r.status_code == 200
@@ -215,7 +258,8 @@ def test_admin_list_has_no_personal_data(boss, petr, db):
     assert item["client_name"] and item["due_on"]
     assert set(item) == {"id", "client_id", "client_name", "status", "created_at", "due_on", "overdue", "decided_at",
                          "note"}
-    assert "@" not in r.text and "yandex" not in r.text.lower() and "Петр" not in r.text  # ни имени человека, ни логина
+    # логинов, почт и ключей людей нет; название клиента может совпадать с именем человека (как в списке клиентов)
+    assert "@" not in r.text and "yandex" not in r.text.lower() and "4004" not in r.text and "petr@" not in r.text
     assert listing(boss, status="approved").json()["items"] == []
     assert listing(boss, status="bogus").status_code == 422
 

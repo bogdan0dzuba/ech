@@ -70,7 +70,7 @@ describe("заявки на удаление данных в админке", ()
     expect(screen.getByText(/Решение принимает суперадмин/)).toBeTruthy();
   });
 
-  it("просрочка и удаленный клиент помечены, а имен людей в строке нет", async () => {
+  it("просрочка и удаленный клиент помечены", async () => {
     await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ overdue: true, client_name: null, client_id: null })])) });
     const tr = screen.getByText("клиента уже нет").closest("tr")!;
     expect(within(tr).getByText("Просрочено")).toBeTruthy();

@@ -42,4 +42,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # заявки это учет обращений по 152-ФЗ: откат при наличии строк отказывает, а не стирает их молча
+    if op.get_bind().execute(sa.text('SELECT EXISTS (SELECT 1 FROM deletion_request)')).scalar():
+        raise RuntimeError('deletion_request не пуста: откат стер бы учет заявок. Откатывайте только код, не миграцию.')
     op.drop_table('deletion_request')

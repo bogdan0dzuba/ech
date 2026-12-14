@@ -11,6 +11,7 @@ import sys
 import time
 
 MAX_AGE_H = 36  # тот же предел, что в echo-backup verify-remote и server-verify
+DRILL_MAX_DAYS = 9  # проверка восстановления боевой копии идет раз в неделю (backup-drill.yml): неделя и два дня запаса
 
 
 def parse(text):
@@ -83,6 +84,24 @@ def evaluate(text, now=None):
         msgs.append("ok: таймер копий active")
     else:
         fail(f"таймер копий не active ({timer or 'нет данных'})")
+    # Проверка восстановления боевой копии (решение 69): включается владельцем; пока выключена, это заметка, а не сбой
+    dk = d.get("drill-key")
+    if dk == "да":
+        ok_t, fail_t = iso_epoch(d.get("drill-ok")), iso_epoch(d.get("drill-fail"))
+        if fail_t is not None and (ok_t is None or fail_t >= ok_t):
+            fail("последняя проверка восстановления боевой копии не прошла (" + d["drill-fail"].replace("\n", " ")[:80] + ")")
+        elif ok_t is None:
+            fail("проверка восстановления боевой копии включена, но ни разу не проходила (нужен запуск backup-drill)")
+        elif now - ok_t > DRILL_MAX_DAYS * 86400:
+            fail(f"проверка восстановления боевой копии старше {DRILL_MAX_DAYS} суток ({(now - ok_t) // 86400} сут)")
+        elif ok_t > now + 600:
+            fail("проверка восстановления боевой копии: отметка из будущего")
+        else:
+            msgs.append(f"ok: проверка восстановления боевой копии: {(now - ok_t) // 86400} сут назад")
+    elif dk == "нет":
+        msgs.append("заметка: проверка восстановления боевой копии на сервере не включена (решение 69); есть только selftest на пробной базе")
+    else:
+        msgs.append("заметка: нет данных о проверке восстановления боевой копии (на сервере echo-ctl без drill-key)")
     # Защита от удаления (решение 22): пока владелец не решил, это заметка, а не сбой; ее видно в каждом отчете
     prot = d.get("protect")
     if prot is None or prot == "нет":

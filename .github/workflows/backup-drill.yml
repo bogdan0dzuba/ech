@@ -1,0 +1,87 @@
+name: Проверка восстановления боевой копии
+
+# Раз в неделю (Issue #18, решение 69, docs/BACKUP.md): сервер сам расшифровывает свежую боевую копию отдельным ключом проверки,
+# восстанавливает ее во временную базу echo_drill, сверяет набор таблиц с боевой базой, читает архив файлов, расшифровывает токены
+# ключом сервера и удаляет временную базу (`echo-ctl backup-drill`). Боевую базу не меняет и не читает на запись.
+# Работает только если владелец включил проверку (Запуск API, действие backup-drill-enable): иначе код 4, запуск зеленый, задача не создается.
+# Сбой: красный запуск и задача «Сбой проверки восстановления копии (автопроверка)» (создается или дополняется; сама не закрывается).
+# Ежедневный контроль backup-watch.yml следит, что последняя успешная проверка не старше 9 суток.
+on:
+  schedule:
+    - cron: '40 4 * * 0'   # воскресенье 04:40 UTC: ночная копия (02:30 UTC + до 15 минут) уже готова
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: backup-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проверка восстановления на сервере
+        id: drill
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -uo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          out=$RUNNER_TEMP/drill.txt
+          # ssh сначала в файл, потом фильтр публичного журнала (Issue 180); код выхода echo-ctl не теряется за конвейером
+          rc=0
+          # shellcheck disable=SC2086
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl backup-drill" > "$out.raw" 2>&1 || rc=$?
+          ops/redact-status.sh < "$out.raw" > "$out"; rm -f "$out.raw"
+          cat "$out"
+          echo "code=$rc" >> "$GITHUB_OUTPUT"
+      - name: Задача «Сбой проверки восстановления копии»
+        env:
+          CODE: ${{ steps.drill.outputs.code }}
+        run: |
+          set -uo pipefail
+          title='Сбой проверки восстановления копии (автопроверка)'
+          if [ "$CODE" = 0 ] || [ "$CODE" = 4 ]; then
+            # Только задачи, созданные самим сценарием (бот github-actions): чужую задачу с таким заголовком не берем
+            num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "\"$title\" in:title" --json number,title,author \
+                    --jq "[.[] | select(.title == \"$title\" and (.author.login == \"github-actions\" or .author.login == \"app/github-actions\"))][0].number // empty")
+            if [ "$CODE" = 0 ] && [ -n "$num" ]; then
+              gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "Проверка снова проходит ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Задачу закрывает человек после разбора причины."
+            fi
+            exit 0
+          fi
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "\"$title\" in:title" --json number,title,author \
+                  --jq "[.[] | select(.title == \"$title\" and (.author.login == \"github-actions\" or .author.login == \"app/github-actions\"))][0].number // empty")
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body=$(printf 'Еженедельная проверка восстановления боевой копии не прошла (код %s; 255 сервер недоступен по SSH).\n\nЗапуск: %s\nПорядок действий: docs/BACKUP.md (раздел «Проверка восстановления боевой копии»). Refs #18.\n' "$CODE" "$run_url")
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+      - name: Итог проверки
+        env:
+          CODE: ${{ steps.drill.outputs.code }}
+        run: |
+          if [ "$CODE" = 4 ]; then echo "::notice::Проверка восстановления боевой копии не включена (решение 69): запуск пропущен"; exit 0; fi
+          if [ "$CODE" != 0 ]; then echo "::error::Проверка восстановления боевой копии: код $CODE. Подробности выше и в задаче «Сбой проверки восстановления копии (автопроверка)»."; exit 1; fi

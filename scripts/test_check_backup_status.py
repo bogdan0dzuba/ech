@@ -1,5 +1,6 @@
 """Тесты scripts/check_backup_status.py: python3 -I -m unittest discover -s scripts -p 'test_check_backup_status.py'"""
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -9,7 +10,11 @@ import check_backup_status as C  # noqa: E402
 NOW = 1_765_500_000  # любая фиксированная отметка
 
 
-def status(last=NOW - 3600, remote=NOW - 3600, restore="2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000 (для текущего ключа: да)",
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def status(drill=None, last=NOW - 3600, remote=NOW - 3600, restore="2026-12-09T14:56:00Z selftest=ok tables=2 rows=5000 (для текущего ключа: да)",
            key="2026-12-09T14:58:00Z key=confirmed (для текущего ключа: да)", timer="active"):
     def row(name, v):
         return f"{name}: {v}" if v is not None else f"{name}: нет"
@@ -18,8 +23,16 @@ def status(last=NOW - 3600, remote=NOW - 3600, restore="2026-12-09T14:56:00Z sel
         "== копии",
         row("last-ok", None if last is None else f"{last} db=db-x.dump.age files=files-x.tar.age"),
         row("remote-ok", remote), row("restore-verified", restore), row("key-confirmed", key),
+        *(drill or []),
         f"timer: {timer}",
         "== релиз и окружение python", "текущий релиз: нет"])
+
+
+def drill_lines(key="да", ok=None, fail=None):
+    out = [f"drill-key: {key}"]
+    out.append(f"drill-ok: {iso(ok)} db=db-x files=files-x tables=39 live=39 rows=5 members=3 tokens=прочитаны" if ok else "drill-ok: нет")
+    out.append(f"drill-fail: {iso(fail)} этап=tokens код=1" if fail else "drill-fail: нет")
+    return out
 
 
 class Check(unittest.TestCase):
@@ -83,6 +96,43 @@ class Check(unittest.TestCase):
         # строка remote-ok вне раздела «копии» не считается
         txt = status(remote=None) + "\nremote-ok: %d\n" % (NOW - 10)
         self.assertEqual(C.evaluate(txt, NOW)[0], 1)
+
+
+class Drill(unittest.TestCase):
+    def test_off_is_note_not_failure(self):
+        code, msgs = C.evaluate(status(drill_lines("нет")), NOW)
+        self.assertEqual(code, 0, msgs)
+        self.assertTrue(any("не включена" in m for m in msgs))
+
+    def test_old_server_without_drill_key_is_note(self):
+        code, msgs = C.evaluate(status(), NOW)
+        self.assertEqual(code, 0, msgs)
+        self.assertTrue(any("нет данных о проверке восстановления" in m for m in msgs))
+
+    def test_enabled_and_fresh_is_ok(self):
+        code, msgs = C.evaluate(status(drill_lines(ok=NOW - 3 * 86400)), NOW)
+        self.assertEqual(code, 0, msgs)
+        self.assertTrue(any("ok: проверка восстановления боевой копии" in m for m in msgs))
+
+    def test_enabled_but_never_passed_fails(self):
+        self.assertEqual(C.evaluate(status(drill_lines()), NOW)[0], 1)
+
+    def test_stale_fails_boundary_ok(self):
+        self.assertEqual(C.evaluate(status(drill_lines(ok=NOW - 9 * 86400)), NOW)[0], 0)
+        self.assertEqual(C.evaluate(status(drill_lines(ok=NOW - 10 * 86400)), NOW)[0], 1)
+
+    def test_newer_fail_beats_older_ok(self):
+        self.assertEqual(C.evaluate(status(drill_lines(ok=NOW - 5 * 86400, fail=NOW - 86400)), NOW)[0], 1)
+
+    def test_older_fail_does_not_mask_newer_ok(self):
+        self.assertEqual(C.evaluate(status(drill_lines(ok=NOW - 86400, fail=NOW - 5 * 86400)), NOW)[0], 0)
+
+    def test_future_mark_rejected(self):
+        self.assertEqual(C.evaluate(status(drill_lines(ok=NOW + 86400)), NOW)[0], 1)
+
+    def test_garbage_ok_mark_is_missing(self):
+        lines = ["drill-key: да", "drill-ok: когда-то", "drill-fail: нет"]
+        self.assertEqual(C.evaluate(status(lines), NOW)[0], 1)
 
 
 if __name__ == "__main__":

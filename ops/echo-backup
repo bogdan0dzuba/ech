@@ -8,8 +8,12 @@
 #   confirm-key         отметить, что владелец сохранил приватный ключ (вызывает launch-setup.sh после сверки)
 #   protect-check       защита копий от удаления в хранилище: версионирование и блокировка объектов (только чтение, ничего не меняет)
 #   restore FILE KEYFILE DBNAME   восстановить копию в НОВУЮ базу (существующую и echo не трогает)
+#   drill-init | drill-off          включить/выключить проверку восстановления боевой копии на сервере (второй получатель age, решение 69)
+#   drill-restore | drill-finish    свежую боевую копию расшифровать ключом проверки и восстановить в базу echo_drill; отметка и удаление базы
 # Параметр --conf FILE (первым): другой файл настроек, только root:root 0600; нужен launch-setup.sh до подтверждения ключа.
-# Приватный ключ age на сервере не хранится: KEYFILE нужен только владельцу при проверке и восстановлении.
+# Приватный ключ age владельца на сервере не хранится: KEYFILE нужен только владельцу при проверке и восстановлении.
+# Исключение только по явному включению (drill-init, решение 69): отдельный ключ проверки /etc/echo/backup-verify.key (root 0600),
+# новые копии шифруются на оба ключа; без включения копии шифруются только на ключ владельца, как раньше.
 set +x
 set -Eeuo pipefail
 umask 077
@@ -24,6 +28,9 @@ CLIENTS_ROOT=/var/lib/echo
 SECRET_DIR=/etc/echo
 MAX_AGE_H=36
 CURL=/usr/bin/curl
+LIVE_DB="echo"
+DRILL_DB=echo_drill
+VERIFY_KEY=$SECRET_DIR/backup-verify.key
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
@@ -57,6 +64,12 @@ else
 fi
 export RCLONE_CONFIG=/dev/null RCLONE_RETRIES=3 RCLONE_LOW_LEVEL_RETRIES=5
 RECIPIENT=${C[BACKUP_AGE_RECIPIENT]}
+AGE_R=(-r "$RECIPIENT")
+VERIFY=${C[BACKUP_AGE_VERIFY_RECIPIENT]:-}
+if [[ -n "$VERIFY" ]]; then
+  [[ "$VERIFY" =~ ^age1[a-z0-9]{50,}$ && "$VERIFY" != "$RECIPIENT" ]] || die "BACKUP_AGE_VERIFY_RECIPIENT не похож на публичный ключ age или совпадает с ключом владельца"
+  AGE_R+=(-r "$VERIFY")
+fi
 
 pg() { runuser -u postgres -- "$@"; }
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
@@ -79,9 +92,13 @@ dump_db() {  # база -> зашифрованный файл; открытый
   if ! pg pg_dump --format=custom --no-owner --dbname="$db" > "$plain" || ! pg_restore --list "$plain" >/dev/null; then
     shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "дамп базы $db не создан или не читается pg_restore"
   fi
-  age -r "$RECIPIENT" -o "$out" < "$plain" || { shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "шифрование дампа не удалось"; }
+  age "${AGE_R[@]}" -o "$out" < "$plain" || { shred -u "$plain" 2>/dev/null || rm -f "$plain"; die "шифрование дампа не удалось"; }
   shred -u "$plain" 2>/dev/null || rm -f "$plain"
   [[ -s "$out" ]] || die "пустой файл копии базы"
+}
+
+table_list() {  # таблицы всех пользовательских схем базы (public, finance и др.), по одной в строке, schema.table
+  pg psql -X -qAt -d "$1" -c "SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1"
 }
 
 table_digest() {  # сверка содержимого: для каждой таблицы каждой пользовательской схемы (public, finance и др.) строки и md5 всех строк
@@ -89,7 +106,7 @@ table_digest() {  # сверка содержимого: для каждой т�
   while IFS= read -r t; do
     [[ -n "$t" ]] || continue
     printf '%s %s\n' "$t" "$(pg psql -X -qAt -d "$db" -c "SELECT count(*) || ' ' || coalesce(md5(string_agg(x::text, ',' ORDER BY x::text)),'-') FROM $t x")"
-  done < <(pg psql -X -qAt -d "$db" -c "SELECT quote_ident(schemaname) || '.' || quote_ident(tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%' ORDER BY 1")
+  done < <(table_list "$db")
 }
 
 restore_into() {  # зашифрованный файл + ключ -> новая база; владелец объектов echo_app (роль приложения), как в боевой базе
@@ -122,13 +139,37 @@ prune() {
   done
 }
 
+fetch_newest() {  # fetch_newest db|files ПУТЬ: свежайшая копия вида (не старше MAX_AGE_H) скачивается в ПУТЬ, сумма сверена; имя в DRILL_NAME
+  local kind=$1 dest=$2 newest ts when age_h
+  newest=$(rclone lsf --files-only "$REMOTE/$kind" | grep -v '\.sha256$' | sort | tail -n 1 || true)
+  [[ "$newest" =~ ^(db|files)-[0-9]{8}T[0-9]{6}Z\.(dump|tar)\.age$ ]] || die "в хранилище нет копий ($kind) или имя неожиданного вида"
+  ts=${newest#"$kind"-}; ts=${ts%%.*}
+  when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)
+  age_h=$(( ($(date -u +%s) - when) / 3600 ))
+  (( age_h < MAX_AGE_H )) || die "последняя копия ($kind) в хранилище старше $MAX_AGE_H ч: $newest"
+  rclone copyto "$REMOTE/$kind/$newest" "$dest" >/dev/null; rclone copyto "$REMOTE/$kind/$newest.sha256" "$dest.sha256" >/dev/null
+  [[ "$(cut -d' ' -f1 "$dest.sha256")" == "$(sha_of "$dest")" ]] || die "контрольная сумма скачанной копии ($kind) не совпала"
+  DRILL_NAME=$newest
+}
+
+drill_key_check() {  # ключ проверки: обычный файл root 0600 в каталоге без симлинка, подходит к публичному ключу в настройках
+  [[ -f "$VERIFY_KEY" && ! -L "$VERIFY_KEY" && ! -L "$SECRET_DIR" && $(stat -c '%U:%a' "$VERIFY_KEY") == root:600 ]] || die "нет ключа проверки $VERIFY_KEY (root, 0600): нужен drill-init"
+  [[ "$(age-keygen -y "$VERIFY_KEY")" == "$VERIFY" ]] || die "ключ проверки не подходит к BACKUP_AGE_VERIFY_RECIPIENT"
+}
+
+conf_without_verify() {  # настройки без строки BACKUP_AGE_VERIFY_RECIPIENT во временный файл рядом (0600), имя в CONF_TMP
+  CONF_TMP=$(mktemp "$(dirname "$CONF")/.backup-env.XXXXXX")
+  { grep -v '^BACKUP_AGE_VERIFY_RECIPIENT=' "$CONF" || true; } > "$CONF_TMP"
+  chmod 0600 "$CONF_TMP"
+}
+
 cmd=${1:-}
 case "$cmd" in
   run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     ts=$(stamp)
     db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"
-    dump_db echo "$db"
+    dump_db "$LIVE_DB" "$db"
     # Каталог принадлежит пользователю echo (служба в интернете): root его не создает и не меняет, по симлинку не идет.
     [[ -d "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT" ]] || die "$CLIENTS_ROOT/clients отсутствует или является симлинком"
     # Выписки админки (docs/ADMIN.md, раздел 3: /var/lib/echo/admin/finance, ПДн плательщиков) входят в копию, пока каталог есть: тот же запрет на симлинк.
@@ -149,7 +190,7 @@ case "$cmd" in
       cat -- "$SECRET_DIR/publisher.env" > "$stage/publisher.env" && [[ -s "$stage/publisher.env" && ! -L "$stage/publisher.env" ]] || { rm -rf -- "$stage"; die "publisher.env не прочитан"; }
       extra=(-C "$stage" publisher.env)
     fi
-    set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" "${extra[@]}" | age -r "$RECIPIENT" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
+    set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" "${extra[@]}" | age "${AGE_R[@]}" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
     [[ -z "$stage" ]] || rm -rf -- "$stage"; stage=""
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
@@ -270,10 +311,85 @@ SQL
       nodata) log "нет данных: хранилище не ответило о защите (возможно, не поддерживает), считать копии НЕ защищенными"; exit 3 ;;
       *) log "ВНИМАНИЕ: защиты от удаления нет: взлом сервера означает потерю копий (решение 22)"; exit 1 ;;
     esac ;;
+  drill-init)  # включение (решение 69): отдельный ключ проверки; ключ владельца не затрагивается; повтор ничего не меняет
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    [[ -d "$SECRET_DIR" && ! -L "$SECRET_DIR" ]] || die "$SECRET_DIR не каталог или симлинк"
+    if [[ -e "$VERIFY_KEY" || -L "$VERIFY_KEY" ]]; then
+      [[ -f "$VERIFY_KEY" && ! -L "$VERIFY_KEY" && $(stat -c '%U:%a' "$VERIFY_KEY") == root:600 ]] || die "$VERIFY_KEY не обычный файл root 0600, не изменен"
+    else
+      CONF_TMP=""; trap '[[ -z "${KEY_TMP:-}" ]] || rm -f -- "$KEY_TMP"; [[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
+      KEY_TMP=$(mktemp "$SECRET_DIR/.verify-key.XXXXXX")
+      age-keygen > "$KEY_TMP" 2>/dev/null || die "age-keygen не создал ключ"
+      ln -T "$KEY_TMP" "$VERIFY_KEY" 2>/dev/null || die "ключ проверки появился во время создания, не перезаписан"
+      rm -f -- "$KEY_TMP"; KEY_TMP=""
+    fi
+    pub=$(age-keygen -y "$VERIFY_KEY")
+    [[ "$pub" =~ ^age1[a-z0-9]{50,}$ && "$pub" != "$RECIPIENT" ]] || die "ключ проверки неверного вида или совпадает с ключом владельца"
+    if [[ "$VERIFY" == "$pub" ]]; then log "drill-init: проверка уже включена"; exit 0; fi
+    CONF_TMP=""; trap '[[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
+    conf_without_verify; printf 'BACKUP_AGE_VERIFY_RECIPIENT=%s\n' "$pub" >> "$CONF_TMP"
+    mv -T "$CONF_TMP" "$CONF"; CONF_TMP=""
+    log "drill-init: ключ проверки создан, новые копии шифруются на ключ владельца и на ключ проверки; для первой проверки нужна новая копия (backup-run)" ;;
+  drill-off)  # возврат к прежней модели: ключ проверки уничтожается, новые копии только на ключ владельца
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    CONF_TMP=""; trap '[[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
+    conf_without_verify; mv -T "$CONF_TMP" "$CONF"; CONF_TMP=""
+    if [[ -e "$VERIFY_KEY" && ! -L "$VERIFY_KEY" ]]; then shred -u "$VERIFY_KEY" 2>/dev/null || rm -f -- "$VERIFY_KEY"; fi
+    pg dropdb --if-exists "$DRILL_DB" >/dev/null 2>&1 || true
+    rm -f -- "$DIR/drill-pending" "$DIR/drill-ok" "$DIR/drill-fail"
+    log "drill-off: ключ проверки удален, проверка восстановления выключена" ;;
+  drill-restore)  # код 4: проверка не включена; при любом другом сбое база echo_drill удаляется; при успехе остается для проверки токенов
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    [[ -n "$VERIFY" ]] || { log "проверка восстановления боевой копии не включена (drill-init, решение 69)"; exit 4; }
+    drill_key_check
+    tmp=$(mktemp -d); keep=0
+    trap '[[ $keep == 1 ]] || pg dropdb --if-exists "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
+    pg dropdb --if-exists "$DRILL_DB"   # остаток прежней проверки
+    rm -f -- "$DIR/drill-pending"
+    fetch_newest db "$tmp/db.age"; dbname=$DRILL_NAME
+    hdr=$(age -d -i "$VERIFY_KEY" "$tmp/db.age" 2>/dev/null | head -c 5 || true)
+    [[ "$hdr" == PGDMP ]] || die "копию $dbname нельзя расшифровать ключом проверки: она сделана до включения проверки; выполните backup-run и повторите"
+    restore_into "$tmp/db.age" "$VERIFY_KEY" "$DRILL_DB"
+    table_list "$DRILL_DB" > "$tmp/tables"; n=$(wc -l < "$tmp/tables")
+    (( n > 0 )) || die "в восстановленной копии нет таблиц"
+    if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$LIVE_DB'")" ]]; then
+      table_list "$LIVE_DB" > "$tmp/live"
+      if ! cmp -s "$tmp/tables" "$tmp/live"; then
+        diff "$tmp/live" "$tmp/tables" >&2 || true
+        die "набор таблиц в копии не совпал с боевой базой (если после копии вышел релиз с миграцией, повторите проверку после следующей копии)"
+      fi
+      live=$n
+    else
+      log "боевой базы $LIVE_DB нет: набор таблиц не сверен"; live=нет
+    fi
+    rows=0
+    while IFS= read -r t; do rows=$(( rows + $(pg psql -X -qAt -d "$DRILL_DB" -c "SELECT count(*) FROM $t") )); done < "$tmp/tables"
+    fetch_newest files "$tmp/files.age"; flname=$DRILL_NAME
+    age -d -i "$VERIFY_KEY" "$tmp/files.age" | tar -tf - > "$tmp/members" || die "архив файлов $flname не читается ключом проверки"
+    grep -q '^clients/' "$tmp/members" || die "в архиве файлов $flname нет каталога clients"
+    printf 'db=%s files=%s tables=%s live=%s rows=%s members=%s\n' "$dbname" "$flname" "$n" "$live" "$rows" "$(wc -l < "$tmp/members")" > "$DIR/drill-pending.tmp"
+    mv -T "$DIR/drill-pending.tmp" "$DIR/drill-pending"
+    keep=1
+    log "проверка восстановления: $dbname восстановлена в $DRILL_DB, таблиц $n (боевая: $live), строк $rows; файлы $flname читаются" ;;
+  drill-finish)  # drill-finish restore|tokens КОД: база echo_drill удаляется всегда; итог в drill-ok или drill-fail
+    [[ $# -eq 3 && "$2" =~ ^(restore|tokens)$ && "$3" =~ ^[0-9]{1,3}$ ]] || die "использование: drill-finish restore|tokens КОД"
+    pg dropdb --if-exists "$DRILL_DB"
+    now=$(date -u +%FT%TZ); res=""
+    if [[ "$2" == tokens && ( "$3" == 0 || "$3" == 3 ) && -s "$DIR/drill-pending" ]]; then
+      [[ "$3" == 0 ]] && tk=прочитаны || tk=нет-данных
+      res=$(printf '%s %s tokens=%s' "$now" "$(head -n 1 "$DIR/drill-pending")" "$tk")
+      printf '%s\n' "$res" > "$DIR/drill-ok.tmp"; mv -T "$DIR/drill-ok.tmp" "$DIR/drill-ok"
+      rm -f -- "$DIR/drill-fail" "$DIR/drill-pending"
+      log "проверка восстановления прошла: $res"
+    else
+      printf '%s этап=%s код=%s\n' "$now" "$2" "$3" > "$DIR/drill-fail.tmp"; mv -T "$DIR/drill-fail.tmp" "$DIR/drill-fail"
+      rm -f -- "$DIR/drill-pending"
+      die "проверка восстановления не прошла: этап $2, код $3"
+    fi ;;
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
     restore_into "$2" "$3" "$4"
     table_digest "$4"
     log "восстановлено в базу $4" ;;
-  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME" ;;
+  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
 esac

@@ -12,6 +12,7 @@
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
+#   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 69): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
 set +x
@@ -231,7 +232,7 @@ case "$cmd" in
     if [[ -f $ETC/backup.env && ! -L $ETC/backup.env ]]; then
       cur_rc=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$ETC/backup.env" | tail -n 1 | tr -d '\n' | sha256sum | cut -c1-16)
     fi
-    for f in last-ok remote-ok restore-verified key-confirmed protect; do
+    for f in last-ok remote-ok restore-verified key-confirmed protect drill-ok drill-fail; do
       if [[ -f $BKDIR/$f ]]; then
         mark=""
         # после смены ключа age отметки прежнего ключа не считаются (gate откажет миграциям): показываем это, контроль копий тоже
@@ -241,6 +242,7 @@ case "$cmd" in
         printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
       else echo "$f: нет"; fi
     done
+    if [[ -f $ETC/backup-verify.key && ! -L $ETC/backup-verify.key && -f $ETC/backup.env && ! -L $ETC/backup.env ]] && grep -q '^BACKUP_AGE_VERIFY_RECIPIENT=' "$ETC/backup.env"; then echo "drill-key: да"; else echo "drill-key: нет"; fi
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
@@ -377,6 +379,27 @@ case "$cmd" in
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
   backup-verify) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" verify-remote ;;
   backup-protect) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" protect-check ;;
+  backup-drill-enable)  [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" drill-init ;;
+  backup-drill-disable) [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" drill-off ;;
+  backup-drill)
+    # Расшифровать свежую боевую копию ключом проверки, восстановить в echo_drill, прочитать токены ключом сервера, удалить базу.
+    # Код 0 прошло, 4 проверка не включена, прочие сбой. Вывод в файл: обрыв SSH не должен оборвать проверку и удаление базы.
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    out=$(mktemp); trap 'rm -f -- "$out"' EXIT
+    trap '' PIPE HUP
+    rc=0
+    (
+      rrc=0; "$BACKUP" drill-restore || rrc=$?
+      if (( rrc == 4 )); then exit 4; fi
+      if (( rrc != 0 )); then "$BACKUP" drill-finish restore "$rrc" || true; exit 1; fi
+      trc=0; "$ROOT/bin/echo-ctl" backup-token-check echo_drill || trc=$?
+      "$BACKUP" drill-finish tokens "$trc"
+    ) >"$out" 2>&1 || rc=$?
+    # Остаток базы при любом исходе: проверка не оставляет копию данных на сервере
+    runuser -u postgres -- dropdb --if-exists echo_drill >/dev/null 2>&1 || true
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
+    log "backup-drill: код выхода $rc (0 прошло, 4 не включено)"
+    exit "$rc" ;;
   backup-token-check)
     [[ $# -eq 2 ]] || die "нужно имя восстановленной базы (echo-backup restore ... ИМЯ)"
     rdb=$2; restored_db_name "$rdb"
@@ -396,5 +419,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

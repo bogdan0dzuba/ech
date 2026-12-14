@@ -4,7 +4,7 @@
   "category": "documentation",
   "event_date": "2025-01-31",
   "end_date": null,
-  "status": "announced",
+  "status": "published",
   "scope": "see_source",
   "importance": "minor",
   "title": "2ГИС объявил о прекращении поддержки старого метода списка филиалов",
@@ -16,7 +16,8 @@
   "guide_id": "technical",
   "source_url": "https://docs.2gis.com/api/search/places/releases",
   "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
-  "checked_at": "2026-12-12",
+  "checked_at": "2026-12-14",
   "editorial_status": "published",
-  "published_at": "2026-12-12"
+  "published_at": "2026-12-12",
+  "source_locator": "Раздел релизов от 31 января 2025 года"
 }

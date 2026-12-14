@@ -147,13 +147,18 @@
       "heading": "Обновления Дзен",
       "lead": "Подтвержденные события площадки Дзен. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
       "source_prefixes": [
-        "https://t.me/s/zenforcreators",
+        "https://t.me/s/zenforcreators/1989",
+        "https://t.me/s/zenforcreators/1990",
         "https://education.yandex.ru/knowledge/kak-nastroit-algoritm-rekomendatelnoi-sistemi-chtobi-podderzhat-novikh-avtorov"
       ],
       "sources": [
         {
-          "label": "Официальный источник",
-          "url": "https://t.me/s/zenforcreators"
+          "label": "Официальное сообщение о метриках",
+          "url": "https://t.me/s/zenforcreators/1989"
+        },
+        {
+          "label": "Официальное сообщение о редизайне",
+          "url": "https://t.me/s/zenforcreators/1990"
         }
       ]
     },

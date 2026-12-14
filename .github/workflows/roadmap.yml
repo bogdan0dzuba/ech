@@ -1,0 +1,60 @@
+name: Дорожная карта
+
+# Живая сводка готовности (docs/ROADMAP.md, docs/roadmap/items.json): статусы пунктов вычисляются из PR, Issues,
+# запусков Actions и версии релиза в /health, результат переписывает тело Issue из items.json (status_issue)
+# и попадает в сводку запуска. Только чтение репозитория; пишет одно тело Issue. Секретов и сервера не трогает.
+# Снимок в docs/ROADMAP.md обновляется не здесь, а PR координатора (scripts/roadmap_status.py --write-doc).
+on:
+  schedule:
+    - cron: '7 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["Выкат", "Живые проверки без входа владельца", "Системные обновления сервера"]
+    types: [completed]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  actions: read
+  checks: read
+
+concurrency:
+  group: roadmap
+  cancel-in-progress: true
+
+jobs:
+  roadmap:
+    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_run' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Сводка из GitHub
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/roadmap_status.py --out roadmap.md
+          cat roadmap.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Тело Issue живой сводки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          issue=$(python3 -I -c 'import json; print(int(json.load(open("docs/roadmap/items.json"))["status_issue"]))')
+          python3 -I - "$issue" <<'PY'
+          import json, sys
+          body = open("roadmap.md", encoding="utf-8").read()
+          head = ("Обновляет workflow «Дорожная карта» автоматически, руками не править. "
+                  "Методика и управленческая сводка: docs/ROADMAP.md; состав карты: docs/roadmap/items.json.\n\n")
+          text = head + body
+          if len(text) > 60000:  # предел тела Issue 65536 знаков: без подробной таблицы
+              text = text.split("### Все пункты")[0] + "### Все пункты\n\nНе поместились: см. сводку последнего запуска workflow «Дорожная карта».\n"
+          json.dump({"body": text}, open("issue.json", "w", encoding="utf-8"), ensure_ascii=False)
+          PY
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/${issue}" --input issue.json --jq '.html_url'

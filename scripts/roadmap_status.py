@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Живая сводка дорожной карты Echo AI (docs/ROADMAP.md, docs/roadmap/items.json).
+
+Два шага. Сбор (`collect`): PR, Issues и запуски Actions из GitHub REST, версия релиза из /health,
+предки коммитов по git (или compare API). Отрисовка (`render`): чистая функция от структуры карты
+и снимка, без сети. Статусы по коду вычисляются, а не вводятся руками: в items.json только состав,
+размер, рубеж, зависимости и ручные отметки «проверено в эксплуатации» и решений владельца.
+
+Запуск:
+  python3 scripts/roadmap_status.py --out /tmp/roadmap.md              # собрать и отрисовать
+  python3 scripts/roadmap_status.py --save-snapshot s.json            # сохранить снимок
+  python3 scripts/roadmap_status.py --snapshot s.json --write-doc docs/ROADMAP.md
+Токен: GITHUB_TOKEN или GH_TOKEN (только чтение; запись тела Issue делает workflow).
+Только стандартная библиотека.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+REPO = "bogdan0dzuba/ech"
+HEALTH_URL = "https://api.echo-ai.tech/health"
+START = "<!-- roadmap:auto:start -->"
+END = "<!-- roadmap:auto:end -->"
+
+LEVELS = ["planned", "in_progress", "code_ready", "accepted", "deployed", "verified"]
+LEVEL_PCT = {"planned": 0, "in_progress": 25, "code_ready": 50, "accepted": 70, "deployed": 85, "verified": 100}
+LEVEL_RU = {
+    "planned": "запланировано",
+    "in_progress": "в разработке",
+    "code_ready": "код готов",
+    "accepted": "принято",
+    "deployed": "выложено",
+    "verified": "проверено в эксплуатации",
+}
+GATES = ["first", "commercial", "full"]
+GATE_RU = {"first": "первый платный клиент", "commercial": "коммерческий запуск", "full": "полная концепция"}
+GATE_SHORT = {"first": "1", "commercial": "2", "full": "3"}
+KINDS = {"app", "ops", "ci", "owner"}
+WORKFLOWS = [
+    ("deploy.yml", "Выкат"),
+    ("live-checks.yml", "Живые проверки без входа"),
+    ("server-verify.yml", "Независимая проверка сервера"),
+    ("backup-watch.yml", "Контроль копий"),
+    ("sysupdate.yml", "Системные обновления"),
+]
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+REF = re.compile(r"#(\d{1,6})\b")
+
+
+# ---------------------------------------------------------------- структура карты
+
+def load_items(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def all_items(data: dict) -> list[dict]:
+    return [it for b in data["blocks"] for it in b["items"]]
+
+
+def validate(data: dict) -> list[str]:
+    """Ошибки структуры карты: пустой список значит порядок."""
+    errors: list[str] = []
+    ids: set[str] = set()
+    items = all_items(data)
+    for it in items:
+        iid = it.get("id", "?")
+        if iid in ids:
+            errors.append(f"{iid}: повтор id")
+        ids.add(iid)
+        if it.get("gate") not in GATES:
+            errors.append(f"{iid}: gate должен быть одним из {GATES}")
+        if it.get("kind") not in KINDS:
+            errors.append(f"{iid}: kind должен быть одним из {sorted(KINDS)}")
+        size = it.get("size")
+        if not isinstance(size, (int, float)) or not 0 < size <= 10:
+            errors.append(f"{iid}: size должен быть числом от 0 до 10")
+        for key in ("issues", "prs"):
+            v = it.get(key, [])
+            if not isinstance(v, list) or not all(isinstance(n, int) and n > 0 for n in v):
+                errors.append(f"{iid}: {key} должен быть списком номеров")
+        if it.get("kind") == "owner" and it.get("prs"):
+            errors.append(f"{iid}: у пункта владельца не бывает PR")
+        man = it.get("manual")
+        if man is not None:
+            if man.get("level") not in LEVELS:
+                errors.append(f"{iid}: manual.level должен быть одним из {LEVELS}")
+            if not str(man.get("evidence", "")).strip():
+                errors.append(f"{iid}: у ручной отметки нужно доказательство (evidence)")
+    for it in items:
+        for d in it.get("depends", []):
+            if d not in ids:
+                errors.append(f"{it['id']}: зависимость {d} не найдена")
+    # циклы зависимостей
+    graph = {it["id"]: it.get("depends", []) for it in items}
+    state: dict[str, int] = {}
+
+    def visit(n: str, stack: list[str]) -> None:
+        if state.get(n) == 2:
+            return
+        if state.get(n) == 1:
+            errors.append("цикл зависимостей: " + " -> ".join(stack + [n]))
+            return
+        state[n] = 1
+        for d in graph.get(n, []):
+            if d in graph:
+                visit(d, stack + [n])
+        state[n] = 2
+
+    for n in graph:
+        visit(n, [])
+    return errors
+
+
+# ---------------------------------------------------------------- статусы
+
+def _lvl(name: str) -> int:
+    return LEVELS.index(name)
+
+
+def derive(item: dict, snap: dict) -> dict:
+    """Статус пункта по снимку. Возвращает level, source (код, вручную), warnings, open_prs."""
+    warnings: list[str] = []
+    kind = item["kind"]
+    prs_all = snap.get("prs", {})
+    linked = []
+    for n in item.get("prs", []):
+        p = prs_all.get(str(n))
+        if p is None:
+            warnings.append(f"PR #{n} не найден в снимке")
+            continue
+        if p["state"] == "closed":
+            continue  # закрыт без слияния: не учитывается
+        linked.append((n, p))
+    open_prs = [(n, p) for n, p in linked if p["state"] == "open"]
+    merged = [(n, p) for n, p in linked if p["state"] == "merged"]
+    if not open_prs and not merged and item.get("auto_refs", True):
+        refs = snap.get("open_prs_by_issue", {})
+        seen = set()
+        for i in item.get("issues", []):
+            for n in refs.get(str(i), []):
+                if n not in seen and str(n) in prs_all:
+                    seen.add(n)
+                    open_prs.append((n, prs_all[str(n)]))
+
+    level = "planned"
+    if kind != "owner":
+        if open_prs:
+            ready = any(p.get("checks") == "success" and not p.get("draft") for _, p in open_prs)
+            level = "code_ready" if ready else "in_progress"
+        elif merged:
+            level = "accepted"
+            if kind == "ci":
+                level = "deployed"
+            else:
+                key = "deployed" if kind == "app" else "sysupdate"
+                anc = snap.get("ancestors", {})
+                flags = [anc.get(p.get("merge_sha") or "", {}).get(key) for _, p in merged]
+                if flags and all(f is True for f in flags):
+                    level = "deployed"
+                elif any(f is None for f in flags):
+                    warnings.append("нет данных, выложен ли код (версия на сервере не определена)")
+    source = "код"
+    man = item.get("manual")
+    if man:
+        want = man["level"]
+        if want == "verified":
+            if kind == "owner" or _lvl(level) >= _lvl("deployed"):
+                level, source = "verified", "вручную"
+            else:
+                warnings.append(f"отметка «проверено» ({man['evidence']}) не применена: текущий код еще не выложен")
+        elif _lvl(want) > _lvl(level):
+            level, source = want, "вручную"
+    return {"level": level, "source": source, "warnings": warnings, "open_prs": [n for n, _ in open_prs]}
+
+
+def is_done(item: dict, level: str) -> bool:
+    if item["kind"] == "owner":
+        return level == "verified"
+    return _lvl(level) >= _lvl("deployed")
+
+
+def remaining(item: dict, level: str) -> float:
+    return round(item["size"] * (1 - LEVEL_PCT[level] / 100), 2)
+
+
+def gate_set(gate: str) -> set[str]:
+    return set(GATES[: GATES.index(gate) + 1])
+
+
+def compute(data: dict, snap: dict) -> dict:
+    items = all_items(data)
+    st = {it["id"]: derive(it, snap) for it in items}
+    by_id = {it["id"]: it for it in items}
+
+    def pct(sel: list[dict]) -> float:
+        total = sum(it["size"] for it in sel)
+        if not total:
+            return 0.0
+        return round(sum(it["size"] * LEVEL_PCT[st[it["id"]]["level"]] for it in sel) / total, 1)
+
+    def agent_days(sel: list[dict]) -> float:
+        return round(sum(remaining(it, st[it["id"]]["level"]) for it in sel if it["kind"] != "owner"), 1)
+
+    memo: dict[str, tuple[float, list[str]]] = {}
+
+    def path(iid: str) -> tuple[float, list[str]]:
+        if iid in memo:
+            return memo[iid]
+        it = by_id[iid]
+        lv = st[iid]["level"]
+        if is_done(it, lv):
+            memo[iid] = (0.0, [])
+            return memo[iid]
+        own = 0.5 if it["kind"] == "owner" else remaining(it, lv)
+        best: tuple[float, list[str]] = (0.0, [])
+        for d in it.get("depends", []):
+            c = path(d)
+            if c[0] > best[0]:
+                best = c
+        memo[iid] = (round(own + best[0], 2), best[1] + [iid])
+        return memo[iid]
+
+    milestones = {}
+    for g in GATES:
+        sel = [it for it in items if it["gate"] in gate_set(g)]
+        crit = max((path(it["id"]) for it in sel), key=lambda x: x[0], default=(0.0, []))
+        milestones[g] = {
+            "pct": pct(sel),
+            "agent_days": agent_days(sel),
+            "critical_days": crit[0],
+            "critical": crit[1],
+            "owner_open": [it["id"] for it in sel if it["kind"] == "owner" and not is_done(it, st[it["id"]]["level"])],
+            "count": len(sel),
+            "done": sum(1 for it in sel if is_done(it, st[it["id"]]["level"])),
+        }
+    blocks = []
+    for b in data["blocks"]:
+        counts = {lv: 0 for lv in LEVELS}
+        for it in b["items"]:
+            counts[st[it["id"]]["level"]] += 1
+        blocks.append({"id": b["id"], "title": b["title"], "pct": pct(b["items"]),
+                       "agent_days": agent_days(b["items"]), "counts": counts,
+                       "first_pct": pct([it for it in b["items"] if it["gate"] == "first"]) if any(it["gate"] == "first" for it in b["items"]) else None})
+    startable, working, waiting_owner = [], [], []
+    for it in items:
+        lv = st[it["id"]]["level"]
+        if is_done(it, lv):
+            continue
+        deps_open = [d for d in it.get("depends", []) if not is_done(by_id[d], st[d]["level"])]
+        if it["kind"] == "owner" or it.get("blocked"):
+            waiting_owner.append(it["id"])
+        elif lv in ("in_progress", "code_ready", "accepted"):
+            working.append(it["id"])
+        elif not deps_open:
+            startable.append(it["id"])
+    return {"status": st, "milestones": milestones, "blocks": blocks,
+            "startable": startable, "working": working, "waiting": waiting_owner}
+
+
+# ---------------------------------------------------------------- отрисовка
+
+def clean(text: str, limit: int = 120) -> str:
+    """Текст из GitHub в таблицу: без разметки, упоминаний и буквы, которую проект не пишет."""
+    t = str(text).replace("ё", "е").replace("Ё", "Е")
+    t = re.sub(r"[`<>|\[\]\r\n*_]", " ", t).replace("@", "@​")
+    t = re.sub(r"\s+", " ", t).strip()
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def link_pr(n: int) -> str:
+    return f"[#{n}](https://github.com/{REPO}/pull/{n})"
+
+
+def link_issue(n: int) -> str:
+    return f"[#{n}](https://github.com/{REPO}/issues/{n})"
+
+
+def run_link(run: dict | None) -> str:
+    if not run:
+        return "нет данных"
+    concl = {"success": "успех", "failure": "сбой", "cancelled": "отменен"}.get(run.get("conclusion") or "", run.get("conclusion") or run.get("status") or "?")
+    return f"[{run['id']}](https://github.com/{REPO}/actions/runs/{run['id']}) {run.get('date', '')[:16].replace('T', ' ')} UTC, {concl}, {str(run.get('sha', ''))[:7]}"
+
+
+def render(data: dict, snap: dict, res: dict) -> str:
+    items = all_items(data)
+    by_id = {it["id"]: it for it in items}
+    st = res["status"]
+    out: list[str] = []
+    gen = snap.get("generated_at", "нет данных")
+    out.append(f"Срез: {gen[:16].replace('T', ' ')} UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).")
+    out.append("")
+    dep = snap.get("deployed") or {}
+    main_sha = snap.get("main_sha") or ""
+    dep_sha = dep.get("sha") or ""
+    src = {"health": "по /health сервера", "deploy-run": "по последнему успешному выкату, /health недоступен"}.get(dep.get("source", ""), "нет данных")
+    behind = snap.get("behind_by")
+    out.append("### Что сейчас на сервере")
+    out.append("")
+    out.append("| Что | Значение |")
+    out.append("|---|---|")
+    out.append(f"| Вершина main | `{main_sha[:7] or 'нет данных'}` |")
+    behind_txt = "нет данных" if behind is None else ("совпадает с main" if behind == 0 else f"main впереди на {behind} коммитов")
+    out.append(f"| Релиз на сервере | `{dep_sha[:7] or 'нет данных'}` ({src}); {behind_txt} |")
+    for wf, title in WORKFLOWS:
+        out.append(f"| {title} | {run_link(snap.get('runs', {}).get(wf))} |")
+    out.append(f"| Открытых PR / Issue | {snap.get('open_pr_count', 'нет данных')} / {snap.get('open_issue_count', 'нет данных')} |")
+    out.append("")
+    out.append("### Готовность по рубежам")
+    out.append("")
+    out.append("| Рубеж | Готовность | Пунктов готово | Осталось работы агентов, дней | Критический путь, дней | Ждут владельца |")
+    out.append("|---|---|---|---|---|---|")
+    for g in GATES:
+        m = res["milestones"][g]
+        out.append(f"| {GATE_RU[g]} | **{m['pct']:.0f}%** | {m['done']} из {m['count']} | {m['agent_days']} | {m['critical_days']} | {len(m['owner_open'])} |")
+    out.append("")
+    out.append("Рубежи вложены: коммерческий запуск включает пункты первого клиента, полная концепция включает все. Дни: оценка размера оставшейся работы (гипотеза, не замер); критический путь: самая длинная цепочка зависимостей, его нельзя сократить параллельной работой.")
+    out.append("")
+    out.append("### Готовность по блокам")
+    out.append("")
+    out.append("| Блок | Готовность | Для 1-го клиента | " + " | ".join(LEVEL_RU[lv] for lv in LEVELS) + " | Осталось, дней |")
+    out.append("|---|---|---|" + "---|" * len(LEVELS) + "---|")
+    for b in res["blocks"]:
+        fp = "нет пунктов" if b["first_pct"] is None else f"{b['first_pct']:.0f}%"
+        cells = " | ".join(str(b["counts"][lv] or "") for lv in LEVELS)
+        out.append(f"| {b['id']} {b['title']} | **{b['pct']:.0f}%** | {fp} | {cells} | {b['agent_days']} |")
+    out.append("")
+    crit = res["milestones"]["first"]["critical"]
+    out.append("### Критический путь до первого платного клиента")
+    out.append("")
+    if crit:
+        out.append(" -> ".join(f"{i} {clean(by_id[i]['title'], 60)} ({LEVEL_RU[st[i]['level']]})" for i in crit))
+    else:
+        out.append("Нет незавершенных пунктов.")
+    out.append("")
+    out.append("### Можно начинать сейчас (зависимости выполнены, параллельно)")
+    out.append("")
+    for iid in res["startable"]:
+        it = by_id[iid]
+        refs = ", ".join(link_issue(n) for n in it.get("issues", [])) or "задачи нет"
+        out.append(f"- {iid} {clean(it['title'])} (рубеж {GATE_SHORT[it['gate']]}, {it['size']} дн.; {refs})")
+    if not res["startable"]:
+        out.append("- нет")
+    out.append("")
+    out.append("### Ждут владельца или внешнего")
+    out.append("")
+    for iid in res["waiting"]:
+        it = by_id[iid]
+        out.append(f"- {iid} {clean(it['title'])}: {clean(it.get('blocked') or 'решение владельца', 160)}")
+    if not res["waiting"]:
+        out.append("- нет")
+    out.append("")
+    out.append("### Все пункты")
+    out.append("")
+    for b in data["blocks"]:
+        out.append(f"<details><summary>{b['id']} {clean(b['title'])}: {next(x['pct'] for x in res['blocks'] if x['id'] == b['id']):.0f}%</summary>")
+        out.append("")
+        out.append("| Пункт | Рубеж | Статус | Issue | PR | Примечание |")
+        out.append("|---|---|---|---|---|---|")
+        for it in b["items"]:
+            s = st[it["id"]]
+            prs = sorted(set(it.get("prs", [])) | set(s["open_prs"]))
+            note_parts = []
+            if s["source"] == "вручную" and it.get("manual"):
+                note_parts.append(clean(it["manual"]["evidence"], 160))
+            if it.get("blocked") and not is_done(it, s["level"]):
+                note_parts.append("ждет: " + clean(it["blocked"], 120))
+            open_deps = [d for d in it.get("depends", []) if not is_done(by_id[d], st[d]["level"])]
+            if open_deps:
+                note_parts.append("после " + ", ".join(open_deps))
+            if it.get("note"):
+                note_parts.append(clean(it["note"], 160))
+            note_parts += [clean(w, 160) for w in s["warnings"]]
+            out.append(
+                f"| {it['id']} {clean(it['title'])} | {GATE_SHORT[it['gate']]} | {LEVEL_RU[s['level']]} | "
+                f"{', '.join(link_issue(n) for n in it.get('issues', [])) or ''} | {', '.join(link_pr(n) for n in prs) or ''} | {'; '.join(note_parts)} |"
+            )
+        out.append("")
+        out.append("</details>")
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def write_doc(path: str, block: str) -> bool:
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if START not in text or END not in text or text.index(START) > text.index(END):
+        raise SystemExit(f"{path}: нет меток {START} и {END}")
+    head, rest = text.split(START, 1)
+    _, tail = rest.split(END, 1)
+    new = head + START + "\n" + block + END + tail
+    if new == text:
+        return False
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(new)
+    return True
+
+
+# ---------------------------------------------------------------- сбор из GitHub
+
+class GitHub:
+    def __init__(self, repo: str, token: str | None):
+        self.repo = repo
+        self.token = token
+        self.calls = 0
+
+    def get(self, path: str):
+        url = path if path.startswith("https://") else f"https://api.github.com/repos/{self.repo}/{path}"
+        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "echo-roadmap"})
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        self.calls += 1
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+
+    def pages(self, path: str, limit: int = 10) -> list:
+        out: list = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, limit + 1):
+            chunk = self.get(f"{path}{sep}per_page=100&page={page}")
+            out.extend(chunk)
+            if len(chunk) < 100:
+                break
+        return out
+
+
+def fetch_health(url: str) -> str | None:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "echo-roadmap"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = r.read(4000).decode("utf-8", "replace")
+        v = json.loads(body).get("version", "")
+        return v if HEX40.match(str(v)) else None
+    except (urllib.error.URLError, ValueError, OSError, AttributeError):
+        return None
+
+
+def git_is_ancestor(a: str, b: str) -> bool | None:
+    try:
+        r = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode in (0, 1):
+        return r.returncode == 0
+    return None  # коммита нет в локальной истории
+
+
+def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -> dict:
+    snap: dict = {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+    snap["main_sha"] = gh.get("branches/main")["commit"]["sha"]
+    pulls = gh.pages("pulls?state=all&sort=created&direction=desc")
+    prs: dict = {}
+    refs: dict[str, list[int]] = {}
+    own_repo = gh.repo.lower()
+    open_count = 0
+    for p in pulls:
+        state = "merged" if p.get("merged_at") else p["state"]
+        head_repo = ((p.get("head") or {}).get("repo") or {}).get("full_name", "").lower()
+        prs[str(p["number"])] = {"state": state, "draft": bool(p.get("draft")), "title": p.get("title", ""),
+                                 "merge_sha": p.get("merge_commit_sha") if state == "merged" else None,
+                                 "head_sha": (p.get("head") or {}).get("sha"), "fork": head_repo != own_repo}
+        if state == "open":
+            open_count += 1
+            if head_repo != own_repo:
+                continue  # PR из чужой копии не двигает статусы
+            for m in REF.finditer(f"{p.get('title', '')}\n{p.get('body') or ''}"):
+                refs.setdefault(m.group(1), [])
+                if p["number"] not in refs[m.group(1)]:
+                    refs[m.group(1)].append(p["number"])
+    for n, p in prs.items():
+        if p["state"] == "open" and not p["fork"] and p["head_sha"]:
+            runs = gh.get(f"commits/{p['head_sha']}/check-runs?per_page=100").get("check_runs", [])
+            if not runs:
+                p["checks"] = "none"
+            elif any(r.get("conclusion") in ("failure", "timed_out", "cancelled", "action_required") for r in runs):
+                p["checks"] = "failure"
+            elif all(r.get("status") == "completed" for r in runs):
+                p["checks"] = "success"
+            else:
+                p["checks"] = "pending"
+    snap["prs"] = prs
+    snap["open_prs_by_issue"] = refs
+    snap["open_pr_count"] = open_count
+    issues = gh.pages("issues?state=open")
+    snap["open_issue_count"] = sum(1 for i in issues if "pull_request" not in i)
+    runs: dict = {}
+    for wf, _ in WORKFLOWS:
+        try:
+            r = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=completed")
+            wr = (r.get("workflow_runs") or [None])[0]
+            ok = gh.get(f"actions/workflows/{wf}/runs?branch=main&per_page=1&status=success")
+            okr = (ok.get("workflow_runs") or [None])[0]
+        except urllib.error.HTTPError:
+            wr = okr = None
+        runs[wf] = None if not wr else {"id": wr["id"], "date": wr["created_at"], "conclusion": wr.get("conclusion"), "sha": wr["head_sha"]}
+        runs[wf + ":success"] = None if not okr else {"id": okr["id"], "date": okr["created_at"], "conclusion": "success", "sha": okr["head_sha"]}
+    snap["runs"] = runs
+    dep = deployed_sha if deployed_sha and HEX40.match(deployed_sha) else fetch_health(health_url)
+    if dep:
+        snap["deployed"] = {"sha": dep, "source": "health"}
+    elif runs.get("deploy.yml:success"):
+        snap["deployed"] = {"sha": runs["deploy.yml:success"]["sha"], "source": "deploy-run"}
+    else:
+        snap["deployed"] = {}
+    sys_ok = runs.get("sysupdate.yml:success")
+    dsha = snap["deployed"].get("sha")
+    ssha = sys_ok["sha"] if sys_ok else None
+    if dsha:
+        try:
+            snap["behind_by"] = gh.get(f"compare/{dsha}...{snap['main_sha']}").get("ahead_by")
+        except urllib.error.HTTPError:
+            snap["behind_by"] = None
+    wanted = {str(n) for it in all_items(data) for n in it.get("prs", [])}
+    anc: dict = {}
+    for n in wanted:
+        p = prs.get(n)
+        if not p or p["state"] != "merged" or not p["merge_sha"]:
+            continue
+        m = p["merge_sha"]
+        anc[m] = {"deployed": ancestor(gh, m, dsha), "sysupdate": ancestor(gh, m, ssha)}
+    snap["ancestors"] = anc
+    return snap
+
+
+def ancestor(gh: GitHub, a: str, b: str | None) -> bool | None:
+    if not b:
+        return None
+    if a == b:
+        return True
+    local = git_is_ancestor(a, b)
+    if local is not None:
+        return local
+    try:
+        st = gh.get(f"compare/{a}...{b}").get("status")
+    except urllib.error.HTTPError:
+        return None
+    return st in ("ahead", "identical")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--items", default="docs/roadmap/items.json")
+    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", REPO))
+    ap.add_argument("--snapshot", help="взять снимок из файла вместо GitHub")
+    ap.add_argument("--save-snapshot", help="сохранить снимок в файл")
+    ap.add_argument("--deployed-sha", help="версия релиза на сервере (40 hex), иначе /health")
+    ap.add_argument("--health-url", default=HEALTH_URL)
+    ap.add_argument("--out", help="записать сводку в файл (иначе stdout)")
+    ap.add_argument("--write-doc", help="заменить блок между метками в документе")
+    ap.add_argument("--check", action="store_true", help="только проверить структуру items.json")
+    args = ap.parse_args(argv)
+
+    data = load_items(args.items)
+    errors = validate(data)
+    if errors:
+        print("Ошибки docs/roadmap/items.json:\n" + "\n".join(errors), file=sys.stderr)
+        return 1
+    if args.check:
+        print(f"items.json: {len(all_items(data))} пунктов, ошибок нет")
+        return 0
+    if args.snapshot:
+        with open(args.snapshot, encoding="utf-8") as f:
+            snap = json.load(f)
+    else:
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        snap = collect(data, GitHub(args.repo, token), args.deployed_sha, args.health_url)
+    if args.save_snapshot:
+        with open(args.save_snapshot, "w", encoding="utf-8") as f:
+            json.dump(snap, f, ensure_ascii=False, indent=1, sort_keys=True)
+    md = render(data, snap, compute(data, snap))
+    if args.write_doc:
+        write_doc(args.write_doc, md)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(md)
+    elif not args.write_doc:
+        sys.stdout.write(md)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

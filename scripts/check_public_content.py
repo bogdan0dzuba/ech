@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 PUBLIC_CLIENTS = frozenset({"echo-ai"})
@@ -33,30 +34,37 @@ CONTENT_FILES = frozenset({"content/quality.toml"})  # общие файлы п�
 PUBLIC_CLIENT_LAYOUT = re.compile(
     r"(brief-public\.md|prices\.(md|txt|tsv)|plan\.tsv|site-pages\.tsv"
     r"|[0-9]{4}-[0-9]{2}/(channels/)?[A-Za-z0-9._-]{1,150}\.md"
-    r"|updates/([a-z0-9-]+/){0,2}[A-Za-z0-9][A-Za-z0-9._-]*\.(json|md)"
+    r"|blog/[A-Za-z0-9._-]{1,150}\.md"  # блог echo-ai.tech (site/build.mjs, site/README.md)
+    # справочник обновлений (решение 63, content/echo-ai/updates/README.md): только его фактическая раскладка
+    r"|updates/(README\.md|[a-z0-9-]+\.(md|json))|updates/guides/[a-z0-9-]+\.md|updates/records/[a-z0-9-]+/[A-Za-z0-9._-]+\.json"
     r"|drafts/[A-Za-z0-9._-]+\.(md|json))"
 )
 # Внутри разрешенных подкаталогов публичного клиента имена брифа и цен все равно запрещены (updates/brief-acme.md)
-PUBLIC_SUBDIR_RE = re.compile(r"(updates|drafts|[0-9]{4}-[0-9]{2})/")
-# Имена, похожие на бриф, цены, план или список страниц клиента (в любом месте имени файла). Вне каталога публичного
-# клиента такие файлы запрещены, внутри него разрешены только точные имена из PUBLIC_CLIENT_LAYOUT.
-DATA_EXT = r"(\.(md|markdown|txt|tsv|csv|json|ya?ml|toml|html?|pdf|docx?|xlsx?|odt|ods|rtf))?"
+PUBLIC_SUBDIR_RE = re.compile(r"(blog|updates|drafts|[0-9]{4}-[0-9]{2})/")
+# Имена, похожие на бриф, анкету, цены и тарифы клиента (слово в любом месте имени файла, любое расширение, в том
+# числе двойное: .md.bak, .zip, .png), и план или список страниц в табличных форматах. Вне каталога публичного клиента
+# такие файлы запрещены (кроме кода, CODE_EXT_RE), внутри него разрешены только точные имена из PUBLIC_CLIENT_LAYOUT.
+# Путь сверяется в форме NFC: «й» из двух знаков (NFD) не обходит слово «прайс».
 CLIENT_NAME_RE = re.compile(
-    r"(^|/)[^/]*(brief|prices|бриф|цен[аыи]|прайс)[^/.]*" + DATA_EXT + r"$"
+    r"(^|/)[^/]*(brief|price|pricing|tarif|бриф|анкет|(?<![а-я])цен[аыуе]?(?![а-я])|прайс|тариф|расценк)[^/]*$"
     r"|(^|/)[^/]*(plan|site-pages|план)[^/]*\.(tsv|csv|json|xlsx?|ods|txt)$",
     re.IGNORECASE,
 )
+# Код и тесты кода, в имени которых есть эти слова (app/echo_api/brief.py, web/src/screens/Brief.tsx): не содержимое
+CODE_EXT_RE = re.compile(r"\.(py|pyi|ts|tsx|js|jsx|mjs|cjs|css|sh|sql)$", re.IGNORECASE)
 # Статья или вариант в раскладке <ГГГГ-ММ>/ (любое расширение), вывод генерации пилота
 ARTICLE_RE = re.compile(r"(^|/)[0-9]{4}-[0-9]{2}/(channels/)?[^/]+$")
 GENERATED_DIR_RE = re.compile(r"(^|/)(pilot-out|pilot/out)/", re.IGNORECASE)
-# Выдуманные тестовые данные: одно исключение для всех правил имен
-FIXTURE_RE = re.compile(r"(^|/)(tests?/fixtures|__fixtures__)/")
+# Выдуманные тестовые данные: одно исключение для всех правил имен, только в известных корнях тестов (не в любом месте
+# пути: docs/clients/acme/tests/fixtures/ это не фикстура). Новый корень добавляется сюда в PR с тестами.
+FIXTURE_RE = re.compile(r"^(app/tests|site/test|scripts/tests|tests)/fixtures/|^web/src/__fixtures__/")
 LINK_MODES = {"120000": "символическая ссылка", "160000": "подмодуль"}
 
 HINT = "содержимое внешних клиентов только в закрытом репозитории (решение 85, docs/CONTENT-REPO.md)"
 
 
 def check_path(p: str, mode: str = "100644") -> list[str]:
+    p = unicodedata.normalize("NFC", p)
     parts = p.split("/")
     out = []
     in_content = parts[0].lower() == "content"  # Content/ и CONTENT/ тоже: в публичном репозитории видно все
@@ -77,7 +85,7 @@ def check_path(p: str, mode: str = "100644") -> list[str]:
         return out
     if FIXTURE_RE.search(p):
         return out
-    if CLIENT_NAME_RE.search(p):
+    if CLIENT_NAME_RE.search(p) and not CODE_EXT_RE.search(p):
         out.append(f"{p}: имя похоже на бриф, цены, план или страницы клиента, а файл вне content/<публичный клиент>/; "
                    f"{HINT}. Документ о формате назвать без этих слов, тестовые данные в tests/fixtures/")
     elif ARTICLE_RE.search(p):
@@ -117,9 +125,11 @@ def tracked(root: Path) -> list[tuple[str, str]]:
 
 def history(root: Path, base: str) -> list[tuple[str, str]]:
     """Каждый добавленный, измененный или смененный по типу путь в коммитах base..HEAD с его новым режимом.
-    --no-renames: переименование видно как добавление нового имени. Коммиты слияния без -m строк не дают, но каждый
-    коммит ветки PR в base..HEAD входит отдельно."""
-    raw = decode(git(root, "log", "--format=", "--raw", "-z", "--no-renames", "--no-abbrev", f"{base}..HEAD"))
+    --no-renames: переименование видно как добавление нового имени; -m: коммит слияния сравнивается с каждым родителем
+    (сравнение со стороной main дает пути, уже бывшие в main: они проверяются повторно, это лишь лишняя работа)."""
+    # -m: у коммита слияния строки против каждого родителя, иначе файл, добавленный при разрешении конфликта слияния и
+    # удаленный следующим коммитом, не виден (приемка «сломай» PR 350 на 96ef2dc)
+    raw = decode(git(root, "log", "-m", "--format=", "--raw", "-z", "--no-renames", "--no-abbrev", f"{base}..HEAD"))
     toks = raw.split("\0")
     out, i = [], 0
     while i < len(toks):

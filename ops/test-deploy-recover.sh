@@ -126,6 +126,10 @@ rc2=0; "$T/ds" switch "$A" 2>/dev/null || rc2=$?
 [[ $rc2 == 11 && $(cur) == "$A" ]] || fail "6г: подготовка rc=$rc2 current=$(cur)"
 rm -f "$T/ssh.log"; rec after-failure "$A" "$A" 0
 [[ $rc == 1 && $(cur) == "$A" && $(rollbacks) == 0 ]] || { cat "$T/out"; fail "6г: rc=$rc"; }
+# 6е. PREV=SHA, current пуст (снят не нашим откатом): не «откат сервера», нужен человек (Д3 дельты приемки PR 390)
+reset; sw "$A"; sw "$B"; rm -f "$T/current"; printf '%s\n' "$B" > "$T/previous"
+rec after-failure "$B" "$B" 1
+[[ $rc == 1 && $(rollbacks) == 0 ]] || { cat "$T/out"; fail "6е: пустой current принят как откат сервера (rc=$rc)"; }
 # 6д. PREV=SHA, но current чужой релиз, previous не SHA: это не наш откат
 reset; sw "$A"; sw "$B"
 rec after-failure "$C" "$C" 1

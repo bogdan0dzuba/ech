@@ -17,6 +17,7 @@ const base: BriefPublic = {
   approved_at: null,
   exported_sha: null,
   exported_at: null,
+  deletion_pending: false,
 };
 
 describe("облачный бриф: нормализация", () => {
@@ -27,6 +28,13 @@ describe("облачный бриф: нормализация", () => {
     expect(v.missing).toEqual(["company"]);
     expect(v.ready).toBe(false); // только строгое true
     expect(v.exported_at).toBeNull(); // нет данных, не дата
+    expect(v.deletion_pending).toBe(false);
+  });
+
+  it("deletion_pending только строгое true", () => {
+    expect(normalizeBriefPublic({ ...base, deletion_pending: true }).deletion_pending).toBe(true);
+    expect(normalizeBriefPublic({ ...base, deletion_pending: "true" }).deletion_pending).toBe(false);
+    expect(normalizeBriefPublic({ ...base, deletion_pending: 1 }).deletion_pending).toBe(false);
   });
 });
 
@@ -104,7 +112,37 @@ describe("панель владельца: просмотр и выгрузка"
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("действующая заявка на удаление: баннер, просмотр и выгрузка закрыты, текст читается", async () => {
+    const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", deletion_pending: true };
+    const approveClientBriefPublic = vi.fn();
+    const exportClientBriefPublic = vi.fn();
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(approved), approveClientBriefPublic, exportClientBriefPublic });
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Просмотрено" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/## Компания/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
+    expect(exportClientBriefPublic).not.toHaveBeenCalled();
+    expect(approveClientBriefPublic).not.toHaveBeenCalled();
+  });
+
+  it("заявка пришла, пока панель открыта: после 409 экран перечитывается и показывает баннер", async () => {
+    const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue({ ...base, deletion_pending: true });
+    const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("deletion_pending", 409));
+    open({ getClientBriefPublic, approveClientBriefPublic });
+    fireEvent.click(await screen.findByRole("button", { name: "Просмотрено" }));
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    expect(getClientBriefPublic).toHaveBeenCalledTimes(2);
+  });
+
+  it("без заявки баннера нет", async () => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base) });
+    await screen.findByRole("button", { name: "Просмотрено" });
+    expect(screen.queryByText(/заявку на удаление данных/)).toBeNull();
+  });
+
   it("коды отказов объяснены", () => {
+    expect(briefPublicErrorText(new ApiRequestError("deletion_pending", 409))).toContain("заявку на удаление");
     expect(briefPublicErrorText(new ApiRequestError("stale", 409))).toContain("изменился");
     expect(briefPublicErrorText(new ApiRequestError("pii_found", 409))).toContain("личные данные");
     expect(briefPublicErrorText(new ApiRequestError("not_approved", 409))).toContain("Просмотрено");

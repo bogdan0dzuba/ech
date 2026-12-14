@@ -543,6 +543,153 @@ class ExternalRepo(Base):
         self.assertIn("title", out.getvalue())
 
 
+class InputChange(Base):
+    """Смена входных данных клиента перепроверяет неизмененные статьи (Issue #376, аудит A-QA-01, решение 116)."""
+
+    PRICES = "Прайс acme: аудит 9 000 руб, пакет 12 000 руб.\n"
+    PRICE_BODY = GOOD_BODY + "\nАудит стоит 9 000 руб.\n"
+
+    def setUp(self):
+        super().setUp()
+        self.prices = self.r.write("prices-2026.md", self.PRICES)
+        self.art = self.r.art(meta=card(), body=self.PRICE_BODY)
+
+    def run_changed(self, *paths, today=TODAY):
+        return self.r.run(changed={str(p) for p in paths}, today=today)
+
+    def test_scenario_from_audit_price_only_change_finds_error_in_untouched_article(self):
+        self.assertEqual(codes(self.r.run()), [])  # до правки прайса статья чистая
+        self.prices.write_text("Прайс acme: аудит 10 000 руб, пакет 12 000 руб.\n", encoding="utf-8")
+        old_mode = ca.run(self.r.content, changed=set(), today=TODAY)  # так было: ни одного файла статьи в изменениях
+        self.assertEqual(codes(old_mode), [])
+        f = self.run_changed(self.prices)
+        self.assertEqual(codes(f), ["price"], ca.report(f))
+        self.assertEqual([x.file for x in f if x.code == "price"], [str(self.art)])
+        self.assertIn("inputs-changed", codes(f, "review"))
+
+    def test_no_input_change_checks_nothing_extra(self):
+        self.prices.write_text("Прайс acme: аудит 10 000 руб.\n", encoding="utf-8")  # правка не попала в изменения PR
+        self.assertEqual(codes(self.run_changed()), [])
+
+    def test_deleted_price_file_triggers_recheck(self):
+        gone = self.prices
+        gone.unlink()
+        f = self.run_changed(gone)
+        self.assertIn("price", codes(f))
+
+    def test_renamed_away_price_file_triggers_recheck(self):
+        old = self.prices
+        new = self.r.write("old/prices-2026.md", old.read_text(encoding="utf-8"))  # ушел из каталога клиента
+        old.unlink()
+        self.assertIn("price", codes(self.run_changed(old, new)))
+
+    def test_brief_change_checks_prices_and_channels(self):
+        self.r.write("brief-public.md", BRIEF.replace("channels: site, tg", "channels: site"))
+        self.art.write_text(article(card(channels="site, tg"), self.PRICE_BODY), encoding="utf-8")
+        f = self.run_changed(self.r.content / "acme/brief-public.md")
+        self.assertIn("channels", codes(f))
+
+    def test_plan_change_finds_query_conflict_with_untouched_article(self):
+        plan = self.r.write("plan.tsv", "seo-cost\tSEO продвижение сайта стоимость\n")
+        f = self.run_changed(plan)
+        self.assertEqual([x.code for x in f if x.level == "error"], ["query-conflict"], ca.report(f))
+
+    def test_site_pages_change_finds_query_conflict(self):
+        pages = self.r.write("site-pages.tsv", "https://acme.example/seo\tSEO продвижение сайта цена\tSEO продвижение\n")
+        self.assertIn("query-conflict", codes(self.run_changed(pages)))
+
+    def test_future_article_blocks_released_article_goes_to_refresh_list(self):
+        self.prices.write_text("Прайс acme: аудит 10 000 руб.\n", encoding="utf-8")
+        released = card(status="published", date="2026-12-01")
+        self.art.write_text(article(released, self.PRICE_BODY), encoding="utf-8")
+        f = self.run_changed(self.prices)
+        self.assertEqual(codes(f), [], ca.report(f))
+        refresh = [x for x in f if x.code == "refresh-needed"]
+        self.assertEqual(len(refresh), 1)
+        self.assertIn("[price]", refresh[0].message)
+        self.assertEqual(ca.main(["--content", str(self.r.content), "--today", "2026-12-10"]), 1)  # полный запуск все равно блок
+
+    def test_published_with_future_date_is_future_release(self):
+        self.prices.write_text("Прайс acme: аудит 10 000 руб.\n", encoding="utf-8")
+        self.art.write_text(article(card(status="published", date="2026-12-20"), self.PRICE_BODY), encoding="utf-8")
+        self.assertIn("price", codes(self.run_changed(self.prices)))
+
+    def test_bad_date_is_not_released(self):
+        self.prices.write_text("Прайс acme: аудит 10 000 руб.\n", encoding="utf-8")
+        self.art.write_text(article(card(status="published", date="завтра"), self.PRICE_BODY), encoding="utf-8")
+        self.assertIn("price", codes(self.run_changed(self.prices)))
+
+    def test_only_input_dependent_rules_run_on_untouched_articles(self):
+        # старый источник и число без источника в неизмененной статье не мешают PR, который меняет только прайс
+        body = self.PRICE_BODY + "\n## Источники\n- [Яндекс](https://yandex.ru/support), проверено 01.06.2026\n"
+        self.art.write_text(article(card(), body + "\nРост 77%.\n"), encoding="utf-8")
+        f = self.run_changed(self.prices)
+        self.assertEqual(codes(f), [], ca.report(f))
+        self.assertNotIn("number", codes(f, "review"))
+
+    def test_other_client_is_not_rechecked(self):
+        self.r.client("beta")
+        other = self.r.art(name="01-other.md", meta=card(primary_query="аудит сайта бета"), body=self.PRICE_BODY + "\nПакет 99 000 руб.\n", client="beta")
+        self.assertTrue(other.exists())
+        f = self.run_changed(self.prices)
+        self.assertNotIn(str(other), [x.file for x in f if x.level == "error"])
+
+    def test_quality_config_change_rechecks_all_clients(self):
+        self.r.client("beta")
+        other = self.r.art(name="01-other.md", meta=card(primary_query="аудит сайта бета"), body=GOOD_BODY + "\nПакет 99 000 руб.\n", client="beta")
+        cfg = self.r.content / "quality.toml"
+        cfg.write_text("[title]\nmin = 50\n", encoding="utf-8")
+        f = self.run_changed(cfg)
+        self.assertEqual([x.file for x in f if x.code == "price"], [str(other)])
+
+    def test_variant_length_rechecked_after_brief_domain_change(self):
+        self.art.write_text(article(card(channels="site, tg"), self.PRICE_BODY), encoding="utf-8")
+        tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\n---\n" + VARIANT_TG)
+        self.assertEqual(codes(self.r.run()), [])
+        brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 1500 + ".example"))
+        self.assertIn("variant-length", codes(self.run_changed(brief)))
+        self.assertTrue(tg.exists())
+
+    def test_released_article_variant_goes_to_refresh_list(self):
+        self.art.write_text(article(card(channels="site, tg", status="published", date="2026-12-01"), self.PRICE_BODY), encoding="utf-8")
+        self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\n---\n" + VARIANT_TG)
+        brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 1500 + ".example"))
+        f = self.run_changed(brief)
+        self.assertEqual(codes(f), [])
+        self.assertIn("refresh-needed", codes(f, "review"))
+
+
+class ChangedFilesGit(unittest.TestCase):
+    """changed_files видит удаление и переименование и не портит кириллицу в путях (-z)."""
+
+    def git(self, *a):
+        import subprocess
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=self.root, check=True, capture_output=True)
+
+    def test_deleted_and_renamed_files_are_listed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-q", "-b", "main")
+        for rel in ("content/acme/prices.md", "content/клиент/prices-1.md", "content/acme/plan.tsv"):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text("a 1 руб\n" * 5, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.git("checkout", "-qb", "pr")
+        (self.root / "content/acme/prices.md").unlink()
+        (self.root / "content/клиент/prices-1.md").rename(self.root / "content/клиент/old-prices-1.md")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "pr")
+        old = ca.ROOT
+        ca.ROOT = self.root
+        try:
+            got = ca.changed_files("main")
+        finally:
+            ca.ROOT = old
+        self.assertEqual(got, {"content/acme/prices.md", "content/клиент/prices-1.md", "content/клиент/old-prices-1.md"})
+
+
 class VariantLinkSchemes(Variants):
     def test_unsafe_link_in_variant_blocks(self):
         self.variant(VARIANT_TG + "\n[клик](javascript:alert(1))\n")

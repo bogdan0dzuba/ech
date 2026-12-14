@@ -18,6 +18,8 @@
   python3 -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base origin/main
                                                        закрытый репозиторий содержимого клиентов (решение 83,
                                                        docs/CONTENT-REPO.md): правила и пороги из ech по SHA
+Смена входных данных клиента (бриф, цены, план, страницы сайта, пороги quality.toml; удаление и переименование тоже)
+перепроверяет все статьи и варианты этого клиента (Issue #376, решение 116), а не только измененные файлы.
 Код выхода 1, если есть блокирующие нарушения. Список для проверяющего (не блок) печатается
 отдельно и пишется в $GITHUB_STEP_SUMMARY.
 """
@@ -674,10 +676,76 @@ def check_missing_variants(c: Client, targets: set, out: list):
 # ---------- запуск ----------
 
 def changed_files(base: str, repo: Path | None = None) -> set:
+    """Добавленные, измененные и удаленные файлы content/ (переименование это удаление и добавление: исчезнувший
+    файл цен или брифа меняет входные данные клиента). -z: имена с кириллицей не превращаются в «\\320...»."""
     res = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "content"],
+        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMD", f"{base}...HEAD", "--", "content"],
         cwd=repo or ROOT, capture_output=True, text=True, check=True)
-    return {x.strip() for x in res.stdout.splitlines() if x.strip()}
+    return {x for x in res.stdout.split("\0") if x}
+
+
+# ---------- входные данные клиента (Issue #376) ----------
+
+# Что в статье зависит от входных данных клиента, а не от ее текста: цены и числа (бриф, файл цен, «Источники»), каналы
+# (бриф), конфликт запроса и цель обновления (план, страницы сайта, другие статьи), длина варианта (домен брифа).
+# Остальные проверки (источник старше 180 дней, ПДн, title) от входных данных не зависят и неизмененную статью не
+# трогают: старые статьи не ломают чужие PR (CONTENT-QUALITY, раздел 4, п. 5).
+INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length"}
+INPUT_PLAN_FILES = {"plan.tsv", "site-pages.tsv"}
+
+
+def is_input_name(name: str) -> bool:
+    """Файлы, которые load_client читает как входные данные клиента."""
+    return (name.startswith("brief") and name.endswith(".md")) or name.startswith("prices") or name in INPUT_PLAN_FILES
+
+
+def changed_inputs(cdir: Path, content: Path, changed: set, repo: Path | None = None) -> list:
+    """Измененные, добавленные или удаленные входные файлы клиента и общий файл порогов (если он менялся)."""
+    prefix = rel_path(cdir, repo) + "/"
+    own = sorted(x for x in changed if x.startswith(prefix) and "/" not in x[len(prefix):] and is_input_name(x[len(prefix):]))
+    glob = rel_path(content / "quality.toml", repo)
+    return own + ([glob] if glob in changed else [])
+
+
+def is_released(doc: Doc, today: dt.date) -> bool:
+    """Статья выходит или вышла: `status: published` и дата календаря не позже сегодня. Черновик, будущая дата,
+    пустая или неверная дата это будущий выпуск: его можно править и он блокируется. Сервер знает точнее (строка
+    publication), CI видит только файл."""
+    if doc.meta.get("status") != "published":
+        return False
+    try:
+        return dt.date.fromisoformat(doc.meta.get("date", "")) <= today
+    except ValueError:
+        return False
+
+
+def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, cfg: dict, today: dt.date, out: list):
+    """Перепроверка статей и вариантов, которых PR не менял, после смены входных данных клиента. Блок только по
+    зависящим от них правилам (INPUT_CODES). Будущий выпуск блокируется. Выпущенная статья не блокируется (ее новый текст
+    сервер не принимает, решение 33; иначе PR с новой ценой нельзя было бы влить): строка в списке проверяющему
+    `refresh-needed`, по ней создается задача обновления. Список проверяющему самой статьи не повторяется, кроме brief-sha."""
+    found: list = []
+    for a in c.articles:
+        if a.rel not in targets_a:
+            check_article(a, c, cfg, today, c.articles, found)
+    for v in c.variants:
+        if v.rel not in targets_v:
+            check_variant(v, c, cfg, found)
+    released = {a.rel: is_released(a, today) for a in c.articles}
+    for v in c.variants:
+        parent = next((a for a in c.articles if a.path.parent == v.path.parent.parent and a.path.stem == v.meta.get("article")), None)
+        released[v.rel] = parent is not None and released[parent.rel]
+    for f in found:
+        if f.level == "error" and f.code in INPUT_CODES:
+            if released.get(f.file):
+                out.append(Finding("review", f.file, "refresh-needed",
+                                   f"[{f.code}] {f.message}. Выпущенная статья устарела после смены входных данных: "
+                                   "создать задачу обновления (до выхода правится в этом же PR)"))
+            else:
+                out.append(Finding("error", f.file, f.code, f"{f.message} (после смены входных данных клиента: "
+                                                          f"{', '.join(Path(x).name for x in inputs)})"))
+        elif f.level == "review" and f.code == "brief-sha":
+            out.append(f)
 
 
 def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | None = None, cfg: dict | None = None,
@@ -700,6 +768,12 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
             if v.rel in targets_v:
                 check_variant(v, c, cfg, findings)
         check_missing_variants(c, targets_a, findings)
+        inputs = changed_inputs(cdir, content, changed, repo) if changed is not None else []
+        if inputs:
+            findings.append(Finding("review", rel_path(cdir, repo), "inputs-changed",
+                                    f"изменились входные данные клиента ({', '.join(Path(x).name for x in inputs)}): "
+                                    "перепроверены все статьи и варианты клиента, а не только измененные"))
+            recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, findings)
     return findings
 
 

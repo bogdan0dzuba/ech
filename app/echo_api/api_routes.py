@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, site_check
+from echo_api import access, connections, crypto, site_check, wp_credentials
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -268,6 +268,9 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
             if new_host != site.webmaster_host_id:
                 raise HTTPException(422, "host_mismatch")  # сайт Вебмастера = сайт клиента (имя без www то же)
             new_host = None  # адрес сменили, старое значение пришло из формы: прежний сайт Вебмастера не подходит
+    # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 75),
+    # иначе пароль приложения ушел бы на новый адрес
+    wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine

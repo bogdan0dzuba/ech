@@ -13,6 +13,42 @@ const AUTH_ERRORS: Record<string, string> = {
   account_disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
 };
 
+/** Коды ошибок и причин доступа к WordPress (PUT/POST /api/connections/wordpress, поле reason). */
+const WP_REASONS: Record<string, string> = {
+  bad_input: "Проверьте логин и пароль приложения.",
+  not_app_password_format: "Это не похоже на пароль приложения: WordPress выдает его как 24 буквы и цифры группами по 4. Основной пароль сюда не вводите.",
+  not_app_password: "WordPress сообщил, что это не пароль приложения. Создайте пароль в разделе Application Passwords профиля.",
+  credentials: "Логин или пароль приложения не подошли. Проверьте их и попробуйте еще раз.",
+  not_logged_in: "Сайт не передал авторизацию: хостинг срезает заголовок Authorization или пароли приложений выключены плагином защиты.",
+  excessive_rights: "У этого пользователя права администратора. Создайте отдельного пользователя с ролью «Автор» или «Редактор».",
+  insufficient_rights: "У пользователя нет права публиковать записи. Нужна роль «Автор» или выше.",
+  forbidden: "Сайт запретил доступ: возможно, это плагин защиты или фаервол.",
+  rest_disabled: "REST API WordPress закрыт или адрес не тот. Проверьте адрес сайта и подкаталог.",
+  redirect: "Сайт перенаправляет на другой адрес. Проверьте адрес сайта: с www или без.",
+  url: "Адрес сайта недопустим для подключения.",
+  resolve: "Имя сайта не найдено. Проверьте адрес сайта.",
+  tls: "Сертификат https сайта не прошел проверку.",
+  network: "Сайт не ответил. Попробуйте позже.",
+  unexpected: "Сайт ответил неожиданно. Попробуйте позже или напишите нам.",
+  site_changed: "Адрес сайта в кабинете изменился, старый доступ удален. Подключите заново.",
+  client: "Доступ отключен вами.",
+  no_site: "Сначала укажите адрес сайта на шаге «Сайт».",
+  not_connected: "Доступ к WordPress не подключен.",
+  rate_limited: "Проверять можно не чаще раза в 10 секунд. Повторите чуть позже.",
+};
+
+/** Текст причины (поле reason) доступа к WordPress. Незнакомый код показываем как есть, без догадок. */
+export function wordpressReasonText(code: string | null): string | null {
+  if (!code) return null;
+  return WP_REASONS[code] ?? `Причина: ${code.slice(0, 40)}.`;
+}
+
+/** Текст ошибки запроса к WordPress: свои коды, остальное как в errorText. */
+export function wordpressErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(WP_REASONS, e.code)) return WP_REASONS[e.code];
+  return errorText(e);
+}
+
 export function authErrorText(code: string | null): string | null {
   if (!code) return null;
   return AUTH_ERRORS[code] ?? `Не удалось войти (код: ${code.slice(0, 40)}). Попробуйте еще раз.`;

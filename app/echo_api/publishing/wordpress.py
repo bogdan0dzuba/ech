@@ -62,6 +62,7 @@ DNS_TIMEOUT = 10.0
 MIN_SECRET = 32
 USER_AGENT = "EchoAI-Publisher/1.0"
 _CODE_RE = re.compile(r"^[a-z0-9_]{1,60}$")
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 # права, которых у пароля приложения для публикации быть не должно (у роли «Редактор» их нет)
 EXCESSIVE_CAPS = ("manage_options", "install_plugins", "activate_plugins", "edit_plugins", "update_core", "edit_users",
                   "create_users", "delete_users", "promote_users", "switch_themes", "edit_theme_options", "install_themes")
@@ -373,6 +374,45 @@ class WordPressAdapter:
         if excessive:  # пароль не принимается: флагов «можно» не выставляем, чтобы по ним его не приняли
             return AccessReport(False, "excessive_rights", excessive_caps=excessive)
         return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
+
+
+    # --- пароль приложения: подтверждение и отзыв (решение 75) ---------------------------------------------------
+
+    def introspect(self):
+        """Подтвердить, что вход идет именно паролем приложения (WordPress 5.7+). Один GET, ничего не меняет.
+
+        Возвращает (итог, uuid): ("app_password", uuid) WordPress назвал пароль приложения, которым мы вошли;
+        ("not_app_password", None) WordPress ответил, что вход не паролем приложения (плагин Basic Auth и основной
+        пароль): такой доступ не принимаем; ("unknown", None) проверить нельзя (WordPress 5.6, плагин, сеть)."""
+        try:
+            status, _, raw = self._request("GET", "/users/me/application-passwords/introspect", params={"context": "edit"})
+        except Exception:  # без цепочки: в ней запрос с паролем
+            return "unknown", None
+        if status == 404 and _code(raw) == "rest_no_authenticated_app_password":
+            return "not_app_password", None
+        if status != 200:
+            return "unknown", None
+        try:
+            uuid = json.loads(raw).get("uuid")
+        except (ValueError, AttributeError):
+            return "unknown", None
+        return ("app_password", uuid.lower()) if isinstance(uuid, str) and _UUID_RE.match(uuid.lower()) else ("unknown", None)
+
+    def revoke_app_password(self, uuid):
+        """Удалить на сайте пароль приложения, которым мы вошли (пользователь может удалять свои пароли приложений).
+        True только при ответе WordPress deleted: true; любой сбой False (клиент отзывает пароль в профиле сам)."""
+        if not isinstance(uuid, str) or not _UUID_RE.match(uuid):
+            return False
+        try:
+            status, _, raw = self._request("DELETE", "/users/me/application-passwords/" + uuid)
+        except Exception:
+            return False
+        if status != 200:
+            return False
+        try:
+            return json.loads(raw).get("deleted") is True
+        except (ValueError, AttributeError):
+            return False
 
 
 def _ssl_cause(exc):

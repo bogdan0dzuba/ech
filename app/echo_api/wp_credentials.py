@@ -1,0 +1,324 @@
+"""Доступ к сайту клиента на WordPress: логин и пароль приложения (решение 75, Issue #108).
+
+Правила:
+- Принимается только пароль приложения WordPress: 24 буквы и цифры (WordPress выдает его группами по 4 через пробел).
+  Иное значение (основной пароль) отклоняется до любого запроса и никуда не отправляется. Если WordPress умеет
+  (5.7+), он сам подтверждает, что вход идет паролем приложения; ответ «это не пароль приложения» отклоняет доступ.
+- Права минимальные: нужна публикация записей (роль «Автор» и выше); права администратора (настройки, плагины,
+  пользователи, темы) отклоняются. Роль «Редактор» дополнительно дает автоматическую сверку после сбоя связи
+  (can_reconcile), без нее спорные случаи решает человек.
+- Сохраняется только проверенный доступ: проверка на сайте прошла, иначе в базе ничего не меняется.
+- Пароль шифруется ключом TOKEN_ENC_KEY (crypto.py), в AAD клиент, адрес сайта и логин: шифртекст не читается
+  в чужой строке, а подмена адреса в базе не отправит пароль на другой сайт (расшифровка не пройдет).
+- Пароль уходит только на сохраненный адрес; смена адреса сайта в кабинете стирает доступ (reason site_changed).
+- Отключение стирает пароль, логин и адрес у нас, затем пытается удалить пароль приложения на сайте.
+- Обращения к сайту клиента не чаще раза в CHECK_INTERVAL секунд на клиента (счетчик в базе).
+- Пароль не попадает в журналы, ответы API, журнал действий и исключения.
+"""
+import os
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api import crypto
+from echo_api.models import AuditLog, Site, WpCredential, now
+from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
+
+PROVIDER = "wordpress"
+CHECK_INTERVAL = 10  # секунд между обращениями к сайту клиента (сохранение, проверка, отключение)
+APP_PASSWORD_RE = re.compile(r"^[A-Za-z0-9]{24}$")
+USERNAME_RE = re.compile(r"^[^\x00-\x1f\x7f:]{1,60}$")  # «:» ломает Basic-авторизацию
+PATH_RE = re.compile(r"^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,39}){0,3}$")  # без «.» и «..» в начале части
+# проблемы проверки, после которых доступ не годится до действия клиента (при повторной проверке: needs_action)
+PERMANENT = frozenset({"credentials", "not_logged_in", "excessive_rights", "insufficient_rights", "forbidden",
+                       "rest_disabled", "redirect", "url", "tls", "not_app_password"})
+# временные: сеть, имя, неожиданный ответ; статус не меняется, клиенту показывается итог проверки
+TEMPORARY = frozenset({"network", "resolve", "unexpected"})
+
+
+class InputError(ValueError):
+    """Ввод клиента не годится; code для кабинета: bad_input, not_app_password_format, url."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Итог проверки доступа на сайте. problem None: доступ годится."""
+    problem: str | None
+    can_reconcile: bool = False
+    app_password_uuid: str | None = None
+
+
+def normalize_password(raw: str) -> str:
+    """Пароль приложения без пробелов. Не 24 буквы и цифры: InputError (основной пароль не принимаем)."""
+    value = re.sub(r"[ \t]", "", raw or "")
+    if not APP_PASSWORD_RE.match(value):
+        raise InputError("not_app_password_format")
+    return value
+
+
+def normalize_username(raw: str) -> str:
+    value = (raw or "").strip()
+    if not USERNAME_RE.match(value) or value != value.strip():
+        raise InputError("bad_input")
+    return value
+
+
+def wp_url(site_url: str, path: str = "") -> str:
+    """Адрес WordPress: сайт клиента из кабинета (https://хост) и необязательный подкаталог (/blog)."""
+    path = (path or "").strip().rstrip("/")
+    if not PATH_RE.match(path):
+        raise InputError("url")
+    parts = urlsplit(site_url)
+    if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/"):
+        raise InputError("url")
+    return "https://%s%s" % (parts.hostname, path)
+
+
+def same_site(wp_site_url: str, site_url: str) -> bool:
+    """Доступ относится к сайту: тот же хост, что у сайта клиента в кабинете (подкаталог не важен)."""
+    a, b = urlsplit(wp_site_url or ""), urlsplit(site_url or "")
+    return bool(a.hostname) and a.scheme == b.scheme == "https" and a.hostname == b.hostname
+
+
+class Checker:
+    """Проверка на сайте клиента. Тесты подменяют adapter_factory (поддельный WordPress)."""
+
+    def __init__(self, adapter_factory=None):
+        self._factory = adapter_factory or self._real
+
+    @staticmethod
+    def _real(creds):
+        # секрет ключа повтора здесь не нужен (только чтение прав и отзыв пароля), а API его не знает (решение 74):
+        # случайный секрет на один вызов, записи этим адаптером не создаются
+        return WordPressAdapter(creds, marker_secret=os.urandom(32))
+
+    def _adapter(self, creds):
+        try:
+            return self._factory(creds)
+        except ValueError:
+            return None
+
+    def check(self, creds: WordPressCredentials) -> CheckResult:
+        adapter = self._adapter(creds)
+        if adapter is None:
+            return CheckResult("url")
+        with adapter:
+            report = adapter.check_access()
+            if not report.ok:
+                return CheckResult(report.problem or "unexpected")
+            if not report.can_publish:
+                return CheckResult("insufficient_rights")
+            kind, uuid = adapter.introspect()
+        if kind == "not_app_password":
+            return CheckResult("not_app_password")
+        return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid)
+
+    def revoke(self, creds: WordPressCredentials, uuid: str | None) -> bool:
+        if not uuid:
+            return False
+        adapter = self._adapter(creds)
+        if adapter is None:
+            return False
+        with adapter:
+            return adapter.revoke_app_password(uuid)
+
+
+def get_checker() -> Checker:
+    return Checker()
+
+
+def _aad_field(site_url: str, username: str) -> str:
+    return "app_password|%s|%s" % (site_url, username)
+
+
+def _encrypt(client_id, site_url, username, password) -> bytes:
+    return crypto.encrypt(password, client_id, PROVIDER, _aad_field(site_url, username))
+
+
+def _decrypt(row: WpCredential) -> str:
+    return crypto.decrypt(row.app_password_enc, row.client_id, PROVIDER, _aad_field(row.site_url, row.username))
+
+
+def get(db: Session, client_id, lock: bool = False) -> WpCredential | None:
+    query = select(WpCredential).where(WpCredential.client_id == client_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
+def site_of(db: Session, client_id, fresh: bool = False) -> Site | None:
+    """fresh=True: перечитать строку из базы, а не взять объект сессии (сайт могли сменить во время проверки)."""
+    query = select(Site).where(Site.client_id == client_id)
+    if fresh:
+        query = query.execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
+def allow_call(db: Session, client_id) -> bool:
+    """Одно обращение к сайту клиента в CHECK_INTERVAL секунд. Строки нет: создается пустая (статус revoked)."""
+    if get(db, client_id) is None:
+        try:
+            with db.begin_nested():
+                db.add(WpCredential(client_id=client_id, status="revoked"))
+        except IntegrityError:
+            pass  # параллельный запрос уже создал строку
+    result = db.execute(
+        update(WpCredential)
+        .where(WpCredential.client_id == client_id,
+               (WpCredential.last_check_at.is_(None))
+               | (WpCredential.last_check_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)))
+        .values(last_check_at=func.now())
+    )
+    db.commit()
+    return result.rowcount == 1
+
+
+def _audit(db: Session, client_id, user_id, action: str, **detail) -> None:
+    """Журнал клиента: без логина, адреса и пароля."""
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action, detail=detail))
+
+
+def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult):
+    """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком."""
+    if result.problem is not None:
+        raise ValueError("сохраняется только проверенный доступ")
+    row = get(db, client_id, lock=True)
+    if row is None:
+        row = WpCredential(client_id=client_id, status="revoked")
+        db.add(row)
+    replaced = row.status != "revoked"
+    row.site_url, row.username = site_url, username
+    row.app_password_enc = _encrypt(client_id, site_url, username, password)
+    row.app_password_uuid = result.app_password_uuid
+    row.can_reconcile = result.can_reconcile
+    row.status, row.reason = "active", None
+    row.created_by = user_id
+    row.created_at = row.updated_at = row.checked_at = now()
+    row.revoked_at = None
+    _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
+           confirmed=result.app_password_uuid is not None)
+    db.commit()
+    return row
+
+
+def credentials(row: WpCredential) -> WordPressCredentials:
+    """Расшифрованный доступ строки. CryptoError: ключ не тот или строку подменили."""
+    return WordPressCredentials(row.site_url, row.username, _decrypt(row))
+
+
+def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResult, user_id) -> WpCredential:
+    """Итог повторной проверки. Условный UPDATE: только если в строке все тот же пароль (used), иначе клиент
+    успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится."""
+    values = {"checked_at": now(), "updated_at": now()}
+    if result.problem is None:
+        values.update(status="active", reason=None, can_reconcile=result.can_reconcile)
+        if result.app_password_uuid:
+            values["app_password_uuid"] = result.app_password_uuid
+    elif result.problem in PERMANENT:
+        values.update(status="needs_action", reason=result.problem)
+    db.execute(update(WpCredential)
+               .where(WpCredential.id == row.id, WpCredential.status != "revoked",
+                      WpCredential.app_password_enc == used)
+               .values(**values))
+    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def revoke(db: Session, client_id, user_id, reason: str = "client"):
+    """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
+    Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        return None
+    try:
+        creds = credentials(row)
+    except crypto.KeyUnavailable:
+        db.rollback()
+        raise
+    except crypto.CryptoError:
+        creds = None  # нечитаемый пароль все равно стираем, на сайте отозвать нечем
+    uuid = row.app_password_uuid
+    db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
+        status="revoked", reason=reason, site_url=None, username=None, app_password_enc=None,
+        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now()))
+    _audit(db, client_id, user_id, "wordpress.disconnect", reason=reason)
+    db.commit()
+    return creds, uuid
+
+
+def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
+    """Адрес сайта в кабинете изменился (другой хост): доступ относится к прежнему сайту и стирается.
+    Без commit: вызывающий сохраняет сайт и стирание в одной транзакции. Возвращает True, если стерт."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked" or same_site(row.site_url, new_site_url):
+        return False
+    db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
+        status="revoked", reason="site_changed", site_url=None, username=None, app_password_enc=None,
+        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now()))
+    _audit(db, client_id, user_id, "wordpress.disconnect", reason="site_changed")
+    return True
+
+
+def load(db: Session, client_id) -> tuple[WordPressCredentials, bool] | None:
+    """Для публикатора: (доступ, можно ли сверять автоматически) только у действующего доступа к текущему сайту
+    клиента, иначе None. CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
+    row = get(db, client_id)
+    site = site_of(db, client_id)
+    if row is None or row.status != "active" or site is None or not same_site(row.site_url, site.url):
+        return None
+    return credentials(row), row.can_reconcile
+
+
+STATUS_VIEW = {"active": "connected", "needs_action": "action_required", "revoked": "revoked"}
+
+
+def _iso(value):
+    if value is None:
+        return None
+    return (value if value.tzinfo else value.replace(tzinfo=now().tzinfo)).isoformat()
+
+
+def view(row: WpCredential | None) -> dict:
+    """Форма как WordPressAccess в web/src/api/types.ts. Пароля и его шифртекста нет."""
+    if row is None or (row.status == "revoked" and row.revoked_at is None):
+        return {"status": "not_connected", "site_url": None, "username": None, "can_reconcile": False,
+                "app_password_confirmed": False, "reason": None, "checked_at": None, "updated_at": None}
+    return {
+        "status": STATUS_VIEW[row.status],
+        "site_url": row.site_url,
+        "username": row.username,
+        "can_reconcile": bool(row.can_reconcile) and row.status != "revoked",
+        "app_password_confirmed": row.app_password_uuid is not None,
+        "reason": row.reason,
+        "checked_at": _iso(row.checked_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+def rewrap_all(db: Session) -> tuple[int, int]:
+    """После смены TOKEN_ENC_KEY: перешифровать пароли приложений новым ключом (как connections.rewrap_all)."""
+    done = unreadable = 0
+    for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None)).with_for_update()):
+        field = _aad_field(row.site_url, row.username)
+        try:
+            if crypto.needs_rewrap(row.app_password_enc, row.client_id, PROVIDER, field):
+                row.app_password_enc = crypto.encrypt(_decrypt(row), row.client_id, PROVIDER, field)
+                done += 1
+        except crypto.KeyUnavailable:
+            db.rollback()
+            raise
+        except crypto.CryptoError:
+            unreadable += 1
+    db.commit()
+    return done, unreadable

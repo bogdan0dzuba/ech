@@ -696,7 +696,38 @@ export interface SiteHealth {
   sources: HealthSource[];
 }
 
+/** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
+export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
+export interface WordPressAccess {
+  status: WordPressStatus;
+  /** https://хост[/путь], куда уходит пароль. */
+  site_url: string | null;
+  username: string | null;
+  /** У пользователя права «Редактор»: автоматическая сверка после сбоя связи. */
+  can_reconcile: boolean;
+  /** WordPress сам подтвердил, что это пароль приложения. */
+  app_password_confirmed: boolean;
+  /** Код причины при action_required или revoked. */
+  reason: string | null;
+  checked_at: string | null;
+  updated_at: string | null;
+}
+export interface WordPressInput {
+  username: string;
+  app_password: string;
+  /** Подкаталог, если WordPress стоит не в корне сайта, например /blog. */
+  path?: string;
+}
+
 export interface Api {
+  /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
+  getWordPressAccess(): Promise<WordPressAccess>;
+  /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
+  saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess>;
+  /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
+  checkWordPressAccess(): Promise<WordPressAccess>;
+  /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
+  disconnectWordPress(): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
   /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */

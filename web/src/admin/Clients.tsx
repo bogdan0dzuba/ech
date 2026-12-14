@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import BriefPublicPanel from "./BriefPublic";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 
@@ -22,6 +23,7 @@ export default function Clients() {
   const [pauseAsk, setPauseAsk] = useState<string | null>(null);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
+  const [briefFor, setBriefFor] = useState<{ id: string; name: string } | null>(null);
   async function setPause(id: string, pause: boolean) {
     setPauseBusy(id);
     setOpenError(null);
@@ -79,6 +81,7 @@ export default function Clients() {
                 <th>Яндекс</th>
                 <th>Публикации</th>
                 <th>Кабинет</th>
+                <th>Облачный бриф</th>
               </tr>
             </thead>
             <tbody>
@@ -135,6 +138,11 @@ export default function Clients() {
                         </button>
                       )}
                     </td>
+                    <td>
+                      <button className="btn sm" onClick={() => setBriefFor({ id: c.id, name: c.name })}>
+                        Открыть
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
@@ -142,6 +150,7 @@ export default function Clients() {
           </table>
         </div>
       )}
+      {briefFor && <BriefPublicPanel key={briefFor.id} clientId={briefFor.id} name={briefFor.name} onClose={() => setBriefFor(null)} />}
       <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>
           Назад

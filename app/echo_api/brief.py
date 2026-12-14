@@ -3,18 +3,24 @@
 Поля совпадают с BRIEF_FIELDS в web/src/api/types.ts и таблицей docs/ARCHITECTURE.md («Бриф клиента»).
 Контакты это персональные данные (152-ФЗ): только на сервере в России, в облачный бриф не уходят никогда.
 """
+import hashlib
 import re
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api.models import Brief, now
+from echo_api import pii
+from echo_api.models import Brief, Site, now
 
 FIELDS = (
     "company",
     "services",
     "price_note",
+    "experience",
+    "sources",
+    "topic",
     "audience",
     "regions",
     "competitors",
@@ -30,7 +36,8 @@ PII_FIELDS = frozenset({"contact_name", "contact_phone", "contact_email"})
 # Белый список для облачного брифа (Issue #16): новое поле по умолчанию НЕ уходит. Автопроверка свободного текста на ПДн
 # и просмотр владельцем остаются обязательными, это только первая ступень.
 CLOUD_FIELDS = frozenset(FIELDS) - PII_FIELDS
-LIMITS = {"company": 200, "contact_name": 200, "contact_phone": 50, "contact_email": 200, "price_note": 2000}
+LIMITS = {"company": 200, "contact_name": 200, "contact_phone": 50, "contact_email": 200, "price_note": 2000,
+          "topic": 1000}
 DEFAULT_LIMIT = 5000
 MAX_TOTAL = 40000
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -109,3 +116,127 @@ def view(row: Brief | None) -> dict:
     if row is None:
         return {"data": {}, "updated_at": None}
     return {"data": {k: v for k, v in row.data.items() if k in FIELDS}, "updated_at": row.updated_at.isoformat()}
+
+
+# ---------- облачный бриф (Issue #96, решение 20, docs/CONTENT-QUALITY.md раздел 9) ----------
+# Порядок и заголовки фиксированы: файл content/<клиент>/brief-public.md должен совпадать с text байт в байт,
+# тогда brief_sha карточки статьи (первые 12 знаков sha256 файла) сверяется с кабинетом.
+PUBLIC_SECTIONS = (
+    ("company", "Компания"),
+    ("services", "Услуги и товары"),
+    ("price_note", "Цены"),
+    ("experience", "Опыт компании"),
+    ("sources", "Разрешенные источники фактов"),
+    ("topic", "Тематика"),
+    ("audience", "Клиенты"),
+    ("regions", "Регионы"),
+    ("competitors", "Конкуренты"),
+    ("goal", "Цель"),
+    ("tone", "Тон текстов"),
+    ("banned_words", "Запретные слова и обещания"),
+    ("facts", "Факты и ограничения"),
+)
+REQUIRED = ("company", "services", "regions")
+assert {k for k, _ in PUBLIC_SECTIONS} == CLOUD_FIELDS
+SHA_LEN = 12
+
+
+def site_domain(db: Session, client_id) -> str | None:
+    """Домен сайта клиента (публичные данные) для строки `domain:` брифа. Нет сайта или адрес не разобрать: None."""
+    url = db.scalar(select(Site.url).where(Site.client_id == client_id))
+    if not url:
+        return None
+    try:
+        host = urlsplit(url if "//" in url else "//" + url).hostname
+    except ValueError:
+        return None
+    if not host or not re.fullmatch(r"[a-z0-9.-]+\.[a-z0-9-]{2,}", host):
+        return None
+    return host
+
+
+def public_text(data: dict, domain: str | None = None) -> str:
+    """Текст облачного брифа: только поля белого списка, детерминированно (одни данные дают одни байты)."""
+    lines = ["# Облачный бриф", ""]
+    if domain:
+        lines += [f"domain: {domain}", ""]
+    for key, title in PUBLIC_SECTIONS:
+        value = (data.get(key) or "").strip()
+        if value:
+            lines += [f"## {title}", "", value, ""]
+    return "\n".join(lines)
+
+
+def public_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:SHA_LEN]
+
+
+def cloud_findings(data: dict) -> list[dict]:
+    """Находки автопроверки ПДн по полям облачного брифа: [{field, kind}], без самих фрагментов."""
+    out = []
+    for key, _ in PUBLIC_SECTIONS:
+        for kind in pii.kinds(data.get(key) or ""):
+            out.append({"field": key, "kind": kind})
+    return out
+
+
+def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
+    """Что получит ИИ-автор. ready: заполнены обязательные поля и автопроверка ничего не нашла.
+    approved: владелец просмотрел именно эту версию (approved_sha совпадает с текущей)."""
+    row = row if row is not None else db.get(Brief, client_id)
+    data = row.data if row else {}
+    text = public_text(data, site_domain(db, client_id))
+    sha = public_sha(text)
+    findings = cloud_findings(data)
+    missing = [k for k in REQUIRED if not (data.get(k) or "").strip()]
+    return {
+        "text": text,
+        "sha": sha,
+        "findings": findings,
+        "missing": missing,
+        "ready": not findings and not missing,
+        "approved": bool(row and row.approved_sha and row.approved_sha == sha),
+        "approved_at": row.approved_at.isoformat() if row and row.approved_at and row.approved_sha == sha else None,
+        "exported_sha": row.exported_sha if row else None,
+        "exported_at": row.exported_at.isoformat() if row and row.exported_at else None,
+    }
+
+
+def _locked(db: Session, client_id) -> Brief:
+    row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update())
+    if row is None:
+        raise BriefError("no_brief")
+    return row
+
+
+def _check_ready(db: Session, row: Brief, sha: str) -> dict:
+    """Общая проверка для просмотра и выгрузки. Порядок кодов: версия устарела, пусто, найдены ПДн."""
+    state = public_state(db, row.client_id, row)
+    if not isinstance(sha, str) or sha != state["sha"]:
+        raise BriefError("stale")  # бриф изменился после того, как владелец его открыл
+    if state["missing"]:
+        raise BriefError("incomplete")
+    if state["findings"]:
+        raise BriefError("pii_found")
+    return state
+
+
+def approve_public(db: Session, client_id, user_id, sha: str) -> dict:
+    """Владелец просмотрел облачный бриф версии sha. Только версия без находок и с обязательными полями."""
+    row = _locked(db, client_id)
+    _check_ready(db, row, sha)
+    row.approved_sha, row.approved_at, row.approved_by = sha, now(), user_id
+    db.flush()
+    return public_state(db, client_id, row)
+
+
+def export_public(db: Session, client_id, sha: str) -> dict:
+    """Отдать текст облачного брифа для файла content/<клиент>/brief-public.md и записать дату выгрузки.
+    Только версия, которую владелец просмотрел (approved_sha совпадает) и которая снова прошла автопроверку."""
+    row = _locked(db, client_id)
+    state = _check_ready(db, row, sha)
+    if row.approved_sha != sha:
+        raise BriefError("not_approved")
+    row.exported_sha, row.exported_at = sha, now()
+    db.flush()
+    return {**public_state(db, client_id, row), "text": state["text"]}

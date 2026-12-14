@@ -12,7 +12,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import access
-from echo_api.admin_routes import Admin, require_admin, require_section
+from echo_api import brief as brief_svc
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, now
 from echo_api.publishing import content
@@ -132,3 +133,46 @@ def resume_publishing(client_id: str, admin: Admin = Depends(require_clients), d
     access.audit(db, admin.user, "client.resume", client.id)
     db.commit()
     return _view(_client(db, client_id))
+
+
+class BriefShaIn(BaseModel):
+    sha: StrictStr
+
+
+@router.get("/clients/{client_id}/brief-public")
+def brief_public(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Облачный бриф клиента для просмотра владельцем до первой выгрузки (решение 20, Issue #96)."""
+    client = _client(db, client_id)
+    return brief_svc.public_state(db, client.id)
+
+
+@router.post("/clients/{client_id}/brief-public/approve")
+def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super),
+                         db: Session = Depends(get_db)):
+    """Только владелец (super_admin). Просмотрено: версия с хешем sha.
+    Правка облачного поля делает просмотр недействительным."""
+    client = _client(db, client_id)
+    try:
+        state = brief_svc.approve_public(db, client.id, admin.user.id, body.sha)
+    except brief_svc.BriefError as e:
+        db.rollback()
+        raise HTTPException(409 if e.code != "no_brief" else 404, e.code) from None
+    access.audit(db, admin.user, "brief.approve", client.id, sha=body.sha)
+    db.commit()
+    return state
+
+
+@router.post("/clients/{client_id}/brief-public/export")
+def brief_public_export(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super),
+                        db: Session = Depends(get_db)):
+    """Только владелец (super_admin). Отдать текст для файла
+    content/<клиент>/brief-public.md и записать дату выгрузки (только просмотренная версия)."""
+    client = _client(db, client_id)
+    try:
+        state = brief_svc.export_public(db, client.id, body.sha)
+    except brief_svc.BriefError as e:
+        db.rollback()
+        raise HTTPException(409 if e.code != "no_brief" else 404, e.code) from None
+    access.audit(db, admin.user, "brief.export", client.id, sha=body.sha)
+    db.commit()
+    return state

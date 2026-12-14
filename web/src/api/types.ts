@@ -117,6 +117,9 @@ export const BRIEF_FIELDS = [
   "company",
   "services",
   "price_note",
+  "experience",
+  "sources",
+  "topic",
   "audience",
   "regions",
   "competitors",
@@ -133,6 +136,24 @@ export type BriefData = Partial<Record<BriefField, string>>;
 export interface Brief {
   data: BriefData;
   updated_at: string | null;
+}
+
+/** Облачный бриф (Issue #96): что прочтет ИИ-автор. sha это brief_sha карточки статьи (первые 12 знаков sha256 текста).
+ * findings: находки автопроверки ПДн по полям, без самих фрагментов; ready: обязательные поля есть и находок нет. */
+export interface BriefPublicFinding {
+  field: BriefField;
+  kind: string;
+}
+export interface BriefPublic {
+  text: string;
+  sha: string;
+  findings: BriefPublicFinding[];
+  missing: BriefField[];
+  ready: boolean;
+  approved: boolean;
+  approved_at: string | null;
+  exported_sha: string | null;
+  exported_at: string | null;
 }
 
 /** Статусы статьи: docs/ARCHITECTURE.md. */
@@ -738,6 +759,8 @@ export interface Api {
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;
+  /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
+  getBriefPublic(): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
@@ -807,6 +830,12 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
+  /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
+  getClientBriefPublic(clientId: string): Promise<BriefPublic>;
+  /** POST .../brief-public/approve (только super_admin): версия с хешем sha просмотрена. 409: stale, incomplete, pii_found. */
+  approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
+  /** POST .../brief-public/export (только super_admin): текст для content/<клиент>/brief-public.md, дата выгрузки записывается. */
+  exportClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */

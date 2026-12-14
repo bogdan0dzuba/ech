@@ -125,7 +125,8 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
               ("/api/admin/clients", "GET"),
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
-              ("/api/admin/clients/{client_id}/publishing/resume", "POST")}
+              ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
+              ("/api/admin/clients/{client_id}/brief-public", "GET")}  # облачный бриф для просмотра (Issue #96)
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
@@ -145,6 +146,8 @@ SUPER_ONLY = {
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
     ("/api/admin/audit-consent", "PUT"), ("/api/admin/audit-consent/off", "POST"),  # сбор контактов (Issue #202)
+    ("/api/admin/clients/{client_id}/brief-public/approve", "POST"),  # просмотр и выгрузка облачного брифа:
+    ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),

@@ -37,6 +37,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type BriefField,
+  type BriefPublic,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -195,6 +197,27 @@ const hintOf = (key: string) => (key.length >= 20 ? `…${key.slice(-4)}` : "");
 
 const NOW = "2026-12-08T12:00:00Z";
 const scopes = ["login:info", "metrika:read", "webmaster:hostinfo"];
+
+// Облачный бриф в демо: тот же порядок и заголовки, что в app/echo_api/brief.py (PUBLIC_SECTIONS); хеш условный.
+const DEMO_BRIEF: BriefData = { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" };
+const DEMO_SECTIONS: [BriefField, string][] = [
+  ["company", "Компания"], ["services", "Услуги и товары"], ["price_note", "Цены"], ["experience", "Опыт компании"],
+  ["sources", "Разрешенные источники фактов"], ["topic", "Тематика"], ["audience", "Клиенты"], ["regions", "Регионы"],
+  ["competitors", "Конкуренты"], ["goal", "Цель"], ["tone", "Тон текстов"], ["banned_words", "Запретные слова и обещания"],
+  ["facts", "Факты и ограничения"],
+];
+let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
+  approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
+};
+function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
+  let text = "# Облачный бриф\n\n";
+  for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  const sha = h.toString(16).padStart(8, "0") + "0000";
+  const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
+  return { text: text.trimEnd() + "\n", sha, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === sha, approved_at: meta.approved_sha === sha ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at };
+}
 
 function articles(): ArticleDetail[] {
   const mk = (id: string, slug: string, title: string, status: ArticleDetail["status"], publish_at: string | null, extra: Partial<ArticleDetail> = {}): ArticleDetail => ({
@@ -790,6 +813,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return state.brief;
     },
+    async getBriefPublic() {
+      need();
+      await delay(150);
+      return demoBriefPublic(state.brief.data);
+    },
     async listArticles() {
       need();
       await delay(200);
@@ -1076,6 +1104,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
+    },
+    // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
+    async getClientBriefPublic(): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async approveClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async exportClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

@@ -1,0 +1,261 @@
+"""Облачный бриф (Issue #96): поля опыта, источников и тематики, текст и хеш, автопроверка ПДн, просмотр и выгрузка."""
+import ast
+import hashlib
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select
+
+from echo_api import brief as brief_svc
+from echo_api import pii
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import Brief, PlatformAuditLog
+
+H = {"Origin": ORIGIN}
+FULL = {"company": "ВентПром", "services": "Монтаж вентиляции", "regions": "Челябинск"}
+
+
+def put(web, data):
+    r = web.put("/api/brief", json={"data": data}, headers=H)
+    assert r.status_code == 200, r.text
+    return r
+
+
+def pub(web):
+    return web.get("/api/brief/public").json()
+
+
+def admin_and_client(web, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    return web, petr, petr.get("/api/me").json()["client"]["id"]
+
+
+# ---------- автопроверка ПДн ----------
+
+@pytest.mark.parametrize("text,kind", [
+    ("пишите на ivan@firma.ru", "email"),
+    ("звоните +7 (912) 345-67-89", "телефон"),
+    ("8 912 345 67 89", "телефон"),
+    ("ИНН 7701234567", "ИНН"),
+    ("СНИЛС 112-233-445 95", "СНИЛС"),
+    ("паспорт 45 12 123456", "паспорт"),
+    ("офис на ул. Ленина, д. 5", "адрес"),
+    ("основатель Иван Петрович Сидоров", "ФИО"),
+    ("директор Сидоров И. И.", "ФИО"),
+    ("И.И. Сидоров руководит", "ФИО"),
+    ("Меня зовут Олег", "ФИО"),
+    ("Опыт: Мария Орлова открыла компанию в 2015", "ФИО"),
+    ("Опыт: в 2015 году у нас работал Сергей Иванов", "ФИО"),
+    ("ivan​@firma.ru", "email"),  # невидимый знак внутри
+    ("＋７ ９１２ ３４５ ６７ ８９", "телефон"),  # «широкие» знаки приводятся к обычным
+])
+def test_pii_kinds_found(text, kind):
+    assert kind in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Монтаж вентиляции для складов и цехов",
+    "Работаем с 2010 года, выполнили 120 объектов",
+    "Гарантия 5 лет, сроки 10-14 дней, цена от 7 500 руб за точку",
+    "Сертификат ISO 9001, лицензия МЧС",
+    "Роман с вентиляцией у нас давний",
+])
+def test_pii_ordinary_text_clean(text):
+    assert pii.kinds(text) == []
+
+
+def test_pii_rules_match_article_checker():
+    """Шаблоны шести первых правил те же, что в проверке статей в CI: расхождение это дыра в одной из проверок."""
+    path = Path(__file__).resolve().parents[2] / "scripts/check_articles.py"
+    if not path.exists():
+        pytest.skip("нет каталога scripts (сборка только приложения)")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    patterns = {}  # имя переменной -> текст шаблона (модуль не импортируем: у него свои зависимости)
+    for node in tree.body:
+        call = node.value if isinstance(node, ast.Assign) else None
+        is_compile = isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "compile"
+        if is_compile and isinstance(call.args[0], ast.Constant):
+            patterns[node.targets[0].id] = ast.literal_eval(call.args[0])
+    mine = {name: rx.pattern for name, rx in pii.RULES[:6]}
+    names = {"email": "EMAIL_RE", "телефон": "PHONE_RE", "ИНН": "INN_RE", "СНИЛС": "SNILS_RE", "паспорт": "PASSPORT_RE",
+             "адрес": "ADDRESS_RE"}
+    theirs = {k: patterns[v] for k, v in names.items()}
+    assert mine == theirs
+
+
+# ---------- текст и хеш ----------
+
+def test_public_text_has_only_cloud_fields_and_is_deterministic():
+    data = {**FULL, "contact_name": "Иван", "contact_phone": "+7 912 000 00 00", "contact_email": "a@b.ru",
+            "experience": "Работаем с 2010 года", "price_note": "Монтаж от 7 500 руб", "unknown": "x"}
+    text = brief_svc.public_text(data, "ventprom.ru")
+    assert text == brief_svc.public_text(dict(reversed(list(data.items()))), "ventprom.ru")
+    assert "Иван" not in text and "a@b.ru" not in text and "unknown" not in text and "+7 912" not in text
+    assert text.startswith("# Облачный бриф\n\ndomain: ventprom.ru\n\n## Компания\n\nВентПром\n")
+    assert "## Опыт компании\n\nРаботаем с 2010 года\n" in text and "## Цены\n\nМонтаж от 7 500 руб\n" in text
+    assert text.endswith("\n") and not text.endswith("\n\n")
+
+
+def test_sha_is_first_12_of_sha256_and_ignores_contacts():
+    a = brief_svc.public_text(FULL)
+    b = brief_svc.public_text({**FULL, "contact_phone": "+7 912 000 00 00"})
+    assert a == b and brief_svc.public_sha(a) == hashlib.sha256(a.encode()).hexdigest()[:12]
+    assert brief_svc.public_sha(brief_svc.public_text({**FULL, "experience": "Опыт 5 лет"})) != brief_svc.public_sha(a)
+
+
+def test_new_fields_saved_and_limited(web, db, gw):
+    sign_in(web)
+    r = put(web, {"experience": "Работаем с 2010 года", "sources": "Свой сайт, ГОСТ 12.3", "topic": "вентиляция"})
+    assert r.json()["data"]["sources"] == "Свой сайт, ГОСТ 12.3"
+    r = web.put("/api/brief", json={"data": {"topic": "я" * 1001}}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "too_long"}
+
+
+# ---------- клиентский просмотр ----------
+
+def test_client_sees_public_view(web, db, gw):
+    sign_in(web)
+    empty = pub(web)
+    assert empty["ready"] is False and empty["missing"] == ["company", "services", "regions"] and not empty["approved"]
+    put(web, {**FULL, "contact_phone": "+7 912 000 00 00", "experience": "Работаем с 2010 года"})
+    v = pub(web)
+    assert v["ready"] and v["findings"] == [] and "+7 912" not in v["text"] and "ВентПром" in v["text"]
+    assert v["sha"] == brief_svc.public_sha(v["text"]) and v["exported_at"] is None and v["approved"] is False
+
+
+def test_findings_per_field_without_fragments(web, db, gw):
+    sign_in(web)
+    put(web, {**FULL, "experience": "Основатель Иван Петрович Сидоров, тел +7 912 345-67-89"})
+    v = pub(web)
+    assert v["ready"] is False
+    assert {(f["field"], f["kind"]) for f in v["findings"]} == {("experience", "ФИО"), ("experience", "телефон")}
+    assert all(set(f) == {"field", "kind"} for f in v["findings"])
+
+
+def test_public_view_needs_login(web, db, gw):
+    assert web.get("/api/brief/public").status_code == 401
+
+
+def test_public_briefs_are_isolated(web, db, gw):
+    sign_in(web)
+    put(web, {**FULL, "experience": "Секрет клиента А"})
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    v = pub(other)
+    assert "Секрет клиента А" not in v["text"] and "ВентПром" not in v["text"] and v["missing"]
+    r = other.post("/api/admin/clients/x/brief-public/export", json={"sha": v["sha"]}, headers=H)
+    assert r.status_code == 403
+
+
+def test_domain_from_site(web, db, gw):
+    sign_in(web)
+    put(web, FULL)
+    assert "domain:" not in pub(web)["text"]
+    cid = web.get("/api/me").json()["client"]["id"]
+    from echo_api.models import Site
+    db.add(Site(client_id=cid, url="https://Ventprom.RU/catalog?x=1", engine="unknown"))
+    db.commit()
+    assert "domain: ventprom.ru\n" in pub(web)["text"]
+
+
+# ---------- просмотр владельцем и выгрузка ----------
+
+def url(cid, action=""):
+    return f"/api/admin/clients/{cid}/brief-public{action}"
+
+
+def test_approve_then_export_flow(web, db, gw, monkeypatch):
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    put(petr, {**FULL, "experience": "Работаем с 2010 года"})
+    v = admin.get(url(cid)).json()
+    assert v["ready"] and v["approved"] is False and v["exported_at"] is None
+    # без просмотра выгрузки нет
+    assert admin.post(url(cid, "/export"), json={"sha": v["sha"]}, headers=H).json() == {"error": "not_approved"}
+    a = admin.post(url(cid, "/approve"), json={"sha": v["sha"]}, headers=H)
+    assert a.status_code == 200 and a.json()["approved"] is True and a.json()["approved_at"]
+    e = admin.post(url(cid, "/export"), json={"sha": v["sha"]}, headers=H).json()
+    assert e["text"] == v["text"] and e["exported_sha"] == v["sha"] and e["exported_at"]
+    assert hashlib.sha256(e["text"].encode()).hexdigest()[:12] == e["sha"]
+    db.expire_all()
+    row = db.get(Brief, cid)
+    assert row.exported_sha == v["sha"] and row.approved_by is not None
+    acts = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail).where(
+        PlatformAuditLog.action.like("brief.%")).order_by(PlatformAuditLog.id)).all()
+    assert [a for a, _ in acts] == ["brief.approve", "brief.export"] and "Работаем" not in str(acts)
+
+
+def test_edit_after_approval_invalidates(web, db, gw, monkeypatch):
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    put(petr, FULL)
+    sha = admin.get(url(cid)).json()["sha"]
+    admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H)
+    put(petr, {"experience": "Новый текст после просмотра"})  # клиент дописал
+    v = admin.get(url(cid)).json()
+    assert v["approved"] is False and v["sha"] != sha
+    assert admin.post(url(cid, "/export"), json={"sha": sha}, headers=H).json() == {"error": "stale"}
+    assert admin.post(url(cid, "/export"), json={"sha": v["sha"]}, headers=H).json() == {"error": "not_approved"}
+    # контакт на хеш не влияет: просмотр остается в силе
+    admin.post(url(cid, "/approve"), json={"sha": v["sha"]}, headers=H)
+    put(petr, {"contact_phone": "+7 912 000 00 00"})
+    assert admin.get(url(cid)).json()["approved"] is True
+
+
+def test_pii_and_incomplete_block_approve_and_export(web, db, gw, monkeypatch):
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    assert admin.post(url(cid, "/approve"), json={"sha": "0" * 12}, headers=H).status_code == 404  # брифа нет
+    put(petr, {"company": "ВентПром"})
+    sha = admin.get(url(cid)).json()["sha"]
+    assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).json() == {"error": "incomplete"}
+    put(petr, {**FULL, "experience": "Директор Иван Иванович Сидоров"})
+    sha = admin.get(url(cid)).json()["sha"]
+    assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).json() == {"error": "pii_found"}
+    # даже если владелец когда-то просмотрел чистую версию, новая находка выгрузку не откроет
+    put(petr, {"experience": "Работаем с 2010 года"})
+    good = admin.get(url(cid)).json()["sha"]
+    admin.post(url(cid, "/approve"), json={"sha": good}, headers=H)
+    row = db.get(Brief, cid)
+    row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}  # правка мимо API, хеш уже другой
+    db.commit()
+    assert admin.post(url(cid, "/export"), json={"sha": good}, headers=H).json() == {"error": "stale"}
+    new = admin.get(url(cid)).json()
+    assert admin.post(url(cid, "/export"), json={"sha": new["sha"]}, headers=H).json() == {"error": "pii_found"}
+    db.expire_all()
+    assert db.get(Brief, cid).exported_at is None
+
+
+def test_approve_and_export_are_owner_only(web, db, gw, monkeypatch):
+    from sqlalchemy import text
+
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    put(petr, FULL)
+    sha = admin.get(url(cid)).json()["sha"]
+    gw.info = y.YandexUser("5005", "olga", "Ольга")
+    staff = TestClient(app, follow_redirects=False)
+    sign_in(staff, "code-4")
+    db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = '5005'"))
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) SELECT id, 'clients', now() FROM app_user "
+                    "WHERE yandex_uid = '5005'"))
+    db.commit()
+    assert staff.get(url(cid)).status_code == 200  # смотреть админу с разделом «Клиенты» можно
+    for action in ("/approve", "/export"):
+        r = staff.post(url(cid, action), json={"sha": sha}, headers=H)
+        assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+
+
+def test_admin_endpoints_need_admin_and_validate(web, db, gw, monkeypatch):
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    put(petr, FULL)
+    for method, path, body in (("get", url(cid), None), ("post", url(cid, "/approve"), {"sha": "x"}),
+                               ("post", url(cid, "/export"), {"sha": "x"})):
+        r = getattr(petr, method)(path, **({"json": body, "headers": H} if body else {}))
+        assert r.status_code == 403, (method, path)  # клиент чужие бриф не видит и не выгружает
+    assert admin.post(url(cid, "/approve"), json={"sha": 5}, headers=H).status_code == 422
+    assert admin.get(url("not-a-uuid")).status_code == 404

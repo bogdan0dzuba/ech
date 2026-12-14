@@ -1,5 +1,6 @@
 import {
   ApiRequestError,
+  BRIEF_FIELDS,
   type ApiErrorData,
   type AdminGrantResult,
   type AdminInvite,
@@ -51,6 +52,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type BriefField,
+  type BriefPublic,
   type DiscoverResponse,
   type AuthMethods,
   type EmailCodeSent,
@@ -168,6 +171,28 @@ const reqId = (v: unknown): string => {
   if (typeof v !== "string" && typeof v !== "number") throw new ApiRequestError("bad_response", 502);
   return String(v);
 };
+
+export function normalizeBriefPublic(raw: unknown): BriefPublic {
+  const r = asObj(raw);
+  if (typeof r.text !== "string" || typeof r.sha !== "string") throw new ApiRequestError("bad_response", 502);
+  const known = (v: unknown): v is BriefField => typeof v === "string" && (BRIEF_FIELDS as readonly string[]).includes(v);
+  return {
+    text: r.text,
+    sha: r.sha,
+    findings: Array.isArray(r.findings)
+      ? r.findings.flatMap((f) => {
+          const o = f && typeof f === "object" ? (f as Record<string, unknown>) : {};
+          return known(o.field) ? [{ field: o.field, kind: str(o.kind) }] : [];
+        })
+      : [],
+    missing: Array.isArray(r.missing) ? r.missing.filter(known) : [],
+    ready: r.ready === true,
+    approved: r.approved === true,
+    approved_at: strOrNull(r.approved_at),
+    exported_sha: strOrNull(r.exported_sha),
+    exported_at: strOrNull(r.exported_at),
+  };
+}
 
 export function normalizeAdminUser(raw: unknown): AdminUser {
   const r = asObj(raw);
@@ -704,6 +729,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
+    getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
@@ -784,6 +810,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientBriefPublic: async (clientId: string) =>
+      normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
+    approveClientBriefPublic: async (clientId: string, sha: string) =>
+      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/approve`, { sha })),
+    exportClientBriefPublic: async (clientId: string, sha: string) =>
+      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/export`, { sha })),
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),

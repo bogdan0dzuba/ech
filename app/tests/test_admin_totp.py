@@ -385,7 +385,7 @@ def test_deletion_request_needs_fresh_code(owner, db, monkeypatch):
     later(monkeypatch, 30)
     assert owner.post("/api/account/totp/verify", json={"code": code_now(secret)}, headers=H).status_code == 200
     r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=H)
-    assert r.json().get("error") != "reauth_required", r.text
+    assert r.status_code == 201, r.text
 
 
 # ---- смена приложения, сброс суперадмином, снятие роли -------------------------------------------------------------

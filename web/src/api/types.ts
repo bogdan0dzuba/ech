@@ -1111,7 +1111,7 @@ export interface Api {
   logoutAll(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
-  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут). Данные не удаляются. */
+  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
   withdrawDeletion(): Promise<DeletionState>;

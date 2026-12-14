@@ -82,6 +82,14 @@ export function CodeForm({ submit, label = "Код из приложения", b
   );
 }
 
+/** Ошибка действия: при 403 reauth_required (текст REAUTH_TEXT) вместо красной плашки поле ввода кода; после верного
+ * кода ошибка снимается и действие можно повторить. */
+export function ActionError({ error, onReauthDone }: { error: string | null; onReauthDone: () => void }) {
+  if (!error) return null;
+  if (error === REAUTH_TEXT) return <TotpReauth onDone={onReauthDone} />;
+  return <Banner kind="crit">{error}</Banner>;
+}
+
 /** Плашка «подтвердите кодом» вместо «Войти заново»: ввод кода открывает окно изменений на 10 минут. */
 export function TotpReauth({ onDone, text = REAUTH_TEXT }: { onDone: () => void; text?: string }) {
   const api = useApi();

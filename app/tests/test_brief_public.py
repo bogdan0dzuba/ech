@@ -472,3 +472,28 @@ def test_obfuscated_email_found(text):
 
 def test_mongolian_variation_selector_removed():
     assert pii.strip_invisible("a\u180fb") == "ab"
+
+
+# ---------- дельта-приемка PR 311 (e74fe07) ----------
+
+@pytest.mark.parametrize("text", [
+    "Директор Ceргей Смирнов", "Мастер Mapия Смирнова", "Мастер MAРИЯ Смирнова",  # два и больше двойника подряд
+    "Ниᴋолай", "Аʜна", "Арᴛем",  # малые прописные латинские
+    "Ꭺнна", "Ⲟльга", "Օльга", "Οльга",  # чероки, коптский, армянский, греческий
+    "Aнна", "Ольгa", "Пeтр",
+])
+def test_lookalike_runs_found(text):
+    assert "смешение букв" in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", [
+    "ЭкоLife", "ТехноPro", "СRM", "SEOшник", "CRMке", "PHPшник", "Hotelье", "ТехноX",  # бренды и жаргон
+    "резистор 10 кΩ", "толщина 5 µм",  # знаки Ома и микро (после NFKC они греческие)
+])
+def test_brands_and_units_not_mixed_alphabet(text):
+    assert "смешение букв" not in pii.kinds(text)
+
+
+@pytest.mark.parametrize("text", ["ivan@mail dot ru", "ivan@mail[dot]ru", "ivan@mail。ru", "ivan @ mail.ru"])
+def test_email_with_at_sign_and_word_dots(text):
+    assert pii.kinds(text) == ["email"]

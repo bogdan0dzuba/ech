@@ -52,15 +52,44 @@ PHONE_LOOSE_RE = re.compile(r"(?<![\w.])(?:(?:\+7|8)[\s\-.]*)?\(?\d{3}\)?[\s\-.]
 # «ИП Иванов Иван»: ФИО предпринимателя это ПДн (docs/ARCHITECTURE.md), ловится и там, где имена из словаря не ищем.
 SOLE_TRADER_RE = re.compile(rf"\b(?:ИП|индивидуальный предприниматель)[ \t]+{_CAP}[ \t]+{_CAP}\b")
 INN_LOOSE_RE = re.compile(r"\bинн\b[\s:№]*(?:\d[ \t]*){10,12}", re.IGNORECASE)
-# Латинская буква, похожая на русскую, на стыке с русскими буквами («Пeтр», «Aнна», «Ольгa» с латинскими e, A, a), и
-# любая греческая буква рядом с русской («Οльга» с омикроном): так обходят словарь имен. Латинская буква, у которой
-# с одной стороны русская буква, а с другой латинская, не находка: бренды «ЭкоLife», «ТехноPro», «СRM» проходят.
-_CYR = "А-Яа-яЁё"
-_LOOK = "ABCEHKMOPTXYaceopxy"
-_GREEK = "\u0370-\u03ff\u1f00-\u1fff"
-MIXED_ALPHABET_RE = re.compile(
-    rf"(?<=[{_CYR}])[{_LOOK}](?![A-Za-z])|(?<![A-Za-z])[{_LOOK}](?=[{_CYR}])|(?<=[{_CYR}])[{_GREEK}]|[{_GREEK}](?=[{_CYR}])"
-)
+# Смешение букв: в слове с русскими буквами есть отрезок не русских букв, целиком состоящий из двойников (латинские
+# A B C E H K M O P T X Y a c e o p x y) или из букв вне ASCII (греческие, малые прописные латинские ᴋ ʜ ᴛ, чероки,
+# коптские, армянские): «Aнна», «Ceргей», «Mapия», «Ольгa», «Ниᴋолай», «Οльга». Так обходят словарь имен.
+# Не находка: отрезок с буквой, не похожей на русскую («ЭкоLife», «СRM», «SEOшник»), прописная аббревиатура из двух и
+# более ASCII-букв перед строчной русской частью («PHPшник»), одна прописная ASCII-буква в конце слова после строчной
+# русской («ТехноX»), знаки единиц Ω и µ («10 кΩ», «5 µм»). Проверка идет по тексту до NFKC (Ω и µ там еще не
+# греческие).
+MIXED_ALPHABET_RE = None  # правило не регулярное: см. mixed_alphabet()
+_CYR_LETTER = re.compile(r"[А-Яа-яЁё]")
+_WORD = re.compile(r"[^\W\d_]+")
+_RUNS = re.compile(r"[А-Яа-яЁё]+|[^А-Яа-яЁё]+")
+_LOOK = frozenset("ABCEHKMOPTXYaceopxy")
+_UNIT_SIGNS = frozenset("\u2126\u03a9\u00b5\u03bc")
+
+
+def _confusable(run: str) -> bool:
+    return all(ch in _LOOK or (ord(ch) > 127 and ch not in _UNIT_SIGNS) for ch in run)
+
+
+def mixed_alphabet(text: str) -> bool:
+    for m in _WORD.finditer(text):
+        word = m.group(0)
+        if not _CYR_LETTER.search(word):
+            continue
+        runs = _RUNS.findall(word)
+        for i, run in enumerate(runs):
+            if _CYR_LETTER.match(run) or not _confusable(run):
+                continue
+            prev_run = runs[i - 1] if i > 0 else ""
+            next_run = runs[i + 1] if i + 1 < len(runs) else ""
+            if run.isascii() and run.isupper():
+                if len(run) >= 2 and next_run.islower():  # «PHPшник»
+                    continue
+                if len(run) == 1 and not next_run and prev_run[-1:].islower():  # «ТехноX»
+                    continue
+            return True
+    return False
+
 
 RULES = (
     ("email", EMAIL_RE),
@@ -114,7 +143,6 @@ def normalize(text: str) -> str:
 
 _AT = re.compile(r"@|\(at\)|\[at\]|\{at\}|собака|\bat\b", re.IGNORECASE)
 _LOCAL = re.compile(r"[\w.+-]")
-_DOMAIN_STRICT = re.compile(r"[\w-]{1,63}(?:[.\u3002][\w-]{1,63}){1,6}")
 _DOT_WORDS = r"\(dot\)|\[dot\]|\{dot\}|\bdot\b|точка"
 _DOMAIN_WORDY = re.compile(
     rf"[\w-]{{1,63}}(?:(?:[.\u3002]|[ \t]*(?:{_DOT_WORDS})[ \t]*)[\w-]{{1,63}}){{1,6}}", re.IGNORECASE
@@ -135,10 +163,7 @@ def has_email(text: str) -> bool:
         j = m.end()
         while j < len(text) and text[j] in " \t" and j - m.end() < 3:
             j += 1
-        if m.group(0) == "@":
-            if _DOMAIN_STRICT.match(text, j):
-                return True
-        elif _DOMAIN_WORDY.match(text, j):
+        if _DOMAIN_WORDY.match(text, j):
             return True
     return False
 
@@ -151,11 +176,16 @@ def kinds(text: str, *, names: bool = True) -> list[str]:
 
     names=False: не искать имя из словаря рядом со словом с заглавной буквы (NAME_RE). Для полей, где обычно названия
     компаний и городов («Салон Анна», «Город Владимир»): отчество, инициалы и «меня зовут» там ищутся по-прежнему."""
+    raw = strip_invisible(text)
     text = "".join(ch for ch in normalize(text) if unicodedata.category(ch) != "Mn")  # лишние ударения рвут имя
     caps = _ALL_CAPS.sub(lambda m: m.group(0).capitalize(), text)  # «ИВАН ПЕТРОВ» читается как «Иван Петров»
     out: list[str] = []
     for kind, rx in RULES:
         if kind in out or (rx is NAME_RE and not names):
+            continue
+        if rx is MIXED_ALPHABET_RE:  # правило не регулярное, идет по тексту до NFKC
+            if mixed_alphabet(raw):
+                out.append(kind)
             continue
         if rx is EMAIL_RE:  # квадратичный шаблон проверки статей заменен линейным разбором (там 5000 знаков не бывает)
             if has_email(text):

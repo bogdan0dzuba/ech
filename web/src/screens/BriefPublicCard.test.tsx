@@ -42,7 +42,7 @@ describe("облачный бриф: слова для клиента", () => {
 describe("облачный бриф: смешение букв", () => {
   it("свой текст, без совета «в контакты»", () => {
     const p = briefPublicProblems({ findings: [{ field: "company", kind: "смешение букв" }], missing: [] });
-    expect(p[0]).toContain("смешаны с латинскими");
+    expect(p[0]).toContain("другого алфавита");
     expect(p[0]).not.toContain("Контакт для связи");
   });
 });

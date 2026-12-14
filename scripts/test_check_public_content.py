@@ -68,6 +68,12 @@ class Names(unittest.TestCase):
                   "pilot/out/report.md"]:
             self.assertTrue(bad(p), p)
 
+    def test_known_docs_exact_path_only(self):
+        self.assertFalse(bad("docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md"))
+        for p in ["docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md.bak", "docs/ARCHITECTURE-AUDIT-BRIEF.md",
+                  "x/docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md", "docs/reviews/architecture-audit-brief.md"]:
+            self.assertTrue(bad(p), p)
+
     def test_nfd_form_does_not_bypass(self):
         import unicodedata
         self.assertTrue(bad(unicodedata.normalize("NFD", "x/прайс-acme.md")))

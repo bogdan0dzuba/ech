@@ -59,6 +59,12 @@ GENERATED_DIR_RE = re.compile(r"(^|/)(pilot-out|pilot/out)/", re.IGNORECASE)
 # пути: docs/clients/acme/tests/fixtures/ это не фикстура). Новый корень добавляется сюда в PR с тестами.
 FIXTURE_RE = re.compile(r"^(app/tests|site/test|scripts/tests|tests)/fixtures/|^web/src/__fixtures__/")
 LINK_MODES = {"120000": "символическая ссылка", "160000": "подмодуль"}
+# Точные пути документов проекта, чье имя похоже на бриф клиента, но переименовать их нельзя. Каждый с причиной,
+# добавление только PR-ом с независимой проверкой (это дыра в границе, а не удобство).
+KNOWN_DOCS = {
+    # ТЗ внешнего архитектурного аудита (Issue #309, PR #310): путь назван в промпте аудитора, «brief» значит «задание»
+    "docs/reviews/ARCHITECTURE-AUDIT-BRIEF.md",
+}
 
 HINT = "содержимое внешних клиентов только в закрытом репозитории (решение 85, docs/CONTENT-REPO.md)"
 
@@ -83,7 +89,7 @@ def check_path(p: str, mode: str = "100644") -> list[str]:
         return out
     if mode in LINK_MODES:  # ссылки и подмодули вне content/ имен не проверяем: это код (node_modules и т.п. не в индексе)
         return out
-    if FIXTURE_RE.search(p):
+    if FIXTURE_RE.search(p) or (p in KNOWN_DOCS and mode not in LINK_MODES):
         return out
     if CLIENT_NAME_RE.search(p) and not CODE_EXT_RE.search(p):
         out.append(f"{p}: имя похоже на бриф, цены, план или страницы клиента, а файл вне content/<публичный клиент>/; "

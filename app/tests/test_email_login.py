@@ -827,3 +827,66 @@ def test_account_with_linked_telegram_chat_is_not_dropped_on_merge(web, box, db)
     r = link_verify(web, box.code("ivan@mail.ru"))
     assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
     assert count(db, Client) == 2
+
+
+def _merge_with_other_client(web, box, db, prepare):
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    other_client = db.scalar(select(Membership.client_id))
+    prepare(other_client)
+    db.commit()
+    sign_in(web)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id).where(Membership.client_id != other_client)),
+                url="https://ivan.ru", engine="other"))
+    db.commit()
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    return link_verify(web, box.code("ivan@mail.ru"))
+
+
+def test_account_with_status_is_not_dropped_on_merge(web, box, db):
+    """Статус аккаунта задал админ (Issue #93): клиент не пустой, при слиянии не удаляется."""
+    from sqlalchemy import update
+    r = _merge_with_other_client(web, box, db, lambda cid: db.execute(
+        update(Client).where(Client.id == cid).values(status="trial")))
+    assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
+    assert count(db, Client) == 2
+
+
+def test_account_with_payment_is_not_dropped_on_merge(web, box, db):
+    """Оплата клиента (Issue #93) удалить клиента не дает: слияние отказывает, данные целы."""
+    from datetime import date
+
+    from sqlalchemy import text
+
+    from echo_api.finance.models import ClientPayment
+    r = _merge_with_other_client(web, box, db, lambda cid: db.add(ClientPayment(
+        client_id=cid, amount_minor=100000, paid_on=date(2026, 12, 1), period_from=date(2026, 12, 1),
+        period_to=date(2027, 2, 28))))
+    assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
+    assert count(db, Client) == 2
+    db.execute(text("TRUNCATE finance.client_payment"))
+    db.commit()
+
+
+def test_empty_current_account_merges_into_paid_one(web, box, db):
+    """Текущий аккаунт пустой, у второго только оплата: удаляется пустой текущий, клиент с оплатой остается."""
+    from datetime import date
+
+    from sqlalchemy import text
+
+    from echo_api.finance.models import ClientPayment
+    other = TestClient(app, follow_redirects=False)
+    email_login(other, box, "ivan@mail.ru")
+    paid = db.scalar(select(Membership.client_id))
+    db.add(ClientPayment(client_id=paid, amount_minor=100000, paid_on=date(2026, 12, 1), period_from=date(2026, 12, 1),
+                         period_to=date(2027, 2, 28)))
+    db.commit()
+    sign_in(web)
+    age(db, 61)
+    link_email(web, "ivan@mail.ru")
+    r = link_verify(web, box.code("ivan@mail.ru"))
+    assert r.status_code == 200, r.text
+    assert count(db, Client) == 1 and db.scalar(select(Client.id)) == paid
+    db.execute(text("TRUNCATE finance.client_payment"))
+    db.commit()

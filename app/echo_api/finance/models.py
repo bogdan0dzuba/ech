@@ -175,5 +175,48 @@ class FinBalanceCheck(Base):
         return _whole_minor(value)
 
 
-FINANCE_TABLES = ("fin_account", "fin_balance_check", "fin_category", "fin_counterparty_rule", "fin_import",
-                  "fin_transaction")
+class ClientPayment(Base):
+    """Оплата клиента за период, ручной ввод (docs/ADMIN.md, раздел 4а; Issue #93).
+
+    Описывает, за какой период клиент заплатил; в ДДС и «Приходы по клиентам» не входит (они считаются только по
+    fin_transaction). Удаления нет: ошибочная запись аннулируется (voided_at, причина) и вносится новая. Связь с
+    операцией выписки один к одному среди действующих записей; аннулированная сохраняет ссылку для истории."""
+
+    __tablename__ = "client_payment"
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="ck_client_payment_amount"),
+        CheckConstraint(CURRENCY_CHECK, name="ck_client_payment_currency"),
+        CheckConstraint("period_to >= period_from", name="ck_client_payment_period"),
+        CheckConstraint("(voided_at IS NULL) = (void_reason IS NULL)", name="ck_client_payment_void"),
+        Index("ix_client_payment_client", "client_id", "period_from"),
+        Index("ux_client_payment_transaction", "fin_transaction_id", unique=True,
+              postgresql_where="voided_at IS NULL AND fin_transaction_id IS NOT NULL"),
+        _T,
+    )
+    id: Mapped[uuid.UUID] = _id()
+    # без каскада: история оплат это учет компании, удаление клиента с оплатами требует отдельного решения
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="RESTRICT"))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3), default="RUB", server_default="RUB")
+    paid_on: Mapped[date] = mapped_column(Date)
+    period_from: Mapped[date] = mapped_column(Date)
+    period_to: Mapped[date] = mapped_column(Date)
+    product_label: Mapped[str | None] = mapped_column(String(200), nullable=True)  # тарифов пока нет
+    fin_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("finance.fin_transaction.id", ondelete="RESTRICT"), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    entered_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    voided_at: Mapped[datetime | None] = _ts(nullable=True)
+    voided_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    @validates("amount_minor")
+    def _money(self, key, value):
+        return _whole_minor(value)
+
+
+FINANCE_TABLES = ("client_payment", "fin_account", "fin_balance_check", "fin_category", "fin_counterparty_rule",
+                  "fin_import", "fin_transaction")

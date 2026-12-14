@@ -2,14 +2,14 @@
 
   python -m echo_api.publishers.cli check-config          (проверка окружения учетки; браузер не запускается, значения не печатаются)
   python -m echo_api.publishers.cli gen-key --out ФАЙЛ    (новый TILDA_SESSION_KEY в файл 0600; на экран ключ не печатается)
-  python -m echo_api.publishers.cli login                 (на доверенной машине с окном браузера; вход делает человек)
+  python -m echo_api.publishers.cli login                 (в окне браузера, вход делает человек; на сервере по решению 69, вариант А)
   python -m echo_api.publishers.cli session-info          (сколько куки в файле сессии и когда истекают; без имен и значений)
   python -m echo_api.publishers.cli build-csv статья.json out.csv
   python -m echo_api.publishers.cli publish статья.json   (ТОЛЬКО тестовый проект: обходит лимит 2 в сутки и согласование)
   python -m echo_api.publishers.cli reconcile статья.json
 
 Окружение (не из репозитория): TILDA_ACCOUNT_NAME, TILDA_STORAGE_STATE, TILDA_ACCOUNT_LOCK, TILDA_HALT_FLAG, TILDA_SESSION_KEY
-(подробно в tilda_config.py и docs/TILDA-PUBLISHER.md), для login TILDA_LOGIN_URL, для publish и reconcile TILDA_FEED_URL и
+(подробно в tilda_config.py и docs/TILDA-PUBLISHER.md), для login TILDA_LOGIN_URL, TILDA_FEED_URL и TILDA_PROJECT_ID (перед записью сессии открывается список потока), для publish и reconcile TILDA_FEED_URL и
 TILDA_PROJECT_ID, для publish еще TILDA_TEST_PROJECT_ID (равен TILDA_PROJECT_ID). TOKEN_ENC_KEY этой командой не используется.
 статья.json: key, slug, title, html, published_on, description, content_sha256 (в CLI при отсутствии берется sha256(html):
 это допустимо только потому, что CLI publish обходит согласование и работает лишь на тестовом проекте).
@@ -126,9 +126,15 @@ def main(argv: list[str] | None = None) -> int:
         from .tilda_browser import LoginError, interactive_login
 
         acc = _account()
+        feed, project = _env("TILDA_FEED_URL"), _env("TILDA_PROJECT_ID")
+        try:
+            check_project(project, feed)
+        except TildaConfigError as e:
+            sys.exit(str(e))
         try:
             interactive_login(_env("TILDA_LOGIN_URL"), acc.session_path,
-                              lambda: acc.lock(wait_s=LOGIN_LOCK_WAIT_S, purpose="login"), acc.chromium)
+                              lambda: acc.lock(wait_s=LOGIN_LOCK_WAIT_S, purpose="login"), acc.chromium,
+                              feed_url=feed, project_id=project)
         except AccountBusy:
             print("учетка занята другим вызовом (публикация или другой вход): повторите через минуту", file=sys.stderr)
             return 1

@@ -12,6 +12,14 @@
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import {
   ApiRequestError,
+  type ClientPayment,
+  type ClientStatus,
+  type FinClient,
+  type FinClientCard,
+  type FinClientList,
+  type PaymentInput,
+  type PaymentState,
+  type Reconciliation,
   type AdminGrantResult,
   type AdminInvite,
   type AdminTeam,
@@ -49,7 +57,10 @@ import {
   type SignupSettings,
   type WebmasterMethod,
   type WebmasterStatus,
+  type AuditConsent,
   type AuditEntry,
+  type AuditLead,
+  type AuditLeadPage,
   type AuditPage,
   type AuditQuery,
   type AdminClientList,
@@ -122,6 +133,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
+  { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },
   { key: "settings", label: "Настройки платформы", hint: "Общие настройки кабинета", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Люди, роли, доступы и регистрация: только суперадмин", default_for_admin: false, grantable: false },
 ];
@@ -402,6 +414,39 @@ function probeFor(url: string): SiteProbe {
   return { ...base, status: "no_data", reason: "Сайт не отвечает или закрыт проверкой от ботов", engine: null, counters: { status: "no_data", ids: [] } };
 }
 
+const DEMO_TODAY = "2026-12-11";
+/** Демо оплат: одна действующая оплата у «ВентПром», у «Echo AI (демо)» оплат нет (состояние «нет данных»). */
+function demoFinance() {
+  const clients: Omit<FinClient, "payment">[] = [
+    { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", status: "active", status_changed_at: "2026-12-09T09:00:00Z", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z" },
+    { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", status: null, status_changed_at: null, created_at: "2026-12-08T09:00:00Z", last_login_at: null },
+  ];
+  const payments: ClientPayment[] = [
+    {
+      id: "pay-1",
+      client_id: "c2",
+      amount_minor: 4500000,
+      currency: "RUB",
+      paid_on: "2026-12-01",
+      period_from: "2026-12-01",
+      period_to: "2027-02-28",
+      product_label: "демо: продвижение",
+      note: "",
+      created_at: "2026-12-01T10:00:00Z",
+      voided_at: null,
+      void_reason: null,
+      monthly: [
+        { from: "2026-12-01", to: "2026-12-31", amount_minor: 1500000 },
+        { from: "2027-01-01", to: "2027-01-31", amount_minor: 1500000 },
+        { from: "2027-02-01", to: "2027-02-28", amount_minor: 1500000 },
+      ],
+      link: "none",
+      transaction: null,
+    },
+  ];
+  return { clients, payments };
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -439,6 +484,38 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (params.get("mock_login") === "0") state.signedIn = false;
   const save = () => storage.setItem(KEY, JSON.stringify(state));
+  // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
+  const demoLeads: (AuditLead & { value: string })[] = [
+    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
+    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
+  ];
+  const leadCounts = () => ({
+    new: demoLeads.filter((l) => l.status === "new").length,
+    in_work: demoLeads.filter((l) => l.status === "in_work").length,
+    done: demoLeads.filter((l) => l.status === "done").length,
+    total: demoLeads.length,
+  });
+  const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
+  const demoConsent = { enabled: false, version: null as string | null, retention: true };
+  const consentView = (): AuditConsent => ({
+    enabled: demoConsent.enabled,
+    version: demoConsent.version,
+    source: demoConsent.enabled ? "setting" : "none",
+    env_ignored: false,
+    key_ready: true,
+    retention_days: 365,
+    retention_last_run: demoConsent.retention ? NOW : null,
+    retention_fresh: demoConsent.retention,
+    checklist: [
+      { key: "consent_text", text: "Текст согласия и политика утверждены юристом, версия равна consent.version сайта" },
+      { key: "operator", text: "Уведомление РКН подано, реквизиты оператора опубликованы на сайте" },
+      { key: "caddy_log", text: "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)" },
+      { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву (экран «Заявки аудита»)" },
+    ],
+    counts: leadCounts(),
+    fresh_until: freshUntil(),
+    can_edit: state.scenario === "admin",
+  });
   save();
 
   const need = () => {
@@ -456,6 +533,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const needFresh = () => {
     needSuper();
     if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+  };
+  const demoFin = demoFinance();
+  /** Упрощенный расчет для демо: самый поздний действующий период. Настоящий расчет делает сервер. */
+  const demoState = (clientId: string): PaymentState => {
+    const live = demoFin.payments.filter((p) => p.client_id === clientId && !p.voided_at).sort((a, b) => a.period_to.localeCompare(b.period_to));
+    const last = live[live.length - 1];
+    if (!last) return { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null };
+    const days = Math.round((Date.parse(last.period_to) - Date.parse(DEMO_TODAY)) / 86_400_000);
+    return {
+      state: days < 0 ? "expired" : days <= 14 ? "expiring" : "paid",
+      period_from: last.period_from,
+      period_to: last.period_to,
+      days_left: days >= 0 ? days : null,
+      days_overdue: days < 0 ? -days : null,
+      next_from: null,
+      next_to: null,
+      last: { amount_minor: last.amount_minor, currency: last.currency, paid_on: last.paid_on },
+    };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
   const keyById = (id: string) => {
@@ -924,6 +1019,72 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all = seed.filter((e) => !q.action || e.action === q.action || e.action.startsWith(`${q.action}.`));
       return { items: all, next_before: null };
     },
+    async listAuditLeads(q = {}): Promise<AuditLeadPage> {
+      needAdmin();
+      await delay(150);
+      const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
+      return { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 };
+    },
+    async revealAuditLead(id: string) {
+      needAdmin();
+      await delay(120);
+      const l = demoLeads.find((x) => x.id === id);
+      if (!l) throw new ApiRequestError("not_found", 404);
+      return { id, kind: l.contact_kind ?? "", value: l.value };
+    },
+    async setAuditLeadStatus(id: string, status: "in_work" | "done") {
+      needAdmin();
+      await delay(120);
+      const l = demoLeads.find((x) => x.id === id);
+      if (!l) throw new ApiRequestError("not_found", 404);
+      const order = { new: 0, in_work: 1, done: 2 };
+      if (order[status] <= order[l.status ?? "new"]) throw new ApiRequestError("bad_transition", 409);
+      l.status = status;
+      return publicLead(l);
+    },
+    async eraseAuditLead(id: string) {
+      needAdmin();
+      await delay(150);
+      const i = demoLeads.findIndex((x) => x.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      demoLeads.splice(i, 1);
+      return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
+    },
+    async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
+      needAdmin();
+      await delay(150);
+      const v = value.trim().toLowerCase().replace(/^@/, "");
+      let erased = 0;
+      for (let i = demoLeads.length - 1; i >= 0; i--) {
+        const l = demoLeads[i];
+        if (l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
+          demoLeads.splice(i, 1);
+          erased++;
+        }
+      }
+      return { erased, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
+    },
+    async getAuditConsent() {
+      needAdmin();
+      await delay(120);
+      return consentView();
+    },
+    async setAuditConsent(version: string, confirmed: string[]) {
+      needFresh();
+      await delay(200);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(version)) throw new ApiRequestError("bad_version", 422);
+      if (confirmed.length !== 4) throw new ApiRequestError("checklist_incomplete", 422);
+      demoConsent.enabled = true;
+      demoConsent.version = version;
+      return consentView();
+    },
+    async disableAuditConsent() {
+      needSuper();
+      await delay(150);
+      demoConsent.enabled = false;
+      demoConsent.version = null;
+      return consentView();
+    },
     async pauseClientPublishing(): Promise<void> {
       await delay(100);
     },
@@ -941,6 +1102,86 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
         ],
       };
+    },
+    // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
+    async listPaymentClients(): Promise<FinClientList> {
+      needSuper();
+      await delay(150);
+      const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id) }));
+      const count = (k: string) => items.filter((c) => c.payment.state === k).length;
+      return {
+        total: items.length,
+        active: items.filter((c) => c.status === "active").length,
+        status_unset: items.filter((c) => c.status === null).length,
+        paid_now: count("paid") + count("expiring"),
+        expiring: count("expiring"),
+        expired: count("expired"),
+        upcoming: count("upcoming"),
+        no_data: count("no_data"),
+        today: DEMO_TODAY,
+        items,
+      };
+    },
+    async getPaymentClient(clientId: string): Promise<FinClientCard> {
+      needSuper();
+      await delay(120);
+      const c = demoFin.clients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      return { ...c, payment: demoState(c.id), payments: demoFin.payments.filter((p) => p.client_id === c.id).map((p) => ({ ...p })), candidates: [], today: DEMO_TODAY };
+    },
+    async setClientStatus(clientId: string, status: ClientStatus): Promise<void> {
+      needFresh();
+      await delay(100);
+      const c = demoFin.clients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      if (c.status === status) throw new ApiRequestError("status_unchanged", 409);
+      c.status = status;
+      c.status_changed_at = new Date().toISOString();
+    },
+    async addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment> {
+      needFresh();
+      await delay(120);
+      const overlap = demoFin.payments.some((p) => p.client_id === clientId && !p.voided_at && p.period_from <= input.period_to && p.period_to >= input.period_from);
+      if (overlap && !input.allow_overlap) throw new ApiRequestError("period_overlap", 409);
+      const p: ClientPayment = {
+        id: `pay-${demoFin.payments.length + 1}`,
+        client_id: clientId,
+        amount_minor: input.amount_minor,
+        currency: input.currency,
+        paid_on: input.paid_on,
+        period_from: input.period_from,
+        period_to: input.period_to,
+        product_label: input.product_label,
+        note: input.note,
+        created_at: new Date().toISOString(),
+        voided_at: null,
+        void_reason: null,
+        monthly: [{ from: input.period_from, to: input.period_to, amount_minor: input.amount_minor }],
+        link: "none",
+        transaction: null,
+      };
+      demoFin.payments.push(p);
+      return { ...p };
+    },
+    async voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment> {
+      needFresh();
+      await delay(100);
+      const p = demoFin.payments.find((x) => x.id === paymentId);
+      if (!p) throw new ApiRequestError("not_found", 404);
+      if (p.voided_at) throw new ApiRequestError("already_voided", 409);
+      p.voided_at = new Date().toISOString();
+      p.void_reason = reason;
+      return { ...p };
+    },
+    async linkClientPayment(): Promise<ClientPayment> {
+      needFresh();
+      throw new ApiRequestError("transaction_not_found", 404); // в демо выписок нет
+    },
+    async getReconciliation(): Promise<Reconciliation> {
+      needSuper();
+      await delay(100);
+      const waiting = demoFin.payments.filter((p) => !p.voided_at).map((p) => ({ ...p, client_name: demoFin.clients.find((c) => c.id === p.client_id)?.name ?? "" }));
+      return { waiting: { total: waiting.length, items: waiting }, no_period: { total: 0, items: [] }, mismatch: { total: 0, items: [] } };
     },
     async getSignup(): Promise<SignupSettings> {
       needSuper();

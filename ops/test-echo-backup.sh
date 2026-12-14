@@ -4,12 +4,12 @@ set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(id -u) -eq 0 ]] || { echo "нужен root"; exit 1; }
 T=$(mktemp -d); chmod 755 "$T"; trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/dir" "$T/remote" "$T/clients/clients/c1"
+mkdir -p "$T/dir" "$T/remote" "$T/clients/clients/c1" "$T/etc"
 echo "документ клиента" > "$T/clients/clients/c1/a.txt"
 age-keygen -o "$T/key" 2>/dev/null
 rec=$(age-keygen -y "$T/key")
 printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\n' "$rec" "$T/remote" > "$T/backup.env"; chmod 600 "$T/backup.env"
-sed -e "s#^CONF=.*#CONF=$T/backup.env#" -e "s#^DIR=.*#DIR=$T/dir#" -e "s#^CLIENTS_ROOT=.*#CLIENTS_ROOT=$T/clients#" \
+sed -e "s#^CONF=.*#CONF=$T/backup.env#" -e "s#^DIR=.*#DIR=$T/dir#" -e "s#^CLIENTS_ROOT=.*#CLIENTS_ROOT=$T/clients#" -e "s#^SECRET_DIR=.*#SECRET_DIR=$T/etc#" \
     -e "s#install -d -m 0750 -o echo -g echo#install -d -m 0750#" "$here/echo-backup" > "$T/eb"
 chmod +x "$T/eb"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
@@ -56,6 +56,20 @@ if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   age -d -i "$T/key" "$fnew" | tar -tf - > "$T/members" || fail "архив файлов не читается"
   grep -q '^admin/finance/stmt.csv$' "$T/members" || fail "выписка не вошла в копию файлов"
   grep -q '^clients/c1/a.txt$' "$T/members" || fail "файлы клиентов не вошли в копию файлов"
+  # секрет ключа повтора (publisher.env) входит в копию файлов, если он есть; симлинк вместо файла отвергается
+  grep -q '^publisher.env$' "$T/members" && fail "publisher.env в копии, хотя файла не было"
+  printf 'ECHO_MARKER_SECRET=%s\n' "$(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=')" > "$T/etc/publisher.env"; chmod 640 "$T/etc/publisher.env"
+  "$T/eb" run 2>/dev/null || fail "run с publisher.env"
+  fnew=$(ls -1 "$T/remote/files"/*.tar.age | tail -n1)
+  age -d -i "$T/key" "$fnew" | tar -tf - > "$T/members" || fail "архив файлов не читается (publisher.env)"
+  grep -q '^publisher.env$' "$T/members" || fail "publisher.env не вошел в копию файлов"
+  age -d -i "$T/key" "$fnew" | tar -xOf - publisher.env | grep -qE '^ECHO_MARKER_SECRET=[A-Za-z0-9_-]{43}$' || fail "в копии publisher.env искажен"
+  secval=$(cut -d= -f2 "$T/etc/publisher.env")
+  ! grep -aqF "$secval" "$fnew" || fail "в зашифрованной копии виден открытый текст секрета"
+  [[ -z "$(find "$T/dir" -maxdepth 1 -name '.stage.*' -print -quit)" ]] || fail "после копии остался промежуточный каталог с секретом"
+  mv "$T/etc/publisher.env" "$T/etc/publisher.real"; ln -s "$T/etc/publisher.real" "$T/etc/publisher.env"
+  "$T/eb" run 2>/dev/null && fail "run принял симлинк вместо publisher.env" || true
+  rm "$T/etc/publisher.env"; mv "$T/etc/publisher.real" "$T/etc/publisher.env"
   mv "$T/clients/admin" "$T/clients/admin.real"; ln -s "$T/victim" "$T/clients/admin"
   "$T/eb" run 2>/dev/null && fail "run принял симлинк вместо каталога admin" || true
   rm "$T/clients/admin"; mv "$T/clients/admin.real" "$T/clients/admin"

@@ -218,6 +218,8 @@ chk '[[ ! -e /etc/sudoers.d/zz-evil && "$(sha256sum < /etc/sudoers.d/echo-deploy
 echo "== 11. автоматика не передает решения владельца и не меняет политику"
 rc=0; bash "$inst/ops/root-apply.sh" --from-sysupdate --enable-token-health > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc != 0 ]] && grep -q "решения владельца" "$ST/out"' "--from-sysupdate с --enable-token-health отвергнут"
+rc=0; bash "$inst/ops/root-apply.sh" --from-sysupdate --enable-publisher > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc != 0 ]] && grep -q "решения владельца" "$ST/out"' "--from-sysupdate с --enable-publisher отвергнут"
 rc=0; bash "$inst/ops/root-apply.sh" --from-sysupdate --replace-trust-policy > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc != 0 ]]' "--from-sysupdate с --replace-trust-policy отвергнут"
 ctl sysupdate-apply extra
@@ -268,6 +270,25 @@ before_ctl=$(sha256sum < /opt/echo/bin/echo-ctl)
 bundle nochan 3 $((NOW-3)) 'sed -i "s/sysupdate-apply|sysupdate-check|sysupdate-status)/sysupdate-apply|sysupdate-check)/" ops/echo-ctl'
 ctl sysupdate-apply
 chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" ]] && grep -q "канал обновлений сломан" "$ST/out"' "echo-ctl без sysupdate-status откачен"
+before_b=$(sha256sum < /opt/echo/bin/echo-backup)
+bad_backup() {  # bad_backup ИМЯ КОМАНДА ПОДПИСЬ: после замены файлов root-apply.sh из архива портит установленный echo-backup
+  local name=$1 label=$3
+  export BADCMD=$2
+  bundle "$name" 3 $((NOW-2)) 'python3 - <<"PY"
+import os
+p = "ops/root-apply.sh"; s = open(p).read(); m = "log \"2/4. Unit-файлы\""
+assert m in s; open(p, "w").write(s.replace(m, os.environ["BADCMD"] + "\n" + m, 1))
+PY'
+  ctl sysupdate-apply
+  chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-backup)" == "$before_b" && "$(stat -c %a /opt/echo/bin/echo-backup)" == 755 ]] && grep -qE "echo-backup( отсутствует| на сервере не совпадает|: владелец)" "$ST/out"' "$label"
+}
+bad_backup badbackup 'echo "if then" >> /opt/echo/bin/echo-backup' "испорченный (синтаксис) echo-backup откачен"
+bad_backup emptybackup ': > /opt/echo/bin/echo-backup' "пустой echo-backup откачен"
+bad_backup modebackup 'chmod 644 /opt/echo/bin/echo-backup' "echo-backup без права исполнения откачен"
+bad_backup cutbackup "sed -i '60,\$d' /opt/echo/bin/echo-backup" "echo-backup, обрезанный по границе строки, откачен (сверка с архивом)"
+bad_backup modebackup777 'chmod 777 /opt/echo/bin/echo-backup' "echo-backup с правами 777 откачен"
+bad_backup ownbackup 'chown echo-deploy /opt/echo/bin/echo-backup' "echo-backup с чужим владельцем откачен"
+bad_backup shebackup "sed -i '1s|.*|#!/bin/sh|' /opt/echo/bin/echo-backup" "echo-backup с чужим шебангом откачен"
 bundle noverify 3 $((NOW-2)) 'sed -i "s/^def selftest(policy):/def selftest(policy):\n    raise SystemExit(3)/" ops/sysupdate_verify.py'
 before_v=$(sha256sum < /opt/echo/lib/sysupdate_verify.py)
 ctl sysupdate-apply

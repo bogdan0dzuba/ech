@@ -10,7 +10,7 @@ from test_audit_pages import crawl_of, pg
 from echo_api import audit_checks as ac
 from echo_api import audit_crawl, audit_pdf, audit_service
 from echo_api.main import app
-from echo_api.models import AuditReport
+from echo_api.models import AuditReport, PlatformSetting
 
 
 class CrawlingProber(Prober):
@@ -45,7 +45,9 @@ def pub(db, cprober):
 
 
 def unlock(pub, db, key, monkeypatch):
-    monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", "2026-12-01")
+    # сбор включает только настройка админки, переменная окружения его не включает (Issue #202, Р1)
+    db.add(PlatformSetting(key="audit_consent_version", value="2026-12-01"))
+    db.commit()
     r = pub.post("/public/audit/%s/lead" % key, json={"contact": {"kind": "telegram", "value": "@vasya_test"},
                                                       "consent": {"version": "2026-12-01"}})
     assert r.status_code == 200, r.text

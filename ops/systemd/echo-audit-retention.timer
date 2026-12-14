@@ -1,0 +1,12 @@
+# Раз в сутки ночью по Москве. Persistent: пропущенный прогон (сервер был выключен) догоняется после включения.
+# Отметка прогона старше 48 часов запрещает включить сбор контактов в админке: очистка должна работать.
+[Unit]
+Description=Echo AI: ежедневная очистка заявок бесплатного аудита
+
+[Timer]
+OnCalendar=*-*-* 04:20:00 Europe/Moscow
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

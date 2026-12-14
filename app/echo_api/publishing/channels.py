@@ -183,7 +183,7 @@ class TildaChannelFactory:
 
     Все каналы фабрики используют один файл сессии, одну блокировку и один флаг остановки учетки (по построению), а настройка
     проверяется целиком: имя учетки, абсолютные пути, отдельный ключ сессии, адрес потока. Один project_id не получает двух разных
-    адресов потока. Любая неточность: TildaConfigError, публикатор не стартует. Живых подключений к публикатору пока нет."""
+    адресов потока и двух клиентов. Любая неточность: TildaConfigError, публикатор не стартует. Живых подключений к публикатору пока нет."""
 
     def __init__(self, account, notify):
         from echo_api.publishers.tilda_config import check_accounts
@@ -192,6 +192,7 @@ class TildaChannelFactory:
         self._account = account
         self._notify = notify
         self._feeds: dict[str, str] = {}
+        self._owners: dict[str, str] = {}
 
     @classmethod
     def from_env(cls, notify):
@@ -199,14 +200,23 @@ class TildaChannelFactory:
 
         return cls(load_account(), notify)
 
-    def channel(self, project_id: str, feed_url: str) -> TildaChannel:
+    def channel(self, project_id: str, feed_url: str, client_id) -> TildaChannel:
+        """client_id обязателен: один проект Тильды принадлежит одному клиенту (опечатка в подключении клиента Б не должна
+        отправить его статьи в блог клиента А)."""
         from echo_api.publishers.tilda import HaltFlag
         from echo_api.publishers.tilda_config import TildaConfigError, check_project
 
         project_id = str(project_id)
         check_project(project_id, feed_url)
-        if self._feeds.setdefault(project_id, feed_url) != feed_url:
+        owner = str(client_id)
+        if not owner or owner == "None":
+            raise TildaConfigError("для канала Тильды нужен client_id")
+        if self._owners.get(project_id, owner) != owner:
+            raise TildaConfigError("проект Тильды уже подключен у другого клиента")
+        if self._feeds.get(project_id, feed_url) != feed_url:
             raise TildaConfigError("project_id Тильды уже подключен с другим адресом потока")
+        self._owners[project_id] = owner
+        self._feeds[project_id] = feed_url
         acc = self._account
 
         def driver_factory():

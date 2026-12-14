@@ -282,8 +282,10 @@ def test_polling_is_limited_per_visitor(pub, prober):
 # ---------------------------------------------------------------- заявка
 
 @pytest.fixture
-def leads_on(monkeypatch):
-    monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", "2026-12-10")
+def leads_on(db, monkeypatch):
+    """Сбор включен настройкой админки (platform_setting). Переменная окружения сбор не включает (Issue #202, Р1)."""
+    db.add(PlatformSetting(key="audit_consent_version", value="2026-12-10"))
+    db.commit()
 
 
 def lead(c, key, kind="telegram", value="@ivan_seo", version="2026-12-10", **kw):
@@ -385,9 +387,17 @@ def test_lead_rate_limit(pub, db, leads_on):
     assert codes[:10] == [200] * 10 and codes[10:] == [429, 429]
 
 
-def test_consent_setting_from_cabinet_overrides_env(pub, db, leads_on):
+def test_env_alone_does_not_open_collection(pub, db, monkeypatch):
+    monkeypatch.setenv("ECHO_AUDIT_CONSENT_VERSION", "2026-12-10")
     key = start(pub).json()["key"]
-    db.add(PlatformSetting(key="audit_consent_version", value="off"))
+    assert pub.get("/public/audit/" + key).json()["lead"] == {"open": False, "consent_version": None}
+    assert lead(pub, key).status_code == 503
+    assert db.scalar(select(AuditReport.lead_at)) is None
+
+
+def test_consent_setting_from_cabinet_can_be_turned_off_and_changed(pub, db, leads_on):
+    key = start(pub).json()["key"]
+    db.execute(text("UPDATE platform_setting SET value = 'off'"))
     db.commit()
     assert pub.get("/public/audit/" + key).json()["lead"]["open"] is False
     assert lead(pub, key).status_code == 503
@@ -518,7 +528,7 @@ def test_visitor_subject_works_without_token_key(monkeypatch):
 
 def test_invalid_consent_setting_keeps_leads_off(pub, db, leads_on):
     key = start(pub).json()["key"]
-    db.add(PlatformSetting(key="audit_consent_version", value="x" * 40))
+    db.execute(text("UPDATE platform_setting SET value = :v"), {"v": "x" * 40})
     db.commit()
     assert pub.get("/public/audit/" + key).json()["lead"]["open"] is False
 

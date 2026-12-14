@@ -1,0 +1,445 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useApi } from "../api/context";
+import { beginLogin } from "../auth/login";
+import type { AuditConsent, AuditLead, AuditLeadPage, LeadErase, LeadStatus } from "../api/types";
+import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
+import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
+import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
+import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leads";
+import { needsReauth, TEAM_REAUTH_HINT, TEAM_REAUTH_TEXT } from "./team";
+
+const FILTERS: { id: "" | LeadStatus; label: string }[] = [
+  { id: "", label: "Все заявки" },
+  { id: "new", label: "Новые" },
+  { id: "in_work", label: "В работе" },
+  { id: "done", label: "Обработанные" },
+];
+
+function eraseText(r: LeadErase, limit: number): string {
+  const parts = [r.erased === 0 ? "Подходящих заявок не нашли." : `Удалено заявок: ${r.erased}.`];
+  if (r.unreadable > 0) parts.push(`Не удалось проверить заявок: ${r.unreadable} (контакт не расшифровался): удалите их из списка вручную.`);
+  if (r.incomplete) parts.push("Поиск остановлен предохранителем: просмотрены не все заявки. Повторите поиск, пока ответ не придет без этого предупреждения.");
+  parts.push(`С получения отзыва прошло рабочих дней: ${r.working_days} из ${limit}${r.overdue ? ": срок нарушен, запишите причину" : ""}.`);
+  return parts.join(" ");
+}
+
+/** Сбор контактов: чего не хватает, включение для версии согласия (только суперадмин со свежим входом), выключение. */
+function ConsentCard({ consent, onChanged, relogin }: { consent: AuditConsent; onChanged: (c: AuditConsent) => void; relogin: () => void }) {
+  const api = useApi();
+  const [version, setVersion] = useState("");
+  const [checked, setChecked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const allChecked = consent.checklist.length > 0 && consent.checklist.every((c) => checked.includes(c.key));
+  const ready = consent.key_ready && consent.retention_fresh && CONSENT_VERSION_RE.test(version) && allChecked;
+
+  async function enable(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await api.setAuditConsent(version, checked));
+      setChecked([]);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function disable() {
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await api.disableAuditConsent());
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card stack" aria-labelledby="leads-consent-h">
+      <div className="panel-title" style={{ marginBottom: 0 }}>
+        <h2 id="leads-consent-h">Сбор контактов</h2>
+        {consent.enabled ? <Badge tone="warn">Включен, версия согласия {consent.version}</Badge> : <Badge>Выключен</Badge>}
+      </div>
+      <p className="small faint" style={{ margin: 0 }}>
+        Пока сбор выключен, посетитель сайта видит только открытую треть отчета и контакт не оставляет. Контакты хранятся до {consent.retention_days} дней,
+        потом удаляются сами.
+      </p>
+      <ul className="stack small" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        <li>{consent.key_ready ? "Ключ шифрования на сервере задан." : "Ключа шифрования на сервере нет: контакты хранить нельзя."}</li>
+        <li>
+          {consent.retention_fresh
+            ? `Очистка по сроку хранения работает: последний прогон ${fmtDateTime(consent.retention_last_run)}.`
+            : `Очистка по сроку хранения не отрабатывала последние 48 часов (последний прогон: ${fmtDateTime(consent.retention_last_run)}).`}
+        </li>
+        <li>Версия согласия: {consent.source === "setting" ? "задана настройкой в админке" : "не задана"}.</li>
+      </ul>
+      {consent.env_ignored && (
+        <Banner kind="info">На сервере задана переменная ECHO_AUDIT_CONSENT_VERSION: она сбор не включает, включение только здесь.</Banner>
+      )}
+      {!consent.can_edit && <Banner kind="info">Включать и выключать сбор контактов может только суперадмин.</Banner>}
+      {consent.can_edit && (
+        <form className="stack" onSubmit={(e) => void enable(e)} aria-label="Включить сбор контактов">
+          <div className="field" style={{ maxWidth: 320 }}>
+            <label htmlFor="consent-version">Версия текста согласия (дата, как на сайте)</label>
+            <input id="consent-version" className="input" inputMode="numeric" placeholder="2026-12-10" value={version} onChange={(e) => setVersion(e.target.value.trim())} />
+          </div>
+          <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+            <legend className="small">Подтверждаю, что выполнено:</legend>
+            {consent.checklist.map((c) => (
+              <label key={c.key} className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={checked.includes(c.key)}
+                  onChange={(e) => setChecked((old) => (e.target.checked ? [...old, c.key] : old.filter((k) => k !== c.key)))}
+                />
+                <span>{c.text}</span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="row">
+            <button className="btn admin" type="submit" disabled={busy || !ready}>
+              {consent.enabled ? "Сменить версию согласия" : "Включить сбор контактов"}
+            </button>
+            {consent.enabled && (
+              <button className="btn" type="button" disabled={busy} onClick={() => void disable()}>
+                Выключить сбор
+              </button>
+            )}
+          </div>
+          <p className="small faint" style={{ margin: 0 }}>
+            Включение пишется в журнал действий. Выключить сбор можно в любой момент: уже собранные заявки остаются и удаляются по сроку.
+          </p>
+        </form>
+      )}
+      {error !== null &&
+        (isReauth(error) || needsReauth(consent.fresh_until) ? (
+          <Banner kind="admin">
+            <b>{TEAM_REAUTH_TEXT}</b> {TEAM_REAUTH_HINT}
+            <span className="row" style={{ marginTop: 10 }}>
+              <button className="btn admin sm" type="button" onClick={relogin}>
+                Войти заново
+              </button>
+            </span>
+          </Banner>
+        ) : (
+          <Banner kind="crit">{leadErrorText(error)}</Banner>
+        ))}
+    </section>
+  );
+}
+
+/** Отзыв согласия: человек написал «удалите мои данные» и назвал контакт. Удаляет все его заявки. */
+function RevokeCard({ limit, onDone }: { limit: number; onDone: () => void }) {
+  const api = useApi();
+  const [kind, setKind] = useState<"telegram" | "phone">("telegram");
+  const [value, setValue] = useState("");
+  const [received, setReceived] = useState(todayIso());
+  const [ask, setAsk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const r = await api.eraseAuditLeadsByContact(kind, value, received);
+      setResult(eraseText(r, limit));
+      setValue("");
+      setAsk(false);
+      onDone();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card stack" aria-labelledby="leads-revoke-h">
+      <div className="panel-title" style={{ marginBottom: 0 }}>
+        <h2 id="leads-revoke-h">Отзыв согласия</h2>
+      </div>
+      <p className="small faint" style={{ margin: 0 }}>
+        Человек написал, что отзывает согласие. Назовите его контакт, и все его заявки будут удалены безвозвратно. Срок: {limit} рабочих дней с получения отзыва.
+      </p>
+      <form
+        className="row"
+        style={{ alignItems: "flex-end", flexWrap: "wrap" }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          setAsk(true);
+        }}
+      >
+        <div className="field">
+          <label htmlFor="revoke-kind">Тип контакта</label>
+          <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as "telegram" | "phone")}>
+            <option value="telegram">Telegram</option>
+            <option value="phone">Телефон</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="revoke-value">Контакт</label>
+          <input id="revoke-value" className="input" value={value} placeholder={kind === "telegram" ? "@имя" : "+79990000000"} maxLength={64} onChange={(e) => setValue(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="revoke-date">Отзыв получен</label>
+          <input id="revoke-date" className="input" type="date" value={received} max={todayIso()} onChange={(e) => setReceived(e.target.value)} />
+        </div>
+        <button className="btn" type="submit" disabled={busy || !value.trim() || !received}>
+          Найти и удалить
+        </button>
+      </form>
+      {ask && (
+        <Banner kind="warn">
+          Удалить все заявки с этим контактом? Это нельзя отменить.
+          <span className="row" style={{ marginTop: 10 }}>
+            <button className="btn danger sm" type="button" disabled={busy} onClick={() => void run()}>
+              Да, удалить
+            </button>
+            <button className="btn sm" type="button" disabled={busy} onClick={() => setAsk(false)}>
+              Отмена
+            </button>
+          </span>
+        </Banner>
+      )}
+      {result && <Banner kind="info">{result}</Banner>}
+      {error !== null && <Banner kind="crit">{leadErrorText(error)}</Banner>}
+    </section>
+  );
+}
+
+export default function Leads() {
+  const api = useApi();
+  const [filter, setFilter] = useState<"" | LeadStatus>("");
+  const [page, setPage] = useState<AuditLeadPage | null>(null);
+  const [items, setItems] = useState<AuditLead[]>([]);
+  const [consent, setConsent] = useState<AuditConsent | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState<unknown>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [shown, setShown] = useState<Record<string, string>>({});
+  const [askErase, setAskErase] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+
+  const load = useCallback(
+    async (before?: string) => {
+      if (before) setMore(true);
+      else setState("loading");
+      try {
+        const [p, c] = await Promise.all([api.listAuditLeads({ status: filter || undefined, before }), before ? Promise.resolve(null) : api.getAuditConsent()]);
+        setPage(p);
+        setItems((old) => (before ? [...old, ...p.items] : p.items));
+        if (c) setConsent(c);
+        setState("ready");
+        setError(null);
+      } catch (e) {
+        setError(e);
+        if (!before) setState("error");
+      } finally {
+        setMore(false);
+      }
+    },
+    [api, filter],
+  );
+  useEffect(() => {
+    // контакты, показанные на экране, при смене фильтра и перезагрузке не сохраняются
+    setShown({});
+    setAskErase(null);
+    void load();
+  }, [load]);
+
+  const relogin = async () => {
+    try {
+      await beginLogin(api);
+    } catch (e) {
+      setActionError(e);
+    }
+  };
+
+  async function act<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
+    setBusy(id);
+    setActionError(null);
+    setNotice(null);
+    try {
+      return await fn();
+    } catch (e) {
+      setActionError(e);
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function reveal(id: string) {
+    const r = await act(id, () => api.revealAuditLead(id));
+    if (r) setShown((old) => ({ ...old, [id]: r.value }));
+  }
+  async function advance(l: AuditLead) {
+    const step = nextStatus(l.status);
+    if (!step) return;
+    const r = await act(l.id, () => api.setAuditLeadStatus(l.id, step.to));
+    if (r) {
+      setItems((old) => old.map((x) => (x.id === l.id ? r : x)));
+      void api.getAuditConsent().then(setConsent, () => undefined);
+    }
+  }
+  async function erase(l: AuditLead) {
+    const r = await act(l.id, () => api.eraseAuditLead(l.id, { reason: "revocation" }));
+    if (r) {
+      setAskErase(null);
+      setShown((old) => {
+        const next = { ...old };
+        delete next[l.id];
+        return next;
+      });
+      setNotice(`Заявка удалена. ${eraseText(r, page?.revoke_working_days ?? 10)}`);
+      void load();
+    }
+  }
+
+  if (state === "error") {
+    if (isAdminOnly(error)) return <AdminOnlyNotice />;
+    if (isSectionClosed(error)) return <SectionClosedNotice />;
+  }
+  const counts = page?.counts;
+  return (
+    <div className="stack-lg">
+      <PageHead
+        title="Заявки аудита"
+        sub="Контакты посетителей бесплатного аудита сайта. Хранятся зашифрованными, показываются по нажатию, каждый показ пишется в журнал действий."
+      />
+      {state === "loading" && <LoadingBlock rows={4} label="Загружаем заявки" />}
+      {state === "error" && <ErrorState title="Не удалось загрузить заявки" hint={leadErrorText(error)} onRetry={() => void load()} />}
+      {state === "ready" && consent && <ConsentCard consent={consent} onChanged={setConsent} relogin={() => void relogin()} />}
+      {state === "ready" && (
+        <section className="stack" aria-labelledby="leads-list-h">
+          <div className="panel-title" style={{ marginBottom: 0 }}>
+            <h2 id="leads-list-h">Заявки</h2>
+            {counts && (
+              <span className="small faint">
+                Всего {counts.total}: новых {counts.new}, в работе {counts.in_work}, обработанных {counts.done}
+              </span>
+            )}
+          </div>
+          <div className="field" style={{ maxWidth: 280 }}>
+            <label htmlFor="leads-filter">Показать</label>
+            <select id="leads-filter" className="input" value={filter} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
+              {FILTERS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {notice && <Banner kind="info">{notice}</Banner>}
+          {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}
+          {items.length === 0 ? (
+            <EmptyState title="Нет данных">{counts && counts.total > 0 ? "По этому условию заявок нет." : "Заявок пока нет: сбор контактов выключен или никто не оставил контакт."}</EmptyState>
+          ) : (
+            <div className="table-wrap">
+              <table className="t">
+                <thead>
+                  <tr>
+                    <th>Когда</th>
+                    <th>Сайт</th>
+                    <th>Контакт</th>
+                    <th>Статус</th>
+                    <th>Хранится до</th>
+                    <th>Действия</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((l) => {
+                    const left = daysLeft(l.expires_at);
+                    const step = nextStatus(l.status);
+                    return (
+                      <tr key={l.id}>
+                        <td className="nowrap">{fmtDateTime(l.lead_at)}</td>
+                        <td>
+                          {l.domain}
+                          {l.claimed && <div className="faint small">привязан к клиенту</div>}
+                        </td>
+                        <td>
+                          <span className="faint small">{l.contact_kind ? KIND_LABEL[l.contact_kind] : "нет данных"}</span>{" "}
+                          {shown[l.id] !== undefined ? (
+                            <b className="mono" data-testid="contact-value">
+                              {shown[l.id]}
+                            </b>
+                          ) : l.contact_readable === false ? (
+                            <span className="faint">не расшифровался</span>
+                          ) : (
+                            <span className="mono">{l.contact_masked ?? "нет данных"}</span>
+                          )}
+                        </td>
+                        <td>{l.status ? <Badge tone={l.status === "new" ? "accent" : l.status === "done" ? "ok" : "warn"}>{STATUS_LABEL[l.status]}</Badge> : "нет данных"}</td>
+                        <td className="nowrap small">
+                          {l.expires_at ? fmtDateTime(l.expires_at) : "нет данных"}
+                          {left !== null && <div className="faint">{left > 0 ? `через ${left} дн.` : "срок вышел"}</div>}
+                        </td>
+                        <td>
+                          <span className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                            {shown[l.id] === undefined ? (
+                              <button className="btn sm" disabled={busy === l.id || l.contact_readable === false} onClick={() => void reveal(l.id)}>
+                                Показать контакт
+                              </button>
+                            ) : (
+                              <button
+                                className="btn sm"
+                                onClick={() =>
+                                  setShown((old) => {
+                                    const next = { ...old };
+                                    delete next[l.id];
+                                    return next;
+                                  })
+                                }
+                              >
+                                Скрыть
+                              </button>
+                            )}
+                            {step && (
+                              <button className="btn sm" disabled={busy === l.id} onClick={() => void advance(l)}>
+                                {step.label}
+                              </button>
+                            )}
+                            {askErase === l.id ? (
+                              <>
+                                <button className="btn danger sm" disabled={busy === l.id} onClick={() => void erase(l)}>
+                                  Да, удалить
+                                </button>
+                                <button className="btn sm" onClick={() => setAskErase(null)}>
+                                  Отмена
+                                </button>
+                              </>
+                            ) : (
+                              <button className="btn sm" disabled={busy === l.id} onClick={() => setAskErase(l.id)}>
+                                Удалить
+                              </button>
+                            )}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {page?.next_before && (
+            <div>
+              <button className="btn" disabled={more} onClick={() => void load(page.next_before ?? undefined)}>
+                {more ? "Загружаем…" : "Показать более старые"}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+      {state === "ready" && page && <RevokeCard limit={page.revoke_working_days} onDone={() => void load()} />}
+    </div>
+  );
+}

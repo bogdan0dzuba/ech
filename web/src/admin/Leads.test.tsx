@@ -1,0 +1,237 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { normalizeAuditConsent, normalizeAuditLeadPage, normalizeLeadContact } from "../api/client";
+import { ApiRequestError, type Api, type AuditConsent, type AuditLead, type AuditLeadPage } from "../api/types";
+import Leads from "./Leads";
+import { daysLeft, leadErrorText, nextStatus, todayIso } from "./leads";
+
+const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
+  id,
+  domain: `${id}.example`,
+  lead_at: "2026-12-10T09:20:00Z",
+  expires_at: "2027-12-10T09:20:00Z",
+  status: "new",
+  contact_kind: "telegram",
+  contact_masked: "@iv***",
+  contact_readable: true,
+  consent_version: "2026-12-10",
+  report_status: "done",
+  checked_at: "2026-12-10T09:15:00Z",
+  claimed: false,
+  ...over,
+});
+const counts = { new: 1, in_work: 0, done: 0, total: 1 };
+const page = (items: AuditLead[], over: Partial<AuditLeadPage> = {}): AuditLeadPage => ({ items, next_before: null, counts, retention_days: 365, revoke_working_days: 10, ...over });
+const consent = (over: Partial<AuditConsent> = {}): AuditConsent => ({
+  enabled: false,
+  version: null,
+  source: "none",
+  key_ready: true,
+  retention_days: 365,
+  retention_last_run: "2026-12-11T01:20:00Z",
+  retention_fresh: true,
+  env_ignored: false,
+  checklist: [
+    { key: "a", text: "Первое условие" },
+    { key: "b", text: "Второе условие" },
+  ],
+  counts,
+  fresh_until: new Date(Date.now() + 5 * 60_000).toISOString(),
+  can_edit: true,
+  ...over,
+});
+
+function open(api: Partial<Api>) {
+  render(
+    <ApiProvider api={api as Api}>
+      <MemoryRouter>
+        <Leads />
+      </MemoryRouter>
+    </ApiProvider>,
+  );
+}
+
+describe("Заявки аудита", () => {
+  it("список показывает замаскированный контакт и не показывает значение без нажатия", async () => {
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    expect(await screen.findByText("@iv***")).toBeTruthy();
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(screen.getByText("Всего 1: новых 1, в работе 0, обработанных 0")).toBeTruthy();
+  });
+
+  it("«Показать контакт» запрашивает значение у сервера и скрывает его по кнопке", async () => {
+    const reveal = vi.fn().mockResolvedValue({ id: "a", kind: "telegram", value: "@ivan_seo" });
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()), revealAuditLead: reveal });
+    fireEvent.click(await screen.findByText("Показать контакт"));
+    expect((await screen.findByTestId("contact-value")).textContent).toBe("@ivan_seo");
+    expect(reveal).toHaveBeenCalledWith("a");
+    fireEvent.click(screen.getByText("Скрыть"));
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(screen.getByText("@iv***")).toBeTruthy();
+  });
+
+  it("смена фильтра сбрасывает показанные контакты", async () => {
+    const list = vi.fn().mockResolvedValue(page([lead("a")]));
+    open({ listAuditLeads: list, getAuditConsent: vi.fn().mockResolvedValue(consent()), revealAuditLead: vi.fn().mockResolvedValue({ id: "a", kind: "telegram", value: "@ivan_seo" }) });
+    fireEvent.click(await screen.findByText("Показать контакт"));
+    await screen.findByTestId("contact-value");
+    fireEvent.change(screen.getByLabelText("Показать"), { target: { value: "in_work" } });
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith({ status: "in_work", before: undefined }));
+    await waitFor(() => expect(screen.queryByTestId("contact-value")).toBeNull());
+  });
+
+  it("статус двигается вперед: новая, в работе, обработана", async () => {
+    const set = vi.fn().mockResolvedValueOnce(lead("a", { status: "in_work" })).mockResolvedValueOnce(lead("a", { status: "done" }));
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditLeadStatus: set });
+    fireEvent.click(await screen.findByText("Взять в работу"));
+    fireEvent.click(await screen.findByText("Отметить обработанной"));
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    expect(set.mock.calls).toEqual([
+      ["a", "in_work"],
+      ["a", "done"],
+    ]);
+    await waitFor(() => expect(screen.queryByText("Отметить обработанной")).toBeNull());
+  });
+
+  it("удаление заявки просит подтверждение и сообщает срок обработки отзыва", async () => {
+    const erase = vi.fn().mockResolvedValue({ erased: 1, unreadable: 0, incomplete: false, working_days: 2, overdue: false });
+    const list = vi.fn().mockResolvedValue(page([lead("a")]));
+    open({ listAuditLeads: list, getAuditConsent: vi.fn().mockResolvedValue(consent()), eraseAuditLead: erase });
+    fireEvent.click(await screen.findByText("Удалить"));
+    expect(erase).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Отмена"));
+    fireEvent.click(screen.getByText("Удалить"));
+    fireEvent.click(screen.getByText("Да, удалить"));
+    await waitFor(() => expect(erase).toHaveBeenCalledWith("a", { reason: "revocation" }));
+    expect(await screen.findByText(/Заявка удалена\. Удалено заявок: 1\./)).toBeTruthy();
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("отзыв по контакту: подтверждение, итог и просрочка срока", async () => {
+    const byContact = vi.fn().mockResolvedValue({ erased: 2, unreadable: 1, incomplete: true, working_days: 12, overdue: true });
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([])), getAuditConsent: vi.fn().mockResolvedValue(consent()), eraseAuditLeadsByContact: byContact });
+    fireEvent.change(await screen.findByLabelText("Контакт"), { target: { value: "@ivan_seo" } });
+    fireEvent.click(screen.getByText("Найти и удалить"));
+    expect(byContact).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Да, удалить"));
+    await waitFor(() => expect(byContact).toHaveBeenCalledWith("telegram", "@ivan_seo", todayIso()));
+    const text = (await screen.findByText(/Удалено заявок: 2\./)).textContent ?? "";
+    expect(text).toContain("Не удалось проверить заявок: 1");
+    expect(text).toContain("просмотрены не все заявки");
+    expect(text).toContain("12 из 10: срок нарушен");
+  });
+
+  it("пустой список: «Нет данных», не ноль", async () => {
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([], { counts: { new: 0, in_work: 0, done: 0, total: 0 } })), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    expect(await screen.findByText("Нет данных")).toBeTruthy();
+  });
+
+  it("закрытый раздел: уведомление, не ошибка загрузки", async () => {
+    open({ listAuditLeads: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)), getAuditConsent: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
+  });
+
+  it("сбой: сообщение и повтор", async () => {
+    open({ listAuditLeads: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    expect(await screen.findByText("Не удалось загрузить заявки")).toBeTruthy();
+  });
+});
+
+describe("Сбор контактов: включение", () => {
+  const base = () => ({ listAuditLeads: vi.fn().mockResolvedValue(page([])) });
+
+  it("кнопка включения закрыта, пока нет версии, всех подтверждений, ключа и очистки", async () => {
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ retention_fresh: false })) });
+    const button = (await screen.findByText("Включить сбор контактов")) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
+    fireEvent.click(screen.getByLabelText("Первое условие"));
+    fireEvent.click(screen.getByLabelText("Второе условие"));
+    expect(button.disabled).toBe(true); // очистка по сроку не отрабатывала
+    expect(screen.getByText(/не отрабатывала последние 48 часов/)).toBeTruthy();
+  });
+
+  it("включает для введенной версии с подтвержденным списком и показывает новое состояние", async () => {
+    const set = vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "setting" }));
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
+    const button = (await screen.findByText("Включить сбор контактов")) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Версия текста согласия/), { target: { value: "10.12.2026" } });
+    fireEvent.click(screen.getByLabelText("Первое условие"));
+    fireEvent.click(screen.getByLabelText("Второе условие"));
+    expect(button.disabled).toBe(true); // версия не в формате ГГГГ-ММ-ДД
+    fireEvent.change(screen.getByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(set).toHaveBeenCalledWith("2026-12-10", ["a", "b"]));
+    expect(await screen.findByText("Включен, версия согласия 2026-12-10")).toBeTruthy();
+    expect(screen.getByText("Выключить сбор")).toBeTruthy();
+  });
+
+  it("нужен свежий вход: плашка с кнопкой «Войти заново»", async () => {
+    const set = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
+    fireEvent.change(await screen.findByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
+    fireEvent.click(screen.getByLabelText("Первое условие"));
+    fireEvent.click(screen.getByLabelText("Второе условие"));
+    fireEvent.click(screen.getByText("Включить сбор контактов"));
+    expect(await screen.findByText("Войти заново")).toBeTruthy();
+  });
+
+  it("переменная окружения задана: сообщаем, что она сбор не включает", async () => {
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ env_ignored: true })) });
+    expect(await screen.findByText(/она сбор не включает/)).toBeTruthy();
+    expect(screen.getByText("Выключен")).toBeTruthy();
+  });
+
+  it("выключение: вызывает сервер и показывает «Выключен»", async () => {
+    const off = vi.fn().mockResolvedValue(consent());
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "setting" })), disableAuditConsent: off });
+    fireEvent.click(await screen.findByText("Выключить сбор"));
+    await waitFor(() => expect(off).toHaveBeenCalled());
+    expect(await screen.findByText("Выключен")).toBeTruthy();
+  });
+
+  it("админ без прав суперадмина видит состояние, но не форму включения", async () => {
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ can_edit: false })) });
+    expect(await screen.findByText(/может только суперадмин/)).toBeTruthy();
+    expect(screen.queryByText("Включить сбор контактов")).toBeNull();
+  });
+
+  it("серверная ошибка условия переведена по-русски", async () => {
+    const set = vi.fn().mockRejectedValue(new ApiRequestError("retention_not_running", 409));
+    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
+    fireEvent.change(await screen.findByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
+    fireEvent.click(screen.getByLabelText("Первое условие"));
+    fireEvent.click(screen.getByLabelText("Второе условие"));
+    fireEvent.click(screen.getByText("Включить сбор контактов"));
+    const banner = await screen.findByText(/Очистка заявок по сроку хранения не отрабатывала/);
+    expect(within(banner.parentElement as HTMLElement).queryByText("Войти заново")).toBeNull();
+  });
+});
+
+describe("разбор ответов и тексты", () => {
+  it("normalizeAuditLeadPage не доверяет форме ответа", () => {
+    const p = normalizeAuditLeadPage({ items: [{ id: "x", domain: "a.ru", status: "weird", contact_kind: "email", claimed: "yes", contact_masked: 5 }], counts: { new: -1, total: "3" } });
+    expect(p.items[0]).toMatchObject({ id: "x", status: null, contact_kind: null, claimed: false, contact_masked: null });
+    expect(p.counts).toEqual({ new: 0, in_work: 0, done: 0, total: 0 });
+    expect(p.retention_days).toBe(365);
+    expect(() => normalizeAuditLeadPage({})).toThrow();
+    expect(() => normalizeLeadContact({ id: "x" })).toThrow();
+  });
+  it("normalizeAuditConsent: пустой ответ значит «выключено»", () => {
+    const c = normalizeAuditConsent({});
+    expect(c).toMatchObject({ enabled: false, version: null, source: "none", env_ignored: false, key_ready: false, retention_fresh: false, can_edit: false });
+  });
+  it("nextStatus, daysLeft, тексты ошибок", () => {
+    expect(nextStatus("new")?.to).toBe("in_work");
+    expect(nextStatus("in_work")?.to).toBe("done");
+    expect(nextStatus("done")).toBeNull();
+    expect(daysLeft(null)).toBeNull();
+    expect(daysLeft("2026-12-20T00:00:00Z", new Date("2026-12-10T00:00:00Z"))).toBe(10);
+    expect(daysLeft("2026-12-01T00:00:00Z", new Date("2026-12-10T00:00:00Z"))).toBeLessThan(0);
+    expect(leadErrorText(new ApiRequestError("checklist_incomplete", 422))).toBe("Подтвердите все условия из списка.");
+    expect(leadErrorText(new ApiRequestError("zzz", 400))).toContain("zzz");
+  });
+});

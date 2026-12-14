@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_checks, audit_crawl, crypto, site_probe
+from echo_api import audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
@@ -311,6 +311,7 @@ def reap(db: Session) -> None:
 
 
 def housekeeping(db: Session) -> None:
+    audit_leads.purge_expired(db)  # срок хранения заявок 365 дней (Issue #202): раньше, чем уберем пустые отчеты
     db.execute(delete(AuditHit).where(AuditHit.at < func.now() - text("interval '%s'" % HIT_KEEP)))
     db.execute(delete(AuditReport).where(
         AuditReport.lead_at.is_(None), AuditReport.client_id.is_(None),
@@ -487,11 +488,15 @@ def _reap_one(db: Session, row: AuditReport) -> None:
 # ---------------------------------------------------------------- вид отчета для посетителя
 
 def consent_version(db: Session, settings: Settings) -> str:
-    """Версия текста согласия, при которой сбор контактов включен; пусто: выключен. Настройка из кабинета важнее окружения."""
+    """Версия текста согласия, при которой сбор контактов включен; пусто: выключен. Только настройка из админки
+    (platform_setting, ее пишет audit_leads.set_consent после проверки условий). Переменная окружения
+    ECHO_AUDIT_CONSENT_VERSION сбор НЕ включает (Issue #202, приемка PR 277, Р1): иначе она обходила бы проверки
+    (очистка работает, список подтверждений, свежий вход, запись в журнал). Значение `off`, длиннее 32 знаков
+    или с `|` выключает сбор."""
     row = db.get(PlatformSetting, CONSENT_SETTING)
-    value = ((row.value if row is not None else settings.audit_consent_version) or "").strip()
+    value = ((row.value if row is not None else "") or "").strip()
     if value.lower() == "off" or len(value) > 32 or "|" in value:
-        return ""  # неверное значение настройки не включает сбор контактов (в окружении то же проверяет get_settings)
+        return ""  # неверное значение настройки не включает сбор контактов
     return value
 
 

@@ -2,6 +2,7 @@
 from echo_api import models  # noqa: F401
 from echo_api.database import Base
 from echo_api.finance import models as finance_models  # noqa: F401
+from echo_api.finance.models import FINANCE_TABLES
 
 FINANCE_SCHEMA = "finance"  # финансы компании: схема исключается по имени схемы, не по префиксу (ADMIN.md, раздел 3)
 
@@ -34,6 +35,6 @@ def test_platform_list_has_no_stale_names():
 def test_finance_exemption_is_by_schema_not_by_name():
     """Таблица с именем fin_* в схеме public не освобождается от client_id; освобождены только таблицы схемы finance."""
     fin = [t for t in Base.metadata.tables.values() if t.schema == FINANCE_SCHEMA]
-    assert fin and all(t.name.startswith("fin_") for t in fin)
+    assert fin and {t.name for t in fin} == set(FINANCE_TABLES)  # fin_* и client_payment (Issue #93)
     assert not [n for n in Base.metadata.tables if n.startswith("fin_")]  # в public таких таблиц нет
     assert not [n for n in PLATFORM_TABLES if n.startswith("fin")]  # и в список платформенных они не вписаны

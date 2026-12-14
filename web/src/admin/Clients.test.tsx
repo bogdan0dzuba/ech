@@ -18,7 +18,7 @@ describe("Клиенты (админка)", () => {
     open(vi.fn().mockResolvedValue({ total: 1, with_site: 1, yandex_connected: 0, items: [item("1")] }));
     expect(await screen.findByText("не входил")).toBeTruthy();
     expect(screen.getByText("Нет подключения")).toBeTruthy();
-    expect(screen.getByText(/Данных об оплате нет/)).toBeTruthy();
+    expect(screen.getByText(/Оплаты клиентов/)).toBeTruthy();
   });
 
   it("пустой список: «Нет данных»", async () => {

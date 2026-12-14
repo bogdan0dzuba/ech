@@ -202,7 +202,7 @@ def _login(fake, tmp_path, wait, timeout_s=900, url=None):
 
     lock = lambda: AccountLock(tmp_path / "acc.lock", purpose="login")  # noqa: E731
     interactive_login(url or fake.url, tmp_path / "login-state.enc", lock, CHROME, wait=wait, timeout_s=timeout_s,
-                      headless=True)
+                      headless=True, feed_url=fake.url, project_id="123")
 
 
 def test_login_writes_encrypted_session_and_releases_account(tmp_path, fake):
@@ -231,6 +231,7 @@ def test_login_timeout_writes_nothing_and_releases_account(tmp_path, fake):
 def test_login_without_cookies_is_refused(tmp_path, fake):
     from echo_api.publishers.tilda_browser import LoginError
 
+    fake.set_cookie = False
     with pytest.raises(LoginError, match="нет куки"):
         _login(fake, tmp_path, lambda prompt, t: True, url="about:blank")
     assert not (tmp_path / "login-state.enc").exists()
@@ -242,3 +243,42 @@ def test_login_while_account_busy_does_not_open_browser(tmp_path, fake):
     with AccountLock(tmp_path / "acc.lock"):
         with pytest.raises(AccountBusy):
             _login(fake, tmp_path, lambda prompt, t: True)
+
+
+def test_login_without_signing_in_keeps_working_session(tmp_path, fake):
+    """Н1 приемки PR 279: Enter без входа (на странице входа уже есть куки) не заменяет рабочую сессию гостевой."""
+    from echo_api.publishers.tilda_browser import LoginError
+
+    good = {"cookies": [{"name": "sid", "value": "WORKING", "domain": "127.0.0.1", "path": "/"}], "origins": []}
+    p = tmp_path / "login-state.enc"
+    write_state(p, good)
+    before = p.read_bytes()
+    fake.logged_in = False  # поток уводит на страницу входа, куки у страницы входа свои
+    with pytest.raises(LoginError, match="не список потока"):
+        _login(fake, tmp_path, lambda prompt, t: True)
+    assert p.read_bytes() == before and read_state(p) == good
+
+
+def test_login_wrong_project_is_refused(tmp_path, fake):
+    from echo_api.publishers.tilda_browser import LoginError, interactive_login
+
+    lock = lambda: AccountLock(tmp_path / "acc.lock", purpose="login")  # noqa: E731
+    with pytest.raises(LoginError, match="не список потока"):
+        interactive_login(fake.url, tmp_path / "login-state.enc", lock, CHROME, wait=lambda p, t: True, headless=True,
+                          feed_url=fake.url, project_id="999")
+    assert not (tmp_path / "login-state.enc").exists()
+
+
+def test_login_late_redirect_to_login_keeps_working_session(tmp_path, fake):
+    """О2 приемки PR 288: страница потока 200 с маркером, затем скрипт уводит на вход (где тоже есть «Ещё»): адрес
+    перепроверяется после ожидания маркера, рабочая сессия не заменяется гостевой."""
+    from echo_api.publishers.tilda_browser import LoginError
+
+    good = {"cookies": [{"name": "sid", "value": "WORKING", "domain": "127.0.0.1", "path": "/"}], "origins": []}
+    p = tmp_path / "login-state.enc"
+    write_state(p, good)
+    before = p.read_bytes()
+    fake.late_login_redirect = True
+    with pytest.raises(LoginError, match="не список потока"):
+        _login(fake, tmp_path, lambda prompt, t: True)
+    assert p.read_bytes() == before and read_state(p) == good

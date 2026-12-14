@@ -38,6 +38,8 @@ SECTIONS = (
      "default_for_admin": False, "grantable": True},
     {"key": "audit", "label": "Журнал действий", "hint": "Кто что менял в админке",
      "default_for_admin": False, "grantable": True},
+    {"key": "leads", "label": "Заявки аудита", "hint": "Контакты бесплатного аудита: показ, статус, удаление",
+     "default_for_admin": False, "grantable": True},
     {"key": "settings", "label": "Настройки платформы", "hint": "Общие настройки кабинета",
      "default_for_admin": False, "grantable": True},
     {"key": "team", "label": "Команда", "hint": "Люди, роли, доступы и регистрация: только суперадмин",

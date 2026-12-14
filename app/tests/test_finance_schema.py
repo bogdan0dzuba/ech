@@ -32,7 +32,9 @@ def test_tables_live_only_in_finance_schema(db):
     every = db.execute(text("SELECT table_schema, table_name FROM information_schema.tables")).all()
     rows = [r for r in every if r[1].startswith("fin_")]
     assert {r[0] for r in rows} == {"finance"}  # в public ни одной таблицы fin_*
-    assert {r[1] for r in rows} == set(FINANCE_TABLES)
+    inside = {r[1] for r in every if r[0] == "finance"}
+    assert inside == set(FINANCE_TABLES)  # client_payment (Issue #93) тоже в схеме finance
+    assert not [r for r in every if r[1] == "client_payment" and r[0] != "finance"]
 
 
 def test_money_and_dedup_constraints(db):
@@ -149,6 +151,10 @@ def test_only_finance_package_touches_finance_tables():
 
     root = Path(__file__).resolve().parents[1] / "echo_api"
     allowed = {"finance_routes.py", "main.py"}  # маршрут (через finance_db) и регистрация схемы
+    # исключение (docs/ADMIN.md, раздел 3): слияние аккаунтов знает только факт «у клиента есть оплата» (Issue #93)
+    exceptions = {"auth_service.py": {"echo_api.finance.finance_db", "client_has_payments"}}
+    import re
+    raw_sql = re.compile(r"\bfinance\.(fin_|client_payment)")  # прямой SQL в схему finance мимо импортов
     for path in root.rglob("*.py"):
         if "finance" in path.relative_to(root).parts[:1] or path.name in allowed or path.parent.name == "finance":
             continue
@@ -159,4 +165,8 @@ def test_only_finance_package_touches_finance_tables():
                 names = [node.module or ""] + [a.name for a in node.names]
             elif isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
-            assert not [n for n in names if "finance" in n or n.startswith("Fin")], (path.name, names)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not raw_sql.search(node.value), (path.name, node.value[:80])
+            bad = [n for n in names if ("finance" in n or n.startswith("Fin"))
+                   and n not in exceptions.get(path.name, ())]
+            assert not bad, (path.name, names)

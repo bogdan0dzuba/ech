@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import type { ClientPayment, PaymentState } from "../api/types";
+import { fmtDay, fmtMoney, overlapping, parseRubles, plusMonthsMinusDay, stateText } from "./payments";
+
+const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
+
+describe("оплаты: разбор и форматы", () => {
+  it("рубли в копейки без округления", () => {
+    expect(parseRubles("15000")).toBe(1500000);
+    expect(parseRubles("1 500,5")).toBe(150050);
+    expect(parseRubles("1500.05")).toBe(150005);
+    expect(parseRubles("0,01")).toBe(1);
+    for (const bad of ["", "0", "0,00", "-5", "10,555", "1e3", "abc", "12,", "99999999999"]) expect(parseRubles(bad)).toBeNull();
+  });
+
+  it("копейки в рубли, другая валюта кодом", () => {
+    expect(fmtMoney(1500050, "RUB")).toBe("15 000,50 ₽");
+    expect(fmtMoney(1, "RUB")).toBe("0,01 ₽");
+    expect(fmtMoney(1200, "USD")).toBe("12,00 USD");
+  });
+
+  it("даты без часовых поясов", () => {
+    expect(fmtDay("2026-12-01")).toBe("01.12.2026");
+    expect(fmtDay(null)).toBe("нет данных");
+    expect(plusMonthsMinusDay("2026-12-01", 3)).toBe("2027-02-28");
+    expect(plusMonthsMinusDay("2027-01-31", 1)).toBe("2027-02-27");
+    expect(plusMonthsMinusDay("2026-12-15", 12)).toBe("2027-12-14");
+  });
+
+  it("состояние: нет данных не ноль и не «просрочен»", () => {
+    expect(stateText(st({})).label).toBe("Нет данных");
+    expect(stateText(st({ state: "paid", period_to: "2027-02-28" })).label).toBe("Оплачен до 28.02.2027");
+    expect(stateText(st({ state: "expiring", days_left: 3 })).label).toBe("Истекает через 3 дн.");
+    expect(stateText(st({ state: "expired", period_to: "2026-11-30" })).label).toBe("Просрочен с 01.12.2026");
+    expect(stateText(st({ state: "expired", period_to: "2026-11-30", next_from: "2027-02-01" })).label).toBe("Просрочен с 01.12.2026, оплачен снова с 01.02.2027");
+  });
+
+  it("пересечение только с действующими оплатами", () => {
+    const p = (from: string, to: string, voided: string | null = null) => ({ period_from: from, period_to: to, voided_at: voided }) as ClientPayment;
+    const list = [p("2026-12-01", "2026-12-31"), p("2027-01-01", "2027-01-31", "2026-12-05T00:00:00Z")];
+    expect(overlapping(list, "2026-12-31", "2027-01-15")).toHaveLength(1);
+    expect(overlapping(list, "2027-01-01", "2027-01-15")).toHaveLength(0);
+  });
+});

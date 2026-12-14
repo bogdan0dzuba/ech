@@ -1,0 +1,41 @@
+name: Живой прогон бесплатного аудита
+
+# Issue 264: бесплатный аудит (решение 59) на 1-3 публичных сайтах. Сервер сам читает страницы сайта (обычные GET);
+# здесь только создание отчета и опрос готовности. Без контактов, PDF и платных запросов, без секретов. Только вручную.
+# Успех строки и порядок записи результата: docs/LIVE-CHECKS-CABINET.md, раздел «Живой аудит».
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: 'Какие сайты проверить (список зафиксирован: чужие сайты из публичного репозитория по ручному вводу не проверяем)'
+        type: choice
+        required: true
+        default: all
+        options: [all, example.com, www.python.org, echo-ai.tech]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Прогон
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          set -o pipefail
+          case "$SITE" in
+            all) set -- https://example.com https://www.python.org https://echo-ai.tech ;;
+            example.com|www.python.org|echo-ai.tech) set -- "https://$SITE" ;;
+            *) echo "недопустимый выбор" >&2; exit 2 ;;
+          esac
+          scripts/live_audit.sh "$@" | tee -a "$GITHUB_STEP_SUMMARY"

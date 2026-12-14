@@ -44,6 +44,8 @@ class Client(Base):
         CheckConstraint("channel_daily_limit BETWEEN 0 AND 2", name="ck_client_channel_daily_limit"),
         CheckConstraint("publishing_paused_role IS NULL OR publishing_paused_role IN ('client', 'admin')",
                         name="ck_client_paused_role"),
+        CheckConstraint("status IS NULL OR status IN ('trial', 'active', 'suspended', 'closed')",
+                        name="ck_client_status"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -57,6 +59,10 @@ class Client(Base):
     publishing_paused_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
     site_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=2, server_default="2")
     channel_daily_limit: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
+    # статус аккаунта (docs/ADMIN.md, раздел 4а; Issue #93): меняет админ с разделом «finance». NULL: не задан,
+    # это не «активен» и не «пробный». Пока только отметка для учета: доступ клиента статус не ограничивает.
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class AppUser(Base):
@@ -633,6 +639,7 @@ class NotifyTgUpdate(Base):
 
 AUDIT_STATUSES = "('queued', 'running', 'done', 'failed')"
 AUDIT_CONTACT_KINDS = "('telegram', 'phone')"
+AUDIT_LEAD_STATUSES = "('new', 'in_work', 'done')"
 
 
 class AuditReport(Base):
@@ -650,8 +657,13 @@ class AuditReport(Base):
         CheckConstraint(
             "(contact_kind IS NULL) = (contact_enc IS NULL) AND (contact_kind IS NULL) = (consent_version IS NULL) "
             "AND (contact_kind IS NULL) = (lead_at IS NULL)", name="ck_audit_report_lead_whole"),
+        # статус заявки из известного набора или пусто (миграция 0024)
+        CheckConstraint("lead_status IS NULL OR lead_status IN %s" % AUDIT_LEAD_STATUSES,
+                        name="ck_audit_report_lead_status"),
         Index("ix_audit_report_host", "host", "finished_at"),
         Index("ix_audit_report_created", "created_at"),
+        # срок хранения заявок: выборка просроченных не обходит таблицу целиком (миграция 0024)
+        Index("ix_audit_report_lead_at", "lead_at", postgresql_where=text("lead_at IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     key_sha256: Mapped[str] = mapped_column(String(64))
@@ -671,7 +683,7 @@ class AuditReport(Base):
     contact_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     lead_at: Mapped[datetime | None] = _ts(nullable=True)
-    lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | done (решает менеджер)
+    lead_status: Mapped[str | None] = mapped_column(String(12), nullable=True)  # new | in_work | done (решает менеджер)
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
     claimed_at: Mapped[datetime | None] = _ts(nullable=True)
 

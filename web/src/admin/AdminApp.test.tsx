@@ -24,6 +24,7 @@ async function open(path: string, role: Me["platform_role"], sections: string[])
   const api = {
     me: vi.fn().mockResolvedValue(me(role, sections)),
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, items: [] }),
+    listPaymentClients: vi.fn().mockResolvedValue({ total: 0, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", items: [] }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),
     listAdmins: vi.fn().mockResolvedValue({ items: [], invites: [], catalog: [], fresh_until: null }),
     getSignup: vi.fn().mockResolvedValue({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: null }),
@@ -67,6 +68,19 @@ describe("закрытые разделы админки", () => {
     await open("/admin/finance", "admin", ["finance"]);
     await screen.findByRole("heading", { name: "Финансы" });
     expect(screen.queryByText("Раздел закрыт")).toBeNull();
+  });
+
+  it("оплаты клиентов: только с разделом finance, запрос не уходит без него", async () => {
+    const closed = await open("/admin/finance/payments", "admin", ["clients"]);
+    await screen.findByText("Раздел закрыт");
+    expect(closed.listPaymentClients).not.toHaveBeenCalled();
+  });
+
+  it("оплаты клиентов открыты вкладкой финансов", async () => {
+    const api = await open("/admin/finance/payments", "admin", ["finance"]);
+    await screen.findByRole("heading", { name: "Финансы" });
+    expect(screen.getByRole("link", { name: "Оплаты клиентов" }).getAttribute("aria-current")).toBe("page");
+    await waitFor(() => expect(api.listPaymentClients).toHaveBeenCalled());
   });
 
   it("ключи ИИ открыты админу с ai_keys", async () => {

@@ -189,14 +189,14 @@ def test_title_match_without_slug_is_ambiguous_on_reconcile(tmp_path):
 def test_cli_requires_explicit_account_config_and_test_project(monkeypatch, tmp_path):
     from echo_api.publishers import cli
 
-    base = {"TILDA_FEED_URL": "https://x.tilda.ws/feed?projectid=1", "TILDA_PROJECT_ID": "1",
+    base = {"TILDA_FEED_URL": "https://tilda.cc/feed?projectid=1", "TILDA_PROJECT_ID": "1",
             "TILDA_STORAGE_STATE": str(tmp_path / "s.enc"), "TILDA_ACCOUNT_LOCK": str(tmp_path / "a.lock"),
             "TILDA_HALT_FLAG": "halt.flag"}
     for k, v in base.items():
         monkeypatch.setenv(k, v)
     with pytest.raises(SystemExit):  # флаг остановки не абсолютный
         cli._publisher()
-    monkeypatch.setenv("TILDA_HALT_FLAG", str(tmp_path / "halt.flag"))
+    monkeypatch.setenv("TILDA_HALT_FLAG", str(tmp_path / "flag" / "halt.flag"))
     monkeypatch.delenv("TILDA_TEST_PROJECT_ID", raising=False)
     with pytest.raises(SystemExit):
         cli._publisher(publishing=True)

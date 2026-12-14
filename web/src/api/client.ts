@@ -47,6 +47,10 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type AdminDeletion,
+  type AdminDeletionList,
+  type DeletionState,
+  type DeletionStatus,
   type ClientPayment,
   type ClientStatus,
   type FinClientCard,
@@ -530,6 +534,57 @@ export function normalizePublishing(raw: unknown): PublishingState {
   };
 }
 
+const DELETION_STATUSES: DeletionStatus[] = ["new", "approved", "done", "declined", "withdrawn"];
+const delStatus = (v: unknown): DeletionStatus => {
+  if (DELETION_STATUSES.includes(v as DeletionStatus)) return v as DeletionStatus;
+  throw new ApiRequestError("bad_response", 502);
+};
+
+export function normalizeDeletionState(raw: unknown): DeletionState {
+  const r = asObj(raw);
+  const q = r.request ? asObj(r.request) : null;
+  return {
+    request: q
+      ? {
+          status: delStatus(q.status),
+          created_at: str(q.created_at),
+          due_on: str(q.due_on),
+          decided_at: strOrNull(q.decided_at),
+          note: strOrNull(q.note),
+          can_withdraw: q.can_withdraw === true,
+        }
+      : null,
+    response_working_days: countOr0(r.response_working_days),
+    backup_retention_days: countOr0(r.backup_retention_days),
+  };
+}
+
+export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
+  const r = asObj(raw);
+  return {
+    id: reqId(r.id),
+    client_id: strOrNull(r.client_id),
+    client_name: strOrNull(r.client_name),
+    status: delStatus(r.status),
+    created_at: str(r.created_at),
+    due_on: str(r.due_on),
+    overdue: r.overdue === true,
+    decided_at: strOrNull(r.decided_at),
+    note: strOrNull(r.note),
+  };
+}
+
+export function normalizeAdminDeletionList(raw: unknown): AdminDeletionList {
+  const r = asObj(raw);
+  const c = asObj(r.counts);
+  return {
+    counts: { new: countOr0(c.new), approved: countOr0(c.approved), done: countOr0(c.done), declined: countOr0(c.declined), withdrawn: countOr0(c.withdrawn) },
+    response_working_days: countOr0(r.response_working_days),
+    can_decide: r.can_decide === true,
+    items: Array.isArray(r.items) ? r.items.map(normalizeAdminDeletion) : [],
+  };
+}
+
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
@@ -744,6 +799,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
     },
+    getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
+    requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
+    withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
+    listDeletionRequests: async (status?: DeletionStatus) =>
+      normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
+    decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>
+      normalizeAdminDeletion(await must<unknown>("POST", `/api/admin/deletion-requests/${encodeURIComponent(id)}/${decision}`, { note })),
     startSupport: async (clientId: string, reason: string) => {
       await call("POST", "/api/support/start", { client_id: clientId, reason });
     },

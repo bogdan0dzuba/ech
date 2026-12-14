@@ -258,7 +258,7 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     assert item["client_name"] and item["due_on"]
     assert set(item) == {"id", "client_id", "client_name", "status", "created_at", "due_on", "overdue", "decided_at",
                          "note", "client_ref", "brief_copies"}
-    assert item["client_ref"] == cid(petr) and item["brief_copies"] == 0  # копий брифа вне России нет (решение 83)
+    assert item["client_ref"] == cid(petr) and item["brief_copies"] == 0  # копий брифа вне России нет (решение 86)
     # логинов, почт и ключей людей нет; название клиента может совпадать с именем человека (как в списке клиентов)
     assert "@" not in r.text and "yandex" not in r.text.lower() and "4004" not in r.text and "petr@" not in r.text
     assert listing(boss, status="approved").json()["items"] == []

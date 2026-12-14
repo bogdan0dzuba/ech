@@ -1,4 +1,4 @@
-"""Разрешающий перечень полей облачного брифа и журнал выгрузки (Issue #371, решение 83, замечание A-DATA-01 аудита).
+"""Разрешающий перечень полей облачного брифа и журнал выгрузки (Issue #371, решение 86, замечание A-DATA-01 аудита).
 
 Сценарий карточки отчета: разработчик добавляет в форму брифа новое поле. Раньше перечень выгрузки получался
 вычитанием контактов из всех полей (CLOUD_FIELDS), а сверка с разделами была assert, который исчезает при python -O.
@@ -327,3 +327,18 @@ def test_journal_says_who_can_mark(web, db, gw, monkeypatch):
     db.commit()
     r = staff.get(f"/api/admin/clients/{cid}/brief-exports")
     assert r.status_code == 200 and r.json()["can_mark"] is False
+
+
+def test_public_repo_clients_match_public_content_boundary():
+    """Список клиентов, чей бриф можно класть в публичный ech, совпадает с границей CI (решение 83)."""
+    import ast
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts/check_public_content.py"
+    if not path.exists():
+        pytest.skip("нет каталога scripts (сборка только приложения)")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == "PUBLIC_CLIENTS" for t in n.targets)]
+    assert len(found) == 1
+    assert set(ast.literal_eval(found[0].args[0])) == brief_svc.PUBLIC_REPO_CLIENTS

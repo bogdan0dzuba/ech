@@ -164,7 +164,7 @@ def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depend
 
 
 class BriefExportIn(BriefShaIn):
-    recipient: StrictStr  # получатель из brief.RECIPIENTS: называется явно, значения по умолчанию нет (решение 83)
+    recipient: StrictStr  # получатель из brief.RECIPIENTS: называется явно, значения по умолчанию нет (решение 86)
 
 
 _BRIEF_CODES = {"no_brief": 404, "not_found": 404, "bad_recipient": 422}

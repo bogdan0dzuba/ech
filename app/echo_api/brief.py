@@ -32,7 +32,7 @@ FIELDS = (
     "contact_phone",
     "contact_email",
 )
-# Класс каждого поля (решение 83, Issue #371, замечание A-DATA-01 аудита): решение «выгружать» записано явно, а не
+# Класс каждого поля (решение 86, Issue #371, замечание A-DATA-01 аудита): решение «выгружать» записано явно, а не
 # получается вычитанием. EXPORT: входит в облачный бриф (передача за пределы России, файл brief-public.md); PII:
 # персональные данные, только сервер в России, не уходят никогда; SERVER: только сервер (служебное или спорное поле до
 # решения владельца). Новое поле без класса роняет импорт модуля и тесты (check_schema), поле без класса EXPORT в
@@ -328,15 +328,15 @@ def approve_public(db: Session, client_id, user_id, sha: str) -> dict:
     return public_state(db, client_id, row)
 
 
-# Получатели выгрузки (решение 83): куда кладется файл content/<клиент>/brief-public.md. Оба репозитория на GitHub, то
-# есть за пределами России. ech публичный: туда только собственный клиент Echo AI (граница публичного репозитория,
-# Issue #319, PR #350), внешний клиент идет в закрытый ech-content. Новый получатель это правка кода,
-# CHECK в базе и запись в docs/DECISIONS.md, а не значение из запроса.
+# Получатели выгрузки (решение 86): куда кладется файл content/<клиент>/brief-public.md. Оба репозитория на GitHub,
+# то есть за пределами России. ech публичный: туда только собственный клиент Echo AI (граница публичного репозитория,
+# решение 83, scripts/check_public_content.py), внешний клиент идет в закрытый ech-content. Новый получатель это
+# правка кода, CHECK в базе и запись в docs/DECISIONS.md, а не значение из запроса.
 RECIPIENTS = {
     "ech-content": "закрытый репозиторий содержимого клиентов ech-content (GitHub)",
     "ech": "публичный репозиторий ech (GitHub), только собственный клиент Echo AI",
 }
-PUBLIC_REPO_CLIENTS = frozenset({"echo-ai"})  # auth_service.OWN_SLUG (тест сверяет)
+PUBLIC_REPO_CLIENTS = frozenset({"echo-ai"})  # auth_service.OWN_SLUG и PUBLIC_CLIENTS границы CI (тесты сверяют)
 
 
 def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str | None = None) -> dict:

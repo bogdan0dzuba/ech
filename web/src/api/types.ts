@@ -192,11 +192,11 @@ export interface BriefPublic {
   exported_at: string | null;
   /** Есть действующая или исполненная заявка клиента на удаление данных (new, approved, done): просмотр и выгрузка закрыты (решение 80). */
   deletion_pending: boolean;
-  /** Версия схемы выгрузки (состав и порядок разделов, решение 83); null: сервер не прислал. */
+  /** Версия схемы выгрузки (состав и порядок разделов, решение 86); null: сервер не прислал. */
   schema_version: number | null;
 }
 
-/** Получатель выгрузки облачного брифа (решение 83): только из списка сервера, значения по умолчанию нет. */
+/** Получатель выгрузки облачного брифа (решение 86): только из списка сервера, значения по умолчанию нет. */
 export type BriefRecipient = "ech-content" | "ech";
 export const BRIEF_RECIPIENTS: readonly BriefRecipient[] = ["ech-content", "ech"];
 /** Строка журнала выгрузки: что ушло (хеш, версия схемы, поля без значений), кому, кто разрешил, удалена ли копия. Люди только по id. */
@@ -231,7 +231,8 @@ export type ArticleStatus =
   | "published"
   | "revision_requested"
   | "rejected"
-  | "failed";
+  | "failed"
+  | "withdrawn"; // снята в main (решение 84): решить нельзя до нового импорта
 
 /** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
 export type AuditStatus = "queued" | "running" | "done" | "failed";
@@ -732,7 +733,7 @@ export interface AdminDeletion {
   note: string | null;
   /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
   client_ref: string | null;
-  /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 83). */
+  /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 86). */
   brief_copies: number;
 }
 export interface AdminDeletionList {

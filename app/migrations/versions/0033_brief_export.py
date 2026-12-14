@@ -1,12 +1,12 @@
-"""Журнал выгрузки облачного брифа (Issue #371, решение 83, замечание A-DATA-01 аудита).
+"""Журнал выгрузки облачного брифа (Issue #371, решение 86, замечание A-DATA-01 аудита).
 
 Только расширяющая: новая таблица brief_export. Прежний код ее не знает и не пишет (выгрузка тогда идет без журнала,
 как до этой версии: колонки exported_sha, exported_at в brief остаются). Откат при наличии строк отказывает: журнал
 это учет производных копий брифа вне России, стирать его молча нельзя. Выкат обычным путем после копии базы вне
 сервера (Issue #18).
 
-Revision ID: 0031
-Revises: 0030
+Revision ID: 0033
+Revises: 0032
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0031'
-down_revision: Union[str, Sequence[str], None] = '0030'
+revision: str = '0033'
+down_revision: Union[str, Sequence[str], None] = '0032'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

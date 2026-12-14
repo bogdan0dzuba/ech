@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -342,7 +343,7 @@ class Brief(Base):
 
 
 class BriefExport(Base):
-    """Журнал выгрузки облачного брифа (Issue #371, решение 83, замечание A-DATA-01 аудита): одна строка на выгрузку.
+    """Журнал выгрузки облачного брифа (Issue #371, решение 86, замечание A-DATA-01 аудита): одна строка на выгрузку.
 
     Что ушло (полный sha256 текста, версия схемы, список выгруженных полей без значений), кому (recipient и путь файла),
     кто разрешил (просмотр: approved_by, approved_at) и кто выгрузил. Выгруженный файл это производная копия брифа вне
@@ -421,6 +422,76 @@ class SiteMetric(Base):
     attempted_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
+class SiteBaseline(Base):
+    """Исходный срез показателей сайта до первого изменения нашей стороной (Issue #377, решение 85).
+
+    Один на клиента и адрес сайта (переезд на новый адрес начинает новый срез, прежний остается историей).
+    Пока не запечатан (sealed_at пуст), в него добавляют наблюдения; после печати он неизменен.
+    Не заменяет «Здоровье сайта» (site_metric держит только последнее значение): срез хранится отдельно и только
+    на добавление. Правила неизменности держит триггер в базе (миграция 0032), а не только код."""
+
+    __tablename__ = "site_baseline"
+    __table_args__ = (
+        UniqueConstraint("client_id", "site_url", name="uq_site_baseline_client_url"),  # по одному на адрес сайта
+        UniqueConstraint("id", "client_id", name="uq_site_baseline_id_client"),  # опора составного ключа наблюдений
+        CheckConstraint("control_url IS NULL OR control_reason IS NULL", name="ck_site_baseline_control_one"),
+        CheckConstraint("control_reason IS NULL OR control_reason IN ('no_suitable_page', 'single_page_site')",
+                        name="ck_site_baseline_control_reason"),
+        CheckConstraint("(sealed_at IS NULL) = (sealed_role IS NULL)", name="ck_site_baseline_sealed_pair"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент начала среза
+    control_url: Mapped[str | None] = mapped_column(String(500), nullable=True)  # страница, которую мы не меняем
+    control_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)  # почему такой страницы нет
+    created_at: Mapped[datetime] = _ts(default=now)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    sealed_at: Mapped[datetime | None] = _ts(nullable=True)
+    sealed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                        nullable=True)
+    sealed_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class SiteBaselineItem(Base):
+    """Наблюдение исходного среза: одно измерение одного поставщика. Только добавление: изменить и удалить строку
+    нельзя (триггер); ошибку исправляют новой строкой с тем же ключом, действует более поздняя, прежняя остается."""
+
+    __tablename__ = "site_baseline_item"
+    __table_args__ = (
+        ForeignKeyConstraint(["baseline_id", "client_id"], ["site_baseline.id", "site_baseline.client_id"],
+                             ondelete="CASCADE", name="fk_site_baseline_item_baseline"),
+        CheckConstraint("status IN ('ok', 'unavailable')", name="ck_site_baseline_item_status"),
+        CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_baseline_item_source"),
+        CheckConstraint("method IN ('api', 'projection', 'export', 'manual')", name="ck_site_baseline_item_method"),
+        CheckConstraint("(status = 'ok') = (data IS NOT NULL)", name="ck_site_baseline_item_data"),
+        CheckConstraint("(status = 'unavailable') = (reason IS NOT NULL)", name="ck_site_baseline_item_reason"),
+        Index("ix_site_baseline_item_baseline", "baseline_id", "recorded_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    baseline_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(16))  # каталог site_health.SOURCES
+    origin: Mapped[str] = mapped_column(String(24))  # поставщик: yandex_webmaster, yandex_metrika, ...
+    status: Mapped[str] = mapped_column(String(12))
+    reason: Mapped[str | None] = mapped_column(String(24), nullable=True)  # почему данных нет (закрытый список)
+    subject: Mapped[str] = mapped_column(String(300))  # объект: сайт Вебмастера, счетчик, ресурс Google, адрес
+    region: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    query: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    device: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    method: Mapped[str] = mapped_column(String(12))
+    target_version: Mapped[str | None] = mapped_column(String(64), nullable=True)  # версия цели (набор целей)
+    # none_as_null: «нет данных» это SQL NULL, а не JSON null (иначе CHECK «ok = есть числа» не сработал бы)
+    data: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
+    period_from: Mapped[datetime | None] = _ts(nullable=True)
+    period_to: Mapped[datetime | None] = _ts(nullable=True)
+    captured_at: Mapped[datetime] = _ts()  # когда числа сняты (у выгрузки дата выгрузки)
+    recorded_at: Mapped[datetime] = _ts(default=now)
+    recorded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                          nullable=True)
+
+
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------
 
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"
@@ -453,6 +524,9 @@ class Article(Base):
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    # статью сняли (в main `status: draft`): согласовать и опубликовать можно только после нового подтвержденного
+    # импорта (решение 84, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу

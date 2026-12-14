@@ -18,6 +18,7 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   revision_requested: { label: "Отправлена на правки", tone: "accent" },
   rejected: { label: "Отклонена" },
   failed: { label: "Не удалось опубликовать", tone: "crit" },
+  withdrawn: { label: "Снята, ждет нового импорта", tone: "warn" },
 };
 
 /**

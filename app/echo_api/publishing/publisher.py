@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
+from echo_api import site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, Site
 
 from .base import (
@@ -314,7 +315,7 @@ class Publisher:
                        Publication.mode == "auto", Publication.channel.in_(list(adapters)),
                        or_(Publication.not_before.is_(None), Publication.not_before <= now),
                        Article.client_id == client_id, Article.status == "approved",
-                       Article.approved_sha256 == Article.content_sha256,
+                       Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)
@@ -329,6 +330,9 @@ class Publisher:
                 own = 1 if pub.maybe_posted and pub.attempt_started_at and pub.attempt_started_at > now - WINDOW else 0
                 if used[pub.channel] - own >= limit:
                     report.add("limit")
+                    continue
+                if pub.channel == "site" and site_baseline.publish_gate(db, client_id) is not None:
+                    report.add("baseline_missing")  # первая публикация на сайт без исходного среза не идет (#377)
                     continue
                 adapter = adapters[pub.channel]
                 target = adapter.target()

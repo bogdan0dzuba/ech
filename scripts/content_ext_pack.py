@@ -8,7 +8,7 @@
 content/<клиент>/<ГГГГ-ММ>[/channels]/<имя>.md, без ссылок (ни сам файл, ни каталог на пути), и только клиенты не из
 PUBLIC_CLIENTS (scripts/check_public_content.py): публичного клиента импортирует релиз кода. Пределы те же, что проверяет
 сервер для ech-content (EXT_MAX_ENTRIES и EXT_MAX_BYTES в ops/echo-ctl): записей (файлы и каталоги, как считает find) не
-больше 50000, 1 МБ на файл, всего не больше 250 МБ с учетом каталогов (du -sb), иначе сервер откажет целиком всем клиентам.
+больше 50000, 1 МБ на файл, сумма размеров файлов не больше 250 МБ, иначе сервер откажет целиком всем клиентам.
 Имя сверяется целиком (fullmatch): в Python `$` совпадает и перед последним переводом строки, а сервер такой файл отвергает.
 Архив детерминированный: порядок имен, время, владелец и права фиксированы, gzip без времени.
 
@@ -34,7 +34,6 @@ FILE_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/[0-9]{4}-[0-9]{2}(/cha
 MAX_ENTRIES = 50000          # EXT_MAX_ENTRIES в ops/echo-ctl
 MAX_FILE = 1024 * 1024       # check_content_tree: -size +1024k
 MAX_TOTAL = 262144000        # EXT_MAX_BYTES в ops/echo-ctl
-DIR_BYTES = 4096             # du -sb считает и каталоги (ext4: 4096 на каталог), с запасом
 
 
 def select(root: Path) -> tuple[list[str], int]:
@@ -96,10 +95,10 @@ def main(argv: list[str]) -> int:
     files, skipped = select(root)
     sizes = [os.lstat(root / f).st_size for f in files]
     dirs = entries(files)
-    n, total = len(files) + len(dirs), sum(sizes) + DIR_BYTES * (len(dirs) + 1)
+    n, total = len(files) + len(dirs), sum(sizes)   # сервер считает сумму размеров файлов (find -printf %s)
     if n > MAX_ENTRIES or any(s > MAX_FILE for s in sizes) or total > MAX_TOTAL:
         print(f"предел превышен: записей {n} (не больше {MAX_ENTRIES}), больших файлов {sum(s > MAX_FILE for s in sizes)} "
-              f"(не больше 1 МБ каждый), байт с каталогами {total} (не больше {MAX_TOTAL})", file=sys.stderr)
+              f"(не больше 1 МБ каждый), байт {total} (не больше {MAX_TOTAL})", file=sys.stderr)
         return 1
     print(f"файлов: {len(files)}, байт: {sum(sizes)}, пропущено .md не по шаблону: {skipped}")
     if files:

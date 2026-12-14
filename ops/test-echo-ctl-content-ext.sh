@@ -10,6 +10,8 @@ T=$(mktemp -d); chmod 755 "$T"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 LOG=$T/ctl.log; : > "$LOG"
+# группа echo (на сервере ее создает bootstrap.sh): рабочий каталог импорта переходит ей после снимка
+if ! getent group echo >/dev/null; then groupadd -r echo; trap 'rm -rf "$T"; groupdel echo 2>/dev/null || true' EXIT; fi
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }
 die() { log "ОШИБКА: $*"; exit 1; }
 STATE=$T/state
@@ -23,7 +25,7 @@ eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
 for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
           live_content_procs kill_content_procs snapshot_content content_clients_check ext_marker_file ext_marker ext_marker_write \
-          content_ext_prepare content_import_ext; do
+          content_ext_prepare stale_work_clean content_import_ext; do
   def=$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")
   [[ -n $def ]] || def=$(grep -E "^$fn\(\) \{.*\}$" "$here/echo-ctl" || true)
   [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
@@ -96,6 +98,9 @@ run_py_as_echo() {  # подставной python: alembic на head; импор
   if [[ "$*" == "-m alembic current" ]]; then echo "abc123 (head)"; return 0; fi
   [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha ]] || { echo "неожиданный вызов: $*"; return 9; }
   printf '%s %s\n' "$6" "$(find "$4" -type f | sort | tr '\n' ' ')" >> "$T/py-calls"
+  # во время импорта снимок в /var/tmp (1777) не открыт соседям: ни список клиентов, ни текст статьи
+  if runuser -u daemon -- ls "$4" >/dev/null 2>&1 || runuser -u daemon -- ls "${4%/content}" >/dev/null 2>&1; then echo daemon >> "$T/probe-leak"; fi
+  [[ "$(stat -c '%U %G %a' "${4%/content}")" == "root echo 710" ]] || echo "рабочий каталог: $(stat -c '%U %G %a' "${4%/content}")" >> "$T/probe-leak"
   printf 'created\tkuhni\t2026-12/01-kak-vybrat.md\tkak-vybrat\t\n'
   printf 'created\tkuhni\t2026-12/channels/01-kak-vybrat.tg.md\t\t\n'
   printf 'skipped\tokna\tokna\t\tclient_missing\n'
@@ -220,5 +225,20 @@ run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "5100 файлов
 ( set -e; check_content_tree "$EXT/$C/content" ) >/dev/null 2>&1 && fail "пределы релиза приняли 5100 файлов"
 [[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 262144000" ]] || fail "пределы ech-content в echo-ctl"
 [[ "$(sed -n 's/^CT_MAX_ENTRIES=\([0-9]*\) CT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "5000 52428800" ]] || fail "пределы релиза в echo-ctl изменились"
+# снимок прерванного запуска (SIGKILL, перезагрузка) в /var/tmp убирается следующим импортом; чужие каталоги не трогаются
+mkdir -m 0700 /var/tmp/echo-content.STALEtest; : > /var/tmp/echo-content.STALEtest/x.md
+install -d -o nobody /var/tmp/echo-content.NOTROOT
+run "$C" "$now"; [[ ! -e /var/tmp/echo-content.STALEtest ]] || fail "старый снимок не убран"
+[[ -d /var/tmp/echo-content.NOTROOT ]] || fail "убран каталог не root"; rm -rf /var/tmp/echo-content.NOTROOT
+# путь без импорта (в коммите нет внешних статей, purge): снимок убирает content-ext-prepare
+mkdir -m 0700 /var/tmp/echo-content.STALEprep
+( content_ext_prepare ) >/dev/null 2>&1 || fail "prepare не прошел"
+[[ ! -e /var/tmp/echo-content.STALEprep ]] || fail "старый снимок не убран в content-ext-prepare"
+# граница размера: ровно предел принят, на байт больше отказ (сумма размеров файлов)
+mkdir -p "$T/sz/k/2026-12"; head -c 60 /dev/zero > "$T/sz/k/2026-12/01-a.md"; head -c 40 /dev/zero > "$T/sz/k/2026-12/02-b.md"
+( set -e; CT_MAX_BYTES=100; check_content_tree "$T/sz" ) >/dev/null 2>&1 || fail "сумма ровно в предел отвергнута"
+( set -e; CT_MAX_BYTES=99; check_content_tree "$T/sz" ) >/dev/null 2>&1 && fail "сумма на байт больше предела принята"
+[[ ! -s $T/probe-leak ]] || { cat "$T/probe-leak" >&2; fail "снимок во время импорта открыт соседям по серверу"; }
+grep -q 'chown root:"\$CONTENT_ID" "\$work"' "$here/echo-ctl" || fail "рабочий каталог снимка не передается группе идентификатора копирования"
 echo "OK: content-import-ext"
 echo "echo-ctl content-ext: все проверки прошли"

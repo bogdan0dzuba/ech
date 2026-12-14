@@ -13,6 +13,10 @@ on:
         description: 'Импортировать снова, даже если этот коммит уже импортирован (после восстановления базы из копии)'
         type: boolean
         default: false
+      purge:
+        description: 'Только удалить с сервера все каталоги коммитов ech-content (заявка на удаление данных клиента), без импорта'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +36,7 @@ jobs:
       CONTENT_REPO: bogdan0dzuba/ech-content
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
       REIMPORT: ${{ inputs.reimport || false }}
+      PURGE: ${{ inputs.purge || false }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +47,8 @@ jobs:
           CONTENT_REPO_KEY: ${{ secrets.CONTENT_REPO_KEY }}
         run: |
           set +x
+          # purge не зависит от ech-content: ключ могли отозвать, репозиторий удалить (заявка на удаление); иначе purge был бы зеленым без удаления
+          if [ "$PURGE" = true ]; then echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ -z "$CONTENT_REPO_KEY" ]; then
             echo "::notice::CONTENT_REPO_KEY не задан: доставка из ech-content еще не настроена (docs/CONTENT-REPO.md, раздел 6), запуск завершен без действий"
             echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0
@@ -61,7 +68,7 @@ jobs:
           echo "вершина main ech-content: $tip"
       - name: SSH (ключ сервера проверяется) и отметка последнего импорта
         id: mark
-        if: ${{ steps.tip.outputs.configured == '1' }}
+        if: ${{ steps.tip.outputs.configured == '1' || inputs.purge }}
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -75,6 +82,18 @@ jobs:
            printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
            printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          if [ "$PURGE" = true ]; then
+            # От echo-deploy (владелец каталогов), ключ ech-content не нужен. Отметка импорта остается: при missing=0 тот же коммит заново
+            # не загружается, при missing>0 следующий запуск загрузит вершину снова (в ней удаленного клиента уже нет).
+            # Ошибки rm (в них пути с именами клиентов) в публичный журнал не идут: шаг и так красный по коду.
+            ssh $SSH_OPTS echo 'cd /opt/echo/content-ext 2>/dev/null || { echo "каталога /opt/echo/content-ext нет"; exit 0; }; find . -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex "\./[0-9a-f]{40}(\.tmp|\.up-[0-9a-f]{12})?" -exec rm -rf -- {} + 2>/dev/null || { echo "удаление не удалось (подробности не печатаются)"; exit 1; }; echo "каталогов коммитов осталось: $(find . -mindepth 1 -maxdepth 1 | wc -l)"'
+            # снимки /var/tmp/echo-content.* прерванных импортов (владелец root) убирает echo-ctl: content-ext-prepare вызывает stale_work_clean
+            ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare" >/dev/null 2>&1 \
+              || { echo "::error::каталоги коммитов удалены, но content-ext-prepare не прошел: снимки /var/tmp/echo-content.* не проверены"; exit 1; }
+            echo "run=0" >> "$GITHUB_OUTPUT"
+            echo "### Каталоги коммитов ech-content на сервере удалены (purge), импорт не выполнялся" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare") \
             || { echo "::error::echo-ctl content-ext-prepare не прошел (на сервере еще нет нового echo-ctl: системные обновления, решение 62)"; exit 1; }
           line=$(printf '%s\n' "$out" | grep -E '^content-ext=' | tail -n 1)
@@ -121,6 +140,7 @@ jobs:
           fi
           rm -rf "$RUNNER_TEMP/ext"
       - name: Загрузить на сервер (новый каталог, готовый каталог не меняется)
+        id: upload
         if: ${{ steps.pack.outputs.files == '1' }}
         env:
           TIP: ${{ steps.tip.outputs.sha }}
@@ -165,9 +185,11 @@ jobs:
                echo "::error::Статья уже в публикации, новая версия не принята (код 3): нужен человек. Повтор этого коммита только ради клиентов без записи в базе"; exit 1 ;;
             *) echo "::error::Импорт не прошел (код $rc); подробности только в журнале сервера (/var/log/echo/ctl.log). Следующий запуск повторит"; exit 1 ;;
           esac
-      - name: Оставить только каталог импортированного коммита (текст удаленного клиента не хранится в старых каталогах)
+      - name: Оставить только каталог вершины (текст удаленного клиента не хранится в старых каталогах)
         # после импорта, а также когда внешних статей в коммите нет: тогда удаляются все каталоги коммитов
-        if: ${{ success() && (steps.pack.outputs.files == '0' || steps.import.outputs.done == '1') }}
+        # !cancelled(), а не success(): при коде 3 и 1 запуск красный, а каталоги все равно чистятся (оба кода держатся, пока файл не исправлен);
+        # нужен только каталог вершины: импорт читает только его, коммит старше отметки отвергается
+        if: ${{ !cancelled() && (steps.pack.outputs.files == '0' || steps.upload.outcome == 'success') }}
         env:
           KEEP: ${{ steps.pack.outputs.files == '1' && steps.tip.outputs.sha || 'none' }}
         run: |
@@ -175,6 +197,9 @@ jobs:
           set -e
           cd /opt/echo/content-ext
           # недокачанные (.tmp, .up-) старше часа; свежее не трогаем: идет только этот запуск (concurrency content-deliver)
+          # ошибки rm (пути с именами клиентов) в публичный журнал не идут; при сбое одна общая строка
+          trap 'echo "очистка не удалась (подробности не печатаются)"' ERR
+          exec 2>/dev/null
           find . -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.up-*' \) -mmin +60 -exec rm -rf -- {} +
           ls -1d -- */ 2>/dev/null | tr -d / | grep -E '^[0-9a-f]{40}$' | while read -r r; do
             [ "$r" = "$1" ] && continue

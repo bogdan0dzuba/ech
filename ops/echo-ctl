@@ -109,9 +109,9 @@ snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
 # не доверяет: копирование делает НЕПРИВИЛЕГИРОВАННЫЙ числовой идентификатор (CONTENT_ID, без учетной записи) в закрытый каталог (подмена content ссылкой на
 # каталог root ничего не отдаст: у этого идентификатора нет прав), состав проверяется уже в копии, и только после проверки копия
 # переходит root и открывается для чтения пользователю echo. Допустимо: каталоги и обычные файлы *.md по шаблону имен
-# (тот же, что в deploy.yml, find -regex), без ссылок и жестких ссылок, не больше CT_MAX_ENTRIES записей (файлы и каталоги), 1 МБ на файл и CT_MAX_BYTES всего (du -sb).
+# (тот же, что в deploy.yml, find -regex), без ссылок и жестких ссылок, не больше CT_MAX_ENTRIES записей (файлы и каталоги), 1 МБ на файл и CT_MAX_BYTES всего (сумма размеров файлов).
 # Доверие к тексту равно доверию к каналу echo-deploy; происхождение (релиз равен вершине main) проверяет workflow.
-check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES (записи find: файлы и каталоги) и CT_MAX_BYTES (du -sb)
+check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES (записи find: файлы и каталоги) и CT_MAX_BYTES (сумма размеров файлов)
   local d=$1 t rel n=0 size max_n=${CT_MAX_ENTRIES:-5000} max_b=${CT_MAX_BYTES:-52428800}
   [[ -d $d && ! -L $d ]] || die "в релизе нет каталога content"
   while IFS= read -r -d '' t; do
@@ -125,7 +125,7 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   [[ $n -le $max_n ]] || die "content: больше $max_n файлов и каталогов"
   [[ -z "$(find "$d" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
   [[ -z "$(find "$d" -type f -links +1 -print -quit)" ]] || die "content: жесткая ссылка"
-  size=$(du -sb "$d" | cut -f1)
+  size=$(find "$d" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s }')   # сумма размеров файлов (du -sb у coreutils и uutils считает каталоги по-разному)
   [[ "$size" =~ ^[0-9]+$ && $size -le $max_b ]] || die "content: больше $max_b байт"
 }
 id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись или группа с таким uid/gid ИЛИ с таким ИМЕНЕМ (setpriv ищет имя раньше номера)
@@ -236,6 +236,7 @@ ext_marker_write() {  # ext_marker_write SHA CT MISSING RC; запись цел�
 }
 content_ext_prepare() {  # каталог $EXT для echo-deploy (один раз; существующий молча не меняется) и строка отметки для workflow
   local m s c n r cu
+  stale_work_clean   # каждый запуск доставки, в том числе без внешних статей (files=0) и после purge: импорта может больше не быть
   cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
     install -d -m 2750 -o "$EXT_OWNER" -g "$cu" "$EXT" || die "не удалось создать $EXT"
@@ -249,6 +250,10 @@ content_ext_prepare() {  # каталог $EXT для echo-deploy (один ра
 # Импорт статей внешних клиентов (Issue 348). Имена клиентов и файлов не уходят в канал SSH (журнал Actions публичного репозитория ech):
 # сообщения проверок состава, ошибки tar и отчет импорта только в журнал сервера $LOG, в канал счетчики итога.
 # Происхождение (коммит равен вершине main ech-content) проверяет workflow прямо перед вызовом (git ls-remote), как у релиза (решение 66).
+stale_work_clean() {  # снимки /var/tmp/echo-content.* прошлых запусков (SIGKILL, OOM, перезагрузка: trap EXIT не сработал); вызывать под блокировкой echo-ctl
+  find /var/tmp -mindepth 1 -maxdepth 1 -type d -user 0 -name 'echo-content.*' -exec rm -rf -- {} + 2>/dev/null \
+    || log "ПРЕДУПРЕЖДЕНИЕ: старые снимки /var/tmp/echo-content.* убрать не удалось"
+}
 content_import_ext() {  # content_import_ext SHA CT
   local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
   check_sha "$sha"
@@ -267,9 +272,13 @@ content_import_ext() {  # content_import_ext SHA CT
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  stale_work_clean   # под общей блокировкой echo-ctl другого импорта сейчас нет: любой echo-content.* остался от прерванного запуска
   work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
   trap 'rm -rf -- "$work"' EXIT
-  chmod 711 "$work" || die "не удалось открыть рабочий каталог идентификатору копирования"
+  # Каталог снимка виден в /var/tmp (1777): проходит только группа (на время снимка идентификатор копирования, его основная группа;
+  # после снимка, когда его процессов уже нет, группа echo для импорта), прочие локальные пользователи нет.
+  chown root:"$CONTENT_ID" "$work" || die "не удалось передать рабочий каталог группе идентификатора копирования"
+  chmod 0710 "$work" || die "не удалось закрыть рабочий каталог"
   log "content-import-ext $sha: снимок и проверка состава (подробности только в журнале сервера)"
   # Подоболочка отдельной командой с set -e внутри (не в составе || или &&, где errexit гасится); ее stderr только в журнал сервера.
   set +e
@@ -279,6 +288,7 @@ content_import_ext() {  # content_import_ext SHA CT
   set -e
   (( rc == 0 )) || die "content-import-ext $sha: снимок или проверка состава не прошли (причина только в журнале сервера $LOG)"
   [[ -d $work/content && ! -L $work/content ]] || die "content-import-ext $sha: снимка нет"
+  chgrp echo "$work" || die "не удалось передать рабочий каталог импорта группе echo"   # процессов идентификатора копирования уже нет (kill_content_procs)
   trap '' PIPE   # обрыв SSH не должен убить импорт и запись отметки
   rc=0
   run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?
@@ -310,7 +320,7 @@ live_content_procs() {  # live_content_procs ID: номера не заверш�
     [[ -z $st || $st == Z ]] || echo "$p"
   done
 }
-snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST должен быть доступен идентификатору копирования (режим 711); до проверки DEST не существует
+snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST проходим для идентификатора копирования (711 у релиза, 0710 с его группой у ech-content); до проверки DEST не существует
   local src=$1 dest=$2 hold=$2.hold cu
   [[ -d $src && ! -L $src ]] || die "в релизе нет каталога content"
   [[ ! -e $dest && ! -e $hold ]] || die "каталог снимка уже есть"

@@ -92,10 +92,12 @@ def test_finance_route_roles(web, db, gw, monkeypatch):
 
 def test_overview_has_no_invented_numbers(db, web, gw, monkeypatch):
     admin, _ = admin_and_client(web, gw, monkeypatch)
-    assert admin.get("/api/admin/finance").json() == {"accounts": []}  # нет счетов: пусто, не ноль
+    empty = admin.get("/api/admin/finance").json()  # нет счетов: пусто, не ноль
+    assert (empty["accounts"], empty["balances"], empty["month"]["currencies"]) == ([], [], [])
     account(db, name="Касса", opening_balance_minor=500)  # даты начального остатка нет: остаток не показываем
     item = admin.get("/api/admin/finance").json()["accounts"][0]
     assert item["name"] == "Касса" and item["opening_date"] is None and item["opening_balance_minor"] is None
+    assert admin.get("/api/admin/finance").json()["balances"][0]["closing"]["amount_minor"] is None
     assert db.scalar(select(FinAccount.opening_balance_minor)) == 500
 
 

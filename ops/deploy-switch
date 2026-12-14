@@ -10,7 +10,7 @@ LOGDIR=/var/log/echo
 LOCKDIR=/run/echo
 LOG=$LOGDIR/switch.log
 SYSTEMCTL=/usr/bin/systemctl
-RESTART_TIMEOUT=90   # секунд на перезапуск echo-api: зависший systemctl не должен держать блокировку навсегда
+RESTART_TIMEOUT=180   # секунд на перезапуск echo-api (остановка до TimeoutStopSec 90 по умолчанию плюс запуск): зависший systemctl не должен держать блокировку навсегда
 # Коды выхода switch и rollback (Issue 372): 0 переключено и API перезапущен; 10 перезапуск не удался, предыдущий
 # релиз возвращен и его API перезапущен (новый релиз не работает); 11 откат не удался (нужен человек).
 # Любой другой код (1, 255) это отказ до изменений или потеря связи: состояние сверяет вызывающий через status.
@@ -52,6 +52,9 @@ point() {  # атомарное переключение симлинка curren
 restart_api() {
   # Службы приложения появятся позже; перезапуск только если юнит установлен. Код возврата сбоя не скрывается.
   if "$SYSTEMCTL" cat echo-api.service >/dev/null 2>&1; then
+    # Сбрасывает счетчик предела запусков (StartLimitBurst 5 за 60 с): сломавший релиз мог его израсходовать, и без
+    # сброса перезапуск при откате systemd отклонил бы (start-limit-hit), оставив API лежать.
+    "$SYSTEMCTL" reset-failed echo-api.service >/dev/null 2>&1 || true
     timeout "$RESTART_TIMEOUT" "$SYSTEMCTL" restart echo-api.service
   fi
 }
@@ -109,6 +112,12 @@ case "${1:-}" in
       back=$cur; prev_file=$old_prev
     fi
     if ! restart_api; then
+      if [[ "$cur" == "$id" && -z "$back" ]]; then
+        # Повтор единственного релиза: возвращаться некуда, снимать рабочий сайт из-за сбоя перезапуска API нельзя
+        # (статика от API не зависит, сбой может быть разовым). Решает человек, recover увидит текущий релиз и не откатит.
+        log "ОШИБКА: перезапуск echo-api на уже текущем релизе $id не удался, предыдущего нет: current не трогаю (нужен человек)"
+        exit "$RC_ROLLBACK_FAILED"
+      fi
       log "ОШИБКА: перезапуск echo-api на релизе $id не удался, возвращаю предыдущий релиз"
       revert_failed_switch "$back" "$prev_file"
     fi ;;

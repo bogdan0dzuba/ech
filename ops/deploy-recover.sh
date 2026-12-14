@@ -88,8 +88,11 @@ after_failure() {
   verify "$want" "$req" || vrc=$?
   if (( vrc == 1 )); then err "после отката на $want сайт не отвечает этой версией"; return 1; fi
   if (( vrc == 2 )); then err "после отката на $want API не отвечает этой версией"; return 1; fi
-  echo "### Откат выполнен: релиз $sha не прошел проверку, возврат на $want (сайт и API подтверждены)"
-  summary "### Откат выполнен: релиз $sha не прошел проверку, возврат на $want (сайт и API подтверждены)"
+  local what="сайт и API подтверждены"
+  [[ "$want" != none ]] || what="сайт без релиза отвечает 503"
+  [[ "$want" == none || "$req" == 1 ]] || what="сайт подтвержден, API не обязателен (не был включен)"
+  echo "### Откат выполнен: релиз $sha не прошел проверку, возврат на $want ($what)"
+  summary "### Откат выполнен: релиз $sha не прошел проверку, возврат на $want ($what)"
 }
 
 manual_rollback() {
@@ -107,7 +110,9 @@ manual_rollback() {
   verify "$CUR" "$req" || vrc=$?
   if (( vrc == 1 )); then err "после отката сайт не отвечает версией $CUR"; return 1; fi
   if (( vrc == 2 )); then err "после отката API не отвечает версией $CUR (api_required=$req)"; return 1; fi
-  summary "### Ручной откат: $before -> $CUR, сайт и API подтверждены версией"
+  local what="сайт и API подтверждены версией"
+  [[ "$req" == 1 ]] || what="сайт подтвержден версией, API не обязателен (не был включен)"
+  summary "### Ручной откат: $before -> $CUR, $what"
 }
 
 case "${1:-}" in

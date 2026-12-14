@@ -16,6 +16,7 @@ cat > "$T/systemctl" <<STUB
 #!/usr/bin/env bash
 case "\$1" in
   cat) [[ -f "$T/unit" ]] ;;
+  reset-failed) echo reset >> "$T/restarts" ;;
   restart)
     id=\$(basename "\$(readlink "$T/current" 2>/dev/null)")
     echo "\$id" >> "$T/restarts"
@@ -60,7 +61,8 @@ rm -f "$T/current" "$T/previous"
 # --- Issue 372: сбой перезапуска echo-api при переключении ---
 touch "$T/unit"
 prev() { cat "$T/previous" 2>/dev/null || true; }
-restarts() { tr '\n' ' ' < "$T/restarts" 2>/dev/null | sed 's/ $//'; }
+restarts() { grep -vx reset "$T/restarts" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true; }
+rawcalls() { tr '\n' ' ' < "$T/restarts" 2>/dev/null | sed 's/ $//'; }
 reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang"; }
 rc_of() { local rc=0; "$@" 2>/dev/null || rc=$?; echo "$rc"; }
 
@@ -146,5 +148,16 @@ grep -q "switch: $B -> $C" "$T/log/switch.log" && grep -q "откат выпол
 reset; "$T/ds" switch "$A" 2>/dev/null; "$T/ds" switch "$B" 2>/dev/null; rm -f "$T/restarts"
 rc=0; ( sleep 0.5; exec "$T/ds" rollback ) 2> >(true) || rc=$?
 [[ "$rc" == 0 && $(cur) == "$A" && "$(restarts)" == "$A" ]] || fail "12б: rollback при закрытом канале rc=$rc current=$(cur)"
+
+# 13. повтор единственного релиза (previous пуст), перезапуск падает: current НЕ снимается (сайт жив), код 11 (С1 приемки PR 390)
+reset; "$T/ds" switch "$A" 2>/dev/null; echo "$A" > "$T/bad"
+rc=$(rc_of "$T/ds" switch "$A")
+[[ "$rc" == 11 && $(cur) == "$A" ]] || fail "13: rc=$rc current=$(cur): единственный релиз снят или код не 11"
+rm -f "$T/bad"
+
+# 14. перед каждым перезапуском сбрасывается предел запусков (reset-failed), иначе start-limit-hit при откате (Ж3 приемки)
+reset; "$T/ds" switch "$A" 2>/dev/null; rm -f "$T/restarts"; echo "$B" > "$T/bad"
+"$T/ds" switch "$B" 2>/dev/null || true
+[[ "$(rawcalls)" == "reset $B reset $A" ]] || fail "14: порядок вызовов '$(rawcalls)'"
 
 echo "deploy-switch: все проверки прошли"

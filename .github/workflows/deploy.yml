@@ -227,7 +227,8 @@ jobs:
         # Не только при сбое проверок здоровья: если переключение оборвалось (сбой перезапуска, потеря связи), шаги проверки
         # пропущены, а current уже мог указывать на новый релиз (Issue 372, A-OPS-01). Решение по `deploy-switch status`:
         # сервер откатил сам (код 10): второй откат не делается; current на новом релизе: rollback; затем сверка сайта и API.
-        if: ${{ (failure() || cancelled()) && (steps.switch.outcome == 'failure' || steps.switch.outcome == 'cancelled' || steps.health.outcome == 'failure' || steps.health.outcome == 'cancelled' || steps.apihealth.outcome == 'failure' || steps.apihealth.outcome == 'cancelled') }}
+        # Шаг переключения уже начинался (outcome не skipped): отмена между переключением и проверками тоже сверяется.
+        if: ${{ (failure() || cancelled()) && steps.switch.outcome != 'skipped' }}
         run: ops/deploy-recover.sh after-failure "$SHA" "$PREV" "$API_REQ"
       - name: Журнал выката на сервере
         if: ${{ always() }}

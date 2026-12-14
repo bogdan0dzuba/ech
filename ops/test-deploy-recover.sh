@@ -29,6 +29,8 @@ cat > "$T/bin/ssh" <<STUB
 cmd=\${@: -1}
 if [[ -s "$T/down" ]]; then n=\$(cat "$T/down"); if (( n > 0 )); then echo \$((n-1)) > "$T/down"; exit 255; fi; fi
 case "\$cmd" in
+  "sudo -n /opt/echo/bin/deploy-switch status") if [[ -f "$T/status-empty" ]]; then rc=0; else "$T/ds" status; rc=\$?; fi ;;
+  "sudo -n /opt/echo/bin/deploy-switch rollback") if [[ -s "$T/misroute" ]]; then "$T/ds" switch "\$(cat "$T/misroute")"; rc=\$?; else "$T/ds" rollback; rc=\$?; fi ;;
   "sudo -n /opt/echo/bin/deploy-switch "*) args=\${cmd#sudo -n /opt/echo/bin/deploy-switch }; "$T/ds" \$args; rc=\$? ;;
   "test -x /opt/echo/bin/echo-ctl") [[ ! -f "$T/ctl-down" ]] || exit 255; [[ -f "$T/ctl" ]]; rc=\$? ;;
   "sudo -n /opt/echo/bin/echo-ctl status") cat "$T/ctl"; rc=0 ;;
@@ -58,7 +60,7 @@ for id in $A $B $C; do mkdir -p "$T/releases/$id/site"; echo "$id" > "$T/release
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 cur() { basename "$(readlink "$T/current" 2>/dev/null)" 2>/dev/null || true; }
 prev() { cat "$T/previous" 2>/dev/null || true; }
-reset() { rm -rf "$T/ctl-down" "$T/current" "$T/previous" "$T/apiver" "$T/bad" "$T/health-bad" "$T/down" "$T/drop-after" "$T/ssh.log" "$T/log"; touch "$T/unit"; rm -f "$T/ctl"; }
+reset() { rm -rf "$T/status-empty" "$T/misroute" "$T/ctl-down" "$T/current" "$T/previous" "$T/apiver" "$T/bad" "$T/health-bad" "$T/down" "$T/drop-after" "$T/ssh.log" "$T/log"; touch "$T/unit"; rm -f "$T/ctl"; }
 sw() { "$T/ds" switch "$1" 2>/dev/null; }
 rec() {  # rec <аргументы deploy-recover.sh>: код выхода в $rc, вывод в $T/out
   rc=0
@@ -117,12 +119,13 @@ grep -q "возврат на $A" "$T/out" || fail "6б: версия верну�
 # 6в. то же, но вернувшийся релиз не отвечает: ошибка, а не тихий успех
 echo "$A" > "$T/health-bad"; rec after-failure "$B" "$B" 1
 [[ $rc == 1 ]] || fail "6в: rc=$rc"
-# 6г. повтор единственного релиза, перезапуск падает: сервер снял current (без релиза), сайт отвечает 503
+# 6г. повтор единственного релиза (previous пуст), перезапуск падает: сервер current НЕ снимает (код 11, сайт жив),
+#     recover по правилу «у уже текущего релиза откат не делаю» просит человека (С1 приемки «сломай» PR 390)
 reset; sw "$A"; echo "$A" > "$T/bad"
 rc2=0; "$T/ds" switch "$A" 2>/dev/null || rc2=$?
-[[ $rc2 == 10 && -z "$(cur)" ]] || fail "6г: подготовка rc=$rc2"
+[[ $rc2 == 11 && $(cur) == "$A" ]] || fail "6г: подготовка rc=$rc2 current=$(cur)"
 rm -f "$T/ssh.log"; rec after-failure "$A" "$A" 0
-[[ $rc == 0 && $(rollbacks) == 0 ]] || { cat "$T/out"; fail "6г: rc=$rc"; }
+[[ $rc == 1 && $(cur) == "$A" && $(rollbacks) == 0 ]] || { cat "$T/out"; fail "6г: rc=$rc"; }
 # 6д. PREV=SHA, но current чужой релиз, previous не SHA: это не наш откат
 reset; sw "$A"; sw "$B"
 rec after-failure "$C" "$C" 1
@@ -132,6 +135,17 @@ rec after-failure "$C" "$C" 1
 reset; sw "$A"; sw "$B"
 rec after-failure "$C" "$A" 1
 [[ $rc == 1 && $(cur) == "$B" && $(rollbacks) == 0 ]] || fail "7: rc=$rc"
+
+# 7б. rollback ушел не на PREV (previous на сервере не равен PREV, который знает workflow): ошибка, а не «Откат выполнен»
+reset; sw "$A"; sw "$B"; sw "$C"
+rec after-failure "$C" "$A" 1
+[[ $rc == 1 ]] || { cat "$T/out"; fail "7б: rc=$rc, откат не на PREV принят"; }
+grep -q "должен быть" "$T/out" || fail "7б: нет сообщения о сверке current после отката"
+# 7в. status ответил кодом 0, но пустым выводом (нет строк current= и previous=): состояние неизвестно, человек
+reset; sw "$A"; sw "$B"; touch "$T/status-empty"
+rec after-failure "$B" "$A" 1
+[[ $rc == 1 && $(rollbacks) == 0 ]] || fail "7в: rc=$rc"
+grep -q "состояние релиза неизвестно" "$T/out" || { cat "$T/out"; fail "7в: пустой status принят как состояние"; }
 
 # 8. первый выкат (PREV=none): откат снимает current, сайт без релиза отвечает 503
 reset; sw "$A"; echo "$A" > "$T/health-bad"
@@ -178,5 +192,15 @@ rec manual-rollback; [[ $rc == 1 && $(cur) == "$A" ]] || fail "15: rc=$rc"
 reset; sw "$A"; sw "$B"; echo "флаг-запуска=есть" > "$T/ctl"; touch "$T/ctl-down"
 rec manual-rollback; [[ $rc == 1 ]] || fail "16: rc=$rc, при обрыве связи API нельзя считать выключенным"
 grep -q "нет связи с сервером (ssh код 255)" "$T/out" || fail "16: нет сообщения об обрыве"
+
+# 17. ручной откат: rollback вернул код 11 (перезапуск не удался), API не обязателен и версии нет: сам код 11 это ошибка
+reset; sw "$A"; sw "$B"; rm -f "$T/apiver"; echo "$A" > "$T/bad"
+rec manual-rollback
+[[ $rc == 1 ]] || { cat "$T/out"; fail "17: код 11 отката принят (rc=$rc)"; }
+grep -q "откат вернул код 11" "$T/out" || fail "17: нет сообщения про код отката"
+# 18. ручной откат ушел не на previous: ошибка (иначе verify сверял бы current с самим собой)
+reset; sw "$A"; sw "$B"; sw "$C"; echo "$A" > "$T/misroute"
+rec manual-rollback
+[[ $rc == 1 ]] || { cat "$T/out"; fail "18: откат не на previous принят (rc=$rc)"; }
 
 echo "deploy-recover: все проверки прошли"

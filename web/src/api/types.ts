@@ -662,6 +662,220 @@ export interface Reconciliation {
   no_period: { total: number; items: (FinTx & { client_id: string; client_name: string })[] };
   mismatch: { total: number; items: ClientPayment[] };
 }
+/** Финансы компании (раздел finance, Issue #69): счета, статьи ДДС, операции выписок, отчеты. Деньги целым числом
+ * копеек и кодом валюты; валюты не смешиваются. null в сумме и остатке = нет данных (не ноль). */
+export type FinCategoryDirection = "in" | "out" | "transfer";
+export type DdsSectionKey = "operating" | "investing" | "financing";
+export interface FinCategory {
+  id: string;
+  name: string;
+  /** transfer: перевод между своими счетами, в итоги ДДС не входит. */
+  direction: FinCategoryDirection;
+  dds_section: DdsSectionKey;
+  sort: number;
+  is_active: boolean;
+  /** Сколько действующих операций размечено этой статьей. */
+  used: number;
+}
+export interface FinCategoryInput {
+  name: string;
+  direction: FinCategoryDirection;
+  dds_section: DdsSectionKey;
+  sort: number;
+}
+export type FinCategoryPatch = Partial<FinCategoryInput & { is_active: boolean }>;
+export type FinAccountKind = "bank" | "cash" | "payment_system";
+export interface FinAccount {
+  id: string;
+  name: string;
+  kind: FinAccountKind;
+  currency: string;
+  is_active: boolean;
+  /** Дата начального остатка. null: остатки не считаются («нет данных»). */
+  opening_date: string | null;
+  opening_balance_minor: number | null;
+}
+export interface FinAccountInput {
+  name: string;
+  kind: FinAccountKind;
+  currency: string;
+  opening_balance_minor: number;
+  opening_date: string | null;
+}
+export type FinAccountPatch = Partial<Omit<FinAccountInput, "currency"> & { is_active: boolean }>;
+/** Покрытие выписками: full (каждый прошедший день в выписке без ошибок), partial, none, future (период еще не начался). */
+export type CoverageState = "full" | "partial" | "none" | "future";
+export interface FinCoverage {
+  state: CoverageState;
+  until: string | null;
+  /** Дни без выписки, отрезками [с, по]. */
+  gaps: [string, string][];
+  /** Дни, покрытые только выпиской с непринятыми строками. */
+  error_ranges: [string, string][];
+}
+/** Остаток на начало дня as_of. reason: no_opening, before_opening, no_statement, future. */
+export interface FinBalance {
+  amount_minor: number | null;
+  reason: string | null;
+  as_of?: string;
+  gaps?: [string, string][];
+}
+export interface FinOverview {
+  accounts: FinAccount[];
+  today: string;
+  balances: { id: string; closing: FinBalance; last_statement: string | null; coverage: FinCoverage }[];
+  month: { period: string; currencies: { currency: string; in_minor: number; out_minor: number; net_minor: number; uncategorized: { in_minor: number; out_minor: number; count: number }; complete: boolean }[] };
+  to_label: number;
+  imports_parsed: number;
+}
+export interface DdsLine {
+  id: string;
+  name: string;
+  direction: FinCategoryDirection;
+  is_active: boolean;
+  in_minor: number;
+  out_minor: number;
+  count: number;
+}
+export interface DdsSection {
+  key: DdsSectionKey;
+  in_minor: number;
+  out_minor: number;
+  net_minor: number;
+  categories: DdsLine[];
+}
+export interface DdsFlow {
+  in_minor: number;
+  out_minor: number;
+  count: number;
+}
+export interface DdsCurrency {
+  currency: string;
+  sections: DdsSection[];
+  uncategorized: DdsFlow;
+  transfers: DdsFlow & { net_minor: number };
+  in_minor: number;
+  out_minor: number;
+  net_minor: number;
+  opening_minor: number | null;
+  closing_minor: number | null;
+  accounts: number;
+  /** Все счета этой валюты покрыты выписками за период полностью. */
+  complete: boolean;
+}
+export interface DdsAccount {
+  id: string;
+  name: string;
+  currency: string;
+  is_active: boolean;
+  coverage: FinCoverage;
+  last_statement: string | null;
+  in_minor: number | null;
+  out_minor: number | null;
+  /** Операции в другой валюте: в остаток счета не входят. */
+  foreign_rows: number;
+  opening: FinBalance;
+  closing: FinBalance;
+  sources: { id: string; filename: string; period_from: string; period_to: string; rows_error: number }[];
+}
+export interface DdsPrevious {
+  period: string;
+  from: string;
+  to: string;
+  currencies: { currency: string; in_minor: number; out_minor: number; net_minor: number; complete: boolean; categories: Record<string, { in_minor: number; out_minor: number }> }[];
+}
+export interface DdsReport {
+  period: string;
+  kind: "month" | "quarter" | "year";
+  from: string;
+  to: string;
+  today: string;
+  currencies: DdsCurrency[];
+  accounts: DdsAccount[];
+  previous: DdsPrevious | null;
+}
+export interface IncomeRow {
+  /** null: строка «Без клиента». */
+  client_id: string | null;
+  client_name: string | null;
+  months: number[];
+  total_minor: number;
+  count: number;
+  last_on: string | null;
+}
+export interface IncomeReport {
+  year: number;
+  today: string;
+  currencies: { currency: string; rows: IncomeRow[]; unlabeled: IncomeRow | null; months: number[]; total_minor: number; unlabeled_minor: number }[];
+  accounts: { id: string; name: string; currency: string; coverage: FinCoverage; last_statement: string | null }[];
+}
+export type LedgerStatus = "new" | "categorized" | "confirmed";
+export interface LedgerTx {
+  id: string;
+  account_id: string;
+  account_name: string;
+  account_currency: string | null;
+  import_id: string | null;
+  occurred_on: string;
+  direction: "in" | "out";
+  amount_minor: number;
+  currency: string;
+  counterparty_name: string;
+  counterparty_inn: string;
+  purpose: string;
+  bank_ref: string;
+  category_id: string | null;
+  category_name: string | null;
+  client_id: string | null;
+  client_name: string | null;
+  status: LedgerStatus;
+  note: string;
+  is_manual: boolean;
+  /** Действующая оплата клиента, связанная с операцией. */
+  payment_id: string | null;
+}
+/** Фильтры операций. category_id и client_id: "none" = без статьи / без клиента. */
+export interface LedgerFilters {
+  account_id?: string;
+  date_from?: string;
+  date_to?: string;
+  category_id?: string;
+  client_id?: string;
+  status?: string;
+  direction?: string;
+  import_id?: string;
+  q?: string;
+}
+export interface LedgerPage {
+  total: number;
+  unlabeled: number;
+  sums: { currency: string; direction: "in" | "out"; amount_minor: number; count: number }[];
+  items: LedgerTx[];
+}
+/** Разметка: передаются только меняемые поля; null снимает статью или клиента. */
+export interface LabelInput {
+  category_id?: string | null;
+  client_id?: string | null;
+  note?: string;
+}
+export interface FinImport {
+  id: string;
+  account_id: string;
+  filename: string;
+  status: "parsed" | "confirmed" | "rejected";
+  uploaded_at: string;
+  period_from: string | null;
+  period_to: string | null;
+  rows_total: number;
+  rows_new: number;
+  rows_duplicate: number;
+  rows_error: number;
+}
+export interface FinImportPreview extends FinImport {
+  income_minor: number;
+  expense_minor: number;
+  errors: { line: number; code: string }[];
+}
 /**
  * Здоровье сайта (GET /api/site/health, Issue #114): независимые источники, у каждого свой статус, дата и происхождение.
  * Нет данных = value null и status no_data, не ноль. reason: код причины, текст подбирает экран.
@@ -821,6 +1035,36 @@ export interface Api {
   linkClientPayment(paymentId: string, transactionId: string): Promise<ClientPayment>;
   /** GET /api/admin/finance/reconciliation: очереди сверки. */
   getReconciliation(): Promise<Reconciliation>;
+  /** GET /api/admin/finance: счета, остатки на сегодня, ДДС текущего месяца, очередь «Разметить» (Issue #69). */
+  getFinanceOverview(): Promise<FinOverview>;
+  /** POST /api/admin/finance/accounts (свежий вход). */
+  createFinAccount(input: FinAccountInput): Promise<FinAccount>;
+  /** POST /api/admin/finance/accounts/{id}: имя, вид, активность, начальный остаток и его дата. */
+  updateFinAccount(accountId: string, patch: FinAccountPatch): Promise<FinAccount>;
+  /** GET /api/admin/finance/categories: статьи ДДС (и неактивные). */
+  listFinCategories(): Promise<FinCategory[]>;
+  createFinCategory(input: FinCategoryInput): Promise<FinCategory>;
+  updateFinCategory(categoryId: string, patch: FinCategoryPatch): Promise<FinCategory>;
+  /** POST /api/admin/finance/categories/seed: стартовый набор, только пока статей нет (409 categories_exist). */
+  seedFinCategories(): Promise<FinCategory[]>;
+  /** GET /api/admin/finance/transactions: операции по фильтру, итоги по фильтру. */
+  listLedger(filters: LedgerFilters, offset?: number): Promise<LedgerPage>;
+  /** POST /api/admin/finance/transactions/label: разметка одной или многих операций (все или ни одной). */
+  labelLedger(ids: string[], input: LabelInput): Promise<number>;
+  /** GET /api/admin/finance/transactions.csv: выгрузка по фильтру (факт выгрузки пишется в журнал). */
+  exportLedgerCsv(filters: LedgerFilters): Promise<Blob>;
+  /** GET /api/admin/finance/dds?period=2026-12 | 2026-Q4 | 2026 (без периода: текущий месяц). */
+  getDds(period?: string): Promise<DdsReport>;
+  /** GET /api/admin/finance/income?year=2026: приходы по клиентам. */
+  getIncome(year?: number): Promise<IncomeReport>;
+  /** GET /api/admin/finance/imports: история загрузок. */
+  listFinImports(): Promise<FinImport[]>;
+  /** POST /api/admin/finance/imports: файл CSV, ответ предпросмотр; в базу ничего не пишется до подтверждения. */
+  uploadStatement(accountId: string, file: Blob, filename: string, period: { from: string; to: string } | null): Promise<FinImportPreview>;
+  confirmFinImport(importId: string): Promise<FinImport>;
+  rejectFinImport(importId: string): Promise<FinImport>;
+  /** GET /api/admin/finance/template: шаблон CSV. */
+  getStatementTemplate(): Promise<Blob>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */

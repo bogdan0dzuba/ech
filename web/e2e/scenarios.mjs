@@ -398,6 +398,36 @@ export const scenarios = {
     check(true, "ключ удален после подтверждения");
   },
 
+  async adminFinance({ page, check, go, noOverflow, noYo, shot }) {
+    // Финансы (Issue #69): обзор, ДДС, операции и разметка. Нет данных показывается словами, а не нулем.
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/finance");
+    await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
+    await page.getByText("Расчетный счет (демо)").first().waitFor();
+    const tabs = page.getByRole("navigation", { name: "Финансы" });
+    check((await tabs.getByRole("link").count()) === 8, "у «Финансов» восемь вкладок");
+    await noOverflow("обзор финансов");
+    await noYo("обзор финансов");
+    await shot("30-admin-finance");
+    await tabs.getByRole("link", { name: "ДДС" }).click();
+    await page.getByText("Остаток на начало").first().waitFor();
+    check(await page.getByText(/в итоги не входят/).first().isVisible(), "переводы между счетами вынесены из итогов");
+    check(await page.getByText(/Данные неполные/).first().isVisible(), "неполные выписки видны");
+    await noOverflow("ДДС");
+    await noYo("ДДС");
+    await shot("31-admin-finance-dds");
+    await tabs.getByRole("link", { name: "Операции" }).click();
+    await page.getByText("Сервис ИИ (демо)").waitFor();
+    await page.getByRole("checkbox", { name: "Выбрать операцию 02.12.2026" }).check();
+    await page.getByLabel("Статья", { exact: true }).last().selectOption({ label: "Подписки и сервисы ИИ" });
+    await page.getByRole("button", { name: "Применить" }).click();
+    await page.getByText("Изменено операций: 1.").waitFor();
+    check(true, "разметка операции применена");
+    await noOverflow("операции");
+    await noYo("операции");
+    await shot("32-admin-finance-operations");
+  },
   async adminReauth({ page, check, go, start, noYo, shot }) {
     // Изменения без свежего входа: плашка и кнопка входа через обычный вход кабинета
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)

@@ -24,6 +24,7 @@
 
 Публикатор при запрете не отправляет ничего; сверка (только чтение площадки), разбор зависших и оповещения идут.
 """
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -87,8 +88,11 @@ def is_held(db: Session) -> bool:
 
 
 def new_rows_need_check(db: Session) -> bool:
-    """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля)."""
-    held = db.execute(text("SELECT hold_since IS NOT NULL FROM publisher_guard WHERE id = 1")).scalar()
+    """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля). FOR SHARE
+    до конца транзакции импорта: включение запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а
+    импорт, начатый после включения, видит запрет. Без блокировки импорт, начатый до запрета и закоммиченный после,
+    оставлял строку без пометки (приемка «сломай» PR 399, A2)."""
+    held = db.execute(text("SELECT hold_since IS NOT NULL FROM publisher_guard WHERE id = 1 FOR SHARE")).scalar()
     return held is None or bool(held)
 
 
@@ -156,12 +160,17 @@ def hold(db: Session, now: datetime, *, window_from: datetime) -> int:
     return marked
 
 
+def _visible(note: str) -> int:
+    """Видимые знаки записи: без пробелов и невидимых (U+200B и прочие Cf, управляющие)."""
+    return sum(1 for ch in note if not ch.isspace() and unicodedata.category(ch)[0] != "C")
+
+
 def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool) -> bool:
     """Снятие запрета человеком после проверки по BACKUP.md. Пометки строк остаются (сверка идет дальше)."""
     note = (note or "").strip()
     if not confirmed:
         raise GuardError("снятие запрета требует подтверждения: проверка по docs/BACKUP.md выполнена")
-    if len(note) < 10:
+    if _visible(note) < 10:
         raise GuardError("нужна запись, что проверено (не короче 10 символов)")
     g = _row(db, lock=True)
     if g is None or g.hold_since is None:

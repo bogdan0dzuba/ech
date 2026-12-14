@@ -110,6 +110,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     в in_review и сбрасывает согласование статьи и всех вариантов; статья в publishing, unknown или published новый
     хеш не принимает. Вариант с новым хешем сбрасывает только себя и не принимается, если его канал уже начат."""
     lock_client(db, client_id)
+    # блокировка строки запрета до правок строк: тот же порядок, что у включения запрета (запрет, затем строки)
+    restore_guard.new_rows_need_check(db)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
     if art is None:
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,

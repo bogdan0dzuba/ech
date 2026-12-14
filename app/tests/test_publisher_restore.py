@@ -9,6 +9,7 @@ pg_dump/pg_restore в новую базу (если клиент pg_dump не с
 import os
 import shutil
 import subprocess
+import sys
 import uuid
 from datetime import timedelta
 
@@ -448,3 +449,75 @@ def test_admin_routes(db, web, gw, monkeypatch):
     db.commit()
     r = web.post("/api/admin/publisher/guard/hold", json={"window_from": "2026-12-01T00:00:00+00:00"}, headers=h)
     assert r.status_code == 403
+
+
+# ---------- находки приемки «сломай» PR 399 ----------
+
+def test_a2_import_started_before_hold_is_marked_after_commit(db):
+    """Импорт прочитал «запрета нет» и держит FOR SHARE: включение запрета ждет его коммита и помечает его строку."""
+
+    from echo_api.database import session_factory
+
+    cid = make_client(db)
+    clock = FakeClock()
+    s1 = session_factory()()
+    item = c.ImportedArticle(slug="lost", title="Как выбрать кухню: таблица размеров", html="<p>x</p>",
+                             content_sha256="b" * 64, merge_sha="a" * 40, variants=())
+    try:
+        r = c.import_article(s1, cid, item, now=clock())  # не закоммичен
+        _hold_waits_for(s1, clock)
+    finally:
+        s1.rollback()  # после коммита ничего не делает; при падении не держит блокировки до очистки таблиц
+        s1.close()
+    assert pub(db, r.article_id).restore_check
+
+
+def _hold_waits_for(s1, clock):
+    import threading
+
+    from echo_api.database import session_factory
+
+    done = {}
+
+    def hold():
+        with session_factory()() as s2, s2.begin():
+            done["marked"] = rg.hold(s2, clock(), window_from=clock() - timedelta(hours=3))
+
+    t = threading.Thread(target=hold)
+    t.start()
+    t.join(1.0)
+    waited = t.is_alive()
+    s1.commit()
+    t.join(10)
+    assert waited, "запрет ждет коммита импорта"
+    assert not t.is_alive() and done["marked"] == 1
+
+
+def test_a5_release_note_must_have_visible_chars(db):
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    with pytest.raises(rg.GuardError):
+        rg.release(db, clock(), user_id=None, note="​" * 12, confirmed=True)
+    with pytest.raises(rg.GuardError):
+        rg.release(db, clock(), user_id=None, note="ок ​⁠﻿        ", confirmed=True)
+    assert rg.release(db, clock(), user_id=None, note="посты сверены", confirmed=True)
+
+
+def test_a4_downgrade_refused_while_hold_or_marks(db):
+    """Откат 0033 при запрете или пометках отказывает: иначе защита молча пропадала бы (A4)."""
+    import pathlib
+
+    app_dir = pathlib.Path(__file__).resolve().parents[1]
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    db.commit()
+    alembic = [os.path.join(os.path.dirname(sys.executable), "alembic")]
+    if not os.path.exists(alembic[0]):
+        alembic = [sys.executable, "-m", "alembic"]
+    try:
+        r = subprocess.run([*alembic, "downgrade", "0030"], cwd=app_dir, capture_output=True, text=True)
+        assert r.returncode != 0 and "0033" in (r.stderr + r.stdout)
+        assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0033"
+        assert guard(db).hold_since is not None
+    finally:
+        subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)

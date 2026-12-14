@@ -82,6 +82,21 @@ describe("статья на утверждение", () => {
     expect(await screen.findByRole("button", { name: "Утвердить" })).toBeTruthy();
   });
 
+  it("снятая статья (409 withdrawn): сообщение и перезагрузка карточки", async () => {
+    let first = true;
+    setup((api) => ({
+      ...api,
+      decideArticle: async (id, d) => {
+        if (first) { first = false; throw new ApiRequestError("withdrawn", 409); }
+        return api.decideArticle(id, d);
+      },
+    }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
+    expect((await screen.findByText(/уже не ждет решения/)).textContent).toContain("уже не ждет решения");
+    expect(await screen.findByRole("button", { name: "Утвердить" })).toBeTruthy();
+  });
+
   it("мок отклоняет решение по чужой версии", async () => {
     const api = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
     await api.me();

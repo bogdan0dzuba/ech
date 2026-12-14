@@ -104,7 +104,7 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
                                                          Publication.status == "published")
         titles = list(db.scalars(
             select(Article.title)
-            .where(Article.client_id == client_id, Article.status == "in_review",
+            .where(Article.client_id == client_id, Article.status == "in_review", Article.withdrawn_at.is_(None),
                    Article.approved_sha256.is_(None) | (Article.approved_sha256 != Article.content_sha256),
                    Article.id.not_in(published))
             .order_by(Article.created_at, Article.id)))

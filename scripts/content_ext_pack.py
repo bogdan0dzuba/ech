@@ -11,7 +11,8 @@ PUBLIC_CLIENTS (scripts/check_public_content.py): публичного клие�
 Архив детерминированный: порядок имен, время, владелец и права фиксированы, gzip без времени.
 
 Запуск: python3 -I scripts/content_ext_pack.py КОРЕНЬ_ECH_CONTENT АРХИВ.tgz ВРЕМЯ_КОММИТА
-Код 0: архив записан (или файлов нет: архив не пишется, печатается «файлов: 0»); 1: превышен предел; 2: неверный вызов.
+Код 0: архив записан (или файлов нет: архив не пишется, печатается «файлов: 0»); 1: превышен предел; 2: неверный вызов;
+3: неожиданная ошибка (печатается только ее тип, без пути и трассировки).
 """
 from __future__ import annotations
 
@@ -91,5 +92,14 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def safe_main(argv: list[str]) -> int:
+    """Любая неожиданная ошибка (чтение, кодировка имени) печатается без пути и трассировки: в них имя клиента."""
+    try:
+        return main(argv)
+    except Exception as e:  # noqa: BLE001
+        print(f"упаковка не удалась: {type(e).__name__}", file=sys.stderr)
+        return 3
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(safe_main(sys.argv))

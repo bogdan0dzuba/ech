@@ -371,7 +371,7 @@ class Article(Base):
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    merge_sha: Mapped[str] = mapped_column(String(40))
+    merge_sha: Mapped[str] = mapped_column(String(40))  # коммит main: ech для публичных клиентов, ech-content для внешних (решение 85)
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
     # description из front matter; пусто = нет данных

@@ -107,7 +107,9 @@ jobs:
           ct=$(git -C "$RUNNER_TEMP/ext" log -1 --format=%ct HEAD)
           [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || { echo "::error::время коммита не определено"; exit 1; }
           echo "ct=$ct" >> "$GITHUB_OUTPUT"
-          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct")
+          # stderr упаковки в журнал не идет (трассировка Python содержала бы путь с именем клиента)
+          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" 2>/dev/null) \
+            || { echo "::error::упаковка статей не прошла (предел файлов или размера, либо ошибка чтения); подробности не печатаются: журнал публичный"; exit 1; }
           echo "$out"
           if [[ "$out" == "файлов: 0, "* ]]; then
             echo "files=0" >> "$GITHUB_OUTPUT"
@@ -133,6 +135,7 @@ jobs:
             ssh $SSH_OPTS echo "set -e; rm -rf $d.tmp; mkdir $d.tmp; [ \"\$(cat $up/p.[0-9][0-9][0-9][0-9] | sha256sum | cut -d' ' -f1)\" = $full ]; cat $up/p.[0-9][0-9][0-9][0-9] | tar -xzf - -C $d.tmp 2>/dev/null || { echo 'распаковка не удалась'; exit 1; }; test -d $d.tmp/content; chmod -R a+rX $d.tmp; mv -T $d.tmp $d; rm -rf -- $up" < /dev/null
           fi
       - name: Импорт (только если коммит все еще вершина main ech-content)
+        id: import
         if: ${{ steps.pack.outputs.files == '1' }}
         env:
           TIP: ${{ steps.tip.outputs.sha }}
@@ -152,21 +155,22 @@ jobs:
           summary=$(printf '%s\n' "$out" | grep -E '^итого: ' | tail -n 1)
           echo "### Импорт коммита ech-content $TIP: код $rc. ${summary:-итога нет}" >> "$GITHUB_STEP_SUMMARY"
           case "$rc" in
-            0) ;;
+            0) echo "done=1" >> "$GITHUB_OUTPUT" ;;
             3) echo "::error::Статья уже в публикации, новая версия не принята (код 3): нужен человек. Повтор этого коммита не делается"; exit 1 ;;
             *) echo "::error::Импорт не прошел (код $rc); подробности только в журнале сервера (/var/log/echo/ctl.log). Следующий запуск повторит"; exit 1 ;;
           esac
-      - name: Оставить 3 последних каталога (импортированный не трогать)
-        if: ${{ success() && steps.pack.outputs.files == '1' }}
+      - name: Оставить только каталог импортированного коммита (текст удаленного клиента не хранится в старых каталогах)
+        # после импорта, а также когда внешних статей в коммите нет: тогда удаляются все каталоги коммитов
+        if: ${{ success() && (steps.pack.outputs.files == '0' || steps.import.outputs.done == '1') }}
         env:
-          TIP: ${{ steps.tip.outputs.sha }}
+          KEEP: ${{ steps.pack.outputs.files == '1' && steps.tip.outputs.sha || 'none' }}
         run: |
-          ssh $SSH_OPTS echo "bash -s $TIP" <<'REMOTE'
+          ssh $SSH_OPTS echo "bash -s $KEEP" <<'REMOTE'
           set -e
           cd /opt/echo/content-ext
           # недокачанные (.tmp, .up-) старше часа; свежее не трогаем: идет только этот запуск (concurrency content-deliver)
           find . -maxdepth 1 -type d \( -name '*.tmp' -o -name '*.up-*' \) -mmin +60 -exec rm -rf -- {} +
-          ls -1dt -- */ 2>/dev/null | tr -d / | grep -E '^[0-9a-f]{40}$' | tail -n +4 | while read -r r; do
+          ls -1d -- */ 2>/dev/null | tr -d / | grep -E '^[0-9a-f]{40}$' | while read -r r; do
             [ "$r" = "$1" ] && continue
             rm -rf -- "$r"
           done

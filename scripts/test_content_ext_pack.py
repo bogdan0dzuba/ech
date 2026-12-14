@@ -126,6 +126,20 @@ class Pack(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertTrue(r.stdout.startswith("файлов: 0, "))
 
+    def test_unexpected_error_hides_path(self):
+        import contextlib
+        err = io.StringIO()
+        orig = pack.main
+        pack.main = lambda argv: (_ for _ in ()).throw(OSError(2, "нет файла", "/x/content/kuhni/2026-12/01-tajna.md"))
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                rc = pack.safe_main(["p", "a", "b", CT])
+        finally:
+            pack.main = orig
+        self.assertEqual(rc, 3)
+        self.assertNotIn("kuhni", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
     def test_bad_call(self):
         for args in ([], ["a", "b"], [str(self.root), str(self.out), "0"], [str(self.root), str(self.out), "12ab"]):
             r = subprocess.run([sys.executable, "-I", str(HERE / "content_ext_pack.py"), *args], capture_output=True, text=True)
@@ -202,6 +216,12 @@ class Workflow(unittest.TestCase):
         self.assertIn("ops/upload-chunks.sh", self.code)
         self.assertIn("/opt/echo/content-ext/$TIP", self.code)
         self.assertIn("python3 -I scripts/content_ext_pack.py", self.code)
+        # stderr упаковки (трассировка с путем) в публичный журнал не идет
+        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" 2>/dev/null\)')
+
+    def test_old_dirs_removed_also_without_files(self):
+        self.assertIn("steps.pack.outputs.files == '0' || steps.import.outputs.done == '1'", self.code)
+        self.assertNotIn("tail -n +4", self.code)
 
 
 if __name__ == "__main__":

@@ -90,6 +90,8 @@ export function errorText(e: unknown): string {
     if (e.code === "no_client") return "Для вашего аккаунта не найдено рабочее пространство. Напишите нам.";
     if (e.code === "bad_login_url") return "Сервер вернул неожиданный адрес входа. Мы его не открываем. Напишите нам.";
     if (e.code === "network") return "Нет связи с сервером. Проверьте интернет и повторите.";
+    if (e.code === "totp_required") return "Нужен код из приложения. Обновите страницу, чтобы ввести его.";
+    if (e.code === "totp_setup_required") return "Сначала подключите приложение для кодов. Обновите страницу.";
     if (e.status === 401) return "Сессия закончилась. Войдите заново.";
     if (e.status === 403) return "Нет прав на это действие.";
     if (e.status === 422 || e.status === 400) return "Проверьте введенные данные.";

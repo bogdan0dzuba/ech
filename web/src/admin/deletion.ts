@@ -1,6 +1,7 @@
 // Тексты и правила блока «Заявки на удаление данных» в админке (Issue #195, решение 79). Без React и без сети.
 import { ApiRequestError } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
+import { REAUTH_TEXT } from "./totp";
 
 export function deletionAdminErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
@@ -8,7 +9,7 @@ export function deletionAdminErrorText(e: unknown): string {
       case "super_admin_only":
         return "Решение по заявке принимает только владелец платформы (суперадмин).";
       case "reauth_required":
-        return "Для решения войдите заново: нужен вход не позже 10 минут назад.";
+        return REAUTH_TEXT;
       case "reason_required":
         return "Для отказа укажите причину: ее увидит клиент.";
       case "reason_too_long":

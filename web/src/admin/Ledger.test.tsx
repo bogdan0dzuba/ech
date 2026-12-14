@@ -162,7 +162,8 @@ describe("Финансы (админка)", () => {
     const seed = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
     at("/admin/finance/settings", { getFinanceOverview: vi.fn().mockResolvedValue(overview()), listFinCategories: vi.fn().mockResolvedValue([]), seedFinCategories: seed });
     fireEvent.click(await screen.findByRole("button", { name: "Создать стартовый набор" }));
-    expect(await screen.findByText(/только в первые 10 минут после входа/)).toBeTruthy();
+    expect(await screen.findByText("Для изменений подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(screen.getByText(/Расчетный, RUB/)).toBeTruthy();
   });
 });

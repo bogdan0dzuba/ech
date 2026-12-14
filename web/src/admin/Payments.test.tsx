@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -69,13 +69,18 @@ describe("Оплаты клиентов (админка)", () => {
     expect(screen.getByText(/не больше двух знаков/)).toBeTruthy();
   });
 
-  it("нужен свежий вход: понятный текст", async () => {
+  it("нужен свежий код: поле ввода кода вместо ошибки, после кода оно скрывается", async () => {
     const add = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
-    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });
+    const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: "2099-01-01T00:00:00Z", recovery_left: 10 });
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add, totpVerify });
     fireEvent.click(await screen.findByText("Внести оплату"));
     fireEvent.change(screen.getByLabelText("Сумма, рублей"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить оплату" }));
-    expect(await screen.findByText(/первые 10 минут после входа/)).toBeTruthy();
+    expect(await screen.findByText("Для изменений подтвердите вход кодом из приложения.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Код из приложения"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    await waitFor(() => expect(totpVerify).toHaveBeenCalledWith("123456"));
+    await waitFor(() => expect(screen.queryByLabelText("Код из приложения")).toBeNull());
   });
 
   it("аннулирование только с причиной", async () => {

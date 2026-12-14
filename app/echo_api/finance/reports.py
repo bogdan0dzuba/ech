@@ -19,9 +19,9 @@ from echo_api.models import Client
 
 ONE_DAY = timedelta(days=1)
 SECTIONS = ("operating", "investing", "financing")
-_MONTH = re.compile(r"(\d{4})-(\d{2})")
-_QUARTER = re.compile(r"(\d{4})-Q([1-4])")
-_YEAR = re.compile(r"(\d{4})")
+_MONTH = re.compile(r"([0-9]{4})-([0-9]{2})")
+_QUARTER = re.compile(r"([0-9]{4})-Q([1-4])")
+_YEAR = re.compile(r"([0-9]{4})")  # только ASCII-цифры: «٢٠٢٦» не период
 FIRST_YEAR, LAST_YEAR = 2020, 2100
 
 
@@ -147,6 +147,13 @@ def coverage(stmts: list[Statement], start: date, end: date, on: date) -> dict:
     return {"state": state, "until": until.isoformat(), "gaps": _iso(gaps), "error_ranges": _iso(errors)}
 
 
+def sources(stmts: list[Statement], start: date, end: date) -> list[dict]:
+    """Импорты, из которых получены цифры отрезка (раздел 6: у каждой цифры источник)."""
+    return [{"id": s.id, "filename": s.filename, "period_from": s.period_from.isoformat(),
+             "period_to": s.period_to.isoformat(), "rows_error": s.rows_error}
+            for s in stmts if s.period_from <= end and s.period_to >= start]
+
+
 def last_statement(stmts: list[Statement]) -> str | None:
     return max((s.period_to for s in stmts), default=None).isoformat() if stmts else None
 
@@ -184,6 +191,26 @@ def balance_at_start(db: Session, account: FinAccount, day: date, stmts: list[St
     return {"amount_minor": account.opening_balance_minor + inflow - outflow, "reason": None}
 
 
+def latest_balance(db: Session, account: FinAccount, stmts: list[Statement], on: date) -> dict:
+    """Остаток на конец последнего дня, до которого все дни от даты начального остатка покрыты выписками без ошибок
+    (не позже сегодня). Для «Обзора»: выписка по сегодняшний день бывает редко, поэтому показываем последний
+    известный остаток с его датой (end_of), а не «нет данных» и не неверное число."""
+    if account.opening_date is None:
+        return {"amount_minor": None, "reason": "no_opening", "end_of": None}
+    if account.opening_date > on:
+        return {"amount_minor": None, "reason": "future", "end_of": None}
+    cov = coverage(stmts, account.opening_date, on, on)
+    if cov["state"] == "full":
+        last = on
+    else:
+        holes = [date.fromisoformat(a) for a, _ in cov["gaps"] + cov["error_ranges"]]
+        last = min(holes) - ONE_DAY
+    if last < account.opening_date:
+        return {"amount_minor": None, "reason": "no_statement", "end_of": None}
+    bal = balance_at_start(db, account, last + ONE_DAY, stmts, on)
+    return {**bal, "end_of": last.isoformat() if bal["amount_minor"] is not None else None}
+
+
 # --- ДДС -----------------------------------------------------------------------------------------------------
 
 def _categories(db: Session) -> dict:
@@ -218,7 +245,10 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
     stmts = statements(db)
     blocks: dict[str, dict] = {}
     per_account: dict = {}
+    rows_seen: set[str] = set()
+    foreign: dict[str, int] = {}  # операции валюты X на счетах в другой валюте: в итоги X входят, в остатки X нет
     for account_id, currency, direction, category_id, total, count in _grouped(db, period.start, period.end):
+        rows_seen.add(currency)
         total, key = int(total), "in_minor" if direction == "in" else "out_minor"
         block = blocks.setdefault(currency, _blank_block(currency))
         acc = per_account.setdefault(account_id, {"in_minor": 0, "out_minor": 0, "foreign_rows": 0})
@@ -240,6 +270,7 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
         acc_row = next((a for a in accounts if a.id == account_id), None)
         if acc_row is not None and currency != acc_row.currency:
             acc["foreign_rows"] += count
+            foreign[currency] = foreign.get(currency, 0) + count
         else:
             acc[key] += total
     acc_views = []
@@ -252,7 +283,6 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
         flows = per_account.get(a.id, {"in_minor": 0, "out_minor": 0, "foreign_rows": 0})
         cov = coverage(mine, period.start, period.end, on)
         unknown = cov["state"] in ("none", "future") and not flows["in_minor"] and not flows["out_minor"]
-        used = [s for s in mine if s.period_from <= period.end and s.period_to >= period.start]
         acc_views.append({
             "id": str(a.id), "name": a.name, "currency": a.currency, "is_active": a.is_active,
             "coverage": cov, "last_statement": last_statement(mine),
@@ -261,8 +291,7 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
             "out_minor": None if unknown else flows["out_minor"],
             "foreign_rows": flows["foreign_rows"],
             "opening": opening, "closing": {**closing, "as_of": closing_day.isoformat()},
-            "sources": [{"id": s.id, "filename": s.filename, "period_from": s.period_from.isoformat(),
-                         "period_to": s.period_to.isoformat(), "rows_error": s.rows_error} for s in used],
+            "sources": sources(mine, period.start, period.end),
         })
     for a in accounts:  # у валюты счета блок есть даже без операций: остатки видны
         blocks.setdefault(a.currency, _blank_block(a.currency))
@@ -280,16 +309,36 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
         mine = [v for v in acc_views if v["currency"] == currency]
         opening = _sum_known([v["opening"]["amount_minor"] for v in mine])
         closing = _sum_known([v["closing"]["amount_minor"] for v in mine])
-        out_blocks.append({
-            "currency": currency, "sections": sections, "uncategorized": b["uncategorized"],
-            "transfers": {**b["transfers"], "net_minor": b["transfers"]["in_minor"] - b["transfers"]["out_minor"]},
+        has_rows = currency in rows_seen
+        covered = any(v["coverage"]["state"] in ("full", "partial") for v in mine)
+        transfers = {**b["transfers"], "net_minor": b["transfers"]["in_minor"] - b["transfers"]["out_minor"]}
+        block = {
+            "currency": currency, "sections": sections, "uncategorized": b["uncategorized"], "transfers": transfers,
             "in_minor": inflow, "out_minor": outflow, "net_minor": inflow - outflow,
             "opening_minor": opening, "closing_minor": closing,
             "accounts": len(mine),
-            "complete": bool(mine) and all(v["coverage"]["state"] == "full" for v in mine),
-        })
+            # операции этой валюты на счетах в другой валюте не сходятся с остатками: данные не полные
+            "complete": (bool(mine) and all(v["coverage"]["state"] == "full" for v in mine)
+                         and not foreign.get(currency)),
+            "foreign_rows": foreign.get(currency, 0),
+            # ни одной выписки за период ни по одному счету валюты и ни одной операции: итоги неизвестны, а не ноль
+            "no_data": not has_rows and not covered,
+        }
+        if block["no_data"]:
+            _blank_out(block)
+        out_blocks.append(block)
     return {"period": period.key, "kind": period.kind, "from": period.start.isoformat(),
             "to": period.end.isoformat(), "today": on.isoformat(), "currencies": out_blocks, "accounts": acc_views}
+
+
+def _blank_out(block: dict) -> None:
+    """Итоги блока без данных: null вместо нулей (поступления, выплаты, чистый поток, разделы, без статьи, переводы)."""
+    for key in ("in_minor", "out_minor", "net_minor"):
+        block[key] = None
+    for sec in block["sections"]:
+        sec["in_minor"] = sec["out_minor"] = sec["net_minor"] = None
+    block["uncategorized"] = {"in_minor": None, "out_minor": None, "count": 0}
+    block["transfers"] = {"in_minor": None, "out_minor": None, "count": 0, "net_minor": None}
 
 
 def _sum_known(values: list[int | None]) -> int | None:
@@ -310,7 +359,7 @@ def dds_compare(db: Session, period: Period, on: date | None = None) -> dict:
     report["previous"] = {
         "period": prev["period"], "from": prev["from"], "to": prev["to"],
         "currencies": [{"currency": b["currency"], "in_minor": b["in_minor"], "out_minor": b["out_minor"],
-                        "net_minor": b["net_minor"], "complete": b["complete"],
+                        "net_minor": b["net_minor"], "complete": b["complete"], "no_data": b["no_data"],
                         "categories": {line["id"]: {"in_minor": line["in_minor"], "out_minor": line["out_minor"]}
                                        for s in b["sections"] for line in s["categories"]}}
                        for b in prev["currencies"]],
@@ -362,4 +411,5 @@ def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
     return {"year": year, "today": on.isoformat(), "currencies": out,
             "accounts": [{"id": str(a.id), "name": a.name, "currency": a.currency,
                           "coverage": coverage(stmts.get(a.id, []), start, end, on),
-                          "last_statement": last_statement(stmts.get(a.id, []))} for a in accounts]}
+                          "last_statement": last_statement(stmts.get(a.id, [])),
+                          "sources": sources(stmts.get(a.id, []), start, end)} for a in accounts]}

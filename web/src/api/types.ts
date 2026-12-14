@@ -723,8 +723,10 @@ export interface FinBalance {
 export interface FinOverview {
   accounts: FinAccount[];
   today: string;
-  balances: { id: string; closing: FinBalance; last_statement: string | null; coverage: FinCoverage }[];
-  month: { period: string; currencies: { currency: string; in_minor: number; out_minor: number; net_minor: number; uncategorized: { in_minor: number; out_minor: number; count: number }; complete: boolean }[] };
+  /** closing: остаток на сегодня (часто «нет данных»); latest: на конец последнего полностью покрытого дня (end_of). */
+  balances: { id: string; closing: FinBalance; latest: FinBalance & { end_of: string | null }; last_statement: string | null; coverage: FinCoverage }[];
+  /** no_data: за месяц нет ни выписок, ни операций по валюте, суммы null. */
+  month: { period: string; currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; uncategorized: DdsFlow; complete: boolean; no_data: boolean }[] };
   to_label: number;
   imports_parsed: number;
 }
@@ -737,26 +739,29 @@ export interface DdsLine {
   out_minor: number;
   count: number;
 }
+/** Суммы null только при no_data у блока: за период нет ни выписок, ни операций (нет данных, не ноль). */
 export interface DdsSection {
   key: DdsSectionKey;
-  in_minor: number;
-  out_minor: number;
-  net_minor: number;
+  in_minor: number | null;
+  out_minor: number | null;
+  net_minor: number | null;
   categories: DdsLine[];
 }
 export interface DdsFlow {
-  in_minor: number;
-  out_minor: number;
+  in_minor: number | null;
+  out_minor: number | null;
   count: number;
 }
 export interface DdsCurrency {
   currency: string;
   sections: DdsSection[];
   uncategorized: DdsFlow;
-  transfers: DdsFlow & { net_minor: number };
-  in_minor: number;
-  out_minor: number;
-  net_minor: number;
+  transfers: DdsFlow & { net_minor: number | null };
+  in_minor: number | null;
+  out_minor: number | null;
+  net_minor: number | null;
+  /** За период нет ни одной выписки ни по одному счету валюты и нет операций: суммы null. */
+  no_data: boolean;
   opening_minor: number | null;
   closing_minor: number | null;
   accounts: number;
@@ -782,7 +787,7 @@ export interface DdsPrevious {
   period: string;
   from: string;
   to: string;
-  currencies: { currency: string; in_minor: number; out_minor: number; net_minor: number; complete: boolean; categories: Record<string, { in_minor: number; out_minor: number }> }[];
+  currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; complete: boolean; no_data: boolean; categories: Record<string, { in_minor: number; out_minor: number }> }[];
 }
 export interface DdsReport {
   period: string;
@@ -807,7 +812,7 @@ export interface IncomeReport {
   year: number;
   today: string;
   currencies: { currency: string; rows: IncomeRow[]; unlabeled: IncomeRow | null; months: number[]; total_minor: number; unlabeled_minor: number }[];
-  accounts: { id: string; name: string; currency: string; coverage: FinCoverage; last_statement: string | null }[];
+  accounts: { id: string; name: string; currency: string; coverage: FinCoverage; last_statement: string | null; sources: DdsAccount["sources"] }[];
 }
 export type LedgerStatus = "new" | "categorized" | "confirmed";
 export interface LedgerTx {

@@ -403,7 +403,9 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     ids = sorted({_uuid(raw, "transaction_not_found") for raw in body.ids})
     cat = None
     if "category_id" in fields and body.category_id is not None:
-        cat = db.scalar(select(FinCategory).where(FinCategory.id == _uuid(body.category_id, "category_not_found")))
+        _lock_categories(db)  # иначе параллельная смена направления или выключение статьи проходит мимо проверки
+        cat = db.scalar(select(FinCategory).where(FinCategory.id == _uuid(body.category_id, "category_not_found"))
+                        .execution_options(populate_existing=True))
         if cat is None:
             raise HTTPException(404, "category_not_found")
         if not cat.is_active:
@@ -445,7 +447,10 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
             t.client_id = client_id
         if note is not None:
             t.note = note
-    access.audit(db, admin.user, "finance.label", "", rows=len(rows), fields=sorted(fields))
+    # id операций (не ПДн) нужны, чтобы по журналу найти, чью выручку переразметили; значений полей нет: журнал
+    # видит и admin без раздела «finance» (ADMIN.md, правило 6 раздела 2 сужено решением 80)
+    access.audit(db, admin.user, "finance.label", "", rows=len(rows), fields=sorted(fields),
+                 ids=[str(t.id) for t in rows])
     db.commit()
     return {"updated": len(rows)}
 
@@ -479,13 +484,19 @@ def overview_extra(db: Session) -> dict:
     to_label = db.scalar(select(func.count()).select_from(FinTransaction).where(
         FinTransaction.deleted_at.is_(None), FinTransaction.category_id.is_(None)))
     parsed = db.scalar(select(func.count()).select_from(FinImport).where(FinImport.status == "parsed"))
+    stmts = reports.statements(db)
+    accounts = {a.id: a for a in db.scalars(select(FinAccount))}
     return {
         "today": on.isoformat(),
         "balances": [{"id": a["id"], "closing": a["closing"], "last_statement": a["last_statement"],
-                      "coverage": a["coverage"]} for a in month["accounts"]],
+                      "coverage": a["coverage"],
+                      "latest": reports.latest_balance(db, accounts[uuid.UUID(a["id"])],
+                                                       stmts.get(uuid.UUID(a["id"]), []), on)}
+                     for a in month["accounts"]],
         "month": {"period": month["period"], "currencies": [
             {"currency": b["currency"], "in_minor": b["in_minor"], "out_minor": b["out_minor"],
-             "net_minor": b["net_minor"], "uncategorized": b["uncategorized"], "complete": b["complete"]}
+             "net_minor": b["net_minor"], "uncategorized": b["uncategorized"], "complete": b["complete"],
+             "no_data": b["no_data"]}
             for b in month["currencies"]]},
         "to_label": to_label, "imports_parsed": parsed,
     }

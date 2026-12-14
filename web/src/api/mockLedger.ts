@@ -139,6 +139,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
         closing_minor: closing,
         accounts: 1,
         complete: cov.state === "full",
+        no_data: false,
       },
       account: {
         id: "acc-1", name: accounts[0].name, currency: "RUB", is_active: true, coverage: cov, last_statement: "2026-12-10",
@@ -176,8 +177,8 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       return {
         accounts: accounts.map((a) => ({ ...a })),
         today: TODAY,
-        balances: [{ id: "acc-1", closing: month.account.closing, last_statement: "2026-12-10", coverage: month.account.coverage }],
-        month: { period: "2026-12", currencies: [{ currency: "RUB", in_minor: month.currency.in_minor, out_minor: month.currency.out_minor, net_minor: month.currency.net_minor, uncategorized: month.currency.uncategorized, complete: month.currency.complete }] },
+        balances: [{ id: "acc-1", closing: month.account.closing, latest: { amount_minor: dds("2026-12-01", "2026-12-10").currency.closing_minor, reason: null, end_of: "2026-12-10" }, last_statement: "2026-12-10", coverage: month.account.coverage }],
+        month: { period: "2026-12", currencies: [{ currency: "RUB", in_minor: month.currency.in_minor, out_minor: month.currency.out_minor, net_minor: month.currency.net_minor, uncategorized: month.currency.uncategorized, complete: month.currency.complete, no_data: false }] },
         to_label: live().filter((t) => !t.category_id).length,
         imports_parsed: imports.filter((i) => i.status === "parsed").length,
       };
@@ -259,7 +260,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       const prev = dds(pf, pt);
       return {
         period, kind, from, to, today: TODAY, currencies: [cur.currency], accounts: [cur.account],
-        previous: { period: prevKey, from: pf, to: pt, currencies: [{ currency: "RUB", in_minor: prev.currency.in_minor, out_minor: prev.currency.out_minor, net_minor: prev.currency.net_minor, complete: prev.currency.complete, categories: Object.fromEntries(prev.currency.sections.flatMap((s) => s.categories).map((l) => [l.id, { in_minor: l.in_minor, out_minor: l.out_minor }])) }] },
+        previous: { period: prevKey, from: pf, to: pt, currencies: [{ currency: "RUB", in_minor: prev.currency.in_minor, out_minor: prev.currency.out_minor, net_minor: prev.currency.net_minor, complete: prev.currency.complete, no_data: prev.account.coverage.state === "none", categories: Object.fromEntries(prev.currency.sections.flatMap((s) => s.categories).map((l) => [l.id, { in_minor: l.in_minor, out_minor: l.out_minor }])) }] },
       };
     },
     async getIncome(year = 2026): Promise<IncomeReport> {
@@ -283,7 +284,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       return {
         year, today: TODAY,
         currencies: total ? [{ currency: "RUB", rows: [...byClient.values()], unlabeled, months, total_minor: total, unlabeled_minor: unlabeled?.total_minor ?? 0 }] : [],
-        accounts: [{ id: "acc-1", name: accounts[0].name, currency: "RUB", coverage: coverage("acc-1", `${year}-01-01`, `${year}-12-31`), last_statement: "2026-12-10" }],
+        accounts: [{ id: "acc-1", name: accounts[0].name, currency: "RUB", coverage: coverage("acc-1", `${year}-01-01`, `${year}-12-31`), last_statement: "2026-12-10", sources: [] }],
       };
     },
     async listFinImports() {

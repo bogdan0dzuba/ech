@@ -42,7 +42,7 @@ const report = (over: Partial<DdsReport> = {}): DdsReport => ({
     ],
     uncategorized: { in_minor: 0, out_minor: 99050, count: 1 },
     transfers: { in_minor: 30000, out_minor: 20000, count: 2, net_minor: 10000 },
-    in_minor: 1500000, out_minor: 99050, net_minor: 1400950, opening_minor: null, closing_minor: null, accounts: 1, complete: false,
+    in_minor: 1500000, out_minor: 99050, net_minor: 1400950, no_data: false, opening_minor: null, closing_minor: null, accounts: 1, complete: false,
   }],
   accounts: [{ id: "a1", name: "Расчетный", currency: "RUB", is_active: true, coverage: { ...cov, state: "partial", gaps: [["2026-12-14", "2026-12-14"]] }, last_statement: "2026-12-13", in_minor: 1500000, out_minor: 99050, foreign_rows: 0,
     opening: { amount_minor: null, reason: "no_opening" }, closing: { amount_minor: null, reason: "no_opening" }, sources: [{ id: "i1", filename: "dec.csv", period_from: "2026-12-01", period_to: "2026-12-13", rows_error: 0 }] }],
@@ -52,7 +52,7 @@ const report = (over: Partial<DdsReport> = {}): DdsReport => ({
 
 describe("Финансы (админка)", () => {
   it("обзор: остаток без начального остатка это «нет данных», не ноль", async () => {
-    at("/admin/finance", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ balances: [{ id: "a1", closing: { amount_minor: null, reason: "no_opening" }, last_statement: null, coverage: cov }], to_label: 3 })) });
+    at("/admin/finance", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ balances: [{ id: "a1", closing: { amount_minor: null, reason: "no_opening" }, latest: { amount_minor: null, reason: "no_opening", end_of: null }, last_statement: null, coverage: cov }], to_label: 3 })) });
     expect(await screen.findByText("нет данных: не задан начальный остаток")).toBeTruthy();
     expect(screen.getByText("нет выписок")).toBeTruthy();
     expect(screen.getByText("Нет выписки за период")).toBeTruthy();
@@ -77,6 +77,25 @@ describe("Финансы (админка)", () => {
     await vi.waitFor(() => expect(get).toHaveBeenLastCalledWith("2026-11"));
   });
 
+  it("ДДС без выписок за период: итоги «нет данных», прошлый неполный период с пометкой", async () => {
+    const base = report();
+    const empty = { ...base.currencies[0], no_data: true, in_minor: null, out_minor: null, net_minor: null, uncategorized: { in_minor: null, out_minor: null, count: 0 },
+      transfers: { in_minor: null, out_minor: null, count: 0, net_minor: null }, sections: base.currencies[0].sections.map((x) => ({ ...x, in_minor: null, out_minor: null, net_minor: null, categories: [] })) };
+    at("/admin/finance/dds", { getDds: vi.fn().mockResolvedValue(report({ currencies: [empty], previous: { period: "2026-11", from: "2026-11-01", to: "2026-11-30",
+      currencies: [{ currency: "RUB", in_minor: 500, out_minor: 0, net_minor: 500, complete: false, no_data: false, categories: {} }] } })) });
+    expect(await screen.findByText(/Суммы неизвестны, это не ноль/)).toBeTruthy();
+    expect(screen.queryByText(/^0,00\s₽$/)).toBeNull(); // ни одного нуля в итогах
+    expect(screen.getAllByText(/5,00.₽ \(неполные\)/).length).toBe(2); // итого и чистый поток прошлого периода
+  });
+
+  it("обзор: последний известный остаток с датой", async () => {
+    at("/admin/finance", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ balances: [{ id: "a1", closing: { amount_minor: null, reason: "no_statement" },
+      latest: { amount_minor: 150000, reason: null, end_of: "2026-12-10" }, last_statement: "2026-12-10", coverage: cov }],
+      month: { period: "2026-12", currencies: [{ currency: "RUB", in_minor: null, out_minor: null, net_minor: null, uncategorized: { in_minor: null, out_minor: null, count: 0 }, complete: false, no_data: true }] } })) });
+    expect(await screen.findByText(/на конец 10.12.2026, дальше выписок нет/)).toBeTruthy();
+    expect(screen.getByText(/нет данных, выписок за месяц нет/)).toBeTruthy();
+  });
+
   it("ДДС без счетов: «Нет данных»", async () => {
     at("/admin/finance/dds", { getDds: vi.fn().mockResolvedValue(report({ currencies: [], accounts: [] })) });
     expect(await screen.findByText(/Счетов и операций нет/)).toBeTruthy();
@@ -86,13 +105,14 @@ describe("Финансы (админка)", () => {
     const months = (m: number, v: number) => Array.from({ length: 12 }, (_, i) => (i === m ? v : 0));
     at("/admin/finance/clients", {
       getIncome: vi.fn().mockResolvedValue({
-        year: 2026, today: "2026-12-14", accounts: [],
+        year: 2026, today: "2026-12-14", accounts: [{ id: "a1", name: "Расчетный", currency: "RUB", coverage: { ...cov, state: "full", gaps: [] }, last_statement: "2026-12-13", sources: [{ id: "i1", filename: "год.csv", period_from: "2026-01-01", period_to: "2026-12-13", rows_error: 0 }] }],
         currencies: [{ currency: "RUB", rows: [{ client_id: "c1", client_name: "ВентПром", months: months(2, 30000), total_minor: 30000, count: 2, last_on: "2026-03-01" }],
           unlabeled: { client_id: null, client_name: null, months: months(2, 10000), total_minor: 10000, count: 1, last_on: "2026-03-02" }, months: months(2, 40000), total_minor: 40000, unlabeled_minor: 10000 }],
       }),
     });
     expect(await screen.findByText(/Без клиента: 100,00 ₽ \(25,0 % всех поступлений\)/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "ВентПром" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "год.csv" }).getAttribute("href")).toBe("/admin/finance/transactions?import_id=i1"); // источник цифр
     expect(screen.getByRole("link", { name: "Без клиента" }).getAttribute("href")).toContain("client_id=none");
   });
 

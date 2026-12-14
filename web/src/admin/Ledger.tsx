@@ -47,7 +47,7 @@ function Coverage({ c }: { c: Parameters<typeof coverageText>[0] }) {
   return t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>;
 }
 
-const signed = (v: number, currency: string) => (v > 0 ? `+${fmtMoney(v, currency)}` : fmtMoney(v, currency));
+const signed = (v: number | null, currency: string) => (v === null ? "нет данных" : v > 0 ? `+${fmtMoney(v, currency)}` : fmtMoney(v, currency));
 
 // --- обзор ---------------------------------------------------------------------------------------------------
 
@@ -72,7 +72,7 @@ export function FinanceOverview() {
             <thead>
               <tr>
                 <th>Счет</th>
-                <th>Остаток на {fmtDay(d.today)}</th>
+                <th>Остаток</th>
                 <th>Последняя выписка</th>
                 <th>Выписки за месяц</th>
               </tr>
@@ -83,7 +83,10 @@ export function FinanceOverview() {
                 return (
                   <tr key={a.id} className={a.is_active ? undefined : "muted"}>
                     <td>{a.name}{!a.is_active && <span className="xs muted"> (выключен)</span>}</td>
-                    <td className="nowrap">{b ? balanceText(b.closing, a.currency) : "нет данных"}</td>
+                    <td className="nowrap">
+                      {b ? balanceText(b.latest, a.currency) : "нет данных"}
+                      {b?.latest.end_of && <div className="xs muted">на конец {fmtDay(b.latest.end_of)}{b.latest.end_of !== d.today ? ", дальше выписок нет" : ""}</div>}
+                    </td>
                     <td className="nowrap">{b?.last_statement ? `по ${fmtDay(b.last_statement)}` : "нет выписок"}</td>
                     <td>{b ? <Coverage c={b.coverage} /> : null}</td>
                   </tr>
@@ -95,9 +98,15 @@ export function FinanceOverview() {
       )}
       {d.month.currencies.map((c) => (
         <Banner key={c.currency} kind={c.complete ? "admin" : "warn"}>
-          {periodTitle(d.month.period)}, {c.currency}: поступления {fmtMoney(c.in_minor, c.currency)}, выплаты {fmtMoney(c.out_minor, c.currency)}, чистый поток {signed(c.net_minor, c.currency)}.
-          {c.uncategorized.count > 0 && ` Без статьи: ${c.uncategorized.count}.`}
-          {!c.complete && " Данные неполные: выписки есть не за все дни."}
+          {c.no_data ? (
+            `${periodTitle(d.month.period)}, ${c.currency}: нет данных, выписок за месяц нет.`
+          ) : (
+            <>
+              {periodTitle(d.month.period)}, {c.currency}: поступления {moneyOrNoData(c.in_minor, c.currency)}, выплаты {moneyOrNoData(c.out_minor, c.currency)}, чистый поток {signed(c.net_minor, c.currency)}.
+              {c.uncategorized.count > 0 && ` Без статьи: ${c.uncategorized.count}.`}
+              {!c.complete && " Данные неполные: выписки есть не за все дни."}
+            </>
+          )}
         </Banner>
       ))}
       <div className="row">
@@ -132,11 +141,15 @@ function DdsBlock({ b, report }: { b: DdsCurrency; report: DdsReport }) {
   const prev = report.previous?.currencies.find((c) => c.currency === b.currency);
   const cur = b.currency;
   const range = { date_from: report.from, date_to: report.to };
-  const prevCell = (v: number | undefined) => <td className="nowrap muted">{prev && v !== undefined ? fmtMoney(v, cur) : "нет данных"}</td>;
+  // прошлый период без выписок: «нет данных»; неполный: число с пометкой, чтобы сравнение не выглядело падением с нуля
+  const prevCell = (v: number | null | undefined) => (
+    <td className="nowrap muted">{!prev || prev.no_data || v === null || v === undefined ? "нет данных" : `${fmtMoney(v, cur)}${prev.complete ? "" : " (неполные)"}`}</td>
+  );
   return (
     <div className="card stack" aria-label={`ДДС, ${cur}`}>
       <h3>{cur === "RUB" ? "Рубли" : cur}</h3>
-      {!b.complete && <Banner kind="warn">Данные неполные: не по всем счетам в {cur} есть выписки за все дни периода (подробности ниже, в «Счетах»).</Banner>}
+      {b.no_data && <Banner kind="crit">Нет данных: за период нет ни одной выписки по счетам в {cur}. Суммы неизвестны, это не ноль.</Banner>}
+      {!b.complete && !b.no_data && <Banner kind="warn">Данные неполные: не по всем счетам в {cur} есть выписки за все дни периода (подробности ниже, в «Счетах»).</Banner>}
       <div className="table-wrap">
         <table className="t">
           <thead>
@@ -158,26 +171,26 @@ function DdsBlock({ b, report }: { b: DdsCurrency; report: DdsReport }) {
             ))}
             <tr>
               <td><Link to={ledgerLink({ ...range, category_id: "none" })}>Без статьи</Link> ({b.uncategorized.count})</td>
-              <td className="nowrap">{fmtMoney(b.uncategorized.in_minor, cur)}</td>
-              <td className="nowrap">{fmtMoney(b.uncategorized.out_minor, cur)}</td>
+              <td className="nowrap">{moneyOrNoData(b.uncategorized.in_minor, cur)}</td>
+              <td className="nowrap">{moneyOrNoData(b.uncategorized.out_minor, cur)}</td>
               <td colSpan={2} />
             </tr>
             <tr>
               <th scope="row">Итого</th>
-              <td className="nowrap"><strong>{fmtMoney(b.in_minor, cur)}</strong></td>
-              <td className="nowrap"><strong>{fmtMoney(b.out_minor, cur)}</strong></td>
+              <td className="nowrap"><strong>{moneyOrNoData(b.in_minor, cur)}</strong></td>
+              <td className="nowrap"><strong>{moneyOrNoData(b.out_minor, cur)}</strong></td>
               {prevCell(prev?.in_minor)}
               {prevCell(prev?.out_minor)}
             </tr>
             <tr>
               <th scope="row">Чистый поток</th>
               <td colSpan={2}><strong>{signed(b.net_minor, cur)}</strong></td>
-              <td colSpan={2} className="muted">{prev ? signed(prev.net_minor, cur) : "нет данных"}</td>
+              <td colSpan={2} className="muted">{prev && !prev.no_data ? `${signed(prev.net_minor, cur)}${prev.complete ? "" : " (неполные)"}` : "нет данных"}</td>
             </tr>
             <tr className="muted">
               <td>Переводы между своими счетами ({b.transfers.count}), в итоги не входят</td>
-              <td className="nowrap">{fmtMoney(b.transfers.in_minor, cur)}</td>
-              <td className="nowrap">{fmtMoney(b.transfers.out_minor, cur)}</td>
+              <td className="nowrap">{moneyOrNoData(b.transfers.in_minor, cur)}</td>
+              <td className="nowrap">{moneyOrNoData(b.transfers.out_minor, cur)}</td>
               <td colSpan={2} />
             </tr>
             <tr>
@@ -196,7 +209,7 @@ function SectionRows({ s, cur, range, prev, prevCell }: {
   cur: string;
   range: LedgerFilters;
   prev: Record<string, { in_minor: number; out_minor: number }> | undefined;
-  prevCell: (v: number | undefined) => ReactNode;
+  prevCell: (v: number | null | undefined) => ReactNode;
 }) {
   if (s.categories.length === 0 && s.key !== "operating") return null;
   return (
@@ -306,6 +319,13 @@ export function Income() {
       </div>
       {incomplete.length > 0 && (
         <Banner kind="warn">Данные неполные: {incomplete.map((a) => `${a.name} (${coverageText(a.coverage).label})`).join("; ")}.</Banner>
+      )}
+      {r.accounts.some((a) => a.sources.length > 0) && (
+        <span className="xs muted">
+          Источник: {r.accounts.flatMap((a) => a.sources.map((s) => (
+            <span key={s.id}><Link to={ledgerLink({ import_id: s.id })}>{s.filename}</Link> ({a.name}, {fmtDay(s.period_from)} – {fmtDay(s.period_to)}) </span>
+          )))}
+        </span>
       )}
       {r.currencies.length === 0 && <EmptyState title="Нет данных">Поступлений за {r.year} год в загруженных выписках нет.</EmptyState>}
       {r.currencies.map((c) => {

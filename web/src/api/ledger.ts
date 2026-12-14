@@ -104,8 +104,16 @@ export function normalizeBalance(raw: unknown): FinBalance {
 
 const flow = (raw: unknown): DdsFlow => {
   const o = obj(raw);
-  return { in_minor: money(o.in_minor), out_minor: money(o.out_minor), count: count(o.count) };
+  return { in_minor: moneyOrNull(o.in_minor), out_minor: moneyOrNull(o.out_minor), count: count(o.count) };
 };
+/** Источники-импорты цифры (раздел 6 ADMIN.md). */
+const sourceList = (v: unknown) =>
+  Array.isArray(v)
+    ? v.map((s) => {
+        const x = obj(s);
+        return { id: id(x.id), filename: str(x.filename), period_from: str(x.period_from), period_to: str(x.period_to), rows_error: count(x.rows_error) };
+      })
+    : [];
 
 export function normalizeOverview(raw: unknown): FinOverview {
   const r = obj(raw);
@@ -115,13 +123,19 @@ export function normalizeOverview(raw: unknown): FinOverview {
     today: str(r.today),
     balances: list(r.balances).map((b) => {
       const o = obj(b);
-      return { id: id(o.id), closing: normalizeBalance(o.closing), last_statement: strOrNull(o.last_statement), coverage: normalizeCoverage(o.coverage) };
+      return {
+        id: id(o.id),
+        closing: normalizeBalance(o.closing),
+        latest: { ...normalizeBalance(o.latest), end_of: o.latest && typeof o.latest === "object" ? strOrNull((o.latest as Record<string, unknown>).end_of) : null },
+        last_statement: strOrNull(o.last_statement),
+        coverage: normalizeCoverage(o.coverage),
+      };
     }),
     month: {
       period: str(month.period),
       currencies: list(month.currencies).map((c) => {
         const o = obj(c);
-        return { currency: str(o.currency), in_minor: money(o.in_minor), out_minor: money(o.out_minor), net_minor: money(o.net_minor), uncategorized: flow(o.uncategorized), complete: o.complete === true };
+        return { currency: str(o.currency), in_minor: moneyOrNull(o.in_minor), out_minor: moneyOrNull(o.out_minor), net_minor: moneyOrNull(o.net_minor), uncategorized: flow(o.uncategorized), complete: o.complete === true, no_data: o.no_data === true };
       }),
     },
     to_label: count(r.to_label),
@@ -138,9 +152,9 @@ function normalizeDdsCurrency(raw: unknown): DdsCurrency {
       const x = obj(s);
       return {
         key: pick(x.key, SECTIONS, "operating"),
-        in_minor: money(x.in_minor),
-        out_minor: money(x.out_minor),
-        net_minor: money(x.net_minor),
+        in_minor: moneyOrNull(x.in_minor),
+        out_minor: moneyOrNull(x.out_minor),
+        net_minor: moneyOrNull(x.net_minor),
         categories: list(x.categories).map((c) => {
           const y = obj(c);
           return { id: id(y.id), name: str(y.name), direction: pick(y.direction, DIRECTIONS, "transfer"), is_active: y.is_active === true, in_minor: money(y.in_minor), out_minor: money(y.out_minor), count: count(y.count) };
@@ -148,10 +162,11 @@ function normalizeDdsCurrency(raw: unknown): DdsCurrency {
       };
     }),
     uncategorized: flow(o.uncategorized),
-    transfers: { ...flow(transfers), net_minor: money(transfers.net_minor) },
-    in_minor: money(o.in_minor),
-    out_minor: money(o.out_minor),
-    net_minor: money(o.net_minor),
+    transfers: { ...flow(transfers), net_minor: moneyOrNull(transfers.net_minor) },
+    in_minor: moneyOrNull(o.in_minor),
+    out_minor: moneyOrNull(o.out_minor),
+    net_minor: moneyOrNull(o.net_minor),
+    no_data: o.no_data === true,
     opening_minor: moneyOrNull(o.opening_minor),
     closing_minor: moneyOrNull(o.closing_minor),
     accounts: count(o.accounts),
@@ -173,12 +188,7 @@ function normalizeDdsAccount(raw: unknown): DdsAccount {
     foreign_rows: count(o.foreign_rows),
     opening: normalizeBalance(o.opening),
     closing: normalizeBalance(o.closing),
-    sources: Array.isArray(o.sources)
-      ? o.sources.map((s) => {
-          const x = obj(s);
-          return { id: id(x.id), filename: str(x.filename), period_from: str(x.period_from), period_to: str(x.period_to), rows_error: count(x.rows_error) };
-        })
-      : [],
+    sources: sourceList(o.sources),
   };
 }
 
@@ -197,7 +207,7 @@ function normalizePrevious(raw: unknown): DdsPrevious | null {
         const y = obj(v);
         cats[k] = { in_minor: money(y.in_minor), out_minor: money(y.out_minor) };
       }
-      return { currency: str(x.currency), in_minor: money(x.in_minor), out_minor: money(x.out_minor), net_minor: money(x.net_minor), complete: x.complete === true, categories: cats };
+      return { currency: str(x.currency), in_minor: moneyOrNull(x.in_minor), out_minor: moneyOrNull(x.out_minor), net_minor: moneyOrNull(x.net_minor), complete: x.complete === true, no_data: x.no_data === true, categories: cats };
     }),
   };
 }
@@ -243,7 +253,7 @@ export function normalizeIncome(raw: unknown): IncomeReport {
     }),
     accounts: list(r.accounts).map((a) => {
       const o = obj(a);
-      return { id: id(o.id), name: str(o.name), currency: str(o.currency), coverage: normalizeCoverage(o.coverage), last_statement: strOrNull(o.last_statement) };
+      return { id: id(o.id), name: str(o.name), currency: str(o.currency), coverage: normalizeCoverage(o.coverage), last_statement: strOrNull(o.last_statement), sources: sourceList(o.sources) };
     }),
   };
 }

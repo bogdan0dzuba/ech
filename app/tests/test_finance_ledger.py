@@ -296,8 +296,46 @@ def test_no_statement_is_no_data_not_zero(boss):
     assert a["coverage"]["state"] == "none" and a["in_minor"] is None and a["out_minor"] is None
     assert a["opening"] == {"amount_minor": None, "reason": "no_opening"}
     assert block(r)["opening_minor"] is None and block(r)["complete"] is False
+    b = block(r)  # ни одной выписки за период: итоги «нет данных», а не 0
+    assert b["no_data"] is True and (b["in_minor"], b["out_minor"], b["net_minor"]) == (None, None, None)
+    assert all(s["net_minor"] is None for s in b["sections"]) and b["transfers"]["net_minor"] is None
     future = acc_view(boss.get(f"{F}/dds", params={"period": "2027-02"}).json(), acct)
     assert future["coverage"]["state"] == "future" and future["in_minor"] is None
+
+
+def test_previous_period_without_statement_is_no_data(boss):
+    acct = account(boss, opening_date="2026-11-01", opening=0)
+    load(boss, acct, [row("2026-12-02", "in", "10", "A1")], ("2026-12-01", "2026-12-10"))
+    r = boss.get(f"{F}/dds", params={"period": "2026-12"}).json()
+    prev = r["previous"]["currencies"][0]
+    assert prev["no_data"] is True and (prev["in_minor"], prev["out_minor"], prev["net_minor"]) == (None, None, None)
+    nov = block(boss.get(f"{F}/dds", params={"period": "2026-11"}).json())
+    assert nov["no_data"] is True and nov["in_minor"] is None
+    dec = block(r)
+    assert dec["no_data"] is False and dec["in_minor"] == 1000 and dec["complete"] is False  # частично: числа есть
+    month = boss.get(F).json()["month"]["currencies"][0]
+    assert month["no_data"] is False and month["in_minor"] == 1000
+
+
+def test_overview_latest_balance_is_last_covered_day(boss):
+    acct = account(boss, opening_date="2026-12-01", opening=500)
+    load(boss, acct, [row("2026-12-02", "in", "10", "A1")], ("2026-12-01", "2026-12-10"))
+    bal = boss.get(F).json()["balances"][0]
+    assert bal["closing"]["amount_minor"] is None  # на сегодня не хватает выписок за 11-14.12
+    assert bal["latest"] == {"amount_minor": 1500, "reason": None, "end_of": "2026-12-10"}
+    acct2 = account(boss, name="Без выписок", opening_date="2026-12-01", opening=500)
+    latest = next(b for b in boss.get(F).json()["balances"] if b["id"] == acct2)["latest"]
+    assert latest == {"amount_minor": None, "reason": "no_statement", "end_of": None}
+    acct3 = account(boss, name="Без даты", opening_date=None)
+    latest = next(b for b in boss.get(F).json()["balances"] if b["id"] == acct3)["latest"]
+    assert latest["amount_minor"] is None and latest["reason"] == "no_opening"
+
+
+def test_income_lists_sources(boss):
+    acct = account(boss)
+    imp = load(boss, acct, [row("2026-03-01", "in", "10", "A1")], ("2026-03-01", "2026-03-31"), name="mar.csv")
+    a = boss.get(f"{F}/income", params={"year": 2026}).json()["accounts"][0]
+    assert [(s["id"], s["filename"]) for s in a["sources"]] == [(imp, "mar.csv")]
 
 
 def test_empty_statement_with_period_is_zero_by_data(boss):
@@ -346,7 +384,7 @@ def test_reject_removes_from_report_and_bad_period(boss):
     assert block(boss.get(f"{F}/dds").json())["in_minor"] == 10000  # без period: текущий месяц
     boss.post(f"{F}/imports/{imp}/reject", headers=H)
     r = boss.get(f"{F}/dds").json()
-    assert block(r)["in_minor"] == 0 and acc_view(r, acct)["coverage"]["state"] == "none"
+    assert block(r)["in_minor"] is None and acc_view(r, acct)["coverage"]["state"] == "none"  # не ноль
     for bad in ("2026-13", "2019", "2026-Q5", "26-12", "2101", "x"):
         assert boss.get(f"{F}/dds", params={"period": bad}).json() == {"error": "bad_period"}, bad
     q = boss.get(f"{F}/dds", params={"period": "2026-Q4"}).json()
@@ -436,6 +474,8 @@ def test_audit_has_no_amounts_or_names(boss, petr, db):
     for secret in ("ТайныйПлательщик", "ТайнаяЗаметка", "12345", "4242"):
         assert secret not in dump, secret
     assert "finance.label" in dump and "finance.account_update" in dump
+    detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "finance.label"))
+    assert detail["ids"] == [tid] and detail["rows"] == 1  # по журналу видно, какие операции переразмечены
 
 
 # --- загрузка с периодом и настройки счета ----------------------------------------------------------------
@@ -485,3 +525,48 @@ def test_overview_numbers(boss):
     bal = r["balances"][0]
     assert bal["closing"]["amount_minor"] == 1000 + 10000 - 100 and bal["closing"]["as_of"] == "2026-12-15"
     assert r["month"]["currencies"][0]["net_minor"] == 9900
+
+
+def test_label_waits_for_category_change(boss, db):
+    """Разметка берет ту же блокировку статей, что и их изменение: пока статью меняют, разметка ждет и потом видит
+    новое направление (приход не получает расходную статью)."""
+    import threading
+
+    from echo_api.database import session_factory
+
+    acct = account(boss)
+    load(boss, acct, [row("2026-12-01", "in", "100", "A1")], ("2026-12-01", "2026-12-01"))
+    tid = ops(boss)["items"][0]["id"]
+    cid_ = boss.post(f"{F}/categories", json={"name": "Новая", "direction": "in"}, headers=H).json()["id"]
+    s1 = session_factory()()
+    result = {}
+    try:
+        s1.execute(text("SELECT pg_advisory_xact_lock(69001)"))
+        s1.execute(text("UPDATE finance.fin_category SET direction = 'out' WHERE id = :i"), {"i": cid_})
+
+        def run():
+            result["r"] = label(boss, [tid], category_id=cid_)
+
+        t = threading.Thread(target=run)
+        t.start()
+        t.join(0.7)
+        assert t.is_alive(), "разметка должна ждать блокировку статей"
+        s1.commit()
+        t.join(10)
+    finally:
+        s1.close()
+    assert result["r"].json() == {"error": "category_direction"}
+
+
+def test_foreign_currency_rows_make_block_incomplete(boss):
+    usd = account(boss, name="Валютный", currency="USD", opening=0, opening_date="2026-12-01")
+    load(boss, usd, [row("2026-12-02", "in", "15", "R1", currency="RUB")], ("2026-12-01", "2026-12-14"))
+    rub = account(boss, name="Рублевый", opening=0, opening_date="2026-12-01")
+    load(boss, rub, [row("2026-12-02", "in", "10", "R2")], ("2026-12-01", "2026-12-14"))
+    b = block(boss.get(f"{F}/dds", params={"period": "2026-12"}).json())
+    assert b["foreign_rows"] == 1 and b["complete"] is False  # рубли на долларовом счете не сходятся с остатками
+
+
+def test_non_ascii_digits_are_not_a_period(boss):
+    assert boss.get(f"{F}/dds", params={"period": "٢٠٢٦-١٢"}).json() == {"error": "bad_period"}
+    assert boss.get(f"{F}/transactions", params={"date_from": "٢٠٢٦-١٢-٠١"}).json() == {"error": "bad_filter"}

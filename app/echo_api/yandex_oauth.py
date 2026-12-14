@@ -113,12 +113,8 @@ def _session_hash(state_key, session_id):
     return _sign(state_key, 'session:' + str(session_id))[:22]
 
 
-def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES):
-    """Вернуть (url, nonce). Ключ: state_key(). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
-
-    client_ref: непрозрачный id клиента из сессии кабинета (не из запроса). session_id: id этой сессии.
-    store: хранилище одноразовых nonce на сервере (add/consume).
-    """
+def make_state(state_key, client_ref, session_id, store, now=None):
+    """Подписанный state и nonce для cookie. Общий для Яндекса и Google (google_oauth.py): проверка check_state."""
     if not client_ref or not session_id:
         raise OAuthError('Нет клиента или сессии')
     now = int(now if now is not None else time.time())
@@ -126,7 +122,16 @@ def start(state_key, client_ref, session_id, store, now=None, client_id=None, sc
     store.add(nonce, now + STATE_TTL)
     body = _b64(json.dumps({'n': nonce, 'c': client_ref, 's': _session_hash(state_key, session_id), 'e': now + STATE_TTL},
                            separators=(',', ':')).encode())
-    state = body + '.' + _sign(state_key, body)
+    return body + '.' + _sign(state_key, body), nonce
+
+
+def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES):
+    """Вернуть (url, nonce). Ключ: state_key(). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
+
+    client_ref: непрозрачный id клиента из сессии кабинета (не из запроса). session_id: id этой сессии.
+    store: хранилище одноразовых nonce на сервере (add/consume).
+    """
+    state, nonce = make_state(state_key, client_ref, session_id, store, now)
     query = urllib.parse.urlencode({
         'response_type': 'code', 'client_id': client_id or _env('YANDEX_CLIENT_ID'),
         'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(scopes), 'force_confirm': 'yes'})
@@ -168,7 +173,7 @@ def _oauth_error_code(e):
     return code if isinstance(code, str) and code.replace('_', '').isalpha() and len(code) <= 40 else None
 
 
-def _http_post(url, data, headers, timeout=20):
+def _http_post(url, data, headers, timeout=20, label='Яндекс OAuth'):
     req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(), headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -177,7 +182,7 @@ def _http_post(url, data, headers, timeout=20):
         code = e.code
         reason = _oauth_error_code(e) if code in (400, 401) else None
         e.close()
-        text = 'Яндекс OAuth HTTP %d%s' % (code, ' ' + reason if reason else '')
+        text = '%s HTTP %d%s' % (label, code, ' ' + reason if reason else '')
         # отказ по существу только invalid_grant: иначе сбой у нас (секрет, модерация) перевел бы всех клиентов в «нужно действие»
         if reason == 'invalid_grant':
             raise OAuthRejected(text) from None
@@ -185,7 +190,7 @@ def _http_post(url, data, headers, timeout=20):
             raise AppRejected(text) from None
         raise OAuthError(text) from None  # 5xx, неизвестный ответ: повторить позже
     except (OSError, ValueError, http.client.HTTPException):
-        raise OAuthError('Яндекс OAuth недоступен') from None
+        raise OAuthError(label + ' недоступен') from None
 
 
 def _http_post_refresh(url, data, headers):

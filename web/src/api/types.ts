@@ -9,7 +9,8 @@ export type MembershipRole = "owner" | "member";
 export type ConnectionStatus = "not_connected" | "connected" | "action_required" | "error" | "revoked";
 
 export interface Connection {
-  provider: "yandex";
+  /** google: Search Console и GA4 клиента (Issue #332), scopes: адреса прав webmasters.readonly и analytics.readonly. */
+  provider: "yandex" | "google";
   status: ConnectionStatus;
   /** Выданные права, например metrika:read, webmaster:hostinfo, login:info. */
   scopes: string[];
@@ -33,6 +34,9 @@ export interface Site {
   engine: Engine;
   metrika_counter_id: string | null;
   webmaster_host_id: string | null;
+  /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
+  gsc_site_url?: string | null;
+  ga4_property_id?: string | null;
 }
 
 /**
@@ -62,6 +66,8 @@ export interface Me {
    * закрыта); verify: в этой сессии код еще не введен; ok: можно в админку. Решение всегда у сервера.
    */
   admin_mfa?: AdminMfa | null;
+  /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
+  google_available?: boolean;
 }
 export type AdminMfa = "setup" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */

@@ -271,6 +271,9 @@ const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
+/** Как у сервера (site_health.ENGINE_TEXT). */
+const ENGINE_TEXT: Record<string, string> = { wordpress: "WordPress", tilda: "Tilda", bitrix: "Битрикс", unknown: "Не определился" };
+
 /** Как у сервера (site_health._probe_source): совпадает ли счетчик в коде главной с выбранным в кабинете. */
 function metrikaInCode(probe: SiteProbe, site: Site): string | null {
   const kind = probe.counters.status;
@@ -323,7 +326,7 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             reason: probe.status === "ok" ? null : "site_unreachable",
             note: probe.reason,
             items: probe.status !== "ok" ? [] : [
-              item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился"),
+              item("engine", "Платформа сайта", null, "", probe.engine ? ENGINE_TEXT[probe.engine] ?? null : null),
               item("metrika_in_code", "Метрика в коде главной", null, "", metrikaInCode(probe, site)),
             ],
           })

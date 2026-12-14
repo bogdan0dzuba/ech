@@ -888,7 +888,7 @@ export const scenarios = {
       const card = page.getByRole("article", { name });
       await card.waitFor();
       check(await card.getByText("Яндекс не подключен").first().isVisible(), `${name}: статус «Яндекс не подключен»`);
-      check((await card.getByText(/1 200|480|нет данных/).count()) === 0, `${name}: чисел нет`);
+      check((await card.getByText(/1[\s\u00a0]200|480/).count()) === 0, `${name}: чисел нет`);
       check(await card.getByRole("link", { name: /Интеграции/ }).first().isVisible(), `${name}: ссылка на интеграции`);
     }
     const speed = page.getByRole("article", { name: "Скорость главной страницы" });

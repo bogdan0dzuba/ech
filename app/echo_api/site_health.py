@@ -18,7 +18,7 @@ import math
 import sys
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -152,7 +152,7 @@ def _check_time(value: datetime | None, moment: datetime, slack: timedelta) -> N
         return
     if not isinstance(value, datetime):
         raise MetricError("not_datetime")  # date, строка и число не время: у них нет пояса, а у date и сравнения
-    if value.tzinfo is None:
+    if value.utcoffset() is None:  # tzinfo есть, а смещения нет: сравнение с aware-временем падало бы TypeError
         raise MetricError("naive_time")  # время без пояса база положила бы по настройке сессии
     if value > moment + slack:
         raise MetricError("future_date")
@@ -181,6 +181,23 @@ def _check_consistency(source: str, c: dict) -> None:
             raise MetricError("inconsistent")  # позиции без показов не бывает
 
 
+def _not_newer(moment: datetime):
+    """Условие записи: в базе нет прогона новее. Время строки это позднее из «начала прогона» и «получения чисел»:
+    прежний код (откат релиза) обновляет строку, не трогая attempted_at, и тогда fetched_at тоже считается."""
+    return func.greatest(SiteMetric.attempted_at, SiteMetric.fetched_at) <= moment
+
+
+def _finish(db: Session, savepoint, written: bool) -> bool:
+    """Записано: фиксируем сессию. Отброшено: возврат к точке сохранения, чтобы не держать блокировку строки
+    (INSERT ... ON CONFLICT блокирует строку, даже если условие обновления ложно); остальное в сессии не трогаем."""
+    if written:
+        savepoint.commit()
+        db.commit()
+    else:
+        savepoint.rollback()
+    return written
+
+
 def record(db: Session, client_id, source: str, subject: str, data: dict, period_from: datetime | None = None,
            period_to: datetime | None = None, fetched_at: datetime | None = None,
            attempted_at: datetime | None = None) -> bool:
@@ -190,7 +207,9 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
     fetched_at: когда получены числа; attempted_at: когда начался прогон (по умолчанию fetched_at, не позже него).
     Источникам с периодом (search, goals) нужны оба края, конец периода не позже fetched_at плюс запас.
     Возвращает False, если запись не легла, потому что в базе уже прогон новее: сборщик об этом должен знать.
-    Сессия фиксируется (commit) только при записи; отброшенная запись транзакцию сессии не трогает."""
+    Сессия фиксируется (commit) только при записи; отброшенная запись откатывается к точке сохранения: блокировки
+    строки она не держит, чужие незавершенные изменения сессии не трогает. Сборщик передает attempted_at (начало
+    прогона); без него это fetched_at (у record_error без started_at: сейчас)."""
     if source not in SOURCES:
         raise MetricError("unknown_source")
     if not isinstance(subject, str) or not norm_subject(subject) or len(subject) > 300:
@@ -217,14 +236,13 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
     values = {"client_id": client_id, "source": source, "subject": norm_subject(subject), "status": "ok",
               "data": clean, "period_from": period_from, "period_to": period_to, "fetched_at": stamp, "error": None,
               "attempted_at": started}
+    savepoint = db.begin_nested()  # отброшенная запись держала бы блокировку строки до конца транзакции сессии
     result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
         set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
-        where=SiteMetric.attempted_at <= started).returning(SiteMetric.client_id))
+        where=_not_newer(started)).returning(SiteMetric.client_id))
     written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
-    if written:
-        db.commit()  # отброшенная запись ничего не изменила: чужие незавершенные изменения сессии не фиксируем
-    return written
+    return _finish(db, savepoint, written)
 
 
 def record_error(db: Session, client_id, source: str, subject: str, code: str,
@@ -245,6 +263,7 @@ def record_error(db: Session, client_id, source: str, subject: str, code: str,
     values = {"client_id": client_id, "source": source, "subject": subj, "status": "error", "error": code,
               "fetched_at": stamp, "attempted_at": stamp}
     same = SiteMetric.subject == subj
+    savepoint = db.begin_nested()
     result = db.execute(insert(SiteMetric).values(**values).on_conflict_do_update(
         index_elements=[SiteMetric.client_id, SiteMetric.source],
         set_={"status": "error", "error": code, "subject": subj,
@@ -253,11 +272,9 @@ def record_error(db: Session, client_id, source: str, subject: str, code: str,
               "period_to": case((same, SiteMetric.period_to), else_=None),
               "fetched_at": case((same, SiteMetric.fetched_at), else_=stamp),  # дата данных, не попытки
               "attempted_at": stamp},
-        where=SiteMetric.attempted_at <= stamp).returning(SiteMetric.client_id))
+        where=_not_newer(stamp)).returning(SiteMetric.client_id))
     written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
-    if written:
-        db.commit()
-    return written
+    return _finish(db, savepoint, written)
 
 
 # ---------- ответ ----------
@@ -332,8 +349,9 @@ def _connection_source(conn) -> dict:
              "unit": ""}]
     if conn.checked_at is None:
         return _source("connection", title, origin, "no_data", reason="not_checked_yet", items=item)
-    if conn.check_result == "expiring":
-        # токен скоро истечет, а продлить его не удалось (token_health): зеленым это не показываем
+    if conn.check_result in ("expiring", "refresh_lost"):
+        # токен скоро истечет и не продлился (expiring), либо Яндекс отклонил плановое обновление, пока токен еще
+        # работает (refresh_lost, token_health): клиенту нужно подключиться заново, зеленым это не показываем
         return _source("connection", title, origin, "action_required", reason="token_expiring",
                        observed_at=_iso(conn.checked_at))
     if conn.check_result not in (None, "ok"):
@@ -383,8 +401,12 @@ def _check_row(spec: dict, row: SiteMetric) -> None:
     if row.status == "ok":
         if row.error is not None:
             raise MetricError("ok_with_error")
+        if _aware(row.fetched_at) > now() + FUTURE_SLACK:
+            raise MetricError("future_date")  # «свежее» навсегда: такая дата никогда не устареет
         if spec.get("period") and (row.period_from is None or row.period_to is None
                                    or _aware(row.period_to) > _aware(row.fetched_at) + PERIOD_SLACK):
+            raise MetricError("bad_period")
+        if row.period_from is not None and row.period_to is not None and row.period_from > row.period_to:
             raise MetricError("bad_period")
 
 

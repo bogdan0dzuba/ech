@@ -177,6 +177,9 @@ class Git(unittest.TestCase):
         rc, out = self.cli("--commits", "main")
         self.assertEqual(rc, 1, out)
         self.assertIn("content/acme/brief-public.md", out)
+        for fmt in ("combined", "dense-combined", "first-parent"):  # настройка log.diffMerges не влияет на проверку
+            self.git("config", "log.diffMerges", fmt)
+            self.assertEqual(self.cli("--commits", "main")[0], 1, fmt)
 
     def test_clean_pr_with_merge_commit_passes(self):
         self.add("docs/x.md")

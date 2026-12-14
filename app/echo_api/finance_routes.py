@@ -13,21 +13,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access
-from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
+from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.finance import finance_db, importer
+from echo_api.finance import payments as pay
+from echo_api.finance.ledger_routes import overview_extra
 from echo_api.finance.models import FinAccount, FinImport, FinTransaction
+from echo_api.finance.payment_routes import _date, require_finance_fresh
 from echo_api.models import now
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
-
-
-def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
-    """Загрузка и подтверждение выписки: свежий код TOTP не старше 10 минут (ADMIN.md, правило 5; приемка PR 325)."""
-    if fresh_until(admin.session) is None:
-        raise HTTPException(403, "reauth_required")
-    return admin
 
 
 def _uuid(value: str) -> uuid.UUID:
@@ -52,7 +48,9 @@ def _account_view(a: FinAccount) -> dict:
 
 @router.get("/finance")
 def overview(admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
-    return {"accounts": [_account_view(a) for a in finance_db.accounts(db)]}
+    """Счета и «Обзор» (Issue #69): остаток на сегодня (null, если не хватает выписок или нет начального остатка),
+    дата последней выписки, ДДС текущего месяца, очередь «Разметить»."""
+    return {"accounts": [_account_view(a) for a in finance_db.accounts(db)], **overview_extra(db)}
 
 
 class AccountIn(BaseModel):
@@ -64,7 +62,7 @@ class AccountIn(BaseModel):
 
 
 @router.post("/finance/accounts", status_code=201)
-def create_account(body: AccountIn, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def create_account(body: AccountIn, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     name = _safe_text(body.name)
     if not name or len(name) > 200:
         raise HTTPException(400, "bad_name")
@@ -123,13 +121,27 @@ def _preview(parsed: importer.Parsed, fresh: set[str]) -> dict:
 
 @router.post("/finance/imports", status_code=201)
 async def upload(request: Request, account_id: str, filename: str = "statement.csv",
+                 period_from: str | None = None, period_to: str | None = None,
                  admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
-    """Тело запроса: сам файл CSV (до 10 МБ). Ответ: предпросмотр, запись в базу только после подтверждения."""
+    """Тело запроса: сам файл CSV (до 10 МБ). Ответ: предпросмотр, запись в базу только после подтверждения.
+    period_from и period_to (необязательно, оба сразу): период выписки, как его указал банк. Он должен включать даты
+    всех операций файла и не уходить в будущее; без него периодом считаются первая и последняя даты операций
+    (дни выписки без операций тогда в отчетах «нет выписки»). Выписка без операций с периодом дает «за период
+    движения не было» (ноль по данным), а не «нет данных» (Issue #69)."""
     acc = db.get(FinAccount, _uuid(account_id))
     if acc is None:
         raise HTTPException(404, "not_found")
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > importer.MAX_BYTES:
+    if (period_from is None) != (period_to is None):
+        raise HTTPException(400, "bad_period")
+    declared = None
+    if period_from is not None:
+        declared = (_date(period_from, "bad_period"), _date(period_to, "bad_period"))
+        if declared[1] < declared[0]:
+            raise HTTPException(400, "bad_period")
+        if declared[1] > pay.today():
+            raise HTTPException(400, "period_in_future")
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > importer.MAX_BYTES:
         raise HTTPException(413, "too_large")
     data = await request.body()
     digest = importer.sha256_hex(data)
@@ -142,11 +154,16 @@ async def upload(request: Request, account_id: str, filename: str = "statement.c
         parsed = importer.parse_csv(data)
     except importer.ImportRefused as refused:
         raise HTTPException(422, refused.code) from None
+    if declared is not None and parsed.rows and (parsed.period_from < declared[0] or parsed.period_to > declared[1]):
+        raise HTTPException(400, "period_excludes_rows")
+    if declared is None and not parsed.rows and not parsed.errors:
+        raise HTTPException(400, "period_required")  # пустая выписка без периода ничего не говорит
     existing = _existing_keys(db, acc.id, [r.dedup_key for r in parsed.rows])
     fresh = {r.dedup_key for r in parsed.rows} - existing
+    start, end = declared or (parsed.period_from, parsed.period_to)
     imp = FinImport(account_id=acc.id, uploaded_by=admin.user.id, filename=_safe_text(filename)[:300] or "file",
-                    sha256=digest, format_profile="template", period_from=parsed.period_from,
-                    period_to=parsed.period_to, rows_total=parsed.total, rows_new=len(fresh),
+                    sha256=digest, format_profile="template", period_from=start,
+                    period_to=end, rows_total=parsed.total, rows_new=len(fresh),
                     rows_duplicate=len(parsed.rows) - len(fresh), rows_error=len(parsed.errors), status="parsed",
                     source="file", stored_path=importer.store_file(data, digest))
     db.add(imp)
@@ -209,7 +226,7 @@ def confirm(import_id: str, admin: Admin = Depends(require_finance_fresh), db: S
 
 
 @router.post("/finance/imports/{import_id}/reject")
-def reject(import_id: str, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def reject(import_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     """Отмена импорта целиком: операции помечаются удаленными, ключи освобождаются (файл можно загрузить снова)."""
     imp = _load(db, import_id)
     if imp.status == "rejected":

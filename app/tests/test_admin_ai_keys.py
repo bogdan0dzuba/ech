@@ -152,7 +152,15 @@ PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/
             ("/api/admin/finance/clients/{client_id}/status", "POST"),
             ("/api/admin/finance/clients/{client_id}/payments", "POST"),
             ("/api/admin/finance/payments/{payment_id}/void", "POST"),
-            ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET")}
+            ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET"),
+            # ДДС, приходы по клиентам, операции и разметка, статьи и счета: тоже «finance» (Issue #69)
+            ("/api/admin/finance/categories", "GET"), ("/api/admin/finance/categories", "POST"),
+            ("/api/admin/finance/categories/seed", "POST"),
+            ("/api/admin/finance/categories/{category_id}", "POST"),
+            ("/api/admin/finance/accounts/{account_id}", "POST"),
+            ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
+            ("/api/admin/finance/transactions/label", "POST"),
+            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
 
 
 def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "clients")):

@@ -379,3 +379,17 @@ def test_rewrap_keeps_secret_readable(owner, db, monkeypatch):
     assert mfa.rewrap_all(db) == (1, 0)
     db.refresh(row)
     assert mfa._open(row.user_id, row.secret_enc) == secret
+
+
+def test_server_command_resets_super_admin(owner, gw, db, capsys):
+    from echo_api import totp_admin
+
+    secret, _ = enroll(owner)
+    assert totp_admin.main(["oops"]) == 2
+    assert totp_admin.reset_super(db) == 0
+    assert db.scalar(select(UserTotp)) is None
+    assert owner.get("/api/me").status_code == 401  # все сессии суперадмина закрыты
+    assert "admin.totp_reset" in actions(db)
+    assert secret not in capsys.readouterr().out
+    fresh = new_session(gw)
+    assert fresh.get("/api/me").json()["admin_mfa"] == "setup"

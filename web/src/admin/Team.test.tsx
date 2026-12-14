@@ -18,9 +18,9 @@ const catalog: AdminSection[] = [
   { key: "finance", label: "ДДС и финансы", hint: "Остатки и выписки", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Только суперадмин", default_for_admin: false, grantable: false },
 ];
-const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, sections: ["clients", "articles", "ai_keys", "finance", "team"] };
-const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, sections: ["clients", "articles"] };
-const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: [] };
+const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: ["clients", "articles", "ai_keys", "finance", "team"] };
+const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"] };
+const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: true, sections: [] };
 const invite: AdminInvite = { id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" };
 const signup: SignupSettings = {
   mode: "allowlist",
@@ -92,7 +92,7 @@ describe("экран «Команда»: админы", () => {
 
   it("логин существующего пользователя: «Права выданы, действуют сразу», админ появляется в списке", async () => {
     const api = makeApi();
-    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: [] };
+    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: [] };
     api.grantAdmin.mockResolvedValue({ result: "granted", item });
     await show(api);
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "  Existing.User@yandex.ru  ");
@@ -318,14 +318,14 @@ describe("экран «Команда»: доступы", () => {
     await waitFor(() => expect(api.listAdmins).toHaveBeenCalledTimes(2));
   });
 
-  it("reauth_required: плашка «Войти заново», набор прежний, кода на экране нет", async () => {
+  it("reauth_required: плашка с полем кода, набор прежний, кода ошибки на экране нет", async () => {
     const api = makeApi();
     api.setAdminSections.mockRejectedValue(new ApiRequestError("reauth_required", 403));
     await show(api);
-    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
     await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }));
-    await screen.findByText("Чтобы менять, войдите заново.");
-    expect(screen.getByRole("button", { name: "Войти заново" })).toBeTruthy();
+    await screen.findByText("Чтобы менять, подтвердите вход кодом из приложения.");
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect((bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
     expect(document.body.textContent).not.toMatch(/reauth_required/);
   });
@@ -414,28 +414,45 @@ describe("экран «Команда»: регистрация", () => {
   });
 });
 
+describe("приложение для кодов (Issue #64)", () => {
+  it("сброс приложения админа: кнопка только у админа с приложением, после сброса отметка «не подключено»", async () => {
+    const resetAdminTotp = vi.fn().mockResolvedValue({ ...anna, totp: false });
+    const items = [boss, anna, { ...maksim, totp: false }];
+    await show(makeApi({ resetAdminTotp, listAdmins: vi.fn().mockResolvedValue({ items, invites: [], catalog, fresh_until: FUTURE() }) }));
+    expect(screen.queryByRole("button", { name: "Сбросить приложение для кодов у «ivan.petrov»" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Сбросить приложение для кодов у «maksim.kuznetsov»" })).toBeNull();
+    expect(screen.getAllByText("Приложение для кодов не подключено")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить приложение для кодов у «anna.sidorova»" }));
+    await waitFor(() => expect(resetAdminTotp).toHaveBeenCalledWith("u2"));
+    await waitFor(() => expect(screen.getAllByText("Приложение для кодов не подключено")).toHaveLength(2));
+  });
+});
+
 describe("свежий вход", () => {
-  it("fresh_until пуст: плашка «Чтобы менять, войдите заново» с кнопкой входа", async () => {
-    await show(makeApi({}, null));
-    expect(screen.getByText("Чтобы менять, войдите заново.")).toBeTruthy();
-    expect(screen.getByText(/доступны 10 минут после входа/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?x=1"));
+  it("fresh_until пуст: плашка с полем кода, код снимает плашку без нового входа", async () => {
+    const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: FUTURE(), recovery_left: 10 });
+    await show(makeApi({ totpVerify }, null));
+    expect(screen.getByText("Чтобы менять, подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByText(/доступны 10 минут после ввода кода/)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Код из приложения"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    await waitFor(() => expect(screen.queryByText("Чтобы менять, подтвердите вход кодом из приложения.")).toBeNull());
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it("свежий вход есть: плашки нет", async () => {
     await show(makeApi());
-    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
   });
 
   it("reauth_required на действии показывает плашку, а не код", async () => {
     const api = makeApi();
     api.setSignupMode.mockRejectedValue(new ApiRequestError("reauth_required", 403));
     await show(api);
-    expect(screen.queryByRole("button", { name: "Войти заново" })).toBeNull();
+    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
     await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
-    await screen.findByText("Чтобы менять, войдите заново.");
-    expect(screen.getByRole("button", { name: "Войти заново" })).toBeTruthy();
+    await screen.findByText("Чтобы менять, подтвердите вход кодом из приложения.");
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/reauth_required/);
   });
 });

@@ -77,6 +77,8 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
   // Один пункт с вкладками «Ключи ИИ» | «Telegram-бот» (оба в разделе ai_keys, решение 52). Старые адреса открываются.
   { to: "/admin/ai-keys", label: "Ключи и боты", icon: ICONS.key, section: "ai_keys", also: ["/admin/telegram-bot"] },
+  // второй фактор входа (Issue #64): у каждого админа, раздел не нужен
+  { to: "/admin/security", label: "Защита входа", icon: ICONS.lock },
 ];
 
 const ADMIN_TITLE = "Управление · для админов";
@@ -100,7 +102,8 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           <span className="soon">скоро</span>
         </div>
       ))}
-      {isAdmin(me.platform_role) && adminItems.length > 0 && (
+      {/* без открытых разделов блока нет: один пункт «Защита входа» не повод показывать админку (Issue #64) */}
+      {isAdmin(me.platform_role) && adminItems.some((it) => it.section) && (
         <div className="adm" role="group" aria-label={ADMIN_TITLE}>
           <div className="nav-head">
             {ICONS.lock}

@@ -1,0 +1,371 @@
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useApi } from "../api/context";
+import { ApiRequestError, type TotpSetup, type TotpState } from "../api/types";
+import { beginLogin } from "../auth/login";
+import { useSessionOptional } from "../auth/session";
+import { Banner, ErrorState, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
+import {
+  LOST_HINT,
+  RECOVERY_HINT,
+  RECOVERY_TITLE,
+  REAUTH_HINT,
+  REAUTH_TEXT,
+  SETUP_LATE,
+  SETUP_TITLE,
+  SETUP_WHY,
+  VERIFY_HINT,
+  VERIFY_TITLE,
+  cleanCode,
+  totpErrorText,
+} from "./totp";
+
+// Второй фактор админа (Issue #64): подключение приложения, ввод кода в новой сессии, повторный ввод перед
+// опасными действиями и экран «Защита входа». Решение всегда у сервера: экран только помогает ввести код.
+
+/** Поле кода и кнопка. Код из приложения (6 цифр) или код восстановления (10 символов). */
+export function CodeForm({ submit, label = "Код из приложения", button = "Подтвердить", autoFocus = true }: { submit: (code: string) => Promise<void>; label?: string; button?: string; autoFocus?: boolean }) {
+  const id = useId();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    const value = cleanCode(code);
+    if (!value) {
+      setError("Введите код.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await submit(value);
+      if (alive.current) setCode("");
+    } catch (err) {
+      if (alive.current) setError(totpErrorText(err));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  return (
+    <form className="stack" onSubmit={(e) => void onSubmit(e)} noValidate>
+      <div className="field">
+        <label htmlFor={`${id}-code`}>{label}</label>
+        <input
+          id={`${id}-code`}
+          className="input mono"
+          autoComplete="one-time-code"
+          maxLength={16}
+          spellCheck={false}
+          autoFocus={autoFocus}
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${id}-err` : undefined}
+        />
+      </div>
+      {error && (
+        <span id={`${id}-err`} className="error-text" role="alert">
+          {error}
+        </span>
+      )}
+      <div className="row">
+        <button type="submit" className="btn admin" disabled={busy}>
+          {busy ? "Проверяем…" : button}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Плашка «подтвердите кодом» вместо «Войти заново»: ввод кода открывает окно изменений на 10 минут. */
+export function TotpReauth({ onDone, text = REAUTH_TEXT }: { onDone: () => void; text?: string }) {
+  const api = useApi();
+  return (
+    <Banner kind="admin">
+      <b>{text}</b> {REAUTH_HINT}
+      <div style={{ marginTop: 10, maxWidth: 320 }}>
+        <CodeForm
+          autoFocus={false}
+          submit={async (code) => {
+            await api.totpVerify(code);
+            onDone();
+          }}
+        />
+      </div>
+    </Banner>
+  );
+}
+
+/** Коды восстановления: показываются один раз сразу после выдачи. */
+function RecoveryCodes({ codes, onDone, doneLabel = "Я сохранил коды" }: { codes: string[]; onDone: () => void; doneLabel?: string }) {
+  return (
+    <section className="card stack" aria-labelledby="totp-rec-h">
+      <h2 id="totp-rec-h">{RECOVERY_TITLE}</h2>
+      <p>{RECOVERY_HINT}</p>
+      <ol className="mono" aria-label="Коды восстановления" style={{ columns: 2, margin: 0 }}>
+        {codes.map((c) => (
+          <li key={c}>{c}</li>
+        ))}
+      </ol>
+      <div className="row">
+        <button className="btn ghost sm" type="button" onClick={() => void navigator.clipboard?.writeText(codes.join("\n")).catch(() => {})}>
+          Скопировать
+        </button>
+        <button className="btn admin" type="button" onClick={onDone}>
+          {doneLabel}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** QR и строка секрета для ручного ввода. QR рисуется как картинка: скрипты внутри SVG в img не выполняются. */
+function SecretView({ setup }: { setup: TotpSetup }) {
+  const groups = setup.secret.match(/.{1,4}/g)?.join(" ") ?? setup.secret;
+  return (
+    <div className="stack">
+      <p>1. Откройте приложение на телефоне и отсканируйте QR-код.</p>
+      {setup.qr_svg && (
+        <img
+          src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qr_svg)}`}
+          alt="QR-код для приложения с кодами"
+          width={200}
+          height={200}
+          style={{ imageRendering: "pixelated", background: "#fff" }}
+        />
+      )}
+      <p>
+        Не получается отсканировать: добавьте ключ вручную, тип «по времени».
+        <br />
+        <span className="mono" aria-label="Ключ для ручного ввода">
+          {groups}
+        </span>
+      </p>
+      <p>2. Введите код, который покажет приложение.</p>
+    </div>
+  );
+}
+
+/** Подключение или замена приложения: секрет, код из нового приложения, коды восстановления. */
+export function SetupFlow({ onFinished, replacing = false }: { onFinished: () => void; replacing?: boolean }) {
+  const api = useApi();
+  const [setup, setSetup] = useState<TotpSetup | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function start() {
+    setBusy(true);
+    setError(null);
+    try {
+      setSetup(await api.totpSetup());
+    } catch (e) {
+      setError(totpErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (codes) return <RecoveryCodes codes={codes} onDone={onFinished} />;
+  if (!setup) {
+    return (
+      <div className="stack">
+        {error && <Banner kind="crit">{error}</Banner>}
+        <div className="row">
+          <button className="btn admin" onClick={() => void start()} disabled={busy}>
+            {busy ? "Готовим…" : replacing ? "Подключить новое приложение" : "Начать подключение"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="stack">
+      <SecretView setup={setup} />
+      <CodeForm
+        label="Код из нового приложения"
+        button="Подключить"
+        submit={async (code) => {
+          try {
+            setCodes(await api.totpConfirm(code));
+          } catch (e) {
+            if (e instanceof ApiRequestError && (e.code === "setup_expired" || e.code === "no_pending_setup")) setSetup(null);
+            throw e;
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+/** Экран вместо админки, пока сервер не открыл ее этой сессии: подключить приложение или ввести код. */
+export function TotpGate({ mode }: { mode: "setup" | "verify" }) {
+  const api = useApi();
+  const session = useSessionOptional();
+  const [state, setState] = useState<TotpState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const done = useCallback(() => void session?.refreshQuiet(), [session]);
+
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      setState(await api.totpState());
+    } catch (e) {
+      setLoadError(totpErrorText(e));
+    }
+  }, [api]);
+  useEffect(() => {
+    if (mode === "setup") void load();
+  }, [mode, load]);
+
+  const relogin = async () => {
+    setLoginError(null);
+    try {
+      await beginLogin(api);
+    } catch (e) {
+      setLoginError(totpErrorText(e));
+    }
+  };
+
+  if (mode === "verify") {
+    return (
+      <div className="stack-lg" style={{ maxWidth: 560 }}>
+        <PageHead title={VERIFY_TITLE} sub={VERIFY_HINT} />
+        <section className="card stack">
+          <CodeForm
+            label="Код из приложения или код восстановления"
+            button="Войти в админку"
+            submit={async (code) => {
+              await api.totpVerify(code);
+              done();
+            }}
+          />
+          <p className="muted">{LOST_HINT}</p>
+        </section>
+      </div>
+    );
+  }
+  if (loadError) return <ErrorState title="Не удалось загрузить состояние входа" hint={loadError} onRetry={() => void load()} />;
+  if (!state) return <LoadingBlock rows={3} />;
+  return (
+    <div className="stack-lg" style={{ maxWidth: 560 }}>
+      <PageHead title={SETUP_TITLE} sub={SETUP_WHY} />
+      <section className="card stack">
+        {state.setup_allowed ? (
+          <SetupFlow onFinished={done} />
+        ) : (
+          <>
+            <Banner kind="admin">{SETUP_LATE}</Banner>
+            <div className="row">
+              <button className="btn admin" onClick={() => void relogin()}>
+                Войти заново
+              </button>
+            </div>
+            {loginError && <span className="error-text">{loginError}</span>}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/** «Защита входа»: состояние, новые коды восстановления, замена приложения. Изменения после свежего кода. */
+export function Security() {
+  const api = useApi();
+  const [state, setState] = useState<TotpState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      setState(await api.totpState());
+    } catch (e) {
+      setLoadError(totpErrorText(e));
+    }
+  }, [api]);
+  useEffect(() => void load(), [load]);
+
+  const fresh = state?.fresh_until ? Date.parse(state.fresh_until) > Date.now() : false;
+
+  async function regenerate() {
+    setBusy(true);
+    setError(null);
+    try {
+      setCodes(await api.totpRecovery());
+    } catch (e) {
+      setError(totpErrorText(e));
+      void load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const head = <PageHead title="Защита входа" sub="Второй фактор для входа в админку: код из приложения на телефоне." />;
+  if (loadError) {
+    return (
+      <div className="stack-lg">
+        {head}
+        <ErrorState title="Не удалось загрузить" hint={loadError} onRetry={() => void load()} />
+      </div>
+    );
+  }
+  if (!state) return <LoadingBlock rows={3} />;
+  if (codes) {
+    return (
+      <div className="stack-lg">
+        {head}
+        <RecoveryCodes
+          codes={codes}
+          doneLabel="Готово"
+          onDone={() => {
+            setCodes(null);
+            void load();
+          }}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="stack-lg">
+      {head}
+      {!fresh && <TotpReauth onDone={() => void load()} text="Чтобы менять защиту входа, подтвердите вход кодом." />}
+      <section className="card stack" aria-labelledby="sec-h">
+        <h2 id="sec-h">Приложение с кодами</h2>
+        <p>
+          {state.enrolled ? `Подключено${state.confirmed_at ? ` ${fmtDate(state.confirmed_at)}` : ""}.` : "Не подключено."} Осталось кодов восстановления:{" "}
+          <b>{state.recovery_left}</b>.
+        </p>
+        {state.recovery_left <= 3 && <Banner kind="warn">Кодов восстановления мало. Выпустите новый набор.</Banner>}
+        {error && <Banner kind="crit">{error}</Banner>}
+        {replacing ? (
+          <SetupFlow
+            replacing
+            onFinished={() => {
+              setReplacing(false);
+              void load();
+            }}
+          />
+        ) : (
+          <div className="row">
+            <button className="btn admin sm" disabled={!fresh || busy} onClick={() => void regenerate()}>
+              Новые коды восстановления
+            </button>
+            <button className="btn sm" disabled={!fresh} onClick={() => setReplacing(true)}>
+              Сменить приложение
+            </button>
+          </div>
+        )}
+        <p className="muted">{LOST_HINT}</p>
+      </section>
+    </div>
+  );
+}

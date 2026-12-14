@@ -173,7 +173,7 @@ SHA_LEN = 12
 # отпечаток. Перевод между pii и server выгрузку не меняет и отпечаток не трогает. Тест сверяет отпечаток с
 # EXPORT_SCHEMA_PINS и падает, пока версия не поднята и не записана.
 EXPORT_SCHEMA_VERSION = 1
-EXPORT_SCHEMA_PINS = {1: "27755f75121c"}
+EXPORT_SCHEMA_PINS = {1: "27755f75121c"}  # значения не менять: новая схема получает новую версию и новую строку
 
 
 class SchemaError(RuntimeError):
@@ -396,14 +396,15 @@ def exports(db: Session, client_ref: str, limit: int = 100) -> list[BriefExport]
 
 def mark_copy_deleted(db: Session, export_id, user_id) -> list[BriefExport]:
     """Отметить, что копия удалена у получателя. Файл в git удаляется вместе с историей, поэтому отметка закрывает эту
-    и все более ранние неудаленные выгрузки того же клиента тому же получателю. Повтор: copy_already_deleted."""
+    и все более ранние неудаленные выгрузки того же клиента тому же получателю по тому же пути файла (путь меняется со
+    slug клиента: удаление content/<новый slug>/ не удаляет content/<старый slug>/). Повтор: copy_already_deleted."""
     e = db.scalar(select(BriefExport).where(BriefExport.id == export_id).with_for_update())
     if e is None:
         raise BriefError("not_found")
     if e.copy_deleted_at is not None:
         raise BriefError("copy_already_deleted")
     rows = list(db.scalars(select(BriefExport).where(
-        BriefExport.client_ref == e.client_ref, BriefExport.recipient == e.recipient,
+        BriefExport.client_ref == e.client_ref, BriefExport.recipient == e.recipient, BriefExport.path == e.path,
         BriefExport.exported_at <= e.exported_at, BriefExport.copy_deleted_at.is_(None)).with_for_update()))
     at = now()
     for r in rows:

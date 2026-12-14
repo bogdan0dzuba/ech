@@ -5,6 +5,7 @@ import { briefPublicProblems } from "../screens/BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
 import { ActionError } from "./Totp";
+import { BriefExportsTable } from "./BriefExports";
 import { REAUTH_TEXT } from "./totp";
 
 /** Коды отказов просмотра и выгрузки (409 с сервера) словами. */
@@ -27,8 +28,6 @@ export function briefPublicErrorText(e: unknown): string {
       return "Выберите, куда выгружается файл.";
     case "recipient_not_allowed":
       return "Бриф внешнего клиента нельзя класть в публичный репозиторий ech: выберите ech-content.";
-    case "copy_already_deleted":
-      return "Эта копия уже отмечена удаленной.";
     case "reauth_required":
       return REAUTH_TEXT;
     default:
@@ -71,18 +70,6 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
         setView(null);
         q.reload();
       }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function markDeleted(exportId: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      setJview(await api.markBriefCopyDeleted(exportId));
-    } catch (e) {
-      setError(briefPublicErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -148,48 +135,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
       <h3>Журнал выгрузки</h3>
       {journal.status === "loading" && <LoadingBlock rows={1} label="Загружаем журнал выгрузки" />}
       {journal.status === "error" && <ErrorState title="Не удалось загрузить журнал выгрузки" hint={briefPublicErrorText(journal.error)} onRetry={journal.retry} />}
-      {j && j.items.length === 0 && <p className="small muted">Бриф этого клиента еще не выгружался.</p>}
-      {j && j.items.length > 0 && (
-        <>
-          <p className="small">
-            Копий вне России, не отмеченных удаленными: {j.outstanding}. Удалив файл у получателя вместе с историей, отметьте последнюю выгрузку: отметка закроет и более ранние тому же получателю.
-          </p>
-          <table className="small">
-            <thead>
-              <tr>
-                <th>Выгружен</th>
-                <th>Версия</th>
-                <th>Получатель</th>
-                <th>Поля</th>
-                <th>Копия</th>
-              </tr>
-            </thead>
-            <tbody>
-              {j.items.map((e) => (
-                <tr key={e.id}>
-                  <td className="nowrap">{fmtDate(e.exported_at)}</td>
-                  <td>
-                    {e.sha}, схема {e.schema_version}
-                  </td>
-                  <td>
-                    {e.recipient}: <code>{e.path}</code>
-                  </td>
-                  <td>{e.fields.join(", ") || "нет данных"}</td>
-                  <td>
-                    {e.copy_deleted_at ? (
-                      `удалена ${fmtDate(e.copy_deleted_at)}`
-                    ) : (
-                      <button className="btn ghost sm" disabled={busy} onClick={() => void markDeleted(e.id)}>
-                        Копия удалена
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
+      {j && <BriefExportsTable data={j} onChange={setJview} />}
     </section>
   );
 }

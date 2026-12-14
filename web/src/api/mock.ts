@@ -91,8 +91,8 @@ let pausedAt: PublishingState["paused"] = null;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, brief_copies: 0 },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", brief_copies: 0 },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -240,7 +240,7 @@ const DEMO_RECIPIENTS: BriefExports["recipients"] = [
 ];
 let demoExports: BriefExportItem[] = [];
 function demoExportsView(): BriefExports {
-  return { schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
 }
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
@@ -1340,6 +1340,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return demoExportsView();
     },
+    async getBriefExportsByRef(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
     async markBriefCopyDeleted(exportId: string): Promise<BriefExports> {
       needSuper();
       await delay(80);
@@ -1347,7 +1351,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!e) throw new ApiRequestError("not_found", 404);
       if (e.copy_deleted_at) throw new ApiRequestError("copy_already_deleted", 409);
       const at = new Date().toISOString();
-      demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
+      demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
       return demoExportsView();
     },
     async listClients(): Promise<AdminClientList> {

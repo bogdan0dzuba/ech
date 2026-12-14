@@ -261,3 +261,69 @@ def test_client_with_export_journal_is_not_dropped_on_merge(db):
     db.flush()
     assert auth_service._droppable(db, user) is False
     db.rollback()
+
+
+# ---------- приемка «сломай» PR 398 на 266f01f ----------
+
+def _export_row(db, cid, recipient, path, minutes):
+    from datetime import UTC, datetime, timedelta
+
+    row = BriefExport(client_id=cid, client_ref=str(cid), sha="a" * 64, schema_version=1, fields=["company"],
+                      recipient=recipient, path=path,
+                      exported_at=datetime(2026, 12, 14, 12, tzinfo=UTC) + timedelta(minutes=minutes))
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _open(db):
+    return {(r.recipient, r.path, r.exported_at.minute) for r in db.scalars(select(BriefExport)).all()
+            if r.copy_deleted_at is None}
+
+
+def test_mark_closes_only_same_recipient_same_path_and_not_later(web, db, gw, monkeypatch):
+    """Отметка закрывает только более ранние (и эту) выгрузки тому же получателю по тому же пути файла."""
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    a = "content/c-old/brief-public.md"
+    b = "content/echo-ai/brief-public.md"
+    _export_row(db, cid, "ech-content", a, 1)
+    mid = _export_row(db, cid, "ech-content", a, 2)
+    _export_row(db, cid, "ech-content", a, 3)  # более поздняя: остается
+    _export_row(db, cid, "ech", a, 0)  # другой получатель, раньше: остается
+    _export_row(db, cid, "ech-content", b, 0)  # другой путь (старый slug), раньше: остается
+    db.commit()
+    r = admin.post(f"/api/admin/brief-exports/{mid.id}/copy-deleted", headers=H)
+    assert r.status_code == 200 and r.json()["outstanding"] == 3
+    db.expire_all()
+    assert _open(db) == {("ech-content", a, 3), ("ech", a, 0), ("ech-content", b, 0)}
+
+
+def test_mark_of_other_recipient_does_not_close_earlier_copy(web, db, gw, monkeypatch):
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    p = "content/echo-ai/brief-public.md"
+    _export_row(db, cid, "ech-content", p, 1)
+    later = _export_row(db, cid, "ech", p, 5)
+    db.commit()
+    assert admin.post(f"/api/admin/brief-exports/{later.id}/copy-deleted", headers=H).json()["outstanding"] == 1
+    db.expire_all()
+    assert _open(db) == {("ech-content", p, 1)}
+
+
+def test_journal_says_who_can_mark(web, db, gw, monkeypatch):
+    from fastapi.testclient import TestClient
+    from helpers import sign_in
+
+    from echo_api import yandex_oauth as y
+    from echo_api.main import app
+
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    assert journal(admin, cid)["can_mark"] is True
+    gw.info = y.YandexUser("5005", "staff", "Сотрудник")
+    staff = TestClient(app, follow_redirects=False)
+    sign_in(staff, "code-5")
+    db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = '5005'"))
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) SELECT id, 'clients', now() FROM app_user "
+                    "WHERE yandex_uid = '5005'"))
+    db.commit()
+    r = staff.get(f"/api/admin/clients/{cid}/brief-exports")
+    assert r.status_code == 200 and r.json()["can_mark"] is False

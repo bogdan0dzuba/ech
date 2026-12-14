@@ -6,7 +6,7 @@ import { ApiRequestError, type AdminDeletion, type AdminDeletionList, type Api }
 import { DeletionRequests } from "./DeletionRequests";
 
 const row = (over: Partial<AdminDeletion> = {}): AdminDeletion => ({
-  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, brief_copies: 0, ...over,
+  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, ...over,
 });
 const list = (items: AdminDeletion[], can_decide = true): AdminDeletionList => ({
   can_decide,
@@ -31,6 +31,23 @@ describe("заявки на удаление данных в админке", ()
     await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ brief_copies: 2 }), row({ id: "d2" })])) });
     expect(await screen.findByText("Копии брифа вне России: 2")).toBeTruthy();
     expect(screen.getAllByText(/Копии брифа вне России/)).toHaveLength(1);
+  });
+
+  it("журнал копий удаленного клиента открывается из строки заявки, отметка с подтверждением обновляет список", async () => {
+    const entry = { id: "e1", sha: "abc123def456", schema_version: 1, fields: ["company" as const], recipient: "ech-content" as const, recipient_label: "ech-content", path: "content/c-2/brief-public.md", approved_at: null, exported_at: "2026-12-14T09:01:00Z", copy_deleted_at: null };
+    const j = (deleted: boolean) => ({ can_mark: true, schema_version: 1, recipients: [], outstanding: deleted ? 0 : 1, items: [{ ...entry, copy_deleted_at: deleted ? "2026-12-15T10:00:00Z" : null }] });
+    const listDeletionRequests = vi.fn().mockResolvedValueOnce(list([row({ client_id: null, client_name: null, brief_copies: 1 })])).mockResolvedValue(list([row({ client_id: null, client_name: null })]));
+    const getBriefExportsByRef = vi.fn().mockResolvedValue(j(false));
+    const markBriefCopyDeleted = vi.fn().mockResolvedValue(j(true));
+    await show("super_admin", { listDeletionRequests, getBriefExportsByRef, markBriefCopyDeleted });
+    await userEvent.click(screen.getByRole("button", { name: "Журнал копий" }));
+    expect(getBriefExportsByRef).toHaveBeenCalledWith("c2");
+    await userEvent.click(await screen.findByRole("button", { name: "Копия удалена" }));
+    expect(markBriefCopyDeleted).not.toHaveBeenCalled(); // сначала подтверждение
+    await userEvent.click(screen.getByRole("button", { name: "Да, удалена" }));
+    await waitFor(() => expect(markBriefCopyDeleted).toHaveBeenCalledWith("e1"));
+    expect(await screen.findByText(/не отмеченных удаленными: 0/)).toBeTruthy();
+    await waitFor(() => expect(listDeletionRequests).toHaveBeenCalledTimes(2));
   });
 
   it("пустой список: «Заявок нет», не ноль и не пустая таблица", async () => {

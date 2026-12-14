@@ -268,6 +268,7 @@ export function normalizeBriefExports(raw: unknown): BriefExports {
   const r = asObj(raw);
   const known = (v: unknown): v is BriefField => typeof v === "string" && (BRIEF_FIELDS as readonly string[]).includes(v);
   return {
+    can_mark: r.can_mark === true,
     schema_version: countOr0(r.schema_version),
     recipients: Array.isArray(r.recipients)
       ? r.recipients.flatMap((x) => {
@@ -677,6 +678,7 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     overdue: r.overdue === true,
     decided_at: strOrNull(r.decided_at),
     note: strOrNull(r.note),
+    client_ref: strOrNull(r.client_ref),
     brief_copies: countOr0(r.brief_copies),
   };
 }
@@ -1036,6 +1038,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeBriefExports(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-exports`)),
     markBriefCopyDeleted: async (exportId: string) =>
       normalizeBriefExports(await must<unknown>("POST", `/api/admin/brief-exports/${encodeURIComponent(exportId)}/copy-deleted`)),
+    getBriefExportsByRef: async (clientRef: string) =>
+      normalizeBriefExports(await must<unknown>("GET", `/api/admin/brief-exports?client_ref=${encodeURIComponent(clientRef)}`)),
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),

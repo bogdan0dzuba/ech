@@ -213,6 +213,8 @@ export interface BriefExportItem {
   copy_deleted_at: string | null;
 }
 export interface BriefExports {
+  /** Отметку «Копия удалена» ставит только super_admin: остальным кнопка не показывается (сервер проверит сам). */
+  can_mark: boolean;
   schema_version: number;
   recipients: { id: BriefRecipient; label: string }[];
   /** Сколько выгруженных копий не отмечены удаленными у получателя. */
@@ -728,6 +730,8 @@ export interface AdminDeletion {
   overdue: boolean;
   decided_at: string | null;
   note: string | null;
+  /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
+  client_ref: string | null;
   /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 83). */
   brief_copies: number;
 }
@@ -1251,6 +1255,8 @@ export interface Api {
   getClientBriefExports(clientId: string): Promise<BriefExports>;
   /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
   markBriefCopyDeleted(exportId: string): Promise<BriefExports>;
+  /** GET /api/admin/brief-exports?client_ref= (раздел «Клиенты»): тот же журнал, работает и после удаления клиента. */
+  getBriefExportsByRef(clientRef: string): Promise<BriefExports>;
   /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */

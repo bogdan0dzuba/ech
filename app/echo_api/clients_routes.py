@@ -188,8 +188,9 @@ def brief_public_export(client_id: str, body: BriefExportIn, admin: Admin = Depe
     return state
 
 
-def _exports_view(db: Session, client_ref: str) -> dict:
+def _exports_view(db: Session, client_ref: str, admin: Admin) -> dict:
     return {"client_ref": client_ref, "schema_version": brief_svc.EXPORT_SCHEMA_VERSION,
+            "can_mark": admin.user.platform_role == "super_admin",  # отметку ставит только владелец, сервер проверит
             "recipients": [{"id": k, "label": v} for k, v in brief_svc.RECIPIENTS.items()],
             "outstanding": brief_svc.outstanding_copies(db, client_ref),
             "items": [brief_svc.export_view(e) for e in brief_svc.exports(db, client_ref)]}
@@ -205,14 +206,14 @@ def _uuid(value: str) -> uuid.UUID:
 @router.get("/clients/{client_id}/brief-exports")
 def brief_exports(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Журнал выгрузки облачного брифа клиента: что, кому, кто разрешил, удалена ли копия у получателя."""
-    return _exports_view(db, str(_client(db, client_id).id))
+    return _exports_view(db, str(_client(db, client_id).id), admin)
 
 
 @router.get("/brief-exports")
 def brief_exports_by_ref(client_ref: str = Query(..., max_length=64), admin: Admin = Depends(require_clients),
                          db: Session = Depends(get_db)):
     """Тот же журнал по client_ref: работает и после удаления клиента (заявка на удаление хранит client_ref)."""
-    return _exports_view(db, str(_uuid(client_ref)))
+    return _exports_view(db, str(_uuid(client_ref)), admin)
 
 
 @router.post("/brief-exports/{export_id}/copy-deleted")
@@ -228,4 +229,4 @@ def brief_export_copy_deleted(export_id: str, admin: Admin = Depends(require_sup
     ref = rows[0].client_ref
     access.audit(db, admin.user, "brief.copy_deleted", ref, count=len(rows), recipient=rows[0].recipient)
     db.commit()
-    return _exports_view(db, ref)
+    return _exports_view(db, ref, admin)

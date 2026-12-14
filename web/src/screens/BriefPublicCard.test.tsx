@@ -4,6 +4,7 @@ import { ApiProvider } from "../api/context";
 import { normalizeBriefPublic } from "../api/client";
 import { ApiRequestError, type Api, type BriefExports, type BriefPublic } from "../api/types";
 import BriefPublicPanel, { briefPublicErrorText } from "../admin/BriefPublic";
+import { briefExportErrorText } from "../admin/BriefExports";
 import BriefPublicCard, { briefPublicProblems } from "./BriefPublicCard";
 
 const base: BriefPublic = {
@@ -24,7 +25,8 @@ const RECIPIENTS: BriefExports["recipients"] = [
   { id: "ech-content", label: "закрытый репозиторий содержимого клиентов ech-content (GitHub)" },
   { id: "ech", label: "публичный репозиторий ech (GitHub), только собственный клиент Echo AI" },
 ];
-const journal = (items: BriefExports["items"] = []): BriefExports => ({
+const journal = (items: BriefExports["items"] = [], can_mark = true): BriefExports => ({
+  can_mark,
   schema_version: 1,
   recipients: RECIPIENTS,
   outstanding: items.filter((i) => !i.copy_deleted_at).length,
@@ -130,14 +132,26 @@ describe("панель владельца: просмотр и выгрузка"
     expect(await screen.findByText(/не отмеченных удаленными: 1/)).toBeTruthy();
     expect(screen.getByText("content/c-1/brief-public.md")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Копия удалена" }));
+    expect(markBriefCopyDeleted).not.toHaveBeenCalled(); // отметка необратима: сначала подтверждение
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.queryByRole("button", { name: "Да, удалена" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Копия удалена" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалена" }));
     expect(await screen.findByText(/не отмеченных удаленными: 0/)).toBeTruthy();
     expect(markBriefCopyDeleted).toHaveBeenCalledWith("e1");
+    expect(screen.queryByRole("button", { name: "Копия удалена" })).toBeNull();
+  });
+
+  it("журнал без права отметки: кнопки нет, копия «не удалена»", async () => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), getClientBriefExports: vi.fn().mockResolvedValue(journal([entry()], false)) });
+    expect(await screen.findByText("не удалена")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Копия удалена" })).toBeNull();
   });
 
   it("публичный репозиторий для внешнего клиента: понятный отказ", () => {
     expect(briefPublicErrorText(new ApiRequestError("recipient_not_allowed", 409))).toMatch(/ech-content/);
     expect(briefPublicErrorText(new ApiRequestError("bad_recipient", 422))).toMatch(/куда выгружается/);
+    expect(briefExportErrorText(new ApiRequestError("copy_already_deleted", 409))).toMatch(/уже отмечена/);
   });
 
   it("находки закрывают просмотр и выгрузку", async () => {

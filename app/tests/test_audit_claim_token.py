@@ -207,12 +207,15 @@ def test_cleanup_helper_only_touches_expired(owner, db):
     assert len(left) == 1 and left != [audit_service.key_hash(t1)]
 
 
-def test_claim_by_key_clears_live_token(owner, db):
+def test_claim_by_key_keeps_token_and_tab_still_works(owner, db):
+    """Отчет привязан ключом, а вкладка с лендинга открыта токеном: она не должна показывать «не найден»."""
     web, _ = owner
     row, key = make_report(db)
     token = token_for(pub_client(), key).json()["token"]
     assert cab.claim(web, key).json()["claimed"] is True
+    chk = web.post(cab.CHECK, json={"key": token}, headers=H)
+    assert chk.status_code == 200 and chk.json()["already"] is True
+    again = cab.claim(web, token)
+    assert again.status_code == 200 and again.json()["claimed"] is False
     db.expire_all()
-    stored = db.get(AuditReport, row.id)
-    assert stored.claim_token_sha256 is None and stored.claim_token_expires_at is None
-    assert cab.claim(web, token).json() == {"error": "not_found"}  # токена больше нет: повтор им невозможен
+    assert db.get(AuditReport, row.id).claim_token_sha256 is None  # повтор тем же клиентом токен тратит

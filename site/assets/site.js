@@ -108,8 +108,9 @@
   function load() { try { var v = JSON.parse(localStorage.getItem(STORE) || 'null'); return v && typeof v.key === 'string' && /^[A-Za-z0-9_-]{20,100}$/.test(v.key) ? v : null; } catch (e) { return null; } }
   function forget() { try { localStorage.removeItem(STORE); } catch (e) { /* нет доступа */ } }
 
-  function call(api, method, path, body) {
+  function call(api, method, path, body, signal) {
     var opt = { method: method, credentials: 'omit', headers: {} };
+    if (signal) opt.signal = signal;
     if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     return fetch(api + path, opt).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) { return { status: r.status, body: j || {}, retry: +(r.headers.get('Retry-After') || 0) }; });
@@ -339,13 +340,17 @@
         var w = null;
         try { w = window.open('about:blank', '_blank'); if (w) w.opener = null; } catch (e) { w = null; }
         cabMsg.textContent = '';
-        call(state.api, 'POST', '/public/audit/' + encodeURIComponent(state.key) + '/claim-token').then(function (res) {
+        // срок ожидания 15 секунд: зависший сервер не оставляет кнопку заблокированной до сетевого таймаута браузера
+        var ac = typeof AbortController === 'function' ? new AbortController() : null, timer = ac ? setTimeout(function () { ac.abort(); }, 15000) : 0;
+        call(state.api, 'POST', '/public/audit/' + encodeURIComponent(state.key) + '/claim-token', null, ac && ac.signal).then(function (res) {
+          clearTimeout(timer);
           var t = res.body && res.body.token;
           if (res.status !== 200 || typeof t !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(t)) throw new Error('token');
           var url = app + '/login#audit=' + t;
           if (w && !w.closed) w.location.replace(url); else window.location.assign(url);
           setTimeout(function () { cab.removeAttribute('aria-disabled'); }, 3000); // повторное нажатие позже выдаст новый токен
         }).catch(function () {
+          clearTimeout(timer);
           cab.removeAttribute('aria-disabled');
           if (w && !w.closed) w.close();
           cabMsg.textContent = 'Не получилось открыть кабинет. Попробуйте еще раз или привяжите отчет в кабинете по ссылке на отчет.';

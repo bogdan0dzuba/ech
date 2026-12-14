@@ -677,7 +677,8 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
         db.rollback()
         raise AuditError("limit_reached", 409)
     row.client_id, row.claimed_at = client_id, func.now()
-    row.claim_token_sha256 = row.claim_token_expires_at = None  # отчет привязан: живой токен (если был) больше не нужен
+    if via_token:
+        row.claim_token_sha256 = row.claim_token_expires_at = None
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="audit_claimed",
                     object_id=str(row.id), detail={}))  # без ключа, домена и контакта: в журнал клиента ПДн не идут
     db.commit()

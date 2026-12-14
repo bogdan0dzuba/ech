@@ -4,6 +4,7 @@
 import { SITE } from '../config.mjs';
 import { html, raw } from './html.mjs';
 import { abs } from './layout.mjs';
+import { howBlock } from './how.mjs';
 
 function blogTeaser(posts) {
   return html`<ul class="cards">${posts.slice(0, 3).map((p) => html`<li class="card"><a class="card-t" href="/blog/${p.slug}/">${p.title}</a><p class="muted small">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`;
@@ -290,14 +291,8 @@ ${featureSwitch('kontent', 'Возможности контента', CONTENT, {
 <div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически сейчас: сайт и Telegram, остальные по готовности или вручную</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>ВКонтакте</li><li>MAX</li><li>Одноклассники</li><li>Дзен</li><li>VC.ru</li><li>Другие площадки</li></ul></div>
 </div></section>
 
-<section id="kak-rabotaet" class="sec"><div class="wrap">
-<header class="sec-head"><p class="eyebrow">Как это работает</p><h2>Проверить, подключить, опубликовать, измерить</h2><p class="muted">Сервис запускается: с первыми клиентами часть подключений делаем вместе, вручную.</p></header>
-<ol class="flow">
-<li><h3>Бесплатный аудит</h3><p>Вы вводите адрес сайта. Мы проверяем его снаружи, часть отчета показываем сразу, полный присылаем по вашему контакту.</p></li>
-<li><h3>Подключение</h3><p>Вход через Яндекс ID дает чтение Метрики и Вебмастера. Сайт: WordPress напрямую, Тильда и другие через блог на поддомене. Каналы: Telegram сейчас, остальные по готовности или вручную.</p></li>
-<li><h3>Статьи и анонсы</h3><p>План месяца по тарифу, согласование каждой статьи, публикация по календарю и анонсы в ваши каналы.</p></li>
-<li><h3>Отчет</h3><p>Что изменилось и откуда каждое число. Нет данных, значит так и пишем.</p></li>
-</ol>
+<section id="kak-rabotaet" class="sec sec-how"><div class="wrap">
+${howBlock()}
 </div></section>
 
 <section id="dlya-kogo" class="sec sec-alt"><div class="wrap">

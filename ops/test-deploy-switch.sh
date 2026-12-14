@@ -135,4 +135,16 @@ reset; rm -f "$T/unit"; "$T/ds" switch "$A" 2>/dev/null; "$T/ds" switch "$B" 2>/
 [[ $(cur) == "$B" && ! -e "$T/restarts" ]] || fail "11: без юнита не должно быть перезапусков"
 touch "$T/unit"
 
+# 12. канал SSH закрыт (читатель stderr ушел: обрыв связи, отмена задания) во время switch: SIGPIPE не должен убить
+#     скрипт между переключением симлинка и откатом; журнал пишется в файл (Б1 приемки PR 390)
+reset; "$T/ds" switch "$A" 2>/dev/null; "$T/ds" switch "$B" 2>/dev/null; echo "$C" > "$T/bad"; rm -f "$T/restarts"
+rc=0; ( sleep 0.5; exec "$T/ds" switch "$C" ) 2> >(true) || rc=$?
+[[ "$rc" == 10 ]] || fail "12: код выхода $rc при закрытом канале, ожидался 10"
+[[ $(cur) == "$B" && $(prev) == "$A" && "$(restarts)" == "$C $B" ]] || fail "12: current $(cur) previous $(prev) перезапуски '$(restarts)'"
+grep -q "switch: $B -> $C" "$T/log/switch.log" && grep -q "откат выполнен" "$T/log/switch.log" || fail "12: журнал неполный"
+# закрытый канал во время rollback: тоже доходит до перезапуска
+reset; "$T/ds" switch "$A" 2>/dev/null; "$T/ds" switch "$B" 2>/dev/null; rm -f "$T/restarts"
+rc=0; ( sleep 0.5; exec "$T/ds" rollback ) 2> >(true) || rc=$?
+[[ "$rc" == 0 && $(cur) == "$A" && "$(restarts)" == "$A" ]] || fail "12б: rollback при закрытом канале rc=$rc current=$(cur)"
+
 echo "deploy-switch: все проверки прошли"

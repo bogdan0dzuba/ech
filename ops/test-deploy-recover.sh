@@ -106,6 +106,28 @@ reset; sw "$A"; echo "$A" > "$T/health-bad"
 rec after-failure "$A" "$A" 1
 [[ $rc == 1 && $(cur) == "$A" && $(rollbacks) == 0 ]] || fail "6: rc=$rc"
 
+# 6б. повтор уже текущего релиза (PREV=SHA), перезапуск падает: сервер сам вернул previous (код 10, previous=сбойный релиз);
+#     второй откат не делается, версия вернувшегося релиза подтверждается (Д1 приемки PR 390)
+reset; sw "$A"; sw "$B"; echo "$B" > "$T/bad"
+rc2=0; "$T/ds" switch "$B" 2>/dev/null || rc2=$?
+[[ $rc2 == 10 && $(cur) == "$A" && $(prev) == "$B" ]] || fail "6б: подготовка rc=$rc2 current=$(cur) previous=$(prev)"
+rm -f "$T/ssh.log"; rec after-failure "$B" "$B" 1
+[[ $rc == 0 && $(cur) == "$A" && $(rollbacks) == 0 && "$(cat "$T/apiver")" == "$A" ]] || { cat "$T/out"; fail "6б: rc=$rc current=$(cur)"; }
+grep -q "возврат на $A" "$T/out" || fail "6б: версия вернувшегося релиза не подтверждена"
+# 6в. то же, но вернувшийся релиз не отвечает: ошибка, а не тихий успех
+echo "$A" > "$T/health-bad"; rec after-failure "$B" "$B" 1
+[[ $rc == 1 ]] || fail "6в: rc=$rc"
+# 6г. повтор единственного релиза, перезапуск падает: сервер снял current (без релиза), сайт отвечает 503
+reset; sw "$A"; echo "$A" > "$T/bad"
+rc2=0; "$T/ds" switch "$A" 2>/dev/null || rc2=$?
+[[ $rc2 == 10 && -z "$(cur)" ]] || fail "6г: подготовка rc=$rc2"
+rm -f "$T/ssh.log"; rec after-failure "$A" "$A" 0
+[[ $rc == 0 && $(rollbacks) == 0 ]] || { cat "$T/out"; fail "6г: rc=$rc"; }
+# 6д. PREV=SHA, но current чужой релиз, previous не SHA: это не наш откат
+reset; sw "$A"; sw "$B"
+rec after-failure "$C" "$C" 1
+[[ $rc == 1 && $(cur) == "$B" && $(rollbacks) == 0 ]] || fail "6д: rc=$rc"
+
 # 7. неожиданное состояние (current не SHA и не PREV): ничего не трогаем
 reset; sw "$A"; sw "$B"
 rec after-failure "$C" "$A" 1

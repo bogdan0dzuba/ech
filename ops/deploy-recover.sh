@@ -60,6 +60,7 @@ after_failure() {
   local expect=$prev; [[ "$prev" != none ]] || expect=""
   read_status || { err "после сбоя выката нет связи с сервером: состояние релиза неизвестно (ожидался $sha или $prev)"; return 1; }
   echo "состояние после сбоя: current=${CUR:-нет} previous=${PRV:-нет}"
+  local want=$prev   # на какой релиз сайт и API должны отвечать после сверки
   if [[ "$CUR" == "$sha" ]]; then
     if [[ "$prev" == "$sha" ]]; then
       err "проверка не прошла у уже текущего релиза $sha: откат на старый релиз не делаю"; return 1
@@ -68,20 +69,27 @@ after_failure() {
     remote "sudo -n $SWITCH rollback" || rc=$?
     echo "откат: код $rc"
     read_status || { err "после отката нет связи с сервером: состояние неизвестно"; return 1; }
+    if [[ "$CUR" != "$expect" ]]; then err "после отката current=${CUR:-нет}, а должен быть ${prev}"; return 1; fi
+  elif [[ "$prev" == "$sha" ]]; then
+    # Повтор уже текущего релиза (PREV=SHA): при сбое перезапуска сервер возвращает previous и записывает в previous
+    # сбойный релиз (код 10); без прежнего релиза current снимается. Другое состояние это не наш откат.
+    if [[ -z "$CUR" || "$PRV" == "$sha" ]]; then
+      echo "повтор текущего релиза: сервер сам вернул ${CUR:-пустое состояние (без релиза)}, второй откат не нужен"
+      want=${CUR:-none}
+    else
+      err "неожиданное состояние сервера: current=${CUR:-нет} previous=${PRV:-нет}, ожидался $sha"; return 1
+    fi
   elif [[ "$CUR" == "$expect" ]]; then
     echo "current уже ${prev}: переключение не состоялось или сервер откатил релиз сам (switch код 10), второй откат не нужен"
   else
     err "неожиданное состояние сервера: current=${CUR:-нет}, ожидался $sha или $prev"; return 1
   fi
-  if [[ "$CUR" != "$expect" ]]; then
-    err "после отката current=${CUR:-нет}, а должен быть ${prev}"; return 1
-  fi
   local vrc=0
-  verify "$prev" "$req" || vrc=$?
-  if (( vrc == 1 )); then err "после отката на $prev сайт не отвечает этой версией"; return 1; fi
-  if (( vrc == 2 )); then err "после отката на $prev API не отвечает этой версией"; return 1; fi
-  echo "### Откат выполнен: релиз $sha не прошел проверку, возврат на $prev (сайт и API подтверждены)"
-  summary "### Откат выполнен: релиз $sha не прошел проверку, возврат на $prev (сайт и API подтверждены)"
+  verify "$want" "$req" || vrc=$?
+  if (( vrc == 1 )); then err "после отката на $want сайт не отвечает этой версией"; return 1; fi
+  if (( vrc == 2 )); then err "после отката на $want API не отвечает этой версией"; return 1; fi
+  echo "### Откат выполнен: релиз $sha не прошел проверку, возврат на $want (сайт и API подтверждены)"
+  summary "### Откат выполнен: релиз $sha не прошел проверку, возврат на $want (сайт и API подтверждены)"
 }
 
 manual_rollback() {

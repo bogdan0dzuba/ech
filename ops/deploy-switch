@@ -18,7 +18,11 @@ RC_ROLLED_BACK=10
 RC_ROLLBACK_FAILED=11
 install -d -m 0750 -o root -g root "$LOGDIR"
 
-log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2; }
+# Вызов по SSH из Actions: закрытый канал (обрыв связи, отмена задания) не должен убивать скрипт между переключением
+# симлинка и перезапуском или откатом (Issue 372: SIGPIPE в `tee` останавливал switch на первой строке журнала после point).
+# SIGPIPE и SIGHUP игнорируются, запись в файл журнала идет первой, ее и вывод в stderr сбоем не считаются.
+trap '' PIPE HUP
+log() { local m; m="$(date -u +%FT%TZ) $*"; printf '%s\n' "$m" >> "$LOG" || true; printf '%s\n' "$m" >&2 2>/dev/null || true; }
 die() { log "ОШИБКА: $*"; exit 1; }
 
 install -d -m 0700 -o root -g root "$LOCKDIR"   # каталог только root: чужой пользователь не подложит файл блокировки

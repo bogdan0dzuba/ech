@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import pii
-from echo_api.models import Brief, Site, now
+from echo_api.models import Brief, DeletionRequest, Site, now
 
 FIELDS = (
     "company",
@@ -197,9 +197,17 @@ def cloud_findings(data: dict) -> list[dict]:
     return out
 
 
+def deletion_pending(db: Session, client_id) -> bool:
+    """У клиента действующая заявка на удаление данных (new или approved, решение 79): облачный бриф не выгружается
+    за пределы России. Отозванная (withdrawn) и отклоненная (declined) заявки выгрузку не закрывают."""
+    return db.scalar(select(DeletionRequest.id).where(DeletionRequest.client_id == client_id,
+                                                      DeletionRequest.status.in_(("new", "approved")))) is not None
+
+
 def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
     """Что получит ИИ-автор. ready: заполнены обязательные поля и автопроверка ничего не нашла.
-    approved: владелец просмотрел именно эту версию (approved_sha совпадает с текущей)."""
+    approved: владелец просмотрел именно эту версию (approved_sha совпадает с текущей).
+    deletion_pending: есть действующая заявка на удаление, просмотр и выгрузка закрыты (409 deletion_pending)."""
     row = row if row is not None else db.get(Brief, client_id)
     data = row.data if row else {}
     text = public_text(data, site_domain(db, client_id))
@@ -217,6 +225,7 @@ def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
         "approved_at": row.approved_at.isoformat() if row and row.approved_at and row.approved_sha == full else None,
         "exported_sha": row.exported_sha[:SHA_LEN] if row and row.exported_sha else None,
         "exported_at": row.exported_at.isoformat() if row and row.exported_at else None,
+        "deletion_pending": deletion_pending(db, client_id),
     }
 
 
@@ -243,6 +252,8 @@ def approve_public(db: Session, client_id, user_id, sha: str) -> dict:
     """Владелец просмотрел облачный бриф версии sha (полный sha256).
     Только версия без находок и с обязательными полями."""
     row = _locked(db, client_id)
+    if deletion_pending(db, client_id):
+        raise BriefError("deletion_pending")
     _check_ready(db, row, sha)
     row.approved_sha, row.approved_at, row.approved_by = sha, now(), user_id
     db.flush()
@@ -253,6 +264,8 @@ def export_public(db: Session, client_id, sha: str) -> dict:
     """Отдать текст облачного брифа для файла content/<клиент>/brief-public.md и записать дату выгрузки.
     Только версия, которую владелец просмотрел (approved_sha совпадает) и которая снова прошла автопроверку."""
     row = _locked(db, client_id)
+    if deletion_pending(db, client_id):
+        raise BriefError("deletion_pending")
     state = _check_ready(db, row, sha)
     if row.approved_sha != sha:
         raise BriefError("not_approved")

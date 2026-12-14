@@ -157,6 +157,8 @@ export interface BriefPublic {
   approved_at: string | null;
   exported_sha: string | null;
   exported_at: string | null;
+  /** Есть действующая заявка клиента на удаление данных (new или approved): просмотр и выгрузка закрыты (решение 80). */
+  deletion_pending: boolean;
 }
 
 /** Статусы статьи: docs/ARCHITECTURE.md. */

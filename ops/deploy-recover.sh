@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Сверка состояния сервера и откат после сбоя выката (Issue 372, замечание A-OPS-01). Запускается в GitHub Actions
+# (не на сервере, не от root). Использование:
+#   deploy-recover.sh after-failure <sha релиза> <sha предыдущего | none> <api_required 0|1>
+#   deploy-recover.sh manual-rollback
+# Правило AGENTS.md: результат неизвестен, значит сначала сверить состояние, потом действовать. Поэтому решение
+# принимается по фактическому `deploy-switch status` на сервере, а не по коду выхода шага: связь могла оборваться
+# после переключения, и сервер мог откатить релиз сам (коды 10 и 11 команды switch только поясняют причину).
+# Работает и со старым deploy-switch (без кодов 10 и 11, без отката при сбое перезапуска).
+# База данных автоматически не откатывается (миграции только расширяющие, решение 21).
+# Тестовые подмены через окружение: SSH_BIN, CHECK_HEALTH, CHECK_API, STATUS_RETRIES, STATUS_DELAY.
+set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SSH_BIN=${SSH_BIN:-ssh}
+CHECK_HEALTH=${CHECK_HEALTH:-$here/check-health.sh}
+CHECK_API=${CHECK_API:-$here/check-api.sh}
+STATUS_RETRIES=${STATUS_RETRIES:-6}
+STATUS_DELAY=${STATUS_DELAY:-10}
+SWITCH=/opt/echo/bin/deploy-switch
+read -r -a SSH_ARGS <<< "${SSH_OPTS:-}"
+
+summary() { if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"; fi; }
+err() { echo "::error::$*"; summary "### Нужен человек: $*"; }
+remote() { "$SSH_BIN" "${SSH_ARGS[@]}" echo "$1"; }
+
+CUR=""; PRV=""
+read_status() {  # CUR и PRV из deploy-switch status; потеря связи повторяется, пустой ответ без current= не принимается
+  local i out
+  for ((i = 1; i <= STATUS_RETRIES; i++)); do
+    if out=$(remote "sudo -n $SWITCH status" 2>/dev/null) && grep -q '^current=' <<< "$out" && grep -q '^previous=' <<< "$out"; then
+      CUR=$(sed -n 's/^current=//p' <<< "$out" | head -n 1); PRV=$(sed -n 's/^previous=//p' <<< "$out" | head -n 1)
+      return 0
+    fi
+    echo "состояние сервера не получено (попытка $i/$STATUS_RETRIES)"
+    sleep "$STATUS_DELAY"
+  done
+  return 1
+}
+
+verify() {  # verify <sha | none> <api_required>: сайт и API отвечают версией релиза
+  local want=$1 req=$2
+  RETRIES=6 DELAY=5 "$CHECK_HEALTH" "$want" || return 1
+  if [[ "$want" != none ]]; then RETRIES=6 DELAY=5 "$CHECK_API" "$want" "$req" || return 2; fi
+}
+
+api_required() {  # 1, если API уже включен на сервере (тогда версия API обязательна); сбой связи это отказ, а не «нет API»
+  local rc=0 st
+  remote 'test -x /opt/echo/bin/echo-ctl' || rc=$?
+  if [[ "$rc" == 0 ]]; then
+    st=$(remote 'sudo -n /opt/echo/bin/echo-ctl status') || { echo "::error::не удалось прочитать echo-ctl status" >&2; return 1; }
+    if grep -q 'флаг-запуска=есть' <<< "$st"; then echo 1; else echo 0; fi
+  elif [[ "$rc" == 1 ]]; then echo 0
+  else echo "::error::нет связи с сервером (ssh код $rc)" >&2; return 1
+  fi
+}
+
+after_failure() {
+  local sha=${1:?нужен sha релиза} prev=${2:?нужен sha предыдущего или none} req=${3:?нужен api_required}
+  [[ "$sha" =~ ^[0-9a-f]{40}$ && ( "$prev" == none || "$prev" =~ ^[0-9a-f]{40}$ ) && "$req" =~ ^[01]$ ]] || { echo "неверные аргументы" >&2; return 2; }
+  local expect=$prev; [[ "$prev" != none ]] || expect=""
+  read_status || { err "после сбоя выката нет связи с сервером: состояние релиза неизвестно (ожидался $sha или $prev)"; return 1; }
+  echo "состояние после сбоя: current=${CUR:-нет} previous=${PRV:-нет}"
+  if [[ "$CUR" == "$sha" ]]; then
+    if [[ "$prev" == "$sha" ]]; then
+      err "проверка не прошла у уже текущего релиза $sha: откат на старый релиз не делаю"; return 1
+    fi
+    local rc=0
+    remote "sudo -n $SWITCH rollback" || rc=$?
+    echo "откат: код $rc"
+    read_status || { err "после отката нет связи с сервером: состояние неизвестно"; return 1; }
+  elif [[ "$CUR" == "$expect" ]]; then
+    echo "current уже ${prev}: переключение не состоялось или сервер откатил релиз сам (switch код 10), второй откат не нужен"
+  else
+    err "неожиданное состояние сервера: current=${CUR:-нет}, ожидался $sha или $prev"; return 1
+  fi
+  if [[ "$CUR" != "$expect" ]]; then
+    err "после отката current=${CUR:-нет}, а должен быть ${prev}"; return 1
+  fi
+  local vrc=0
+  verify "$prev" "$req" || vrc=$?
+  if (( vrc == 1 )); then err "после отката на $prev сайт не отвечает этой версией"; return 1; fi
+  if (( vrc == 2 )); then err "после отката на $prev API не отвечает этой версией"; return 1; fi
+  echo "### Откат выполнен: релиз $sha не прошел проверку, возврат на $prev (сайт и API подтверждены)"
+  summary "### Откат выполнен: релиз $sha не прошел проверку, возврат на $prev (сайт и API подтверждены)"
+}
+
+manual_rollback() {
+  read_status || { err "нет связи с сервером"; return 1; }
+  local want=$PRV
+  [[ -n "$want" ]] || { err "предыдущего релиза нет, откатывать некуда"; return 1; }
+  local before=$CUR rc=0
+  remote "sudo -n $SWITCH rollback" || rc=$?
+  read_status || { err "после отката нет связи с сервером: состояние неизвестно"; return 1; }
+  echo "откат: код $rc, current $before -> ${CUR:-нет}"
+  if (( rc != 0 )); then err "откат вернул код $rc (current=${CUR:-нет}): проверьте echo-api на сервере"; return 1; fi
+  if [[ "$CUR" != "$want" ]]; then err "после отката current=${CUR:-нет}, а ожидался $want"; return 1; fi
+  local req vrc=0
+  req=$(api_required) || return 1
+  verify "$CUR" "$req" || vrc=$?
+  if (( vrc == 1 )); then err "после отката сайт не отвечает версией $CUR"; return 1; fi
+  if (( vrc == 2 )); then err "после отката API не отвечает версией $CUR (api_required=$req)"; return 1; fi
+  summary "### Ручной откат: $before -> $CUR, сайт и API подтверждены версией"
+}
+
+case "${1:-}" in
+  after-failure) shift; after_failure "$@" ;;
+  manual-rollback) manual_rollback ;;
+  *) echo "команды: after-failure <sha> <prev|none> <0|1> | manual-rollback" >&2; exit 2 ;;
+esac

@@ -101,7 +101,7 @@ describe("Аудит сайта в кабинете", () => {
     await userEvent.clear(screen.getByLabelText("Ссылка или ключ отчета"));
     await userEvent.type(screen.getByLabelText("Ссылка или ключ отчета"), KEY);
     await userEvent.click(screen.getByRole("button", { name: "Привязать отчет" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Такого отчета нет");
+    expect((await screen.findByRole("alert")).textContent).toContain("Отчет не найден или ссылка устарела");
   });
 
   it("участник не привязывает отчеты", async () => {
@@ -194,7 +194,7 @@ describe("Аудит сайта в кабинете", () => {
   it("отказ сервера (чужой или неизвестный ключ) стирает ключ", async () => {
     sessionStorage.setItem(PENDING_KEY, KEY);
     const api = await show("/audit", owner, { checkAuditClaim: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) });
-    await screen.findByText(/Такого отчета нет/);
+    await screen.findByText(/Отчет не найден или ссылка устарела/);
     expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
     expect(api.claimAuditReport).not.toHaveBeenCalled();
   });

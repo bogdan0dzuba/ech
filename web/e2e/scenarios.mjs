@@ -137,14 +137,15 @@ export const scenarios = {
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
-    check(await page.getByText("Пароли сюда не вводятся").isVisible(), "про пароли сказано");
+    check(await page.getByText(/отдельный пароль приложения, он хранится у нас в зашифрованном виде/).isVisible(), "про пароль приложения сказано");
+    check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "форма доступа WordPress на шаге");
     check(await page.getByText(/Движок вашего сайта:/).isVisible(), "движок виден на шаге доступа");
     await page.getByRole("link", { name: /Инструкция для WordPress/ }).click();
     await page.getByRole("heading", { name: /Доступ к сайту на WordPress/ }).waitFor();
     await page.getByText(/подставлено: ventprom\.example/).waitFor();
     check(true, "в инструкцию подставлен домен клиента");
     check(await page.getByText("https://ventprom.example/wp-json/").isVisible(), "в инструкции адрес проверки с доменом клиента");
-    check(await page.getByText(/Проверено по справке: 08\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
+    check(await page.getByText(/Проверено по справке: 14\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
     check(await page.getByText(/не на живом интерфейсе/).isVisible(), "пометка про живой интерфейс");
     await noOverflow("инструкция");
     await noYo("инструкция");
@@ -398,6 +399,36 @@ export const scenarios = {
     check(true, "ключ удален после подтверждения");
   },
 
+  async adminFinance({ page, check, go, noOverflow, noYo, shot }) {
+    // Финансы (Issue #69): обзор, ДДС, операции и разметка. Нет данных показывается словами, а не нулем.
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/finance");
+    await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
+    await page.getByText("Расчетный счет (демо)").first().waitFor();
+    const tabs = page.getByRole("navigation", { name: "Финансы" });
+    check((await tabs.getByRole("link").count()) === 8, "у «Финансов» восемь вкладок");
+    await noOverflow("обзор финансов");
+    await noYo("обзор финансов");
+    await shot("30-admin-finance");
+    await tabs.getByRole("link", { name: "ДДС" }).click();
+    await page.getByText("Остаток на начало").first().waitFor();
+    check(await page.getByText(/в итоги не входят/).first().isVisible(), "переводы между счетами вынесены из итогов");
+    check(await page.getByText(/Данные неполные/).first().isVisible(), "неполные выписки видны");
+    await noOverflow("ДДС");
+    await noYo("ДДС");
+    await shot("31-admin-finance-dds");
+    await tabs.getByRole("link", { name: "Операции" }).click();
+    await page.getByText("Сервис ИИ (демо)").waitFor();
+    await page.getByRole("checkbox", { name: "Выбрать операцию 02.12.2026" }).check();
+    await page.getByLabel("Статья", { exact: true }).last().selectOption({ label: "Подписки и сервисы ИИ" });
+    await page.getByRole("button", { name: "Применить" }).click();
+    await page.getByText("Изменено операций: 1.").waitFor();
+    check(true, "разметка операции применена");
+    await noOverflow("операции");
+    await noYo("операции");
+    await shot("32-admin-finance-operations");
+  },
   async adminReauth({ page, check, go, start, noYo, shot }) {
     // Изменения без свежего входа: плашка и кнопка входа через обычный вход кабинета
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
@@ -695,7 +726,8 @@ export const scenarios = {
     check(bg === "rgb(233, 236, 243)", `админский блок нейтрально-серый #e9ecf3, а сейчас ${bg}`);
     await group.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
-    check(await page.getByText("Нет данных").first().isVisible(), "раздел честно пишет «нет данных»");
+    await page.getByRole("link", { name: /^Разметить: \d+$/ }).waitFor(); // обзор финансов вместо заглушки (Issue #69)
+    check(await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().isVisible(), "остаток показан с датой, на которую он известен");
     await noOverflow("админка");
     await noYo("админка");
     await shot("14-admin");

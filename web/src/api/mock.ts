@@ -10,6 +10,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { createLedgerMock } from "./mockLedger";
 import {
   ApiRequestError,
   type ClientPayment,
@@ -56,6 +57,8 @@ import {
   type SignupMode,
   type SignupSettings,
   type WebmasterMethod,
+  type WordPressAccess,
+  type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
   type AuditEntry,
@@ -77,6 +80,10 @@ const publishingView = (): PublishingState => ({
   limits: { site_per_day: 2, channel_per_day: 1 },
   channels: [{ channel: "site", counts: { published: 1, pending: 2 } }],
 });
+const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+/** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
+let wpAccess: WordPressAccess = WP_EMPTY;
+
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 interface State {
@@ -625,7 +632,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     };
   };
 
+  // Финансы (Issue #69): чтение суперадмину, изменения со свежим входом; клиенты для разметки из демо оплат.
+  const ledger = createLedgerMock(needSuper, () => {
+    needSuper();
+    if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+  }, () => demoFin.clients.map((c) => ({ id: c.id, name: c.name })));
+
   return {
+    ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
       await delay(80);
@@ -784,6 +798,50 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status);
+    },
+    async getWordPressAccess(): Promise<WordPressAccess> {
+      need();
+      await delay(100);
+      return wpAccess;
+    },
+    async saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const user = input.username.trim();
+      if (!user || user.length > 60 || input.app_password.length > 64) throw new ApiRequestError("bad_input", 422);
+      // Пароль приложения: 24 буквы и цифры, пробелы между группами не считаются. Основной пароль сюда не годится.
+      if (!/^[A-Za-z0-9]{24}$/.test(input.app_password.replace(/\s+/g, ""))) throw new ApiRequestError("not_app_password_format", 422);
+      if (user.toLowerCase() === "admin") throw new ApiRequestError("excessive_rights", 422);
+      const path = (input.path ?? "").trim().replace(/\/+$/, "");
+      wpAccess = {
+        status: "connected",
+        site_url: state.site.url.replace(/\/+$/, "") + path,
+        username: user,
+        can_reconcile: user.toLowerCase().includes("editor"),
+        app_password_confirmed: true,
+        reason: null,
+        checked_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      return wpAccess;
+    },
+    async checkWordPressAccess(): Promise<WordPressAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
+      await delay(250);
+      wpAccess = { ...wpAccess, checked_at: new Date().toISOString() };
+      return wpAccess;
+    },
+    async disconnectWordPress() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
+      await delay(200);
+      wpAccess = { ...WP_EMPTY, status: "revoked", reason: "client", updated_at: new Date().toISOString() };
+      return { remote_revoked: true };
     },
     async revokeYandex() {
       need();

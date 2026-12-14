@@ -1,6 +1,23 @@
 import {
+  ledgerQuery,
+  normalizeDds,
+  normalizeFinAccount,
+  normalizeFinCategory,
+  normalizeFinImport,
+  normalizeFinImportPreview,
+  normalizeIncome,
+  normalizeLedgerPage,
+  normalizeOverview,
+} from "./ledger";
+import {
   ApiRequestError,
   type ApiErrorData,
+  type FinAccountInput,
+  type FinAccountPatch,
+  type FinCategoryInput,
+  type FinCategoryPatch,
+  type LabelInput,
+  type LedgerFilters,
   type AdminGrantResult,
   type AdminInvite,
   type AdminInviteMailStatus,
@@ -13,6 +30,8 @@ import {
   type Api,
   type ArticleDecision,
   type WebmasterMethod,
+  type WordPressAccess,
+  type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
   type AuditEntry,
@@ -471,6 +490,24 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
   };
 }
 
+const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
+
+/** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
+export function normalizeWordPress(raw: unknown): WordPressAccess {
+  const r = asObj(raw);
+  const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
+  return {
+    status,
+    site_url: strOrNull(r.site_url),
+    username: strOrNull(r.username),
+    can_reconcile: r.can_reconcile === true,
+    app_password_confirmed: r.app_password_confirmed === true,
+    reason: strOrNull(r.reason),
+    checked_at: strOrNull(r.checked_at),
+    updated_at: strOrNull(r.updated_at),
+  };
+}
+
 export function normalizePublishing(raw: unknown): PublishingState {
   const r = asObj(raw);
   const lim = asObj(r.limits);
@@ -641,6 +678,33 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   }
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
+  /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
+  async function raw(method: string, path: string, file?: Blob): Promise<Response> {
+    let res: Response;
+    try {
+      res = await fetchFn(`${origin}${path}`, {
+        method,
+        credentials: "include",
+        headers: file === undefined ? { Accept: "application/json, text/csv" } : { Accept: "application/json", "Content-Type": "text/csv" },
+        body: file,
+      });
+    } catch {
+      throw new ApiRequestError("network", 0);
+    }
+    if (res.status === 401) emitUnauthorized();
+    if (!res.ok) {
+      let code = `http_${res.status}`;
+      try {
+        const j = (await res.json()) as { error?: unknown };
+        if (typeof j.error === "string") code = j.error;
+      } catch {
+        /* тело не JSON: остается код по статусу */
+      }
+      throw new ApiRequestError(code, res.status);
+    }
+    return res;
+  }
+
   return {
     startLogin: async () => {
       const r = await must<{ url?: unknown }>("POST", "/auth/yandex/start", { consent: true });
@@ -699,6 +763,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
+    getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
+    saveWordPressAccess: async (input: WordPressInput) =>
+      normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
+    checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
+    disconnectWordPress: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/wordpress"));
+      return { remote_revoked: r.remote_revoked === true };
+    },
     revokeYandex: async () => {
       await call("DELETE", "/api/connections/yandex");
     },
@@ -797,6 +869,44 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     linkClientPayment: async (paymentId: string, transactionId: string) =>
       normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/link`, { transaction_id: transactionId })),
     getReconciliation: async () => normalizeReconciliation(await must<unknown>("GET", "/api/admin/finance/reconciliation")),
+    getFinanceOverview: async () => normalizeOverview(await must<unknown>("GET", "/api/admin/finance")),
+    createFinAccount: async (input: FinAccountInput) => normalizeFinAccount(await must<unknown>("POST", "/api/admin/finance/accounts", input)),
+    updateFinAccount: async (accountId: string, patch: FinAccountPatch) =>
+      normalizeFinAccount(await must<unknown>("POST", `/api/admin/finance/accounts/${encodeURIComponent(accountId)}`, patch)),
+    listFinCategories: async () => {
+      const r = await must<{ items?: unknown }>("GET", "/api/admin/finance/categories");
+      if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+      return r.items.map(normalizeFinCategory);
+    },
+    createFinCategory: async (input: FinCategoryInput) => normalizeFinCategory(await must<unknown>("POST", "/api/admin/finance/categories", input)),
+    updateFinCategory: async (categoryId: string, patch: FinCategoryPatch) =>
+      normalizeFinCategory(await must<unknown>("POST", `/api/admin/finance/categories/${encodeURIComponent(categoryId)}`, patch)),
+    seedFinCategories: async () => {
+      const r = await must<{ items?: unknown }>("POST", "/api/admin/finance/categories/seed");
+      if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+      return r.items.map(normalizeFinCategory);
+    },
+    listLedger: async (filters: LedgerFilters, offset = 0) =>
+      normalizeLedgerPage(await must<unknown>("GET", `/api/admin/finance/transactions${ledgerQuery({ ...filters }, offset > 0 ? { offset: Math.floor(offset) } : {})}`)),
+    labelLedger: async (ids: string[], input: LabelInput) => {
+      const r = await must<{ updated?: unknown }>("POST", "/api/admin/finance/transactions/label", { ids, ...input });
+      return typeof r.updated === "number" ? r.updated : 0;
+    },
+    exportLedgerCsv: async (filters: LedgerFilters) => (await raw("GET", `/api/admin/finance/transactions.csv${ledgerQuery({ ...filters })}`)).blob(),
+    getDds: async (period?: string) => normalizeDds(await must<unknown>("GET", `/api/admin/finance/dds${period ? `?period=${encodeURIComponent(period)}` : ""}`)),
+    getIncome: async (year?: number) => normalizeIncome(await must<unknown>("GET", `/api/admin/finance/income${year ? `?year=${Math.floor(year)}` : ""}`)),
+    listFinImports: async () => {
+      const r = await must<{ items?: unknown }>("GET", "/api/admin/finance/imports");
+      if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+      return r.items.map(normalizeFinImport);
+    },
+    uploadStatement: async (accountId: string, file: Blob, filename: string, period: { from: string; to: string } | null) => {
+      const q = ledgerQuery({ account_id: accountId, filename, period_from: period?.from, period_to: period?.to });
+      return normalizeFinImportPreview(await (await raw("POST", `/api/admin/finance/imports${q}`, file)).json());
+    },
+    confirmFinImport: async (importId: string) => normalizeFinImport(await must<unknown>("POST", `/api/admin/finance/imports/${encodeURIComponent(importId)}/confirm`)),
+    rejectFinImport: async (importId: string) => normalizeFinImport(await must<unknown>("POST", `/api/admin/finance/imports/${encodeURIComponent(importId)}/reject`)),
+    getStatementTemplate: async () => (await raw("GET", "/api/admin/finance/template")).blob(),
     listAdmins: async () => normalizeAdminTeam(await must<unknown>("GET", "/api/admin/admins")),
     grantAdmin: async (login: string) => normalizeAdminGrant(await must<unknown>("POST", "/api/admin/admins", { login: login })),
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),

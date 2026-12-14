@@ -237,7 +237,7 @@ def test_unavailable_rules(db, draft):
             "captured_at": ago(minutes=1)}
     for over, code in (({}, "bad_reason"), ({"reason": "free text"}, "bad_reason"),
                        ({"reason": "site_new", "data": {"visits": 0}}, "unavailable_has_numbers"),
-                       ({"reason": "site_new", "region": "all"}, "bad_dimension"),
+                       ({"reason": "site_new", "region": "all"}, "query_required"),
                        ({"reason": "site_new", "target_version": "v1"}, "unavailable_has_numbers")):
         with pytest.raises(sb.BaselineError) as e:
             sb.add_item(db, cid, u, **{**base, **over})
@@ -254,16 +254,43 @@ def test_google_origins_accept_any_subject_and_keep_all_dimensions(db, draft):
     assert g.subject == "properties/123456"
 
 
-def test_site_address_change_makes_the_baseline_foreign(db, draft):
+def test_site_move_starts_a_new_baseline_and_old_one_does_not_open_the_gate(db, draft):
+    """A1 и A2 приемки «сломай» PR 397: переезд на новый адрес не убивает срез и не переносит его на новый сайт."""
     cid, u = draft
+    for source in sb.REQUIRED_SOURCES:
+        item(db, cid, u, source)
+    sb.set_control(db, cid, control_url="https://srez.ru/kontakty")
+    sb.seal(db, cid, u)
+    db.commit()
+    assert sb.publish_gate(db, cid) is None
+    db.scalar(select(Site).where(Site.client_id == cid)).url = "https://new.ru"
+    db.commit()
+    assert sb.publish_gate(db, cid) == "baseline_missing"  # срез старого адреса новый сайт не открывает
+    v = sb.view(db, cid)
+    assert v["state"] == "none" and v["other_site_baselines"] == 1
+    fresh = sb.create(db, cid, u, control_reason="single_page_site")
+    assert fresh.site_url == "https://new.ru" and sb.publish_gate(db, cid) == "baseline_unsealed"
+    for source in sb.REQUIRED_SOURCES:
+        sb.add_item(db, cid, u, source=source, origin=sb.PROJECTION_ORIGIN[source], status="unavailable",
+                    subject="x", captured_at=ago(minutes=1), reason="site_new")
+    sb.seal(db, cid, u)
+    db.commit()
+    assert sb.publish_gate(db, cid) is None
+    db.scalar(select(Site).where(Site.client_id == cid)).url = "https://srez.ru"  # вернулись: прежний срез действует
+    db.commit()
+    assert sb.baseline_of(db, cid).id != fresh.id and sb.publish_gate(db, cid) is None
+
+
+def test_draft_survives_move_and_is_not_blocking(db, draft):
+    cid, u = draft
+    item(db, cid, u, "speed")
+    db.commit()
     db.scalar(select(Site).where(Site.client_id == cid)).url = "https://new.ru"
     db.commit()
     with pytest.raises(sb.BaselineError) as e:
         item(db, cid, u, "speed", subject="https://new.ru")
-    assert code_of(e) == "site_changed"
-    with pytest.raises(sb.BaselineError) as e:
-        sb.seal(db, cid, u)
-    assert code_of(e) == "site_changed"
+    assert code_of(e) == "not_found"  # черновик прежнего адреса не принимает наблюдений
+    assert sb.create(db, cid, u).site_url == "https://new.ru"  # новый срез создается без удаления черновика
 
 
 def test_correction_is_a_new_row_and_old_row_stays(db, draft):
@@ -378,7 +405,7 @@ def test_database_keeps_draft_items_append_only_and_unique_per_client(db, draft)
     assert "append_only" in blocked(db, "UPDATE site_baseline_item SET data = '{}'::jsonb")
     assert "append_only" in blocked(db, "DELETE FROM site_baseline_item")
     assert blocked(db, "INSERT INTO site_baseline (id, client_id, site_url, created_at) "
-                       "VALUES (gen_random_uuid(), :c, 'https://x.ru', now())", c=cid)  # один срез на клиента
+                       "SELECT gen_random_uuid(), client_id, site_url, now() FROM site_baseline")  # один на адрес
     other = site_client(db, "drugoy")
     ghost = db.scalar(select(SiteBaseline.id).where(SiteBaseline.client_id == cid))
     assert blocked(db, "INSERT INTO site_baseline_item (id, baseline_id, client_id, source, origin, status, reason, "
@@ -498,3 +525,47 @@ def test_status_change_replaces_previous_record_both_ways(db, draft, source):
     back = unavailable()  # ошибочное число заменено на «нет данных»
     assert [i.id for i in mine()] == [back.id]
     assert db.scalar(select(func.count()).select_from(SiteBaselineItem).where(SiteBaselineItem.source == source)) == 3
+
+
+def test_database_refuses_manual_author_erasure_but_allows_user_deletion(db):
+    """A3 приемки: обнулить автора вручную нельзя, только удалением человека (каскад SET NULL изнутри триггера)."""
+    cid, u = sealed(db)
+    for sql in ("UPDATE site_baseline_item SET recorded_by = NULL", "UPDATE site_baseline SET created_by = NULL",
+                "UPDATE site_baseline SET sealed_by = NULL"):
+        assert "site_baseline" in blocked(db, sql), sql
+
+
+def test_database_blocks_insert_racing_with_seal(db):
+    """A4 приемки: вставка, начатая до печати, не должна лечь в уже запечатанный срез (FOR SHARE против печати)."""
+    from echo_api.database import session_factory
+
+    cid = site_client(db)
+    u = admin_user(db)
+    full_draft(db, cid, u)
+    b = sb.baseline_of(db, cid).id
+    insert = text("INSERT INTO site_baseline_item (id, baseline_id, client_id, source, origin, status, reason, "
+                  "subject, method, captured_at, recorded_at) VALUES (gen_random_uuid(), :b, :c, 'speed', 'pagespeed', "
+                  "'unavailable', 'site_new', 'x', 'manual', now(), now())")
+    with session_factory()() as writer, session_factory()() as sealer:
+        writer.execute(insert, {"b": b, "c": cid})  # вставка началась, срез держится FOR SHARE до конца транзакции
+        sealer.execute(text("SET lock_timeout = '300ms'"))
+        with pytest.raises(DBAPIError):  # печать ждет вставку и не проходит мимо нее
+            sealer.execute(text("UPDATE site_baseline SET sealed_at = now(), sealed_role = 'admin' WHERE id = :b"),
+                           {"b": b})
+        sealer.rollback()
+        writer.rollback()
+
+
+def test_no_data_with_dimensions_replaces_the_same_numbers_and_google_subjects_are_separate(db, draft):
+    """A6 и A7 приемки: число по региону заменяется «нет данных» с теми же измерениями; ресурсы Google разные."""
+    cid, u = draft
+    b = sb.baseline_of(db, cid).id
+    dims = {"region": "Москва", "query": "кухни на заказ", "device": "mobile"}
+    number = item(db, cid, u, "search", **dims)
+    nothing = sb.add_item(db, cid, u, source="search", origin="yandex_webmaster", status="unavailable",
+                          subject=number.subject, captured_at=ago(minutes=1), reason="provider_no_history", **dims)
+    assert [i.id for i in sb.effective_items(db, b) if i.source == "search"] == [nothing.id]
+    a = item(db, cid, u, "search", origin="google_search_console", subject="sc-domain:srez.ru")
+    p = item(db, cid, u, "search", origin="google_search_console", subject="https://srez.ru/")
+    ids = {i.id for i in sb.effective_items(db, b) if i.origin == "google_search_console"}
+    assert ids == {a.id, p.id}

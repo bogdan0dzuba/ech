@@ -1,12 +1,14 @@
 """Исходный срез показателей сайта до первой публикации (Issue #377, решение 87).
 
-Только создание: две таблицы, индексы, функции и триггеры неизменности. Существующих строк и столбцов не трогает.
+Только создание: две таблицы (срез один на клиента и адрес сайта), индексы, функции и триггеры неизменности.
+Существующих строк и столбцов не трогает.
 Триггеры нужны, потому что срез это доказательство «до»: после печати он неизменен, а наблюдения только добавляются.
 Правила (docs/DECISIONS.md, решение 87):
-- site_baseline_item: UPDATE запрещен (исключение: обнуление recorded_by, когда удален автор записи, SET NULL),
+- site_baseline_item: UPDATE запрещен (исключение: обнуление recorded_by действием удаления автора, SET NULL,
+  то есть только изнутри другого триггера, не вручную),
   прямой DELETE запрещен; каскад при удалении клиента (заявка на удаление, решение 79) проходит:
   у него pg_trigger_depth() > 1;
-- вставка наблюдения в запечатанный срез запрещена;
+- вставка наблюдения в запечатанный срез запрещена (строка среза блокируется FOR SHARE, гонка с печатью исключена);
 - site_baseline: изменить можно только контрольную страницу (пока не запечатан), поставить печать один раз
   и обнулить автора (ON DELETE SET NULL); прямой DELETE запрещен, каскад клиента проходит.
 Номер 0033 и родитель 0030 назначены предварительно (0030 занят влитым PR 325; PR 339 и 352 в очереди
@@ -30,14 +32,17 @@ depends_on: Union[str, Sequence[str], None] = None
 
 ITEM_GUARD = """
 CREATE OR REPLACE FUNCTION site_baseline_item_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE sealed timestamptz;
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF EXISTS (SELECT 1 FROM site_baseline WHERE id = NEW.baseline_id AND sealed_at IS NOT NULL) THEN
+    -- FOR SHARE конфликтует с печатью (UPDATE строки среза): вставка и печать не расходятся при гонке
+    SELECT sealed_at INTO sealed FROM site_baseline WHERE id = NEW.baseline_id FOR SHARE;
+    IF sealed IS NOT NULL THEN
       RAISE EXCEPTION 'site_baseline_sealed' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
   ELSIF TG_OP = 'UPDATE' THEN
-    IF NEW.recorded_by IS NULL
+    IF pg_trigger_depth() > 1 AND NEW.recorded_by IS NULL
        AND (to_jsonb(NEW) - 'recorded_by') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'recorded_by') THEN
       RETURN NEW;
     END IF;
@@ -58,7 +63,10 @@ BEGIN
     IF (to_jsonb(NEW) - ARRAY['control_url', 'control_reason', 'created_by', 'sealed_at', 'sealed_by', 'sealed_role'])
        IS DISTINCT FROM
        (to_jsonb(OLD) - ARRAY['control_url', 'control_reason', 'created_by', 'sealed_at', 'sealed_by', 'sealed_role'])
-       OR (NEW.created_by IS NOT NULL AND NEW.created_by IS DISTINCT FROM OLD.created_by) THEN
+       OR (NEW.created_by IS NOT NULL AND NEW.created_by IS DISTINCT FROM OLD.created_by)
+       OR (pg_trigger_depth() < 2 AND (NEW.created_by IS DISTINCT FROM OLD.created_by
+                                       OR (OLD.sealed_at IS NOT NULL AND NEW.sealed_by IS DISTINCT FROM OLD.sealed_by)))
+    THEN
       RAISE EXCEPTION 'site_baseline_immutable' USING ERRCODE = 'check_violation';
     END IF;
     IF OLD.sealed_at IS NOT NULL THEN
@@ -100,7 +108,7 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['created_by'], ['app_user.id'], ondelete='SET NULL'),
     sa.ForeignKeyConstraint(['sealed_by'], ['app_user.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('client_id', name='uq_site_baseline_client'),
+    sa.UniqueConstraint('client_id', 'site_url', name='uq_site_baseline_client_url'),
     sa.UniqueConstraint('id', 'client_id', name='uq_site_baseline_id_client')
     )
     op.create_table('site_baseline_item',

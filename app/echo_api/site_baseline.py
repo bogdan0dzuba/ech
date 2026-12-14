@@ -107,7 +107,13 @@ def _url(value, site_url: str) -> str:
 
 
 def baseline_of(db: Session, client_id, lock: bool = False) -> SiteBaseline | None:
-    q = select(SiteBaseline).where(SiteBaseline.client_id == client_id).execution_options(populate_existing=True)
+    """Срез текущего адреса сайта клиента. Срезов может быть несколько (по одному на адрес): после переезда на
+    новый адрес начинается новый, прежний остается историей и публикации на новом адресе не открывает."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is None:
+        return None
+    q = select(SiteBaseline).where(SiteBaseline.client_id == client_id, SiteBaseline.site_url == norm_url(site.url))
+    q = q.execution_options(populate_existing=True)
     return db.scalar(q.with_for_update() if lock else q)
 
 
@@ -126,7 +132,7 @@ def site_changed(db: Session, client_id) -> bool:
 
 
 def create(db: Session, client_id, user, control_url=None, control_reason=None) -> SiteBaseline:
-    """Начать срез (черновик). Один на клиента. Адрес сайта берется из кабинета на этот момент."""
+    """Начать срез (черновик). Один на клиента и адрес сайта; адрес берется из кабинета на этот момент."""
     content.lock_client(db, client_id)
     site = _site(db, client_id)
     if baseline_of(db, client_id) is not None:
@@ -166,12 +172,15 @@ def set_control(db: Session, client_id, control_url=None, control_reason=None) -
 
 
 def _dimensions(source: str, status: str, region, query, device) -> tuple:
-    if status != "ok" or source not in DIMENSION_SOURCES:
+    if source not in DIMENSION_SOURCES:
         if region is not None or query is not None or device is not None:
-            raise BaselineError("bad_dimension")  # измерения задаются только у чисел показов и целей
-        # у «нет данных» по показам и целям хранится «все» (all): ключ совпадает с числом на all, и более поздняя
-        # запись заменяет прежнюю при смене статуса в любую сторону (замечание приемки PR 397)
-        return ("all", "all", "all") if source in DIMENSION_SOURCES else (None, None, None)
+            raise BaselineError("bad_dimension")  # измерения есть только у показов и целей
+        return None, None, None
+    if status != "ok" and region is None and query is None and device is None:
+        # у «нет данных» без измерений хранится «все» (all): ключ совпадает с числом на all, и более поздняя запись
+        # заменяет прежнюю при смене статуса в любую сторону; число по региону или запросу заменяется «нет данных»
+        # с теми же измерениями (приемки PR 397)
+        return "all", "all", "all"
     r = _text(region, 64, "region_required")
     q = _text(query, 300, "query_required")
     if device not in DEVICES:
@@ -208,8 +217,6 @@ def add_item(db: Session, client_id, user, *, source: str, origin: str, status: 
     if captured_at > moment + FUTURE_SLACK:
         raise BaselineError("future_date")
     site = _site(db, client_id)
-    if norm_url(site.url) != row.site_url:
-        raise BaselineError("site_changed", 409)  # адрес сайта сменили после начала среза: срез чужого сайта
     r, q, d = _dimensions(source, status, region, query, device)
     values = {"baseline_id": row.id, "client_id": client_id, "source": source, "origin": origin, "status": status,
               "subject": subj, "region": r, "query": q, "device": d, "method": method, "captured_at": captured_at,
@@ -301,13 +308,17 @@ def capture_projection(db: Session, client_id, user, target_version: str | None 
 
 
 def effective_items(db: Session, baseline_id) -> list[SiteBaselineItem]:
-    """Действующие наблюдения: по каждому ключу (источник, поставщик, регион, запрос, устройство) самое позднее.
+    """Действующие наблюдения: по каждому ключу (источник, поставщик, регион, запрос, устройство, у Google еще
+    объект) самое позднее.
     Прежние остаются в базе, но «действующими» не считаются."""
     rows = db.scalars(select(SiteBaselineItem).where(SiteBaselineItem.baseline_id == baseline_id)
                       .order_by(SiteBaselineItem.recorded_at, SiteBaselineItem.id)).all()
     last: dict[tuple, SiteBaselineItem] = {}
     for it in rows:
-        last[(it.source, it.origin, it.region, it.query, it.device)] = it
+        # ресурсы Google (домен и префикс URL в Search Console, разные свойства GA4) разные объекты: объект в ключе;
+        # у Яндекса и PageSpeed объект один (сверяется с кабинетом) и в ключ не входит
+        last[(it.source, it.origin, it.region, it.query, it.device,
+              it.subject if it.origin.startswith("google") else None)] = it
     return sorted(last.values(), key=lambda i: (REQUIRED_SOURCES.index(i.source), i.origin, i.recorded_at))
 
 
@@ -325,9 +336,6 @@ def seal(db: Session, client_id, user) -> SiteBaseline:
         raise BaselineError("not_found", 404)
     if row.sealed_at is not None:
         raise BaselineError("sealed", 409)
-    site = _site(db, client_id)
-    if norm_url(site.url) != row.site_url:
-        raise BaselineError("site_changed", 409)
     if site_changed(db, client_id):
         raise BaselineError("already_changed", 409)
     if missing_sources(effective_items(db, row.id)):
@@ -363,8 +371,11 @@ def view(db: Session, client_id) -> dict:
     changed = site_changed(db, client_id)
     first_change = db.scalar(select(func.min(Publication.published_at)).where(
         Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published"))
+    total = db.scalar(select(func.count()).select_from(SiteBaseline).where(SiteBaseline.client_id == client_id))
+    others = total - (1 if row else 0)  # срезы прежних адресов сайта: история, текущий адрес не открывают
     if row is None:
-        return {"state": "none", "changed": changed, "first_change_at": _iso(first_change),
+        return {"state": "none", "other_site_baselines": others, "changed": changed,
+                "first_change_at": _iso(first_change),
                 "gate": publish_gate(db, client_id), "required_sources": list(REQUIRED_SOURCES), "items": [],
                 "missing": list(REQUIRED_SOURCES)}
     items = effective_items(db, row.id)
@@ -372,7 +383,8 @@ def view(db: Session, client_id) -> dict:
     state = "sealed" if row.sealed_at is not None else "draft"
     late = row.sealed_at is not None and first_change is not None and _aware(row.sealed_at) > _aware(first_change)
     return {
-        "state": state, "site_url": row.site_url, "changed": changed, "first_change_at": _iso(first_change),
+        "state": state, "other_site_baselines": others, "site_url": row.site_url, "changed": changed,
+        "first_change_at": _iso(first_change),
         "created_at": _iso(row.created_at), "sealed_at": _iso(row.sealed_at), "late": late,
         "control": {"url": row.control_url, "reason": row.control_reason},
         "gate": publish_gate(db, client_id), "required_sources": list(REQUIRED_SOURCES), "missing": miss,

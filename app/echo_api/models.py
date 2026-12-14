@@ -391,13 +391,14 @@ class SiteMetric(Base):
 class SiteBaseline(Base):
     """Исходный срез показателей сайта до первого изменения нашей стороной (Issue #377, решение 87).
 
-    Один на клиента. Пока не запечатан (sealed_at пуст), в него добавляют наблюдения; после печати он неизменен.
+    Один на клиента и адрес сайта (переезд на новый адрес начинает новый срез, прежний остается историей).
+    Пока не запечатан (sealed_at пуст), в него добавляют наблюдения; после печати он неизменен.
     Не заменяет «Здоровье сайта» (site_metric держит только последнее значение): срез хранится отдельно и только
     на добавление. Правила неизменности держит триггер в базе (миграция 0033), а не только код."""
 
     __tablename__ = "site_baseline"
     __table_args__ = (
-        UniqueConstraint("client_id", name="uq_site_baseline_client"),
+        UniqueConstraint("client_id", "site_url", name="uq_site_baseline_client_url"),  # по одному на адрес сайта
         UniqueConstraint("id", "client_id", name="uq_site_baseline_id_client"),  # опора составного ключа наблюдений
         CheckConstraint("control_url IS NULL OR control_reason IS NULL", name="ck_site_baseline_control_one"),
         CheckConstraint("control_reason IS NULL OR control_reason IN ('no_suitable_page', 'single_page_site')",

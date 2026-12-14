@@ -336,3 +336,29 @@ def test_html_is_text_only():
     assert blocks_of(html) == [{"type": "p", "text": "ab"}, {"type": "p", "text": "<i>"}]
     assert blocks_of("") == []
     assert blocks_of("голый текст") == [{"type": "p", "text": "голый текст"}]
+
+
+def test_withdrawn_article_cannot_be_decided_until_reimport(owner, db):
+    """A-PUB-01 (решение 84): снятая в main статья в кабинете «снята», решение по ней 409 withdrawn, хеш прежний."""
+    web, client = owner
+    aid = add_article(db, client)
+    assert decide(web, aid, "approve").status_code == 200
+    sha_before = web.get(f"{URL}/{aid}").json()["content_sha256"]
+    assert c.withdraw_article(db, client.id, "kak-vybrat", now=T0).status == "withdrawn"
+    db.commit()
+    d = web.get(f"{URL}/{aid}").json()
+    assert d["status"] == "withdrawn" and d["content_sha256"] == sha_before
+    assert web.get(URL).json()[0]["status"] == "withdrawn"
+    for decision in ("approve", "request_revision", "reject"):
+        r = decide(web, aid, decision, comment="нет" if decision != "approve" else None)
+        assert (r.status_code, r.json()) == (409, {"error": "withdrawn"})
+    art = db.get(Article, aid, populate_existing=True)
+    assert art.status == "in_review" and art.approved_sha256 is None
+    # новый подтвержденный импорт тех же байтов: снова на согласовании, решение принимается
+    item = c.ImportedArticle(slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=HTML,
+                             content_sha256=sha("kak-vybrat" + HTML), merge_sha=MERGE)
+    assert c.import_article(db, client.id, item, now=T0).status == "readmitted"
+    db.commit()
+    assert web.get(f"{URL}/{aid}").json()["status"] == "in_review"
+    assert decide(web, aid, "approve").json()["status"] == "approved"
+    assert {"article_withdrawn", "article_readmitted", "article_approved"} <= set(actions(db, client))

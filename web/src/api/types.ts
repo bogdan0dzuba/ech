@@ -110,6 +110,10 @@ export interface SiteProbe {
   reason: string | null;
   engine: ProbeEngine;
   counters: ProbeCounters;
+  /** Потоки GA4 (G-...) в коде главной (Issue #338), статусы как у counters. Нет поля: проба старой версии. */
+  ga4?: { status: ProbeCounters["status"]; ids: string[] };
+  /** Метатеги подтверждения прав на главной. null: нет данных. Метатег не доказывает подтверждение у аккаунта. */
+  verification?: { google: boolean; yandex: boolean } | null;
 }
 
 /** Поля брифа по docs/ARCHITECTURE.md, «Бриф клиента». Сохранение частями. */

@@ -73,6 +73,8 @@ def test_owner_probe_returns_short_view_and_stores_it(web, db, gw, prober):
         "reason": None,
         "engine": "wordpress",
         "counters": {"status": "found", "ids": ["114964106", "12345678"]},
+        "ga4": {"status": "no_data", "ids": []},  # проба без блока GA4: нет данных, а не «нет»
+        "verification": None,
     }
     assert prober.calls == ["https://example.ru"]  # проба получает уже проверенный адрес
     assert web.get("/api/site/probe").json() == r.json()
@@ -387,3 +389,16 @@ def test_no_data_reason_survives_for_error_pages_and_bot_walls():
     view = site_check.view_of(wall, "u")
     assert view["reason"] == "Сайт закрыт проверкой от ботов" and view["engine"] is None
     assert site_check.view_of({"status": "unavailable"}, "u")["reason"] == "Сайт не удалось проверить"
+
+
+def test_ga4_and_verification_view():
+    result = probe_result()
+    result["ga4"] = {"status": "found", "ids": ["G-ABC1234", "<b>", "UA-1-1", "G-ZZZZ999"]}
+    result["verification"] = {"google": True, "yandex": "yes"}
+    view = site_check.view_of(result, "https://example.ru")
+    assert view["ga4"] == {"status": "found", "ids": ["G-ABC1234", "G-ZZZZ999"]}
+    assert view["verification"] == {"google": True, "yandex": False}  # только явное True
+    result["ga4"] = {"status": "not_found_in_html", "ids": []}
+    assert site_check.view_of(result, "u")["ga4"] == {"status": "not_in_html", "ids": []}
+    result["ga4"] = {"status": "found", "ids": []}
+    assert site_check.view_of(result, "u")["ga4"]["status"] == "no_data"

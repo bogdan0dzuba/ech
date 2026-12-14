@@ -16,6 +16,7 @@
 | Этапы и условия-ворота | [ROADMAP.md](ROADMAP.md) | план |
 | Архитектура, схема сервера, публикация | [ARCHITECTURE.md](ARCHITECTURE.md) | спецификация |
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
+| Подключение клиента: сценарии, лестница автоматизации, работа без аналитики | [ONBOARDING.md](ONBOARDING.md) | спецификация |
 | Админка (роли, финансы, журнал) | [ADMIN.md](ADMIN.md) | спецификация |
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
 | Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |

@@ -191,6 +191,48 @@ class MetrikaTests(ProbeCase):
         self.assertEqual(self.run_probe()['metrika']['ids'], [])
 
 
+class GoogleTests(ProbeCase):
+    """GA4 и метатеги подтверждения прав (Issue #338)."""
+
+    def test_ga4_ids_found_in_gtag(self):
+        self.home(html('<script async src="https://www.googletagmanager.com/gtag/js?id=G-ABC1234"></script>'
+                       "<script>gtag('config', 'G-ABC1234'); gtag(\"config\", \"G-XYZ9876\");"
+                       "gtag('config', 'UA-1234-1');</script>"))
+        ga4 = self.run_probe()['ga4']
+        self.assertEqual(ga4, {'status': 'found', 'ids': ['G-ABC1234', 'G-XYZ9876']})
+
+    def test_ga4_behind_tag_manager_is_not_determined(self):
+        self.home(html('<script src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC"></script>'))
+        self.assertEqual(self.run_probe()['ga4']['status'], 'not_determined')
+
+    def test_ga4_absent_is_worded_carefully(self):
+        self.home(html('<p>G-ABC1234 в тексте не поток</p>'))
+        ga4 = self.run_probe()['ga4']
+        self.assertEqual(ga4['status'], 'not_found_in_html')
+        self.assertIn('внешних скриптов', ga4['reason'])
+
+    def test_google_tag_without_g_id_is_not_determined(self):
+        for body in ('<script src="https://www.googletagmanager.com/gtag/js?id=GT-ABCD123"></script>',
+                     "<script>gtag('config', 'AW-123456');</script>",
+                     '<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-ABC"></iframe></noscript>'):
+            self.home(html(body))
+            self.assertEqual(self.run_probe()['ga4']['status'], 'not_determined', body)
+
+    def test_ga4_url_case_and_escaped_equals(self):
+        self.home(html('<script src="https://www.GoogleTagManager.com/gtag/js?id&#61;G-ABC1234"></script>'))
+        self.assertEqual(self.run_probe()['ga4']['ids'], ['G-ABC1234'])
+
+    def test_truncated_page_verification_is_no_data(self):
+        self.home(html('<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
+        self.assertIsNone(self.run_probe()['verification'])
+
+    def test_verification_meta_presence_only(self):
+        self.home(html('<meta name="google-site-verification" content="abcDEF123">'))
+        result = self.run_probe()
+        self.assertEqual(result['verification'], {'google': True, 'yandex': False})
+        self.assertNotIn('abcDEF123', str(result))
+
+
 class PageChecksTests(ProbeCase):
     def test_result_has_date_and_page_facts(self):
         self.home(html(WP_HOME))

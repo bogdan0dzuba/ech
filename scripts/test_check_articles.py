@@ -482,6 +482,67 @@ class Config(Base):
             self.assertEqual(ca.main(args), 0)
 
 
+class ExternalRepo(Base):
+    """Закрытый репозиторий содержимого клиентов (решение 85): скрипт и пороги из ech, content/ и git из другого корня."""
+
+    def git(self, *args):
+        ca.subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True,
+                          env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                               "GIT_COMMITTER_EMAIL": "t@t", "PATH": ca.os.environ.get("PATH", ""), "HOME": self.r.tmp.name})
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.r.content.parent
+        self.git("init", "-q", "-b", "main")
+        self.r.art()  # исправная статья в main
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "pr")
+        self.cfg = Path(__file__).resolve().parent.parent / "content" / "quality.toml"
+
+    def cli(self, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            rc = ca.main(["--repo", str(self.repo), "--config", str(self.cfg), "--today", "2026-12-10", *extra])
+        return rc, out.getvalue()
+
+    def test_diff_is_taken_in_content_repo(self):
+        # битая статья уже в main: проверка PR по --base смотрит только измененное в ЭТОМ репозитории
+        bad = self.r.art("02-bad.md", card(asset=None, primary_query="аудит сайта", title="Аудит сайта для малого бизнеса: чек-лист и сроки проверки 2026"))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "bad")
+        rc, out = self.cli("--base", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("content/acme/2026-12/02-bad.md", out)  # путь от корня закрытого репозитория, а не абсолютный
+        self.assertNotIn(str(bad), out)
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", "-b", "pr2")
+        self.r.write("2026-12/03-other.md", "---\ntitle: x\n---\nтекст\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "other")
+        rc, out = self.cli("--base", "main")
+        self.assertIn("Проверено файлов: 1", out)
+        self.assertIn("content/acme/2026-12/03-other.md", out)
+        self.assertNotIn("02-bad.md", out)
+
+    def test_whole_tree_without_base(self):
+        self.assertEqual(self.cli()[0], 0)
+        self.r.art("02-bad.md", card(asset=None))
+        self.assertEqual(self.cli()[0], 1)
+
+    def test_missing_config_is_an_error_not_defaults(self):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = ca.main(["--repo", str(self.repo), "--config", str(self.repo / "nope.toml")])
+        self.assertEqual(rc, 2)
+
+    def test_config_from_other_repo_is_used(self):
+        strict = self.repo / "strict.toml"
+        strict.write_text("[title]\nmin = 58\nmax = 60\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = ca.main(["--repo", str(self.repo), "--config", str(strict), "--today", "2026-12-10"])
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("title", out.getvalue())
+
+
 class VariantLinkSchemes(Variants):
     def test_unsafe_link_in_variant_blocks(self):
         self.variant(VARIANT_TG + "\n[клик](javascript:alert(1))\n")

@@ -15,6 +15,9 @@
 Запуск:
   python3 -I scripts/check_articles.py                 все статьи в content/
   python3 -I scripts/check_articles.py --base origin/main   только файлы, измененные относительно main
+  python3 -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base origin/main
+                                                       закрытый репозиторий содержимого клиентов (решение 85,
+                                                       docs/CONTENT-REPO.md): правила и пороги из ech по SHA
 Код выхода 1, если есть блокирующие нарушения. Список для проверяющего (не блок) печатается
 отдельно и пишется в $GITHUB_STEP_SUMMARY.
 """
@@ -271,7 +274,13 @@ def md_files(d: Path):
     return sorted(p for p in d.glob("*.md") if p.is_file()) if d.is_dir() else []
 
 
-def load_client(cdir: Path, errors: list) -> Client:
+def rel_path(p: Path, repo: Path | None = None) -> str:
+    """Путь файла для отчета и для сравнения с git diff: от корня репозитория с content/ (repo), по умолчанию от этого."""
+    base = repo or ROOT
+    return p.relative_to(base).as_posix() if base in p.parents else str(p)
+
+
+def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     c = Client(name=cdir.name, dir=cdir)
     for p in sorted(cdir.glob("brief*.md")) + sorted(cdir.glob("prices*")):
         if p.is_file():
@@ -279,7 +288,7 @@ def load_client(cdir: Path, errors: list) -> Client:
             c.brief_files.append(p)
     for month in sorted(d for d in cdir.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}", d.name)):
         for p, bucket in [(f, c.articles) for f in md_files(month)] + [(f, c.variants) for f in md_files(month / "channels")]:
-            rel = p.relative_to(ROOT).as_posix() if ROOT in p.parents else str(p)
+            rel = rel_path(p, repo)
             raw = p.read_bytes()
             if re.search(rb"\r(?!\n)", raw):  # read_text превратил бы одиночный CR в перевод строки, а blog.mjs файл отклоняет
                 errors.append(Finding("error", rel, "front-matter", "в файле одиночный символ CR (\\r без \\n)"))
@@ -664,22 +673,24 @@ def check_missing_variants(c: Client, targets: set, out: list):
 
 # ---------- запуск ----------
 
-def changed_files(base: str) -> set:
+def changed_files(base: str, repo: Path | None = None) -> set:
     res = subprocess.run(
         ["git", "diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "content"],
-        cwd=ROOT, capture_output=True, text=True, check=True)
+        cwd=repo or ROOT, capture_output=True, text=True, check=True)
     return {x.strip() for x in res.stdout.splitlines() if x.strip()}
 
 
-def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | None = None, cfg: dict | None = None):
-    """Возвращает список Finding. changed=None: проверить все файлы; иначе только перечисленные (пути от корня репозитория)."""
+def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | None = None, cfg: dict | None = None,
+        repo: Path | None = None):
+    """Возвращает список Finding. changed=None: проверить все файлы; иначе только перечисленные (пути от корня репозитория
+    repo, по умолчанию этого)."""
     today = today or (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).date()
     cfg = cfg or load_config(content / "quality.toml")
     findings: list = []
     if not content.is_dir():
         return findings
     for cdir in sorted(p for p in content.iterdir() if p.is_dir()):
-        c = load_client(cdir, findings)
+        c = load_client(cdir, findings, repo)
         targets_a = {a.rel for a in c.articles if changed is None or a.rel in changed}
         targets_v = {v.rel for v in c.variants if changed is None or v.rel in changed}
         for a in c.articles:
@@ -709,13 +720,21 @@ def report(findings: list) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--content", default=str(CONTENT))
+    ap.add_argument("--repo", help="корень git-репозитория с content/ (по умолчанию этот); для закрытого репозитория клиентов")
+    ap.add_argument("--content", help="каталог content/ (по умолчанию <repo>/content)")
+    ap.add_argument("--config", help="пороги и словари (по умолчанию <content>/quality.toml)")
     ap.add_argument("--base", help="git-ссылка: проверять только файлы content/, измененные относительно нее")
     ap.add_argument("--today", help="ГГГГ-ММ-ДД (для тестов); по умолчанию сегодня по Москве")
     args = ap.parse_args(argv)
     today = dt.date.fromisoformat(args.today) if args.today else None
-    changed = changed_files(args.base) if args.base else None
-    findings = run(Path(args.content), changed, today)
+    repo = Path(args.repo).resolve() if args.repo else None
+    content = Path(args.content).resolve() if args.content else (repo / "content" if repo else CONTENT)
+    if args.config and not Path(args.config).is_file():  # молча взять умолчания вместо закрепленных порогов нельзя
+        print(f"нет файла порогов {args.config}", file=sys.stderr)
+        return 2
+    cfg = load_config(Path(args.config)) if args.config else None
+    changed = changed_files(args.base, repo) if args.base else None
+    findings = run(content, changed, today, cfg, repo)
     text = report(findings)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

@@ -1,4 +1,4 @@
-"""Регрессия: атаки независимой приемки PR 325 (Issue #64, решение 81), роль «сломай», SHA 0960b69, не автор.
+"""Регрессия: атаки независимой приемки PR 325 (Issue #64, решение 82), роль «сломай», SHA 0960b69, не автор.
 Перенесены в репозиторий автором PR после исправлений.
 
 Зеленый тест = защита устояла. Красный тест = находка (желаемое свойство нарушено).
@@ -121,7 +121,7 @@ def test_a1_link_login_methods_need_code(owner, gw, db):
     second = new_session(gw)
     r = second.post("/api/account/yandex/link", headers=H)
     assert r.status_code in (403, 409)
-    if r.status_code == 403:  # после решения 81 кабинет админа без кода закрыт целиком: totp_required
+    if r.status_code == 403:  # после решения 82 кабинет админа без кода закрыт целиком: totp_required
         assert r.json()["error"] in ("reauth_required", "totp_required")
 
 

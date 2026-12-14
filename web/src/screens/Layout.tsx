@@ -327,7 +327,7 @@ export default function Layout() {
         </div>
         <div className="content">
           {mfaGate ? (
-            // кабинет админа целиком только после кода TOTP (решение 81): сервер без кода отвечает 403 totp_required
+            // кабинет админа целиком только после кода TOTP (решение 82): сервер без кода отвечает 403 totp_required
             <Suspense fallback={<LoadingBlock rows={3} />}>
               <TotpGate mode={mfaGate} />
             </Suspense>

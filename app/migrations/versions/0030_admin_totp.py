@@ -5,8 +5,8 @@
 откроется без кода (так было до Issue #64). Откат миграции удаляет подключенные приложения: админам придется
 подключить их заново.
 
-Revision ID: 0028
-Revises: 0024 (перед слиянием: текущая голова main, номера 0025-0027 заняты PR 306, 307, 311)
+Revision ID: 0030
+Revises: 0029 при слиянии (Issue 181: PR 325 сливается седьмым); до слияния предшественников 0024
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -15,9 +15,9 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0028'
-# номер 0028 выдан координатором (0025 PR 306, 0026 PR 307, 0027 PR 311). down_revision указывает на голову main
-# на момент PR; если перед слиянием в main уже есть 0025-0027, сюда ставится последняя из них (одна голова, CI)
+revision: str = '0030'
+# номер 0030 выдан координатором (Issue 181), родитель 0029. Пока предшественники не влиты, down_revision указывает
+# на голову main, чтобы CI проверял миграцию; при разрешении конфликта перед слиянием здесь ставится '0029'
 down_revision: Union[str, Sequence[str], None] = '0024'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

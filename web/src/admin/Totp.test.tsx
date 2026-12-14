@@ -96,7 +96,7 @@ describe("вход в админку: код в новой сессии", () => 
 });
 
 describe("кабинет админа целиком", () => {
-  it("без кода клиентские экраны не открываются: вместо них ввод кода (решение 81)", async () => {
+  it("без кода клиентские экраны не открываются: вместо них ввод кода (решение 82)", async () => {
     render(
       <ApiProvider api={{ me: vi.fn().mockResolvedValue(me("verify")), totpVerify: vi.fn() } as unknown as Api}>
         <SessionProvider>

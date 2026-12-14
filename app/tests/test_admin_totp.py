@@ -297,7 +297,7 @@ def test_enroll_alerts_owner(owner, monkeypatch):
 
 
 def test_own_cabinet_of_admin_needs_code(owner, gw):
-    """Свой кабинет админа (у super_admin клиент «Echo AI») без кода закрыт, /api/me отвечает (решение 81)."""
+    """Свой кабинет админа (у super_admin клиент «Echo AI») без кода закрыт, /api/me отвечает (решение 82)."""
     assert owner.get("/api/brief").json() == {"error": "totp_setup_required"}
     assert owner.get("/api/me").status_code == 200
     secret, _ = enroll(owner)

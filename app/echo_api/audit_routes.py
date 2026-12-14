@@ -106,7 +106,7 @@ def lead(key: str, body: LeadBody, request: Request, db: Session = Depends(get_d
 
 @router.post("/{key}/claim-token")
 def claim_token(key: str, request: Request, db: Session = Depends(get_db)):
-    """Одноразовый токен привязки к кабинету вместо ключа отчета в адресе (решение 75, Issue #284). Тело пустое: знание
+    """Одноразовый токен привязки к кабинету вместо ключа отчета в адресе (решение 82, Issue #284). Тело пустое: знание
     ключа в пути и есть доказательство. Токен живет `expires_in` секунд и срабатывает один раз; прежний токен отчета
     отзывается. Токен не открывает отчет для чтения: только привязку в кабинете."""
     if not origin_ok(request):

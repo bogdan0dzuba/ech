@@ -8,11 +8,11 @@
 #   confirm-key         отметить, что владелец сохранил приватный ключ (вызывает launch-setup.sh после сверки)
 #   protect-check       защита копий от удаления в хранилище: версионирование и блокировка объектов (только чтение, ничего не меняет)
 #   restore FILE KEYFILE DBNAME   восстановить копию в НОВУЮ базу (существующую и echo не трогает)
-#   drill-init | drill-off          включить/выключить проверку восстановления боевой копии на сервере (второй получатель age, решение 69)
+#   drill-init | drill-off          включить/выключить проверку восстановления боевой копии на сервере (второй получатель age, решение 75)
 #   drill-restore | drill-finish    свежую боевую копию расшифровать ключом проверки и восстановить в базу echo_drill; отметка и удаление базы
 # Параметр --conf FILE (первым): другой файл настроек, только root:root 0600; нужен launch-setup.sh до подтверждения ключа.
 # Приватный ключ age владельца на сервере не хранится: KEYFILE нужен только владельцу при проверке и восстановлении.
-# Исключение только по явному включению (drill-init, решение 69): отдельный ключ проверки /etc/echo/backup-verify.key (root 0600),
+# Исключение только по явному включению (drill-init, решение 75): отдельный ключ проверки /etc/echo/backup-verify.key (root 0600),
 # новые копии шифруются на оба ключа; без включения копии шифруются только на ключ владельца, как раньше.
 set +x
 set -Eeuo pipefail
@@ -149,6 +149,11 @@ fetch_newest() {  # fetch_newest db|files ПУТЬ: свежайшая копи�
   (( age_h < MAX_AGE_H )) || die "последняя копия ($kind) в хранилище старше $MAX_AGE_H ч: $newest"
   rclone copyto "$REMOTE/$kind/$newest" "$dest" >/dev/null; rclone copyto "$REMOTE/$kind/$newest.sha256" "$dest.sha256" >/dev/null
   [[ "$(cut -d' ' -f1 "$dest.sha256")" == "$(sha_of "$dest")" ]] || die "контрольная сумма скачанной копии ($kind) не совпала"
+  # Сумма из хранилища лежит рядом с копией и подменяется вместе с ней: для базы сверяем еще и с суммой, записанной самим сервером при `run` (last-ok)
+  if [[ "$kind" == db ]]; then
+    local want; want=$(sed -n "s/^[0-9]* db=$newest files=[^ ]* db_sha256=\([0-9a-f]\{64\}\)\$/\1/p" "$DIR/last-ok" 2>/dev/null || true)
+    [[ -n "$want" && "$want" == "$(sha_of "$dest")" ]] || die "копия базы $newest не совпала с записью сервера о последней копии (подмена в хранилище или копия не от этого сервера)"
+  fi
   DRILL_NAME=$newest
 }
 
@@ -311,7 +316,7 @@ SQL
       nodata) log "нет данных: хранилище не ответило о защите (возможно, не поддерживает), считать копии НЕ защищенными"; exit 3 ;;
       *) log "ВНИМАНИЕ: защиты от удаления нет: взлом сервера означает потерю копий (решение 22)"; exit 1 ;;
     esac ;;
-  drill-init)  # включение (решение 69): отдельный ключ проверки; ключ владельца не затрагивается; повтор ничего не меняет
+  drill-init)  # включение (решение 75): отдельный ключ проверки; ключ владельца не затрагивается; повтор ничего не меняет
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -d "$SECRET_DIR" && ! -L "$SECRET_DIR" ]] || die "$SECRET_DIR не каталог или симлинк"
     if [[ -e "$VERIFY_KEY" || -L "$VERIFY_KEY" ]]; then
@@ -340,7 +345,7 @@ SQL
     log "drill-off: ключ проверки удален, проверка восстановления выключена" ;;
   drill-restore)  # код 4: проверка не включена; при любом другом сбое база echo_drill удаляется; при успехе остается для проверки токенов
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    [[ -n "$VERIFY" ]] || { log "проверка восстановления боевой копии не включена (drill-init, решение 69)"; exit 4; }
+    [[ -n "$VERIFY" ]] || { log "проверка восстановления боевой копии не включена (drill-init, решение 75)"; exit 4; }
     drill_key_check
     tmp=$(mktemp -d); keep=0
     trap '[[ $keep == 1 ]] || pg dropdb --if-exists "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
@@ -362,15 +367,17 @@ SQL
     else
       log "боевой базы $LIVE_DB нет: набор таблиц не сверен"; live=нет
     fi
+    # В публичный журнал число строк не идет (грубый показатель объема бизнеса): только «строки есть» или «нет»
     rows=0
     while IFS= read -r t; do rows=$(( rows + $(pg psql -X -qAt -d "$DRILL_DB" -c "SELECT count(*) FROM $t") )); done < "$tmp/tables"
+    if (( rows > 0 )); then data=есть; else data=нет; fi
     fetch_newest files "$tmp/files.age"; flname=$DRILL_NAME
     age -d -i "$VERIFY_KEY" "$tmp/files.age" | tar -tf - > "$tmp/members" || die "архив файлов $flname не читается ключом проверки"
     grep -q '^clients/' "$tmp/members" || die "в архиве файлов $flname нет каталога clients"
-    printf 'db=%s files=%s tables=%s live=%s rows=%s members=%s\n' "$dbname" "$flname" "$n" "$live" "$rows" "$(wc -l < "$tmp/members")" > "$DIR/drill-pending.tmp"
+    printf 'db=%s files=%s tables=%s live=%s data=%s members=%s\n' "$dbname" "$flname" "$n" "$live" "$data" "$(wc -l < "$tmp/members")" > "$DIR/drill-pending.tmp"
     mv -T "$DIR/drill-pending.tmp" "$DIR/drill-pending"
     keep=1
-    log "проверка восстановления: $dbname восстановлена в $DRILL_DB, таблиц $n (боевая: $live), строк $rows; файлы $flname читаются" ;;
+    log "проверка восстановления: $dbname восстановлена в $DRILL_DB, таблиц $n (боевая: $live), строки: $data; файлы $flname читаются" ;;
   drill-finish)  # drill-finish restore|tokens КОД: база echo_drill удаляется всегда; итог в drill-ok или drill-fail
     [[ $# -eq 3 && "$2" =~ ^(restore|tokens)$ && "$3" =~ ^[0-9]{1,3}$ ]] || die "использование: drill-finish restore|tokens КОД"
     pg dropdb --if-exists "$DRILL_DB"

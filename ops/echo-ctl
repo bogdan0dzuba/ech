@@ -12,7 +12,7 @@
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
-#   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 69): включить, выключить, выполнить
+#   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
 set +x

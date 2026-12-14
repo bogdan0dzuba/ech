@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверка drill (решение 69): echo-backup drill-init | drill-off | drill-restore | drill-finish и оркестратор echo-ctl backup-drill.
+# Проверка drill (решение 75): echo-backup drill-init | drill-off | drill-restore | drill-finish и оркестратор echo-ctl backup-drill.
 # Нужен root, PostgreSQL (запущен), age, rclone. Боевая база echo не нужна и не трогается: имена баз заменены, хранилище заменено папкой.
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -65,7 +65,7 @@ age -d -i "$T/etc/backup-verify.key" "$new" | head -c 5 | grep -q PGDMP || fail 
 eb drill-restore || { cat "$T/err" >&2; fail "drill-restore"; }
 [[ "$(pgd "$DRILL" "SELECT count(*) FROM t")" == 100 ]] || fail "в echo_drill таблица t не 100 строк"
 [[ "$(pgd "$DRILL" "SELECT tableowner FROM pg_tables WHERE tablename='t'")" == echo_app ]] || fail "таблицы не у echo_app"
-grep -q 'tables=2 live=2' "$T/dir/drill-pending" || fail "в drill-pending нет сверки таблиц: $(cat "$T/dir/drill-pending")"
+grep -q 'tables=2 live=2 data=есть' "$T/dir/drill-pending" || fail "в drill-pending нет сверки таблиц: $(cat "$T/dir/drill-pending")"
 eb drill-finish tokens 0 || fail "drill-finish tokens 0"
 [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill не удалена"
 grep -q 'tokens=прочитаны' "$T/dir/drill-ok" || fail "нет drill-ok"
@@ -101,6 +101,15 @@ rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "архив файлов
 grep -q 'нет каталога clients' "$T/err" || fail "нет сообщения про отсутствие clients"
 [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill осталась после сбоя проверки файлов"
 cp "$T/fl.saved" "$fl"; cp "$T/fl.sha.saved" "$fl.sha256"
+
+# 5в. подмена копии в хранилище вместе с ее sha256 (старая валидная копия под именем новой): запись сервера не совпадает
+cp "$new" "$T/new.saved"; cp "$new.sha256" "$T/new.sha.saved"
+prev=$(ls -1 "$T/remote/db"/*.dump.age | head -n1)
+[[ "$prev" != "$new" ]] || fail "нет второй копии для подмены"
+cp "$prev" "$new"; printf '%s  %s\n' "$(sha256sum "$new" | cut -d' ' -f1)" "$(basename "$new")" > "$new.sha256"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "подмененная копия принята"
+grep -q 'записью сервера' "$T/err" || fail "нет сообщения о несовпадении с записью сервера"
+cp "$T/new.saved" "$new"; cp "$T/new.sha.saved" "$new.sha256"
 
 # 6. остаток прежней базы drill удаляется, поврежденная копия и старая копия отвергаются
 runuser -u postgres -- createdb "$DRILL"

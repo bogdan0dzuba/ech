@@ -5,8 +5,8 @@ exported_at). Прежний код их не знает и не пишет, с�
 Откат: код старой версии работает с новой схемой; колонки удалять только вместе с кодом, после того как данные
 просмотра не нужны.
 
-Revision ID: 0025
-Revises: 0024
+Revision ID: 0027
+Revises: 0024 (после слияния PR 306 и 307 down_revision меняется на 0026)
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0025'
+revision: str = '0027'
 down_revision: Union[str, Sequence[str], None] = '0024'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

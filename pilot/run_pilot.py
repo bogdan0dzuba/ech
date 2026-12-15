@@ -23,6 +23,36 @@ FORBIDDEN = ["уникальный", "лучший на рынке", "револ
 
 MAX_REQUESTS = int(os.environ.get("MAX_REQUESTS", "8"))  # потолок вызовов /chat/completions за запуск (3 статьи + 3 корректора + запас)
 REQUESTS = 0
+ATTEMPTS = []  # журнал всех попыток вызова /chat/completions (A-COST-01): этап, модель, итог, usage; пишется в attempts.json
+STAGE = {"stage": None, "model": None, "topic": None}  # этап текущего вызова: author | judge
+
+
+def usage_of(resp):
+    """Подтвержденный расход из ответа роутера или None. Неполный usage не дополняется нулем и оценкой по длине."""
+    u = resp.get("usage") if isinstance(resp, dict) else None
+    if not isinstance(u, dict): return None
+    p, c = u.get("prompt_tokens"), u.get("completion_tokens")
+    ok = lambda x: isinstance(x, int) and not isinstance(x, bool) and x >= 0
+    return {"prompt_tokens": p, "completion_tokens": c} if ok(p) and ok(c) else None
+
+
+def stage_cost(usage, price, unit):
+    """Цена одного этапа; None («нет данных»), если нет usage, цены или подтвержденной единицы цены."""
+    if usage is None or price is None or unit not in ("per_token", "per_1m"): return None
+    if price.get("in") is None or price.get("out") is None: return None
+    div = 1 if unit == "per_token" else 1e6
+    return (usage["prompt_tokens"] * price["in"] + usage["completion_tokens"] * price["out"]) / div
+
+
+def sum_known(costs):
+    """Сумма цен; если хотя бы одна неизвестна, итог неизвестен (None), не частичная сумма."""
+    return None if (not costs or any(c is None for c in costs)) else sum(costs)
+
+
+def log_attempt(payload, outcome, resp=None, seconds=None):
+    ATTEMPTS.append({"n": len(ATTEMPTS) + 1, "stage": STAGE["stage"], "topic": STAGE["topic"],
+        "model": payload.get("model"), "outcome": outcome, "usage": usage_of(resp) if resp is not None else None,
+        "seconds": seconds, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
 
 def call(path, payload=None):
@@ -37,17 +67,34 @@ def call(path, payload=None):
         if attempt and payload is not None:
             REQUESTS += 1
             if REQUESTS > MAX_REQUESTS: sys.exit(f"Потолок запросов {MAX_REQUESTS} превышен, стоп")
+        t0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
-                return json.load(r)
+                resp = json.load(r)
+            if payload is not None: log_attempt(payload, "ok", resp, round(time.time() - t0, 1))
+            return resp
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")[:300].replace(KEY, "***")
+            if payload is not None: log_attempt(payload, f"http_{e.code}", None, round(time.time() - t0, 1))
             if e.code in (429, 500, 502, 503) and attempt < 2:
                 time.sleep(5 * (attempt + 1)); continue
+            flush_attempts()
             sys.exit(f"HTTP {e.code} {path}: {body}")
         except Exception as e:
-            if attempt == 2: sys.exit(f"{path}: {type(e).__name__}")
+            if payload is not None: log_attempt(payload, type(e).__name__, None, round(time.time() - t0, 1))
+            if attempt == 2:
+                flush_attempts()
+                sys.exit(f"{path}: {type(e).__name__}")
             time.sleep(5)
+
+
+def flush_attempts():
+    """Журнал попыток пишется и при аварийном выходе: брак и обрывы тоже стоят денег."""
+    try:
+        os.makedirs(OUT, exist_ok=True)
+        json.dump(ATTEMPTS, open(f"{OUT}/attempts.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    except OSError:
+        pass
 
 
 def newest(ids, pattern):
@@ -112,12 +159,14 @@ def judge(judge_model, text):
              "посторонние слова на других языках. Ответ только JSON: "
              '{"errors":[{"type":"...","quote":"...","severity":"minor|major"}]}. '
              "Не придумывай ошибок: нет ошибок, значит пустой список.")
+    STAGE["stage"] = "judge"
     r = call("/chat/completions", {"model": judge_model, "temperature": 0,
         "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": text}]})
     raw = r["choices"][0]["message"]["content"]
     m = re.search(r"\{.*\}", raw, re.S)
-    try: return json.loads(m.group(0)).get("errors", [])
-    except Exception: return [{"type": "judge_parse_failed", "quote": "", "severity": "major"}]
+    try: errs = json.loads(m.group(0)).get("errors", [])
+    except Exception: errs = [{"type": "judge_parse_failed", "quote": "", "severity": "major"}]
+    return errs, usage_of(r)
 
 
 def main():
@@ -137,27 +186,39 @@ def main():
     for fam, mid in chosen.items():
         if only and fam != only: continue
         if not mid: continue
-        price = find_price(by_id[mid])
         for title, kw, asset in TOPICS:
+            first = len(ATTEMPTS)
+            STAGE.update(stage="author", model=mid, topic=title)
             t0 = time.time()
             r = call("/chat/completions", {"model": mid, "temperature": 0.5, "messages": writer_messages(title, kw, asset)})
             text = r["choices"][0]["message"]["content"]
-            u = r.get("usage", {})
             ptitle, issues = rule_checks(text, kw)
-            errs = judge(judge_model, text) if judge_model else []
-            toks = u.get("completion_tokens") or max(1, len(text) // 3)
-            cost = None
+            errs, _ = judge(judge_model, text) if judge_model else ([], None)
+            u = usage_of(r)
+            est = max(1, len(text) // 3)
+            toks = u["completion_tokens"] if u and u["completion_tokens"] else est  # для плотности ошибок; к цене не относится
             unit = os.environ.get("PRICE_UNIT", "")  # единицу цены роутера подтверждаем по models.json: per_token или per_1m; иначе стоимость «нет данных»
-            if price["in"] is not None and price["out"] is not None and unit in ("per_token", "per_1m"):
-                div = 1 if unit == "per_token" else 1e6
-                cost = (u.get("prompt_tokens", 0) * price["in"] + toks * price["out"]) / div
+            mine = ATTEMPTS[first:]
+            stages = {}
+            for st in ("author", "judge"):
+                rows = [x for x in mine if x["stage"] == st]
+                stages[st] = sum_known([stage_cost(x["usage"], find_price(by_id[x["model"]]) if x["model"] in by_id else None, unit) for x in rows]) if rows else (0.0 if st == "judge" and not judge_model else None)
+            cost = sum_known(list(stages.values()))
             major = sum(1 for e in errs if e.get("severity") == "major")
-            results.append({"family": fam, "model": mid, "topic": title, "title": ptitle,
-                "completion_tokens": toks, "prompt_tokens": u.get("prompt_tokens"), "seconds": round(time.time() - t0, 1),
+            accepted = None if not judge_model else (not issues and major == 0 and len(errs) * 1000 / toks <= 3)
+            reasons = [] if accepted in (True, None) else (["правила: " + i for i in issues] + [f"существенных ошибок языка: {major}"] * (major > 0) + ["плотность ошибок выше 3 на 1000 токенов"] * (len(errs) * 1000 / toks > 3))
+            results.append({"family": fam, "model": mid, "price_snapshot": {**find_price(by_id[mid]), "unit": unit or None, "date": time.strftime("%Y-%m-%d", time.gmtime())},
+                "topic": title, "title": ptitle,
+                "completion_tokens": u["completion_tokens"] if u else None, "prompt_tokens": u["prompt_tokens"] if u else None,
+                "completion_tokens_estimate": est, "usage_confirmed": u is not None,
+                "attempts": len(mine), "attempts_without_usage": sum(1 for x in mine if x["usage"] is None),
+                "seconds": round(time.time() - t0, 1),
                 "rule_issues": issues, "language_errors": errs, "errors_per_1000_tokens": round(len(errs) * 1000 / toks, 2) if judge_model else None,
-                "major_errors": major, "cost": cost, "accepted": None if not judge_model else (not issues and major == 0 and len(errs) * 1000 / toks <= 3)})
+                "major_errors": major, "cost_author": stages["author"], "cost_judge": stages["judge"], "cost": cost,
+                "accepted": accepted, "reject_reasons": reasons})
             open(f"{OUT}/{fam}-{len(results)}.md", "w", encoding="utf-8").write(text)
             print(fam, title[:30], "errs", len(errs), "rules", len(issues), flush=True)
+    flush_attempts()
     json.dump({"judge": judge_model, "chosen": chosen, "prices": {f: find_price(by_id[m]) for f, m in chosen.items() if m},
                "results": results}, open(f"{OUT}/results.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     lines = ["| Модель | Статей принято | Ошибок на 1000 токенов (среднее) | Цена 3 статей | Цена принятой |", "|---|---|---|---|---|"]
@@ -168,8 +229,7 @@ def main():
         acc = sum(bool(x["accepted"]) for x in rs)
         avg = None if nj else sum(x["errors_per_1000_tokens"] for x in rs) / len(rs)
         rules = sum(len(x["rule_issues"]) for x in rs)
-        costs = [x["cost"] for x in rs]
-        tot = None if None in costs else sum(costs)
+        tot = sum_known([x["cost"] for x in rs])  # все попытки, оба этапа, принятые и забракованные
         per = "нет данных" if (tot is None or nj) else (f"{tot/acc:.4f}" if acc else "нет принятых")
         lines.append(f"| {chosen[fam]} | {'нет данных (ревью вручную)' if nj else f'{acc}/{len(rs)}'} | {'нет данных' if nj else f'{avg:.2f}'} (замечаний правил: {rules}) | {'нет данных' if tot is None else f'{tot:.4f}'} | {per} |")
     open(f"{OUT}/report.md", "w", encoding="utf-8").write("\n".join(lines) + "\n")

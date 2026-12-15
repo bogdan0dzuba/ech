@@ -1,5 +1,6 @@
 import type { Connection, Me } from "./api/types";
 import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
+import { webmasterHostName } from "./domain/url";
 
 /** unknown: сервер этого не сообщает. Такой шаг не считается ни сделанным, ни оставшимся. */
 export type StepState = "done" | "todo" | "attention" | "unknown" | "skipped" | "not_offered";
@@ -85,7 +86,7 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     { id: "login", title: me.user.yandex_login ? "Вход через Яндекс ID" : me.user.email ? "Вход по почте" : "Вход", state: "done", note: `Вы вошли как ${loginName(me)}` },
     { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
     { id: "metrika", title: "Яндекс Метрика", optional: true, ...skipIfTodo("metrika", bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`)) },
-    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", bySite(Boolean(site?.webmaster_host_id), "Сайт выбран")) },
+    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран")) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     { id: "access", title: "Доступ к сайту для публикации", state: "unknown", note: site?.engine === "wordpress" ? "Пароль приложения WordPress: статус и проверка на шаге «Доступ»" : "Инструкция под ваш движок сайта. Кабинет не видит, выдан ли доступ" },

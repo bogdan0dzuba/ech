@@ -5,7 +5,7 @@ import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { CONTACT_URL } from "../config";
-import { checkSiteUrl } from "../domain/url";
+import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { errorText, sourceErrorText } from "../errors";
 import { WebmasterVerify } from "./WebmasterVerify";
@@ -165,7 +165,7 @@ export default function Connect() {
           <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
             <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
             <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : "не подключена"}</li>
-            <li>Вебмастер: {me.site?.webmaster_host_id ? "сайт выбран" : "не подключен"}</li>
+            <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? (webmasterHostName(me.site.webmaster_host_id) ?? "сайт выбран") : "не подключен"}</li>
             {googleVisible(me) && <GoogleLines me={me} />}
           </ul>
         </section>
@@ -589,7 +589,7 @@ function ConnectWizard() {
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
               <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена"}</li>
-              <li>Вебмастер: {me.site?.webmaster_host_id ? "сайт выбран" : skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен"}</li>
+              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? (webmasterHostName(me.site.webmaster_host_id) ?? "сайт выбран") : skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен"}</li>
               {showGoogle && <GoogleLines me={me} />}
             </ul>
             <div className="row">

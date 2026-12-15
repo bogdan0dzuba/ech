@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkSiteUrl } from './url';
+import { checkSiteUrl, webmasterHostName } from './url';
 
 describe('checkSiteUrl', () => {
   it.each(['company.ru', 'https://company.ru/', 'http://www.company.ru/uslugi', 'сайт.рф', 'xn--80aswg.xn--p1ai', 'Shop.Example.com.'])('accepts %s', (v) => {
@@ -35,5 +35,20 @@ describe('checkSiteUrl', () => {
     const r = checkSiteUrl(v);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toBe(reason);
+  });
+});
+
+
+describe('webmasterHostName: адрес сайта Вебмастера для клиента', () => {
+  it('читает идентификатор Яндекса', () => {
+    expect(webmasterHostName('https:lida-ai.ru:443')).toBe('lida-ai.ru');
+    expect(webmasterHostName('https:WWW.Example.ru:443')).toBe('www.example.ru');
+    expect(webmasterHostName('http:example.ru:80')).toBe('http://example.ru');
+    expect(webmasterHostName('https:example.ru:8443')).toBe('example.ru:8443');
+  });
+  it('нечитаемое или пустое не выдумывает', () => {
+    for (const bad of [null, undefined, '', 'example.ru', 'ftp:example.ru:21', 'https:example.ru', 'https::443', 'https:example.ru:0', 'https:example.ru:99999']) {
+      expect(webmasterHostName(bad as string | null | undefined)).toBeNull();
+    }
   });
 });

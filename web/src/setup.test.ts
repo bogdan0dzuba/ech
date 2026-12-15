@@ -26,6 +26,11 @@ describe("шаги запуска", () => {
     expect(get(me, "metrika").state).toBe("done");
     expect(get(me, "webmaster").state).toBe("done");
   });
+  it("шаг Вебмастера называет выбранный сайт (Issue #507)", () => {
+    const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "https:a.ru:443" } };
+    expect(get(me, "webmaster").note).toBe("a.ru");
+    expect(get({ ...me, site: { ...me.site, webmaster_host_id: "h" } }, "webmaster").note).toBe("Сайт выбран");
+  });
   it("ошибка подключения требует действия и не выдает шаг за готовый", () => {
     const me = { ...base, connections: [{ provider: "yandex" as const, status: "error" as const, scopes: [], updated_at: null }], site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
     expect(get(me, "metrika").state).toBe("attention");

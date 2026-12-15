@@ -147,9 +147,9 @@ health() {  # печатает первую найденную проблему;
   local ds=/opt/echo/bin/deploy-switch dsout
   [[ -f $ds && ! -L $ds && -s $ds && -x $ds && "$(head -n 1 "$ds")" == '#!/bin/bash' && "$(stat -c '%u:%a' "$ds")" == 0:755 ]] && /bin/bash -n "$ds" 2>/dev/null \
     || { echo "deploy-switch отсутствует, пуст, не исполняемый, не bash, не проходит bash -n или владелец не root, права не 755"; return 1; }
-  dsout=$(timeout 120 runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) && grep -q '^current=' <<< "$dsout" && grep -q '^previous=' <<< "$dsout" \
+  dsout=$(timeout --kill-after=10 120 runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) && grep -q '^current=' <<< "$dsout" && grep -q '^previous=' <<< "$dsout" \
     || { echo "deploy-switch status не проходит от echo-deploy"; return 1; }
-  if timeout 120 runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then echo "deploy-switch принял неизвестную команду"; return 1; fi
+  if timeout --kill-after=10 120 runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then echo "deploy-switch принял неизвестную команду"; return 1; fi
   # сам канал обновлений: команда echo-ctl и проверка подписи после обновления должны работать (приемка 1, Б3)
   timeout 60 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl sysupdate-status >/dev/null 2>&1 || { echo "канал обновлений сломан: echo-ctl sysupdate-status не проходит"; return 1; }
   # echo-backup (Issue #18) работает от root по таймеру: испорченный файл не должен остаться после обновления

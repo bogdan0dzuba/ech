@@ -167,6 +167,10 @@ def parse_url(url):
     host = (parts.hostname or '').rstrip('.').lower()
     if not host:
         raise ProbeError('bad_url', 'В адресе нет имени сайта')
+    if len(host) > 253 or any(len(label) > 63 for label in host.split('.')):
+        # до кодирования: кодек idna считает punycode за время, квадратичное по числу разных символов метки (метка из 2000
+        # знаков стоит около 0,6 с); метка длиннее 63 знаков недопустима и после кодирования (приемка 7bfddd6)
+        raise ProbeError('bad_url', 'Недопустимое имя сайта')
     try:
         host = host.encode('idna').decode('ascii')
     except UnicodeError:
@@ -1000,7 +1004,7 @@ def _loc_values(low):
             start = pos + 1
         else:
             gt = low.find('>', pos, pos + MAX_LOC_TAG)
-            if gt < 0:
+            if gt < 0 or low.find('<', pos, gt) >= 0:  # тег не закрыт или внутри него открылся другой: следующий разбираем сам
                 yield None
                 continue
             start = gt + 1

@@ -1127,6 +1127,31 @@ class BlogTests(ProbeCase):
         self.assertNotIn('Секрет', repr(self.discover()))
 
 
+class HostLengthTests(unittest.TestCase):
+    """parse_url: длинные метки отбрасываются до кодирования idna (оно квадратично по числу разных символов)."""
+
+    def test_huge_unicode_label_is_rejected_fast(self):
+        label = ''.join(chr(0x4e00 + i) for i in range(2000))
+        for url in ('http://%s.site.test/' % label, 'http://site.test.%s/' % label, 'http://%s/' % ('a' * 64 + '.test')):
+            started = time.perf_counter()
+            with self.assertRaises(sp.ProbeError) as raised:
+                sp.parse_url(url)
+            self.assertEqual(raised.exception.code, 'bad_url', url[:40])
+            self.assertLess(time.perf_counter() - started, 0.05, url[:40])
+
+    def test_normal_and_longest_valid_hosts_still_parse(self):
+        self.assertEqual(sp.parse_url('http://окна.рф/')[1], 'xn--80atjc.xn--p1ai')
+        label = 'a' * 63
+        self.assertEqual(sp.parse_url('http://%s.test/' % label)[1], label + '.test')
+
+    def test_blog_links_with_huge_labels_do_not_cost_time(self):
+        label = ''.join(chr(0x4e00 + i) for i in range(2000))
+        body = ''.join('<a href="http://%s.site.test/blog%d/">x</a>' % (label, i) for i in range(30))
+        started = time.perf_counter()
+        sp.find_blog_link(body, 'http://site.test/', {'site.test'})
+        self.assertLess(time.perf_counter() - started, 1.0)
+
+
 class SitemapParserTests(unittest.TestCase):
     """find_blog_in_sitemap: линейный разбор без регулярных выражений (Issue #496). Времена с запасом (< 1 с на 2 МБ):
     регулярка с вложенными квантификаторами на таких входах держала бы поток и GIL минутами и часами."""
@@ -1184,6 +1209,25 @@ class SitemapParserTests(unittest.TestCase):
         # прочитанные записи после непрочитанной все равно ищутся, а найденный блог важнее
         got, seen = self.run_find('<loc>%s</loc><loc>http://site.test/blog/</loc>' % too_long)
         self.assertEqual((got, seen), ('http://site.test/blog/', True))
+
+    def test_unclosed_open_tag_does_not_swallow_the_next_entry(self):
+        got, seen = self.run_find('<loc a <loc>http://site.test/blog/</loc>')
+        self.assertEqual((got, seen), ('http://site.test/blog/', True))
+
+    def test_value_limit_boundary(self):
+        """Значение до MAX_LOC - 1 знаков читается (адрес длиннее MAX_URL потом отбрасывает parse_url), длиннее дает None."""
+        fits, too_long = 'a' * (sp.MAX_LOC - 1), 'a' * sp.MAX_LOC
+        self.assertEqual(list(sp._loc_values('<loc>%s</loc>' % fits)), [fits])
+        self.assertEqual(list(sp._loc_values('<loc>%s</loc>' % too_long)), [None])
+
+    def test_long_scans_are_bounded_on_cdata_and_wide_text(self):
+        size = 2 * 1024 * 1024
+        cases = {'CDATA подряд без закрытия': '<loc><![CDATA[' * (size // 14),
+                 'широкие символы': '<loc>\U0001f600' * (size // 6), 'i с точкой': '<loc>\u0130' * (size // 6)}
+        for name, text in cases.items():
+            started = time.perf_counter()
+            self.run_find(text)
+            self.assertLess(time.perf_counter() - started, 1.0, name)
 
     def test_closing_tags_and_foreign_text_are_not_values(self):
         for text in ('</loc>http://site.test/blog/', 'loc>http://site.test/blog/', '<xloc>http://site.test/blog/</xloc>',

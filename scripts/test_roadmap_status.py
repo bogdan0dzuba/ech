@@ -176,6 +176,49 @@ class Compute(unittest.TestCase):
         self.assertEqual(res["milestones"]["first"]["agent_days"], 1)
 
 
+class Scenarios(unittest.TestCase):
+    def test_critical_path_counted_per_scenario(self):
+        d = data(item("C", size=1), item("M", size=0.5, depends=["C"], scenario="manual"),
+                 item("W", size=3, depends=["C"], scenario="auto"),
+                 item("E", size=1, depends=["M", "W"]))
+        m = R.compute(d, snap())["milestones"]["first"]["scenarios"]
+        self.assertEqual(m["manual"]["critical"], ["C", "M", "E"])
+        self.assertEqual(m["auto"]["critical"], ["C", "W", "E"])
+        self.assertEqual((m["manual"]["critical_days"], m["auto"]["critical_days"]), (2.5, 5))
+
+    def test_manual_reachable_when_auto_branch_not_done(self):
+        d = data(item("W", size=3, scenario="auto"), item("M", size=1, kind="ci", prs=[1], scenario="manual"),
+                 item("E", depends=["M"]))
+        m = R.compute(d, snap(prs={"1": merged("m")}))["milestones"]["first"]["scenarios"]
+        self.assertEqual(m["manual"]["critical"], ["E"])
+        self.assertNotIn("W", m["manual"]["critical"])
+
+    def test_unknown_scenario_rejected(self):
+        d = data(item("A", scenario="xyz"))
+        self.assertTrue(any("scenario" in e for e in R.validate(d)))
+
+    def test_repository_map_manual_scenario_reachable_without_wordpress(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        res = R.compute(d, snap())
+        sc = res["milestones"]["first"]["scenarios"]
+        wp = {"B7.4", "B7.6", "B13.6", "B12.7"}
+        self.assertFalse(wp & set(sc["manual"]["critical"]))
+        self.assertIn("B12.6", sc["manual"]["critical"])
+        self.assertIn("B12.7", sc["auto"]["critical"])
+        by = {i["id"]: i for i in R.all_items(d)}
+        self.assertIn("B7.5", by["B12.6"]["depends"])
+        self.assertNotIn("B7.4", by["B12.3"]["depends"])
+        self.assertIn("B12.4", by["B12.5"]["depends"])
+
+    def test_b12_4_precedes_b12_5_in_every_scenario_path(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        sc = R.compute(d, snap())["milestones"]["first"]["scenarios"]
+        for name in ("manual", "auto"):
+            crit = sc[name]["critical"]
+            if "B12.5" in crit and "B12.4" in crit:
+                self.assertLess(crit.index("B12.4"), crit.index("B12.5"))
+
+
 class Render(unittest.TestCase):
     def test_render_cleans_text_from_github(self):
         d = data(item("A", title="Ёлка | `код` <b> @owner [x](y)"))

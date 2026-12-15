@@ -577,7 +577,7 @@ def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):
 
 
 def test_support_mode_does_not_see_google_numbers(web, db, gw, monkeypatch):
-    """Поддержка видит у Google только статус и причину: числа, период и дату видит клиент (решение 111)."""
+    """Поддержка видит у Google только статус и причину: числа, период и дату видит клиент (решение 110)."""
     from fastapi.testclient import TestClient
 
     from echo_api.main import app

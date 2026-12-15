@@ -72,6 +72,7 @@ IndexNow: участие Яндекса в протоколе на страни�
 | Секрет | Где лежит | Кто и как задает |
 |---|---|---|
 | `YANDEX_CLIENT_ID`, `YANDEX_CLIENT_SECRET` (приложение Echo AI на oauth.yandex.ru) | файл на сервере `~echo-deploy/.config/echo-ai/secrets.env`, права 600, подключается в systemd (`EnvironmentFile`) | записаны на сервер 09.12.2026 через workflow «Интеграции» (решение 30); не подключены к службе API |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (приложение Echo AI в Google Cloud, вход клиента в Google) | тот же файл; `echo-ctl sync-env` копирует их в `/etc/echo/api.env` для службы API | доставка кода готова (Refs #336), на сервер не записаны: нужны `Интеграции` → `install-secrets`, выкат `sysupdate` и `sync-env` (выполняет координатор «Выкатов») |
 | `PSI_API_KEY` (Google Cloud, только PageSpeed API) | тот же файл | записан на сервер 09.12.2026, проверка HTTP 200 (STATUS.md) |
 | Ключ Search API | тот же файл | защищенное размещение для ограниченного пилота, если доступ будет настроен |
 | Токены Яндекса клиента (access, refresh) | таблица `connection` в PostgreSQL, зашифрованы ключом вне базы и репозитория (ARCHITECTURE.md, раздел «Данные») | после подключения аналитики уже вошедшим клиентом; реализация и отзыв не завершены |

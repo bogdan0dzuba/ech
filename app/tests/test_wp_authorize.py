@@ -635,6 +635,18 @@ def test_issued_password_revoked_when_check_raises(web, db, gw, wp, monkeypatch)
     assert wp.deleted == [UUID]
 
 
+def test_issued_password_revoked_when_previous_lookup_fails(web, db, gw, wp, monkeypatch):
+    """Сбой чтения прежнего доступа (базы) до сохранения тоже отзывает только что выданный пароль."""
+    owner_with_site(web)
+    state = begin(web)
+
+    def boom(db_, client_id):
+        raise RuntimeError("сбой базы")
+    monkeypatch.setattr(wpc, "_previous", boom)
+    assert result_of(grant(web, state)) == "failed"
+    assert wp.deleted == [UUID]
+
+
 def test_issued_password_revoked_when_storage_or_unexpected_failure(web, db, gw, wp, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     owner_with_site(web)

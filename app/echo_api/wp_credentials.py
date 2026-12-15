@@ -331,8 +331,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
         if result.problem not in NO_REVOKE:
             drop()
         raise ConnectError(result.problem)
-    old = _previous(db, client_id) if issued else None
     try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
+        old = _previous(db, client_id) if issued else None  # сбой базы здесь тоже отзывает выданный пароль (drop)
         row = save(db, client_id, user_id, url, username, password, result)
     except SiteChanged:
         drop()

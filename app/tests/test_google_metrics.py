@@ -1,4 +1,4 @@
-"""Числа Google в «Здоровье сайта» (Issue #335, решение 109): сборщик google_metrics и ответ GET /api/site/health.
+"""Числа Google в «Здоровье сайта» (Issue #335, решение 111): сборщик google_metrics и ответ GET /api/site/health.
 Google не вызывается: gateway и API подменены. Яндекс-источники записываются синтетическими числами."""
 import logging
 from datetime import timedelta
@@ -576,8 +576,8 @@ def test_migration_constraint_matches_model_and_chain_is_single_head():
     import pathlib
 
     versions = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions"
-    path = next(versions.glob("0043_site_metric_google.py"))
-    spec = importlib.util.spec_from_file_location("m0043", path)
+    path = next(versions.glob("0042_site_metric_google.py"))
+    spec = importlib.util.spec_from_file_location("m0042", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     model = next(c for c in SiteMetric.__table__.constraints if getattr(c, "name", None) == "ck_site_metric_source")
@@ -585,7 +585,7 @@ def test_migration_constraint_matches_model_and_chain_is_single_head():
     for key in sh.SOURCES:
         assert "'%s'" % key in mod.NEW
     assert all("'%s'" % key not in mod.OLD for key in sh.GOOGLE_KEYS)
-    assert (mod.revision, mod.down_revision) == ("0043", "0040")
+    assert (mod.revision, mod.down_revision) == ("0042", "0041")
 
 
 def test_token_text_never_reaches_logs_or_error_codes(genv, web, db, gw, ggw, api, caplog):

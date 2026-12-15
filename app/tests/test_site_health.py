@@ -577,7 +577,7 @@ def test_support_mode_reads_clients_health_read_only(web, db, gw, monkeypatch):
 
 
 def test_support_mode_does_not_see_google_numbers(web, db, gw, monkeypatch):
-    """Поддержка видит у Google только статус и причину: числа, период и дату видит клиент (решение 109)."""
+    """Поддержка видит у Google только статус и причину: числа, период и дату видит клиент (решение 111)."""
     from fastapi.testclient import TestClient
 
     from echo_api.main import app
@@ -604,6 +604,18 @@ def test_support_mode_does_not_see_google_numbers(web, db, gw, monkeypatch):
         "no_data", "support_hidden", [], None, None)
     assert {i["key"]: i["value"] for i in seen["search"]["items"]} == SEARCH  # Яндекс как раньше
     assert "900" not in json.dumps(seen["google_search"])
+    # «Google не вернул строк» и дата проверки тоже видны только клиенту
+    sh.record_error(db, pid, "google_traffic", "111", "no_rows")
+    db.execute(text("UPDATE site SET ga4_property_id = '111'"))
+    db.execute(text("UPDATE connection SET scopes = scopes || ' https://www.googleapis.com/auth/analytics.readonly' "
+                    "WHERE provider = 'google'"))
+    db.commit()
+    own = {s["key"]: s for s in petr.get("/api/site/health").json()["sources"]}
+    assert (own["google_traffic"]["reason"], bool(own["google_traffic"]["note"])) == ("google_no_rows", True)
+    seen = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}
+    t = seen["google_traffic"]
+    assert (t["status"], t["reason"], t["note"], t["observed_at"], t["items"]) == (
+        "no_data", "support_hidden", None, None, [])
 
 
 # ---- замечания приемок PR 276 (Issue #289) ------------------------------------------------------------------

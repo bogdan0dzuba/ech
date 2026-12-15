@@ -21,7 +21,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import audit_crawl, audit_service, site_health, site_plan, site_probe
+from echo_api import audit_crawl, audit_service, site_edit, site_health, site_plan, site_probe
 from echo_api.database import session_factory
 from echo_api.models import Site, SitePlan
 from echo_api.yandex_api import host_of
@@ -206,7 +206,7 @@ def view(db: Session, client_id) -> dict:
     out["running"] = bool(row.running and fresh)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
-    out["plan"] = row.result
+    out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)
     out["outdated"] = bool(row.result is not None and site is not None and row.site_url != site.url)
     if row.finished_at is not None and site is not None and row.site_url == site.url and not out["running"]:
         left = db.scalar(select(func.extract("epoch", SitePlan.finished_at + text("interval '%d seconds'" % PLAN_INTERVAL)

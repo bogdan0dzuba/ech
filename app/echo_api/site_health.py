@@ -541,11 +541,12 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
 
 def hide_google_numbers(source: dict) -> dict:
     """Режим «поддержка»: у источников Google числа, период и дата убираются (остаются статус и причина). Данные
-    Search Console и GA4 видит только клиент. Прочие источники возвращаются как есть."""
+    Search Console и GA4 и факт «Google не вернул строк» с датой проверки видит только клиент. Прочие источники
+    возвращаются как есть."""
     if source.get("key") not in GOOGLE_KEYS:
         return source
     out = dict(source, items=[], period=None, observed_at=None, note=None)
-    if source.get("items"):  # числа были: объясняем, почему их нет на экране
+    if source.get("items") or source.get("reason") == "google_no_rows":  # числа или факт проверки: скрыты, объясняем
         out.update(status="no_data", reason="support_hidden")
     return out
 

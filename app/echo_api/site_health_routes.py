@@ -17,6 +17,6 @@ router = APIRouter(prefix="/api/site")
 def get_site_health(cur: Current = Depends(current), db: Session = Depends(get_db)):
     body = site_health.build(db, cur.client.id)
     if cur.support is not None:
-        # режим «поддержка»: данных Google админ не видит (решение 109), только статус и причину
+        # режим «поддержка»: данных Google админ не видит (решение 111), только статус и причину
         body["sources"] = [site_health.hide_google_numbers(s) for s in body["sources"]]
     return body

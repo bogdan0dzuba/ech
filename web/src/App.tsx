@@ -14,6 +14,7 @@ import Login from "./screens/Login";
 import Notify from "./screens/Notify";
 import Settings from "./screens/Settings";
 import SiteHealth from "./screens/SiteHealth";
+import SiteEdit from "./screens/SiteEdit";
 import SitePlan from "./screens/SitePlan";
 import { LoadingBlock, ToastHost } from "./ui/kit";
 
@@ -37,6 +38,7 @@ export default function App() {
             <Route path="brief" element={<Brief />} />
             <Route path="health" element={<SiteHealth />} />
             <Route path="plan" element={<SitePlan />} />
+            <Route path="edit" element={<SiteEdit />} />
             <Route path="notifications" element={<Notify />} />
             <Route path="guides/:id" element={<Guide />} />
             <Route path="settings" element={<Settings />} />

@@ -1,0 +1,771 @@
+"""Сборщик Вебмастера клиента (Issue #36, решение 93): отправка Sitemap, индексация, диагностика, сигнал 14 дней.
+
+Яндекс подменен (FakeWm), сайты клиентов подменены (fetch), живых вызовов нет. Форматы ответов Яндекса не проверены
+на живом аккаунте: формы, которые собирает код, описаны в yandex_api.py и в тестах test_webmaster_sitemap_api.py."""
+import hashlib
+import logging
+import threading
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, TOKEN, sign_in
+from notify_support import make_published
+from sqlalchemy import select, text
+
+from echo_api import connections as conn_svc
+from echo_api import site_probe
+from echo_api import webmaster_collect as wc
+from echo_api import webmaster_sitemap as sm
+from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
+from echo_api.main import app
+from echo_api.models import AuditLog, Client, Connection, Site, SiteMetric, WmSync, now
+from echo_api.yandex_api import ApiError
+
+H = {"Origin": ORIGIN}
+HOST = "https:example.ru:443"
+SITE = "https://example.ru"
+SM_URL = SITE + "/sitemap.xml"
+VERIFY = "login:info metrika:read webmaster:hostinfo webmaster:verify"
+
+
+# ---- подмены ---------------------------------------------------------------------------------------------------
+
+
+class FakeWm:
+    """Поддельный YandexApi: записывает (метод, токен, хост) каждого вызова; исход задается заранее."""
+
+    def __init__(self):
+        self.calls = []
+        self.fail = {}  # метод -> ApiError или список ApiError (по очереди)
+        self.summary = {"searchable_pages": 40, "excluded_pages": 3}
+        self.listing = {"urls": [], "total": 0, "complete": True}
+        self.shows, self.clicks, self.pos = 100.0, 7.0, 4.5
+        self.history_days = None  # None: все дни окна; список строк: только они
+        self.diag = {"FATAL": 0, "CRITICAL": 1, "POSSIBLE_PROBLEM": 2, "RECOMMENDATION": 3, "checked": 9}
+
+    def _hit(self, name, token, host, extra=()):
+        self.calls.append((name, token, host) + tuple(extra))
+        err = self.fail.get(name)
+        if isinstance(err, list):
+            err = err.pop(0) if err else None
+        if err is not None:
+            raise err
+
+    def names(self, token=None):
+        return [c[0] for c in self.calls if token is None or c[1] == token]
+
+    def webmaster_summary(self, token, host_id):
+        self._hit("summary", token, host_id)
+        return dict(self.summary)
+
+    def webmaster_in_search_urls(self, token, host_id):
+        self._hit("in_search", token, host_id)
+        return dict(self.listing)
+
+    def webmaster_search_history(self, token, host_id, date_from, date_to):
+        self._hit("history", token, host_id, (date_from, date_to))
+        days = self.history_days
+        if days is None:
+            days = [(date_from + timedelta(days=i)).isoformat() for i in range((date_to - date_from).days + 1)]
+        return {"TOTAL_SHOWS": {d: self.shows for d in days} if days else {},
+                "TOTAL_CLICKS": {d: self.clicks for d in days},
+                "AVG_SHOW_POSITION": {d: self.pos for d in days}}
+
+    def webmaster_diagnostics(self, token, host_id):
+        self._hit("diagnostics", token, host_id)
+        return dict(self.diag)
+
+    def webmaster_submit_sitemap(self, token, host_id, sitemap_url):
+        self._hit("submit", token, host_id, (sitemap_url,))
+        return {"sitemap_id": "abc", "already_added": False}
+
+
+def resp(url, status=200, body=b"", headers=(), truncated=False):
+    return site_probe.Response(url, status, [(k.lower(), v) for k, v in headers], body, truncated, [], 1)
+
+
+def urlset(*paths, host=SITE):
+    items = "".join("<url><loc>%s%s</loc><lastmod>2026-12-01</lastmod></url>" % (host, p) for p in paths)
+    return ('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">%s</urlset>' % items
+            ).encode()
+
+
+class FakeSite:
+    """fetch(url, limit): страницы сайта клиента по таблице; нет страницы = 404."""
+
+    def __init__(self, pages=None):
+        self.pages = {SM_URL: resp(SM_URL, body=urlset("/", "/a", "/b"))} if pages is None else pages
+        self.calls = []
+
+    def __call__(self, url, limit):
+        self.calls.append(url)
+        got = self.pages.get(url)
+        if isinstance(got, Exception):
+            raise got
+        return got or resp(url, 404)
+
+
+def setup_client(web, db, gw, scope=None, wm_state="VERIFIED", host=HOST, token=None):
+    """Клиент с подключением Яндекса, сайтом и подтвержденным сайтом Вебмастера. Возвращает (client_id, token)."""
+    sign_in(web)
+    conn = db.scalar(select(Connection))
+    cid = conn.client_id
+    db.add(Site(client_id=cid, url=SITE, engine="wordpress", webmaster_host_id=host, wm_state=wm_state,
+                wm_checked_at=now()))
+    if scope:
+        conn.scopes = scope
+    db.commit()
+    token = token or TOKEN
+    if token != TOKEN:
+        conn_svc.save_tokens(db, cid, conn.created_by, conn.provider_uid, y.Tokens(token, "R", 9999999999, None))
+        if scope:
+            db.execute(text("UPDATE connection SET scopes = :s WHERE client_id = :c"), {"s": scope, "c": cid})
+            db.commit()
+    return cid, token
+
+
+def collect(gw, api, fetch=None, clock=None, **kw):
+    return wc.run(session_factory(), gw, api, fetch=fetch or FakeSite(), clock=clock, **kw)
+
+
+def metric(db, cid, source):
+    db.expire_all()
+    return db.get(SiteMetric, (cid, source))
+
+
+def state(db, cid):
+    db.expire_all()
+    return db.get(WmSync, cid)
+
+
+def journal(db, cid, action):
+    db.expire_all()
+    return list(db.scalars(select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == action)))
+
+
+# ---- сбор источников -------------------------------------------------------------------------------------------
+
+
+def test_collects_all_sources_with_period_attempt_and_subject(web, db, gw):
+    cid, token = setup_client(web, db, gw)
+    api = FakeWm()
+    api.listing = {"urls": [], "total": 0, "complete": True}
+    before = now()
+    counts = collect(gw, api)
+    assert counts["indexing_ok"] == counts["search_ok"] == counts["diagnostics_ok"] == 1 and counts["error"] == 0
+    idx, search, diag = (metric(db, cid, s) for s in ("indexing", "search", "diagnostics"))
+    for row in (idx, search, diag):
+        assert row.status == "ok" and row.subject == "https:example.ru:443" and row.attempted_at >= before
+        assert row.attempted_at <= row.fetched_at  # attempted_at: начало прогона, не момент записи
+    # публикаций нет: «опубликовано» это честный 0 нашей базы, «в поиске» и «давно не в поиске» нет данных
+    assert idx.data == {"articles_published": 0, "articles_in_search": None, "articles_not_in_search_14d": None,
+                        "pages_in_search": 40}
+    # период обязателен с обоими краями: 28 дней, последний за три дня до сегодня
+    assert search.period_from is not None and search.period_to is not None
+    assert (search.period_to - search.period_from).days == 27
+    assert search.period_to.date() == (before - timedelta(days=3)).date()
+    assert search.data == {"impressions": 2800, "clicks": 196, "avg_position": 4.5}
+    assert diag.data == {"problems_fatal": 0, "problems_critical": 1, "problems_possible": 2,
+                         "problems_recommendation": 3}
+    assert api.names() == ["summary", "history", "diagnostics"]  # без статей выборку страниц не просим
+    assert all(c[1] == token and c[2] == HOST for c in api.calls)
+
+
+def test_no_data_is_not_zero(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.history_days = []  # Яндекс ответил без дней
+    api.diag = {"FATAL": 0, "CRITICAL": 0, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 0}
+    api.summary = {"searchable_pages": None, "excluded_pages": None}
+    counts = collect(gw, api)
+    assert counts["search_empty"] == 1 and counts["diagnostics_empty"] == 1
+    assert metric(db, cid, "search") is None and metric(db, cid, "diagnostics") is None  # строки нет: «нет данных»
+    idx = metric(db, cid, "indexing")  # сводка без числа страниц: None, а не 0
+    assert idx.data["pages_in_search"] is None and idx.data["articles_published"] == 0
+    body = web.get("/api/site/health").json()
+    by = {s["key"]: s for s in body["sources"]}
+    assert by["search"]["status"] == "no_data" and by["search"]["items"] == []
+
+
+def test_clicks_or_position_missing_stay_none(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.history_days = None
+    original = api.webmaster_search_history
+
+    def partial(token, host_id, a, b):
+        out = original(token, host_id, a, b)
+        out["TOTAL_CLICKS"] = None
+        out["AVG_SHOW_POSITION"] = {}
+        return out
+
+    api.webmaster_search_history = partial
+    collect(gw, api)
+    assert metric(db, cid, "search").data == {"impressions": 2800, "clicks": None, "avg_position": None}
+
+
+def test_signal_14_days_counts_only_old_articles_missing_from_search(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    client = db.get(Client, cid)
+    t = now()
+    make_published(db, client, "Старая в поиске", t - timedelta(days=30), SITE + "/a")
+    make_published(db, client, "Старая не в поиске", t - timedelta(days=20), SITE + "/b/")
+    make_published(db, client, "Свежая не в поиске", t - timedelta(days=5), SITE + "/c")
+    make_published(db, client, "Другой сайт", t - timedelta(days=40), "https://blog.example.ru/x")
+    api = FakeWm()
+    api.listing = {"urls": ["https://example.ru/a/", SITE + "/zzz"], "total": 2, "complete": True}
+    collect(gw, api)
+    idx = metric(db, cid, "indexing")
+    assert idx.data == {"articles_published": 3, "articles_in_search": 1, "articles_not_in_search_14d": 1,
+                        "pages_in_search": 40}  # страница чужого поддомена в счет не входит; слэш на конце не важен
+    assert len(journal(db, cid, "webmaster.not_in_search")) == 1
+    health = web.get("/api/site/health").json()
+    src = next(s for s in health["sources"] if s["key"] == "indexing")
+    assert src["status"] == "ok" and "14" in src["note"]
+    collect(gw, api, force=True)  # то же число: второго сигнала нет
+    assert len(journal(db, cid, "webmaster.not_in_search")) == 1
+
+
+def test_incomplete_listing_gives_no_data_for_search_presence(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    make_published(db, db.get(Client, cid), "Старая", now() - timedelta(days=30), SITE + "/a")
+    api = FakeWm()
+    api.listing = {"urls": [SITE + "/x"], "total": 5000, "complete": False}  # выборка: отсутствие ничего не доказывает
+    collect(gw, api)
+    data = metric(db, cid, "indexing").data
+    assert data["articles_published"] == 1 and data["articles_in_search"] is None
+    assert data["articles_not_in_search_14d"] is None
+    assert not journal(db, cid, "webmaster.not_in_search")
+
+
+def test_summary_behind_listing_drops_pages_number(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    make_published(db, db.get(Client, cid), "Статья", now() - timedelta(days=30), SITE + "/a")
+    api = FakeWm()
+    api.summary = {"searchable_pages": 0, "excluded_pages": 0}
+    api.listing = {"urls": [SITE + "/a"], "total": 1, "complete": True}
+    counts = collect(gw, api)
+    data = metric(db, cid, "indexing").data
+    assert data["articles_in_search"] == 1 and data["pages_in_search"] is None
+    assert counts["indexing_pages_inconsistent"] == 1
+
+
+def test_one_source_failing_does_not_hide_others(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    collect(gw, api)
+    old = metric(db, cid, "diagnostics").data
+    api.fail["diagnostics"] = ApiError("unavailable")
+    api.diag = {"FATAL": 9, "CRITICAL": 9, "POSSIBLE_PROBLEM": 9, "RECOMMENDATION": 9, "checked": 9}
+    counts = collect(gw, api, force=True)
+    assert counts["diagnostics_yandex_unavailable"] == 1 and counts["indexing_ok"] == 1 and counts["search_ok"] == 1
+    diag = metric(db, cid, "diagnostics")
+    assert diag.status == "error" and diag.error == "yandex_unavailable" and diag.data == old  # прежние числа остались
+    assert metric(db, cid, "search").status == "ok"
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}
+    assert health["diagnostics"]["status"] == "error" and health["diagnostics"]["reason"] == "yandex_unavailable"
+    assert health["diagnostics"]["items"][0]["value"] == 0  # прежние числа показаны с датой
+    assert health["search"]["status"] == "ok"
+
+
+def test_unexpected_bug_in_one_source_is_contained(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = RuntimeError("boom: token SECRET")
+    counts = collect(gw, api)
+    assert counts["error"] == 1 and counts["search_ok"] == 1 and counts["diagnostics_ok"] == 1
+    row = metric(db, cid, "indexing")
+    assert row.status == "error" and row.error == "error"  # в базе код, а не текст исключения
+    assert "SECRET" not in repr(row.__dict__)
+
+
+def test_error_codes_are_from_closed_list(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    cases = (("forbidden", "forbidden"), ("host_not_found", "not_found"), ("bad_response", "bad_response"),
+             ("whatever", "error"))
+    for api_code, stored in cases:
+        api = FakeWm()
+        api.fail["diagnostics"] = ApiError(api_code)
+        collect(gw, api, force=True)
+        assert metric(db, cid, "diagnostics").error == stored
+
+
+def test_rejected_numbers_become_bad_response_not_a_write(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.clicks = 1000.0  # кликов больше показов: проверка каталога отвергает
+    counts = collect(gw, api)
+    assert counts["search_rejected"] == 1 and metric(db, cid, "search").error == "bad_response"
+    assert metric(db, cid, "search").data is None
+
+
+def test_recent_attempt_is_skipped_unless_forced(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    collect(gw, api)
+    n = len(api.calls)
+    counts = collect(gw, api)
+    assert counts["recent"] == 3 and len(api.calls) == n
+    collect(gw, api, force=True)
+    assert len(api.calls) == 2 * n
+
+
+def test_older_run_does_not_overwrite_newer_row(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    collect(gw, api)
+    stamp = metric(db, cid, "diagnostics").attempted_at
+    api.diag = {"FATAL": 5, "CRITICAL": 5, "POSSIBLE_PROBLEM": 5, "RECOMMENDATION": 5, "checked": 9}
+    counts = collect(gw, api, clock=lambda: stamp - timedelta(hours=1), force=True)
+    assert counts["diagnostics_older"] == 1
+    assert metric(db, cid, "diagnostics").data["problems_fatal"] == 0  # более старый прогон новый не затер
+
+
+def test_attempted_at_is_run_start(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    start = now() - timedelta(minutes=2)
+    collect(gw, FakeWm(), clock=lambda: start)
+    for source in wc.SOURCES:
+        assert metric(db, cid, source).attempted_at == start
+
+
+def test_rows_are_committed_for_other_sessions(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    with session_factory()() as other:  # другая сессия видит записанное: прогон не оставил незавершенную транзакцию
+        assert other.scalar(select(SiteMetric.status).where(SiteMetric.client_id == cid,
+                                                           SiteMetric.source == "indexing")) == "ok"
+
+
+# ---- блокировка и 429 ------------------------------------------------------------------------------------------
+
+
+def test_second_run_for_same_client_and_source_is_not_started(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    key = "echo:wm:%s:diagnostics" % cid
+    engine = session_factory().kw["bind"]
+    with engine.connect() as other:
+        assert other.scalar(text("SELECT pg_try_advisory_lock(hashtextextended(:k, 0))"), {"k": key})
+        other.commit()
+        try:
+            api = FakeWm()
+            counts = collect(gw, api)
+        finally:
+            other.execute(text("SELECT pg_advisory_unlock(hashtextextended(:k, 0))"), {"k": key})
+            other.commit()
+    assert counts["busy"] == 1 and "diagnostics" not in api.names()  # занятая пара пропущена, остальные идут
+    assert metric(db, cid, "diagnostics") is None and metric(db, cid, "search").status == "ok"
+    assert collect(gw, api, force=True)["busy"] == 0  # блокировка снята: дальше работает
+
+
+def test_concurrent_runs_of_one_client_write_once(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    gate, entered = threading.Event(), threading.Event()
+    api = FakeWm()
+    inner = api.webmaster_diagnostics
+
+    def slow(token, host_id):
+        entered.set()
+        assert gate.wait(10)
+        return inner(token, host_id)
+
+    api.webmaster_diagnostics = slow
+    result = {}
+    t = threading.Thread(target=lambda: result.update(first=collect(gw, api)))
+    t.start()
+    assert entered.wait(10)
+    second_api = FakeWm()
+    second = collect(gw, second_api)  # идет, пока первый держит блокировку diagnostics
+    gate.set()
+    t.join(10)
+    assert second["busy"] == 1 and "diagnostics" not in second_api.names()
+    assert result["first"]["diagnostics_ok"] == 1
+
+
+def test_rate_limit_stops_client_and_waits(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("rate_limited", 600)
+    t0 = now() - timedelta(hours=2)
+    counts = collect(gw, api, clock=lambda: t0)
+    assert counts["stopped_rate_limited"] == 1 and api.names() == ["summary"]  # остальные вызовы клиента не шли
+    row = state(db, cid)
+    assert row.retry_after_at == t0 + timedelta(seconds=600)
+    assert metric(db, cid, "indexing").error == "rate_limited"
+    assert metric(db, cid, "search") is None  # не затронут
+    # пока ждем: ни одного вызова Яндекса и ни одной отправки карты, даже с --force
+    api2 = FakeWm()
+    c2 = collect(gw, api2, clock=lambda: t0 + timedelta(seconds=599), force=True)
+    assert api2.calls == [] and c2["rate_limit_wait"] == 1
+    # срок вышел: работаем дальше
+    c3 = collect(gw, api2, clock=lambda: t0 + timedelta(seconds=601), force=True)
+    assert c3["rate_limit_wait"] == 0 and c3["search_ok"] == 1 and "submit" in api2.names()
+
+
+def test_rate_limit_without_wait_uses_minimum(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["diagnostics"] = ApiError("rate_limited")  # срока нет: не меньше минуты
+    t0 = now()
+    collect(gw, api, clock=lambda: t0)
+    assert state(db, cid).retry_after_at >= t0 + timedelta(seconds=wc.MIN_WAIT - 1)
+
+
+def test_rejected_token_stops_client_and_leaves_connection_status(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("token_rejected")
+    counts = collect(gw, api)
+    assert counts["stopped_token_rejected"] == 1 and api.names() == ["summary"]
+    assert metric(db, cid, "indexing").error == "token_rejected"
+    db.expire_all()
+    assert db.scalar(select(Connection.status)) == "active"  # статус решает ежедневная проверка, не сборщик
+
+
+# ---- кого собираем ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kw", [{"wm_state": "NONE"}, {"wm_state": None}, {"host": "https:other.ru:443"},
+                                {"host": None}])
+def test_skips_unverified_mismatched_or_unselected_sites(web, db, gw, kw):
+    setup_client(web, db, gw, **kw)
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert api.calls == [] and counts["clients"] == 0
+    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 0
+
+
+def test_skips_revoked_and_needs_action_connection(web, db, gw):
+    setup_client(web, db, gw)
+    for status in ("revoked", "needs_action"):
+        db.execute(text("UPDATE connection SET status = :s"), {"s": status})
+        db.commit()
+        api = FakeWm()
+        collect(gw, api)
+        assert api.calls == []
+
+
+def test_tokens_come_only_from_own_connection(web, db, gw):
+    cid_a, token_a = setup_client(web, db, gw, token="TOKEN-AAAA")
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    cid_b = other.get("/api/me").json()["client"]["id"]
+    conn_b = db.scalar(select(Connection).where(Connection.client_id == cid_b))
+    db.add(Site(client_id=cid_b, url="https://shop.ru", engine="wordpress", webmaster_host_id="https:shop.ru:443",
+                wm_state="VERIFIED", wm_checked_at=now()))
+    db.commit()
+    tokens_b = y.Tokens("TOKEN-BBBB", "R", 9999999999, None)
+    conn_svc.save_tokens(db, cid_b, conn_b.created_by, conn_b.provider_uid, tokens_b)
+    api = FakeWm()
+    api.fail["summary"] = [None, ApiError("token_rejected")]  # первый клиент проходит, у второго отказ
+    site = FakeSite({SITE + "/sitemap.xml": resp(SITE + "/sitemap.xml", body=urlset("/"))})
+    counts = collect(gw, api, fetch=site)
+    assert counts["stopped_token_rejected"] == 1
+    by_token = {}
+    for name, token, host, *_ in api.calls:
+        by_token.setdefault(token, []).append((name, host))
+    # чужой токен и чужой сайт не смешаны; у второго клиента после отказа вызовов больше нет
+    assert set(by_token) == {"TOKEN-AAAA", "TOKEN-BBBB"}
+    assert {h for _, h in by_token["TOKEN-AAAA"]} == {HOST}
+    assert by_token["TOKEN-BBBB"] == [("summary", "https:shop.ru:443")]
+    mine = {m.source: m for m in db.scalars(select(SiteMetric).where(SiteMetric.client_id == cid_a))}
+    assert {k: v.status for k, v in mine.items()} == {"indexing": "ok", "search": "ok", "diagnostics": "ok"}
+    theirs = {m.source: m for m in db.scalars(select(SiteMetric).where(SiteMetric.client_id == cid_b))}
+    assert {k: (v.status, v.error) for k, v in theirs.items()} == {"indexing": ("error", "token_rejected")}
+    assert all(m.subject == "https:example.ru:443" for m in mine.values())
+    assert all(m.subject == "https:shop.ru:443" for m in theirs.values())
+
+
+def test_only_selected_client_is_collected(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    assert collect(gw, api, only_slug="no-such-client")["clients"] == 0 and api.calls == []
+    slug = db.scalar(select(Client.slug).where(Client.id == cid))
+    assert collect(gw, api, only_slug=slug)["clients"] == 1
+
+
+# ---- карта сайта -----------------------------------------------------------------------------------------------
+
+
+def test_sitemap_without_write_permission_is_read_but_not_submitted(web, db, gw):
+    cid, _ = setup_client(web, db, gw)  # права только hostinfo: записи в аккаунт клиента нет
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert "submit" not in api.names() and counts["sitemap_permission_missing"] == 1
+    row = state(db, cid)
+    assert row.read_status == "ok" and row.sitemap_urls == 3 and row.sitemap_url == SM_URL
+    assert row.submit_status == "permission_missing" and row.attempted_at is None  # попыткой не считается
+    assert not journal(db, cid, "webmaster.sitemap_submit")
+    sm_src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert sm_src["status"] == "no_data" and sm_src["reason"] == "sitemap_permission_missing"
+    assert {i["key"]: i["value"] for i in sm_src["items"]}["sitemap_urls"] == 3
+
+
+def test_sitemap_submitted_once_then_only_on_change(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    site = FakeSite()
+    t0 = now() - timedelta(days=3)
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    submits = [c for c in api.calls if c[0] == "submit"]
+    assert len(submits) == 1 and submits[0][3] == SM_URL and submits[0][2] == HOST
+    row = state(db, cid)
+    assert row.submit_status == "ok" and row.submit_hash == row.sitemap_hash and row.attempted_at == t0
+    entry = journal(db, cid, "webmaster.sitemap_submit")
+    assert len(entry) == 1 and entry[0].actor_role == "system"
+    assert entry[0].detail == {"result": "ok", "reason": "first", "urls": 3}
+    # дальше: сколько ни запускай, карта не менялась и по таймеру не уходит
+    for days in (2, 1, 0):
+        counts = collect(gw, api, fetch=site, clock=lambda d=days: now() - timedelta(days=d), force=True)
+        assert counts["sitemap_unchanged"] == 1
+    assert len([c for c in api.calls if c[0] == "submit"]) == 1
+    # карта изменилась, но с прошлой попытки нет суток: ждем
+    site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/a", "/b", "/c"))
+    soon = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=23), force=True)
+    assert soon["sitemap_daily_limit"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 1
+    # прошли сутки: уходит ровно один раз
+    later = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)
+    assert later["sitemap_submit_ok"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 2
+    assert journal(db, cid, "webmaster.sitemap_submit")[-1].detail["reason"] == "changed"
+    again = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=50), force=True)
+    assert again["sitemap_unchanged"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 2
+
+
+def test_sitemap_order_and_lastmod_do_not_count_as_change(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site = FakeWm(), FakeSite()
+    t0 = now() - timedelta(days=3)
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    body = urlset("/b", "/", "/a").replace(b"2026-12-01", b"2026-12-14")
+    site.pages[SM_URL] = resp(SM_URL, body=body)
+    counts = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=2), force=True)
+    assert counts["sitemap_unchanged"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 1
+
+
+def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site = FakeWm(), FakeSite()
+    api.fail["submit"] = [ApiError("forbidden"), ApiError("unavailable")]
+    t0 = now() - timedelta(days=5)
+    c1 = collect(gw, api, fetch=site, clock=lambda: t0)
+    assert c1["sitemap_submit_forbidden"] == 1
+    assert state(db, cid).submit_status == "forbidden" and state(db, cid).submit_hash is None
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert src["status"] == "error" and src["reason"] == "forbidden"
+    c2 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=2), force=True)
+    assert c2["sitemap_daily_limit"] == 1 and api.names().count("submit") == 1  # в тот же день не повторяем
+    c3 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)
+    assert c3["sitemap_submit_yandex_unavailable"] == 1 and api.names().count("submit") == 2
+    assert journal(db, cid, "webmaster.sitemap_submit")[-1].detail["reason"] == "retry"
+    c4 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=50), force=True)
+    assert c4["sitemap_submit_ok"] == 1 and state(db, cid).submit_status == "ok"
+    c5 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=80), force=True)
+    assert c5["sitemap_unchanged"] == 1 and api.names().count("submit") == 3
+
+
+def test_submit_429_waits_and_does_not_retry_same_run(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    api.fail["submit"] = ApiError("rate_limited", 900)
+    t0 = now() - timedelta(days=2)
+    counts = collect(gw, api, clock=lambda: t0)
+    assert counts["stopped_rate_limited"] == 1 and api.names().count("submit") == 1
+    row = state(db, cid)
+    assert row.submit_status == "rate_limited" and row.retry_after_at == t0 + timedelta(seconds=900)
+    api.fail.clear()
+    waiting = collect(gw, api, clock=lambda: t0 + timedelta(seconds=100), force=True)
+    assert waiting["rate_limit_wait"] == 1 and api.names().count("submit") == 1
+    after = collect(gw, api, clock=lambda: t0 + timedelta(hours=25), force=True)
+    assert after["sitemap_submit_ok"] == 1
+
+
+def test_crash_after_claim_is_treated_as_unknown_and_retried_after_a_day(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    t0 = now() - timedelta(days=4)
+    with session_factory()() as s:
+        sm.ensure(s, cid, "https:example.ru:443")
+        row = s.get(WmSync, cid)
+        found = sm.Sitemap(SM_URL, 3, "d" * 64)
+        sm.note_read(s, row, found, t0)
+        assert sm.claim(s, cid, t0)  # попытка занята, процесс «упал» до записи исхода
+    assert state(db, cid).submit_status == "unknown"
+    same_day = collect(gw, api, clock=lambda: t0 + timedelta(hours=1), force=True)
+    assert "submit" not in api.names() and same_day["sitemap_daily_limit"] == 1
+    collect(gw, api, clock=lambda: t0 + timedelta(hours=26), force=True)
+    assert api.names().count("submit") == 1
+
+
+def test_claim_is_enforced_by_database(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    t0 = now()
+    with session_factory()() as s:
+        sm.ensure(s, cid, "https:example.ru:443")
+        assert sm.claim(s, cid, t0) is True
+        assert sm.claim(s, cid, t0 + timedelta(hours=23)) is False  # второй прогон в тот же день отказан базой
+        assert sm.claim(s, cid, t0 + timedelta(hours=24)) is True
+
+
+def test_other_sitemap_address_is_a_new_sitemap(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site = FakeWm(), FakeSite()
+    t0 = now() - timedelta(days=3)
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    site.pages = {SITE + "/robots.txt": resp(SITE + "/robots.txt", body=b"Sitemap: https://example.ru/map.xml\n"),
+                  SITE + "/map.xml": resp(SITE + "/map.xml", body=urlset("/", "/a", "/b"))}
+    counts = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=1), force=True)
+    assert counts["sitemap_submit_ok"] == 1  # другая карта: свой суточный предел
+    assert [c[3] for c in api.calls if c[0] == "submit"] == [SM_URL, SITE + "/map.xml"]
+
+
+def test_host_change_resets_sitemap_state(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site = FakeWm(), FakeSite()
+    collect(gw, api, fetch=site, clock=lambda: now() - timedelta(days=3))
+    db.execute(text("UPDATE site SET webmaster_host_id = 'https:www.example.ru:443'"))
+    db.commit()
+    site.pages = {"https://www.example.ru/sitemap.xml": resp("x", body=urlset("/", host="https://www.example.ru"))}
+    collect(gw, api, fetch=site, force=True)
+    row = state(db, cid)
+    assert row.host_id == "https:www.example.ru:443" and row.submit_status == "ok"
+    assert [c[2] for c in api.calls if c[0] == "submit"] == [HOST, "https:www.example.ru:443"]
+
+
+def test_sitemap_read_failures_are_visible_and_not_submitted(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    cases = [
+        ({}, "not_found", "action_required", "sitemap_not_found"),
+        ({SM_URL: resp(SM_URL, body=b"\x1f\x8b\x08gzip")}, "unreadable", "error", "sitemap_unreadable"),
+        ({SM_URL: resp(SM_URL, body=b"<urlset>", truncated=True)}, "unreadable", "error", "sitemap_unreadable"),
+        ({SM_URL: resp(SM_URL, body=urlset())}, "empty", "action_required", "sitemap_empty"),
+        ({SM_URL: site_probe.ProbeError("timeout", "x")}, "site_unreachable", "error", "site_unreachable"),
+        ({SM_URL: resp(SM_URL, status=503)}, "site_unreachable", "error", "site_unreachable"),
+        ({SM_URL: resp(SM_URL, body=b"<html>no</html>")}, "not_found", "action_required", "sitemap_not_found"),
+    ]
+    for pages, read, status, reason in cases:
+        api = FakeWm()
+        collect(gw, api, fetch=FakeSite(pages), force=True)
+        assert "submit" not in api.names()
+        assert state(db, cid).read_status == read, (pages, read)
+        src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+        assert (src["status"], src["reason"]) == (status, reason), (pages, src)
+        assert not any(i["value"] == 0 for i in src["items"])
+
+
+def test_failed_read_keeps_previous_good_numbers_with_their_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    site = FakeSite()
+    collect(gw, FakeWm(), fetch=site)
+    first = state(db, cid)
+    read_at, urls = first.read_at, first.sitemap_urls
+    site.pages = {}
+    collect(gw, FakeWm(), fetch=site, force=True)
+    row = state(db, cid)
+    assert row.read_status == "not_found" and row.read_at == read_at and row.sitemap_urls == urls
+
+
+def test_sitemap_index_and_robots_are_read_same_host_only(web, db, gw):
+    index = ('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+             "<sitemap><loc>https://example.ru/s1.xml</loc></sitemap>"
+             "<sitemap><loc>https://evil.example/s2.xml</loc></sitemap></sitemapindex>").encode()
+    robots = b"User-agent: *\nSitemap: https://evil.example/x.xml\nSitemap: https://example.ru/index.xml\n"
+    pages = {SITE + "/robots.txt": resp("r", body=robots, headers=[("content-type", "text/plain")]),
+             SITE + "/index.xml": resp("i", body=index), SITE + "/s1.xml": resp("s", body=urlset("/a", "/b"))}
+    fetch = FakeSite(pages)
+    found = sm.read(SITE, fetch)
+    assert found.url == SITE + "/index.xml" and found.count == 2
+    assert not any("evil" in c for c in fetch.calls)  # чужой хост не запрашивался
+    pages[SITE + "/s1.xml"] = resp("s", status=500)
+    with pytest.raises(sm.SitemapError) as e:  # часть карты не прочитана: хеш по остальному был бы ложным
+        sm.read(SITE, fetch)
+    assert e.value.code == "unreadable"
+
+
+def test_sitemap_digest_ignores_order_duplicates_and_entities():
+    a = FakeSite({SM_URL: resp("x", body=urlset("/x", "/y", "/x"))})
+    b = FakeSite({SM_URL: resp("x", body=urlset("/y", "/x"))})
+    assert sm.read(SITE, a) == sm.read(SITE, b)
+    c = FakeSite({SM_URL: resp("x", body=b"<urlset><url><loc>https://example.ru/q?a=1&amp;b=2</loc></url></urlset>")})
+    d = FakeSite({SM_URL: resp("x", body=b"<urlset><url><loc>https://example.ru/q?a=1&b=2</loc></url></urlset>")})
+    assert sm.read(SITE, c).digest == sm.read(SITE, d).digest
+
+
+def test_real_fetcher_is_pinned_to_the_client_host(monkeypatch):
+    seen = []
+
+    class Spy(site_probe.Fetcher):
+        def get(self, url, limit, follow=True, request_headers=None):
+            seen.append(self.allowed_hosts)
+            raise site_probe.ProbeError("connection", "x")
+
+    monkeypatch.setattr(site_probe, "Fetcher", Spy)
+    with pytest.raises(sm.SitemapError) as e:
+        sm.read(SITE)
+    assert e.value.code == "site_unreachable" and set(seen) == {frozenset({"example.ru"})}
+
+
+# ---- «Здоровье сайта» после сбора ------------------------------------------------------------------------------
+
+
+def test_health_shows_collected_data_and_new_sources(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    make_published(db, db.get(Client, cid), "Старая", now() - timedelta(days=30), SITE + "/a")
+    api = FakeWm()
+    api.listing = {"urls": [], "total": 0, "complete": True}
+    collect(gw, api)
+    body = web.get("/api/site/health").json()
+    keys = [s["key"] for s in body["sources"]]
+    assert keys == ["probe", "connection", "webmaster", "sitemap", "indexing", "search", "diagnostics", "goals",
+                    "speed"]
+    by = {s["key"]: s for s in body["sources"]}
+    assert by["sitemap"]["status"] == "ok" and by["sitemap"]["origin"] == "Яндекс Вебмастер"
+    assert by["indexing"]["items"][2]["value"] == 1 and by["indexing"]["note"]
+    assert by["search"]["period"]["from"] and by["search"]["period"]["to"]
+    assert [i["value"] for i in by["diagnostics"]["items"]] == [0, 1, 2, 3]
+    assert by["goals"]["status"] == "no_data"  # Метрику этот сборщик не трогает
+
+
+def test_other_client_does_not_see_numbers(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    other_id = other.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=other_id, url=SITE, engine="wordpress", webmaster_host_id=HOST))
+    db.commit()
+    by = {s["key"]: s for s in other.get("/api/site/health").json()["sources"]}
+    for key in ("indexing", "search", "diagnostics", "sitemap"):
+        assert by[key]["items"] == [] and by[key]["status"] == "no_data"
+
+
+# ---- секреты ---------------------------------------------------------------------------------------------------
+
+
+def test_tokens_never_reach_logs_counts_or_tables(web, db, gw, caplog):
+    cid, token = setup_client(web, db, gw, scope=VERIFY, token="TOKEN-SECRET-9X")
+    api = FakeWm()
+    api.fail["diagnostics"] = RuntimeError("TOKEN-SECRET-9X in message")
+    with caplog.at_level(logging.DEBUG):
+        counts = collect(gw, api)
+    dump = " ".join(caplog.messages) + repr(dict(counts))
+    dump += repr([(m.data, m.error, m.subject) for m in db.scalars(select(SiteMetric))])
+    dump += repr([(a.action, a.detail, a.object_id) for a in db.scalars(select(AuditLog))])
+    dump += repr([w.__dict__ for w in db.scalars(select(WmSync))])
+    assert "TOKEN-SECRET-9X" not in dump and "SECRET" not in dump.replace("SECRET-ACCESS", "")
+
+
+def test_url_key_normalizes_host_path_and_encoding():
+    encoded = "https://example.ru/%D0%A1%D1%82%D1%80%D0%B0%D0%BD%D0%B8%D1%86%D0%B0"
+    assert wc.url_key("https://www.Example.ru/Страница/") == wc.url_key(encoded)
+    assert wc.url_key("https://example.ru/") == ("example.ru", "/")
+    assert wc.url_key("https://example.ru/a?x=1") != wc.url_key("https://example.ru/a")
+
+
+def test_digest_is_sha256_of_sorted_urls():
+    found = sm.read(SITE, FakeSite({SM_URL: resp("x", body=urlset("/b", "/a"))}))
+    want = hashlib.sha256("\n".join([SITE + "/a", SITE + "/b"]).encode()).hexdigest()
+    assert found.digest == want and found.count == 2

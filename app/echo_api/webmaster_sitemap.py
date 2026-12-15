@@ -1,0 +1,249 @@
+"""Карта сайта клиента для Яндекс Вебмастера (Issue #36, решение 93): чтение, решение «отправлять ли», состояние.
+
+Чтение: обычный публичный GET сайта клиента через site_probe.Fetcher (только публичные адреса, только имя сайта
+Вебмастера клиента, редиректы на чужие имена запрещены, лимиты размера и времени). Сначала `Sitemap:` из robots.txt
+(тот же сайт), затем /sitemap.xml; индекс карт читается до MAX_CHILDREN вложенных карт. XML-парсера нет (как в
+audit_crawl): линейный разбор тегов loc. Сжатая (gzip), обрезанная по размеру и пустая карта не читаются как данные.
+
+Что «карта изменилась»: хеш отсортированного списка адресов (не тела: дата изменения и порядок не важны). Решение об
+отправке (decide): только если карту еще не отправляли, она изменилась или прошлая отправка кончилась ошибкой или
+неизвестным исходом, и прошло не меньше суток с прошлой попытки на эту карту; по таймеру без причины не отправляется.
+Попытка занимается условным UPDATE до вызова Яндекса (claim), поэтому «не чаще раза в сутки» держит база, а не
+память процесса. Состояние в таблице wm_sync (по клиенту); токенов и ответов Яндекса там нет.
+"""
+import hashlib
+import html
+import urllib.parse
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy import or_, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from echo_api import site_probe
+from echo_api.audit_crawl import iter_locs
+from echo_api.models import WmSync, now
+from echo_api.site_probe import ProbeError
+
+SUBMIT_INTERVAL = timedelta(hours=24)  # одна попытка отправки на карту в сутки
+MAX_CHILDREN = 10  # вложенных карт индекса за чтение
+MAX_URLS = 50_000  # адресов за чтение (предел карты по протоколу)
+MAX_SITEMAP_CANDIDATES = 3  # адресов карт из robots.txt
+READ_FAILS = ("not_found", "empty", "unreadable", "site_unreachable")
+
+
+class SitemapError(Exception):
+    """Карту прочитать не удалось. code из READ_FAILS."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Sitemap:
+    url: str  # адрес карты, которую отправляем (корневая: индекс или список адресов)
+    count: int  # сколько разных адресов страниц в ней
+    digest: str  # sha256 отсортированного списка адресов
+
+
+def default_fetch(host: str):
+    """fetch(url, limit) -> Response для одного сайта. Новый Fetcher на каждый запрос: общий срок Fetcher рассчитан на
+    один запрос, а карта и ее вложения читаются несколькими."""
+
+    def fetch(url, limit):
+        return site_probe.Fetcher(allowed_hosts=frozenset({host})).get(url, limit)
+
+    return fetch
+
+
+def _same_host(url: str, host: str) -> bool:
+    try:
+        return site_probe.parse_url(url)[1] == host
+    except ProbeError:
+        return False
+
+
+def _is_sitemap_xml(text: str) -> str | None:
+    lowered = text[:200_000].lower()
+    if "<sitemapindex" in lowered or ":sitemapindex" in lowered:
+        return "index"
+    if "<urlset" in lowered or ":urlset" in lowered:
+        return "urlset"
+    return None
+
+
+def _locs(text: str) -> list[str]:
+    out = []
+    for value in iter_locs(text, MAX_URLS):
+        value = html.unescape(value).strip()
+        if value.lower().startswith(("http://", "https://")):
+            out.append(value)
+    return out
+
+
+def read(origin: str, fetch=None) -> Sitemap:
+    """Прочитать карту сайта клиента. origin: https://имя (из идентификатора сайта Вебмастера, не из ввода клиента).
+    Бросает SitemapError."""
+    try:
+        host = site_probe.parse_url(origin)[1]
+    except ProbeError:
+        raise SitemapError("site_unreachable") from None
+    fetch = fetch or default_fetch(host)
+    candidates = []
+    try:
+        robots = fetch(origin + "/robots.txt", site_probe.LIMIT_ROBOTS)
+        kind = (robots.header("content-type") or [""])[0].lower()
+        if robots.status == 200 and "html" not in kind:
+            for value in site_probe.parse_robots(robots.text)["sitemaps"][:MAX_SITEMAP_CANDIDATES]:
+                address = urllib.parse.urljoin(origin + "/", value)
+                if _same_host(address, host) and address not in candidates:
+                    candidates.append(address)
+    except ProbeError:
+        pass  # robots.txt не открылся: остается /sitemap.xml, сбой сайта увидим на нем
+    fallback = origin + "/sitemap.xml"
+    if fallback not in candidates:
+        candidates.append(fallback)
+    unreachable = unreadable = False
+    for address in candidates:
+        try:
+            found = _read_one(fetch, address, host)
+        except ProbeError:
+            unreachable = True
+            continue
+        except SitemapError as e:
+            if e.code == "unreadable":
+                unreadable = True
+            elif e.code == "empty":
+                raise
+            continue
+        if found is not None:
+            return found
+    if unreadable:
+        raise SitemapError("unreadable")
+    raise SitemapError("site_unreachable" if unreachable else "not_found")
+
+
+def _read_one(fetch, address: str, host: str) -> Sitemap | None:
+    """None: по этому адресу карты нет (404, 410, не карта). ProbeError: сайт не ответил."""
+    response = fetch(address, site_probe.LIMIT_SITEMAP)
+    if response.status in (404, 410):
+        return None
+    if response.status >= 500:
+        raise ProbeError("site_error", "сайт ответил ошибкой")
+    if response.status != 200:
+        return None
+    if response.body[:2] == b"\x1f\x8b" or response.truncated:
+        raise SitemapError("unreadable")  # сжатая или не поместилась в предел: по куску хеш не считаем
+    text = response.text
+    kind = _is_sitemap_xml(text)
+    if kind is None:
+        return None
+    urls: set[str] = set()
+    if kind == "urlset":
+        urls.update(_locs(text))
+    else:
+        for child in [c for c in _locs(text) if _same_host(c, host)][:MAX_CHILDREN]:
+            part = fetch(child, site_probe.LIMIT_SITEMAP)
+            if part.status != 200 or part.body[:2] == b"\x1f\x8b" or part.truncated:
+                raise SitemapError("unreadable")  # часть карты не прочитана: хеш по остальному был бы ложным
+            if _is_sitemap_xml(part.text) != "urlset":
+                raise SitemapError("unreadable")
+            urls.update(_locs(part.text))
+            if len(urls) >= MAX_URLS:
+                break
+    if not urls:
+        raise SitemapError("empty")
+    digest = hashlib.sha256("\n".join(sorted(urls)).encode()).hexdigest()
+    return Sitemap(url=address, count=len(urls), digest=digest)
+
+
+# ---------------------------------------------------------------- состояние и решение
+
+def ensure(db: Session, client_id, host_id: str) -> WmSync:
+    """Строка состояния клиента. Сайт Вебмастера сменился: прежнее чтение и отправка к новому не относятся
+    (пауза после 429 остается: она про токен клиента). Фиксирует сессию."""
+    db.execute(insert(WmSync).values(client_id=client_id, host_id=host_id, updated_at=now()).on_conflict_do_nothing())
+    row = db.get(WmSync, client_id, populate_existing=True)
+    if row.host_id != host_id:
+        reset(row)
+        row.host_id = host_id
+    db.commit()
+    return row
+
+
+def reset(row: WmSync) -> None:
+    row.sitemap_url = row.sitemap_hash = row.sitemap_urls = row.read_status = row.read_at = None
+    row.submit_status = row.submit_hash = row.submitted_at = row.attempted_at = None
+    row.updated_at = now()
+
+
+def note_read(db: Session, row: WmSync, found: Sitemap, at: datetime) -> None:
+    """Карта прочитана. Другой адрес карты: это другая карта, прежняя отправка к ней не относится."""
+    if row.sitemap_url != found.url:
+        row.submit_status = row.submit_hash = row.submitted_at = row.attempted_at = None
+    row.sitemap_url, row.sitemap_hash, row.sitemap_urls = found.url, found.digest, found.count
+    row.read_status, row.read_at, row.updated_at = "ok", at, now()
+    db.commit()
+
+
+def note_read_failed(db: Session, row: WmSync, code: str) -> None:
+    """Карту не прочитали: прежние адрес, хеш и дата удачного чтения остаются (дата данных, не попытки)."""
+    row.read_status = code if code in READ_FAILS else "unreadable"
+    row.updated_at = now()
+    db.commit()
+
+
+def decide(row: WmSync, found: Sitemap, at: datetime) -> tuple[str, str]:
+    """('submit' | 'skip', причина). Причины отправки: first (еще не отправляли), changed (карта изменилась), retry
+    (прошлая попытка кончилась ошибкой или неизвестно чем). Причины пропуска: unchanged, rate_limit_wait,
+    daily_limit."""
+    if row.retry_after_at is not None and at < row.retry_after_at:
+        return "skip", "rate_limit_wait"
+    if row.submit_status == "ok" and row.submit_hash == found.digest:
+        return "skip", "unchanged"
+    if row.submit_status not in (None, "ok", "permission_missing"):
+        why = "retry"
+    elif row.submit_hash is None:
+        why = "first"
+    else:
+        why = "changed"
+    if row.attempted_at is not None and at - row.attempted_at < SUBMIT_INTERVAL:
+        return "skip", "daily_limit"
+    return "submit", why
+
+
+def mark_permission_missing(db: Session, row: WmSync) -> None:
+    """Права на запись нет: не пытались, отправка не считается попыткой (суточный предел не тратится)."""
+    row.submit_status = "permission_missing"
+    row.updated_at = now()
+    db.commit()
+
+
+def claim(db: Session, client_id, at: datetime) -> bool:
+    """Занять попытку отправки до вызова Яндекса: условный UPDATE по базе, а не по объекту в памяти. Исход пока
+    неизвестен (unknown): если процесс упадет после вызова, следующая попытка пойдет как retry, но не раньше суток."""
+    result = db.execute(
+        update(WmSync)
+        .where(WmSync.client_id == client_id,
+               or_(WmSync.attempted_at.is_(None), WmSync.attempted_at <= at - SUBMIT_INTERVAL))
+        .values(attempted_at=at, submit_status="unknown", updated_at=now())
+    )
+    db.commit()
+    return result.rowcount == 1
+
+
+def finish(db: Session, client_id, status: str, digest: str | None = None, at: datetime | None = None) -> None:
+    """Итог попытки: ok (digest принят Яндексом) или код сбоя. Только строка, занятая claim."""
+    values = {"submit_status": status, "updated_at": now()}
+    if status == "ok":
+        values.update(submit_hash=digest, submitted_at=at or now())
+    db.execute(update(WmSync).where(WmSync.client_id == client_id).values(**values))
+
+
+def hold(db: Session, client_id, seconds: int, at: datetime) -> None:
+    """Яндекс ответил 429: до этого времени к нему по клиенту не обращаемся."""
+    db.execute(update(WmSync).where(WmSync.client_id == client_id)
+               .values(retry_after_at=at + timedelta(seconds=max(1, seconds)), updated_at=now()))
+    db.commit()

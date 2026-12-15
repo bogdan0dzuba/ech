@@ -1,0 +1,294 @@
+"""Вебмастер: вызовы YandexApi для Sitemap, индексации и диагностики (Issue #36). Яндекс подменен на уровне запросов:
+проверяются пути, методы, тела, ограничение адресов и разбор ответов. Форматы ответов не проверены на живом аккаунте."""
+import json
+import threading
+from datetime import UTC, date, datetime, timedelta
+from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from echo_api.yandex_api import ApiError, YandexApi, _http_call, _retry_after
+
+HOST = "https:example.ru:443"
+BASE = "https://api.webmaster.yandex.net/v4/user/77/hosts/https:example.ru:443/"
+USER = "https://api.webmaster.yandex.net/v4/user"
+
+
+class Recorder:
+    """request(method, url, headers, body): ответы по очереди; первым идет запрос номера пользователя."""
+
+    def __init__(self, *replies, user=True):
+        self.replies = ([(200, {"user_id": 77})] if user else []) + list(replies)
+        self.calls = []
+
+    def __call__(self, method, url, headers, body=None):
+        self.calls.append((method, url, headers, body))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def api_with(*replies, user=True):
+    rec = Recorder(*replies, user=user)
+    return YandexApi(get=lambda *a: pytest.fail("чтение идет через request"), request=rec), rec
+
+
+# ---- отправка Sitemap ------------------------------------------------------------------------------------------
+
+
+def test_submit_sitemap_uses_user_added_sitemaps_path_exactly():
+    api, rec = api_with((201, {"sitemap_id": "9f1c-22"}))
+    got = api.webmaster_submit_sitemap("T", HOST, "https://example.ru/sitemap.xml")
+    assert got == {"sitemap_id": "9f1c-22", "already_added": False}
+    assert rec.calls[0][:2] == ("GET", USER)
+    method, url, headers, body = rec.calls[1]
+    assert (method, url, body) == ("POST", BASE + "user-added-sitemaps/", {"url": "https://example.ru/sitemap.xml"})
+    assert headers == {"Authorization": "OAuth T"}
+    assert url != BASE + "sitemaps" and not url.endswith("/sitemaps/")  # реестр, раздел 11: не /sitemaps
+
+
+def test_submit_sitemap_success_without_id_is_still_success():
+    api, _ = api_with((200, {}))
+    assert api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml") == {"sitemap_id": None,
+                                                                                 "already_added": False}
+    api, _ = api_with((201, {"sitemap_id": "../../x"}))  # небезопасный идентификатор не принимается
+    assert api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")["sitemap_id"] is None
+
+
+@pytest.mark.parametrize("reply, code", [
+    ((409, {"error_code": "SOMETHING_ELSE"}), "conflict"),
+    ((403, {"error_code": "ACCESS_FORBIDDEN"}), "forbidden"),
+    ((403, {}), "forbidden"),
+    ((403, {"error_code": "INVALID_OAUTH_TOKEN"}), "token_rejected"),
+    ((401, {}), "token_rejected"),
+    ((400, {"error_code": "INVALID_URL"}), "bad_url"),
+    ((400, {"error_code": "OTHER"}), "unavailable"),
+    ((404, {"error_code": "HOST_NOT_FOUND"}), "host_not_found"),
+    ((404, {}), "unavailable"),
+    ((500, {}), "unavailable"),
+])
+def test_submit_sitemap_error_mapping(reply, code):
+    api, _ = api_with(reply)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")
+    assert e.value.code == code
+
+
+def test_submit_sitemap_already_added_is_not_an_error():
+    api, _ = api_with((409, {"error_code": "SITEMAP_ALREADY_ADDED"}))
+    assert api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")["already_added"] is True
+
+
+def test_submit_sitemap_429_carries_wait_and_nothing_else_is_sent():
+    api, rec = api_with(ApiError("rate_limited", 120))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")
+    assert (e.value.code, e.value.retry_after) == ("rate_limited", 120) and len(rec.calls) == 2
+    api, rec = api_with(ApiError("rate_limited", 30), user=False)  # 429 уже на запросе номера пользователя
+    with pytest.raises(ApiError) as e:
+        api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")
+    assert (e.value.code, e.value.retry_after) == ("rate_limited", 30) and len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("address", ["", "ftp://example.ru/s.xml", "https://u:p@example.ru/s.xml",
+                                     "https://example.ru/s.xml#x", "https://example.ru/a b.xml",
+                                     "https://example.ru/s.xml\n", "https://example.ru/" + "a" * 600, None, 5,
+                                     "https:///s.xml"])
+def test_submit_sitemap_refuses_bad_address_before_any_request(address):
+    api, rec = api_with()
+    with pytest.raises(ApiError) as e:
+        api.webmaster_submit_sitemap("T", HOST, address)
+    assert e.value.code == "bad_url" and rec.calls == []
+
+
+@pytest.mark.parametrize("host", ["../x", "https:ex.ru:443/evil", "", None, HOST + "\n"])
+def test_bad_host_id_is_refused_before_any_request(host):
+    api, rec = api_with()
+    for call in (lambda: api.webmaster_submit_sitemap("T", host, "https://example.ru/s.xml"),
+                 lambda: api.webmaster_summary("T", host), lambda: api.webmaster_diagnostics("T", host)):
+        with pytest.raises(ApiError) as e:
+            call()
+        assert e.value.code == "bad_host_id"
+    assert rec.calls == []
+
+
+def test_user_id_is_asked_once_and_errors_are_mapped():
+    api, rec = api_with((200, {"hosts": 1}), (200, {"problems": {}}))
+    api.webmaster_summary("T", HOST)
+    api.webmaster_diagnostics("T", HOST)
+    assert [c[1] for c in rec.calls] == [USER, BASE + "summary/", BASE + "diagnostics"]
+    api, _ = api_with((401, {}), user=False)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_summary("T", HOST)
+    assert e.value.code == "token_rejected"
+    api, _ = api_with((200, {}), user=False)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_summary("T", HOST)
+    assert e.value.code == "bad_response"
+
+
+# ---- чтение ----------------------------------------------------------------------------------------------------
+
+
+def test_summary_counts_and_missing_values_are_none_not_zero():
+    api, rec = api_with((200, {"searchable_pages_count": 55, "excluded_pages_count": 3, "sqi": 10}))
+    assert api.webmaster_summary("T", HOST) == {"searchable_pages": 55, "excluded_pages": 3}
+    assert rec.calls[1][:2] == ("GET", BASE + "summary/")
+    api, _ = api_with((200, {"searchable_pages_count": "55", "excluded_pages_count": -1}))
+    assert api.webmaster_summary("T", HOST) == {"searchable_pages": None, "excluded_pages": None}
+    api, _ = api_with((200, {"searchable_pages_count": True}))
+    assert api.webmaster_summary("T", HOST)["searchable_pages"] is None
+
+
+def test_diagnostics_counts_only_present_problems():
+    problems = {
+        "A": {"severity": "FATAL", "state": "PRESENT"},
+        "B": {"severity": "CRITICAL", "state": "PRESENT"},
+        "C": {"severity": "CRITICAL", "state": "PRESENT"},
+        "D": {"severity": "POSSIBLE_PROBLEM", "state": "ABSENT"},
+        "E": {"severity": "RECOMMENDATION", "state": "UNDEFINED"},
+        "F": {"severity": "WHATEVER", "state": "ABSENT"},
+    }
+    api, rec = api_with((200, {"problems": problems}))
+    assert api.webmaster_diagnostics("T", HOST) == {
+        "FATAL": 1, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 5}
+    assert rec.calls[1][:2] == ("GET", BASE + "diagnostics")
+
+
+def test_diagnostics_unknown_severity_or_shape_fails_closed():
+    api, _ = api_with((200, {"problems": {"A": {"severity": "NEW_LEVEL", "state": "PRESENT"}}}))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_diagnostics("T", HOST)
+    assert e.value.code == "bad_response"
+    for body in ({}, {"problems": []}, {"problems": {"A": 1}}):
+        api, _ = api_with((200, body))
+        with pytest.raises(ApiError) as e:
+            api.webmaster_diagnostics("T", HOST)
+        assert e.value.code == "bad_response"
+
+
+def test_diagnostics_nothing_checked_is_not_zero_problems():
+    api, _ = api_with((200, {"problems": {"A": {"severity": "FATAL", "state": "UNDEFINED"}}}))
+    got = api.webmaster_diagnostics("T", HOST)
+    assert got["checked"] == 0  # вызывающий видит «нет данных» и ноль не пишет
+
+
+def test_search_history_request_and_parsing():
+    reply = {"indicators": {
+        "TOTAL_SHOWS": [{"date": "2026-12-01T00:00:00.000+03:00", "value": 10.0}, {"date": "2026-12-02", "value": 20}],
+        "TOTAL_CLICKS": [{"date": "2026-12-01", "value": 1}],
+    }}
+    api, rec = api_with((200, reply))
+    got = api.webmaster_search_history("T", HOST, date(2026, 12, 1), date(2026, 12, 2))
+    assert got == {"TOTAL_SHOWS": {"2026-12-01": 10.0, "2026-12-02": 20}, "TOTAL_CLICKS": {"2026-12-01": 1},
+                   "AVG_SHOW_POSITION": None}  # показателя нет в ответе: None, не пустой и не нули
+    method, url, _, _ = rec.calls[1]
+    assert method == "GET" and url.startswith(BASE + "search-queries/all/history/?")
+    for part in ("query_indicator=TOTAL_SHOWS", "query_indicator=TOTAL_CLICKS", "query_indicator=AVG_SHOW_POSITION",
+                 "date_from=2026-12-01", "date_to=2026-12-02"):
+        assert part in url
+
+
+@pytest.mark.parametrize("bad", [
+    {"indicators": []}, {}, {"indicators": {"TOTAL_SHOWS": {}}},
+    {"indicators": {"TOTAL_SHOWS": [{"date": "x", "value": 1}]}},
+    {"indicators": {"TOTAL_SHOWS": [{"date": "2026-12-01", "value": -1}]}},
+    {"indicators": {"TOTAL_SHOWS": [{"date": "2026-12-01", "value": True}]}},
+    {"indicators": {"TOTAL_SHOWS": [{"date": "2026-12-01", "value": float("nan")}]}},
+    {"indicators": {"TOTAL_SHOWS": [{"date": "2026-12-01", "value": "5"}]}},
+])
+def test_search_history_bad_shapes_are_bad_response(bad):
+    api, _ = api_with((200, bad))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_search_history("T", HOST, date(2026, 12, 1), date(2026, 12, 2))
+    assert e.value.code == "bad_response"
+
+
+def test_in_search_urls_pages_until_total_and_is_complete():
+    page1 = {"count": 3, "samples": [{"url": "https://example.ru/a"}, {"url": "https://example.ru/b"}]}
+    page2 = {"count": 3, "samples": [{"url": "https://example.ru/c"}, {"x": 1}]}
+    api, rec = api_with((200, page1), (200, page2))
+    got = api.webmaster_in_search_urls("T", HOST)
+    assert got == {"urls": ["https://example.ru/a", "https://example.ru/b", "https://example.ru/c"], "total": 3,
+                   "complete": True}
+    assert "offset=0" in rec.calls[1][1] and "offset=2" in rec.calls[2][1] and "limit=100" in rec.calls[1][1]
+    assert rec.calls[1][1].startswith(BASE + "search-urls/in-search/samples/?")
+
+
+def test_in_search_urls_is_incomplete_without_total_or_when_pages_run_out():
+    api, _ = api_with((200, {"samples": [{"url": "https://example.ru/a"}]}), (200, {"samples": []}))
+    assert api.webmaster_in_search_urls("T", HOST)["complete"] is False  # общего числа нет
+    api, _ = api_with((200, {"count": 10, "samples": [{"url": "https://example.ru/a"}]}), (200, {"count": 10,
+                                                                                                "samples": []}))
+    got = api.webmaster_in_search_urls("T", HOST)
+    assert got["complete"] is False and got["total"] == 10 and len(got["urls"]) == 1
+    api, _ = api_with((200, {"count": 5}))
+    with pytest.raises(ApiError) as e:
+        api.webmaster_in_search_urls("T", HOST)
+    assert e.value.code == "bad_response"
+
+
+def test_in_search_urls_stops_at_page_limit():
+    from echo_api import yandex_api as ya
+
+    full = {"count": 10**6, "samples": [{"url": "https://example.ru/%d" % i} for i in range(100)]}
+    api, rec = api_with(*[(200, full)] * ya.IN_SEARCH_MAX_PAGES)
+    got = api.webmaster_in_search_urls("T", HOST)
+    assert got["complete"] is False and len(rec.calls) == 1 + ya.IN_SEARCH_MAX_PAGES
+
+
+# ---- 429 и Retry-After на настоящем HTTP -----------------------------------------------------------------------
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        when = format_datetime(datetime.now(UTC) + timedelta(seconds=300), usegmt=True)
+        headers, body = {
+            "/seconds": ({"Retry-After": "120"}, b"{}"),
+            "/date": ({"Retry-After": when}, b"{}"),
+            "/junk": ({"Retry-After": "soon"}, b"{}"),
+            "/both": ({"Retry-After": "45"},
+                      json.dumps({"exceeded_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}).encode()),
+        }.get(self.path, ({}, b"{}"))
+        self.send_response(429)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield "http://127.0.0.1:%d" % srv.server_port
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_real_429_reads_retry_after_header(server):
+    def wait(path):
+        with pytest.raises(ApiError) as e:
+            _http_call("GET", server + path, {})
+        assert e.value.code == "rate_limited"
+        return e.value.retry_after
+
+    assert wait("/seconds") == 120
+    assert 290 <= wait("/date") <= 300
+    assert wait("/both") == 45  # заголовок главнее тела
+    assert wait("/junk") is None
+
+
+def test_retry_after_header_parsing_bounds():
+    assert _retry_after(b"", "0") == 1 and _retry_after(b"", "999999") == 86400
+    assert _retry_after(b"", "  30 ") == 30
+    past = format_datetime(datetime.now(UTC) - timedelta(hours=1), usegmt=True)
+    assert _retry_after(b"", past) == 1
+    assert _retry_after(b"", "-5") is None and _retry_after(b"", "1.5") is None and _retry_after(b"", "") is None
+    body = json.dumps({"exceeded_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}).encode()
+    assert 3500 <= _retry_after(body, "garbage") <= 3600  # заголовок не разобран: берется тело

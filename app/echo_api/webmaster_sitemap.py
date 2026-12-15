@@ -30,6 +30,7 @@ SUBMIT_INTERVAL = timedelta(hours=24)  # одна попытка отправк�
 MAX_CHILDREN = 10  # вложенных карт индекса за чтение
 MAX_URLS = 50_000  # адресов за чтение (предел карты по протоколу)
 MAX_SITEMAP_CANDIDATES = 3  # адресов карт из robots.txt
+MAX_SITEMAP_URL = 500  # длина адреса карты: столбец wm_sync.sitemap_url и предел тела запроса Яндексу
 READ_FAILS = ("not_found", "empty", "unreadable", "site_unreachable")
 
 
@@ -106,7 +107,11 @@ def read(origin: str, fetch=None) -> Sitemap:
     if fallback not in candidates:
         candidates.append(fallback)
     unreachable = unreadable = False
+    empty = False
     for address in candidates:
+        if len(address) > MAX_SITEMAP_URL:  # не поместится в wm_sync.sitemap_url и в тело запроса Яндексу
+            unreadable = True
+            continue
         try:
             found = _read_one(fetch, address, host)
         except ProbeError:
@@ -116,13 +121,14 @@ def read(origin: str, fetch=None) -> Sitemap:
             if e.code == "unreadable":
                 unreadable = True
             elif e.code == "empty":
-                raise
+                empty = True  # пустая карта не мешает прочитать следующую (устаревшая в robots.txt, живая рядом)
             continue
         if found is not None:
             return found
-    if unreadable:
-        raise SitemapError("unreadable")
-    raise SitemapError("site_unreachable" if unreachable else "not_found")
+    for code, flag in (("unreadable", unreadable), ("empty", empty), ("site_unreachable", unreachable)):
+        if flag:
+            raise SitemapError(code)
+    raise SitemapError("not_found")
 
 
 def _read_one(fetch, address: str, host: str) -> Sitemap | None:
@@ -132,6 +138,8 @@ def _read_one(fetch, address: str, host: str) -> Sitemap | None:
         return None
     if response.status >= 500:
         raise ProbeError("site_error", "сайт ответил ошибкой")
+    if response.status in (401, 403, 429):
+        raise SitemapError("unreadable")  # защита сайта не пустила нас: «карты нет» мы не знаем
     if response.status != 200:
         return None
     if response.body[:2] == b"\x1f\x8b" or response.truncated:
@@ -201,8 +209,8 @@ def decide(row: WmSync, found: Sitemap, at: datetime) -> tuple[str, str]:
     daily_limit."""
     if row.retry_after_at is not None and at < row.retry_after_at:
         return "skip", "rate_limit_wait"
-    if row.submit_status == "ok" and row.submit_hash == found.digest:
-        return "skip", "unchanged"
+    if row.submit_hash == found.digest and row.submit_status in ("ok", "permission_missing"):
+        return "skip", "unchanged"  # permission_missing при том же хеше: карту Яндекс уже принял, право потом отозвали
     if row.submit_status not in (None, "ok", "permission_missing"):
         why = "retry"
     elif row.submit_hash is None:

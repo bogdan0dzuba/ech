@@ -233,8 +233,9 @@ def test_in_search_urls_is_incomplete_without_total_or_when_pages_run_out():
 def test_in_search_urls_stops_at_page_limit():
     from echo_api import yandex_api as ya
 
-    full = {"count": 10**6, "samples": [{"url": "https://example.ru/%d" % i} for i in range(100)]}
-    api, rec = api_with(*[(200, full)] * ya.IN_SEARCH_MAX_PAGES)
+    pages = [(200, {"count": 10**6, "samples": [{"url": "https://example.ru/%d-%d" % (n, i)} for i in range(100)]})
+             for n in range(ya.IN_SEARCH_MAX_PAGES)]
+    api, rec = api_with(*pages)
     got = api.webmaster_in_search_urls("T", HOST)
     assert got["complete"] is False and len(rec.calls) == 1 + ya.IN_SEARCH_MAX_PAGES
 
@@ -292,3 +293,10 @@ def test_retry_after_header_parsing_bounds():
     assert _retry_after(b"", "-5") is None and _retry_after(b"", "1.5") is None and _retry_after(b"", "") is None
     body = json.dumps({"exceeded_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}).encode()
     assert 3500 <= _retry_after(body, "garbage") <= 3600  # заголовок не разобран: берется тело
+
+
+def test_in_search_urls_repeated_page_is_not_complete():
+    page = {"count": 250, "samples": [{"url": "https://example.ru/%d" % i} for i in range(100)]}
+    api, rec = api_with((200, page), (200, page))  # offset игнорируется: вторая страница та же
+    got = api.webmaster_in_search_urls("T", HOST)
+    assert got["complete"] is False and len(got["urls"]) == 100 and len(rec.calls) == 3

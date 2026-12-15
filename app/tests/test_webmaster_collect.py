@@ -769,3 +769,79 @@ def test_digest_is_sha256_of_sorted_urls():
     found = sm.read(SITE, FakeSite({SM_URL: resp("x", body=urlset("/b", "/a"))}))
     want = hashlib.sha256("\n".join([SITE + "/a", SITE + "/b"]).encode()).hexdigest()
     assert found.digest == want and found.count == 2
+
+
+# ---- замечания проверки: пограничные случаи ---------------------------------------------------------------------
+
+
+def test_listing_failure_keeps_the_other_indexing_numbers(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    make_published(db, db.get(Client, cid), "Статья", now() - timedelta(days=30), SITE + "/a")
+    api = FakeWm()
+    api.fail["in_search"] = ApiError("unavailable")  # путь выборки не из реестра: его сбой не должен стереть остальное
+    counts = collect(gw, api)
+    assert counts["indexing_listing_yandex_unavailable"] == 1
+    assert metric(db, cid, "indexing").data == {"articles_published": 1, "articles_in_search": None,
+                                                "articles_not_in_search_14d": None, "pages_in_search": 40}
+    api.fail["in_search"] = ApiError("rate_limited", 90)  # а 429 по-прежнему останавливает клиента
+    counts = collect(gw, api, force=True)
+    assert counts["stopped_rate_limited"] == 1
+
+
+def test_sitemap_candidates_empty_forbidden_and_too_long(web, db, gw):
+    robots = resp("r", body=b"Sitemap: https://example.ru/old.xml\nSitemap: https://example.ru/" + b"a" * 600 + b"\n",
+                  headers=[("content-type", "text/plain")])
+    pages = {SITE + "/robots.txt": robots, SITE + "/old.xml": resp("o", body=urlset()),
+             SM_URL: resp(SM_URL, body=urlset("/", "/a"))}
+    found = sm.read(SITE, FakeSite(pages))  # пустая карта из robots.txt не мешает живой рядом
+    assert found.url == SM_URL and found.count == 2
+    pages.pop(SM_URL)
+    with pytest.raises(sm.SitemapError) as e:
+        sm.read(SITE, FakeSite(pages))
+    assert e.value.code == "unreadable"  # длинный адрес пропущен, а не записан в базу
+    with pytest.raises(sm.SitemapError) as e:
+        sm.read(SITE, FakeSite({SM_URL: resp(SM_URL, status=403)}))
+    assert e.value.code == "unreadable"  # защита сайта не пустила: это не «карты нет»
+    with pytest.raises(sm.SitemapError) as e:
+        sm.read(SITE, FakeSite({SM_URL: resp(SM_URL, status=429)}))
+    assert e.value.code == "unreadable"
+
+
+def test_revoked_permission_does_not_resend_an_accepted_map(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site = FakeWm(), FakeSite()
+    t0 = now() - timedelta(days=6)
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    db.execute(text("UPDATE connection SET scopes = 'login:info metrika:read webmaster:hostinfo'"))
+    db.commit()
+    site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/z"))  # карта изменилась, права на запись нет
+    collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=2), force=True)
+    assert state(db, cid).submit_status == "permission_missing"
+    site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/a", "/b"))  # вернулась прежняя карта, уже принятая Яндексом
+    collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=3), force=True)
+    db.execute(text("UPDATE connection SET scopes = :s"), {"s": VERIFY})
+    db.commit()
+    counts = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=4), force=True)
+    assert counts["sitemap_unchanged"] == 1 and api.names().count("submit") == 1
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert src["status"] in ("ok", "stale")
+
+
+def test_sitemap_site_is_not_read_more_often_than_every_gap(web, db, gw):
+    setup_client(web, db, gw)
+    site = FakeSite()
+    collect(gw, FakeWm(), fetch=site)
+    n = len(site.calls)
+    counts = collect(gw, FakeWm(), fetch=site)
+    assert counts["sitemap_recent"] == 1 and len(site.calls) == n
+    collect(gw, FakeWm(), fetch=site, force=True)
+    assert len(site.calls) > n
+
+
+def test_unknown_submit_outcome_is_pending_not_our_failure(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    collect(gw, FakeWm())
+    db.execute(text("UPDATE wm_sync SET submit_status = 'unknown'"))
+    db.commit()
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert (src["status"], src["reason"]) == ("pending", "sitemap_submit_unknown")

@@ -389,7 +389,7 @@ class YandexApi:
         формат ({"count": N, "samples": [{"url": ...}]}) по памяти о справочнике и требуют сверки (вопрос в PR).
         Возвращает {"urls", "total", "complete"}: complete только если число адресов в ответах дошло до общего числа
         (Яндекс отдает выборку: иначе отсутствие адреса в списке ничего не доказывает)."""
-        urls, total, offset = [], None, 0
+        urls, seen, total, offset = [], set(), None, 0
         for _ in range(IN_SEARCH_MAX_PAGES):
             data = self._wm_get(token, host_id, "search-urls/in-search/samples/",
                                 {"offset": offset, "limit": IN_SEARCH_PAGE})
@@ -405,9 +405,14 @@ class YandexApi:
                 if isinstance(address, str) and 0 < len(address) <= MAX_URL_LEN:
                     urls.append(address)
             offset += len(samples)
-            if total is not None and offset >= total:
+            fresh = [u for u in urls if u not in seen]
+            if not fresh:  # страница ничего нового не дала (offset игнорируется или ответ повторился): дальше не идем
                 break
-        return {"urls": urls, "total": total, "complete": total is not None and offset >= total}
+            seen.update(fresh)
+            if total is not None and len(seen) >= total:
+                break
+        urls = list(dict.fromkeys(urls))
+        return {"urls": urls, "total": total, "complete": total is not None and len(urls) >= total}
 
     def webmaster_search_history(self, token, host_id, date_from, date_to):
         """GET .../search-queries/all/history/ (реестр, раздел 11): показы, клики и позиция по дням сайта целиком.

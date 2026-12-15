@@ -239,7 +239,14 @@ class ClientRun:
                     mine[key] = at
         in_search = late = None
         if mine:
-            listing = self.api.webmaster_in_search_urls(token, self.host_id)
+            try:
+                listing = self.api.webmaster_in_search_urls(token, self.host_id)
+            except ApiError as e:
+                if e.code in ("rate_limited", "token_rejected"):
+                    raise
+                # путь выборки не входит в реестр и не проверен: его сбой не отнимает у источника остальные числа
+                self.counts["indexing_listing_" + CODE_MAP.get(e.code, "error")] += 1
+                listing = {"urls": [], "total": None, "complete": False}
             if listing["complete"]:  # неполная выборка отсутствие адреса не доказывает: «нет данных»
                 present = {url_key(u) for u in listing["urls"]}
                 in_search = sum(1 for k in mine if k in present)
@@ -306,6 +313,10 @@ class ClientRun:
                 row = sm.ensure(db, self.client_id, self.subject)
                 if row.retry_after_at is not None and at < row.retry_after_at:
                     self.counts["sitemap_rate_limit_wait"] += 1
+                    return
+                if (not self.force and row.read_status == "ok" and row.read_at is not None
+                        and at - row.read_at < MIN_GAP):
+                    self.counts["sitemap_recent"] += 1  # сайт клиента не читаем чаще, чем источники Яндекса
                     return
                 db.rollback()  # на время запросов к сайту клиента транзакция не держится
                 try:

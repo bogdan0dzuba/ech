@@ -1,0 +1,299 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type Connection, type GoogleDiscoverResponse, type Me } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
+import { GoogleCard, GoogleStep, initialPick } from "./GoogleAccess";
+
+const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null as string | null, ga4_property_id: null as string | null };
+const base: Me = {
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "ВентПром", slug: "v" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [],
+  site,
+  google_available: true,
+};
+const conn = (c: Partial<Connection> = {}): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: "2026-12-08T12:00:00Z", ...c });
+const withConn = (c: Partial<Connection> = {}, over: Partial<Me> = {}): Me => ({ ...base, connections: [conn(c)], ...over });
+
+const discover = (over: Partial<GoogleDiscoverResponse> = {}): GoogleDiscoverResponse => ({
+  search_console: {
+    status: "ok",
+    items: [
+      { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, selected: false },
+      { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, selected: false },
+      { site_url: "https://unverified.example/", permission: "siteUnverifiedUser", verified: false, suggested: false, selected: false },
+    ],
+  },
+  analytics: {
+    status: "ok",
+    items: [
+      { property_id: "111", name: "ВентПром, сайт", account: "ВентПром", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, selected: false },
+      { property_id: "222", name: "Другой", account: "Иной", streams: null, suggested: false, selected: false },
+    ],
+  },
+  ...over,
+});
+
+const assign = vi.fn();
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  if (state.status !== "ready") return null;
+  return <>{children}</>;
+}
+async function show(ui: React.ReactNode, me: Me, over: Record<string, unknown> = {}) {
+  const api = {
+    me: vi.fn().mockResolvedValue(me),
+    startGoogleConnect: vi.fn().mockResolvedValue("https://accounts.google.com/o/oauth2/v2/auth?c=1"),
+    discoverGoogle: vi.fn().mockResolvedValue(discover()),
+    saveGoogleSite: vi.fn().mockResolvedValue(me.site),
+    revokeGoogle: vi.fn().mockResolvedValue({ google_revoked: true }),
+    ...over,
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Ready>
+            <span>готово</span>
+            {ui}
+          </Ready>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  await screen.findByText("готово");
+  return api;
+}
+
+beforeEach(() => {
+  assign.mockReset();
+  Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+});
+
+describe("карточка Google в настройках", () => {
+  it("Google не настроен на сервере и не подключен: карточки нет, кнопки и «скоро» нет", async () => {
+    await show(<GoogleCard />, { ...base, google_available: false });
+    expect(screen.queryByRole("button", { name: /Подключить Google/ })).toBeNull();
+    expect(screen.queryByText(/Google/)).toBeNull();
+    expect(screen.queryByText(/скоро/i)).toBeNull();
+  });
+
+  it("настроен, не подключен: кнопка есть, нажатие уводит на адрес Google от сервера", async () => {
+    const api = await show(<GoogleCard />, base);
+    expect(screen.getByText("Не подключено")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Подключить Google" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?c=1"));
+    expect(api.startGoogleConnect).toHaveBeenCalled();
+  });
+
+  it("503 not_configured: понятный текст, перехода нет", async () => {
+    await show(<GoogleCard />, base, { startGoogleConnect: vi.fn().mockRejectedValue(new ApiRequestError("not_configured", 503)) });
+    await userEvent.click(screen.getByRole("button", { name: "Подключить Google" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Подключение Google сейчас недоступно"));
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("подключено полностью: оба права, выбор, нет кнопки «Подключить»", async () => {
+    await show(<GoogleCard />, withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111" } }));
+    expect(screen.getByText("Подключено")).toBeTruthy();
+    expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
+    expect(screen.getByText("GA4: доступ выдан")).toBeTruthy();
+    expect(screen.getByText(/Сайт Search Console: ventprom\.example\. Ресурс GA4: 111/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подключить Google" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Выбрать сайт и ресурс" }).getAttribute("href")).toBe("/connect?step=google");
+  });
+
+  it("неполное согласие показывается честно", async () => {
+    await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE] }));
+    expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
+    expect(screen.getByText("GA4: доступ не выдан")).toBeTruthy();
+    expect(screen.getByText(/Выдан доступ только к Search Console/)).toBeTruthy();
+  });
+
+  it("нужно действие: причина и кнопка «Подключить Google заново»", async () => {
+    await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected" }));
+    expect(screen.getByText("Нужно действие")).toBeTruthy();
+    expect(screen.getByText(/отозвали в аккаунте Google/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+  });
+
+  it("отключение с подтверждением: Google подтвердил отзыв, совета нет", async () => {
+    const api = await show(<GoogleCard />, withConn());
+    await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
+    expect(api.revokeGoogle).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    await waitFor(() => expect(api.revokeGoogle).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/Google не подтвердил/)).toBeNull();
+  });
+
+  it("google_revoked: false: совет проверить доступы в аккаунте Google, не «все отозвано»", async () => {
+    const api = await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockResolvedValue({ google_revoked: false }) });
+    // после отключения сервер отдает отозванное подключение
+    api.me.mockResolvedValue({ ...base, connections: [conn({ status: "revoked", scopes: [] })] });
+    await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    await screen.findByText(/Google не подтвердил отзыв доступа/);
+    expect(screen.getByText(/Проверьте доступы в аккаунте Google/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Открыть доступы в аккаунте Google/ }).getAttribute("href")).toBe("https://myaccount.google.com/permissions");
+  });
+
+  it("503 storage_unavailable при отключении: подключение не менялось, подтверждение остается", async () => {
+    await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockRejectedValue(new ApiRequestError("storage_unavailable", 503)) });
+    await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Подключение не изменилось"));
+  });
+
+  it("участник видит состояние, но не кнопки", async () => {
+    await show(<GoogleCard />, withConn({}, { membership_role: "member" }));
+    expect(screen.getByText("Подключено")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Отключить Google" })).toBeNull();
+    expect(screen.getByText(/только владелец клиента/)).toBeTruthy();
+  });
+
+  it("подключено, а сервер Google выключил: подключение видно и его можно отключить, подключить заново нельзя", async () => {
+    await show(<GoogleCard />, withConn({ status: "action_required" }, { google_available: false }));
+    expect(screen.getByRole("button", { name: "Отключить Google" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Подключить Google/ })).toBeNull();
+  });
+});
+
+describe("выбор подходящего заранее", () => {
+  const id = (x: { k: string }) => x.k;
+  it("сохраненный выбор, если он есть в списке; одно подходящее; иначе пусто", () => {
+    const items = [{ k: "a", s: true }, { k: "b", s: true }, { k: "c", s: false }];
+    expect(initialPick(items, "c", (x) => x.k, () => true, (x) => x.s)).toBe("c");
+    expect(initialPick(items, "zzz", (x) => x.k, () => true, (x) => x.s)).toBeNull(); // два подходящих: не угадываем
+    expect(initialPick([items[0], items[2]], null, id, () => true, (x) => x.s)).toBe("a");
+    expect(initialPick([items[0]], null, id, () => false, (x) => x.s)).toBeNull(); // неподтвержденный не выбираем
+  });
+});
+
+describe("шаг мастера «Google»", () => {
+  const next = vi.fn();
+  const back = vi.fn();
+  beforeEach(() => {
+    next.mockReset();
+    back.mockReset();
+  });
+  const step = () => <GoogleStep onNext={next} onBack={back} />;
+
+  it("не подключен: объяснение, что шаг необязательный, и кнопка подключения; поиска нет", async () => {
+    const api = await show(step(), base);
+    expect(screen.getByText("По желанию")).toBeTruthy();
+    expect(screen.getByText(/работа начинается и без Google/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Подключить Google" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(api.discoverGoogle).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Пропустить, подключу позже" }));
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("подходящие сайт и ресурс выбраны заранее; неподтвержденный сайт выбрать нельзя; потоки «не читали» не выдаются за «нет»", async () => {
+    await show(step(), withConn());
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    expect((screen.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: /unverified\.example/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/Адреса веб-потоков не читали/)).toBeTruthy();
+    expect(screen.getAllByRole("radio", { name: "Не выбирать" })).toHaveLength(2);
+  });
+
+  it("сохраняет оба выбора одним запросом и идет дальше", async () => {
+    const api = await show(step(), withConn());
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111" }));
+    await waitFor(() => expect(next).toHaveBeenCalled());
+  });
+
+  it("можно выбрать один из двух: ресурс GA4 снят, сайт Search Console выбран", async () => {
+    const api = await show(step(), withConn());
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    const ga = within(screen.getByRole("group", { name: "Ресурс в GA4" }));
+    await userEvent.click(ga.getByRole("radio", { name: "Не выбирать" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+  });
+
+  it("снять выбор: сохраненный сайт заменяется на «Не выбирать» и уходит null", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/", ga4_property_id: "222" } });
+    const api = await show(step(), me);
+    await screen.findByRole("radio", { name: /old\.example/ });
+    expect((screen.getByRole("radio", { name: /old\.example/ }) as HTMLInputElement).checked).toBe(true);
+    const sc = within(screen.getByRole("group", { name: "Сайт в Search Console" }));
+    await userEvent.click(sc.getByRole("radio", { name: "Не выбирать" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: null }));
+  });
+
+  it("сохранен только Search Console: GA4 заново не предлагается выбранным (снятое не возвращается)", async () => {
+    const api = await show(step(), withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }));
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(false);
+    expect(within(screen.getByRole("group", { name: "Ресурс в GA4" })).getByRole("radio", { name: "Не выбирать" })).toHaveProperty("checked", true);
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+  });
+
+  it("без изменений запрос не уходит: «Дальше» просто идет дальше", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111" } });
+    const api = await show(step(), me);
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("not_granted: пояснение вместо списка, сохраненный выбор этого сервиса не трогается", async () => {
+    const api = await show(step(), withConn({ scopes: [GSC_SCOPE] }, { site: { ...site, ga4_property_id: "999" } }), {
+      discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_granted", items: [] } })),
+    });
+    await screen.findByText(/Доступ к GA4 вы не выдали/);
+    expect(screen.getByText(/Выдан доступ только к Search Console/)).toBeTruthy();
+    expect(screen.getByText("999")).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: /^ventprom\.example/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+  });
+
+  it("сбой одного сервиса не прячет другой; сбой нашего приложения не просит переподключать", async () => {
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "error", error: "app_unavailable", items: [] } })) });
+    await screen.findByText(/на нашей стороне/);
+    expect(screen.getByRole("radio", { name: /^ventprom\.example/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Повторить поиск" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Подключить Google заново/ })).toBeNull();
+  });
+
+  it("none: пусто честно, без выдуманных предложений", async () => {
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(discover({ search_console: { status: "none", items: [] } })) });
+    await screen.findByText(/сайтов нет/);
+  });
+
+  it("выбранный раньше сайт пропал из списка нового доступа: предупреждение, не молчаливая подмена", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://gone.example/" } });
+    await show(step(), me);
+    await screen.findByText(/на этом доступе Google такого нет/);
+  });
+
+  it("422 host_mismatch при сохранении: понятный текст, дальше не идем", async () => {
+    await show(step(), withConn(), { saveGoogleSite: vi.fn().mockRejectedValue(new ApiRequestError("host_mismatch", 422)) });
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("не совпадает с адресом вашего сайта"));
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("409 reconnect_needed при поиске: предлагаем подключить заново", async () => {
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
+    await screen.findByText(/нужно выдать заново/);
+    expect(screen.getAllByRole("button", { name: "Подключить Google заново" }).length).toBeGreaterThan(0);
+  });
+});

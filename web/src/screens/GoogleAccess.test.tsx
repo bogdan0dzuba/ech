@@ -28,16 +28,16 @@ const discover = (over: Partial<GoogleDiscoverResponse> = {}): GoogleDiscoverRes
   search_console: {
     status: "ok",
     items: [
-      { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, selected: false },
-      { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, selected: false },
-      { site_url: "https://unverified.example/", permission: "siteUnverifiedUser", verified: false, suggested: false, selected: false },
+      { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, fits: true, selected: false },
+      { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false },
+      { site_url: "https://unverified.example/", permission: "siteUnverifiedUser", verified: false, suggested: false, fits: false, selected: false },
     ],
   },
   analytics: {
     status: "ok",
     items: [
-      { property_id: "111", name: "ВентПром, сайт", account: "ВентПром", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, selected: false },
-      { property_id: "222", name: "Другой", account: "Иной", streams: null, suggested: false, selected: false },
+      { property_id: "111", name: "ВентПром, сайт", account: "ВентПром", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: null, selected: false },
+      { property_id: "222", name: "Другой", account: "Иной", streams: null, suggested: false, fits: null, in_other_project: null, selected: false },
     ],
   },
   ...over,
@@ -266,20 +266,117 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it("подходящие сайт и ресурс выбраны заранее; неподтвержденный сайт выбрать нельзя; потоки «не читали» не выдаются за «нет»", async () => {
+  it("подходящие сайт и ресурс выбраны заранее; чужие и непроверенные скрыты за ссылкой и не выбираются", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     expect((screen.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole("radio", { name: /unverified\.example/ }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByText(/Адрес сайта в этом ресурсе не смотрели/)).toBeTruthy();
+    // По умолчанию чужого нет ни в виде выбора, ни в виде текста.
+    expect(screen.queryByText(/old\.example/)).toBeNull();
+    expect(screen.queryByText(/unverified\.example/)).toBeNull();
+    expect(screen.queryByText(/Другой/)).toBeNull();
     expect(screen.getAllByRole("radio", { name: "Не выбирать" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" })).toBeTruthy(); // Search Console
+    expect(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (1)" })).toBeTruthy(); // GA4
+  });
+
+  it("ссылка раскрывает остальное без выбора: «относятся к другому сайту», у GA4 с fits null «не удалось проверить»", async () => {
+    await show(step(), withConn());
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    const radiosBefore = screen.getAllByRole("radio").length;
+    await userEvent.click(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }));
+    await userEvent.click(screen.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (1)" }));
+    expect(screen.getByText(/old\.example/)).toBeTruthy();
+    expect(screen.getByText(/unverified\.example/)).toBeTruthy();
+    expect(screen.getByText(/Не выбираются: относятся к другому сайту/)).toBeTruthy();
+    expect(screen.getByText(/Адрес сайта в этом ресурсе не смотрели/)).toBeTruthy(); // потоки «не читали» не выдаются за «нет»
+    expect(screen.getByText(/Не выбирается: не удалось проверить/)).toBeTruthy();
+    expect(screen.getAllByRole("radio")).toHaveLength(radiosBefore); // новых выборов не появилось
+    await userEvent.click(screen.getAllByRole("button", { name: "Скрыть другие ресурсы" })[0]);
+    expect(screen.queryByText(/old\.example/)).toBeNull();
+  });
+
+  it("подходящий, но неподтвержденный сайт Search Console виден и не выбирается; предвыбора нет", async () => {
+    const d = discover({ search_console: { status: "ok", items: [{ site_url: "sc-domain:ventprom.example", permission: "siteUnverifiedUser", verified: false, suggested: true, fits: true, selected: false }] } });
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    const r = await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    expect((r as HTMLInputElement).disabled).toBe(true);
+    expect((r as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/Выбрать нельзя, пока сайт не подтвержден в Search Console/)).toBeTruthy();
+  });
+
+  it("ресурс GA4 в другом проекте: показан с названием проекта и не выбирается, предвыбора нет", async () => {
+    const d = discover({
+      analytics: { status: "ok", items: [{ property_id: "111", name: "ВентПром, сайт", account: "А", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: { name: "Лида" }, selected: false }] },
+    });
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    const r = await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+    expect((r as HTMLInputElement).disabled).toBe(true);
+    expect((r as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/уже подключен в проекте «Лида»/)).toBeTruthy();
+  });
+
+  it("подходящих нет: понятное сообщение, подключение не блокируется, остальное за ссылкой", async () => {
+    const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items: [{ property_id: "222", name: "Другой", account: "", streams: null, fits: null, in_other_project: null, selected: false }] } });
+    const api = await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/В аккаунте нет ресурса GA4 для этого сайта/);
+    expect(screen.getByText(/В Search Console на этом аккаунте нет сайта этого домена/)).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getAllByRole("button", { name: /Показать другие ресурсы этого аккаунта \(1\)/ })).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(false);
+  });
+
+  it("ранее выбранный сайт Search Console не относится к сайту: не снимается молча, отмечен, предложена замена", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/" } });
+    const d = discover({ search_console: { status: "ok", items: [
+      { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: true },
+      { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, fits: true, selected: false },
+    ] } });
+    const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/old\.example/);
+    expect(screen.getByText(/не относится к вашему сайту/)).toBeTruthy();
+    // Без действия клиента ничего не сохраняется и выбор не снимается.
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+  });
+
+  it("замена неподходящего выбора на единственный подходящий: по кнопке, сохраняется только после нажатия", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/" } });
+    const d = discover({ search_console: { status: "ok", items: [
+      { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: true },
+      { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, fits: true, selected: false },
+    ] } });
+    const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await userEvent.click(await screen.findByRole("button", { name: "Заменить на него" }));
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+  });
+
+  it("ранее выбранный неподходящий и подходящих нет: подсказка добавить нужный ресурс, замены нет", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/" } });
+    const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: true }] } });
+    await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByText(/не относится к вашему сайту/);
+    expect(screen.getByText(/добавьте и подтвердите нужный сайт в Search Console/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Заменить на него" })).toBeNull();
+  });
+
+  it("единственный подходящий предвыбран, но не сохранен до «Все верно»", async () => {
+    const api = await show(step(), withConn());
+    const btn = await screen.findByRole("button", { name: "Все верно" });
+    expect(screen.getAllByText(/Нашли подходящий для вашего сайта/).length).toBeGreaterThan(0);
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+    await userEvent.click(btn);
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledTimes(1));
   });
 
   it("сохраняет оба выбора одним запросом и идет дальше", async () => {
     const api = await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111" }));
     await waitFor(() => expect(next).toHaveBeenCalled());
   });
@@ -293,11 +390,19 @@ describe("шаг мастера «Google»", () => {
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
   });
 
-  it("снять выбор: сохраненный сайт заменяется на «Не выбирать» и уходит null", async () => {
+  it("снять выбор: сохраненный неподходящий сайт снимается явной кнопкой и уходит null", async () => {
     const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/", ga4_property_id: "222" } });
     const api = await show(step(), me);
-    await screen.findByRole("radio", { name: /old\.example/ });
-    expect((screen.getByRole("radio", { name: /old\.example/ }) as HTMLInputElement).checked).toBe(true);
+    await screen.findByText(/не относится к вашему сайту/);
+    await userEvent.click(screen.getByRole("button", { name: "Снять выбор" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: null }));
+  });
+
+  it("снять выбор: сохраненный подходящий сайт заменяется на «Не выбирать» и уходит null", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111" } });
+    const api = await show(step(), me);
+    await screen.findByRole("radio", { name: /^ventprom\.example/ });
+    expect((screen.getByRole("radio", { name: /^ventprom\.example/ }) as HTMLInputElement).checked).toBe(true);
     const sc = within(screen.getByRole("group", { name: "Сайт в Search Console" }));
     await userEvent.click(sc.getByRole("radio", { name: "Не выбирать" }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
@@ -346,7 +451,7 @@ describe("шаг мастера «Google»", () => {
     expect(screen.queryByText(/Выдан доступ только/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Повторить поиск" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Подключить Google заново/ })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
     expect(next).toHaveBeenCalledWith(true);
   });
@@ -424,7 +529,7 @@ describe("шаг мастера «Google»", () => {
   it("422 host_mismatch при сохранении: понятный текст, дальше не идем", async () => {
     await show(step(), withConn(), { saveGoogleSite: vi.fn().mockRejectedValue(new ApiRequestError("host_mismatch", 422)) });
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("не совпадает с адресом вашего сайта"));
     expect(next).not.toHaveBeenCalled();
   });
@@ -451,13 +556,6 @@ describe("шаг мастера «Google»", () => {
   it("429 на первом поиске: понятный текст, а не «не удалось найти» без пояснения", async () => {
     await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
     await screen.findByText(/Подождите несколько секунд и повторите/);
-  });
-
-  it("сайт Search Console другого домена показан, но выбрать его нельзя (иначе host_mismatch)", async () => {
-    await show(step(), withConn());
-    const r = await screen.findByRole("radio", { name: /old\.example/ });
-    expect((r as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByText(/Другой домен, к вашему сайту не относится/)).toBeTruthy();
   });
 
   it("смена адреса сайта сбрасывает список: старые отметки не показываем, поиск идет заново", async () => {

@@ -140,7 +140,9 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
               ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
               ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
-              ("/api/admin/clients/{client_id}/strategy-month", "PUT")}
+              ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
+              # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
+              ("/api/admin/clients/{client_id}/generation-input", "GET")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
@@ -163,6 +165,7 @@ SUPER_ONLY = {
     ("/api/admin/audit-consent", "PUT"), ("/api/admin/audit-consent/off", "POST"),  # сбор контактов (Issue #202)
     ("/api/admin/clients/{client_id}/brief-public/approve", "POST"),  # просмотр и выгрузка облачного брифа:
     ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)
+    ("/api/admin/clients/{client_id}/generation-input", "POST"),  # архив для генерации с облачным брифом (Issue #514)
     ("/api/admin/clients/{client_id}/slug", "POST"),  # переименовать slug клиента (Issue #457)
     ("/api/admin/brief-exports/{export_id}/copy-deleted", "POST"),  # копия брифа удалена у получателя (Issue #371)
     ("/api/admin/deletion-requests/{request_id}/approve", "POST"),  # решение по заявке на удаление данных (Issue #195)

@@ -527,7 +527,7 @@ def test_export_all_cli(db, capsys):
 def test_blog_channel_only_for_verified(db):
     cid = make_ready_blog(db)
     ch = b.blog_channel_for(db, cid)
-    assert ch is not None and ch.target() == "blog.kuhni.ru"
+    assert ch is not None and ch.target() == "blog:blog.kuhni.ru"
     db.execute(text("UPDATE client_blog SET verified_at = NULL"))
     db.commit()
     assert b.blog_channel_for(db, cid) is None

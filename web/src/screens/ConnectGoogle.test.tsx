@@ -90,7 +90,9 @@ describe("мастер подключений: шаг Google", () => {
     const card = document.querySelector('[data-service="google"]') as HTMLElement;
     expect(card).toBeTruthy();
     expect(card.dataset.state).toBe("not_connected");
-    expect(within(card).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=google");
+    // текущий шаг раскрыт: синяя кнопка ведет в помощника, который продолжит со следующего шага
+    expect(card.classList.contains("is-open")).toBe(true);
+    expect(within(card).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=google&guided=1");
   });
 
   it("экран «Подключения»: нет настройки и нет подключения: карточки Google нет", async () => {
@@ -107,7 +109,8 @@ describe("мастер подключений: шаг Google", () => {
     await show({ ...base, google_available: true }, "/connect?step=google");
     await userEvent.click(screen.getByRole("button", { name: "Пропустить, подключу позже" }));
     await waitFor(() => expect((document.querySelector('[data-service="google"]') as HTMLElement)?.dataset.state).toBe("skipped"));
-    await userEvent.click(within(document.querySelector('[data-service="google"]') as HTMLElement).getByRole("button", { name: "Не пропускать" }));
+    await userEvent.click(within(document.querySelector('[data-service="google"]') as HTMLElement).getByRole("button", { name: /^Еще: / }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Не пропускать" }));
     await waitFor(() => expect((document.querySelector('[data-service="google"]') as HTMLElement).dataset.state).toBe("not_connected"));
   });
 });

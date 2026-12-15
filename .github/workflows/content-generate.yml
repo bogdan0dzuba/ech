@@ -1,0 +1,225 @@
+# Боевая генерация статей ПУБЛИЧНОГО клиента в самом ech (Issue #515, #320; решения 49, 83, 119; docs/CONTENT-REPO.md, раздел 5).
+# Тот же сценарий, что у шаблона scripts/content-repo/content-generate.yml для ech-content (его различия с этим файлом
+# перечислены и проверяются в scripts/test_content_repo_template.py, класс EchGenerate), но:
+#   - репозиторий это сам ech: генератор и правила берутся из того же коммита main, ech.sha не нужен;
+#   - клиент только из PUBLIC_CLIENTS (scripts/check_public_content.py): отказ до чтения секрета и до вызова модели;
+#     статьи внешних клиентов пишет только закрытый репозиторий (там ключ и PR закрытые);
+#   - запуск только с main: секрет router_ai_ru отдается коду main, а не чужой ветки;
+#   - итог это ветка gen/<клиент>/<запуск> со статьями content/<клиент>/<ГГГГ-ММ>/ и ничем больше, БЕЗ PR и без запуска
+#     проверок: PR от токена работы не запускает обязательные проверки main (pull_request), поэтому PR открывает агент
+#     или человек своим токеном, тогда проверки запускаются сами (ссылка compare в итоге запуска);
+#   - висящую ветку прошлой генерации (в ech нет автоудаления веток) работа gate удаляет сама, если она влита в main.
+# Никогда не запускается сам: только workflow_dispatch. Расход: не больше 3 статей и 6 запросов к модели за запуск;
+# запуск и потолок запусков назначает координатор (Issue #320, решение владельца о плане клиента).
+name: Генерация статей публичного клиента
+
+on:
+  workflow_dispatch:
+    inputs:
+      client:
+        description: "slug публичного клиента (PUBLIC_CLIENTS): каталог content/<slug>/ в ech"
+        required: true
+      max_articles:
+        description: "Статей за запуск, 1-3"
+        required: false
+        default: "1"
+      model:
+        description: "id модели routerai.ru; пусто = новейшая Gemini Flash (решение 49)"
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: content-generate
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Отказ и чистка веток (есть запись в ветки, нет ключа модели)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Запуск только с main
+        env:
+          REF: ${{ github.ref }}
+        run: '[ "$REF" = refs/heads/main ] || { echo "::error::запуск только с main (секрет модели не отдается коду других веток)"; exit 1; }'
+      - name: Проверить ввод
+        env:
+          CLIENT: ${{ inputs.client }}
+          MAX: ${{ inputs.max_articles }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          [[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::slug клиента: латиница в нижнем регистре, цифры, дефис"; exit 1; }
+          [[ "$MAX" =~ ^[1-3]$ ]] || { echo "::error::статей за запуск от 1 до 3"; exit 1; }
+          [[ -z "$MODEL" || "$MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}$ ]] || { echo "::error::id модели: латиница и цифры, затем . _ / : -"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: |
+            scripts
+      - name: Только публичный клиент (отказ до секрета и до модели)
+        env:
+          CLIENT: ${{ inputs.client }}
+        run: |
+          python3 -I -c 'import sys; sys.path.insert(0, "scripts"); from check_public_content import PUBLIC_CLIENTS; sys.exit(0 if sys.argv[1] in PUBLIC_CLIENTS else 1)' "$CLIENT" \
+            || { echo "::error::клиент не из PUBLIC_CLIENTS: статьи внешних клиентов генерирует только закрытый репозиторий ech-content"; exit 1; }
+      - name: Ветки прошлых генераций этого клиента
+        # В ech «Automatically delete head branches» выключено (настройки агенты не меняют). Ветка прошлого запуска, не влитая
+        # в main, останавливает запуск до модели: те же темы были бы написаны и оплачены второй раз (приемка PR 461, Д4).
+        # Влитая (предок main или squash: слияние ветки с main не меняет дерево main) удаляется здесь же.
+        env:
+          CLIENT: ${{ inputs.client }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          merged() {
+            git merge-base --is-ancestor "$1" refs/remotes/origin/main && return 0
+            # squash: изменения ветки, наложенные на main, не меняют его дерево (без разбора путей: кавычки core.quotePath,
+            # переименования и удаления учитывает сам git; merge-tree --write-tree есть с git 2.38, на раннере 2.43)
+            local t
+            t=$(git merge-tree --write-tree refs/remotes/origin/main "$1" 2>/dev/null) || return 1
+            [ "$t" = "$(git rev-parse 'refs/remotes/origin/main^{tree}')" ]
+          }
+          bad=0
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            name="${ref#refs/remotes/origin/}"
+            [[ "$name" =~ ^gen/${CLIENT}/[A-Za-z0-9._-]+$ ]] || { echo "::error::неожиданное имя ветки ${name}: удалите ее вручную"; bad=1; continue; }
+            if merged "$ref"; then
+              # удаляется только проверенный коммит: в ветку могли отправить новый после fetch
+              sha=$(git rev-parse "$ref")
+              now=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${name}" --jq .object.sha 2>/dev/null) || now=""
+              if [ "$now" != "$sha" ]; then
+                echo "::error::ветка ${name} изменилась после проверки или недоступна: запустите снова"
+                bad=1
+              elif gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${name}" --silent; then
+                echo "Удалена влитая ветка ${name}"
+              else
+                echo "::error::не удалось удалить влитую ветку ${name}: удалите ее вручную и запустите снова"
+                bad=1
+              fi
+            else
+              echo "::error::ветка прошлой генерации ${name} не влита в main: влейте ее PR или закройте PR и удалите ветку вручную, затем запустите снова"
+              bad=1
+            fi
+          done < <(git for-each-ref --format='%(refname)' "refs/remotes/origin/gen/${CLIENT}/")
+          exit $bad
+
+  generate:
+    name: Генерация (есть ключ модели, нет записи)
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.gen.outputs.count }}
+    steps:
+      - name: Запуск только с main
+        env:
+          REF: ${{ github.ref }}
+        run: '[ "$REF" = refs/heads/main ] || { echo "::error::запуск только с main (секрет модели не отдается коду других веток)"; exit 1; }'
+      - name: Проверить ввод
+        env:
+          CLIENT: ${{ inputs.client }}
+          MAX: ${{ inputs.max_articles }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          [[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::slug клиента: латиница в нижнем регистре, цифры, дефис"; exit 1; }
+          [[ "$MAX" =~ ^[1-3]$ ]] || { echo "::error::статей за запуск от 1 до 3"; exit 1; }
+          [[ -z "$MODEL" || "$MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}$ ]] || { echo "::error::id модели: латиница и цифры, затем . _ / : -"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - name: Только публичный клиент (отказ до секрета и до модели)
+        env:
+          CLIENT: ${{ inputs.client }}
+        run: |
+          python3 -I -c 'import sys; sys.path.insert(0, "scripts"); from check_public_content import PUBLIC_CLIENTS; sys.exit(0 if sys.argv[1] in PUBLIC_CLIENTS else 1)' "$CLIENT" \
+            || { echo "::error::клиент не из PUBLIC_CLIENTS: статьи внешних клиентов генерирует только закрытый репозиторий ech-content"; exit 1; }
+      - name: Каталог клиента (бриф, план, цены, статьи) и общие правила
+        env:
+          CLIENT: ${{ inputs.client }}
+        run: git sparse-checkout add "content/${CLIENT}"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Установить зависимость
+        run: python -m pip install --require-hashes -r scripts/requirements-articles.txt
+      - name: Генерация
+        id: gen
+        env:
+          AI_KEY: ${{ secrets.router_ai_ru }}
+          PRICE_UNIT: ${{ vars.PRICE_UNIT }}
+          CLIENT: ${{ inputs.client }}
+          MAX: ${{ inputs.max_articles }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          rc=0
+          # не -I: он убирает каталог скрипта из sys.path, и import check_articles не находится; -E -s отбрасывают PYTHON* и пользовательский site
+          python -E -s scripts/generate_articles.py --repo . --client "$CLIENT" --max-articles "$MAX" --model "$MODEL" \
+            --config content/quality.toml --out gen-out || rc=$?
+          cat gen-out/report.md >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p gen-out/files
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            install -D -m 0644 -- "$f" "gen-out/files/$f"
+          done < gen-out/files.txt
+          echo "count=$(grep -c . gen-out/files.txt || true)" >> "$GITHUB_OUTPUT"
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}  # журнал попыток (A-COST-01) нужен и после отмены и срока; генератор сам укладывается в 20 минут
+        with:
+          name: gen-out
+          path: gen-out/
+          retention-days: 7
+
+  push-branch:
+    name: Ветка со статьями (есть запись, нет ключа модели)
+    needs: generate
+    if: ${{ needs.generate.outputs.count != '0' && needs.generate.outputs.count != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gen-out
+          path: gen-out
+      - name: Ветка со статьями
+        env:
+          CLIENT: ${{ inputs.client }}
+        run: |
+          set -euo pipefail
+          [[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || exit 1
+          branch="gen/${CLIENT}/${GITHUB_RUN_ID}"
+          git switch -c "$branch"
+          n=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            # только новые статьи этого клиента: content/<клиент>/<ГГГГ-ММ>/NN-slug.md, без ссылок и перезаписи
+            [[ "$f" =~ ^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/[0-9]{2,3}-[a-z0-9]+(-[a-z0-9]+)*\.md$ ]] || { echo "::error::чужой путь в выдаче генерации"; exit 1; }
+            src="gen-out/files/$f"
+            [ -f "$src" ] && [ ! -L "$src" ] || { echo "::error::нет файла статьи в выдаче"; exit 1; }
+            [ ! -e "$f" ] || { echo "::error::файл статьи уже есть в main"; exit 1; }
+            install -D -m 0644 -- "$src" "$f"
+            git add -- "$f"
+            n=$((n + 1))
+          done < gen-out/files.txt
+          [ "$n" -gt 0 ] || { echo "Новых статей нет"; exit 0; }
+          # итог PR: ни одного пути вне content/<клиент>/ (клиент публичный, но чужие каталоги и код этим сценарием не меняются)
+          extra=$(git diff --cached --name-only | grep -v -c "^content/${CLIENT}/" || true)
+          [ "$extra" = 0 ] || { echo "::error::в PR попали пути вне content/${CLIENT}/"; exit 1; }
+          git -c user.name="echo-ai-content" -c user.email="content@users.noreply.github.com" \
+            commit -q -m "Статьи клиента ${CLIENT}: генерация, запуск ${GITHUB_RUN_ID} (Refs #515)"
+          git push -q origin "$branch"
+          echo "Ветка: ${branch}. PR откройте своим токеном (агент или человек), тогда обязательные проверки main запустятся сами:" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1" >> "$GITHUB_STEP_SUMMARY"

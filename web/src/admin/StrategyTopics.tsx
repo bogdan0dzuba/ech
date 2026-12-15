@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type AdminStrategyTopics } from "../api/types";
-import { Badge, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { ApiRequestError, type AdminStrategyTopics, type GenerationInputPreview } from "../api/types";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeys";
+import { saveBlob } from "./ledger";
 import { ActionError } from "./Totp";
 
 /** Коды отказов загрузки набора тем (docs/STRATEGY.md, раздел 4) словами; номер темы и поле приходят от сервера. */
@@ -24,6 +25,36 @@ const CODES: Record<string, string> = {
   no_site: "У клиента не сохранен сайт",
 };
 
+/** Отказы выгрузки для генерации (docs/STRATEGY.md, раздел 6б) словами; тексты те же, что у сервера. */
+const GEN_CODES: Record<string, string> = {
+  no_site: "У клиента не сохранен сайт: стратегии нет.",
+  not_approved: "Нет согласованного плана: клиент еще не согласовал план месяца в кабинете.",
+  site_changed: "План устарел: после согласования сменился адрес сайта. Нужна новая версия стратегии и согласование.",
+  brief_changed: "План устарел: после согласования изменился облачный бриф. Нужна новая версия стратегии и согласование.",
+  no_topics: "В плане нет тем для генерации (обновления страниц сайта и отклоненные клиентом темы не выгружаются).",
+  slug_random: "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его в списке клиентов (папка статей это slug).",
+  public_client: "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
+  not_approved_brief: "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
+  no_brief: "У клиента нет брифа: облачный бриф не из чего собрать.",
+  brief_stale: "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
+  stale: "План изменился после просмотра: откройте выгрузку заново и проверьте темы.",
+  incomplete: "В облачном брифе не заполнены обязательные поля.",
+  pii_found: "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
+  deletion_pending: "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
+  super_admin_only: "Выгружать для генерации может только владелец платформы: в архиве облачный бриф.",
+};
+
+export function generationErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    if (e.code === "ymyl_missing" || e.code === "ymyl_bad") {
+      const n = e.data.index !== undefined ? ` (тема ${e.data.index + 1})` : "";
+      return (e.code === "ymyl_missing" ? "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента" : "Неверное значение ymyl") + `${n}.`;
+    }
+    if (GEN_CODES[e.code]) return GEN_CODES[e.code];
+  }
+  return strategyTopicsErrorText(e);
+}
+
 export function strategyTopicsErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && CODES[e.code]) {
     const where = [e.data.index !== undefined ? `тема ${e.data.index + 1}` : "", e.data.field ? `поле ${e.data.field}` : ""].filter(Boolean).join(", ");
@@ -42,6 +73,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [gen, setGen] = useState<GenerationInputPreview | null>(null);
+  const [ymyl, setYmyl] = useState<Record<string, string>>({});
 
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем набор тем" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить набор тем" hint={strategyTopicsErrorText(q.error)} onRetry={q.retry} />;
@@ -82,6 +115,40 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
     void run(() => api.setClientStrategyMonth(clientId, n), "Потолок сохранен.");
   }
 
+  async function openGeneration() {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      setGen(await api.getClientGenerationInput(clientId));
+    } catch (e) {
+      setError(generationErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadGeneration() {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      saveBlob(await api.exportClientGenerationInput(clientId, ymyl, gen?.plan_sha ?? ""), `content-${gen?.slug ?? "client"}.zip`);
+      setDone("Архив скачан. Положите папку content/<slug>/ в ech-content PR-ом: бриф вне России записан в журнал копий.");
+    } catch (e) {
+      setError(generationErrorText(e));
+      // план или бриф сменились после просмотра: старый plan_sha повторно не примут, просмотр читается заново
+      if (e instanceof ApiRequestError && (e.code === "stale" || e.code === "brief_stale")) {
+        setYmyl({});
+        void openGeneration();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ymylReady = !!gen && gen.topics.length > 0 && gen.topics.every((x) => !!ymyl[x.key]);
+
   return (
     <section className="card stack" aria-labelledby="st-title">
       <div className="panel-title">
@@ -110,9 +177,66 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
       <textarea id={`st-json-${clientId}`} rows={8} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {done && <p className="small">{done}</p>}
+      {gen && (
+        <div className="stack" data-testid="generation-input">
+          <h3>Вход генерации статей: {gen.slug}</h3>
+          {gen.blocked && <Banner kind="warn">{gen.blocked.message}</Banner>}
+          {gen.topics.length > 0 && (
+            <table className="table small">
+              <thead>
+                <tr>
+                  <th>Запрос</th>
+                  <th>slug</th>
+                  <th>Решение</th>
+                  <th>ymyl (по брифу клиента)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {gen.topics.map((x) => (
+                  <tr key={x.key}>
+                    <td>{x.primary_query}</td>
+                    <td>
+                      <code>{x.slug}</code>
+                    </td>
+                    <td>{x.decision}</td>
+                    <td>
+                      <select aria-label={`ymyl: ${x.primary_query}`} value={ymyl[x.key] ?? ""} onChange={(e) => setYmyl({ ...ymyl, [x.key]: e.target.value })}>
+                        <option value="">выберите</option>
+                        {gen.ymyl_values.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {gen.skipped.length > 0 && (
+            <ul className="small">
+              {gen.skipped.map((x) => (
+                <li key={x.key}>
+                  Не выгружается: «{x.query}»: {x.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="small">В архиве: plan.tsv, site-pages.tsv ({gen.pages} страниц) и brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий).</p>
+          <div className="row">
+            <button className="btn primary sm" disabled={busy || !ymylReady || gen.blocked !== null} onClick={() => void downloadGeneration()}>
+              Скачать архив
+            </button>
+          </div>
+        </div>
+      )}
       <div className="row">
         <button className="btn primary sm" disabled={busy || !text.trim()} onClick={upload}>
           Загрузить набор
+        </button>
+        <button className="btn sm" disabled={busy} onClick={() => void openGeneration()}>
+          Выгрузить для генерации
         </button>
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>
           Закрыть

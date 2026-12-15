@@ -11,6 +11,9 @@ import type { GoogleOffers } from "../google";
 import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
+import { guideUrl } from "../guides";
+import { resourceKind, splitResources, type ResourceFlags } from "../resources";
+import { OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
@@ -256,18 +259,23 @@ export function initialPick<T>(items: T[], saved: string | null, id: (x: T) => s
   return s.length === 1 ? id(s[0]) : null;
 }
 
-function PickBlock<T>({
+function PickBlock<T extends ResourceFlags>({
   result,
   legend,
   name,
   none,
+  noFit,
   notGranted,
   notOffered,
   items,
   id,
   value,
   onPick,
-  disabledFor,
+  canPick,
+  auto,
+  staleWhat,
+  staleNone,
+  replaceLabel,
   render,
   saved,
   savedLabel,
@@ -278,13 +286,21 @@ function PickBlock<T>({
   legend: string;
   name: string;
   none: React.ReactNode;
+  /** На аккаунте есть ресурсы, но ни один не подходит к сайту. */
+  noFit: React.ReactNode;
   notGranted: React.ReactNode;
   notOffered: React.ReactNode;
   items: T[];
   id: (x: T) => string;
   value: string | null;
   onPick: (v: string | null) => void;
-  disabledFor?: (x: T) => boolean;
+  /** Дополнительное условие выбора (сайт подтвержден в Search Console). */
+  canPick?: (x: T) => boolean;
+  /** Единственный подходящий выбран заранее: подсказка «нажмите «Все верно»». */
+  auto: boolean;
+  staleWhat: (x: T) => React.ReactNode;
+  staleNone: React.ReactNode;
+  replaceLabel: (x: T) => React.ReactNode;
   render: (x: T) => React.ReactNode;
   /** Выбор, уже сохраненный в кабинете. */
   saved: string | null;
@@ -333,27 +349,49 @@ function PickBlock<T>({
       </div>
     );
   const missing = saved !== null && !items.some((x) => id(x) === saved);
+  // Только подходящее к сайту (Issue #494): остальное за ссылкой, не выбирается; выбранное раньше и не подходящее не снимаем молча.
+  const split = splitResources(items, (x) => id(x) === saved, canPick);
   return (
-    <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
-      <legend className="label" style={{ marginBottom: 8 }}>
-        {legend}
-      </legend>
+    <div className="stack">
       {missing && (
         <Banner kind="warn">
           Раньше выбрано <b>{saved}</b>, но на этом доступе Google такого нет. Выберите из списка или оставьте без выбора.
         </Banner>
       )}
-      {items.map((x) => (
-        <label key={id(x)}>
-          <input type="radio" name={name} checked={value === id(x)} disabled={disabledFor?.(x)} onChange={() => onPick(id(x))} />
-          <span className="grow">{render(x)}</span>
-        </label>
+      {split.stale.map((x) => (
+        <StaleChoice key={id(x)} what={staleWhat(x)} replacement={split.sole ? { label: replaceLabel(split.sole), onReplace: () => onPick(id(split.sole!)) } : null} none={staleNone} onClear={onClear} clearing={clearing} />
       ))}
-      <label>
-        <input type="radio" name={name} checked={value === null} onChange={() => onPick(null)} />
-        <span className="grow">Не выбирать</span>
-      </label>
-    </fieldset>
+      {split.list.length === 0 ? (
+        <>
+          <b>{legend}</b>
+          <Banner kind="info">{noFit}</Banner>
+        </>
+      ) : (
+        <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="label" style={{ marginBottom: 8 }}>
+            {legend}
+          </legend>
+          {auto && <p className="hint">Нашли подходящий для вашего сайта. Если это он, нажмите «Все верно».</p>}
+          {split.list.map((x) => {
+            const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
+            return (
+              <label key={id(x)}>
+                <input type="radio" name={name} checked={value === id(x)} disabled={!pickable} onChange={() => onPick(id(x))} />
+                <span className="grow">
+                  {render(x)}
+                  <ResourceNote x={x} />
+                </span>
+              </label>
+            );
+          })}
+          <label>
+            <input type="radio" name={name} checked={value === null} onChange={() => onPick(null)} />
+            <span className="grow">Не выбирать</span>
+          </label>
+        </fieldset>
+      )}
+      <OthersToggle items={split.hidden} idOf={id} render={render} />
+    </div>
   );
 }
 
@@ -363,10 +401,9 @@ function GscRow({ s }: { s: GscSite }) {
   const label = gscLabel(s.site_url);
   return (
     <>
-      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Search Console</Badge>} {s.suggested && sameDomain}
+      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Search Console</Badge>} {resourceKind(s) !== "foreign" && (s.fits === true || s.suggested) && sameDomain}
       <div className="sub">{label.kind}</div>
-      {!s.verified && <div className="sub">Выбрать нельзя, пока сайт не подтвержден в Search Console.</div>}
-      {s.verified && s.suggested === false && <div className="sub">Другой домен, к вашему сайту не относится: выбрать нельзя.</div>}
+      {!s.verified && resourceKind(s) !== "foreign" && <div className="sub">Выбрать нельзя, пока сайт не подтвержден в Search Console.</div>}
     </>
   );
 }
@@ -375,7 +412,7 @@ function Ga4Row({ p }: { p: Ga4Property }) {
   const hosts = p.streams?.map((x) => hostOf(x.uri)).filter(Boolean) ?? [];
   return (
     <>
-      <b>{p.name || "Без названия"}</b> <span className="mono xs muted">№ {p.property_id}</span> {p.suggested && sameDomain}
+      <b>{p.name || "Без названия"}</b> <span className="mono xs muted">№ {p.property_id}</span> {resourceKind(p) !== "foreign" && (p.fits === true || p.suggested) && sameDomain}
       <div className="sub">
         {p.account ? `Аккаунт: ${p.account}. ` : ""}
         {p.streams === null ? "Адрес сайта в этом ресурсе не смотрели: совпадение с вашим сайтом неизвестно." : hosts.length > 0 ? `Адрес сайта в ресурсе: ${hosts.join(", ")}` : "Адрес сайта в ресурсе не указан."}
@@ -421,14 +458,20 @@ export function GoogleStep({
   const gaItems = data?.analytics.status === "ok" ? data.analytics.items : [];
   // Подходящее к сайту выбираем заранее, пока у клиента нет ни одного сохраненного выбора Google: иначе снятый им ресурс вернулся бы при следующем заходе.
   const fresh = savedGsc === null && savedGa === null;
-  const gscValue = gscPick !== undefined ? gscPick : initialPick(gscItems, savedGsc, (x) => x.site_url, (x) => x.verified, (x) => fresh && x.suggested === true);
-  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaItems, savedGa, (x) => x.property_id, () => true, (x) => fresh && x.suggested === true);
+  const gscSplit = splitResources(gscItems, (x) => x.site_url === savedGsc, (x) => x.verified);
+  const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa);
+  const gscValue = gscPick !== undefined ? gscPick : initialPick(gscSplit.pickable, savedGsc, (x) => x.site_url, () => true, () => fresh);
+  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaSplit.pickable, savedGa, (x) => x.property_id, () => true, () => fresh);
 
   // Только то, что изменилось и что мы сами видели в списке: сервис без ответа или без права выбор не трогает.
   const body: GoogleSiteInput = {};
   if (data?.search_console.status === "ok" && gscValue !== savedGsc) body.gsc_site_url = gscValue;
   if (data?.analytics.status === "ok" && gaValue !== savedGa) body.ga4_property_id = gaValue;
   const changed = Object.keys(body).length > 0;
+  // Заранее выбран единственный подходящий и клиент ничего не менял: одно действие «Все верно». Сохраняется только по нажатию.
+  const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
+  const gaAuto = gaPick === undefined && gaValue !== null && gaValue !== savedGa && data?.analytics.status === "ok";
+  const confirmAll = changed && gscPick === undefined && gaPick === undefined && (gscAuto || gaAuto);
 
   async function saveAndNext() {
     setBusy(true);
@@ -507,14 +550,19 @@ export function GoogleStep({
             result={data.search_console}
             legend="Сайт в Search Console"
             name="Сайт в Search Console"
-            none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
+            none={<>В Search Console на этом аккаунте Google сайтов нет. Search Console по желанию: можно подключить позже.</>}
+            noFit={<>В Search Console на этом аккаунте нет сайта этого домена: добавьте и подтвердите его там (<Link to={guideUrl("google-search-console-verify")}>как это сделать</Link>) или подключите позже. Search Console по желанию, остальные шаги от нее не зависят.</>}
             notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
             id={(x) => x.site_url}
             value={gscValue}
             onPick={setGscPick}
-            disabledFor={(x) => !x.verified || x.suggested === false}
+            canPick={(x) => x.verified}
+            auto={gscAuto}
+            staleWhat={(x) => <>Выбранный сайт Search Console {gscLabel(x.site_url).title}</>}
+            staleNone={<>Подходящего сайта на этом аккаунте Google нет: добавьте и подтвердите нужный сайт в Search Console или подключите позже.</>}
+            replaceLabel={(x) => <>{gscLabel(x.site_url).title}</>}
             render={(x) => <GscRow s={x} />}
             saved={savedGsc}
             savedLabel={(v) => gscLabel(v).title}
@@ -525,13 +573,18 @@ export function GoogleStep({
             result={data.analytics}
             legend="Ресурс в GA4"
             name="Ресурс в GA4"
-            none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
+            none={<>В GA4 на этом аккаунте Google ресурсов нет. GA4 по желанию: можно подключить позже.</>}
+            noFit={<>В аккаунте нет ресурса GA4 для этого сайта: установите GA4 на сайт (<Link to={guideUrl("google-ga4-create")}>как это сделать</Link>) или подключите без аналитики позже. GA4 по желанию, остальные шаги от него не зависят.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
             items={gaItems}
             id={(x) => x.property_id}
             value={gaValue}
             onPick={setGaPick}
+            auto={gaAuto}
+            staleWhat={(x) => <>Выбранный ресурс GA4 «{x.name || "Без названия"}» № {x.property_id}</>}
+            staleNone={<>Подходящего ресурса на этом аккаунте Google нет: добавьте ресурс GA4 для вашего сайта или подключите позже.</>}
+            replaceLabel={(x) => <>«{x.name || "Без названия"}» № {x.property_id}</>}
             render={(x) => <Ga4Row p={x} />}
             saved={savedGa}
             savedLabel={(v) => `№${v}`}
@@ -552,7 +605,7 @@ export function GoogleStep({
       {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
       <div className="row">
         <button className="btn primary" disabled={busy} onClick={() => void saveAndNext()}>
-          {busy ? "Сохраняем…" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
+          {busy ? "Сохраняем…" : confirmAll ? "Все верно" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
         </button>
         <button className="btn ghost" disabled={busy} onClick={onSkip ?? (() => onNext(false))}>
           Пропустить, подключу позже

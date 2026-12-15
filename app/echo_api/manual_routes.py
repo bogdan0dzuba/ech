@@ -189,7 +189,11 @@ def _host(url: str | None) -> str | None:
 
 @router.get("/api/published")
 def published_list(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Вышедшие материалы клиента: дата, площадка, ссылка. Без позиций, трафика и показателей."""
+    """Вышедшие материалы клиента: дата, площадка, ссылка. Без позиций, трафика и показателей.
+
+    `blog`: строка записана в блог на поддомене (назначение `blog:...`, решение 120). Для нее «вышла» значит «включена в
+    выгрузку блога»: страница открывается после ближайшего обновления блога (обычно в течение часа),
+    подтверждения доставки в базе нет."""
     site_host = _host(db.scalar(select(Site.url).where(Site.client_id == cur.client.id)))
     rows = db.execute(
         select(Publication, Article)
@@ -200,5 +204,6 @@ def published_list(cur: Current = Depends(current), db: Session = Depends(get_db
     return {"site_host": site_host, "items": [
         {"article_id": str(a.id), "title": a.title, "channel": p.channel, "manual": p.mode == "manual",
          "published_at": p.published_at.isoformat() if p.published_at else None, "url": p.url,
-         "host": _host(p.url), "withdrawn": a.withdrawn_at is not None}
+         "host": _host(p.url), "withdrawn": a.withdrawn_at is not None,
+         "blog": p.mode == "auto" and (p.target or "").startswith("blog:")}
         for p, a in rows]}

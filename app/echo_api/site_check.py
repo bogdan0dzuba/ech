@@ -22,6 +22,7 @@ _slots = threading.BoundedSemaphore(PROBE_CONCURRENCY)
 ENGINES = ("wordpress", "tilda", "bitrix", "unknown")
 MAX_COUNTERS = 5
 _DIGITS = re.compile(r"^[0-9]{5,10}$")
+_GA4_ID = re.compile(r"^G-[A-Z0-9]{4,20}\Z")
 
 Prober = Callable[[str], dict]
 
@@ -46,7 +47,8 @@ def release() -> None:
 
 def _no_data(url: str, checked_at, reason: str) -> dict:
     return {"url": url, "checked_at": checked_at, "status": "no_data", "reason": reason[:200], "engine": None,
-            "counters": {"status": "no_data", "ids": []}}
+            "counters": {"status": "no_data", "ids": []}, "ga4": {"status": "no_data", "ids": []},
+            "verification": None}
 
 
 def view_of(result: dict, url: str) -> dict:
@@ -77,7 +79,30 @@ def view_of(result: dict, url: str) -> dict:
         "reason": None,
         "engine": engine if engine in ENGINES else None,
         "counters": counters_view,
+        "ga4": _ga4_view(result.get("ga4")),
+        "verification": _verification_view(result.get("verification")),
     }
+
+
+def _ga4_view(found) -> dict:
+    """Как counters: found, not_in_html, not_determined, no_data (проба старой версии или блок не прочитан)."""
+    found = found if isinstance(found, dict) else {}
+    ids = [i for i in (found.get("ids") or []) if isinstance(i, str) and _GA4_ID.match(i)][:MAX_COUNTERS]
+    status = found.get("status")
+    if status == "found" and ids:
+        return {"status": "found", "ids": ids}
+    if status in ("not_found_in_html", "not_determined"):
+        return {"status": "not_in_html" if status == "not_found_in_html" else "not_determined", "ids": []}
+    return {"status": "no_data", "ids": []}
+
+
+def _verification_view(found):
+    """Метатеги подтверждения прав на главной: {google, yandex} или None (нет данных)."""
+    if not isinstance(found, dict):
+        return None
+    # True: метатег есть; False: нет; None: нет данных (страница прочитана не полностью)
+    return {key: (True if found.get(key) is True else None if found.get(key) is None else False)
+            for key in ("google", "yandex")}
 
 
 class Claim:

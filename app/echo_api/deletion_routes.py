@@ -176,7 +176,7 @@ require_clients = require_section("clients")
 
 
 def brief_copies(db: Session, refs) -> dict:
-    """Неудаленные производные копии облачного брифа по client_ref (журнал brief_export, решение 86): исполнение
+    """Неудаленные производные копии облачного брифа по client_ref (журнал brief_export, решение 87): исполнение
     заявки не закончено, пока у клиента есть выгруженный файл, не отмеченный удаленным у получателя."""
     refs = sorted(set(refs))
     if not refs:

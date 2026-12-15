@@ -9,11 +9,16 @@ WordPress, условия этапа 3 Тильды не закрыты, у Tele
 адрес блога клиента не хранится в базе.
 Поэтому `run` сейчас только переводит зависшие попытки в unknown и шлет оповещения; живых публикаций нет.
 Без ECHO_MARKER_SECRET публикатор не стартует.
+
+`restore-hold --since ВРЕМЯ`: вручную включить запрет отправки после восстановления базы (Issue #373, решение 86) и
+пометить очередь на сверку окна с ВРЕМЯ (ISO 8601 с поясом, время копии). Обычно запрет включается сам (опознание
+базы); вручную нужно, если базу восстановили так, что ее oid не поменялся. Снимает запрет только человек в админке.
+`status` печатает и состояние запрета.
 """
 import argparse
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import func, select
@@ -21,6 +26,7 @@ from sqlalchemy import func, select
 from echo_api.database import session_factory
 from echo_api.models import Publication
 
+from . import restore_guard
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, stderr_notifier, utcnow
 
@@ -38,9 +44,36 @@ def status() -> int:
         rows = db.execute(select(Publication.status, func.count()).group_by(Publication.status)).all()
         stale = db.scalar(select(func.count()).select_from(Publication).where(
             Publication.status == "unknown", Publication.attempt_started_at < utcnow() - timedelta(hours=24)))
+        st = restore_guard.state(db)
+        cnt = restore_guard.counts(db)
     for name, n in sorted(rows):
         print("%s %d" % (name, n))
     print("unknown_over_24h %d" % stale)
+    print("restore_hold %s%s" % ("yes" if st.held else "no",
+                                 " reason=%s window_from=%s" % (st.hold_reason, st.window_from.isoformat()
+                                                                if st.window_from else "нет данных") if st.held else ""))
+    print("restore_check %d" % sum(cnt["restore_check"].values()))
+    return 0
+
+
+def restore_hold_cmd(argv) -> int:
+    ap = argparse.ArgumentParser(prog="python -m echo_api.publishing restore-hold")
+    ap.add_argument("--since", required=True, help="начало окна: время копии базы, ISO 8601 с часовым поясом")
+    try:
+        args = ap.parse_args(argv)
+        since = datetime.fromisoformat(args.since)
+    except SystemExit as e:
+        return int(e.code or 0)
+    except ValueError:
+        print("restore-hold: --since не ISO 8601", file=sys.stderr)
+        return 2
+    try:
+        with session_factory()() as db, db.begin():
+            marked = restore_guard.hold(db, utcnow(), window_from=since)
+    except restore_guard.GuardError as e:
+        print("restore-hold: %s" % e, file=sys.stderr)
+        return 2
+    print("restore_hold yes marked %d" % marked)
     return 0
 
 
@@ -141,9 +174,11 @@ def main(argv=None) -> int:
         return run()
     if argv and argv[0] == "import":
         return import_cmd(argv[1:])
+    if argv and argv[0] == "restore-hold":
+        return restore_hold_cmd(argv[1:])
     if argv and argv[0] == "import-release":
         return import_release_cmd(argv[1:])
-    print("python -m echo_api.publishing status|run|import|import-release", file=sys.stderr)
+    print("python -m echo_api.publishing status|run|import|import-release|restore-hold", file=sys.stderr)
     return 2
 
 

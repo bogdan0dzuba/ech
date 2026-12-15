@@ -343,7 +343,7 @@ class Brief(Base):
 
 
 class BriefExport(Base):
-    """Журнал выгрузки облачного брифа (Issue #371, решение 86, замечание A-DATA-01 аудита): одна строка на выгрузку.
+    """Журнал выгрузки облачного брифа (Issue #371, решение 87, замечание A-DATA-01 аудита): одна строка на выгрузку.
 
     Что ушло (полный sha256 текста, версия схемы, список выгруженных полей без значений), кому (recipient и путь файла),
     кто разрешил (просмотр: approved_by, approved_at) и кто выгрузил. Выгруженный файл это производная копия брифа вне
@@ -588,6 +588,10 @@ class Publication(Base):
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
     reconcile_errors: Mapped[int] = mapped_column(SmallInteger, default=0)  # подряд сбоев сверки перед повтором
+    # строка могла выйти в окне от копии базы до аварии (восстановление, решение 86): до сверки с площадкой по ключу
+    # маркера или решения человека не захватывается (publishing/restore_guard.py)
+    # server_default: старый код после отката релиза вставляет строки без этого столбца (решение 6)
+    restore_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     not_before: Mapped[datetime | None] = _ts(nullable=True)  # пауза после 429 или ошибки проверки страницы
     attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     attempt_started_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -603,6 +607,30 @@ class Publication(Base):
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class PublisherGuard(Base):
+    """Опознание базы публикатором и запрет отправки после восстановления (Issue #373, A-DR-01, решение 86).
+    Одна строка (id = 1).
+
+    db_identity: идентификатор кластера PostgreSQL и oid базы, где публикатор работал. Копия базы, восстановленная в
+    новую базу (BACKUP.md: всегда новая база, затем переименование) или на новом сервере, несет старое значение, а
+    текущее другое: публикатор сам включает запрет (hold_since) и помечает очередь на сверку. Снимает запрет только
+    человек (released_by). window_from: нижняя граница окна, в котором пост мог выйти без следа в базе."""
+
+    __tablename__ = "publisher_guard"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_publisher_guard_single"),)
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    db_identity: Mapped[str] = mapped_column(String(80))
+    last_run_at: Mapped[datetime | None] = _ts(nullable=True)
+    hold_since: Mapped[datetime | None] = _ts(nullable=True)
+    hold_reason: Mapped[str] = mapped_column(String(64), default="")
+    window_from: Mapped[datetime | None] = _ts(nullable=True)
+    alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    released_at: Mapped[datetime | None] = _ts(nullable=True)
+    released_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    release_note: Mapped[str] = mapped_column(String(300), default="")
     updated_at: Mapped[datetime] = _ts(default=now)
 
 

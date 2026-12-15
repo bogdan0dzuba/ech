@@ -38,6 +38,7 @@ from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
 from echo_api.publishing import publisher as pubmod
 from echo_api.publishing import restore_guard as rg
+from echo_api.publishing.base import fit_target
 from echo_api.publishing.publisher import MAX_RECONCILE_ERRORS, Publisher
 
 
@@ -335,6 +336,23 @@ def test_reconcile_errors_back_off_then_human(db):
     publisher(site(plat), clock).run_once()
     p = pub(db, aid)
     assert p.status == "unknown" and p.needs_human and "reconcile_failing" in p.last_reason and plat.calls == 0
+
+
+def test_long_target_is_compared_in_stored_form(db):
+    """Стык PR 393 (fit_target) и решения 86: длинная площадка хранится хешем, сверка окна сравнивает тот же вид."""
+    long_target = "wordpress:client.example/" + "b" * 300
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE publication SET target = :t WHERE article_id = :a"),
+               {"t": fit_target(long_target), "a": aid})
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1', last_run_at = :t"), {"t": T0 - timedelta(hours=1)})
+    db.commit()
+    plat = Platform()
+    ch = FakeChannel(plat, target=long_target)
+    publisher(Source(site=ch), FakeClock()).run_once()
+    p = pub(db, aid)
+    assert ch.reconciles == 1 and plat.calls == 0
+    assert p.status == "pending" and not p.restore_check and not p.needs_human
 
 
 def test_too_early_reconcile_waits(db):

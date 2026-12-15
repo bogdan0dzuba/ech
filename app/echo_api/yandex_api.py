@@ -304,16 +304,17 @@ class YandexApi:
     # журнал не попадает, наружу отдаются только нужные поля.
 
     def _metrika_read(self, token, url):
-        """Тело ответа 2xx или ApiError: token_rejected (401), forbidden (403: нет прав на счетчик), not_found (404),
-        rate_limited (429, retry_after из Retry-After или тела), unavailable (сеть, 5xx), bad_response (прочее)."""
+        """Тело ответа 2xx или ApiError: token_rejected (401 и 403, как у остальных вызовов чтения: отозванный токен
+        и нет прав на счетчик по статусу не различить, тело ответа не разбираем), not_found (404), rate_limited (429,
+        retry_after из Retry-After или тела), unavailable (сеть, 5xx), bad_response (прочее)."""
         status, data = self.request("GET", url, self._auth(token))
         if 200 <= status < 300:
             return data
-        raise ApiError({401: "token_rejected", 403: "forbidden", 404: "not_found"}.get(status, "bad_response"))
+        raise ApiError({401: "token_rejected", 403: "token_rejected", 404: "not_found"}.get(status, "bad_response"))
 
     def metrika_counter(self, token, counter_id):
         """GET /management/v1/counter/{id}: {"id", "name", "site"} счетчика клиента. Чужой или удаленный: not_found
-        или forbidden. Номер в ответе должен совпасть с запрошенным."""
+        или token_rejected. Номер в ответе должен совпасть с запрошенным."""
         try:
             cid = _positive_id(counter_id)
         except ValueError:

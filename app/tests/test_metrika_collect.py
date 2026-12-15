@@ -143,7 +143,7 @@ def test_counter_and_goals_are_read_with_get_and_metrika_read_only():
     assert YandexApi(request=lambda *a: (200, {"goals": []})).metrika_goals("T", 7) == []
 
 
-@pytest.mark.parametrize("status,code", [(401, "token_rejected"), (403, "forbidden"), (404, "not_found"),
+@pytest.mark.parametrize("status,code", [(401, "token_rejected"), (403, "token_rejected"), (404, "not_found"),
                                          (400, "bad_response"), (302, "bad_response")])
 def test_metrika_http_statuses_map_to_codes(status, code):
     api, _ = api_with((status, {}))
@@ -315,6 +315,14 @@ def test_no_goals_means_no_data_not_zero(db, gw, world):
     assert len([c for c in world.calls if c[1].startswith("/stat")]) == 1
 
 
+def test_repeated_goal_id_is_not_counted_twice(db, gw, world):
+    cid = make_client(db)
+    world.add(111, "TOKEN-A", goals=[5, 5, 6], visits=10, reaches={5: 4, 6: 3})
+    assert collect(gw, world, cid) == "ok"
+    assert row(db, cid).data == {"visits": 10, "goal_reaches": 7}
+    assert world.calls[-1][2]["metrics"] == "ym:s:visits,ym:s:goal5reaches,ym:s:goal6reaches"
+
+
 def test_too_many_goals_are_not_summed_partially(db, gw, world):
     cid = make_client(db)
     world.add(111, "TOKEN-A", goals=list(range(1, metrika_collect.MAX_GOALS + 2)), visits=50)
@@ -358,7 +366,7 @@ def test_sampled_numbers_are_not_presented_as_exact(db, gw, world):
 
 @pytest.mark.parametrize("failure,outcome,code", [
     ((401, {}), "token_rejected", "token_rejected"),
-    ((403, {}), "forbidden", "forbidden"),
+    ((403, {}), "token_rejected", "token_rejected"),
     ((404, {}), "not_found", "not_found"),
     ((400, {}), "bad_response", "bad_response"),
     (ApiError("unavailable"), "unavailable", "yandex_unavailable"),
@@ -383,7 +391,7 @@ def test_failure_without_previous_numbers_shows_no_data_and_no_zero(db, gw, worl
     cid = make_client(db)
     world.add(111, "TOKEN-A", goals=[1])
     world.fail[(111, "*")] = (403, {})
-    assert collect(gw, world, cid) == "forbidden"
+    assert collect(gw, world, cid) == "token_rejected"
     src = view(db, cid)
     assert src["status"] == "error" and src["items"] == [] and src["observed_at"] is None
 
@@ -429,11 +437,11 @@ def test_token_comes_only_from_the_clients_connection_and_is_refreshed_there(db,
     assert crypto.decrypt(c.access_token_enc, cid, "yandex", "access") == "NEW-ACCESS-TOKEN"
 
 
-def test_other_clients_counter_is_refused_by_metrika_and_recorded_as_forbidden(db, gw, world):
+def test_other_clients_counter_is_refused_by_metrika_and_recorded_as_rejected(db, gw, world):
     a = make_client(db, 1, "TOKEN-A", 222)  # клиент A выбрал счетчик клиента B
     world.add(222, "TOKEN-B", goals=[1])
-    assert collect(gw, world, a) == "forbidden"
-    assert row(db, a).error == "forbidden" and not row(db, a).data
+    assert collect(gw, world, a) == "token_rejected"
+    assert row(db, a).error == "token_rejected" and not row(db, a).data
 
 
 def test_nothing_is_called_without_counter_connection_or_with_needs_action(db, gw, world):
@@ -570,7 +578,7 @@ def test_older_run_does_not_overwrite_a_newer_row(db, gw, world, monkeypatch):
     assert collect(gw, world, cid) == "superseded"
     assert row(db, cid).data == {"visits": 999, "goal_reaches": 9}
     world.fail[(111, "*")] = (403, {})
-    assert collect(gw, world, cid) == "forbidden"  # запись сбоя тоже старее: отброшена, строка не затерта
+    assert collect(gw, world, cid) == "token_rejected"  # запись сбоя тоже старее: отброшена, строка не затерта
     assert row(db, cid).status == "ok"
 
 
@@ -603,5 +611,7 @@ def test_main_exit_code_and_summary(db, monkeypatch, capsys):
     assert metrika_collect.main() == 1
     monkeypatch.setattr(metrika_collect, "run", lambda *a: Counter(key_unavailable=1))
     assert metrika_collect.main() == 1
+    monkeypatch.setattr(metrika_collect, "run", lambda *a: Counter(unreadable=3))
+    assert metrika_collect.main() == 1  # ключ шифрования не подходит ко всем токенам
     monkeypatch.setattr(metrika_collect, "run", lambda *a: Counter())
     assert metrika_collect.main() == 0 and "клиентов нет" in capsys.readouterr().out

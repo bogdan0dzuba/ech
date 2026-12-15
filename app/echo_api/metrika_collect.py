@@ -53,7 +53,7 @@ MSK = timezone(timedelta(hours=3))  # Москва без перехода на 
 
 # код ошибки Яндекс-клиента -> код сбоя сбора из закрытого списка site_health.ERROR_CODES
 ERROR_MAP = {
-    "token_rejected": "token_rejected", "forbidden": "forbidden", "not_found": "not_found",
+    "token_rejected": "token_rejected", "not_found": "not_found",
     "rate_limited": "rate_limited", "unavailable": "yandex_unavailable", "bad_response": "bad_response",
 }
 
@@ -72,8 +72,11 @@ def source_lock(engine, client_id, source):
             yield got
         finally:
             if got:
-                lock.execute(text("SELECT pg_advisory_unlock(:a, :b)"), keys)
-                lock.commit()
+                try:
+                    lock.execute(text("SELECT pg_advisory_unlock(:a, :b)"), keys)
+                    lock.commit()
+                except Exception as e:  # noqa: BLE001 - обрыв соединения снимает блокировку сам; исключение тела не затираем
+                    log.warning("блокировка клиента %s не снята явно (%s)", client_id, type(e).__name__)
 
 
 def period(moment: datetime | None = None) -> tuple[datetime, datetime]:
@@ -87,9 +90,9 @@ def period(moment: datetime | None = None) -> tuple[datetime, datetime]:
 def fetch(api, token: str, counter: int, first: datetime, last: datetime) -> dict:
     """Числа счетчика за период: {"visits", "goal_reaches"}; None = Метрика не дала число или его нельзя считать
     полным. Любой сбой Яндекса поднимается как ApiError (код как у YandexApi)."""
-    api.metrika_counter(token, counter)  # доступ к счетчику (not_found, forbidden раньше, чем отчеты)
+    api.metrika_counter(token, counter)  # доступ к счетчику (not_found, token_rejected раньше, чем отчеты)
     goals = api.metrika_goals(token, counter)
-    goal_ids = [g["id"] for g in goals]
+    goal_ids = list(dict.fromkeys(g["id"] for g in goals))  # повтор номера в ответе не должен удвоить сумму
     count_goals = 0 < len(goal_ids) <= MAX_GOALS
     metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in goal_ids] if count_goals else [])
     values = []
@@ -176,7 +179,7 @@ def _collect_locked(factory, gateway, api, client_id) -> str:
 def collect_client(factory, gateway, api, client_id) -> str:
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
-    Яндекса (rate_limited, token_rejected, forbidden, not_found, bad_response)."""
+    Яндекса (rate_limited, token_rejected, not_found, bad_response)."""
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
         if not got:
             return "busy"
@@ -232,7 +235,8 @@ def main() -> int:
         return 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "клиентов нет"))
     # сбой Яндекса, 429 и «нужно действие» не наши ошибки: на следующий прогон придут новые числа или клиент подключится
-    return 1 if counts["key_unavailable"] or counts["error"] or counts["not_collected"] else 0
+    return 1 if (counts["key_unavailable"] or counts["error"] or counts["unreadable"]
+                 or counts["not_collected"]) else 0
 
 
 if __name__ == "__main__":

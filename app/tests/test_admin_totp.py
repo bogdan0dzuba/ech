@@ -113,8 +113,8 @@ def new_session(gw, uid="1001", login="ivan", name="Иван"):
 # ---- админка закрыта без второго фактора ----------------------------------------------------------------------------
 
 def test_every_admin_route_needs_totp(owner, db, gw):
-    """Каждый маршрут /api/admin/*: без подключенного приложения 403 totp_setup_required, с приложением, но без кода в
-    этой сессии 403 totp_required, у super_admin и у обычного admin. Клиент по-прежнему admin_only."""
+    """Каждый маршрут /api/admin/*: без подключенного приложения второй фактор не спрашивается (решение 93), с
+    приложением, но без кода в этой сессии 403 totp_required, у super_admin и у обычного admin. Клиент admin_only."""
     staff = staff_user(gw, db)
     other = client_user(gw)
     routes = _admin_routes()
@@ -122,7 +122,12 @@ def test_every_admin_route_needs_totp(owner, db, gw):
     for c in (owner, staff):
         for route in routes:
             r = _call(c, route)
-            assert (r.status_code, r.json()) == (403, {"error": "totp_setup_required"}), route
+            assert "totp_" not in r.text, route  # ответ самого маршрута (200, 404, 409, 422 и т. п.), не гейт кода
+    enroll(staff)
+    staff_second = new_session(gw, "3003", "olga", "Ольга")
+    for route in routes:
+        r = _call(staff_second, route)
+        assert (r.status_code, r.json()) == (403, {"error": "totp_required"}), route
     secret, _ = enroll(owner)
     second = new_session(gw)  # тот же владелец, новая сессия: кода в ней нет
     for route in routes:
@@ -134,7 +139,7 @@ def test_every_admin_route_needs_totp(owner, db, gw):
 
 
 def test_me_reports_mfa_state(owner, gw):
-    assert owner.get("/api/me").json()["admin_mfa"] == "setup"
+    assert owner.get("/api/me").json()["admin_mfa"] == "off"
     enroll(owner)
     assert owner.get("/api/me").json()["admin_mfa"] == "ok"
     second = new_session(gw)
@@ -148,7 +153,7 @@ def test_client_and_anonymous_cannot_use_totp(web, gw, db):
     assert anon.get("/api/account/totp").status_code == 401
     other = client_user(gw)
     for path in ("/api/account/totp/setup", "/api/account/totp/verify", "/api/account/totp/confirm",
-                 "/api/account/totp/recovery"):
+                 "/api/account/totp/recovery", "/api/account/totp/disable"):
         r = other.post(path, json={"code": "123456"}, headers=H)
         assert (r.status_code, r.json()) == (403, {"error": "admin_only"}), path
     assert db.scalar(select(UserTotp.user_id)) is None
@@ -156,6 +161,7 @@ def test_client_and_anonymous_cannot_use_totp(web, gw, db):
 
 def test_totp_routes_require_origin(owner):
     assert owner.post("/api/account/totp/setup").json() == {"error": "forbidden_origin"}
+    assert owner.post("/api/account/totp/disable", json={"code": "123456"}).json() == {"error": "forbidden_origin"}
 
 
 # ---- подключение ----------------------------------------------------------------------------------------------
@@ -166,7 +172,7 @@ def test_enroll_flow_and_secret_is_encrypted(owner, db):
     secret = body["secret"]
     assert set(body) == {"secret", "otpauth_uri", "qr_svg", "expires_in"} and secret in body["otpauth_uri"]
     assert "ivan" not in body["otpauth_uri"]  # в метке приложения нет логина
-    assert owner.get("/api/me").json()["admin_mfa"] == "setup"  # до подтверждения ничего не включено
+    assert owner.get("/api/me").json()["admin_mfa"] == "off"  # до подтверждения ничего не включено
     r = owner.post("/api/account/totp/confirm", json={"code": "000000" if code_now(secret) != "000000" else "111111"},
                    headers=H)
     assert (r.status_code, r.json()) == (400, {"error": "bad_code", "attempts_left": 4})
@@ -294,7 +300,7 @@ def test_lock_grows_and_hard_block_needs_reset(owner, gw, db, monkeypatch):
     from echo_api import totp_admin
     assert totp_admin.reset_super(db) == 0
     fresh = new_session(gw)
-    assert fresh.get("/api/me").json()["admin_mfa"] == "setup"
+    assert fresh.get("/api/me").json()["admin_mfa"] == "off"
 
 
 def test_enroll_alerts_owner(owner, monkeypatch):
@@ -306,8 +312,9 @@ def test_enroll_alerts_owner(owner, monkeypatch):
 
 
 def test_own_cabinet_of_admin_needs_code(owner, gw):
-    """Свой кабинет админа (у super_admin клиент «Echo AI») без кода закрыт, /api/me отвечает (решение 82)."""
-    assert owner.get("/api/brief").json() == {"error": "totp_setup_required"}
+    """Свой кабинет админа (у super_admin клиент «Echo AI») с подключенным приложением без кода закрыт, /api/me
+    отвечает (решение 82). Без приложения кабинет открыт (решение 93)."""
+    assert owner.get("/api/brief").status_code != 403
     assert owner.get("/api/me").status_code == 200
     secret, _ = enroll(owner)
     assert owner.get("/api/brief").status_code != 403
@@ -484,7 +491,7 @@ def test_server_command_resets_super_admin(owner, gw, db, capsys):
     assert "admin.totp_reset" in actions(db)
     assert secret not in capsys.readouterr().out
     fresh = new_session(gw)
-    assert fresh.get("/api/me").json()["admin_mfa"] == "setup"
+    assert fresh.get("/api/me").json()["admin_mfa"] == "off"
 
 
 def test_reset_super_command_matches_service_unit():
@@ -504,3 +511,111 @@ def test_reset_super_command_matches_service_unit():
     assert "PYTHONPATH=/opt/echo/current/api" in unit and "-p Environment=PYTHONPATH=/opt/echo/current/api " in cmd
     venv = "/opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python"
     assert venv in unit and venv + " -m echo_api.totp_admin reset-super'" in cmd
+
+
+# ---- добровольный второй фактор (решение 93) ---------------------------------------------------------------------
+
+def test_admin_without_app_enters_without_code(owner, gw, db):
+    """Админ и суперадмин без подключенного приложения входят обычным способом: без экрана подключения и без кода,
+    админка, свой кабинет и режим поддержки открыты. Свежесть опасных действий считается от входа (решение 48)."""
+    petr = client_user(gw, "4004", "petr")
+    cid = petr.get("/api/me").json()["client"]["id"]
+    staff = staff_user(gw, db)  # до смены режима регистрации ниже
+    me = owner.get("/api/me").json()
+    assert me["admin_mfa"] == "off" and me["platform_role"] == "super_admin"
+    assert owner.get("/api/admin/ai-keys").status_code == 200
+    assert owner.get("/api/brief").status_code != 403
+    assert owner.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H).status_code == 200
+    r = owner.post("/api/support/start", json={"client_id": cid, "reason": "Проверка"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert owner.get("/api/me").json()["client"]["id"] == cid
+    assert owner.post("/api/support/end", headers=H).status_code in (200, 204)
+    assert staff.get("/api/me").json()["admin_mfa"] == "off"
+    assert staff.get("/api/admin/ai-keys").status_code == 200
+    state = owner.get("/api/account/totp").json()
+    assert state["enrolled"] is False and state["setup_allowed"] is True and state["fresh_until"] is not None
+    # подтверждение критических действий сохраняется: через 10 минут после входа нужен новый вход
+    age(db, 11)
+    r = owner.put("/api/admin/signup", json={"mode": "closed"}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert owner.get("/api/account/totp").json()["setup_allowed"] is False  # подключить можно только после входа
+    assert not db.scalar(select(UserTotp.user_id))  # чужие настройки и секреты не создаются
+
+
+def test_enrolled_admin_cannot_skip_code(owner, gw, db):
+    """Обход для подключившего приложение закрыт: новая сессия без кода не открывает админку, свой кабинет, режим
+    поддержки, настройки приложения и не снимает его."""
+    petr = client_user(gw, "4004", "petr")
+    cid = petr.get("/api/me").json()["client"]["id"]
+    secret, codes = enroll(owner)
+    second = new_session(gw)
+    assert second.get("/api/me").json()["admin_mfa"] == "verify"
+    assert second.get("/api/admin/ai-keys").json() == {"error": "totp_required"}
+    assert second.get("/api/brief").json() == {"error": "totp_required"}
+    assert second.post("/api/support/start", json={"client_id": cid, "reason": "x"},
+                       headers=H).json() == {"error": "totp_required"}
+    assert second.post("/api/account/totp/setup", headers=H).json() == {"error": "reauth_required"}
+    assert second.post("/api/account/totp/recovery", headers=H).json() == {"error": "reauth_required"}
+    for bad in ("", "abc", "000000" if code_now(secret) != "000000" else "111111"):
+        r = second.post("/api/account/totp/disable", json={"code": bad}, headers=H)
+        assert r.json()["error"] == "bad_code", bad
+    assert db.scalar(select(UserTotp.failed_count)) == 3  # попытки снять приложение считаются в общий счетчик
+    assert db.scalar(select(UserTotp.confirmed_at)) is not None
+    assert second.get("/api/admin/ai-keys").json() == {"error": "totp_required"}
+
+
+def test_disable_needs_code_in_request(owner, gw, db, monkeypatch):
+    """Отключить приложение может только сам человек верным кодом в этом же запросе. Сессия, где код уже введен, без
+    кода приложение не снимает. После отключения код не нужен ни в одной сессии, журнал и оповещение есть."""
+    from echo_api import alerts
+
+    sent = []
+    monkeypatch.setattr(alerts, "send", lambda text: sent.append(text) or True)
+    secret, _ = enroll(owner)
+    second = new_session(gw)
+    assert owner.post("/api/account/totp/disable", json={"code": ""}, headers=H).json()["error"] == "bad_code"
+    assert owner.post("/api/account/totp/disable", headers=H).status_code == 422
+    later(monkeypatch, 30)
+    r = owner.post("/api/account/totp/disable", json={"code": code_now(secret)}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"ok": True}), r.text
+    assert db.scalar(select(UserTotp.user_id)) is None
+    assert db.scalar(select(UserSession.id).where(UserSession.mfa_at.is_not(None))) is None
+    assert second.get("/api/me").json()["admin_mfa"] == "off"
+    assert second.get("/api/admin/ai-keys").status_code == 200
+    assert "admin.totp_disable" in actions(db)
+    assert sent[-1] == "Echo AI, безопасность: отключено приложение для кодов (роль super_admin)"
+    assert all("ivan" not in t for t in sent)
+    r = owner.post("/api/account/totp/disable", json={"code": code_now(secret)}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "totp_not_enrolled"})
+
+
+def test_disable_with_recovery_code_and_lock(owner, gw, db, monkeypatch):
+    """Код восстановления тоже отключает приложение; при блокировке после 5 ошибок верный код не принимается."""
+    secret, codes = enroll(owner)
+    bad = "000000" if code_now(secret) != "000000" else "111111"
+    for _ in range(4):
+        owner.post("/api/account/totp/disable", json={"code": bad}, headers=H)
+    r = owner.post("/api/account/totp/disable", json={"code": bad}, headers=H)
+    assert r.status_code == 429
+    later(monkeypatch, 30)
+    r = owner.post("/api/account/totp/disable", json={"code": code_now(secret)}, headers=H)
+    assert r.status_code == 429 and db.scalar(select(UserTotp.user_id)) is not None
+    unlock(db)
+    r = owner.post("/api/account/totp/disable", json={"code": codes[2]}, headers=H)
+    assert r.status_code == 200, r.text
+    assert db.scalar(select(UserTotp.user_id)) is None
+
+
+def test_disable_then_enable_again_asks_code_elsewhere(owner, gw, db, monkeypatch):
+    """После отключения и нового подключения прежние сессии снова вводят код: старые отметки не действуют."""
+    secret, _ = enroll(owner)
+    second = new_session(gw)
+    later(monkeypatch, 30)
+    assert second.post("/api/account/totp/verify", json={"code": code_now(secret)}, headers=H).status_code == 200
+    later(monkeypatch, 60)
+    assert owner.post("/api/account/totp/disable", json={"code": code_now(secret)}, headers=H).status_code == 200
+    third = new_session(gw)
+    enroll(third)
+    assert third.get("/api/admin/ai-keys").status_code == 200
+    for c in (owner, second):
+        assert c.get("/api/admin/ai-keys").json() == {"error": "totp_required"}

@@ -1,4 +1,4 @@
-"""Сборщик Яндекс Вебмастера клиентов (Issue #36, решение 93): `python -m echo_api.webmaster_collect [--client SLUG]
+"""Сборщик Яндекс Вебмастера клиентов (Issue #36, решение 96): `python -m echo_api.webmaster_collect [--client SLUG]
 [--force]`. Один прогон, расписания в коде нет: таймер включается отдельным решением (docs/CABINET.md, раздел «Сборщик
 Вебмастера»).
 

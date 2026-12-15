@@ -160,12 +160,23 @@ class Source:
 
 
 class Alerts(list):
+    """Поддельный транспорт оповещений. Доставку подтверждает возврат True (решение 95, A-INT-01).
+    fail: исключение; refuse: транспорт вернул False (как alerts.send при сбое); silent: вернул None (как stderr)."""
     fail = False
+    refuse = False
+    silent = False
+    calls = 0
 
     def __call__(self, message):
+        self.calls += 1
         if self.fail:
             raise RuntimeError("telegram недоступен")
+        if self.refuse:
+            return False
+        if self.silent:
+            return None
         self.append(message)
+        return True
 
 
 # ---------- данные ----------

@@ -74,6 +74,9 @@ import {
   type AiKeyPatch,
   type ArticleDetail,
   type ArticleSummary,
+  type ManualState,
+  type ManualText,
+  type PublishedList,
   type AuditClaim,
   type AuditClaimCheck,
   type AuditReportDetail,
@@ -146,7 +149,7 @@ export function normalizeMe(raw: unknown): Me {
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
-    admin_mfa: r.admin_mfa === "setup" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
+    admin_mfa: r.admin_mfa === "off" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
 }
 
@@ -988,6 +991,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
+    takeManual: async (articleId: string, channel: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/take`);
+    },
+    releaseManual: async (articleId: string, channel: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/release`);
+    },
+    getManualText: (articleId: string, channel: string) =>
+      must<ManualText>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/text`),
+    markManualPublished: async (articleId: string, channel: string, url: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/published`, { url });
+    },
+    listPublished: () => must<PublishedList>("GET", "/api/published"),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
@@ -1149,6 +1165,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     totpConfirm: async (code: string) => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/confirm", { code })),
     totpVerify: async (code: string) => normalizeTotpVerify(await must<unknown>("POST", "/api/account/totp/verify", { code })),
     totpRecovery: async () => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/recovery")),
+    totpDisable: async (code: string) => {
+      await must<unknown>("POST", "/api/account/totp/disable", { code });
+    },
     getSignup: async () => normalizeSignup(await must<unknown>("GET", "/api/admin/signup")),
     setSignupMode: async (mode: SignupMode) => normalizeSignup(await must<unknown>("PUT", "/api/admin/signup", { mode })),
     addSignupLogin: async (login: string) => normalizeSignupItem(await must<unknown>("POST", "/api/admin/signup/allowlist", { login: login })),

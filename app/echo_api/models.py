@@ -434,7 +434,7 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        # diagnostics добавлен миграцией 0038 (Issue #36, решение 93): список только расширяется (решение 6)
+        # diagnostics добавлен миграцией 0039 (Issue #36, решение 96): список только расширяется (решение 6)
         CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals', 'diagnostics')",
                         name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
@@ -458,7 +458,7 @@ class SiteMetric(Base):
 
 
 class WmSync(Base):
-    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 93, миграция 0038). Строка на клиента.
+    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 96, миграция 0039). Строка на клиента.
 
     Пишет только сборщик Вебмастера (echo_api.webmaster_collect). host_id: сайт Вебмастера, к которому относится
     строка; сменился сайт или адрес карты: прежняя отметка об отправке к новому не относится. NULL = «нет данных»
@@ -682,6 +682,12 @@ class Publication(Base):
     last_reason: Mapped[str] = mapped_column(String(300), default="")
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    # событие оповещения (Issue #322, A-INT-01, решение 95): попытка, из-за которой оно возникло, когда возникло
+    # (по часам публикатора) и сколько отправок не подтвердил Telegram; возраст до подтверждения = подтверждение минус
+    # alert_since. Действительны, пока alert_pending; при новом событии (alert_pending был false) пишутся заново
+    alert_attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    alert_since: Mapped[datetime | None] = _ts(nullable=True)
+    alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

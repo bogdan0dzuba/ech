@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, distinct, func, or_, select, text, update
+from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import site_baseline
@@ -69,10 +69,13 @@ MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки no
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
 # (человек мог решить «ошибка», а пост вышел); NotSent и явный отказ площадки предел не тратят
 COUNTED = ("publishing", "unknown", "published")  # плюс pending и failed с maybe_posted (см. _used)
+ALERT_LOCK = (96, 1)  # pg_try_advisory_lock на рассылку оповещений: два запуска не шлют одно и то же (приемка PR 420, С1)
 RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: один публикатор за раз (класс 96, не 95 у клиентов)
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
 HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (вызов до 2 минут)
 MAX_CLIENTS_PER_RUN = 100  # клиентов с работой за один запуск; остальных берет следующий запуск по курсору (A-SCALE-01)
+MAX_ALERTS_PER_RUN = 20  # отправок оповещений за один запуск (остальные в следующем запуске)
+MAX_ALERT_FAILS_IN_ROW = 3  # неудач подряд: дальше за этот запуск не пробуем (Telegram недоступен)
 MAX_RECONCILE_ERRORS = 6  # сбоев сверки перед повтором подряд (раз в 30 минут) до failed с оповещением
 
 
@@ -80,8 +83,36 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def stderr_notifier(message: str) -> None:
+def stderr_notifier(message: str) -> bool:
+    """Только журнал службы. Это не доставка: возвращает False, флаг оповещения остается, число доставок не растет
+    (A-INT-01, решение 95). Для боевого запуска служит `telegram_notifier`."""
     print("ALERT " + message, file=sys.stderr, flush=True)
+    return False
+
+
+def telegram_notifier(message: str) -> bool:
+    """Оповещение нам в Telegram (alerts.send). True только если Telegram принял сообщение; нет токена, чата, сбой сети,
+    отказ Telegram: False. Текст проходит redact (токены и ключи в Telegram не уходят)."""
+    from echo_api import alerts
+    from echo_api.telegram_publisher import redact
+
+    return alerts.send(redact(message)) is True
+
+
+def raise_alert(attempt_id=None, *, now: datetime) -> dict:
+    """Значения UPDATE для строки, у которой возникло событие оповещения (unknown, failed, итог сверки).
+    Новое событие (флаг был снят) пишет попытку, время и счетчик с нуля. Событие, которое еще не подтверждено, сохраняет
+    возраст и счетчик: возраст считается от первого неподтвержденного. attempt_id: попытка события; без нее берется
+    попытка строки до этого UPDATE (у строки, сброшенной в pending, она уже обнулена)."""
+    was = Publication.alert_pending.is_(True)
+    return dict(
+        alert_pending=True,
+        alert_since=case((was, func.coalesce(Publication.alert_since, now)), else_=now),
+        alert_tries=case((was, Publication.alert_tries), else_=0),
+        # попытка первого неподтвержденного события, как и его возраст и счетчик (приемка PR 420, С4)
+        alert_attempt_id=case((was, func.coalesce(Publication.alert_attempt_id, attempt_id)), else_=attempt_id)
+        if attempt_id is not None else case((was, Publication.alert_attempt_id), else_=Publication.attempt_id),
+    )
 
 
 @dataclass(frozen=True)
@@ -320,7 +351,7 @@ class Publisher:
             rows = db.execute(
                 update(Publication)
                 .where(Publication.status == "publishing", Publication.heartbeat_at < now - STALE_AFTER)
-                .values(status="unknown", alert_pending=True, last_reason="stale_publishing", updated_at=now,
+                .values(status="unknown", last_reason="stale_publishing", updated_at=now, **raise_alert(now=now),
                         maybe_posted=True, reconcile_after=now + RECONCILE_DELAY)  # отсчет от обнаружения: сайт мог дописывать
                 .returning(Publication.id, Publication.client_id)
             ).all()
@@ -367,7 +398,7 @@ class Publisher:
             except Exception as e:  # ReconcileError и все неожиданное: состояние не меняем, «не найдено» не делаем
                 errors = (pub.reconcile_errors or 0) + 1
                 if errors >= MAX_RECONCILE_ERRORS:  # сверка не выходит (права упали, сайт закрыт): человек, а не вечный опрос
-                    self._set(pub, now, reconcile_errors=errors, needs_human=True, alert_pending=True,
+                    self._set(pub, now, reconcile_errors=errors, needs_human=True, **raise_alert(pub.attempt_id, now=now),
                               last_reason=("reconcile_failing: " + _reason(e))[:300])
                     report.add("needs_human")
                 else:
@@ -422,11 +453,12 @@ class Publisher:
                     report.add("restore_reconcile_error")
                 continue
             if result.outcome == FOUND and result.post is not None:
+                attempt = uuid.uuid4()
                 ok = self._restore_set(pub, now, status="published", external_id=str(result.post.external_id)[:255],
                                        url=result.post.url[:1000], published_sha256=Publication.attempt_sha256,
-                                       published_at=now, attempt_id=uuid.uuid4(), attempt_started_at=since,
-                                       restore_check=False, needs_human=False, alert_pending=True,
-                                       reconcile_errors=0, last_reason="restore_found")
+                                       published_at=now, attempt_id=attempt, attempt_started_at=since,
+                                       restore_check=False, needs_human=False,
+                                       reconcile_errors=0, last_reason="restore_found", **raise_alert(attempt, now=now))
                 report.add("restore_found" if ok else "reconcile_stale_row")
                 if ok:
                     self._audit(pub.client_id, "publication_published", pub.id, now, via="restore_reconcile")
@@ -447,9 +479,10 @@ class Publisher:
 
     def _restore_to_human(self, pub, now, since, reason, report) -> None:
         """Надежной сверки нет: строка становится unknown (пост мог выйти), решает человек (content.resolve_unknown)."""
-        ok = self._restore_set(pub, now, status="unknown", attempt_id=uuid.uuid4(), attempt_started_at=since,
-                               maybe_posted=True, needs_human=True, alert_pending=True, restore_check=False,
-                               reconcile_after=None, last_reason=reason[:300])
+        attempt = uuid.uuid4()
+        ok = self._restore_set(pub, now, status="unknown", attempt_id=attempt, attempt_started_at=since,
+                               maybe_posted=True, needs_human=True, restore_check=False,
+                               reconcile_after=None, last_reason=reason[:300], **raise_alert(attempt, now=now))
         report.add("restore_needs_human" if ok else "reconcile_stale_row")
         if ok:
             self._audit(pub.client_id, "publication_unknown", pub.id, now, reason=reason[:300])
@@ -462,7 +495,7 @@ class Publisher:
                 .values(updated_at=now, **values)).rowcount)
 
     def _unknown_needs_human(self, pub, now, reason, report) -> None:
-        if self._set(pub, now, needs_human=True, alert_pending=True, last_reason=reason[:300]):
+        if self._set(pub, now, needs_human=True, last_reason=reason[:300], **raise_alert(pub.attempt_id, now=now)):
             report.add("needs_human")
 
     def _apply_reconcile(self, pub, result, now, report) -> None:
@@ -479,7 +512,8 @@ class Publisher:
                 return
             ok = self._set(pub, now, reconcile_errors=0, status="pending", attempt_id=None, attempts=0, not_before=None,
                            auto_retries_from_unknown=Publication.auto_retries_from_unknown + 1,
-                           alert_pending=True, maybe_posted=False, last_reason="reconciled_not_found")  # человек узнает об автоповторе
+                           maybe_posted=False, last_reason="reconciled_not_found",
+                           **raise_alert(pub.attempt_id, now=now))  # человек узнает об автоповторе
             report.add("reconciled_not_found" if ok else "reconcile_stale_row")
         elif result.outcome == AMBIGUOUS:
             self._unknown_needs_human(pub, now, ("ambiguous: " + result.detail)[:300], report)
@@ -593,8 +627,8 @@ class Publisher:
 
     def _fail_in_claim(self, db, pub, now, reason, report) -> None:
         db.execute(update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
-                   .values(status="failed", needs_human=True, alert_pending=True, last_reason=reason[:300],
-                           updated_at=now))
+                   .values(status="failed", needs_human=True, last_reason=reason[:300], updated_at=now,
+                           **raise_alert(now=now)))
         audit(db, pub.client_id, "publication_failed", role="system", object_id=pub.id, now=now, reason=reason[:300])
         report.add("failed_before_call")
 
@@ -714,7 +748,8 @@ class Publisher:
             values["reconcile_after"] = self._clock() + RECONCILE_DELAY  # от обрыва, не от начала: сайт мог дописывать
             values["maybe_posted"] = True
         if alert:
-            values["alert_pending"] = True  # published не снимает неотправленное оповещение об unknown этой попытки
+            # published не снимает неотправленное оповещение об unknown этой попытки
+            values.update(raise_alert(c.attempt_id, now=self._clock()))
         values.setdefault("needs_human", False)
         ok = self._finish(c, status=status, where_status=where, **values)
         if not ok:
@@ -739,22 +774,49 @@ class Publisher:
 
     # ---------- 5. оповещения ----------
     def _safe_notify(self, message: str) -> bool:
+        """True только если транспорт подтвердил доставку (вернул True). Возврат False или None (stderr, неизвестный
+        транспорт) и любое исключение это неудача: флаг события не снимается (A-INT-01, решение 95)."""
         try:
-            self._notify(message)
-            return True
+            return self._notify(message) is True
         except Exception:
             return False
 
     def send_alerts(self, report: RunReport) -> None:
+        """Отправляет оповещения строк с alert_pending. Флаг снимается только после подтвержденной доставки; в одном запуске
+        не больше MAX_ALERTS_PER_RUN отправок и остановка после MAX_ALERT_FAILS_IN_ROW сбоев подряд (Telegram недоступен:
+        не держим блокировку запуска на таймаутах). Каждая неудача считается в строке (alert_tries) и идет в журнал службы
+        отдельной строкой ALERT_UNDELIVERED с попыткой, числом неудач и возрастом. Рассылку ведет один запуск за раз
+        (блокировка ALERT_LOCK): запуск, не получивший блокировку запуска (busy), и запуск после ее потери не шлют
+        то же сообщение вторым."""
+        with self._sessions() as lock_db:
+            conn = lock_db.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
+            args = {"a": ALERT_LOCK[0], "b": ALERT_LOCK[1]}
+            if not conn.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), args).scalar():
+                report.add("alert_busy")  # рассылку ведет другой запуск, неотправленное уйдет в следующем
+                return
+            try:
+                self._send_alerts_locked(report)
+            finally:
+                try:
+                    conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
+                except Exception as e:  # соединение оборвалось: блокировка снята вместе с ним
+                    print("alert lock unlock: %s" % type(e).__name__, file=sys.stderr, flush=True)
+
+    def _send_alerts_locked(self, report: RunReport) -> None:
         self._send_guard_alert(report)
         with self._sessions() as db:
             rows = db.execute(
-                select(Publication.id, Publication.status, Publication.last_reason, Publication.channel, Client.slug,
-                       Article.slug, Publication.auto_retries_from_unknown)
+                select(Publication.id, Publication.client_id, Publication.status, Publication.last_reason,
+                       Publication.channel, Client.slug, Article.slug, Publication.auto_retries_from_unknown,
+                       Publication.alert_attempt_id, Publication.alert_since, Publication.alert_tries)
                 .join(Client, Client.id == Publication.client_id).join(Article, Article.id == Publication.article_id)
-                .where(Publication.alert_pending.is_(True)).order_by(Publication.updated_at)
+                .where(Publication.alert_pending.is_(True)).order_by(Publication.alert_since.nulls_first(),
+                                                                     Publication.updated_at)
+                .limit(MAX_ALERTS_PER_RUN)
             ).all()
-        for pub_id, status, reason, channel, client_slug, article_slug, auto_retries in rows:
+        fails_in_row = 0
+        for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
+             tries) in rows:
             if status == "unknown":
                 what = "результат неизвестен, пост мог выйти; повтор только после сверки или решения человека"
             elif status == "failed":
@@ -774,15 +836,42 @@ class Publisher:
                 what = status
             message = "Публикация %s/%s [%s]: %s. Причина: %s" % (client_slug, article_slug, channel, what,
                                                                    reason or "нет данных")
+            now = self._clock()
             if not self._safe_notify(message):
+                fails_in_row += 1
                 report.add("alert_failed")
+                self._alert_failed(pub_id, status, reason, attempt_id, since, tries, now)
+                if fails_in_row >= MAX_ALERT_FAILS_IN_ROW:
+                    break
                 continue
+            fails_in_row = 0
+            age = max(0, int((now - since).total_seconds())) if since is not None else None
+            with self._sessions() as db, db.begin():
+                done = db.execute(update(Publication).where(Publication.id == pub_id, Publication.status == status,
+                                                            Publication.last_reason == reason,
+                                                            Publication.alert_pending.is_(True))
+                                  .values(alert_pending=False)).rowcount
+                if done:
+                    audit(db, client_id, "publication_alert_sent", role="system", object_id=pub_id, now=now,
+                          attempt_id=str(attempt_id) if attempt_id else None, tries=(tries or 0) + 1,
+                          age_seconds=age, status=status)
+            report.add("alert_sent")
+            if age is not None:
+                report.counts["alert_max_age_s"] = max(report.counts["alert_max_age_s"], age)
+
+    def _alert_failed(self, pub_id, status, reason, attempt_id, since, tries, now) -> None:
+        """Отправка не подтверждена: строка помнит число неудач, журнал службы получает отдельную строку (не доставка)."""
+        try:
             with self._sessions() as db, db.begin():
                 db.execute(update(Publication).where(Publication.id == pub_id, Publication.status == status,
-                                                     Publication.last_reason == reason)
-                           .values(alert_pending=False))
-            report.add("alert_sent")
-
+                                                     Publication.last_reason == reason,
+                                                     Publication.alert_pending.is_(True))
+                           .values(alert_tries=func.least(Publication.alert_tries + 1, 32000)))
+        except Exception:  # счетчик вторичен: сбой его записи не меняет, что оповещение не доставлено
+            pass
+        age = max(0, int((now - since).total_seconds())) if since is not None else -1
+        print("ALERT_UNDELIVERED publication=%s attempt=%s tries=%d age_s=%d" % (pub_id, attempt_id, (tries or 0) + 1, age),
+              file=sys.stderr, flush=True)
 
     def _send_guard_alert(self, report: RunReport) -> None:
         with self._sessions() as db:
@@ -796,6 +885,7 @@ class Publisher:
                    % (g.hold_reason, g.window_from.isoformat() if g.window_from else "нет данных"))
         if not self._safe_notify(message):
             report.add("alert_failed")
+            print("ALERT_UNDELIVERED publisher_guard hold_since=%s" % g.hold_since.isoformat(), file=sys.stderr, flush=True)
             return
         with self._sessions() as db, db.begin():
             db.execute(update(PublisherGuard).where(PublisherGuard.id == 1, PublisherGuard.hold_since == g.hold_since)

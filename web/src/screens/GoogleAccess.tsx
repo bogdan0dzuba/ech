@@ -5,6 +5,7 @@ import { ApiRequestError } from "../api/types";
 import type { Ga4Property, GoogleDiscoverResponse, GoogleSiteInput, GoogleSource, GscSite } from "../api/types";
 import { beginGoogleConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
+import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
 import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
@@ -12,6 +13,17 @@ import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
+
+/** Ссылка на политику конфиденциальности рядом с подключением Google: открывается в новой вкладке. */
+function GooglePolicyLink() {
+  return (
+    <p className="small muted">
+      <a href={LEGAL.policyUrl} target="_blank" rel="noopener noreferrer">
+        Политика конфиденциальности
+      </a>
+    </p>
+  );
+}
 
 /** Кнопка «Подключить Google»: уводит на согласие Google. Показывать только при `Me.google_available` или когда подключение уже есть. */
 function useGoogleConnect() {
@@ -103,6 +115,7 @@ export function GoogleCard() {
         <Badge tone={st.tone}>{st.label}</Badge>
       </div>
       <p className="small muted">Доступ только на чтение, по желанию: работа начинается и без него. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      <GooglePolicyLink />
       {active && (
         <>
           <GrantList conn={g} offers={offers} />
@@ -461,6 +474,7 @@ export function GoogleStep({
         <Badge plain>По желанию</Badge>
       </div>
       <p className="muted">Необязательный шаг: работа начинается и без Google. Доступ только на чтение. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      <GooglePolicyLink />
 
       {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
       {needConnect && canConnect && (

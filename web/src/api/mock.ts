@@ -37,6 +37,10 @@ import {
   type Api,
   type ArticleDecision,
   type ArticleDetail,
+  type ManualRow,
+  type ManualState,
+  type ManualText,
+  type PublishedList,
   type AuditCheck,
   type AuditReportDetail,
   type AuditReportSummary,
@@ -116,6 +120,8 @@ interface State {
   site: Site | null;
   brief: Brief;
   articles: ArticleDetail[];
+  /** Ручная публикация (демо): строки сайта по id статьи, пока статья не вышла или вышла вручную. */
+  manual: Record<string, MockManual>;
   /** Отчеты аудита этого клиента (демо). */
   audit: AuditReportDetail[];
   aiKeys: AiKey[];
@@ -133,6 +139,8 @@ interface State {
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
 }
+/** Строка сайта в демо: автоматика (auto) или ручная публикация (manual); textShown закрывает возврат автоматике. */
+interface MockManual { mode: "auto" | "manual"; published: boolean; url: string | null; at: string | null; textShown: boolean }
 const DEMO_CODE = "123456";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -281,6 +289,7 @@ function articles(): ArticleDetail[] {
     mk("a3", "shablon-tz-na-ventilyaciyu", "Шаблон технического задания на вентиляцию", "revision_requested", null, { client_comment: "Уточните единицы измерения в таблице." }),
     mk("a4", "kogda-menyat-filtry", "Когда менять фильтры вентиляции: график обслуживания", "scheduled", "2026-12-15T09:00:00Z"),
     mk("a5", "zvukoizolyaciya-ventilyatsii", "Шум вентиляции: как снизить без замены оборудования", "published", "2026-12-01T09:00:00Z"),
+    mk("a6", "kak-proverit-ventilyaciyu-sklada", "Как проверить вентиляцию склада самостоятельно: чек-лист", "approved", null),
   ];
 }
 
@@ -455,6 +464,7 @@ function initial(scenario: MockScenario): State {
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
       : { data: {}, updated_at: null },
     articles: articles(),
+    manual: {},
     audit: [],
     aiKeys: scenario === "admin" || scenario === "staff" ? aiKeysInitial() : [],
     reauth: false,
@@ -549,6 +559,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
   state.audit ??= [];
+  state.manual ??= {};
   state.aiKeys ??= state.scenario === "admin" || state.scenario === "staff" ? aiKeysInitial() : [];
   state.admins ??= adminsInitial();
   // Состояние из старой сессии без разделов: берем набор по умолчанию.
@@ -573,6 +584,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (params.get("mock_login") === "0") state.signedIn = false;
   const save = () => storage.setItem(KEY, JSON.stringify(state));
+  const manualOf = (a: ArticleDetail): MockManual => (state.manual[a.id] ??= { mode: "auto", published: a.status === "published", url: null, at: null, textShown: false });
+  /** Общие проверки ручных действий демо: только владелец, только строка сайта, статья согласована. */
+  const manualGuard = (articleId: string, channel: string): MockManual => {
+    const a = state.articles.find((x) => x.id === articleId);
+    if (!a || channel !== "site") throw new ApiRequestError("not_found", 404);
+    if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+    if (a.status !== "approved" && a.status !== "scheduled") throw new ApiRequestError("not_approved", 409);
+    return manualOf(a);
+  };
   // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
   const demoLeads: (AuditLead & { value: string })[] = [
     { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
@@ -1082,6 +1102,80 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       a.updated_at = new Date().toISOString();
       save();
       return a;
+    },
+    async getManualState(articleId): Promise<ManualState> {
+      need();
+      await delay(100);
+      const a = state.articles.find((x) => x.id === articleId);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      const paused = pausedAt !== null;
+      const ready = a.status === "approved" || a.status === "scheduled";
+      const m = manualOf(a);
+      const row: ManualRow = {
+        channel: "site",
+        mode: m.mode,
+        status: m.published ? "published" : "pending",
+        url: m.url,
+        published_at: m.at,
+        ready: m.mode === "manual" && !m.published && ready && !paused,
+        can_take: m.mode === "auto" && !m.published && ready && !paused,
+        can_release: m.mode === "manual" && !m.published && !m.textShown,
+        reason: m.published || ready ? (paused && !m.published ? "paused" : null) : "not_approved",
+      };
+      return { paused, rows: a.status === "published" || ready ? [row] : [] };
+    },
+    async takeManual(articleId, channel) {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (pausedAt) throw new ApiRequestError("paused", 409);
+      m.mode = "manual";
+      save();
+    },
+    async releaseManual(articleId, channel) {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (m.textShown) throw new ApiRequestError("text_shown", 409);
+      m.mode = "auto";
+      save();
+    },
+    async getManualText(articleId, channel): Promise<ManualText> {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (pausedAt) throw new ApiRequestError("paused", 409);
+      if (m.mode !== "manual") throw new ApiRequestError("not_manual", 409);
+      if (m.published) throw new ApiRequestError("not_pending", 409);
+      m.textShown = true;
+      save();
+      const a = state.articles.find((x) => x.id === articleId)!;
+      return { channel: "site", title: a.title, meta_description: a.meta_description, body: "<h2>Как посчитать воздухообмен</h2>\n<p>Демо-текст статьи для вставки на сайт.</p>", format: "html" };
+    },
+    async markManualPublished(articleId, channel, url) {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (pausedAt) throw new ApiRequestError("paused", 409);
+      if (m.mode !== "manual" || m.published) throw new ApiRequestError("not_pending", 409);
+      if (!/^https:\/\/[^\s/@]+\.[^\s/@]+/.test(url)) throw new ApiRequestError("invalid_url", 400);
+      if (!/^https:\/\/([^/]+\.)?ventprom\.example(\/|$)/.test(url)) throw new ApiRequestError("foreign_host", 400);
+      m.published = true;
+      m.url = url;
+      m.at = new Date().toISOString();
+      const a = state.articles.find((x) => x.id === articleId)!;
+      a.status = "published";
+      a.publish_at = m.at;
+      save();
+    },
+    async listPublished(): Promise<PublishedList> {
+      need();
+      await delay(150);
+      const items: PublishedList["items"] = [];
+      for (const a of state.articles) {
+        if (a.status !== "published") continue;
+        const m = state.manual[a.id];
+        const url = m?.url ?? `https://ventprom.example/${a.slug}/`;
+        items.push({ article_id: a.id, title: a.title, channel: "site", manual: !!m, published_at: m?.at ?? a.publish_at, url, host: new URL(url).hostname, withdrawn: false });
+      }
+      items.sort((x, y) => (y.published_at ?? "").localeCompare(x.published_at ?? ""));
+      return { site_host: "ventprom.example", items };
     },
     async listAuditReports() {
       need();

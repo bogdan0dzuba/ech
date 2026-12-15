@@ -2,7 +2,7 @@
 
 Обновлено: 09.12.2026. Issue #109 (Refs #17, #95, #106, #116). Код: `app/echo_api/telegram_publisher.py`, оповещения `app/echo_api/alerts.py`, токен бота `app/echo_api/notify/bot.py`. Тесты: `app/tests/test_telegram_publisher.py` (поддельный Telegram на функции-транспорте, без сети). Формат вариантов и пределы: docs/CONTENT-QUALITY.md, раздел 14 (решение 42).
 
-Оповещения нам публикатора (Issue #322, решение 94): `python -m echo_api.publishing run` шлет их через `alerts.send`; флаг строки снимается только после ответа Telegram «принято». Токен бота и чат вводит владелец (решение 54): без них оповещения копятся, `python -m echo_api.publishing status` показывает `alerts_pending`.
+Оповещения нам публикатора (Issue #322, решение 95): `python -m echo_api.publishing run` шлет их через `alerts.send`; флаг строки снимается только после ответа Telegram «принято». Токен бота и чат вводит владелец (решение 54): без них оповещения копятся, `python -m echo_api.publishing status` показывает `alerts_pending`.
 
 ## Как работает
 Наш бот администратор канала клиента. Адаптер отправляет ровно тот вариант, который согласовал клиент: публикатор (#95) подставляет ссылку (`render_variant`) и передает адаптеру готовый текст уже взятой попытки и адрес статьи (`publish(attempt, text, article_url)`). Адаптер текст не меняет и не обрезает.

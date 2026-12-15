@@ -160,7 +160,7 @@ class Source:
 
 
 class Alerts(list):
-    """Поддельный транспорт оповещений. Доставку подтверждает возврат True (решение 94, A-INT-01).
+    """Поддельный транспорт оповещений. Доставку подтверждает возврат True (решение 95, A-INT-01).
     fail: исключение; refuse: транспорт вернул False (как alerts.send при сбое); silent: вернул None (как stderr)."""
     fail = False
     refuse = False

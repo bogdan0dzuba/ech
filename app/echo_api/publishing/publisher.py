@@ -14,6 +14,9 @@
    всего, затем failed); Rejected -> failed; Unknown и любое неожиданное исключение -> unknown.
 5. Оповещение человеку при каждом переходе в unknown и failed: флаг alert_pending в строке снимается только после
    успешной отправки (сбой оповещения состояние публикации не меняет и не теряется).
+0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 86). База восстановлена из копии или перенесена:
+   запрет отправки до решения человека, очередь помечается на сверку окна от копии до сбоя (restore_check); такие строки
+   сверяются по ключу маркера (шаг 2а) и не захватываются до итога сверки.
 Публикатор нейросеть не вызывает и опубликованное не меняет и не удаляет.
 """
 import sys
@@ -29,8 +32,9 @@ from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import site_baseline
-from echo_api.models import Article, ArticleVariant, Client, Publication, Site
+from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
 
+from . import restore_guard
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -151,13 +155,17 @@ class Publisher:
                     print("run lock unlock: %s" % type(e).__name__, file=sys.stderr, flush=True)
 
     def _run(self, report: RunReport) -> RunReport:
+        held = self.guard_check(report)
         self.recover_stale(report)
         for client_id in self._clients_with_work():
             adapters = {}
             try:
                 adapters = self._adapters(client_id, report)
                 if adapters:
+                    self.reconcile_restored(client_id, adapters, report)
                     self.reconcile_client(client_id, adapters, report)
+                    if held:  # запрет после восстановления: только сверка, ни одной отправки
+                        continue
                     for _ in range(self._max_claims):
                         ready = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
                         claimed = self.claim(client_id, ready, report) if ready else None
@@ -208,6 +216,15 @@ class Publisher:
         except Exception:
             self._close_all(adapters)
             raise
+
+    # ---------- 0. опознание базы ----------
+    def guard_check(self, report: RunReport) -> bool:
+        """True: действует запрет отправки после восстановления (включен сейчас или раньше и не снят человеком)."""
+        with self._sessions() as db, db.begin():
+            st = restore_guard.check(db, self._clock())
+        if st.held:
+            report.add("restore_hold")
+        return st.held
 
     # ---------- 1. зависшие попытки ----------
     def recover_stale(self, report: RunReport) -> int:
@@ -262,6 +279,81 @@ class Publisher:
                 continue
             self._apply_reconcile(pub, result, now, report)
 
+    # ---------- 2а. сверка окна после восстановления ----------
+    def reconcile_restored(self, client_id, adapters: dict, report: RunReport) -> None:
+        """Строки restore_check (могли выйти между копией базы и аварией): сверка по ключу маркера. found -> published
+        без повтора; not_found -> пометка снимается, строка обычная pending; площадка без автоматической сверки,
+        неоднозначный ответ, смена площадки, долгий сбой сверки -> unknown, решает человек."""
+        now = self._clock()
+        with self._sessions() as db:
+            window = db.scalar(select(PublisherGuard.window_from).where(PublisherGuard.id == 1))
+            rows = db.execute(
+                select(Publication, Article.slug, Article.title)
+                .join(Article, Article.id == Publication.article_id)
+                .where(Publication.client_id == client_id, Publication.status == "pending",
+                       Publication.restore_check.is_(True), Publication.mode == "auto",
+                       Publication.channel.in_(list(adapters)),
+                       or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now))
+            ).all()
+        since = window or now - restore_guard.FALLBACK_WINDOW
+        for pub, slug, title in rows:
+            adapter = adapters[pub.channel]
+            if not adapter.auto_reconcile:
+                self._restore_to_human(pub, now, since, "restore_window: сверку делает человек", report)
+                continue
+            if pub.target and pub.target != adapter.target():
+                self._restore_to_human(pub, now, since, "restore_window: target_changed_since_attempt", report)
+                continue
+            item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
+                            published_on=now.date().isoformat())
+            try:
+                result = adapter.reconcile(item, attempt_started_at=since, now=now)
+            except ReconcileTooEarly:
+                self._restore_set(pub, now, reconcile_after=since + RECONCILE_DELAY + timedelta(minutes=1))
+                report.add("restore_reconcile_too_early")
+                continue
+            except Exception as e:  # «не найдено» из сбоя не делаем; долго не выходит: человек
+                errors = (pub.reconcile_errors or 0) + 1
+                if errors >= MAX_RECONCILE_ERRORS:
+                    self._restore_to_human(pub, now, since, "restore_window: reconcile_failing: " + _reason(e), report)
+                else:
+                    self._restore_set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, reconcile_errors=errors,
+                                      last_reason=("restore_reconcile: " + _reason(e))[:300])
+                    report.add("restore_reconcile_error")
+                continue
+            if result.outcome == FOUND and result.post is not None:
+                ok = self._restore_set(pub, now, status="published", external_id=str(result.post.external_id)[:255],
+                                       url=result.post.url[:1000], published_sha256=Publication.attempt_sha256,
+                                       published_at=now, attempt_id=uuid.uuid4(), attempt_started_at=since,
+                                       restore_check=False, needs_human=False, alert_pending=True,
+                                       reconcile_errors=0, last_reason="restore_found")
+                report.add("restore_found" if ok else "reconcile_stale_row")
+                if ok:
+                    self._audit(pub.client_id, "publication_published", pub.id, now, via="restore_reconcile")
+            elif result.outcome == NOT_FOUND:
+                ok = self._restore_set(pub, now, restore_check=False, reconcile_errors=0,
+                                       last_reason="restore_not_found")
+                report.add("restore_not_found" if ok else "reconcile_stale_row")
+            else:
+                self._restore_to_human(pub, now, since, ("restore_window: " + (result.detail or result.outcome))[:300],
+                                       report)
+
+    def _restore_set(self, pub, now, **values) -> bool:
+        with self._sessions() as db, db.begin():
+            return bool(db.execute(
+                update(Publication).where(Publication.id == pub.id, Publication.status == "pending",
+                                          Publication.restore_check.is_(True))
+                .values(updated_at=now, **values)).rowcount)
+
+    def _restore_to_human(self, pub, now, since, reason, report) -> None:
+        """Надежной сверки нет: строка становится unknown (пост мог выйти), решает человек (content.resolve_unknown)."""
+        ok = self._restore_set(pub, now, status="unknown", attempt_id=uuid.uuid4(), attempt_started_at=since,
+                               maybe_posted=True, needs_human=True, alert_pending=True, restore_check=False,
+                               reconcile_after=None, last_reason=reason[:300])
+        report.add("restore_needs_human" if ok else "reconcile_stale_row")
+        if ok:
+            self._audit(pub.client_id, "publication_unknown", pub.id, now, reason=reason[:300])
+
     def _set(self, pub, now, **values) -> bool:
         with self._sessions() as db, db.begin():
             return bool(db.execute(
@@ -307,12 +399,16 @@ class Publisher:
             if client is None or client.publishing_paused_at is not None:
                 report.add("paused" if client is not None else "no_client")
                 return None
+            if restore_guard.is_held(db):  # запрет включили во время запуска (вручную): новых захватов нет
+                report.add("restore_hold_claim")
+                return None
             rows = db.execute(
                 select(Publication, Article, ArticleVariant)
                 .join(Article, Article.id == Publication.article_id)
                 .outerjoin(ArticleVariant, ArticleVariant.id == Publication.variant_id)
                 .where(Publication.client_id == client_id, Publication.status == "pending",
                        Publication.mode == "auto", Publication.channel.in_(list(adapters)),
+                       Publication.restore_check.is_(False),
                        or_(Publication.not_before.is_(None), Publication.not_before <= now),
                        Article.client_id == client_id, Article.status == "approved",
                        Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
@@ -550,6 +646,7 @@ class Publisher:
             return False
 
     def send_alerts(self, report: RunReport) -> None:
+        self._send_guard_alert(report)
         with self._sessions() as db:
             rows = db.execute(
                 select(Publication.id, Publication.status, Publication.last_reason, Publication.channel, Client.slug,
@@ -562,6 +659,9 @@ class Publisher:
                 what = "результат неизвестен, пост мог выйти; повтор только после сверки или решения человека"
             elif status == "failed":
                 what = "не опубликовано, повтор только вручную"
+            elif reason == "restore_found":
+                what = ("база восстановлена из копии, сверка нашла пост, вышедший до аварии; повтора не было, "
+                        "проверьте, что он один")
             elif reason == "reconciled_found":
                 what = "был сбой (unknown), сверка нашла пост, повтора не было"
             elif reason == "reconciled_not_found" or status == "pending":
@@ -582,6 +682,25 @@ class Publisher:
                                                      Publication.last_reason == reason)
                            .values(alert_pending=False))
             report.add("alert_sent")
+
+
+    def _send_guard_alert(self, report: RunReport) -> None:
+        with self._sessions() as db:
+            g = db.scalar(select(PublisherGuard).where(PublisherGuard.id == 1, PublisherGuard.alert_pending.is_(True),
+                                                       PublisherGuard.hold_since.is_not(None)))
+        if g is None:
+            return
+        message = ("Публикатор: отправка запрещена (%s). Окно, в котором пост мог выйти без следа в базе: с %s. "
+                   "Очередь сверяется с площадками; снять запрет может только человек после проверки по docs/BACKUP.md "
+                   "(раздел «Публикатор после восстановления»)."
+                   % (g.hold_reason, g.window_from.isoformat() if g.window_from else "нет данных"))
+        if not self._safe_notify(message):
+            report.add("alert_failed")
+            return
+        with self._sessions() as db, db.begin():
+            db.execute(update(PublisherGuard).where(PublisherGuard.id == 1, PublisherGuard.hold_since == g.hold_since)
+                       .values(alert_pending=False))
+        report.add("alert_sent")
 
 
 def blog_export_map(db: Session, client_id) -> dict[str, str]:

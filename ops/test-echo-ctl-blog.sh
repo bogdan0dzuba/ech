@@ -22,7 +22,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
   shift 2
   echo "py: $*" >> "$T/calls"
   case "$*" in
-    "-m alembic current") echo "${HEADS:-0033 (head)}"; return 0 ;;
+    "-m alembic current") echo "${HEADS:-0034 (head)}"; return 0 ;;
     "-m echo_api.blog export-all")
       case "$MODE" in
         ok) echo '{"items":[{"client_id":"kuhni","host":"blog.kuhni.ru","state":"ready"}],"schema":2}' ;;

@@ -394,7 +394,7 @@ function metrikaInCode(probe: SiteProbe, site: Site): string | null {
 }
 
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
-function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
+function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"], googleConn: Connection | null = null): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
   const src = (key: string, title: string, origin: string, status: SiteHealth["sources"][number]["status"], over: Partial<SiteHealth["sources"][number]> = {}) => ({
     key, title, origin, status, reason: null, note: null, observed_at: null, period: null, items: [], ...over,
@@ -413,6 +413,8 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
         miss("indexing", "Индексация статей", "Яндекс Вебмастер"),
         miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),
         miss("goals", "Цели и визиты", "Яндекс Метрика"),
+        miss("google_search", "Показы и клики в Google", "Google Search Console"),
+        miss("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4"),
         miss("speed", "Скорость главной страницы", "Google PageSpeed Insights"),
       ],
     };
@@ -422,6 +424,14 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
   // как у сервера: доступ отозван, числа Яндекса не показываются (ни Вебмастер, ни Метрика), скорость от Яндекса не зависит
   const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
+  // Google как у сервера (site_health._google_gate): отдельные источники, нет подключения, права или выбора это «нет данных»
+  const googleSrc = (key: string, title: string, origin: string, scope: string, selected: string | null | undefined, notSelected: string, items: ReturnType<typeof item>[]) => {
+    if (!googleConn || googleConn.status === "revoked" || googleConn.status === "not_connected") return src(key, title, origin, "no_data", { reason: "google_not_connected" });
+    if (googleConn.status === "action_required") return src(key, title, origin, "action_required", { reason: `google_${googleConn.reason ?? "unknown"}`, observed_at: googleConn.checked_at ?? null });
+    if (!googleConn.scopes.includes(scope)) return src(key, title, origin, "no_data", { reason: "google_scope_not_granted" });
+    if (!selected) return src(key, title, origin, "no_data", { reason: notSelected });
+    return src(key, title, origin, "ok", { observed_at: "2026-12-14T03:00:00Z", period: { from: "2026-11-16T00:00:00Z", to: "2026-12-11T00:00:00Z" }, items });
+  };
   return {
     generated_at: gen,
     site: site.url,
@@ -468,6 +478,12 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             period,
             items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
           }),
+      googleSrc("google_search", "Показы и клики в Google", "Google Search Console", GSC_SCOPE, site.gsc_site_url, "gsc_not_selected", [
+        item("impressions", "Показы", 2300, "шт."), item("clicks", "Клики", 61, "шт."), item("ctr", "CTR (доля кликов от показов)", 2.65, "%"), item("avg_position", "Средняя позиция по данным Search Console", 14.2),
+      ]),
+      googleSrc("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4", GA4_SCOPE, site.ga4_property_id, "ga4_not_selected", [
+        item("sessions", "Сеансы (визиты) на сайт, все источники", 410, "шт."), item("users", "Пользователи", 352, "шт."),
+      ]),
       src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };
@@ -1237,7 +1253,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteHealth() {
       need();
       await delay(150);
-      return healthFor(state.scenario, state.site, state.probe, state.connection.status);
+      return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
     async getSitePlan(): Promise<SitePlanState> {
       need();

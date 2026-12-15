@@ -2,6 +2,10 @@ import type { HealthItem, HealthSource, HealthStatus } from "../api/types";
 import type { Tone } from "../ui/kit";
 
 /** Подписи статусов страницы «Здоровье сайта». Тон: зеленый только у «в порядке», серый у «нет данных». */
+/** Блок Google на странице отдельный: числа Google и Яндекса не складываются (AGENTS.md, «Отчеты клиентам»). Ключи как у сервера. */
+export const GOOGLE_SOURCE_KEYS = ["google_search", "google_traffic"];
+export const isGoogleSource = (key: string): boolean => GOOGLE_SOURCE_KEYS.includes(key);
+
 export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }> = {
   ok: { label: "Данные свежие", tone: "ok" },
   pending: { label: "Идет проверка", tone: "accent" },
@@ -35,6 +39,23 @@ const REASON: Record<string, string> = {
   no_refresh_token: "Доступ к Яндексу перестал работать. Подключите Яндекс заново.",
   token_expiring: "Доступ к Яндексу скоро истечет, и продлить его не удалось. Подключите Яндекс заново, пока он еще работает.",
   api_rejected: "Метрика или Вебмастер не принимают доступ. Подключите Яндекс заново.",
+  google_not_connected: "Google не подключен. Подключите Search Console и Google Analytics 4 на странице «Подключения»: это по желанию, Яндекс работает и без них.",
+  google_scope_not_granted: "При подключении Google вы не выдали доступ к этому сервису. Подключите Google заново и отметьте его, если нужны эти числа.",
+  gsc_not_selected: "Не выбран сайт в Google Search Console. Выберите его на странице «Подключения».",
+  ga4_not_selected: "Не выбран ресурс Google Analytics 4. Выберите его на странице «Подключения».",
+  google_scopes_missing: "При подключении Google выданы не все права. Подключите Google заново.",
+  google_refresh_rejected: "Доступ к Google отозван или истек. Подключите Google заново.",
+  google_no_refresh_token: "Доступ к Google перестал работать. Подключите Google заново.",
+  google_api_rejected: "Search Console или Google Analytics не принимают доступ. Подключите Google заново.",
+  google_unknown: "Подключение Google требует действия. Подключите Google заново.",
+  support_hidden: "Числа Google видит только владелец сайта: в режиме поддержки они скрыты.",
+  unavailable: "Google не ответил при последнем сборе. Прежние числа, если они есть, показаны с датой.",
+  scope_missing: "Google не дал доступ к этому сервису при последнем сборе. Если вы сняли доступ, подключите Google заново.",
+  app_unavailable: "Сбой на нашей стороне при обращении к Google: мы это видим и исправляем. Ваше подключение не менялось.",
+  forbidden: "Google не дал доступ к выбранному сайту или ресурсу. Проверьте выбор на странице «Подключения».",
+  token_rejected: "Google отклонил доступ при последнем сборе. Если так повторится, подключите Google заново.",
+  rate_limited: "Google ограничил число запросов. Данные появятся при следующем сборе.",
+  bad_response: "Google вернул числа, которые не прошли проверку, поэтому они не показаны.",
   internal: "Не удалось собрать этот блок. Остальные блоки показаны.",
 };
 
@@ -52,7 +73,7 @@ export function reasonText(s: Pick<HealthSource, "status" | "reason">): string |
 /** Нужна ли ссылка на «Подключения» (подключить, выбрать сайт, подтвердить права). */
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.status === "not_connected" || s.status === "action_required") return true;
-  return ["site_missing", "host_not_selected", "counter_not_selected"].includes(s.reason ?? "");
+  return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected"].includes(s.reason ?? "");
 }
 
 const nf = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });

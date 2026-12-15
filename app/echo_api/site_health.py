@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
+from echo_api import google_oauth as go
 from echo_api import site_check
 from echo_api import webmaster as wm
 from echo_api.models import Site, SiteMetric, now
@@ -66,6 +67,32 @@ SOURCES = {
             ("goal_reaches", "Достижения целей", "шт.", True, 0, 10**12),
         ],
     },
+    # Google (Issue #335): Search Console и GA4 выбранного клиентом сайта и ресурса. Отдельные источники и отдельные
+    # блоки: Яндекс и Google не складываются в одно число (AGENTS.md, «Отчеты клиентам»). Пишет сборщик google_metrics.
+    "google_search": {
+        "title": "Показы и клики в Google",
+        "origin": "Google Search Console",
+        "fresh_days": 3,  # сбор раз в сутки, запас на выходные
+        "needs": "google_gsc",
+        "period": True,
+        "metrics": [
+            ("impressions", "Показы", "шт.", True, 0, 10**12),
+            ("clicks", "Клики", "шт.", True, 0, 10**12),
+            ("ctr", "CTR (доля кликов от показов)", "%", False, 0, 100),
+            ("avg_position", "Средняя позиция по данным Search Console", "", False, 1, 10_000),
+        ],
+    },
+    "google_traffic": {
+        "title": "Визиты по данным Google Analytics 4",
+        "origin": "Google Analytics 4",
+        "fresh_days": 3,
+        "needs": "google_ga4",
+        "period": True,
+        "metrics": [
+            ("sessions", "Сеансы (визиты) на сайт, все источники", "шт.", True, 0, 10**12),
+            ("users", "Пользователи", "шт.", True, 0, 10**12),
+        ],
+    },
     "speed": {
         "title": "Скорость главной страницы",
         "origin": "Google PageSpeed Insights",
@@ -83,7 +110,11 @@ MAX_ERROR = 32
 # Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
 # кусок токена, кода подтверждения, секрета приложения) превращается в «error».
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
-                         "quota_exceeded", "not_found", "forbidden"})
+                         "quota_exceeded", "not_found", "forbidden",
+                         # Google (google_metrics): код ApiError.code, без текста ответа
+                         "unavailable", "scope_missing", "app_unavailable"})
+GOOGLE_KEYS = ("google_search", "google_traffic")
+GOOGLE_NEEDS = {"google_gsc": go.GSC_SCOPE, "google_ga4": go.GA4_SCOPE}  # какое право нужно источнику
 PROBE_FRESH_DAYS = 14
 PERIOD_SLACK = timedelta(days=1)  # конец периода не позже времени получения чисел плюс запас на часовые пояса
 PERIOD_LAG_DAYS = 4  # данные Вебмастера и Метрики приходят с задержкой (SEO-INTEGRATIONS, раздел 7)
@@ -144,6 +175,10 @@ def subject_of(source: str, site: Site) -> str | None:
         return norm_subject(site.webmaster_host_id) if site.webmaster_host_id else None
     if needs == "metrika":
         return str(site.metrika_counter_id) if site.metrika_counter_id else None
+    if needs == "google_gsc":
+        return norm_subject(site.gsc_site_url) if site.gsc_site_url else None
+    if needs == "google_ga4":
+        return str(site.ga4_property_id) if site.ga4_property_id else None
     return norm_subject(site.url)
 
 
@@ -173,7 +208,7 @@ def _check_consistency(source: str, c: dict) -> None:
             raise MetricError("inconsistent")
         if pages is not None and found is not None and pages < found:
             raise MetricError("inconsistent")
-    if source == "search":
+    if source in ("search", "google_search"):
         shows, clicks, pos = num("impressions"), num("clicks"), num("avg_position")
         if shows is not None and clicks is not None and clicks > shows:
             raise MetricError("inconsistent")
@@ -415,13 +450,35 @@ def _check_row(spec: dict, row: SiteMetric) -> None:
             raise MetricError("bad_period")
 
 
-def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) -> dict:
+def _google_gate(key: str, spec: dict, site: Site, gconn) -> dict | None:
+    """Google (Issue #335): ответ источника, если числа показывать нельзя; None = можно читать строку site_metric.
+    Нет подключения, нужно действие, нет выданного права, не выбран сайт или ресурс: «нет данных» или «нужно действие»,
+    не ошибка и не ноль. Токены и права читает только connection (их выдает клиент в Google)."""
+    title, origin = spec["title"], spec["origin"]
+    if gconn is None or gconn.status == "revoked":
+        return _source(key, title, origin, "no_data", reason="google_not_connected")
+    if gconn.status == "needs_action":
+        return _source(key, title, origin, "action_required", reason="google_" + (gconn.reason or "unknown"),
+                       observed_at=_iso(gconn.checked_at))
+    if GOOGLE_NEEDS[spec["needs"]] not in go.granted_set(gconn.scopes):
+        return _source(key, title, origin, "no_data", reason="google_scope_not_granted")
+    if subject_of(key, site) is None:
+        return _source(key, title, origin, "no_data",
+                       reason="gsc_not_selected" if spec["needs"] == "google_gsc" else "ga4_not_selected")
+    return None
+
+
+def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
     if site is None:
         return _source(key, title, origin, "no_data", reason="site_missing")
     needs = spec["needs"]
-    yandex = needs is not None
+    yandex = needs in ("webmaster", "metrika")
+    if needs in GOOGLE_NEEDS:
+        closed = _google_gate(key, spec, site, gconn)
+        if closed is not None:
+            return closed
     if yandex and (conn is None or conn.status == "revoked"):
         return _source(key, title, origin, "not_connected")
     if needs == "webmaster" and not site.webmaster_host_id:
@@ -463,15 +520,38 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn) ->
     return _source(key, title, origin, "stale" if old else "ok", **common)
 
 
+def hide_google_numbers(source: dict) -> dict:
+    """Режим «поддержка»: у источников Google числа, период и дата убираются (остаются статус и причина). Данные
+    Search Console и GA4 видит только клиент. Прочие источники возвращаются как есть."""
+    if source.get("key") not in GOOGLE_KEYS:
+        return source
+    out = dict(source, items=[], period=None, observed_at=None, note=None)
+    if source.get("items"):  # числа были: объясняем, почему их нет на экране
+        out.update(status="no_data", reason="support_hidden")
+    return out
+
+
 def build(db: Session, client_id) -> dict:
     """Ответ GET /api/site/health. Каждый источник собирается отдельно: исключение одного не трогает остальные."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     conn = conns.get(db, client_id)
+    try:
+        gconn, gerr = conns.get(db, client_id, provider=conns.GOOGLE), False
+    except Exception:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс и пробу; значения не пишем
+        log.warning("здоровье сайта: подключение Google не прочитано (%s)", type(sys.exc_info()[1]).__name__)
+        db.rollback()
+        gconn, gerr = None, True
+
+    def stored(k):
+        if gerr and k in GOOGLE_KEYS:
+            raise RuntimeError("google_connection")  # станет «internal» только у источников Google
+        return _stored_source(db, client_id, k, site, conn, gconn)
+
     makers = [
         ("probe", lambda: _probe_source(site, db, client_id)),
         ("connection", lambda: _connection_source(conn)),
         ("webmaster", lambda: _webmaster_source(site, conn)),
-        *[(k, lambda k=k: _stored_source(db, client_id, k, site, conn)) for k in SOURCES],
+        *[(k, lambda k=k: stored(k)) for k in SOURCES],
     ]
     site_url = site.url if site else None  # до цикла: откат в одном источнике не должен ронять весь ответ
     sources = []

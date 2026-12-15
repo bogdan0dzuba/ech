@@ -1289,6 +1289,7 @@ def test_main_exit_code_counts_google_failures(monkeypatch):
 
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_error=1))
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr("echo_api.google_metrics.run", lambda *a, **k: Counter())  # сбор чисел Google (#335) отдельно
     assert token_health.main() == 1
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_not_configured=1, ok=2, busy=1))
     assert token_health.main() == 0

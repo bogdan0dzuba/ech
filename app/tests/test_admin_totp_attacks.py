@@ -153,7 +153,8 @@ def test_a1_role_granted_to_old_session_cannot_enroll(owner, gw, db):
     db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_uid = '3003'"))
     db.commit()
     assert staff.post("/api/account/totp/setup", headers=H).json() == {"error": "reauth_required"}
-    assert staff.get("/api/admin/ai-keys").json() == {"error": "totp_setup_required"}
+    # без приложения второй фактор не спрашивается (решение 93), но и подключить свое из давней сессии нельзя
+    assert staff.get("/api/admin/ai-keys").json() not in ({"error": "totp_required"}, {"error": "totp_setup_required"})
 
 
 # ---- А2. Гонки verify/confirm, повтор кода ---------------------------------------------------------------------
@@ -360,12 +361,16 @@ def test_a5_reset_needs_fresh_code_of_super(owner, gw, db, monkeypatch):
 
 
 def test_a5_session_check_reads_db_each_request(owner, gw, db):
-    """Сброс приложения в базе (команда сервера) действует на уже открытую проверенную сессию сразу."""
+    """Состояние приложения читается из базы в каждом запросе: подключение в одной сессии сразу закрывает другую
+    сессию без кода, удаление приложения в базе (сброс) сразу снимает требование кода (решение 93)."""
+    second = new_session(gw)
+    assert second.get("/api/admin/ai-keys").status_code == 200  # приложения нет: код не нужен
     enroll(owner)
     assert owner.get("/api/admin/ai-keys").status_code == 200
+    assert second.get("/api/admin/ai-keys").json() == {"error": "totp_required"}
     db.execute(text("DELETE FROM user_totp"))
     db.commit()
-    assert owner.get("/api/admin/ai-keys").json() == {"error": "totp_setup_required"}
+    assert second.get("/api/admin/ai-keys").status_code == 200
 
 
 def test_a5_mfa_module_unpatched_here():

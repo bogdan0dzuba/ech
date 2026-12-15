@@ -723,3 +723,67 @@ def test_client_with_google_access_is_not_dropped_on_merge(genv, web, db, gw, gg
     db.expire_all()
     assert svc._droppable(db, user) is True
     db.rollback()
+
+
+def test_merge_waits_for_reconnect_and_keeps_client_with_working_google(genv, db):
+    """Приемка PR 425, N2: строка Google была revoked, переподключение обновило ее до active и еще не зафиксировало.
+    Проверка слияния ждет эту строку (FOR UPDATE без фильтра по статусу), после фиксации видит active и клиента
+    не удаляет: токены не стираются каскадом без отзыва у Google."""
+    import threading
+    import uuid
+
+    from echo_api import auth_service as svc
+    from echo_api.models import AppUser, Client, Membership
+
+    user = AppUser(email="race@x.ru", display_name="race", platform_role="client")
+    client = Client(name="race", slug="race-" + uuid.uuid4().hex[:6])
+    db.add_all([user, client])
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+    db.commit()
+    uid, cid = user.id, client.id
+    connections.save_tokens(db, cid, None, "", y.Tokens("a0", "r0", 9999999999, BOTH), provider="google")
+    connections.revoke(db, cid, provider="google")
+
+    flushed, go, errors, result = threading.Event(), threading.Event(), [], {}
+    factory = session_factory()
+
+    def reconnect():
+        try:
+            with factory() as s1:
+                orig = s1.commit
+
+                def slow_commit():
+                    s1.flush()  # строка обновлена до active, блокировка взята, транзакция не закончена
+                    flushed.set()
+                    go.wait(10)
+                    orig()
+
+                s1.commit = slow_commit
+                connections.save_tokens(s1, cid, None, "", y.Tokens("a1", "r1", 9999999999, BOTH), provider="google")
+        except Exception as e:  # pragma: no cover
+            errors.append(e)
+
+    def merge():
+        try:
+            with factory() as s2:
+                result["droppable"] = svc._droppable(s2, s2.get(AppUser, uid))
+                s2.rollback()
+        except Exception as e:  # pragma: no cover
+            errors.append(e)
+
+    t1 = threading.Thread(target=reconnect)
+    t1.start()
+    assert flushed.wait(10)
+    t2 = threading.Thread(target=merge)
+    t2.start()
+    t2.join(1.5)
+    assert t2.is_alive()  # проверка ждет строку Google, а не читает устаревший revoked
+    go.set()
+    t1.join(10)
+    t2.join(10)
+    assert not t1.is_alive() and not t2.is_alive() and errors == []
+    assert result["droppable"] is False
+    db.expire_all()
+    assert db.get(Client, cid) is not None
+    assert gconn(db).status == "active"

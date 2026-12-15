@@ -102,6 +102,13 @@ def validate(data: dict) -> list[str]:
             errors.append(f"{iid}: id должен быть вида B1.2")
         if it.get("kind") == "owner" and it.get("prs"):
             errors.append(f"{iid}: у пункта владельца не бывает PR")
+        for flag in ("connect", "next_stage"):
+            if flag in it and it[flag] is not True:
+                errors.append(f"{iid}: {flag} может быть только true (или поля нет)")
+        if it.get("connect") is True and it.get("next_stage") is True:
+            errors.append(f"{iid}: пункт не может быть и в рубеже «можно начать подключать» (connect), и в «следующем этапе» (next_stage)")
+        if it.get("next_stage") is True and it.get("gate") == "first":
+            errors.append(f"{iid}: next_stage у пункта рубежа 1 недопустим: следующий этап начинается с рубежа 2")
         cap = it.get("cap")
         if cap is not None and (cap.get("level") not in LEVELS or not str(cap.get("reason", "")).strip()):
             errors.append(f"{iid}: cap требует level из {LEVELS} и причину (reason)")
@@ -119,9 +126,18 @@ def validate(data: dict) -> list[str]:
             if d not in ids:
                 errors.append(f"{it['id']}: зависимость {d} не найдена")
                 continue
+            gd, gi = by_id_all[d].get("gate"), it.get("gate")
+            if gd in GATES and gi in GATES and GATES.index(gd) > GATES.index(gi):
+                errors.append(f"{it['id']}: зависимость {d} относится к более позднему рубежу ({GATE_RU[gd]}), чем сам пункт ({GATE_RU[gi]}): рубеж пункта считается неполным; перенесите {d} на рубеж не позже или уберите зависимость")
             sd, si_ = by_id_all[d].get("scenario"), it.get("scenario")
             if sd is not None and sd != si_:
                 errors.append(f"{it['id']}: зависимость {d} из сценария {sd} недопустима: общий пункт или другая ветка не могут зависеть от ветки сценария")
+    # рубеж «можно начать подключать»: замкнут по зависимостям (иначе его критический путь вел бы за его границу)
+    for it in items:
+        if it.get("connect") is True:
+            for d in it.get("depends", []):
+                if d in by_id_all and by_id_all[d].get("connect") is not True:
+                    errors.append(f"{it['id']}: входит в рубеж «можно начать подключать», а зависимость {d} нет: пометьте {d} как connect или уберите зависимость")
     # циклы зависимостей
     graph = {it["id"]: it.get("depends", []) for it in items}
     state: dict[str, int] = {}
@@ -341,9 +357,7 @@ def compute(data: dict, snap: dict) -> dict:
         memo[key] = (round(own + best[0], 2), best[1] + [iid])
         return memo[key]
 
-    milestones = {}
-    for g in GATES:
-        sel = [it for it in items if it["gate"] in gate_set(g)]
+    def milestone(sel: list[dict]) -> dict:
         crit = max((path(it["id"]) for it in sel), key=lambda x: x[0], default=(0.0, []))
         scenarios = {}
         for sc in SCENARIOS:
@@ -358,7 +372,7 @@ def compute(data: dict, snap: dict) -> dict:
                 "count": len(ssel),
                 "done": sum(1 for it in ssel if is_done(it, st[it["id"]]["level"])),
             }
-        milestones[g] = {
+        return {
             "pct": pct(sel),
             "agent_days": agent_days(sel),
             "critical_days": crit[0],
@@ -368,6 +382,10 @@ def compute(data: dict, snap: dict) -> dict:
             "count": len(sel),
             "done": sum(1 for it in sel if is_done(it, st[it["id"]]["level"])),
         }
+
+    milestones = {g: milestone([it for it in items if it["gate"] in gate_set(g)]) for g in GATES}
+    # «можно начать подключать»: помеченные пункты (connect), не уровень рубежей, а срез внутри них
+    connect = milestone([it for it in items if it.get("connect") is True])
     blocks = []
     for b in data["blocks"]:
         counts = {lv: 0 for lv in LEVELS}
@@ -388,7 +406,7 @@ def compute(data: dict, snap: dict) -> dict:
             working.append(it["id"])
         elif not deps_open:
             startable.append(it["id"])
-    return {"status": st, "milestones": milestones, "blocks": blocks,
+    return {"status": st, "milestones": milestones, "connect": connect, "blocks": blocks,
             "startable": startable, "working": working, "waiting": waiting_owner}
 
 
@@ -445,6 +463,9 @@ def render(data: dict, snap: dict, res: dict) -> str:
     out.append("")
     out.append("| Рубеж | Готовность | Пунктов готово | Осталось работы агентов, дней | Критический путь, дней | Ждут владельца |")
     out.append("|---|---|---|---|---|---|")
+    c = res["connect"]
+    if c["count"]:
+        out.append(f"| Можно начать подключать (пункты с пометкой «подключение»; срез внутри рубежей 1-2) | **{c['pct']:.0f}%** | {c['done']} из {c['count']} | {c['agent_days']} | {c['critical_days']} | {len(c['owner_open'])} |")
     for g in GATES:
         m = res["milestones"][g]
         out.append(f"| {GATE_RU[g]} | **{m['pct']:.0f}%** | {m['done']} из {m['count']} | {m['agent_days']} | {m['critical_days']} | {len(m['owner_open'])} |")
@@ -460,20 +481,24 @@ def render(data: dict, snap: dict, res: dict) -> str:
         cells = " | ".join(str(b["counts"][lv] or "") for lv in LEVELS)
         out.append(f"| {b['id']} {b['title']} | **{b['pct']:.0f}%** | {fp} | {cells} | {b['agent_days']} |")
     out.append("")
-    out.append("### Критический путь до первого платного клиента")
-    out.append("")
-    out.append("Считается отдельно для каждого сценария выпуска: общая обязательная часть плюс своя ветка. Общий пункт карты считается и там, и там.")
-    out.append("")
-    for sc, label in SCENARIOS.items():
-        m = res["milestones"]["first"]["scenarios"][sc]
-        crit = m["critical"]
-        out.append(f"**{label[0].upper()}{label[1:]}**: {m['pct']:.0f}%, осталось {m['critical_days']} дн. по цепочке, пунктов {m['done']} из {m['count']}")
+    sections = [("Критический путь до первого платного клиента", res["milestones"]["first"])]
+    if res["connect"]["count"]:
+        sections.insert(0, ("Критический путь до «можно начать подключать»", res["connect"]))
+    for title, ms in sections:
+        out.append(f"### {title}")
         out.append("")
-        if crit:
-            out.append(" -> ".join(f"{i} {clean(by_id[i]['title'], 60)} ({LEVEL_RU[st[i]['level']]})" for i in crit))
-        else:
-            out.append("Нет незавершенных пунктов.")
+        out.append("Считается отдельно для каждого сценария выпуска: общая обязательная часть плюс своя ветка. Общий пункт карты считается и там, и там.")
         out.append("")
+        for sc, label in SCENARIOS.items():
+            m = ms["scenarios"][sc]
+            crit = m["critical"]
+            out.append(f"**{label[0].upper()}{label[1:]}**: {m['pct']:.0f}%, осталось {m['critical_days']} дн. по цепочке, пунктов {m['done']} из {m['count']}")
+            out.append("")
+            if crit:
+                out.append(" -> ".join(f"{i} {clean(by_id[i]['title'], 60)} ({LEVEL_RU[st[i]['level']]})" for i in crit))
+            else:
+                out.append("Нет незавершенных пунктов.")
+            out.append("")
     out.append("### Можно начинать сейчас (зависимости выполнены, параллельно)")
     out.append("")
     for iid in res["startable"]:
@@ -522,6 +547,10 @@ def render(data: dict, snap: dict, res: dict) -> str:
             open_deps = [d for d in it.get("depends", []) if not is_done(by_id[d], st[d]["level"])]
             if open_deps:
                 note_parts.append("после " + ", ".join(open_deps))
+            if it.get("connect") is True:
+                note_parts.append("подключение")
+            if it.get("next_stage") is True:
+                note_parts.append("следующий этап")
             if it.get("note"):
                 note_parts.append(clean(it["note"], 160))
             note_parts += [clean(w, 160) for w in s["warnings"]]

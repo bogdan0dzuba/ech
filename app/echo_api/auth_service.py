@@ -324,11 +324,15 @@ def _droppable(db: Session, user: AppUser) -> bool:
         return False
     # доступ Google: каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие Echo AI, а
     # отозвать его нечем), поэтому такой клиент не пустой; клиент сначала нажимает «Отключить» (приемка PR 339, F5)
-    if db.scalar(
-        select(Connection.id)
-        .where(Connection.client_id == cid, Connection.provider == "google", Connection.status != "revoked")
-        .limit(1)
-    ) is not None:
+    # FOR UPDATE без фильтра по статусу: строка, которую переподключение уже обновило до active, но еще не
+    # зафиксировало, по условию status != 'revoked' была бы пропущена без ожидания (приемка PR 425, N2)
+    google = db.scalars(
+        select(Connection.status)
+        .where(Connection.client_id == cid, Connection.provider == "google")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    if any(status != "revoked" for status in google):
         return False
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:

@@ -4,7 +4,9 @@
 # включает таймер echo-notify. Не трогает ключи, базу, sudoers, пользователей, SSH, брандмауэр, данные клиентов.
 # Безопасно повторять: файл без изменений не перезаписывается. Запускает владелец от root: `bash ops/root-apply.sh`
 # (одна короткая команда из «Передать ops на сервер», хэш архива сверяется до запуска). `--dry-run`: только план.
-# `--enable-token-health`: дополнительно включить таймер проверки токенов Яндекса (по умолчанию он только устанавливается).
+# `--enable-token-health`: вручную включить таймер проверки токенов (echo-token-health) и записать отметку «включен» (решение 57).
+# В автоматическом режиме (--from-sysupdate) таймер echo-token-health включается один раз сам (Issue #511, решение 123): пока нет отметки
+# /var/lib/echo-sysupdate/token-health-enabled, а после включения автоматика его больше не трогает (выключенный владельцем остается выключенным).
 # `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher (решение владельца; сначала `echo-ctl publisher-init`).
 # Ставит и обновляет механизм автоматических системных обновлений (решение 62, docs/SYSUPDATE.md): echo-sysupdate,
 # sysupdate_verify.py и политику доверия (только если ее нет). После первой установки этот скрипт запускает echo-sysupdate
@@ -96,6 +98,48 @@ if (( fs )) && [[ -f /etc/systemd/system/echo-notify.timer ]] && ! systemctl is-
 audit_keep_off=0
 if (( fs )) && [[ -f /etc/systemd/system/echo-audit-retention.timer ]] && ! systemctl is-enabled --quiet echo-audit-retention.timer 2>/dev/null; then audit_keep_off=1; fi
 
+# Однократное включение echo-token-health.timer автоматикой (Issue #511, решение 123). Таймер ставился выключенным и ни разу не включался,
+# поэтому «выключен владельцем» от «еще не включали» отличает только отметка $th_mark: `done` (включение подтверждено прошлым успешным
+# обновлением или ручным --enable-token-health) или `pending=<коммит>` (записана в запуске, который еще мог быть откачен).
+# Откат запуска (echo-sysupdate restore) возвращает состояние таймера, но не эту отметку, а старый echo-sysupdate о ней не знает:
+# поэтому `pending=<коммит>` считается подтвержденной, только если этот коммит записан как примененный (/var/lib/echo-sysupdate/applied
+# пишет echo-sysupdate лишь после успешной проверки); иначе запуск откачен или не завершен, и таймер включается заново.
+th_mark=/var/lib/echo-sysupdate/token-health-enabled
+th_auto=0 th_promote=0 th_drop=0 th_note=''
+th_mark_write() {  # th_mark_write done|pending=КОММИТ: запись целиком через временный файл (каталог только root), любая ошибка останавливает запуск
+  install -d -m 0700 -o root -g root /var/lib/echo-sysupdate || return 1
+  ( umask 077; printf '%s\n' "$1" > "$th_mark.tmp" ) && mv -fT "$th_mark.tmp" "$th_mark" || { rm -f -- "$th_mark.tmp"; return 1; }
+}
+fs_commit=''
+if (( fs )); then
+  fs_commit=$(sed -n 's/^commit=\([0-9a-f]\{40\}\)$/\1/p' "$src/BUILD" 2>/dev/null | head -n 1 || true)
+  [[ -n "$fs_commit" ]] || fail "в архиве автообновления нет ops/BUILD с коммитом"
+fi
+# Подтверждение отметки читается и ручным запуском: он может продвинуть applied (ниже), и тогда pending осталась бы неподтвержденной.
+applied_commit=$(sed -n 's/^commit=\([0-9a-f]\{40\}\)$/\1/p' /var/lib/echo-sysupdate/applied 2>/dev/null | head -n 1 || true)
+if [[ ! -e $th_mark && ! -L $th_mark ]]; then
+  if (( fs )); then th_auto=1; fi
+elif [[ -f $th_mark && ! -L $th_mark ]]; then
+  th_mark_val=''; IFS= read -r th_mark_val < "$th_mark" || true
+  if [[ "$th_mark_val" == "done" ]]; then
+    th_note="echo-token-health.timer уже включался автоматикой: не трогаю"
+  elif [[ "$th_mark_val" =~ ^pending=([0-9a-f]{40})$ ]]; then
+    if [[ -n "$applied_commit" && "${BASH_REMATCH[1]}" == "$applied_commit" ]]; then
+      th_promote=1; th_note="echo-token-health.timer уже включался автоматикой (запуск подтвержден): не трогаю"
+    elif (( fs )); then
+      th_auto=1  # запуск с отметкой откачен или не завершен: таймер вернулся в прежнее состояние
+    else
+      # Ручной запуск продвигает applied (ниже), и неподтвержденная отметка после этого сошлась бы с applied и стала «подтвержденной»
+      # (приемка «сломай» PR 519, А1): откат автообновления плюс ручная установка того же коммита оставили бы таймер выключенным навсегда.
+      th_drop=1; th_note="отметка $th_mark (pending не подтвержден применением) удаляется: следующее автообновление включит таймер"
+    fi
+  else
+    th_note="отметка $th_mark повреждена: echo-token-health.timer не трогаю (нужен агент)"
+  fi
+else
+  th_note="отметка $th_mark не обычный файл: echo-token-health.timer не трогаю (нужен агент)"
+fi
+
 if (( dry )); then
   cat <<'PLAN'
 План (изменения не выполняются):
@@ -105,7 +149,7 @@ if (( dry )); then
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
-- echo-token-health.{service,timer} кладутся; таймер включается только с параметром --enable-token-health (решение 57).
+- echo-token-health.{service,timer} кладутся; вручную таймер включается параметром --enable-token-health (решение 57), а автоматика (--from-sysupdate) включает его один раз, пока нет отметки /var/lib/echo-sysupdate/token-health-enabled (Issue #511, решение 123).
 - echo-publisher.{service,timer} кладутся; таймер включается только с параметром --enable-publisher после `echo-ctl publisher-init` (секрет ключа повтора).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
 - Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;
@@ -117,6 +161,7 @@ PLAN
   if cmp -s "$src/echo-backup" /opt/echo/bin/echo-backup 2>/dev/null; then log "без изменений: echo-backup"; else log "изменится: echo-backup"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
   if (( audit_keep_off )); then log "echo-audit-retention.timer выключен владельцем: автоматика его не включает"; fi
+  if (( th_auto )); then log "будет включен однократно: echo-token-health.timer (отметки включения нет или запуск с ней откачен)"; elif [[ -n "$th_note" ]]; then log "$th_note"; fi
   cmp -s "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 2>/dev/null && log "без изменений: echo-sysupdate" || log "изменится: echo-sysupdate"
   cmp -s "$src/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py 2>/dev/null && log "без изменений: sysupdate_verify.py" || log "изменится: sysupdate_verify.py"
   if [[ ! -f "$policy" ]]; then log "будет создана: политика доверия $policy"
@@ -309,9 +354,24 @@ else
   check_timer echo-audit-retention.timer
   auditmsg="таймер echo-audit-retention включен"
 fi
+# Подтвержденная отметка pending заменяется на done до всего остального: следующие запуски (в том числе откаченные) ее уже не пересматривают.
+if (( th_promote )); then th_mark_write "done" || fail "не удалось записать отметку $th_mark"; fi
+if (( th_drop && !th )); then rm -f -- "$th_mark" || fail "не удалось удалить отметку $th_mark"; log "$th_note"; fi
 if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer
+  th_mark_write "done" || fail "не удалось записать отметку $th_mark"
+  thmsg="echo-token-health.timer включен"
+elif (( th_auto )); then
+  log "echo-token-health.timer: однократное включение автоматикой (Issue #511)"
+  systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
+  check_timer echo-token-health.timer
+  th_mark_write "pending=$fs_commit" || fail "не удалось записать отметку $th_mark"  # только после успешного включения
+  thmsg="echo-token-health.timer включен автоматикой (однократно)"
+elif (( fs )); then
+  thmsg="${th_note:-echo-token-health.timer не тронут}"
+else
+  thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"
 fi
 if (( pb )); then
   [[ -f /etc/echo/publisher.env && ! -L /etc/echo/publisher.env ]] || fail "нет /etc/echo/publisher.env: сначала действие publisher-init в «Запуск API» (echo-ctl publisher-init)"
@@ -336,5 +396,4 @@ if (( ci )) && [[ -e $interrupted ]]; then rm -f -- "$interrupted"; log "отм�
 rmdir "$bk" 2>/dev/null || true  # пустой каталог копий (ничего не менялось) не копим
 if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; else apimsg="echo-api НЕ active (если его останавливали вручную, это ожидаемо; иначе нужен агент)"; log "ВНИМАНИЕ: $apimsg"; fi
 if (( pb )); then pbmsg="echo-publisher.timer включен"; else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher)"; fi
-if (( th )); then thmsg="echo-token-health.timer включен"; else thmsg="echo-token-health.timer установлен, но не включен (параметр --enable-token-health)"; fi
 log "Готово. Службы: caddy active, $apimsg, $notifymsg, $auditmsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

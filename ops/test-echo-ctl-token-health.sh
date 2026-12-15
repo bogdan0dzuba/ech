@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Issue 511: echo-ctl token-health-run (token_health_run): отказы до запуска, коды выхода, что уходит в журнал (только Result, ExecMainStatus и счетчики).
+# Функция выполняется как есть; подменены systemctl, journalctl, timeout, log (root и боевые каталоги не нужны).
+set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
+FUNC=$(sed -n '/^TH_UNIT=/,/^}/p' "$here/echo-ctl")
+[[ -n "$FUNC" ]] && grep -q '^token_health_run() {' <<< "$FUNC" || fail "token_health_run не найдена в echo-ctl"
+CASE=$(sed -n '/^  token-health-run)$/,/^    exit "\$rc" ;;$/p' "$here/echo-ctl")
+[[ -n "$CASE" ]] || fail "ветка token-health-run не найдена в echo-ctl"
+grep -q 'trap .. PIPE' <<< "$CASE" || fail "в ветке нет trap '' PIPE (обрыв SSH)"
+grep -q 'token-health-run' "$here/../.github/workflows/launch-api.yml" || fail "действия token-health-run нет в launch-api.yml"
+grep -q 'token-health-run' <<< "$(sed -n '/^  \*) die "команды:/p' "$here/echo-ctl")" || fail "команды нет в списке сообщения об ошибке"
+
+ROOT=$T/opt; FLAG=$T/api-enabled
+mkdir -p "$ROOT/current/api" "$T/etc-systemd"
+: > "$FLAG"
+log() { echo "$*" >> "$T/log"; }
+# unit-файл ищется по /etc/systemd/system: подменяем путь в выполняемой функции
+FUNC=${FUNC//\/etc\/systemd\/system\//$T\/etc-systemd\/}
+: > "$T/etc-systemd/echo-token-health.service"
+timeout() { shift 2; "$@"; }   # timeout --kill-after=10 N КОМАНДА: без ожидания; код берется у КОМАНДЫ
+SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef
+systemctl() {
+  echo "systemctl $*" >> "$T/calls"
+  case "$1" in
+    start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; return "$SC_START_RC" ;;
+    show) case "$3" in
+        ConditionResult) echo "$SC_COND" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
+      esac ;;
+  esac
+}
+JOURNAL=''
+journalctl() { echo "journalctl $*" >> "$T/calls"; printf '%s\n' "$JOURNAL"; }
+eval "$FUNC"
+run() { : > "$T/log"; : > "$T/calls"; local rc=0; token_health_run || rc=$?; echo "$rc"; }
+
+# 1. успех: код 0, в журнал Result, ExecMainStatus и строка со счетчиками этого запуска
+JOURNAL=$'INFO echo_api.token_health: Проверка подключения 42: ошибка\n- secret-client: токен отозван\nитог: ok=3, revoked=1'
+[[ "$(run)" == 0 ]] || fail "успех: код не 0"
+grep -qxF 'token-health-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет строки Result: $(cat "$T/log")"
+grep -qxF 'token-health-run: итог: ok=3, revoked=1' "$T/log" || fail "нет строки со счетчиками: $(cat "$T/log")"
+grep -q 'secret-client\|ошибка' "$T/log" && fail "в журнал попали строки службы кроме счетчиков"
+grep -q 'journalctl _SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef' "$T/calls" || fail "журнал не отфильтрован по запуску"
+grep -q '^systemctl start echo-token-health.service' "$T/calls" || fail "служба не запущена блокирующим start"
+grep -q -- '--no-block' "$T/calls" && fail "start без ожидания: итог был бы от прошлого запуска"
+
+# 2. «подключений нет» и мусорные строки итога
+JOURNAL='итог: подключений нет'; [[ "$(run)" == 0 ]] || fail "подключений нет: код не 0"
+grep -qxF 'token-health-run: итог: подключений нет' "$T/log" || fail "нет итога «подключений нет»"
+for bad in 'итог: ok=3; rm -rf /' 'итог: ok=3, secret-client=1' 'итог: токен=abc' 'итог: ok=x' 'итог: ok=1,revoked=2' 'итог: ok=3 evil'; do
+  JOURNAL="$bad"; [[ "$(run)" == 0 ]] || fail "код при мусорной строке: $bad"
+  grep -q 'token-health-run: итог:' "$T/log" && fail "мусорная строка итога прошла в журнал: $bad"
+  grep -qF 'строки «итог:» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии итога: $bad"
+done
+JOURNAL=$'итог: ok=1\nитог: ok=2'; run >/dev/null; grep -qxF 'token-health-run: итог: ok=2' "$T/log" || fail "берется не последняя строка итога"
+JOURNAL=''
+
+# 3. служба упала: код 1, значения Result и статус показаны
+SC_RESULT=exit-code SC_STATUS=1 SC_START_RC=1 SC_NEWINV=fedcba9876543210fedcba9876543210
+[[ "$(run)" == 1 ]] || fail "сбой службы: код не 1"
+grep -qxF 'token-health-run: Result=exit-code ExecMainStatus=1' "$T/log" || fail "сбой: нет Result: $(cat "$T/log")"
+SC_RESULT=success SC_STATUS=0 SC_START_RC=0 SC_NEWINV=
+SC_RESULT=timeout SC_STATUS=0; [[ "$(run)" == 1 ]] || fail "Result не success при статусе 0: код не 1"
+SC_RESULT=success SC_STATUS=3; [[ "$(run)" == 1 ]] || fail "статус не 0 при Result=success: код не 1"
+SC_RESULT=success SC_STATUS=0
+
+# 3a. запуск отвергнут (unit замаскирован, задание отменено): новой записи запуска нет, прошлый Result и итог не показываются, код 1
+SC_RESULT=success SC_STATUS=0 SC_START_RC=1 SC_NEWINV=; JOURNAL='итог: ok=3'
+[[ "$(run)" == 1 ]] || fail "отвергнутый запуск: код не 1 (показан итог прошлого прогона)"
+grep -q 'запуск не удался' "$T/log" || fail "нет сообщения «запуск не удался»: $(cat "$T/log")"
+grep -q 'итог: ok=3\|Result=' "$T/log" && fail "показан итог прошлого прогона при отвергнутом запуске"
+SC_START_RC=0; JOURNAL=''
+
+# 4. значения от systemd проходят только по формату (в журнал нельзя пронести произвольный текст)
+SC_RESULT='success; echo secret' SC_STATUS='0 secret'
+[[ "$(run)" == 1 ]] || fail "неверный формат Result/статуса: код не 1"
+grep -q 'secret' "$T/log" && fail "произвольный текст из systemctl show попал в журнал"
+grep -qxF 'token-health-run: Result=неизвестно ExecMainStatus=неизвестно' "$T/log" || fail "нет «неизвестно»: $(cat "$T/log")"
+SC_RESULT=success SC_STATUS=0
+SC_INV='../../etc'; JOURNAL='итог: ok=1'; run >/dev/null
+grep -q '^journalctl' "$T/calls" && fail "журнал читается при неверном InvocationID"
+SC_INV=0123456789abcdef0123456789abcdef; JOURNAL=''
+
+# 5. таймаут ожидания (код 124 и 137 у timeout): функция возвращает 2, службу не останавливаем (выход команды 0, см. п. 8)
+timeout() { shift 2; "$@" || return "${FAKE_TIMEOUT_RC:-0}"; }
+SC_START_RC=1 FAKE_TIMEOUT_RC=124
+[[ "$(run)" == 2 ]] || fail "таймаут 124: код не 2"
+grep -q 'еще идет' "$T/log" || fail "нет сообщения «еще идет»"
+grep -q 'systemctl stop\|systemctl kill' "$T/calls" && fail "служба остановлена по таймауту ожидания"
+FAKE_TIMEOUT_RC=137; [[ "$(run)" == 2 ]] || fail "таймаут 137: код не 2"
+SC_START_RC=0 FAKE_TIMEOUT_RC=0
+timeout() { shift 2; "$@"; }
+
+# 6. отказы до запуска: нет флага API, нет релиза, нет unit-файла, условие службы не выполнено; start при отказе не вызывается
+mv "$FLAG" "$T/flag.off"
+[[ "$(run)" == 3 ]] || fail "нет $FLAG: код не 3"
+grep -q 'systemctl start' "$T/calls" && fail "служба запущена без разрешения API"
+ln -s "$T/flag.off" "$FLAG"; [[ "$(run)" == 3 ]] || fail "флаг-симлинк принят"; rm -f "$FLAG"; mv "$T/flag.off" "$FLAG"
+mv "$ROOT/current/api" "$T/api.off"; [[ "$(run)" == 3 ]] || fail "нет текущего релиза: код не 3"; mv "$T/api.off" "$ROOT/current/api"
+mv "$T/etc-systemd/echo-token-health.service" "$T/unit.off"; [[ "$(run)" == 3 ]] || fail "нет unit-файла: код не 3"
+grep -q 'systemctl start' "$T/calls" && fail "start без unit-файла"; mv "$T/unit.off" "$T/etc-systemd/echo-token-health.service"
+SC_COND=no; [[ "$(run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
+grep -q 'условие службы не выполнено' "$T/log" || fail "нет объяснения про условие"
+SC_COND=yes; [[ "$(run)" == 0 ]] || fail "после возврата условий код не 0"
+
+# 7a. выход команды: «еще идет» (2 у функции) это 0 (не красный запуск Actions), прочие коды сохраняются
+BR=$(sed '1d; $ s/ ;;$//' <<< "$CASE")
+die() { echo "die: $*" >&2; exit 1; }
+for pair in 0:0 1:1 2:0 3:3; do
+  fr=${pair%%:*} want=${pair##*:}
+  got=0; ( set -- token-health-run; token_health_run() { return "$fr"; }; eval "$BR" ) >/dev/null 2>&1 || got=$?
+  [[ "$got" == "$want" ]] || fail "выход команды при коде функции $fr: $got, нужен $want"
+done
+got=0; ( set -- token-health-run extra; token_health_run() { return 0; }; eval "$BR" ) >/dev/null 2>&1 || got=$?
+[[ "$got" == 1 ]] || fail "лишний аргумент принят"
+
+# 7. лишние аргументы
+grep -q 'лишние аргументы' <<< "$CASE" && grep -q '\[\[ \$# -eq 1 \]\]' <<< "$CASE" || fail "ветка не проверяет отсутствие аргументов"
+echo "echo-ctl token-health-run: все проверки прошли"

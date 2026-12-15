@@ -24,6 +24,7 @@ async function show() {
     me: vi.fn().mockResolvedValue(me),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
+    getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
   };
   render(
     <ApiProvider api={api as unknown as Api}>

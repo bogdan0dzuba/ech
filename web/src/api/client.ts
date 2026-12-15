@@ -1198,6 +1198,7 @@ export function normalizeSitePlan(raw: unknown): SitePlanState {
     plan,
     outdated: r.outdated === true,
     retry_after: count(r.retry_after),
+    waiting: r.waiting === true,
   };
 }
 
@@ -1398,6 +1399,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
+    autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
     getStrategy: async () => normalizeStrategy(await must<unknown>("GET", "/api/strategy")),
     buildStrategy: async () => normalizeStrategy(await must<unknown>("POST", "/api/strategy")),
     rejectStrategyTopic: async (key: string, reason: string) =>

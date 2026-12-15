@@ -176,8 +176,8 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
 
 def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
     """Занять запуск и отдать работу потоку. Слот процесса (try_acquire) занят вызывающим; release здесь, если запуск не пошел."""
-    host = host_of(site.url)
     try:
+        host = host_of(site.url)
         c = claim(db, client_id, host, site.url)
     except Exception:
         release()
@@ -194,14 +194,52 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
     return c
 
 
-def view(db: Session, client_id) -> dict:
-    """Ответ GET /api/site/plan. outdated: адрес сайта сменился после запуска. running: запуск идет и не оборван."""
+def waiting(db: Session, client_id, site: Site | None) -> bool:
+    """Первая диагностика этого адреса еще не запускалась: строки плана нет или она относится к другому адресу.
+    Запущенная раньше (в том числе кнопкой) и закончившаяся «нет данных» диагностика этого адреса ожидающей не считается:
+    повтор только по кнопке (Issue #439)."""
+    if site is None:
+        return False
+    url = db.scalar(select(SitePlan.site_url).where(SitePlan.client_id == client_id))
+    return url is None or url != site.url
+
+
+def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Claim | None:
+    """Автозапуск первой диагностики после сохранения сайта (Issue #439). Те же лимит, замок домена и потолок процесса, что у
+    кнопки, их автозапуск не обходит. Возвращает None, если запускать нечего (сайта нет или этот адрес уже проверялся),
+    иначе Claim: run (запущено), running (уже идет), limited (рано или домен занят: retry_after секунд). Занятость процесса
+    дает Claim("limited", retry_after=HOST_RETRY): запуск не теряется, он остается «ожидающим» (waiting) до следующей попытки."""
+    if not waiting(db, client_id, site):
+        return None
+    if not try_acquire():
+        return Claim("limited", retry_after=HOST_RETRY)
+    return start(db, client_id, site, tools, runner)
+
+
+def after_save(db: Session, client_id, tools, runner, settings) -> None:
+    """Вызывается после сохранения сайта (put_site, новый проект с сайтом). Сбой автозапуска сохранение не ломает:
+    запуск остается «ожидающим» (waiting), кабинет повторит его сам, пока диагностика этого адреса не запущена."""
+    if not settings.site_auto_plan:
+        return
+    try:
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        auto_start(db, client_id, site, tools, runner)
+    except Exception:  # noqa: BLE001 - сохранение сайта важнее первой диагностики
+        db.rollback()
+        log.warning("автозапуск диагностики не поставлен (%s)", type(sys.exc_info()[1]).__name__)
+
+
+def view(db: Session, client_id, auto: bool = True) -> dict:
+    """Ответ GET /api/site/plan. outdated: адрес сайта сменился после запуска. running: запуск идет и не оборван.
+    waiting: диагностика этого адреса еще не запускалась и ее поставит автозапуск (Issue #439); auto=False (выключатель
+    ECHO_SITE_AUTO_PLAN=off) его не обещает, остается только кнопка."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
     out = {"site": site.url if site else None, "running": False, "started_at": None, "finished_at": None, "plan": None,
-           "outdated": False, "retry_after": 0}
+           "outdated": False, "retry_after": 0, "waiting": auto and site is not None}
     if row is None:
         return out
+    out["waiting"] = auto and site is not None and row.site_url != site.url  # диагностика этого адреса еще не запускалась (Issue #439)
     fresh = db.scalar(select(_fresh(SitePlan.started_at, STALE_SECONDS)).where(SitePlan.client_id == client_id))
     out["running"] = bool(row.running and fresh)
     out["started_at"] = site_health._iso(row.started_at)

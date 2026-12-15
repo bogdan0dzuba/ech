@@ -1102,6 +1102,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (state.reauth) throw new ApiRequestError("reauth_required", 403);
   }, () => demoFin.clients.map((c) => ({ id: c.id, name: c.name })));
 
+  async function readSitePlan(): Promise<SitePlanState> {
+    need();
+    await delay(150);
+    const stale = !!state.plan && !!state.site && state.plan.site_url !== state.site.url;
+    return { site: state.site?.url ?? null, running: false, started_at: state.plan?.built_at ?? null, finished_at: state.plan?.built_at ?? null, plan: state.plan, outdated: stale, retry_after: 0, waiting: !!state.site && !state.plan };
+  }
+  async function startSitePlan(): Promise<SitePlanState> {
+    need();
+    if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+    if (!state.site) throw new ApiRequestError("no_site", 409);
+    await delay(900);
+    state.plan = demoPlan(state.site.url);
+    save();
+    return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0, waiting: false };
+  }
+
   return {
     ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
@@ -1455,20 +1471,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
-    async getSitePlan(): Promise<SitePlanState> {
-      need();
-      await delay(150);
-      const stale = !!state.plan && !!state.site && state.plan.site_url !== state.site.url;
-      return { site: state.site?.url ?? null, running: false, started_at: state.plan?.built_at ?? null, finished_at: state.plan?.built_at ?? null, plan: state.plan, outdated: stale, retry_after: 0 };
-    },
-    async runSitePlan(): Promise<SitePlanState> {
+    getSitePlan: readSitePlan,
+    runSitePlan: startSitePlan,
+    async autoSitePlan(): Promise<SitePlanState> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
-      if (!state.site) throw new ApiRequestError("no_site", 409);
-      await delay(900);
-      state.plan = demoPlan(state.site.url);
-      save();
-      return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0 };
+      return state.site && !state.plan ? startSitePlan() : readSitePlan();
     },
     async getStrategy(): Promise<StrategyState> {
       need();

@@ -17,6 +17,7 @@ const REASON: Record<string, string> = {
   no_permission: "Нет права на Search Console",
   no_site: "Не выбран сайт Search Console",
   other_site: "Адрес статьи не относится к выбранному сайту Search Console",
+  unsupported_url: "Адрес статьи нельзя проверить в Search Console (якорь или нестандартная запись)",
 };
 
 const num = (n: number) => n.toLocaleString("ru-RU");

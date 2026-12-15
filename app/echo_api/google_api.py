@@ -23,6 +23,7 @@ Google (прочитано 14.12.2026) и НЕ проверены на живо�
 """
 import http.client
 import json
+import math
 import re
 import time
 import urllib.error
@@ -153,20 +154,33 @@ def gsc_matches(site_url, client_url):
     return host_of(site_url) == host_of(host)
 
 
-_PAGE_URL = re.compile(r"https?://[^\s<>\"'#?]{1,400}")
+_PAGE_URL = re.compile(r"https?://[^\s<>\"'#]{1,400}", re.IGNORECASE)
+_PCT = re.compile(r"%[0-9a-fA-F]{2}")
 
 
 def page_pattern(page_url):
-    """Регулярное выражение (RE2) для фильтра страницы Search Console: адрес целиком, без запроса и якоря, косая
-    черта на конце необязательна. None: адрес не подходит (не http(s), пробелы, запрос, слишком длинный)."""
+    """Регулярное выражение (RE2) для фильтра страницы Search Console: адрес целиком, косая черта на конце пути
+    необязательна (если нет запроса). Адрес приводится к виду, в каком его хранит Google: схема и имя сайта строчными,
+    кириллическое имя в punycode, путь и запрос с %-кодами (шестнадцатеричные цифры заглавными). Запрос (?p=123)
+    сохраняется как есть. None: адрес не подходит (не http(s), пробелы, якорь #, слишком длинный, имя не кодируется)."""
     if not isinstance(page_url, str) or _PAGE_URL.fullmatch(page_url.strip()) is None:
         return None
-    base = page_url.strip().rstrip("/")
     try:
-        base.encode("ascii")
-    except UnicodeEncodeError:
-        base = urllib.parse.quote(base, safe=":/%@!$&'()*+,;=-._~")  # Google отдает адреса с %-кодами
-    return "^" + re.escape(base) + "/?$"
+        parts = urllib.parse.urlsplit(page_url.strip())
+        host = (parts.hostname or "").encode("idna").decode()
+        port = parts.port
+    except (ValueError, UnicodeError):
+        return None
+    if not host or parts.username is not None or parts.password is not None:
+        return None
+    safe = ":/%@!$&'()*+,;=-._~"
+    path = urllib.parse.quote(parts.path or "/", safe=safe)
+    query = urllib.parse.quote(parts.query, safe=safe + "?") if parts.query else ""
+    path, query = _PCT.sub(lambda m: m.group(0).upper(), path), _PCT.sub(lambda m: m.group(0).upper(), query)
+    base = "%s://%s%s%s" % (parts.scheme.lower(), host.lower(), ":%d" % port if port else "", path)
+    if query:
+        return "^" + re.escape(base + "?" + query) + "$"
+    return "^" + re.escape(base.rstrip("/") if len(path) > 1 else base) + ("/?$" if len(path) > 1 else "$")
 
 
 def valid_site_url(value):
@@ -326,10 +340,14 @@ class GoogleApi:
             return None
         try:
             r = rows[0]
-            return {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]),
-                    "ctr": float(r["ctr"]), "avg_position": float(r["position"])}
-        except (KeyError, TypeError, ValueError, IndexError):
+            out = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]),
+                   "ctr": float(r["ctr"]), "avg_position": float(r["position"])}
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
             raise ApiError("unavailable") from None
+        if (out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0
+                or not math.isfinite(out["avg_position"]) or out["avg_position"] < 0):
+            raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
+        return out
 
     def ga4_totals(self, token, property_id, start, end):
         """Сеансы и пользователи GA4 за даты start..end. Нет строк = None («нет данных»)."""

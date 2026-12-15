@@ -47,7 +47,7 @@ log = logging.getLogger("echo_api.article_results")
 
 LOCK_KEY = 453_000_453  # pg_advisory_lock: один сбор за раз
 RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальные клиенты в следующий суточный прогон
-LAG_DAYS = 3  # данные Search Console окончательные не сразу (как у суммарных чисел сайта, google_metrics)
+LAG_DAYS = 5  # Search Console досчитывает последние дни не сразу, отрезок пишется один раз: запас (у чисел сайта 3)
 MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
 MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
 MAX_PAGES = 200  # статей клиента, которые собираем и показываем (новые первыми): одно число для сборщика и экрана
@@ -73,7 +73,7 @@ def spans(published: date) -> dict[str, tuple[date, date]]:
 
 
 def ready_on(end: date) -> date:
-    """С какого дня отрезок можно читать: конец отрезка не позже «сегодня минус 3 дня» (как у суммарных чисел сайта)."""
+    """С какого дня отрезок можно читать: конец не позже «сегодня минус 5 дней» (запас на досчет и часовые пояса)."""
     return end + timedelta(days=LAG_DAYS)
 
 
@@ -128,7 +128,8 @@ def _plan(db: Session, client_id):
         return None
     if go.GSC_SCOPE not in go.granted_set(conn.scopes):
         return None
-    pages = [p for p in site_pages(db, client_id) if ga.gsc_matches(site.gsc_site_url, p[1])]
+    pages = [p for p in site_pages(db, client_id)
+             if ga.gsc_matches(site.gsc_site_url, p[1]) and ga.page_pattern(p[1]) is not None]  # негодные: не в лимит
     if not pages:
         return None
     done = {(r.publication_id, r.span): (r.subject, r.status, r.attempted_at)
@@ -363,6 +364,8 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
         reason = None if google == "ok" else google
         if reason is None and not ga.gsc_matches(subject, url):
             reason = "other_site"  # адрес статьи не принадлежит выбранному сайту Search Console
+        elif reason is None and ga.page_pattern(url) is None:
+            reason = "unsupported_url"  # адрес с якорем или нестандартный: по нему страницу в Search Console не найти
         idx = rows.get((pid, SOURCE_INDEX, "index"))
         if idx is None or idx.status != "ok" or yandex is None or yandex.status != "active":
             idx = None  # Яндекс отключен или нужно действие: прежнее состояние как текущее не показываем

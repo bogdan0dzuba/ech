@@ -88,14 +88,36 @@ def test_spans_and_ready_days():
     assert s["after28"] == (date(2026, 11, 20), date(2026, 12, 17))
     assert s["before7"] == (date(2026, 11, 13), date(2026, 11, 19))
     assert s["before28"] == (date(2026, 10, 23), date(2026, 11, 19))
-    assert ar.ready_on(date(2026, 11, 26)) == date(2026, 11, 29)  # конец + 3 дня задержки
+    assert ar.ready_on(date(2026, 11, 26)) == date(2026, 12, 1)  # конец + 5 дней запаса
 
 
 def test_page_pattern_is_anchored_and_escaped():
     assert ga.page_pattern("https://example.ru/a-b/") == r"^https://example\.ru/a\-b/?$"
-    assert ga.page_pattern("https://example.ru/a?x=1") is None  # запрос не фильтруем
+    assert ga.page_pattern("https://example.ru/?p=123") == r"^https://example\.ru/\?p=123$"  # запрос как есть
+    assert ga.page_pattern("https://example.ru/a#x") is None  # якорь в адрес страницы не входит
     assert ga.page_pattern("ftp://example.ru/a") is None and ga.page_pattern("https://e.ru/a b") is None
     assert "%D1%81" in ga.page_pattern("https://example.ru/с/")  # кириллица в виде %-кодов
+
+
+def test_page_pattern_matches_how_google_stores_the_address():
+    # имя сайта в punycode и строчными, путь с %-кодами заглавными (приемка «сломай» PR 541, блокеры 2 и 3)
+    assert ga.page_pattern("https://окна.рф/blog/ст/") == r"^https://xn\-\-80atjc\.xn\-\-p1ai/blog/%D1%81%D1%82/?$"
+    assert ga.page_pattern("https://Example.RU/A/") == r"^https://example\.ru/A/?$"  # регистр пути остается
+    assert ga.page_pattern("HTTPS://example.ru/a?y=%d1%81") == r"^https://example\.ru/a\?y=%D1%81$"
+    assert ga.page_pattern("http://example.ru:8080/a/") == r"^http://example\.ru:8080/a/?$"
+    assert ga.page_pattern("https://user:pw@example.ru/a/") is None
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", -1])
+def test_gsc_page_totals_rejects_non_finite_numbers(bad):
+    row = {"impressions": 5, "clicks": 1, "ctr": bad, "position": 3.0}
+    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [row]})
+    with pytest.raises(ApiError) as e:
+        api.gsc_page_totals("t", SITE, "https://example.ru/a/", "2026-11-01", "2026-11-07")
+    assert e.value.code == "unavailable"
+    row["ctr"], row["position"] = 0.1, bad
+    with pytest.raises(ApiError):
+        api.gsc_page_totals("t", SITE, "https://example.ru/a/", "2026-11-01", "2026-11-07")
 
 
 # ---- сборщик ----------------------------------------------------------------------------------------------------
@@ -430,3 +452,30 @@ def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypa
     assert token_health.main() == 1  # сбой сбора результатов виден в коде возврата службы
     monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: 1 / 0)
     assert token_health.main() == 1
+
+
+def test_unsupported_urls_do_not_use_the_call_limit_and_screen_says_why(web, db, genv, ggw, papi):  # noqa: F811
+    cid = world(web, db, ggw)
+    for i in range(12):  # адреса с якорем: фильтр построить нельзя, занимать лимит они не должны
+        published(db, cid, "bad%d" % i, TODAY - timedelta(days=60 + i), url="https://example.ru/p%d/#top" % i)
+    good = published(db, cid, "good", TODAY - timedelta(days=20))
+    c = collect(cid, ggw, papi)
+    assert c["ok"] == 3 and {k[0] for k in rows(db, cid)} == {good}
+    assert collect(cid, ggw, papi, TODAY + timedelta(days=30))["ok"] == 1  # после28 хорошей статьи
+    body = ar.build_view(db, cid, today=TODAY)
+    bad = [i for i in body["items"] if i["url"].endswith("#top")]
+    assert len(bad) == 12 and {i["windows"]["after7"]["reason"] for i in bad} == {"unsupported_url"}
+
+
+def test_wordpress_query_address_is_collected(web, db, genv, ggw, papi):  # noqa: F811
+    cid = world(web, db, ggw)
+    published(db, cid, "q", TODAY - timedelta(days=20), url="https://example.ru/?p=123")
+    assert collect(cid, ggw, papi)["ok"] == 3
+    assert papi.page_calls[0][2] == "https://example.ru/?p=123"
+
+
+def test_not_final_days_are_left_for_later(web, db, genv, ggw, papi):  # noqa: F811
+    cid = world(web, db, ggw)
+    published(db, cid, "a", TODAY - timedelta(days=10))  # after7 закончился 4 дня назад: запас в 5 дней еще не прошел
+    assert collect(cid, ggw, papi)["ok"] == 2  # before7 и before28, after7 ждет запаса в 5 дней
+    assert collect(cid, ggw, papi, TODAY + timedelta(days=1))["ok"] == 1

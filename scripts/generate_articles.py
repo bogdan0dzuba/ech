@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -42,12 +43,13 @@ import check_articles as ca
 
 BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
 FAMILY = r"gemini.*flash"  # решение 49: Gemini Flash, новейшая версия из /v1/models
-SKIP_MODELS = r"lite|image|preview|audio|tts|embed"
+SKIP_MODELS = r"lite|image|preview|audio|tts|embed|thinking|exp|online|search|:"  # варианты с поиском и рассуждением другая цена и поведение
 CLIENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")  # как app/echo_api/publishing/base.py
 MAX_SLUG = 150
 MAX_ARTICLES = 3  # потолок статей за запуск: расход согласует владелец (Issue #320)
-REQUESTS_PER_ARTICLE = 2  # один вызов и один повтор при сбое сети или 429/5xx
+RETRY_CODES = (429, 500, 502, 503, 504)
+REQUESTS_PER_ARTICLE = 2  # один вызов и один повтор при сбое сети или кодах RETRY_CODES
 MAX_TOKENS = 8192  # потолок ответа на вызов: статья 700-1000 слов это около 3000 токенов, запас на рассуждение модели
 DEADLINE = 1200  # секунд на весь запуск: меньше timeout-minutes работы (30 минут), журнал попыток успевает выгрузиться
 CALL_TIMEOUT = 300
@@ -69,6 +71,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+class PaidBodyError(Exception):
+    """Статус 200 получен, тело не дочитано (обрыв, сброс, таймаут): вызов оплачен, повтор оплатил бы второй."""
 
 
 @dataclass
@@ -110,7 +116,11 @@ class Router:
                                      data=json.dumps(payload).encode() if payload is not None else None,
                                      headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
         with OPENER.open(req, timeout=self._timeout()) as r:
-            return json.load(r)
+            try:
+                raw = r.read()
+            except (OSError, http.client.HTTPException) as e:  # после заголовков ответа 200: обрыв, сброс, таймаут
+                raise PaidBodyError(type(e).__name__) from None
+        return json.loads(raw)
 
     def models(self) -> list:
         resp = (self.transport or self._http)("GET", "/models", None)
@@ -131,14 +141,14 @@ class Router:
                 return resp
             except urllib.error.HTTPError as e:
                 self._log(payload, topic, f"http_{e.code}", None, t0)
-                if e.code in (429, 500, 502, 503) and attempt + 1 < REQUESTS_PER_ARTICLE:
+                if e.code in RETRY_CODES and attempt + 1 < REQUESTS_PER_ARTICLE:
                     (self.sleep or time.sleep)(5)
                     continue
                 raise GenError(f"HTTP {e.code} от роутера") from None
-            except ValueError:  # ответ 200 пришел, но не JSON: он оплачен, повтор оплатил бы второй (З3)
+            except (ValueError, PaidBodyError, http.client.IncompleteRead):  # ответ 200 пришел, но не JSON или тело оборвано (IncompleteRead): он оплачен, повтор оплатил бы второй (З3)
                 self._log(payload, topic, "bad_json", None, t0)
                 raise GenError("ответ роутера не JSON") from None
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
                 self._log(payload, topic, type(e).__name__, None, t0)
                 if attempt + 1 < REQUESTS_PER_ARTICLE:
                     (self.sleep or time.sleep)(5)

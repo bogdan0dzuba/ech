@@ -28,6 +28,7 @@ FIELDS = (
     "banned_words",
     "facts",
     "goal",
+    "channels",
     "contact_name",
     "contact_phone",
     "contact_email",
@@ -53,6 +54,7 @@ FIELD_CLASS = {
     "banned_words": EXPORT,
     "facts": EXPORT,
     "goal": EXPORT,
+    "channels": EXPORT,
     "contact_name": PII,
     "contact_phone": PII,
     "contact_email": PII,
@@ -62,10 +64,29 @@ PII_FIELDS = frozenset(k for k, c in FIELD_CLASS.items() if c == PII)
 # на ПДн и просмотр владельцем остаются обязательными.
 CLOUD_FIELDS = frozenset(k for k, c in FIELD_CLASS.items() if c == EXPORT)
 LIMITS = {"company": 200, "contact_name": 200, "contact_phone": 50, "contact_email": 200, "price_note": 2000,
-          "topic": 1000}
+          "topic": 1000, "channels": 60}
 DEFAULT_LIMIT = 5000
 MAX_TOTAL = 40000
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+# Каналы публикации (Issue #327, решение 106): коды те же, что в scripts/check_articles.py (CHANNEL_LIMITS), порядок
+# канонический. `site` есть всегда и в поле не хранится. Значение поля это не свободный текст, а подмножество этого
+# списка: из него сервер сам собирает строку `channels:` облачного брифа, поэтому клиент ее подменить не может.
+CHANNELS = ("tg", "max", "vk", "ok", "dzen")
+
+
+def normalize_channels(value: str) -> str:
+    """Коды через запятую или пробел в каноническую строку «tg, vk». Пусто и одни «site» дают пустую строку (только
+    сайт). Незнакомый код (в том числе похожий знак другого алфавита) это bad_value, а не молчаливая потеря."""
+    codes = set()
+    for part in re.split(r"[,;\s]+", value.strip().lower()):
+        if not part or part == "site":
+            continue
+        if part not in CHANNELS:
+            raise BriefError("bad_value")
+        codes.add(part)
+    return ", ".join(c for c in CHANNELS if c in codes)
 
 
 class BriefError(ValueError):
@@ -93,6 +114,8 @@ def clean(patch) -> dict:
         value = pii.unify_lines(pii.strip_invisible(_CONTROL.sub("", value))).strip()
         if len(value) > LIMITS.get(key, DEFAULT_LIMIT):
             raise BriefError("too_long")
+        if key == "channels":
+            value = normalize_channels(value)
         out[key] = value
     return out
 
@@ -161,28 +184,34 @@ PUBLIC_SECTIONS = (
     ("banned_words", "Запретные слова и обещания"),
     ("facts", "Факты и ограничения"),
 )
+# Поля класса EXPORT, которые попадают в файл не разделом, а строкой настройки перед разделами (после `domain:`):
+# значение собирает сервер из проверенного перечня (CHANNELS), а не берет текстом клиента.
+PUBLIC_SETTINGS = ("channels",)
 REQUIRED = ("company", "services", "regions")
 # Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
 # ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
 NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
 SHA_LEN = 12
 
-# Версия схемы выгрузки: состав и порядок разделов, их заголовки и строка domain:. Пишется в журнал каждой выгрузки
-# (brief_export.schema_version), чтобы знать, какие поля ушли получателю. Отпечаток считается по PUBLIC_SECTIONS
-# (состав, порядок, заголовки); перевод поля в класс export или из него меняет разделы (check_schema), а значит и
-# отпечаток. Перевод между pii и server выгрузку не меняет и отпечаток не трогает. Тест сверяет отпечаток с
-# EXPORT_SCHEMA_PINS и падает, пока версия не поднята и не записана.
-EXPORT_SCHEMA_VERSION = 1
-EXPORT_SCHEMA_PINS = {1: "27755f75121c"}  # значения не менять: новая схема получает новую версию и новую строку
+# Версия схемы выгрузки: состав и порядок разделов, их заголовки, строки domain: и channels:. Пишется в журнал каждой
+# выгрузки (brief_export.schema_version), чтобы знать, какие поля ушли получателю.
+# Отпечаток считается по PUBLIC_SETTINGS и PUBLIC_SECTIONS (состав, порядок, заголовки); перевод поля в класс export
+# или из него меняет разделы (check_schema), а значит и отпечаток. Перевод между pii и server выгрузку не меняет и
+# отпечаток не трогает. Тест сверяет отпечаток с EXPORT_SCHEMA_PINS и падает, пока версия не поднята и не записана.
+EXPORT_SCHEMA_VERSION = 2
+# Версия 2 (решение 106, Issue #327): добавлена строка channels: (только если выбран канал кроме сайта; текст брифа без
+# каналов остался прежним байт в байт, поэтому brief_sha уже выгруженных брифов не изменился).
+# Значения не менять: новая схема получает новую версию и новую строку.
+EXPORT_SCHEMA_PINS = {1: "27755f75121c", 2: "7e1dbf5d1e12"}
 
 
 class SchemaError(RuntimeError):
     """Перечень полей брифа рассогласован: поле без класса, неизвестный класс или разделы не совпадают с EXPORT."""
 
 
-def check_schema(fields=FIELDS, classes=FIELD_CLASS, sections=PUBLIC_SECTIONS) -> None:
-    """Каждое поле формы классифицировано, разделы облачного брифа это ровно поля EXPORT. Не assert: проверка не
-    должна исчезать при запуске python -O."""
+def check_schema(fields=FIELDS, classes=FIELD_CLASS, sections=PUBLIC_SECTIONS, settings=PUBLIC_SETTINGS) -> None:
+    """Каждое поле формы классифицировано, разделы и строки настроек облачного брифа это ровно поля EXPORT. Не assert:
+    проверка не должна исчезать при запуске python -O."""
     unclassified = sorted(set(fields) - set(classes))
     if unclassified:
         raise SchemaError(f"поле брифа без класса выгрузки: {', '.join(unclassified)}")
@@ -192,14 +221,15 @@ def check_schema(fields=FIELDS, classes=FIELD_CLASS, sections=PUBLIC_SECTIONS) -
     bad = sorted(k for k, c in classes.items() if c not in (EXPORT, PII, SERVER))
     if bad:
         raise SchemaError(f"неизвестный класс выгрузки: {', '.join(bad)}")
-    keys = [k for k, _ in sections]
+    keys = [k for k, _ in sections] + list(settings)
     if len(keys) != len(set(keys)) or set(keys) != {k for k, c in classes.items() if c == EXPORT}:
         raise SchemaError("разделы облачного брифа не совпадают с полями класса export")
 
 
-def schema_fingerprint(sections=PUBLIC_SECTIONS) -> str:
-    """Отпечаток схемы выгрузки (12 знаков sha256): разделы по порядку и строка domain:."""
-    canon = "\n".join(["domain"] + [f"{k}\t{t}" for k, t in sections])
+def schema_fingerprint(sections=PUBLIC_SECTIONS, settings=PUBLIC_SETTINGS) -> str:
+    """Отпечаток схемы выгрузки (12 знаков sha256): строки настроек (domain и из PUBLIC_SETTINGS) и разделы по порядку.
+    Схема версии 1 (одна строка domain) дает прежний отпечаток, пока PUBLIC_SETTINGS пуст."""
+    canon = "\n".join(["domain"] + list(settings) + [f"{k}\t{t}" for k, t in sections])
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:SHA_LEN]
 
 
@@ -226,11 +256,26 @@ def site_domain(db: Session, client_id) -> str | None:
 _SETTING_LINE = re.compile(r"(?im)^([^\S\n]*[-*]?[^\S\n]*(?:domain|домен|сайт|channels|каналы)\s*:)")
 
 
+def channels_line(data: dict) -> str | None:
+    """Строка `channels: site, tg, vk` из поля каналов брифа или None (только сайт: строки нет, check_articles сам
+    считает «нет строки = только site»). Коды из сохраненного значения проходят проверку еще раз: в файл не попадает
+    ничего, кроме кодов из CHANNELS, даже если в базе окажется чужое значение."""
+    raw = data.get("channels") or ""
+    try:
+        codes = normalize_channels(raw) if isinstance(raw, str) else ""
+    except BriefError:
+        codes = ""
+    return f"channels: site, {codes}" if codes else None
+
+
 def public_text(data: dict, domain: str | None = None) -> str:
     """Текст облачного брифа: только поля белого списка, детерминированно (одни данные дают одни байты)."""
     lines = ["# Облачный бриф", ""]
     if domain:
         lines += [f"domain: {domain}", ""]
+    chan = channels_line(data)
+    if chan:
+        lines += [chan, ""]
     for key, title in PUBLIC_SECTIONS:
         value = (data.get(key) or "").strip()
         if value:
@@ -361,7 +406,8 @@ def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str
     at = now()
     row.exported_sha, row.exported_at = sha, at
     db.add(BriefExport(client_id=client_id, client_ref=str(client_id), sha=sha, schema_version=EXPORT_SCHEMA_VERSION,
-                       fields=[k for k, _ in PUBLIC_SECTIONS if (row.data.get(k) or "").strip()],
+                       fields=[k for k, _ in PUBLIC_SECTIONS if (row.data.get(k) or "").strip()]
+                       + (["channels"] if channels_line(row.data) else []),
                        recipient=recipient, path=f"content/{slug}/brief-public.md", approved_by=row.approved_by,
                        approved_at=row.approved_at, exported_by=user_id, exported_at=at))
     db.flush()

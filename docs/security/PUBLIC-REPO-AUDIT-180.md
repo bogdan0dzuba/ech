@@ -12,7 +12,7 @@
 | `ops/echo-ctl set-public` | в журнал писалось `ИМЯ=значение` | для списка допуска печатается только число записей |
 | `ops/echo-backup selftest` | в журнал писалась строка `restore-verified` целиком с `rcpt=` | `rcpt=` вырезается |
 | `server-verify.yml` (часть SSH) | `sudo -l` с именем хоста сервера; вывод старой версии `echo-ctl` | весь вывод проходит через новый `ops/redact-status.sh` (страховка для сервера со старым `echo-ctl`) |
-| `launch-api.yml` | `status` без фильтра; `set-public` принимал `ECHO_SIGNUP_ALLOWLIST`: значение входа `workflow_dispatch` и строка `env` шага `PUBLIC_VALUE` видны в публичном журнале и на странице запуска | `status` через `redact-status.sh`; через workflow разрешен только `ECHO_SIGNUP` (`allowlist`/`closed`), логины только в консоли root (`echo-ctl set-public`) |
+| `launch-api.yml` | `status` без фильтра; `set-public` принимал `ECHO_SIGNUP_ALLOWLIST`: значение входа `workflow_dispatch` и строка `env` шага `PUBLIC_VALUE` видны в публичном журнале и на странице запуска | `status` через `redact-status.sh`; через workflow разрешены только `ECHO_SIGNUP` (`allowlist`/`closed`) и `ECHO_GOOGLE_SCOPES` (`gsc`/`gsc,ga4`: не секрет, значение выбирается из списка, печатается в `status`, Issue #354), логины только в консоли root (`echo-ctl set-public`) |
 | `deploy.yml` | имя пользователя SSH (`id -un`) | печатается только «подключение есть» |
 | `ops/launch-setup.sh` | подсказка предлагала задавать список допуска через workflow | подсказка исправлена (только консоль root) |
 

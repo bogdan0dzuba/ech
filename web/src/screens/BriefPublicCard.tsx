@@ -17,6 +17,11 @@ export function briefPublicProblems(v: Pick<BriefPublic, "findings" | "missing">
   return out;
 }
 
+/** Выгрузка была, но текущая версия брифа уже другая (правка после выгрузки). Нет данных о версии выгрузки: не утверждаем. */
+export function briefChangedAfterExport(v: Pick<BriefPublic, "sha" | "exported_sha" | "exported_at">): boolean {
+  return v.exported_at !== null && v.exported_sha !== null && v.exported_sha !== v.sha;
+}
+
 /** Что прочтет ИИ-автор статей (Issue #96, решение 20): текст облачного брифа, хеш версии и состояние выгрузки. Только чтение. */
 export default function BriefPublicCard({ version }: { version: string | null }) {
   const api = useApi();
@@ -51,6 +56,11 @@ export default function BriefPublicCard({ version }: { version: string | null })
         <dt>Выгрузка</dt>
         <dd>{v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не выгружался"}</dd>
       </dl>
+      {briefChangedAfterExport(v) && (
+        <Banner kind="info">
+          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по версии {v.exported_sha}, текущая версия {v.sha}. Правки начнут действовать после новой выгрузки владельцем Echo AI.
+        </Banner>
+      )}
       <details>
         <summary>Показать текст</summary>
         <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{v.text}</pre>

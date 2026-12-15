@@ -130,7 +130,7 @@ analytics.readonly: то же для GA4. Вызываем accountSummaries.list
 Какие данные мы получаем и храним:
 - токен доступа и токен обновления, выданные Google, список выданных прав, срок действия токена и состояние подключения (работает, нужно действие, отключено), результат и время ежедневной проверки подключения;
 - ваш выбор: адрес сайта в Search Console и номер ресурса GA4, которые вы выбрали для своего сайта.
-Список ваших сайтов Search Console и ресурсов GA4 мы читаем, чтобы вы выбрали нужные, и не сохраняем. [Когда кабинет начнет показывать показатели: показы, клики, средняя позиция в Google и число сеансов и пользователей GA4 по выбранному сайту, мы будем показывать их вам; перед запуском этого раздела юрист и владелец уточняют, какие числа и как долго хранятся.]
+Список ваших сайтов Search Console и ресурсов GA4 мы читаем, чтобы вы выбрали нужные, и не сохраняем. Мы сохраняем только итоги за последние 28 дней по выбранному вами сайту Search Console (показы, клики, доля кликов, средняя позиция) и по выбранному ресурсу GA4 (сеансы, пользователи): одна запись на источник, новые числа заменяют прежние, данных отдельных посетителей и запросов нет. Числа хранятся, пока Google подключен, и стираются при отключении Google. [Формулировку срока и копий проверяет юрист.]
 
 Зачем: показать вам, какие сайт и ресурс подключены, и [показывать вам показатели вашего сайта с указанием источника и даты]. Больше ни для чего данные Google мы не используем.
 
@@ -159,7 +159,7 @@ Scopes we request: https://www.googleapis.com/auth/webmasters.readonly (read Sea
 Data we receive and store:
 - the access token and refresh token issued by Google, the list of granted scopes, the token expiry and the connection state (working, action required, disconnected), and the result and time of the daily connection check;
 - your choice: the Search Console site and the GA4 property you selected for your website.
-We read the list of your Search Console sites and GA4 properties so you can pick the right ones, and we do not store that list. [When the dashboard starts showing metrics (impressions, clicks, average position in Google, GA4 sessions and users for the selected site), we will show them to you; before that release the lawyer and the owner specify which numbers are stored and for how long.]
+We read the list of your Search Console sites and GA4 properties so you can pick the right ones, and we do not store that list. We store only the totals for the last 28 days for the Search Console site you selected (impressions, clicks, click-through rate, average position) and for the GA4 property you selected (sessions, users): one record per source, new numbers replace the previous ones, with no data about individual visitors or queries. The numbers are kept while Google is connected and are erased when you disconnect Google. [Wording of the retention period and backups by the lawyer.]
 
 Why: to show you which site and property are connected and [to show you your site's metrics with the source and date]. We use Google data for nothing else.
 

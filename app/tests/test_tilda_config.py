@@ -404,7 +404,7 @@ def test_channel_busy_over_30_min_notifies_once_then_again_after_free(tmp_path):
     p = tmp_path / "l"
     notes = []
     ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lambda: AccountLock(p),
-                      notify=lambda m: notes.append(m) or True)  # доставку подтверждает только True (решение 93)
+                      notify=lambda m: notes.append(m) or True)  # доставку подтверждает только True (решение 94)
     held = _fake_old_holder(p, 40 * 60)
     try:
         for _ in range(6):  # таймер каждые 5 минут
@@ -421,7 +421,7 @@ def test_channel_busy_over_30_min_notifies_once_then_again_after_free(tmp_path):
 
 
 def test_channel_busy_notify_not_confirmed_repeats_until_delivered(tmp_path):
-    """Транспорт вернул False или None: отметка «оповещено» не ставится, оповещение повторяется (решение 93)."""
+    """Транспорт вернул False или None: отметка «оповещено» не ставится, оповещение повторяется (решение 94)."""
     from echo_api.publishing.channels import TildaChannel
 
     p = tmp_path / "l"

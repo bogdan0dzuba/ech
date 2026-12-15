@@ -85,7 +85,7 @@ def utcnow() -> datetime:
 
 def stderr_notifier(message: str) -> bool:
     """Только журнал службы. Это не доставка: возвращает False, флаг оповещения остается, число доставок не растет
-    (A-INT-01, решение 93). Для боевого запуска служит `telegram_notifier`."""
+    (A-INT-01, решение 94). Для боевого запуска служит `telegram_notifier`."""
     print("ALERT " + message, file=sys.stderr, flush=True)
     return False
 
@@ -775,7 +775,7 @@ class Publisher:
     # ---------- 5. оповещения ----------
     def _safe_notify(self, message: str) -> bool:
         """True только если транспорт подтвердил доставку (вернул True). Возврат False или None (stderr, неизвестный
-        транспорт) и любое исключение это неудача: флаг события не снимается (A-INT-01, решение 93)."""
+        транспорт) и любое исключение это неудача: флаг события не снимается (A-INT-01, решение 94)."""
         try:
             return self._notify(message) is True
         except Exception:

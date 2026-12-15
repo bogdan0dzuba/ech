@@ -109,8 +109,9 @@ function AdminIndex() {
 
 export default function AdminApp() {
   const me = useMe();
-  // Второй фактор (Issue #64): пока сервер не открыл админку этой сессии, вместо разделов подключение или код.
-  if (me.admin_mfa === "setup" || me.admin_mfa === "verify") return <TotpGate mode={me.admin_mfa} />;
+  // Второй фактор (Issue #64, решение 93): добровольный. Кто подключил приложение, в новой сессии сначала вводит код;
+  // без приложения админка открыта сразу, подключить его можно в «Защите входа».
+  if (me.admin_mfa === "verify") return <TotpGate />;
   return (
     <Routes>
       <Route index element={<AdminIndex />} />

@@ -70,6 +70,15 @@ describe("тексты инструкций", () => {
   it("есть инструкция «поставить код счетчика»", () => {
     expect(guideIds()).toContain("metrika-install-code");
   });
+  it("есть инструкции Google (Issue #342) с датой сверки и источниками", () => {
+    for (const id of ["google-ga4-find", "google-ga4-create", "google-tag-install", "google-search-console-verify", "google-revoke-access"]) {
+      const g = getGuide(id);
+      expect(g, id).not.toBeNull();
+      expect(g!.checked, id).toBe("2026-12-15");
+      expect(g!.verifiedLive, id).toBe(false);
+      expect(g!.sources.length, id).toBeGreaterThan(0);
+    }
+  });
   it("в тексте только известные имена, блоки закрыты, вложенности нет", () => {
     for (const id of guideIds()) {
       const text = raw(id);
@@ -98,13 +107,13 @@ describe("тексты инструкций", () => {
         expect(out.trim().length, id).toBeGreaterThan(100);
       }
   });
-  it("правила текстов: нет буквы е с двумя точками, нет слова CMS, нет входа через Google", () => {
+  it("правила текстов: нет буквы е с двумя точками, нет слова CMS, нет входа через Google (сам Google как сервис называть можно)", () => {
     for (const id of guideIds()) {
       const g = getGuide(id)!;
       for (const text of [g.title, g.body]) {
         expect(text, id).not.toMatch(/[\u0451\u0401]/);
         expect(text, id).not.toMatch(/\bCMS\b/i);
-        expect(text, id).not.toMatch(/google/i);
+        expect(text, id).not.toMatch(/(вход\w*|войти|войдите|авториз\w*|sign in|log in)[^.\n]{0,40}google/i);
       }
     }
   });

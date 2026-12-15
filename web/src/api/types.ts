@@ -1343,6 +1343,61 @@ export interface SitePlanState {
   retry_after: number;
 }
 
+/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
+export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
+export type SiteEditField = "title" | "excerpt";
+export interface SiteEditItem {
+  id: string;
+  publication_id: string;
+  post_url: string;
+  field: SiteEditField;
+  before: string;
+  after: string;
+  basis: string;
+  status: SiteEditStatus;
+  status_text: string;
+  /** Код причины (сбой, отказ, сверка); текст строит экран. */
+  error: string | null;
+  /** Метка предпросмотра: уходит вместе с согласием, чтобы согласие относилось к тому, что вы видели. */
+  before_sha: string;
+  created_at: string | null;
+  expires_at: string | null;
+  verified_at: string | null;
+  can_approve: boolean;
+  can_reject: boolean;
+  can_rollback: boolean;
+  can_check: boolean;
+}
+export interface SiteEditPost {
+  publication_id: string;
+  post_id: number;
+  url: string;
+  article_title: string;
+}
+export interface SiteEditEvent {
+  at: string | null;
+  edit_id: string | null;
+  actor: string;
+  action: string;
+  outcome: string;
+}
+export interface SiteEditState {
+  available: boolean;
+  /** no_site, not_wordpress, no_access или null. */
+  reason: string | null;
+  enabled: boolean;
+  note: string;
+  limits: { per_day: number; used_today: number; title_max: number; excerpt_max: number };
+  posts: SiteEditPost[];
+  edits: SiteEditItem[];
+  journal: SiteEditEvent[];
+}
+export interface SiteEditProposal {
+  publication_id: string;
+  field: SiteEditField;
+  value: string;
+}
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -1367,6 +1422,20 @@ export interface WordPressInput {
 }
 
 export interface Api {
+  /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
+  getSiteEdit(): Promise<SiteEditState>;
+  /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */
+  setSiteEditEnabled(enabled: boolean): Promise<SiteEditState>;
+  /** POST /api/site/edit/proposals (только владелец): предпросмотр «было / станет», на сайте ничего не меняется. */
+  proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/approve (только владелец): согласие на запись на сайт. */
+  approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/reject (только владелец). */
+  rejectSiteEdit(id: string): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/rollback (только владелец): вернуть прежнее значение. */
+  rollbackSiteEdit(id: string): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
+  checkSiteEdit(id: string): Promise<SiteEditItem>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
@@ -1635,6 +1704,8 @@ export interface Api {
 export interface ApiErrorData {
   attempts_left?: number;
   retry_after?: number;
+  /** Короткий код причины (site_error безопасной правки: auth, forbidden, network и т.п.). */
+  reason?: string;
 }
 
 export class ApiRequestError extends Error {

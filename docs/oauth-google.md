@@ -2,6 +2,8 @@
 
 Обновлено: 15.12.2026, Claude. Issue #332, #334 и #354 (Refs). Решения 100, 103 и 105 (docs/DECISIONS.md). Решение владельца 14.12.2026: Яндекс и Google на равных, подключение по желанию клиента, не условие начала работы (docs/SEO-INTEGRATIONS.md, раздел 8, пункт 3).
 
+Материалы для проверки приложения Google (чек-лист, обоснование прав, сценарий видео, черновик политики, действия владельца): docs/google-verification.md (Issue #359).
+
 Источники (прочитаны 14.12.2026; приложение Google и клиент OAuth созданы в проекте `echo-ai-517121` (Issue #337), но форматы ответов на живом аккаунте еще не проверены):
 - OAuth для веб-сервера: https://developers.google.com/identity/protocols/oauth2/web-server
 - проверка приложений с чувствительными правами: https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification

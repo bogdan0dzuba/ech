@@ -207,7 +207,9 @@ def draft(db):
     ({"subject": ""}, "bad_subject"),
     ({"reason": "site_new"}, "ok_has_reason"),
     ({"target_version": "x"}, "target_version_goals_only"),
-    ({"origin": "google_search_console", "method": "projection", "subject": "sc-domain:srez.ru"}, "bad_method"),
+    ({"origin": "google_search_console", "method": "projection", "subject": "sc-domain:srez.ru"}, "bad_origin"),
+    ({"origin": "google_search_console", "method": "manual", "subject": "sc-domain:srez.ru"}, "bad_origin"),
+    ({"origin": "google_ga4", "method": "export", "subject": "properties/1"}, "bad_origin"),
 ])
 def test_search_item_rules(db, draft, over, code):
     cid, u = draft
@@ -245,13 +247,19 @@ def test_unavailable_rules(db, draft):
     sb.add_item(db, cid, u, **{**base, "reason": "site_new"})  # без чисел, ноль не подставляется
 
 
-def test_google_origins_accept_any_subject_and_keep_all_dimensions(db, draft):
+def test_google_origins_are_closed_for_manual_entry(db, draft):
+    """Issue #502: числа Google (Search Console, GA4) в неизменяемый срез вручную не пишутся; PageSpeed остается."""
     cid, u = draft
-    it = item(db, cid, u, "search", origin="google_search_console", subject="sc-domain:srez.ru",
-              region="RU", query="кухни на заказ", device="mobile")
-    assert (it.origin, it.region, it.query, it.device) == ("google_search_console", "RU", "кухни на заказ", "mobile")
-    g = item(db, cid, u, "goals", origin="google_ga4", subject="properties/123456", target_version="ga4:2026-12-14")
-    assert g.subject == "properties/123456"
+    assert not [o for o in sb.ORIGINS if o.startswith("google")]
+    for source, origin, extra in (("search", "google_search_console", {"region": "RU", "query": "q", "device": "all"}),
+                                  ("goals", "google_ga4", {"target_version": "ga4:v1"}),
+                                  ("search", "google_search_console",
+                                   {"status": "unavailable", "reason": "no_access"})):
+        with pytest.raises(sb.BaselineError) as e:
+            item(db, cid, u, source, origin=origin, subject="sc-domain:srez.ru", **extra)
+        assert code_of(e) == "bad_origin"
+    assert db.scalar(select(func.count()).select_from(SiteBaselineItem)) == 0
+    assert item(db, cid, u, "speed").origin == "pagespeed"
 
 
 def test_site_move_starts_a_new_baseline_and_old_one_does_not_open_the_gate(db, draft):
@@ -457,6 +465,10 @@ def test_admin_api_flow(web, db, gw, monkeypatch):
     r = b.post(url + "/items", json={**body, "data": {"perf_mobile": 500}}, headers=H)
     assert r.status_code == 400 and r.json() == {"error": "bad_numbers:out_of_range"}
     assert b.post(url + "/items", json={**body, "captured_at": "2026-01-01T00:00:00"}, headers=H).status_code == 400
+    for origin, source in (("google_search_console", "search"), ("google_ga4", "goals")):  # Issue #502: Google закрыт
+        r = b.post(url + "/items", json={**body, "origin": origin, "source": source, "subject": "sc-domain:srez.ru"},
+                   headers=H)
+        assert r.status_code == 400 and r.json() == {"error": "bad_origin"}
     assert b.post(url + "/seal", headers=H).json() == {"error": "incomplete"}
     assert b.put(url + "/control", json={"control_reason": "no_suitable_page"}, headers=H).status_code == 200
     r = b.post(url + "/capture", json={}, headers=H)
@@ -556,7 +568,7 @@ def test_database_blocks_insert_racing_with_seal(db):
         writer.rollback()
 
 
-def test_no_data_with_dimensions_replaces_the_same_numbers_and_google_subjects_are_separate(db, draft):
+def test_no_data_with_dimensions_replaces_the_same_numbers_and_google_subjects_are_separate(db, draft, monkeypatch):
     """A6 и A7 приемки: число по региону заменяется «нет данных» с теми же измерениями; ресурсы Google разные."""
     cid, u = draft
     b = sb.baseline_of(db, cid).id
@@ -565,6 +577,8 @@ def test_no_data_with_dimensions_replaces_the_same_numbers_and_google_subjects_a
     nothing = sb.add_item(db, cid, u, source="search", origin="yandex_webmaster", status="unavailable",
                           subject=number.subject, captured_at=ago(minutes=1), reason="provider_no_history", **dims)
     assert [i.id for i in sb.effective_items(db, b) if i.source == "search"] == [nothing.id]
+    # строки Google, записанные до решения 502, остаются в срезе: читаются и различаются по объекту (запись закрыта)
+    monkeypatch.setitem(sb.ORIGINS, "google_search_console", {"title": "GSC", "sources": ("search",)})
     a = item(db, cid, u, "search", origin="google_search_console", subject="sc-domain:srez.ru")
     p = item(db, cid, u, "search", origin="google_search_console", subject="https://srez.ru/")
     ids = {i.id for i in sb.effective_items(db, b) if i.origin == "google_search_console"}

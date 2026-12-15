@@ -5,13 +5,13 @@ Console и GA4, Issue #332). Токены шифруются с привязко
 одного сервиса нельзя подставить в строку другого."""
 import time
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.models import Connection, Site, now
+from echo_api.models import Connection, Site, SiteMetric, now
 
 PROVIDER = "yandex"
 GOOGLE = "google"
@@ -263,12 +263,31 @@ def allow_discover(db: Session, client_id, provider: str = PROVIDER) -> bool:
     return result.rowcount == 1
 
 
+GOOGLE_METRIC_SOURCES = ("google_search", "google_traffic")  # site_health.GOOGLE_KEYS (импорт оттуда был бы циклом)
+
+
+def erase_google_data(db: Session, client_id) -> None:
+    """Стереть данные Google проекта, не фиксируя транзакцию: строки site_metric источников Google (числа и отметки
+    проверки no_rows), выбранный сайт Search Console и ресурс GA4 (Issue #502, решение владельца 15.12.2026).
+    Только этот client_id; Яндекс (числа, счетчик, Вебмастер) и исходный срез (решение 85: Google в него вручную не
+    пишется) не затрагиваются."""
+    db.execute(
+        delete(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source.in_(GOOGLE_METRIC_SOURCES))
+    )
+    db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
+
+
 def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
     """Стереть токены у нас. У Яндекса клиент отзывает доступ в настройках Яндекс ID (инструкция в кабинете);
     у Google доступ дополнительно отзывает маршрут отключения (google_routes.py) по прочитанному до стирания токену.
 
     Один UPDATE по строке в базе, а не запись устаревшего объекта: если строку держит обновление токена, отзыв ждет
-    блокировку и стирает уже новые токены (поле, совпавшее со старым значением в памяти, не пропускается)."""
+    блокировку и стирает уже новые токены (поле, совпавшее со старым значением в памяти, не пропускается).
+
+    Google (Issue #502): в той же транзакции стираются данные Google проекта (erase_google_data), даже если
+    подключения уже нет или оно отозвано (остаток данных, повторное отключение). Сначала UPDATE строки подключения:
+    он берет ее блокировку, а сборщик чисел Google пишет под той же блокировкой (google_metrics.guard) и после
+    отзыва не пишет, поэтому числа, полученные до отключения, не появятся после него."""
     result = db.execute(
         update(Connection)
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
@@ -277,6 +296,8 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
             revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
         )
     )
+    if provider == GOOGLE:
+        erase_google_data(db, client_id)
     db.commit()
     return result.rowcount == 1
 

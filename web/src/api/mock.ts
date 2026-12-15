@@ -1410,6 +1410,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       const was = state.google !== null && state.google.status !== "revoked";
       state.google = { provider: "google", status: "revoked", scopes: [], updated_at: NOW, reason: null, checked_at: null };
+      // как сервер (Issue #502): выбор сайта Search Console и ресурса GA4 стерт вместе с токенами и числами Google
+      if (state.site) state.site = { ...state.site, gsc_site_url: null, ga4_property_id: null };
       save();
       return { google_revoked: was && state.googleMode !== "unconfirmed" };
     },

@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, alerts
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base
@@ -198,10 +198,12 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
-        access.apply_on_login(db, user, created)
+        invited = access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
+            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
             return user
         except IntegrityError:  # два первых входа одновременно или совпал slug: одна повторная попытка с нуля
             db.rollback()
@@ -241,10 +243,12 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
         else:
             created = False
         user.last_login_at = now()
-        access.apply_on_login(db, user, created)
+        invited = access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
+            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
             return user
         except IntegrityError:  # два первых входа одним адресом одновременно: вторая попытка найдет аккаунт
             db.rollback()

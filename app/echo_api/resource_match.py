@@ -71,15 +71,18 @@ def ga4_fits(prop: dict, site_url: str | None) -> bool | None:
 
 def other_projects(db: Session, user: AppUser, client_id) -> dict[str, dict[str, str]]:
     """Счетчики и ресурсы GA4, уже выбранные в других проектах этого человека (не в текущем): {"metrika": {номер:
-    название проекта}, "ga4": {номер ресурса: название}}. Если ресурс в нескольких, берется самый старый проект."""
-    names = {c.id: c.name for c, _ in projects.memberships(db, user) if c.id != client_id}
+    название проекта}, "ga4": {номер ресурса: название}}. Если ресурс в нескольких, берется самый старый проект.
+    Учитываются только проекты, где человек владелец: участник не может освободить ресурс, значит, и блокировать им
+    выбор нельзя (изменить сайт проекта может только владелец, api_routes.owner)."""
+    names = {c.id: c.name for c, role in projects.memberships(db, user) if c.id != client_id and role == "owner"}
     out: dict[str, dict[str, str]] = {"metrika": {}, "ga4": {}}
     if not names:
         return out
+    order = {cid: i for i, cid in enumerate(names)}  # memberships отдает от старого проекта к новому
     rows = db.execute(
         select(Site.client_id, Site.metrika_counter_id, Site.ga4_property_id).where(Site.client_id.in_(list(names)))
     ).all()
-    for cid, counter, prop in sorted(rows, key=lambda r: list(names).index(r[0])):
+    for cid, counter, prop in sorted(rows, key=lambda r: order[r[0]]):
         if counter is not None:
             out["metrika"].setdefault(str(counter), names[cid])
         if prop:

@@ -15,8 +15,8 @@ from echo_api import yandex_oauth as y
 from echo_api.google_api import get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Site, SiteProbe
-from echo_api.yandex_api import get_api
+from echo_api.models import AppUser, Client, Membership, Site, SiteProbe
+from echo_api.yandex_api import ApiError, YandexApi, get_api
 
 H = {"Origin": ORIGIN}
 PROJECT = "X-Echo-Project"
@@ -438,3 +438,102 @@ def test_google_discover_fits_and_in_other_project(genv, web, db, gw, gapi):
     assert props["333"]["in_other_project"] is None
     assert [p["suggested"] for p in props.values()] == [True, False, True, False, False, False]  # как раньше
     assert props["111"]["selected"] is False
+
+
+# ---- смена адреса сайта с тем же счетчиком; запасной запрос без зеркал; роли ---------------------------------------
+
+def test_saved_counter_is_checked_again_when_the_site_domain_changes(web, db, gw, yapi):
+    sign_in(web)
+    assert put_site(web, "example.ru", 11).status_code == 200
+    # кабинет шлет сохраненный счетчик при каждом сохранении: на другом сайте он чужой
+    assert err(put_site(web, "other-site.ru", 11)) == (422, {"error": "resource_mismatch"})
+    db.expire_all()
+    row = db.scalar(select(Site))
+    assert row.url == "https://example.ru" and row.metrika_counter_id == 11  # отказ ничего не записал
+    yapi.counters[0]["mirrors"] = ["other-site.ru"]
+    assert put_site(web, "other-site.ru", 11).json()["metrika_counter_id"] == "11"  # зеркало подходит
+    # тот же домен (www, схема): сверки нет, Яндекс может быть недоступен
+    yapi.metrika_error = "unavailable"
+    assert put_site(web, "https://www.other-site.ru", 11).status_code == 200
+    # смена домена без данных для сверки это отказ, прежний сайт и счетчик остаются
+    assert err(put_site(web, "third.ru", 11)) == (409, {"error": "resource_unverifiable"})
+    db.expire_all()
+    assert db.scalar(select(Site.url)) == "https://www.other-site.ru"
+    # смена домена без счетчика в теле снимает счетчик без сверки, как раньше
+    assert put_site(web, "third.ru").json()["metrika_counter_id"] is None
+
+
+def test_domain_change_does_not_turn_an_old_duplicate_into_a_conflict(web, db, gw, yapi):
+    sign_in(web)
+    first = client_of(web)
+    assert put_site(web, "example.ru", 11).status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second)
+    db.execute(Site.__table__.update().where(Site.client_id == second).values(metrika_counter_id=11))  # дубль
+    db.commit()
+    yapi.counters[0]["mirrors"] = ["lida-ai.ru", "example.com"]
+    # у первого проекта меняется домен, счетчик тот же: сверка по домену идет, конфликт проектов только у нового номера
+    assert put_site(web, "example.com", 11, at(first)).status_code == 200
+
+
+def test_ga4_and_gsc_do_not_survive_a_domain_change(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    r = put_google(web, {"ga4_property_id": "111", "gsc_site_url": "sc-domain:example.ru"})
+    assert r.status_code == 200
+    assert put_site(web, "other.ru").status_code == 200
+    db.expire_all()
+    row = db.scalar(select(Site))
+    assert row.ga4_property_id is None and row.gsc_site_url is None  # сняты явно при смене домена, не пересвязаны
+
+
+def test_counters_request_retries_once_without_the_mirrors_parameter():
+    calls = []
+
+    def get(url, headers):
+        calls.append(url)
+        if "field=mirrors" in url:
+            raise ApiError("unavailable")
+        return {"counters": [{"id": 5, "name": "N", "site2": {"site": "ex.ru"}, "mirrors2": [{"site": "m.ru"}]}]}
+
+    assert YandexApi(get).metrika_counters("T") == [{"id": 5, "name": "N", "site": "ex.ru", "mirrors": ["m.ru"]}]
+    assert len(calls) == 2 and "field=mirrors" in calls[0] and "field" not in calls[1]
+
+
+def test_counters_request_does_not_retry_a_rejected_token_and_gives_up_after_the_second_failure():
+    calls = []
+
+    def rejected(url, headers):
+        calls.append(url)
+        raise ApiError("token_rejected")
+
+    with pytest.raises(ApiError) as e:
+        YandexApi(rejected).metrika_counters("T")
+    assert e.value.code == "token_rejected" and len(calls) == 1
+    calls.clear()
+
+    def down(url, headers):
+        calls.append(url)
+        raise ApiError("unavailable")
+
+    with pytest.raises(ApiError) as e:
+        YandexApi(down).metrika_counters("T")
+    assert e.value.code == "unavailable" and len(calls) == 2
+
+
+def test_resource_held_by_a_project_where_the_person_is_only_a_member_does_not_block(web, db, gw, yapi):
+    sign_in(web)
+    mine = client_of(web)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    foreign = client_of(other)
+    assert put_site(other, "example.ru", 11).status_code == 200  # чужой проект, в нем Иван участник
+    db.add(Membership(user_id=user_id(db, "1001"), client_id=foreign, role="member"))
+    db.commit()
+    assert rm.other_projects(db, db.get(AppUser, user_id(db, "1001")), uuid.UUID(mine)) == {"metrika": {}, "ga4": {}}
+    yapi.counters[0]["mirrors"] = ["mine-site.ru"]
+    assert put_site(web, "mine-site.ru", 11).status_code == 200  # освободить чужой проект он не может, не блокирует
+    items = web.post("/api/connections/yandex/discover", headers=H).json()["metrika"]["items"]
+    assert all(c["in_other_project"] is None for c in items)

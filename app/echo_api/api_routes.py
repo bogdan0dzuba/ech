@@ -378,7 +378,10 @@ def put_site(
     counter = _counter_id(body.metrika_counter_id)
     stored = _site(db, cur.client.id)
     counter_changed = counter is not None and (stored is None or stored.metrika_counter_id != counter)
-    if counter_changed:
+    # смена домена сайта с тем же сохраненным счетчиком: счетчик относился к прежнему сайту (кабинет шлет сохраненный
+    # счетчик при каждом сохранении), поэтому он сверяется заново; «в другом проекте» проверяется только у нового номера
+    site_moved = stored is not None and host_of(stored.url) != host_of(url)
+    if counter_changed or (counter is not None and site_moved):
         _verify_counter(db, cur, gateway, api, counter, url)  # до блокировок: вызов Яндекса не держит строки в базе
     # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило

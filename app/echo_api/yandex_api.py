@@ -17,8 +17,10 @@ import urllib.request
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 
-# field=mirrors: зеркала счетчика (mirrors2 у новых счетчиков, mirrors у старых); по документации, живьем не проверено
+# field=mirrors: зеркала счетчика (mirrors2 у новых счетчиков, mirrors у старых); по документации, живьем не проверено.
+# Если запрос с параметром не удался (кроме отказа токена), он повторяется один раз без него: зеркал не будет
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100&field=mirrors"
+METRIKA_COUNTERS_PLAIN = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
 METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
@@ -233,7 +235,12 @@ class YandexApi:
         return {"Authorization": "OAuth " + token}
 
     def metrika_counters(self, token):
-        data = self.get(METRIKA_COUNTERS, self._auth(token))
+        try:
+            data = self.get(METRIKA_COUNTERS, self._auth(token))
+        except ApiError as e:
+            if e.code == "token_rejected":
+                raise
+            data = self.get(METRIKA_COUNTERS_PLAIN, self._auth(token))
         out = []
         try:
             for c in data["counters"][:MAX_ITEMS]:

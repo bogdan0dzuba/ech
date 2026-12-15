@@ -925,12 +925,12 @@ def test_other_sections_keep_ten_minutes(boss, db):
 
 def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, monkeypatch):
     """Отключение хранит роль и разделы: включение такому админу возвращало бы деньги и ключи, поэтому окно 10 минут
-    (решение 112). Без разделов сверх умолчаний включение идет в окне «Команды»; отключить можно в любом окне."""
+    (решение 112). Без разделов сверх умолчаний включение идет в окне «Команды»; отключить можно в окне 12 часов."""
     _, oid = _staff(boss, db, gw, monkeypatch)
     assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
                     headers=H).status_code == 200
     age(db, 11)
-    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200  # отключить можно всегда
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200  # отключить можно в окне 12 часов
     r = boss.post(f"/api/admin/admins/{oid}/enable", headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert user(db, "olga").disabled_at is not None and "admin.enable" not in actions(db)

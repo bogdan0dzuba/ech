@@ -20,14 +20,14 @@ on:
         type: string
         required: false
       public_name:
-        description: 'set-public: только ECHO_SIGNUP или ECHO_GOOGLE_SCOPES (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
+        description: 'set-public: только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES или ECHO_ADMIN_INVITE_MAIL (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
-        options: [ECHO_SIGNUP, ECHO_GOOGLE_SCOPES]
+        options: [ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL]
         required: false
       public_value:
-        description: 'set-public: для ECHO_SIGNUP allowlist или closed (open запрещен); для ECHO_GOOGLE_SCOPES gsc или gsc,ga4. Список выбора, чтобы логин нельзя было ввести в публичный вход'
+        description: 'set-public: для ECHO_SIGNUP allowlist или closed (open запрещен); для ECHO_GOOGLE_SCOPES gsc или gsc,ga4; для ECHO_ADMIN_INVITE_MAIL on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
-        options: [allowlist, closed, gsc, 'gsc,ga4']
+        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off']
         required: false
 
 permissions:
@@ -111,7 +111,8 @@ jobs:
               case "$PUBLIC_NAME" in
                 ECHO_SIGNUP) [[ "$PUBLIC_VALUE" == allowlist || "$PUBLIC_VALUE" == closed ]] || { echo "::error::ECHO_SIGNUP: только allowlist или closed"; exit 1; } ;;
                 ECHO_GOOGLE_SCOPES) [[ "$PUBLIC_VALUE" == gsc || "$PUBLIC_VALUE" == gsc,ga4 ]] || { echo "::error::ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4"; exit 1; } ;;
-                *) echo "::error::через workflow задаются только ECHO_SIGNUP и ECHO_GOOGLE_SCOPES; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
+                ECHO_ADMIN_INVITE_MAIL) [[ "$PUBLIC_VALUE" == on || "$PUBLIC_VALUE" == off ]] || { echo "::error::ECHO_ADMIN_INVITE_MAIL: только on или off"; exit 1; } ;;
+                *) echo "::error::через workflow задаются только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES и ECHO_ADMIN_INVITE_MAIL; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
               esac
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;

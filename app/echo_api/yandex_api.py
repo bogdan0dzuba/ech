@@ -214,12 +214,13 @@ def host_of(url):
 
 
 def _mirrors(counter):
-    """Адреса зеркал счетчика: mirrors2 и mirrors (элементы вида {"site": "имя"}); непонятное пропускается."""
+    """Адреса зеркал счетчика: mirrors2 (элементы {"site": "имя"}) и mirrors (старое поле: список строк или список
+    объектов {"site": "имя"}); непонятное пропускается."""
     out = []
     for key in ("mirrors2", "mirrors"):
         items = counter.get(key)
         for m in items if isinstance(items, list) else ():
-            site = m.get("site") if isinstance(m, dict) else None
+            site = m.get("site") if isinstance(m, dict) else (m if key == "mirrors" else None)  # строки: старое поле
             if isinstance(site, str) and site and len(out) < MAX_MIRRORS:
                 out.append(site[:255])
     return out

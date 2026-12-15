@@ -463,17 +463,18 @@ def test_saved_counter_is_checked_again_when_the_site_domain_changes(web, db, gw
     assert put_site(web, "third.ru").json()["metrika_counter_id"] is None
 
 
-def test_domain_change_does_not_turn_an_old_duplicate_into_a_conflict(web, db, gw, yapi):
+def test_domain_change_with_the_same_counter_is_checked_for_other_projects_too(web, db, gw, yapi):
     sign_in(web)
     first = client_of(web)
     assert put_site(web, "example.ru", 11).status_code == 200
     second = new_project(web, "Лида", "lida-ai.ru")
     attach(db, second)
-    db.execute(Site.__table__.update().where(Site.client_id == second).values(metrika_counter_id=11))  # дубль
+    db.execute(Site.__table__.update().where(Site.client_id == second).values(metrika_counter_id=11))  # старый дубль
     db.commit()
     yapi.counters[0]["mirrors"] = ["lida-ai.ru", "example.com"]
-    # у первого проекта меняется домен, счетчик тот же: сверка по домену идет, конфликт проектов только у нового номера
-    assert put_site(web, "example.com", 11, at(first)).status_code == 200
+    # смена домена сверяет счетчик как новый: по домену подходит, но занят другим проектом аккаунта
+    assert err(put_site(web, "example.com", 11, at(first))) == (409, {"error": "resource_in_other_project"})
+    assert put_site(web, "https://www.example.ru", 11, at(first)).status_code == 200  # тот же домен: без сверки
 
 
 def test_ga4_and_gsc_do_not_survive_a_domain_change(genv, web, db, gw, gapi):
@@ -537,3 +538,80 @@ def test_resource_held_by_a_project_where_the_person_is_only_a_member_does_not_b
     assert put_site(web, "mine-site.ru", 11).status_code == 200  # освободить чужой проект он не может, не блокирует
     items = web.post("/api/connections/yandex/discover", headers=H).json()["metrika"]["items"]
     assert all(c["in_other_project"] is None for c in items)
+
+
+# ---- гонки в окне сверки (приемка PR #525), формат старого поля mirrors -------------------------------------------
+
+class RacingApi:
+    """Подмена Яндекса: при первом чтении счетчиков (сверка идет до блокировок) выполняет другие запросы."""
+
+    def __init__(self, base, during):
+        self.base, self.during, self.fired = base, during, False
+
+    def metrika_counters(self, token):
+        if not self.fired:
+            self.fired = True
+            self.during()
+        return self.base.metrika_counters(token)
+
+    def webmaster_hosts(self, token):
+        return self.base.webmaster_hosts(token)
+
+
+def test_race_domain_change_cannot_put_a_duplicate_through_the_check_window(web, db, gw, yapi):
+    sign_in(web)
+    first = client_of(web)
+    yapi.counters[0]["mirrors"] = ["lida-ai.ru", "example.com"]
+    assert put_site(web, "example.ru", 11).status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second)
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+
+    def during():
+        app.dependency_overrides[get_api] = lambda: yapi
+        assert put_site(inner, "example.ru", 13, at(first)).status_code == 200  # 11 освобожден
+        assert put_site(inner, "lida-ai.ru", 11, at(second)).status_code == 200  # второй проект берет 11
+        app.dependency_overrides[get_api] = lambda: racing
+
+    racing = RacingApi(yapi, during)
+    app.dependency_overrides[get_api] = lambda: racing
+    assert err(put_site(web, "example.com", 11, at(first))) == (409, {"error": "site_changed"})
+    db.expire_all()
+    holders = list(db.execute(select(Site.client_id).where(Site.metrika_counter_id == 11)).scalars())
+    assert holders == [uuid.UUID(second)]
+
+
+def test_ga4_race_site_changed_during_check(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+    base = gapi
+
+    class Racing:
+        def ga4_properties(self, token):
+            assert put_site(inner, "other.ru").status_code == 200  # сайт сменили, пока шла сверка
+            return base.ga4_properties(token)
+
+        def gsc_sites(self, token):
+            return base.gsc_sites(token)
+
+    app.dependency_overrides[get_google_api] = lambda: Racing()
+    assert err(put_google(web, {"ga4_property_id": "111"})) == (409, {"error": "site_changed"})
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) is None
+
+
+def test_old_mirrors_field_accepts_strings_and_objects():
+    def get(url, headers):
+        return {"counters": [
+            {"id": 5, "name": "N", "site": "old.ru", "mirrors": ["example.ru", 7, ""]},
+            {"id": 6, "name": "N", "site": "old.ru", "mirrors": [{"site": "example.ru"}]},
+            {"id": 7, "name": "N", "site": "old.ru", "mirrors2": [{"site": "a.ru"}], "mirrors": ["b.ru"]},
+        ]}
+
+    items = YandexApi(get).metrika_counters("T")
+    assert [c["mirrors"] for c in items] == [["example.ru"], ["example.ru"], ["a.ru", "b.ru"]]
+    assert rm.counter_fits(items[0], "https://example.ru") and rm.counter_fits(items[1], "https://example.ru")

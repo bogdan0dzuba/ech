@@ -49,7 +49,7 @@
         {"id": "B3.5", "title": "Заявка клиента на удаление аккаунта и данных", "gate": "first", "size": 1, "kind": "app", "issues": [195], "prs": [307, 369]},
         {"id": "B3.6", "title": "Второй человек в клиенте (роль member)", "gate": "full", "size": 1, "kind": "app", "issues": [197], "prs": []},
         {"id": "B3.7", "title": "Несколько проектов в одном аккаунте: создание, переключатель, изоляция данных (решение владельца о двух внутренних клиентах)", "gate": "commercial", "size": 2, "kind": "app", "issues": [436], "prs": [450], "note": "приоритет 2 владельца 15.12.2026 (решение 104): не задерживает запуск клиентов с одним сайтом; архитектурно учитывается сразу"},
-        {"id": "B3.8", "title": "Читаемый slug клиента: переименование суперадмином до первой статьи (Лида: lida), показ slug в админке и настройках", "gate": "first", "connect": true, "size": 0.5, "kind": "app", "issues": [457], "prs": [464], "note": "замечание к PR #451; запасной путь: случайный slug как есть, виден после показа"}
+        {"id": "B3.8", "title": "Читаемый slug клиента: переименование суперадмином до первой статьи (Лида: lida), показ slug в админке и настройках", "gate": "first", "connect": true, "size": 0.5, "kind": "app", "issues": [457], "prs": [464, 476], "note": "замечание к PR #451; запасной путь: случайный slug как есть, виден после показа"}
       ]
     },
     {
@@ -98,7 +98,7 @@
         {"id": "B5.15", "title": "Сборщики Search Console и GA4: числа Google в «Здоровье сайта» и отчетах", "gate": "commercial", "connect": true, "size": 2, "kind": "app", "issues": [335], "prs": [], "depends": ["B5.11", "B5.2"]},
         {"id": "B5.16", "title": "Инструкции Google для клиента: ресурс GA4, код gtag, подтверждение сайта в Search Console", "gate": "commercial", "connect": true, "size": 0.5, "kind": "app", "issues": [342], "prs": [448]},
         {"id": "B5.17", "title": "Создание ресурса GA4 и сайта Search Console за клиента (отдельное согласие на запись)", "gate": "full", "size": 2, "kind": "app", "issues": [343], "prs": [], "depends": ["B5.11", "B5.12"]},
-        {"id": "B5.18", "title": "Google: две ступени согласия и права по функциям в подключении", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [354], "prs": [], "depends": ["B5.11"]},
+        {"id": "B5.18", "title": "Google: две ступени согласия и права по функциям в подключении", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [354], "prs": [434], "depends": ["B5.11"]},
         {"id": "B5.19", "title": "Search Console клиента: отправка Sitemap и диагностика индексации (URL Inspection)", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [355], "prs": [], "depends": ["B5.18"]},
         {"id": "B5.20", "title": "GA4 клиента: ключевые события (конверсии) через Admin API", "gate": "commercial", "size": 1, "kind": "app", "issues": [356], "prs": [], "depends": ["B5.18"]},
         {"id": "B5.21", "title": "Подтверждение сайта клиента в Google: Site Verification API и добавление в Search Console", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [357], "prs": [], "depends": ["B5.18"]},
@@ -116,7 +116,7 @@
         {"id": "B6.2", "title": "Чек-лист независимой проверки статьи и калибровка порогов", "gate": "first", "size": 1, "kind": "ci", "issues": [97], "prs": [], "depends": ["B6.7"]},
         {"id": "B6.3", "title": "Пилот генерации через routerai.ru (Gemini 3.8 Flash)", "gate": "first", "size": 1, "kind": "ci", "issues": [], "prs": [141, 142], "manual": {"level": "verified", "evidence": "pilot-articles 48351282022 (09.12.2026, d310b4b)", "sha": "d310b4b1b6879b2aa53e5d269e3cf77ee2cfad99"}},
         {"id": "B6.4", "title": "Хранение статей и брифа клиентов при публичном репозитории", "gate": "first", "connect": true, "size": 1, "kind": "ci", "issues": [319], "prs": []},
-        {"id": "B6.5", "title": "Боевой сценарий генерации статей клиента (облачный бриф, PR в content/)", "gate": "first", "connect": true, "size": 2, "kind": "ci", "issues": [320], "prs": [461], "depends": ["B4.7", "B6.4", "B6.10"], "note": "план тем на входе: первая версия ручная (по образцу B6.6), затем план месяца из стратегии B6.12; #320 не ждет B6.12"},
+        {"id": "B6.5", "title": "Боевой сценарий генерации статей клиента (облачный бриф, PR в content/)", "gate": "first", "connect": true, "size": 2, "kind": "ci", "issues": [320], "prs": [461, 474], "depends": ["B4.7", "B6.4", "B6.10"], "note": "план тем на входе: первая версия ручная (по образцу B6.6), затем план месяца из стратегии B6.12; #320 не ждет B6.12"},
         {"id": "B6.6", "title": "Контент-план echo-ai.tech и спрос по Вордстату", "gate": "first", "connect": true, "size": 1, "kind": "ci", "issues": [], "prs": [27, 28, 140]},
         {"id": "B6.7", "title": "Первая десятка тем утверждена владельцем", "gate": "first", "connect": true, "size": 0.5, "kind": "owner", "issues": [], "prs": [], "depends": ["B6.6"], "blocked": "владелец: утвердить темы (docs/CONTENT-PLAN-echo-ai.md)"},
         {"id": "B6.8", "title": "Варианты статьи под каналы (анонсы)", "gate": "first", "size": 1, "kind": "app", "issues": [106], "prs": [119]},
@@ -218,7 +218,7 @@
       "items": [
         {"id": "B13.1", "title": "Слияние аккаунтов: правило для каждой ссылки на клиента (аудит A-DB-01)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [370, 362], "prs": [], "note": "частично исправлено PR #361 до заведения пункта (путь потери отчета аудита); пункт открыт, пока открыты #370 и #362"},
         {"id": "B13.2", "title": "Облачный бриф: явный перечень полей выгрузки и отметка разрешения (аудит A-DATA-01)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [371], "prs": []},
-        {"id": "B13.3", "title": "Выкат: откат при сбое перезапуска echo-api (аудит A-OPS-01)", "gate": "first", "connect": true, "size": 1, "kind": "ops", "issues": [372, 392], "prs": [390, 404]},
+        {"id": "B13.3", "title": "Выкат: откат при сбое перезапуска echo-api (аудит A-OPS-01)", "gate": "first", "connect": true, "size": 1, "kind": "ops", "issues": [372, 392], "prs": [390, 404, 449]},
         {"id": "B13.4", "title": "Публикатор после восстановления базы: запрет отправки и сверка окна (аудит A-DR-01)", "gate": "first", "size": 2, "kind": "app", "issues": [373], "prs": [399], "scenario": "auto"},
         {"id": "B13.5", "title": "Снятие статьи: согласование только после нового импорта (аудит A-PUB-01)", "gate": "first", "size": 1, "kind": "app", "issues": [374], "prs": [391]},
         {"id": "B13.6", "title": "WordPress: назначение с путем установки (аудит A-WP-01)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [375], "prs": [393], "scenario": "auto"},

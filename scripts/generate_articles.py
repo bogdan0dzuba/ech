@@ -118,7 +118,7 @@ class Router:
         with OPENER.open(req, timeout=self._timeout()) as r:
             try:
                 raw = r.read()
-            except (OSError, http.client.HTTPException) as e:  # после статуса 200: обрыв, сброс, таймаут
+            except (OSError, http.client.HTTPException) as e:  # после заголовков ответа 200: обрыв, сброс, таймаут
                 raise PaidBodyError(type(e).__name__) from None
         return json.loads(raw)
 

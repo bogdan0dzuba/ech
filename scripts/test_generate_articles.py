@@ -293,6 +293,12 @@ class Hardening(Base):
             self.assertEqual(res["articles"], [])
             self.assertEqual([a["outcome"] for a in router.attempts], ["bad_json"], exc)
 
+    def test_bad_status_line_before_answer_is_retried(self):
+        from http.client import BadStatusLine
+        res, router, posts = self._http_run(BadStatusLine("x"))
+        self.assertEqual(len(posts), 2)
+        self.assertEqual([a["outcome"] for a in router.attempts], ["BadStatusLine"] * 2)
+
     def test_failure_before_status_is_retried(self):
         res, router, posts = self._http_run(RemoteDisconnected("closed"))
         self.assertEqual(len(posts), 2)

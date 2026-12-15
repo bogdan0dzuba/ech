@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
-import { HEALTH_STATUS, itemValue, needsConnectLink, periodText, reasonText } from "./siteHealth";
+import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText } from "./siteHealth";
 
 function SourceCard({ s }: { s: HealthSource }) {
   const st = HEALTH_STATUS[s.status];
@@ -35,7 +35,7 @@ function SourceCard({ s }: { s: HealthSource }) {
       {needsConnectLink(s) && (
         <div>
           <Link className="btn sm" to="/connect">
-            Открыть «Интеграции»
+            Открыть «Подключения»
           </Link>
         </div>
       )}
@@ -46,6 +46,7 @@ function SourceCard({ s }: { s: HealthSource }) {
 export default function SiteHealth() {
   const api = useApi();
   const res = useAsync(() => api.getSiteHealth(), [api]);
+  const google = res.status === "ready" ? res.data.sources.filter((s) => isGoogleSource(s.key)) : [];
   return (
     <>
       <PageHead
@@ -58,13 +59,29 @@ export default function SiteHealth() {
         <div className="stack-lg">
           <p className="small muted">
             {res.data.site ? `Сайт: ${res.data.site}. ` : ""}
-            Позиции в поиске берутся только из Яндекс Вебмастера вашего сайта: поисковую выдачу мы сами не снимаем и позиции не обещаем.
+            Позиции в Яндексе берутся только из Яндекс Вебмастера вашего сайта, позиции в Google из Google Search Console: поисковую выдачу мы сами не снимаем и позиции не обещаем.
           </p>
           <div className="health-grid">
-            {res.data.sources.map((s) => (
-              <SourceCard key={s.key} s={s} />
-            ))}
+            {res.data.sources
+              .filter((s) => !isGoogleSource(s.key))
+              .map((s) => (
+                <SourceCard key={s.key} s={s} />
+              ))}
           </div>
+          {google.length > 0 && (
+            <section className="stack" aria-labelledby="health-google-group" data-group="google">
+              <h2 id="health-google-group">Google</h2>
+              <p className="small muted">
+                Числа Search Console и Google Analytics 4 по выбранным вами сайту и ресурсу, отдельно от Яндекса: два источника в одно число не складываются и друг друга не заменяют.
+                Это по желанию: без подключения Google остальные блоки работают как раньше.
+              </p>
+              <div className="health-grid">
+                {google.map((s) => (
+                  <SourceCard key={s.key} s={s} />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </>

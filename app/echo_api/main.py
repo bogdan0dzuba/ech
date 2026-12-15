@@ -23,11 +23,15 @@ from echo_api import (
     deletion_routes,
     email_routes,
     finance_routes,
+    google_routes,
     manual_routes,
     mfa_routes,
     notify_routes,
+    own_sites,
+    projects_routes,
     publisher_guard_routes,
     publishing_routes,
+    site_edit_routes,
     site_health_routes,
     site_plan_routes,
     support_routes,
@@ -86,7 +90,8 @@ class SplitCORS:
     def __init__(self, app, cabinet_origin: str, public_origins: list[str]):
         self.cabinet = CORSMiddleware(
             app, allow_origins=[cabinet_origin], allow_credentials=True,
-            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type"])
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 107)
         self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
                                      allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
                                      expose_headers=["Retry-After", "Content-Disposition"])
@@ -103,8 +108,10 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
+app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(manual_routes.router)  # ручная публикация и вышедшие материалы (Issue #317)
@@ -112,6 +119,7 @@ app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
+app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
@@ -129,6 +137,10 @@ app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
+
+# проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
+# (решение 102, Issue #438): список блогов берется из базы
+own_sites.install()
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

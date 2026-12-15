@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
-import { BRIEF_SECTIONS, briefFilled, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
+import { BRIEF_SECTIONS, CHANNEL_LABELS, briefFilled, joinChannels, parseChannels, piiFindings, type FieldDef, type SectionDef } from "../brief-fields";
+import { BRIEF_CHANNELS } from "../api/types";
 import { errorText } from "../errors";
 import BriefPublicCard from "./BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
@@ -66,13 +67,32 @@ function Section({ def, saved, onSaved }: { def: SectionDef; saved: BriefData; o
           return (
             <div className="field" key={f.id}>
               <div className="row-between" style={{ gap: 8 }}>
-                <label htmlFor={id}>
+                <label htmlFor={f.channels ? undefined : id} id={`${id}-l`}>
                   {f.label}
                   {f.required && <span className="faint"> · обязательно для запуска</span>}
                 </label>
                 <WhereTag where={f.where} />
               </div>
-              {f.multiline ? <textarea rows={3} {...common} /> : <input type={f.id === "contact_email" ? "email" : f.id === "contact_phone" ? "tel" : "text"} {...common} />}
+              {f.channels ? (
+                <fieldset className="channels" aria-labelledby={`${id}-l`}>
+                  <label className="row">
+                    <input type="checkbox" checked disabled /> Сайт (всегда)
+                  </label>
+                  {BRIEF_CHANNELS.map((c) => (
+                    <label className="row" key={c}>
+                      <input
+                        type="checkbox"
+                        checked={parseChannels(draft[f.id]).includes(c)}
+                        onChange={(e) => {
+                          const now = parseChannels(draft[f.id]).filter((x) => x !== c);
+                          setDraft({ ...draft, [f.id]: joinChannels(e.target.checked ? [...now, c] : now) });
+                        }}
+                      />{" "}
+                      {CHANNEL_LABELS[c]}
+                    </label>
+                  ))}
+                </fieldset>
+              ) : f.multiline ? <textarea rows={3} {...common} /> : <input type={f.id === "contact_email" ? "email" : f.id === "contact_phone" ? "tel" : "text"} {...common} />}
               <div id={`${id}-d`}>
                 {f.hint && <span className="hint">{f.hint}</span>}
                 {found.length > 0 && (

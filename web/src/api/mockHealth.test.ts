@@ -49,3 +49,25 @@ describe("демо «Здоровье сайта» повторяет ответ
     expect(h.sources.find((s) => s.key === "speed")?.status).toBe("no_data");
   });
 });
+
+describe("демо «Здоровье сайта»: Google отдельным блоком (Issue #335)", () => {
+  async function healthWith(search: string) {
+    const api = createMockApi(memoryStorage(), search);
+    await api.me();
+    return api.getSiteHealth();
+  }
+  const source = (h: Awaited<ReturnType<typeof healthWith>>, key: string) => h.sources.find((s) => s.key === key);
+
+  it("без подключения Google источники Google «нет данных», Яндекс не меняется", async () => {
+    const h = await healthWith("?mock=connected&mock_login=1");
+    expect(source(h, "google_search")).toMatchObject({ status: "no_data", reason: "google_not_connected", items: [], observed_at: null });
+    expect(source(h, "google_traffic")).toMatchObject({ status: "no_data", reason: "google_not_connected" });
+    expect(source(h, "search")?.origin).toBe("Яндекс Вебмастер");
+  });
+
+  it("у каждого источника Google своя подпись источника, это не Яндекс", async () => {
+    const h = await healthWith("?mock=connected&mock_login=1");
+    expect(source(h, "google_search")?.origin).toBe("Google Search Console");
+    expect(source(h, "google_traffic")?.origin).toBe("Google Analytics 4");
+  });
+});

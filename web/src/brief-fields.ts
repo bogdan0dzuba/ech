@@ -1,4 +1,4 @@
-import type { BriefField, BriefData } from "./api/types";
+import { BRIEF_CHANNELS, type BriefChannel, type BriefField, type BriefData } from "./api/types";
 
 /** Куда попадает поле (docs/ARCHITECTURE.md, «Бриф клиента»): в облачный бриф для ИИ-автора или остается на сервере в России. */
 export type Where = "cloud" | "server";
@@ -11,6 +11,8 @@ export interface FieldDef {
   where: Where;
   required?: boolean;
   placeholder?: string;
+  /** Поле каналов: вместо текста флажки (значение это коды через запятую, «tg, vk»). */
+  channels?: boolean;
 }
 export interface SectionDef {
   id: string;
@@ -62,6 +64,14 @@ export const BRIEF_SECTIONS: SectionDef[] = [
     ],
   },
   {
+    id: "channels",
+    title: "Каналы публикации",
+    lead: "Кроме сайта к статье можно готовить анонсы для соцсетей. Сайт есть всегда. Без отметки канал не используется: анонса для него не будет.",
+    fields: [
+      { id: "channels", label: "Дополнительные каналы", where: "cloud", channels: true, hint: "Анонс публикуется после подключения канала, до этого его можно скопировать и опубликовать вручную. Изменение каналов меняет версию облачного брифа." },
+    ],
+  },
+  {
     id: "contact",
     title: "Контакт для связи",
     lead: "Остается на сервере в России и в облако к ИИ-автору не уходит.",
@@ -72,6 +82,26 @@ export const BRIEF_SECTIONS: SectionDef[] = [
     ],
   },
 ];
+
+/** Названия каналов в форме и в карточке «Что прочтет ИИ-автор». Коды те же, что в scripts/check_articles.py. */
+export const CHANNEL_LABELS: Record<BriefChannel, string> = {
+  tg: "Telegram",
+  max: "MAX",
+  vk: "ВКонтакте",
+  ok: "Одноклассники",
+  dzen: "Дзен",
+};
+
+/** «tg, vk» в набор кодов; незнакомое отбрасывается (сервер все равно проверит значение сам). */
+export function parseChannels(value: string | undefined): BriefChannel[] {
+  const have = new Set((value ?? "").toLowerCase().split(/[\s,;]+/));
+  return BRIEF_CHANNELS.filter((c) => have.has(c));
+}
+
+/** Набор кодов в каноническую строку, в том же порядке, что на сервере. */
+export function joinChannels(codes: readonly BriefChannel[]): string {
+  return BRIEF_CHANNELS.filter((c) => codes.includes(c)).join(", ");
+}
 
 export const ALL_FIELDS: FieldDef[] = BRIEF_SECTIONS.flatMap((s) => s.fields);
 export const REQUIRED_FIELDS = ALL_FIELDS.filter((f) => f.required);

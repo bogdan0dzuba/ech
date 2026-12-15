@@ -9,7 +9,8 @@ export type MembershipRole = "owner" | "member";
 export type ConnectionStatus = "not_connected" | "connected" | "action_required" | "error" | "revoked";
 
 export interface Connection {
-  provider: "yandex";
+  /** google: Search Console и GA4 клиента (Issue #332), scopes: адреса прав webmasters.readonly и analytics.readonly. */
+  provider: "yandex" | "google";
   status: ConnectionStatus;
   /** Выданные права, например metrika:read, webmaster:hostinfo, login:info. */
   scopes: string[];
@@ -33,6 +34,9 @@ export interface Site {
   engine: Engine;
   metrika_counter_id: string | null;
   webmaster_host_id: string | null;
+  /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
+  gsc_site_url?: string | null;
+  ga4_property_id?: string | null;
 }
 
 /**
@@ -47,6 +51,11 @@ export interface Me {
    */
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
+  /**
+   * Проекты человека для переключателя (решение 107): у каждого своя роль, current отмечает проект этого запроса.
+   * Нет поля (старый ответ) или режим «поддержка»: один проект, переключателя нет.
+   */
+  projects?: Project[];
   platform_role: PlatformRole;
   /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
   membership_role: MembershipRole;
@@ -63,6 +72,47 @@ export interface Me {
    * Решение всегда у сервера.
    */
   admin_mfa?: AdminMfa | null;
+  /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
+  google_available?: boolean;
+  /**
+   * Какие сервисы Google сервер предлагает сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+   * (также ["ga4"]); [] при недопустимой настройке или без ключей приложения (google_available false). Нет поля: считать оба. Не звать переподключаться ради сервиса,
+   * которого здесь нет.
+   */
+  google_offered?: GoogleService[];
+  /**
+   * Возможности по фактически выданным правам подключения Google (не по настройке сервера). Это «право выдано», а не
+   * «работает»: работоспособность подключения показывает его status в connections. Нет подключения: все false.
+   */
+  google_capabilities?: GoogleCapabilities;
+}
+export type GoogleService = "gsc" | "ga4";
+/** gsc_write, site_verify, ga4_edit зарезервированы для ступени 2 (Issue #354, часть B): пока всегда false. */
+export interface GoogleCapabilities {
+  gsc_read: boolean;
+  ga4_read: boolean;
+  gsc_write: boolean;
+  site_verify: boolean;
+  ga4_edit: boolean;
+}
+/** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+export interface Project {
+  id: string;
+  name: string;
+  slug: string;
+  role: MembershipRole;
+  site_url: string | null;
+  current: boolean;
+}
+/** GET /api/projects: проекты человека и предел проектов, где он владелец. */
+export interface ProjectList {
+  projects: Project[];
+  current: string;
+  limit: number;
+}
+export interface ProjectInput {
+  name: string;
+  site_url?: string;
 }
 export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
@@ -118,6 +168,51 @@ export interface DiscoverResponse {
   webmaster: SourceResult<WebmasterHost>;
 }
 
+/**
+ * Сайт Search Console (POST /api/connections/google/discover). site_url: `sc-domain:имя` (свойство домена) или адрес-префикс.
+ * verified false: права на сайт в Search Console не подтверждены, читать его мы не сможем.
+ */
+export interface GscSite {
+  site_url: string;
+  permission: string | null;
+  verified: boolean;
+  /** Сервер отметил: подходит к сайту клиента (тот же домен, свойство домена покрывает поддомены). */
+  suggested?: boolean;
+  /** Это сайт, уже выбранный клиентом. */
+  selected?: boolean;
+}
+export interface Ga4Stream {
+  measurement_id: string | null;
+  uri: string;
+}
+/** Ресурс GA4. streams null: веб-потоки не читали (это не «потоков нет»). */
+export interface Ga4Property {
+  property_id: string;
+  name: string;
+  account: string;
+  streams: Ga4Stream[] | null;
+  suggested?: boolean;
+  selected?: boolean;
+}
+/**
+ * Как SourceResult, плюс два статуса. not_granted: право предлагали, клиент его не дал (можно подключить заново).
+ * not_offered: сервер этот сервис сейчас не предлагает (ECHO_GOOGLE_SCOPES), переподключаться незачем. Оба не «нет данных» и не сбой.
+ */
+export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] } | { status: "not_offered"; items: [] };
+export interface GoogleDiscoverResponse {
+  search_console: GoogleSource<GscSite>;
+  analytics: GoogleSource<Ga4Property>;
+}
+/** PUT /api/site/google: непереданное поле не меняется, null снимает выбор. */
+export interface GoogleSiteInput {
+  gsc_site_url?: string | null;
+  ga4_property_id?: string | null;
+}
+/** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
+export interface GoogleRevokeResult {
+  google_revoked: boolean;
+}
+
 export interface SiteInput {
   url: string;
   engine: Engine;
@@ -161,11 +256,15 @@ export const BRIEF_FIELDS = [
   "banned_words",
   "facts",
   "goal",
+  "channels",
   "contact_name",
   "contact_phone",
   "contact_email",
 ] as const;
 export type BriefField = (typeof BRIEF_FIELDS)[number];
+/** Каналы публикации помимо сайта (Issue #327, решение 106): те же коды, что в app/echo_api/brief.py (CHANNELS) и scripts/check_articles.py. Сайт есть всегда. */
+export const BRIEF_CHANNELS = ["tg", "max", "vk", "ok", "dzen"] as const;
+export type BriefChannel = (typeof BRIEF_CHANNELS)[number];
 export type BriefData = Partial<Record<BriefField, string>>;
 export interface Brief {
   data: BriefData;
@@ -195,6 +294,8 @@ export interface BriefPublic {
   deletion_pending: boolean;
   /** Версия схемы выгрузки (состав и порядок разделов, решение 87); null: сервер не прислал. */
   schema_version: number | null;
+  /** Куда сохранить выгруженный файл: content/<slug клиента>/brief-public.md (Issue #320); null: сервер не прислал. */
+  path: string | null;
 }
 
 /** Получатель выгрузки облачного брифа (решение 87): только из списка сервера, значения по умолчанию нет. */
@@ -577,13 +678,15 @@ export interface AdminInvite {
   /** Прием почтовым сервисом, не подтверждение доставки; старый API может не вернуть поле. */
   mail_status?: AdminInviteMailStatus;
 }
-/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа; null = нужен повторный вход. */
+/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (12 часов, решение 112);
+ * null = нужен повторный вход. strict_fresh_until: то же для опасных действий (10 минут). */
 export interface AdminTeam {
   items: AdminUser[];
   invites: AdminInvite[];
   /** Каталог разделов в порядке показа. */
   catalog: AdminSection[];
   fresh_until: string | null;
+  strict_fresh_until?: string | null;
 }
 /** POST /api/admin/admins: 200 granted (пользователь уже есть) или 201 invited (пользователя еще нет). */
 export type AdminGrantResult = { result: "granted"; item: AdminUser } | { result: "invited"; invite: AdminInvite };
@@ -605,6 +708,7 @@ export interface SignupSettings {
   server_allowlist_count: number;
   allowlist: SignupAllowItem[];
   fresh_until: string | null;
+  strict_fresh_until?: string | null;
 }
 
 /** Журнал действий админки (GET /api/admin/audit, раздел audit). detail: только короткие значения, секретов и логинов нет. */
@@ -762,6 +866,10 @@ export interface BlogInput {
 export interface AdminClient {
   id: string;
   name: string;
+  /** Имя папки статей content/<slug>/ (Issue #457). */
+  slug: string;
+  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, наш сайт). */
+  slug_locked: string | null;
   site_url: string | null;
   created_at: string;
   last_login_at: string | null;
@@ -824,6 +932,8 @@ export interface AdminClientList {
   total: number;
   with_site: number;
   yandex_connected: number;
+  /** Кнопка «Переименовать slug» только у super_admin; решение всегда у сервера. */
+  can_rename_slug: boolean;
   items: AdminClient[];
 }
 
@@ -1236,6 +1346,61 @@ export interface SitePlanState {
   retry_after: number;
 }
 
+/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
+export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
+export type SiteEditField = "title" | "excerpt";
+export interface SiteEditItem {
+  id: string;
+  publication_id: string;
+  post_url: string;
+  field: SiteEditField;
+  before: string;
+  after: string;
+  basis: string;
+  status: SiteEditStatus;
+  status_text: string;
+  /** Код причины (сбой, отказ, сверка); текст строит экран. */
+  error: string | null;
+  /** Метка предпросмотра: уходит вместе с согласием, чтобы согласие относилось к тому, что вы видели. */
+  before_sha: string;
+  created_at: string | null;
+  expires_at: string | null;
+  verified_at: string | null;
+  can_approve: boolean;
+  can_reject: boolean;
+  can_rollback: boolean;
+  can_check: boolean;
+}
+export interface SiteEditPost {
+  publication_id: string;
+  post_id: number;
+  url: string;
+  article_title: string;
+}
+export interface SiteEditEvent {
+  at: string | null;
+  edit_id: string | null;
+  actor: string;
+  action: string;
+  outcome: string;
+}
+export interface SiteEditState {
+  available: boolean;
+  /** no_site, not_wordpress, no_access или null. */
+  reason: string | null;
+  enabled: boolean;
+  note: string;
+  limits: { per_day: number; used_today: number; title_max: number; excerpt_max: number };
+  posts: SiteEditPost[];
+  edits: SiteEditItem[];
+  journal: SiteEditEvent[];
+}
+export interface SiteEditProposal {
+  publication_id: string;
+  field: SiteEditField;
+  value: string;
+}
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -1260,6 +1425,20 @@ export interface WordPressInput {
 }
 
 export interface Api {
+  /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
+  getSiteEdit(): Promise<SiteEditState>;
+  /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */
+  setSiteEditEnabled(enabled: boolean): Promise<SiteEditState>;
+  /** POST /api/site/edit/proposals (только владелец): предпросмотр «было / станет», на сайте ничего не меняется. */
+  proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/approve (только владелец): согласие на запись на сайт. */
+  approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/reject (только владелец). */
+  rejectSiteEdit(id: string): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/rollback (только владелец): вернуть прежнее значение. */
+  rollbackSiteEdit(id: string): Promise<SiteEditItem>;
+  /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
+  checkSiteEdit(id: string): Promise<SiteEditItem>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
@@ -1283,6 +1462,14 @@ export interface Api {
   /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
   linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
+  /** GET /api/projects: проекты человека (переключатель в шапке). */
+  listProjects(): Promise<ProjectList>;
+  /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
+  createProject(input: ProjectInput): Promise<Project>;
+  /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */
+  selectProject(id: string): Promise<Project>;
+  /** PATCH /api/projects/{id}: новое название (только владелец проекта). */
+  renameProject(id: string, name: string): Promise<Project>;
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
@@ -1309,6 +1496,14 @@ export interface Api {
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
+  /** POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено. */
+  startGoogleConnect(): Promise<string>;
+  /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
+  discoverGoogle(): Promise<GoogleDiscoverResponse>;
+  /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
+  saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
+  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
+  revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** POST /api/site/probe (только владелец): проверить сайт без его участия. Не чаще раза в 30 секунд (429 rate_limited). */
   probeSite(url: string): Promise<SiteProbe>;
@@ -1414,6 +1609,8 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
+  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_locked_own. */
+  renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
   /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
@@ -1510,6 +1707,8 @@ export interface Api {
 export interface ApiErrorData {
   attempts_left?: number;
   retry_after?: number;
+  /** Короткий код причины (site_error безопасной правки: auth, forbidden, network и т.п.). */
+  reason?: string;
 }
 
 export class ApiRequestError extends Error {

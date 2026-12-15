@@ -12,27 +12,28 @@ import { WebmasterVerify } from "./WebmasterVerify";
 import { WordPressAccess } from "./WordPressAccess";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
+import { setSkipped, useSkipped, type ServiceId } from "../connections";
+import { Connections } from "./Connections";
+import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
+import { google, googleVisible, gscLabel } from "../google";
+import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 
-const STEPS = [
+const ALL_STEPS = [
   { id: "site", title: "Сайт" },
   { id: "metrika", title: "Метрика" },
   { id: "webmaster", title: "Вебмастер" },
+  { id: "google", title: "Google" },
   { id: "access", title: "Доступ" },
   { id: "done", title: "Готово" },
 ] as const;
-type StepId = (typeof STEPS)[number]["id"];
+type StepId = (typeof ALL_STEPS)[number]["id"];
+/** Шага «Google» нет, пока Google не настроен на сервере и не подключен: ни кнопки, ни «скоро». */
+const stepsFor = (showGoogle: boolean) => ALL_STEPS.filter((s) => s.id !== "google" || showGoogle);
 
 const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "other", "unknown"];
-
-function firstStep(me: Me): StepId {
-  if (!me.site) return "site";
-  if (!me.site.metrika_counter_id) return "metrika";
-  if (!me.site.webmaster_host_id) return "webmaster";
-  return "access";
-}
 
 type DiscoverState = { status: "idle" } | { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: DiscoverResponse };
 
@@ -75,15 +76,46 @@ function useStoredProbe(site: Me["site"]) {
   return [probe, setProbe] as const;
 }
 
-function Stepper({ current, done }: { current: StepId; done: Set<StepId> }) {
+/** Полоса шагов помощника: любой шаг открывается по клику, порядок не обязателен (Issue #437). */
+function Stepper({ current, done, skipped, steps, onGo }: { current: StepId; done: Set<StepId>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; onGo: (s: StepId) => void }) {
   return (
     <ol className="wiz-steps" aria-label="Шаги подключения">
-      {STEPS.map((s) => (
-        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : ""} aria-current={s.id === current ? "step" : undefined}>
-          <span>{s.title}</span>
+      {steps.map((s) => (
+        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : skipped.has(s.id as ServiceId) ? "skip" : ""}>
+          <button
+            type="button"
+            className="wiz-step-btn"
+            onClick={() => onGo(s.id)}
+            aria-current={s.id === current ? "step" : undefined}
+            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : skipped.has(s.id as ServiceId) ? ", пропущено" : ""}`}
+          >
+            <span>{s.title}</span>
+          </button>
         </li>
       ))}
     </ol>
+  );
+}
+
+/** Шагу нужен сайт: объясняем и даем указать его на месте, экран не блокируем. */
+function NeedSite({ title, id, onSkip, onBack, skippable }: { title: string; id: string; skippable: boolean; onSkip: () => void; onBack: () => void }) {
+  return (
+    <section className="card stack" aria-labelledby={id}>
+      <h2 id={id} style={{ fontSize: 18 }}>
+        {title}
+      </h2>
+      <QuickSite />
+      <div className="row">
+        {skippable && (
+          <button className="btn ghost" onClick={onSkip}>
+            Пропустить, подключу позже
+          </button>
+        )}
+        <button className="btn ghost" onClick={onBack}>
+          К подключениям
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -127,19 +159,40 @@ export default function Connect() {
   if (!isOwner(me)) {
     return (
       <>
-        <PageHead title="Интеграции" />
-        <Banner kind="info">Подключение Яндекса и сайта настраивает владелец вашего клиента. Вам доступны остальные разделы.</Banner>
+        <PageHead title="Подключения" />
+        <Banner kind="info">Подключение Яндекса{googleVisible(me) ? ", Google" : ""} и сайта настраивает владелец вашего клиента. Вам доступны остальные разделы.</Banner>
         <section className="card stack">
           <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
             <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
             <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : "не подключена"}</li>
             <li>Вебмастер: {me.site?.webmaster_host_id ? "сайт выбран" : "не подключен"}</li>
+            {googleVisible(me) && <GoogleLines me={me} />}
           </ul>
         </section>
       </>
     );
   }
-  return <ConnectWizard />;
+  // Без ?step= открывается экран «Подключения»; мастер и отдельные шаги открываются по ?step= (Issue #437).
+  return <ConnectRoute />;
+}
+
+function ConnectRoute() {
+  const [params] = useSearchParams();
+  const step = params.get("step");
+  return step && ALL_STEPS.some((s) => s.id === step) ? <ConnectWizard /> : <Connections />;
+}
+
+/** Строки про Google в итогах: что выбрано, без догадок. Подключенность Google и выбор показываем раздельно по сервисам. */
+function GoogleLines({ me }: { me: Me }) {
+  const g = google(me);
+  const on = g?.status === "connected" || g?.status === "action_required" || g?.status === "error";
+  const site = me.site;
+  return (
+    <>
+      <li>Search Console: {on && site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : on ? "сайт не выбран" : "не подключен"}</li>
+      <li>GA4: {on && site?.ga4_property_id ? `ресурс ${site.ga4_property_id}` : on ? "ресурс не выбран" : "не подключен"}</li>
+    </>
+  );
 }
 
 function ConnectWizard() {
@@ -148,15 +201,31 @@ function ConnectWizard() {
   const { refresh } = useSession();
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
+  const showGoogle = googleVisible(me);
+  const steps = stepsFor(showGoogle);
   const asked = params.get("step") as StepId | null;
-  const wanted: StepId = asked && STEPS.some((s) => s.id === asked) ? asked : firstStep(me);
-  // Без сохраненного сайта дальше первого шага идти некуда: сохранять нечего.
-  const step: StepId = !me.site ? "site" : wanted;
-  const go = (s: StepId) => setParams({ step: s }, { replace: false });
+  const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
+  // «Пройти по шагам» (guided=1): помощник ведет дальше. Без него шаг открыт напрямую и после сохранения возвращает на экран «Подключения».
+  const guided = params.get("guided") === "1";
+  const skipped = useSkipped(me.client.id);
+  const go = (s: StepId) => setParams(guided ? { step: s, guided: "1" } : { step: s }, { replace: false });
+  const advance = (next: StepId, text = "Сохранено") => {
+    if (guided) go(next);
+    else {
+      toast(text);
+      nav("/connect");
+    }
+  };
+  const skip = (id: ServiceId, next: StepId) => {
+    if (!setSkipped(me.client.id, id, true)) toast("Браузер не дал запомнить пометку: после закрытия страницы она пропадет");
+    advance(next, "Пропущено. Вернуться можно на экране «Подключения»");
+  };
+  const leave = () => nav("/connect");
 
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
-  const { state: disc, retry } = useDiscover(yaOk && (step === "metrika" || step === "webmaster"));
+  const { state: disc, retry } = useDiscover(Boolean(me.site) && yaOk && (step === "metrika" || step === "webmaster"));
+  const googleDiscover = useGoogleDiscover(Boolean(me.site) && showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
   const [url, setUrl] = useState(me.site?.url ?? "");
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine ?? null);
@@ -184,6 +253,7 @@ function ConnectWizard() {
   if (me.site) done.add("site");
   if (me.site?.metrika_counter_id) done.add("metrika");
   if (me.site?.webmaster_host_id) done.add("webmaster");
+  if (me.site?.gsc_site_url || me.site?.ga4_property_id) done.add("google");
 
   async function save(next: { url?: string; engine?: Engine; counter?: string | null; host?: string | null }, to: StepId) {
     setBusy(true);
@@ -196,7 +266,9 @@ function ConnectWizard() {
         webmaster_host_id: next.host !== undefined ? next.host : (me.site?.webmaster_host_id ?? null),
       });
       await refresh();
-      go(to);
+      if (next.counter) setSkipped(me.client.id, "metrika", false);
+      if (next.host) setSkipped(me.client.id, "webmaster", false);
+      advance(to);
     } catch (e) {
       setSaveError(errorText(e));
     } finally {
@@ -250,6 +322,7 @@ function ConnectWizard() {
     void save({ url: c.url, engine: engineValue, counter: same ? undefined : null, host: same ? undefined : null }, "metrika");
   }
 
+  const afterWebmaster: StepId = showGoogle ? "google" : "access";
   const siteHost = me.site ? hostOf(me.site.url) : "";
   const siteProbe = me.site && probeIsFor(probe, me.site.url) ? probe : null;
   const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
@@ -261,11 +334,15 @@ function ConnectWizard() {
 
   return (
     <>
-      <PageHead title="Интеграции" sub="Пять коротких шагов. Пароли в кабинет не вводятся, доступ к Яндексу только на чтение." />
+      <PageHead title="Подключения" sub={guided ? "Помощник по шагам: любой шаг можно открыть, пропустить и вернуться позже. Пароли в кабинет не вводятся, доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение." : "Пароли в кабинет не вводятся, доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение."}>
+        <Link className="btn ghost" to="/connect">
+          Все подключения
+        </Link>
+      </PageHead>
       <div className="wizard">
-        <Stepper current={step} done={done} />
+        {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} onGo={go} />}
 
-        {!yaOk && step !== "site" && step !== "access" && step !== "done" && (
+        {!yaOk && (step === "metrika" || step === "webmaster") && (
           <Banner kind="warn">
             Доступ к Яндексу сейчас не действует ({ya ? (ya.status === "revoked" ? "отозван" : "нужно действие или ошибка") : "не подключен"}).{" "}
             <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api).catch((e) => setSaveError(errorText(e)))}>
@@ -338,7 +415,7 @@ function ConnectWizard() {
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
               <button className="btn primary" type="submit" disabled={busy || probeBusy}>
-                {busy ? "Сохраняем…" : probeBusy ? "Проверяем…" : choosing ? "Дальше" : "Проверить сайт"}
+                {busy ? "Сохраняем…" : probeBusy ? "Проверяем…" : choosing ? (guided ? "Дальше" : "Сохранить") : "Проверить сайт"}
               </button>
               {choosing && typed.ok && (
                 <button className="btn ghost" type="button" disabled={busy || probeBusy} onClick={() => void runProbe(typed.url)}>
@@ -349,7 +426,8 @@ function ConnectWizard() {
           </form>
         )}
 
-        {step === "metrika" && (
+        {step === "metrika" && !me.site && <NeedSite id="s2" title="Яндекс Метрика" skippable onSkip={() => skip("metrika", "webmaster")} onBack={leave} />}
+        {step === "metrika" && me.site && (
           <section className="card stack" aria-labelledby="s2">
             <h2 id="s2" style={{ fontSize: 18 }}>
               Яндекс Метрика
@@ -395,20 +473,21 @@ function ConnectWizard() {
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
               <button className="btn primary" disabled={busy || !counterValue} onClick={() => void save({ counter: counterValue }, "webmaster")}>
-                {busy ? "Сохраняем…" : "Дальше"}
+                {busy ? "Сохраняем…" : guided ? "Дальше" : "Сохранить"}
               </button>
-              <button className="btn ghost" onClick={() => go("webmaster")}>
+              <button className="btn ghost" onClick={() => skip("metrika", "webmaster")}>
                 Пропустить, подключу позже
               </button>
-              <button className="btn ghost" onClick={() => go("site")}>
-                Назад
+              <button className="btn ghost" onClick={() => (guided ? go("site") : leave())}>
+                {guided ? "Назад" : "К подключениям"}
               </button>
             </div>
             <p className="hint">Без Метрики мы не увидим посещаемость и заявки. Так и покажем: «нет данных», а не ноль.</p>
           </section>
         )}
 
-        {step === "webmaster" && (
+        {step === "webmaster" && !me.site && <NeedSite id="s3" title="Яндекс Вебмастер" skippable onSkip={() => skip("webmaster", afterWebmaster)} onBack={leave} />}
+        {step === "webmaster" && me.site && (
           <section className="card stack" aria-labelledby="s3">
             <h2 id="s3" style={{ fontSize: 18 }}>
               Яндекс Вебмастер
@@ -461,20 +540,41 @@ function ConnectWizard() {
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !hostValue} onClick={() => void save({ host: hostValue }, "access")}>
-                {busy ? "Сохраняем…" : "Дальше"}
+              <button className="btn primary" disabled={busy || !hostValue} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
+                {busy ? "Сохраняем…" : guided ? "Дальше" : "Сохранить"}
               </button>
-              <button className="btn ghost" onClick={() => go("access")}>
+              <button className="btn ghost" onClick={() => skip("webmaster", afterWebmaster)}>
                 Пропустить, подключу позже
               </button>
-              <button className="btn ghost" onClick={() => go("metrika")}>
-                Назад
+              <button className="btn ghost" onClick={() => (guided ? go("metrika") : leave())}>
+                {guided ? "Назад" : "К подключениям"}
               </button>
             </div>
           </section>
         )}
 
-        {step === "access" && <AccessStep engine={me.site?.engine ?? null} onNext={() => go("done")} onBack={() => go("webmaster")} />}
+        {step === "google" && showGoogle && !me.site && <NeedSite id="s-g" title="Google: Search Console и GA4" skippable onSkip={() => skip("google", "access")} onBack={leave} />}
+        {step === "google" && showGoogle && me.site && (
+          <GoogleStep
+            key={hostOf(me.site.url)}
+            discover={googleDiscover}
+            guided={guided}
+            onNext={(saved) => advance("access", saved ? "Сохранено" : "Ничего не изменилось")}
+            onSkip={() => skip("google", "access")}
+            onBack={() => (guided ? go("webmaster") : leave())}
+          />
+        )}
+
+        {step === "access" && !me.site && <NeedSite id="s4" title="Доступ к сайту для публикации" skippable onSkip={() => skip("access", "done")} onBack={leave} />}
+        {step === "access" && me.site && (
+          <AccessStep
+            engine={me.site.engine}
+            guided={guided}
+            onNext={() => advance("done", "Готово")}
+            onSkip={() => skip("access", "done")}
+            onBack={() => (guided ? go(afterWebmaster === "google" ? "google" : "webmaster") : leave())}
+          />
+        )}
 
         {step === "done" && (
           <section className="card stack" aria-labelledby="s5">
@@ -483,8 +583,9 @@ function ConnectWizard() {
             </h2>
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
-              <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : "не подключена"}</li>
-              <li>Вебмастер: {me.site?.webmaster_host_id ? "сайт выбран" : "не подключен"}</li>
+              <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена"}</li>
+              <li>Вебмастер: {me.site?.webmaster_host_id ? "сайт выбран" : skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен"}</li>
+              {showGoogle && <GoogleLines me={me} />}
             </ul>
             <div className="row">
               <button
@@ -496,6 +597,9 @@ function ConnectWizard() {
               >
                 Заполнить бриф
               </button>
+              <Link className="btn ghost" to="/connect">
+                Все подключения
+              </Link>
               <Link className="btn ghost" to="/">
                 На обзор
               </Link>
@@ -571,7 +675,7 @@ function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict
   return null;
 }
 
-function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext: () => void; onBack: () => void }) {
+function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
   const guide = engine ? accessGuideFor(engine) : null;
   return (
     <section className="card stack" aria-labelledby="s4">
@@ -621,10 +725,13 @@ function AccessStep({ engine, onNext, onBack }: { engine: Engine | null; onNext:
       {engine === "wordpress" ? <WordPressAccess /> : <p className="hint">Кабинет пока не проверяет, выдан ли доступ: этот шаг отмечается у нас вручную.</p>}
       <div className="row">
         <button className="btn primary" onClick={onNext}>
-          Понятно, дальше
+          {guided ? "Понятно, дальше" : "Понятно"}
+        </button>
+        <button className="btn ghost" onClick={onSkip}>
+          Пропустить, подключу позже
         </button>
         <button className="btn ghost" onClick={onBack}>
-          Назад
+          {guided ? "Назад" : "К подключениям"}
         </button>
       </div>
     </section>

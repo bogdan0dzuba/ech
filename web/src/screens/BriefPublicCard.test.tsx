@@ -5,7 +5,7 @@ import { normalizeBriefPublic } from "../api/client";
 import { ApiRequestError, type Api, type BriefExports, type BriefPublic } from "../api/types";
 import BriefPublicPanel, { briefPublicErrorText } from "../admin/BriefPublic";
 import { briefExportErrorText } from "../admin/BriefExports";
-import BriefPublicCard, { briefPublicProblems } from "./BriefPublicCard";
+import BriefPublicCard, { briefChangedAfterExport, briefPublicProblems } from "./BriefPublicCard";
 
 const base: BriefPublic = {
   text: "# Облачный бриф\n\n## Компания\n\nВентПром\n",
@@ -19,7 +19,8 @@ const base: BriefPublic = {
   exported_sha: null,
   exported_at: null,
   deletion_pending: false,
-  schema_version: 1,
+  schema_version: 2,
+  path: null,
 };
 const RECIPIENTS: BriefExports["recipients"] = [
   { id: "ech-content", label: "закрытый репозиторий содержимого клиентов ech-content (GitHub)" },
@@ -43,6 +44,9 @@ describe("облачный бриф: нормализация", () => {
     expect(() => normalizeBriefPublic({})).toThrow();
     const v = normalizeBriefPublic({ ...base, findings: [{ field: "experience", kind: "ФИО" }, { field: "nope", kind: "x" }, 5], missing: ["company", "zzz"], ready: "yes" });
     expect(v.findings).toEqual([{ field: "experience", kind: "ФИО" }]);
+    expect(v.path).toBeNull();
+    expect(normalizeBriefPublic({ ...base, path: "content/c-1a2b/brief-public.md" }).path).toBe("content/c-1a2b/brief-public.md");
+    expect(normalizeBriefPublic({ ...base, path: "content/../x/brief-public.md" }).path).toBeNull();
     expect(v.missing).toEqual(["company"]);
     expect(v.ready).toBe(false); // только строгое true
     expect(v.exported_at).toBeNull(); // нет данных, не дата
@@ -95,6 +99,26 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
     expect(screen.getByText(/«Опыт компании»: похоже на личные данные \(ФИО\)/)).toBeTruthy();
   });
 
+  it("правка после выгрузки: сказано, какая версия ушла и какая текущая", async () => {
+    show({ ...base, exported_sha: "111111111111", exported_at: "2026-12-14T09:01:00Z" });
+    expect(await screen.findByText(/После выгрузки бриф изменился/)).toBeTruthy();
+    expect(screen.getByText(/по версии 111111111111, текущая версия abc123def456/)).toBeTruthy();
+  });
+
+  it("выгружена текущая версия или выгрузки не было: предупреждения нет", async () => {
+    const { unmount } = show({ ...base, exported_sha: "abc123def456", exported_at: "2026-12-14T09:01:00Z" });
+    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
+    unmount();
+    show(base);
+    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
+  });
+
+  it("нет данных о версии выгрузки: ничего не утверждаем", () => {
+    expect(briefChangedAfterExport({ sha: "a", exported_sha: null, exported_at: "2026-12-14T09:01:00Z" })).toBe(false);
+  });
+
   it("ошибка загрузки показывается", async () => {
     show(new ApiRequestError("server_error", 500));
     expect(await screen.findByText("Не удалось загрузить облачный бриф")).toBeTruthy();
@@ -111,7 +135,7 @@ describe("панель владельца: просмотр и выгрузка"
 
   it("выгрузка закрыта, пока версия не просмотрена; после просмотра выдает текст файла", async () => {
     const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
-    const exportClientBriefPublic = vi.fn().mockResolvedValue({ ...approved, exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z" });
+    const exportClientBriefPublic = vi.fn().mockResolvedValue({ ...approved, exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z", path: "content/c-7f3a9b21/brief-public.md" });
     const approveClientBriefPublic = vi.fn().mockResolvedValue(approved);
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), approveClientBriefPublic, exportClientBriefPublic });
     const exp = (await screen.findByRole("button", { name: "Выгрузить файл" })) as HTMLButtonElement;
@@ -123,6 +147,7 @@ describe("панель владельца: просмотр и выгрузка"
     fireEvent.click(screen.getByLabelText(/ech-content/));
     fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
     expect(await screen.findByText(/Сохраните как/)).toBeTruthy();
+    expect(screen.getByText("content/c-7f3a9b21/brief-public.md")).toBeTruthy(); // точный каталог клиента, а не «<клиент>» (Issue #320)
     expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"), "ech-content");
   });
 

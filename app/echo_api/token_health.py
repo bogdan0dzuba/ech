@@ -13,8 +13,9 @@ systemd (один вход для обоих сервисов: таймер и u
 Google (Issue #334) идет за Яндексом тем же кодом (Service ниже), отличия:
 - access-токен Google живет час, поэтому плановое обновление ежесуточное (GOOGLE_REFRESH_EVERY) и настоящее: отказ
   в обновлении (invalid_grant: клиент отозвал доступ, в режиме Testing refresh-токен живет 7 дней) это «нужно
-  действие» (refresh_rejected), но как отказ API: решает прогон, массовый отказ (сменили приложение, а не клиенты)
-  статусы не меняет; «истекает» и «обновление отклонено, токен пока работает» у Google не бывают;
+  действие» (refresh_rejected) сразу и без предохранителя массового отказа (в режиме Testing токены всех
+  тестовых клиентов кончаются разом, это не сбой у нас); если таких за прогон много, нам идет одна поясняющая
+  строка; «истекает» и «обновление отклонено, токен пока работает» у Google не бывают;
 - refresh-токен Google при обновлении обычно не меняется: ответ без refresh_token прежний не затирает;
 - проверка токена: дешевый запрос чтения только по ФАКТИЧЕСКИ выданным правам (connection.scopes): список сайтов
   Search Console (webmasters.readonly) и accountSummaries pageSize=1 (analytics.readonly); невыданный сервис
@@ -41,7 +42,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import alerts, crypto
@@ -84,6 +85,7 @@ class Service:
     mass_what: str  # кто массово отказывает: «Метрика или Вебмастер отклоняют токены»
     mass_hint: str  # что проверить при массовом отказе
     app_hint: str  # что проверить при отказе нашему приложению (invalid_client)
+    refresh_mass: str = ""  # пояснение, если много отказов в обновлении сразу (только Google: режим Testing)
 
 
 YANDEX = Service(
@@ -100,7 +102,9 @@ GOOGLE = Service(
     banner="Клиенту в сводке Telegram: «подключите Google заново в кабинете»",
     mass_what="Google отклоняет обновление или проверку токенов (Search Console, Analytics)",
     mass_hint="Проверьте приложение в Google Cloud (экран согласия, ключи, режим Testing или In production).",
-    app_hint="проверьте GOOGLE_CLIENT_SECRET и приложение в Google Cloud.")
+    app_hint="проверьте GOOGLE_CLIENT_SECRET и приложение в Google Cloud.",
+    refresh_mass="режим Testing (refresh-токен живет 7 дней) или смена приложения; клиентам поставлено «нужно "
+                 "действие», проверьте приложение в Google Cloud.")
 
 
 @dataclass
@@ -108,8 +112,8 @@ class Result:
     """kind: ok, expiring, needs_action, api_rejected (отказ API после обновления, статус ставит прогон),
     refresh_lost (плановое обновление отклонено, а токен еще работает), unavailable, app_rejected (отказ нашему
     приложению при обновлении), app_unavailable (Google: API выключен в нашем проекте), unreadable, error, revoked,
-    skipped. used: шифртекст отвергнутого токена; reason: причина «нужно действие» для api_rejected (у Google
-    еще refresh_rejected, scopes_missing)."""
+    skipped. used: шифртекст отвергнутого токена; reason: причина «нужно действие»: для api_rejected ее ставит прогон
+    (api_rejected, у Google еще scopes_missing), для needs_action это уже поставленная причина."""
 
     kind: str
     days_left: int | None = None
@@ -158,18 +162,13 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         db.rollback()
         return Result("needs_action")
     try:
-        # Google: отказ в обновлении решает прогон (_settle), а не refresh: массовый invalid_grant (сменили
-        # приложение, а не клиенты) статусы не меняет, как массовый отказ API
-        deferred = conn.provider == conns.GOOGLE and conn.refresh_token_enc is not None
         before = conn.access_token_enc
         if _due(conn):
             # токен еще действует: отказ в обновлении сначала проверяем; у Google отказ (invalid_grant) окончателен
             planned = conn.provider != conns.GOOGLE and not conns._expiring(conn)
             try:
-                token, used = conns.refresh(db, conn, gateway, _due, mark_rejected=not (planned or deferred))
+                token, used = conns.refresh(db, conn, gateway, _due, mark_rejected=not planned)
             except y.OAuthRejected:
-                if deferred:
-                    return Result("api_rejected", used=before, reason="refresh_rejected")
                 if not planned:
                     raise
                 return _refresh_lost(db, conn_id, api)
@@ -182,20 +181,15 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         db.rollback()  # между запросами к сервису строка не держится (объект после этого перечитывается из базы)
         state = _probe(api, provider, token, scopes)
         if state in REJECTED:
-            reason = "scopes_missing" if state == "scope_missing" else "api_rejected"
             if provider == conns.GOOGLE and used != before:
-                # токен выдан в этом же прогоне: второе обновление дало бы такой же и зря потратило бы запрос
-                return Result("api_rejected", used=used, reason=reason)
-            # один раз обновить: если другой процесс уже сменил токен, refresh не тратится, берется его токен
-            try:
-                token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected,
-                                            mark_rejected=not deferred)
-            except y.OAuthRejected:
-                if deferred:
-                    return Result("api_rejected", used=used, reason="refresh_rejected")
-                raise
-            scopes = conn.scopes  # после обновления Google мог урезать права
-            db.rollback()
+                pass  # токен выдан обновлением этого же прогона: второе обновление дало бы такой же, проверяем еще раз
+            else:
+                # один раз обновить: если другой процесс уже сменил токен, refresh не тратится, берется его токен
+                token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected)
+                if conn.status != "active":  # обновление урезало права: «нужно действие» уже поставлено
+                    return Result("needs_action" if conn.status == "needs_action" else "revoked")
+                scopes = conn.scopes  # после обновления Google мог урезать права
+                db.rollback()
             state = _probe(api, provider, token, scopes)
             if state in REJECTED:  # статус ставит прогон: при массовом отказе это сбой у нас (_settle)
                 return Result("api_rejected", used=used,
@@ -210,8 +204,12 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         return Result("unreadable")
     except y.OAuthError:  # отказ по существу (статус уже выставлен) или «Отключить» посреди проверки
         db.rollback()
-        status = _status_now(db, conn_id)
-        return Result({"revoked": "revoked", "needs_action": "needs_action"}.get(status, "skipped"))
+        row = db.execute(select(Connection.status, Connection.reason).where(Connection.id == conn_id)).one_or_none()
+        status = row[0] if row else None
+        result = Result({"revoked": "revoked", "needs_action": "needs_action"}.get(status, "skipped"))
+        if result.kind == "needs_action":
+            result.reason = row[1]  # причина, которую поставило обновление (refresh_rejected и др.): для сводки прогона
+        return result
     finally:
         db.rollback()
     db.refresh(conn)
@@ -257,11 +255,11 @@ def record(db: Session, conn_id, result: Result):
     """Записать итог проверки. Только служебные поля и только у неотозванной строки: статус и токены не трогаются."""
     if result.kind in ("revoked", "skipped"):
         return
-    if result.kind in ("ok", "expiring", "app_rejected", "app_unavailable"):
-        failures = 0  # ответ получен: серия «недоступен подряд» прервана (отказ приложения идет нам отдельной строкой)
+    if result.kind in ("ok", "expiring", "app_unavailable"):
+        failures = 0  # ответ получен: серия «недоступен подряд» прервана (отказ API проекта идет нам отдельной строкой)
     elif result.kind == "unavailable":
         failures = Connection.check_failures + 1
-    else:  # error это сбой у нас, needs_action и unreadable сообщаются сразу
+    else:  # app_rejected и error это сбой у нас, needs_action и unreadable сообщаются сразу
         failures = Connection.check_failures
     db.execute(
         update(Connection)
@@ -361,8 +359,12 @@ def run(factory, gateway, api, notify=alerts.send, google=None) -> Counter:
             if google is not None and not counts["key_unavailable"]:  # без ключа шифрования нечего расшифровывать
                 if not g.configured():
                     counts["google_not_configured"] = 1
+                    left = _active_count(factory, conns.GOOGLE)
+                    if left:  # не ошибка (выключатель), но мертвые токены Google не видны: в журнал и в итог
+                        counts["google_skipped_connections"] = left
+                        log.warning("Ключи приложения Google не заданы: %d подключений Google не проверены", left)
                 else:
-                    # у Google свой запас времени, даже если Яндекс отвечал медленно (см. GOOGLE_MIN_BUDGET)
+                    # у Google свой запас времени, даже если Яндекс отвечал медленно (GOOGLE_MIN_BUDGET)
                     deadline = max(started + RUN_DEADLINE, time.monotonic() + GOOGLE_MIN_BUDGET)
                     for key, value in _run(factory, GOOGLE, google[0], google[1], notify, deadline).items():
                         counts["google_" + key] = value
@@ -370,6 +372,12 @@ def run(factory, gateway, api, notify=alerts.send, google=None) -> Counter:
         finally:
             lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
             lock.commit()
+
+
+def _active_count(factory, provider) -> int:
+    with factory() as db:
+        return db.scalar(select(func.count()).select_from(Connection).where(
+            Connection.provider == provider, Connection.status != "revoked")) or 0
 
 
 def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
@@ -401,6 +409,8 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
                 pending.append((conn_id, result))
                 continue
             counts[result.kind] += 1
+            if result.kind == "needs_action" and result.reason == "refresh_rejected":
+                counts["refresh_rejected"] += 1  # поставлено в этом прогоне (для пояснения о массовом отказе)
             _note(db, conn_id, result, items)
     checked = sum(counts[k] for k in ("ok", "expiring", "unavailable", "app_rejected", "app_unavailable",
                                       "unreadable", "error"))
@@ -421,6 +431,9 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         head.append("- %s у %d из %d проверенных подключений: похоже на сбой у нас или у %s, "
                     "статусы клиентов не меняли. %s"
                     % (svc.mass_what, len(pending), checked + len(pending), svc.genitive, svc.mass_hint))
+    if svc.refresh_mass and counts["refresh_rejected"] >= MASS_MIN and counts["refresh_rejected"] * 2 > len(ids):
+        head.append("- %s отклонил обновление токена сразу у %d из %d подключений: %s"
+                    % (svc.nominative, counts["refresh_rejected"], len(ids), svc.refresh_mass))
     if counts["app_rejected"]:
         head.append("- %s отклоняет наше приложение у %d подключений (invalid_client или unauthorized_client): "
                     "%s Статусы клиентов не меняли." % (svc.nominative, counts["app_rejected"], svc.app_hint))

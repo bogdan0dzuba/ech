@@ -189,6 +189,8 @@ class GoogleApi:
                 codes.append("ok")
             except ApiError as e:
                 codes.append(e.code)
+                if e.code == "token_rejected":
+                    break  # токен недействителен для всех сервисов: второй запрос не нужен
         for worst in ("token_rejected", "app_unavailable"):
             if worst in codes:
                 return worst

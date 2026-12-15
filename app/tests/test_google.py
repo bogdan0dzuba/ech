@@ -1058,9 +1058,9 @@ def test_google_single_api_rejection_among_many_is_marked(genv, web, db, gw, ggw
     assert counts["google_needs_action"] == 1 and counts["google_ok"] == 3
 
 
-def test_google_mass_invalid_grant_is_held_as_our_failure(genv, web, db, gw, ggw, gcheck):
-    """Много отказов в обновлении сразу (сменили приложение, а не клиенты отозвали доступ): статусы не меняем,
-    нам одна строка, как при массовом отказе API."""
+def test_google_mass_invalid_grant_is_marked_with_one_explaining_line(genv, web, db, gw, ggw, gcheck):
+    """Режим Testing: refresh-токены всех тестовых клиентов кончаются разом (7 дней). Это не сбой нашего приложения:
+    клиентам «нужно действие», нам одна поясняющая строка про Testing."""
     sign_in(web)
     connect(web)
     _extra_google(db, 3)
@@ -1072,10 +1072,10 @@ def test_google_mass_invalid_grant_is_held_as_our_failure(genv, web, db, gw, ggw
     ggw.refresh = revoked
     notes = Notes()
     counts = hrun(gw, ggw, gcheck, notes)
-    assert counts["google_api_rejected_held"] == 4 and counts["google_needs_action"] == 0
-    assert gcheck.seen == [] and "у 4 из 4" in notes.sent[-1] and "обновление" in notes.sent[-1]
+    assert counts["google_needs_action"] == 4 and counts["google_api_rejected_held"] == 0
     assert db.scalar(select(func.count()).select_from(Connection).where(
-        Connection.provider == "google", Connection.status == "active")) == 4
+        Connection.provider == "google", Connection.status == "needs_action")) == 4
+    assert "сразу у 4 из 4" in notes.sent[-1] and "Testing" in notes.sent[-1] and gcheck.seen == []
 
 
 def test_google_single_invalid_grant_among_many_is_the_clients(genv, web, db, gw, ggw, gcheck):
@@ -1141,6 +1141,7 @@ def test_google_without_app_keys_is_skipped_quietly(web, db, gw, ggw, gcheck, mo
     notes = Notes()
     counts = hrun(gw, ggw, gcheck, notes)
     assert counts["google_not_configured"] == 1 and gcheck.seen == [] and ggw.refreshed == 0 and notes.sent == []
+    assert counts["google_skipped_connections"] == 0
     assert not any(k.startswith("google_") and k != "google_not_configured" for k in counts)
     assert counts["ok"] == 1  # Яндекс проверен как обычно
 
@@ -1245,20 +1246,24 @@ def test_google_app_failure_breaks_the_unavailable_streak(genv, web, db, gw, ggw
     assert gconn(db).check_failures == 1 and not any("недоступен" in m for m in notes.sent)
 
 
-def test_google_token_issued_this_run_is_not_refreshed_twice(genv, web, db, gw, ggw, gcheck):
-    """Токен только что выдан обновлением этого прогона и отвергнут: второе обновление дало бы такой же."""
+def test_google_token_issued_this_run_is_probed_again_not_refreshed_twice(genv, web, db, gw, ggw, gcheck):
+    """Токен только что выдан обновлением этого прогона и отвергнут: второе обновление дало бы такой же, поэтому
+    повторяем только запрос (разовый сбой 401 не переводит клиента в «нужно действие»)."""
     sign_in(web)
     connect(web)
     expire(db)
+    answers = iter(["token_rejected", "ok"])
+    gcheck.answer = lambda token, scopes: next(answers)
+    assert hrun(gw, ggw, gcheck)["google_ok"] == 1 and ggw.refreshed == 1 and len(gcheck.seen) == 2
+    assert gconn(db).status == "active"
+    expire(db)
     gcheck.answer = lambda token, scopes: "token_rejected"
     counts = hrun(gw, ggw, gcheck)
-    assert counts["google_needs_action"] == 1 and ggw.refreshed == 1 and len(gcheck.seen) == 1
-    assert gconn(db).reason == "api_rejected"
+    assert counts["google_needs_action"] == 1 and ggw.refreshed == 2 and gconn(db).reason == "api_rejected"
 
 
-def test_google_invalid_grant_on_retry_refresh_is_also_decided_by_the_run(genv, web, db, gw, ggw, gcheck):
-    """Токен не просрочен, запрос дал 401, повторное обновление отклонено (invalid_grant): как и суточное
-    обновление, это решает прогон: одиночный отказ «нужно действие», массовый не меняет статусы."""
+def test_google_invalid_grant_on_retry_refresh_is_the_clients_immediately(genv, web, db, gw, ggw, gcheck):
+    """Токен не просрочен, запрос дал 401, повторное обновление отклонено (invalid_grant): «нужно действие»."""
     sign_in(web)
     connect(web)
     gcheck.answer = lambda token, scopes: "token_rejected"
@@ -1269,16 +1274,24 @@ def test_google_invalid_grant_on_retry_refresh_is_also_decided_by_the_run(genv, 
     ggw.refresh = revoked
     counts = hrun(gw, ggw, gcheck)
     assert counts["google_needs_action"] == 1 and gconn(db).reason == "refresh_rejected"
-    # массово: статусы не меняются
-    connect(web, "c2")
-    _extra_google(db, 3)
-    counts = hrun(gw, ggw, gcheck)
-    assert counts["google_api_rejected_held"] == 4 and counts["google_needs_action"] == 0
-    assert db.scalar(select(func.count()).select_from(Connection).where(
-        Connection.provider == "google", Connection.status == "active")) == 4
 
 
 def test_google_api_disabled_outranks_other_service_ok():
     api = GoogleApi(lambda method, url, headers, body=None: (_ for _ in ()).throw(ApiError("app_unavailable"))
                     if "analyticsadmin" in url else {})
     assert api.check("T", BOTH) == "app_unavailable"
+
+
+def test_google_without_app_keys_counts_skipped_and_warns(genv, web, db, gw, ggw, gcheck, monkeypatch, caplog):
+    import logging
+
+    sign_in(web)
+    connect(web)
+    monkeypatch.delenv("GOOGLE_CLIENT_ID")
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET")
+    notes = Notes()
+    with caplog.at_level(logging.WARNING):
+        counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_not_configured"] == 1 and counts["google_skipped_connections"] == 1
+    assert notes.sent == [] and gcheck.seen == [] and "1 подключений Google не проверены" in caplog.text
+    assert G_ACCESS not in caplog.text

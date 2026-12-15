@@ -1611,6 +1611,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       };
       return wpAccess;
     },
+    async authorizeWordPress(input?: { path?: string }): Promise<{ authorize_url: string }> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      // Демо: WordPress «разрешил» сразу, возврат на кабинет с ?wordpress=ok. Пароль нигде не создается и не хранится.
+      const path = (input?.path ?? "").trim().replace(/\/+$/, "");
+      wpAccess = {
+        status: "connected",
+        site_url: state.site.url.replace(/\/+$/, "") + path,
+        username: "echo-ai",
+        can_reconcile: false,
+        app_password_confirmed: true,
+        reason: null,
+        checked_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      return { authorize_url: `${location.origin}/connect?step=access&wordpress=ok` };
+    },
     async checkWordPressAccess(): Promise<WordPressAccess> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);

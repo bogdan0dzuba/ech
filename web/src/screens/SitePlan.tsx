@@ -206,7 +206,7 @@ export default function SitePlan() {
               title="Адрес сайта не указан"
               action={
                 <Link className="btn primary" to="/connect">
-                  Открыть «Интеграции»
+                  Открыть «Подключения»
                 </Link>
               }
             >

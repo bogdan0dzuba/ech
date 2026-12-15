@@ -60,3 +60,28 @@ describe("шаги запуска", () => {
     expect(needsYandexHint({ ...emailUser, connections: base.connections })).toBe(false);
   });
 });
+
+describe("шаги запуска: пропущенное клиентом (Issue #437)", () => {
+  const skipped = new Set(["metrika", "webmaster"]);
+  const steps = (me: Me, briefFilled: boolean | null = false) => computeSteps(me, { briefFilled, skipped });
+  it("пропущенное не «не сделано», а «пропущено, можно подключить позже»", () => {
+    const m = steps(base).find((s) => s.id === "metrika")!;
+    expect(m.state).toBe("skipped");
+    expect(m.note).toMatch(/можно подключить позже/);
+    expect(steps(base).filter((s) => s.state === "todo").map((s) => s.id)).toEqual(["site", "brief"]);
+  });
+  it("порядок любой: бриф и сайт не зависят от подключений и не блокируются пропуском", () => {
+    const all = steps(base, false);
+    expect(all.find((s) => s.id === "brief")!.state).toBe("todo");
+    expect(all.find((s) => s.id === "site")!.state).toBe("todo");
+  });
+  it("подключенное остается подключенным, проблемное не прячется за пропуском", () => {
+    const connected = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: null } };
+    expect(steps(connected).find((s) => s.id === "metrika")!.state).toBe("done");
+    const bad = { ...base, connections: [{ provider: "yandex" as const, status: "action_required" as const, scopes: [], updated_at: null }] };
+    expect(steps(bad).find((s) => s.id === "metrika")!.state).toBe("attention");
+  });
+  it("без пометок поведение прежнее", () => {
+    expect(computeSteps(base, { briefFilled: false }).find((s) => s.id === "metrika")!.state).toBe("todo");
+  });
+});

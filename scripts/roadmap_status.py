@@ -86,7 +86,8 @@ def validate(data: dict) -> list[str]:
         ids.add(iid)
         if it.get("gate") not in GATES:
             errors.append(f"{iid}: gate должен быть одним из {GATES}")
-        if it.get("scenario") is not None and it["scenario"] not in SCENARIOS:
+        sc = it.get("scenario")
+        if sc is not None and not (isinstance(sc, str) and sc in SCENARIOS):
             errors.append(f"{iid}: scenario должен быть одним из {sorted(SCENARIOS)}")
         if it.get("kind") not in KINDS:
             errors.append(f"{iid}: kind должен быть одним из {sorted(KINDS)}")
@@ -112,10 +113,15 @@ def validate(data: dict) -> list[str]:
                 errors.append(f"{iid}: у ручной отметки нужно доказательство (evidence)")
             if man.get("level") == "verified" and it.get("kind") != "owner" and not HEX40.match(str(man.get("sha", ""))):
                 errors.append(f"{iid}: у отметки «проверено» нужен sha релиза или коммита main, на котором проверено (40 hex)")
+    by_id_all = {it.get("id"): it for it in items}
     for it in items:
         for d in it.get("depends", []):
             if d not in ids:
                 errors.append(f"{it['id']}: зависимость {d} не найдена")
+                continue
+            sd, si_ = by_id_all[d].get("scenario"), it.get("scenario")
+            if sd is not None and sd != si_:
+                errors.append(f"{it['id']}: зависимость {d} из сценария {sd} недопустима: общий пункт или другая ветка не могут зависеть от ветки сценария")
     # циклы зависимостей
     graph = {it["id"]: it.get("depends", []) for it in items}
     state: dict[str, int] = {}

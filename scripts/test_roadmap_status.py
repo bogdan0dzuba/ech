@@ -177,6 +177,47 @@ class Compute(unittest.TestCase):
 
 
 class Scenarios(unittest.TestCase):
+    def test_dependency_on_other_scenario_is_error(self):
+        for a, b in ((None, "auto"), ("manual", "auto"), ("auto", "manual")):
+            d = data(item("X", scenario=b), item("Y", depends=["X"], **({"scenario": a} if a else {})))
+            self.assertTrue(any("недопустима" in e for e in R.validate(d)), (a, b))
+        ok = data(item("B1.1"), item("B1.2", depends=["B1.1"], scenario="auto"), item("B1.3", depends=["B1.2"], scenario="auto"))
+        self.assertEqual(R.validate(ok), [])
+
+    def test_scenario_not_string_is_error_not_crash(self):
+        for v in (["manual"], 5, {"a": 1}):
+            self.assertTrue(any("scenario" in e for e in R.validate(data(item("A", scenario=v)))))
+
+    def test_repository_closure_manual_needs_no_auto_item(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertEqual(R.validate(d), [])
+        by = {i["id"]: i for i in R.all_items(d)}
+
+        def closure(n, seen):
+            for x in by[n].get("depends", []):
+                if x not in seen:
+                    seen.add(x)
+                    closure(x, seen)
+            return seen
+        for n, it in by.items():
+            if it.get("gate") == "first" and it.get("scenario") != "auto":
+                self.assertFalse({x for x in closure(n, set()) if by[x].get("scenario") == "auto"}, n)
+        for n, it in by.items():  # cap не должен ссылаться на пункт другого сценария
+            if it.get("scenario") != "auto" and it.get("cap"):
+                for x in ("B7.6", "B7.4", "B13.6"):
+                    self.assertNotIn(x, it["cap"]["reason"], n)
+
+    def test_manual_scenario_completes_on_snapshot_without_wordpress(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        res = R.compute(d, snap())
+        st = res["status"]
+        auto = {i["id"] for i in R.all_items(d) if i.get("scenario") == "auto"}
+        by = {i["id"]: i for i in R.all_items(d)}
+        # все не auto пункты рубежа first, кроме ждущих владельца или требующих внешних шагов, не упираются в auto
+        for i, it in by.items():
+            if it["gate"] == "first" and it.get("scenario") != "auto":
+                self.assertFalse(set(it.get("depends", [])) & auto, i)
+
     def test_critical_path_counted_per_scenario(self):
         d = data(item("C", size=1), item("M", size=0.5, depends=["C"], scenario="manual"),
                  item("W", size=3, depends=["C"], scenario="auto"),

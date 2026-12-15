@@ -537,12 +537,45 @@ def test_reply_lost_but_applied_is_verified_by_reading_back(db, fake):
     assert e.status == "verified" and e.error == "reply_lost" and p["title"]["raw"] == edit.after_value
 
 
-def test_reply_lost_and_not_applied_is_failed_not_applied(db, fake):
+def test_reply_lost_and_not_applied_is_unknown_then_check_says_not_applied(db, fake):
     cid, pid, p, edit = ready(db, fake, title="Кухни")
     fake.fail_update = "timeout_before"
     approve(db, fake, cid, edit)
     e = reload(db, edit)
-    assert e.status == "failed" and e.error == "not_applied" and p["title"]["raw"] == "Кухни"
+    assert e.status == "unknown" and e.error == "reply_unconfirmed" and p["title"]["raw"] == "Кухни"
+    fake.fail_update = None
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    e = reload(db, edit)
+    assert e.status == "failed" and e.error == "not_applied"
+
+
+class LateWriteSite(EditSite):
+    """Запрос дошел, но сайт дорабатывает его после ответа клиенту: запись ложится позже проверочного чтения."""
+    pending = None
+
+    def _update(self, request, post):
+        self.pending = (post, json.loads(request.content))
+        self.writes.append(self.pending[1])
+        raise httpx.ReadTimeout("ответ потерян")
+
+    def land(self):
+        post, data = self.pending
+        for k, v in data.items():
+            post[k] = {"raw": v}
+        post["modified_gmt"] = self._stamp()
+
+
+def test_late_write_after_lost_reply_is_unknown_and_check_finds_it(db):
+    fake = LateWriteSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert e.status == "unknown" and e.error == "reply_unconfirmed"
+    fake.land()  # запись легла на сайт позже
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    assert reload(db, edit).status == "verified"  # теперь есть и откат кнопкой
 
 
 def test_site_says_ok_but_value_not_changed_is_failed(db, fake):
@@ -1231,3 +1264,42 @@ def test_hourly_limit_is_rechecked_under_the_lock_before_inserting(db, monkeypat
                    value="Новый заголовок", basis="manual", editor=editor_for(fake))
     assert ei.value.code == "rate_limited"
     assert db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.client_id == cid)) == 1
+
+
+class FilterSite(EditSite):
+    """Фильтр темы дописывает текст к заголовку при сохранении."""
+
+    def _update(self, request, post):
+        resp = super()._update(request, post)
+        if len(self.writes) == 1:  # только на нашу запись, возврат прежнего значения проходит как есть
+            post["title"] = {"raw": post["title"]["raw"] + " | Сайт"}
+            return httpx.Response(200, json=self.view(post))
+        return resp
+
+
+def test_value_changed_by_site_filter_is_rolled_back_automatically(db):
+    fake = FilterSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    before = edit.before_value
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert e.status == "failed" and e.error == "mismatch" and p["title"]["raw"] == before
+    assert len(fake.writes) == 2  # наша запись и возврат прежнего значения
+
+
+def test_reads_without_a_proposal_count_toward_the_hourly_limit(db, fake, monkeypatch):
+    cid, pid, p = setup_client(db, fake)
+    enable(db, cid)
+    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 3)
+    kw = dict(client_id=cid, user_id=None, publication_id=pid, field="title", basis="manual", editor=editor_for(fake))
+    for _ in range(3):  # то же значение: предложения нет, но сайт прочитан
+        with pytest.raises(se.Refused) as ei:
+            se.propose(db, site=site_of(db, cid), value=p["title"]["raw"], **kw)
+        assert ei.value.code == "no_change"
+    reads = fake.reads
+    with pytest.raises(se.Refused) as ei:
+        se.propose(db, site=site_of(db, cid), value=p["title"]["raw"], **kw)
+    assert ei.value.code == "rate_limited" and fake.reads == reads
+    assert db.scalar(select(func.count()).select_from(SiteEdit)) == 0
+    view = se.view(db, cid, site_of(db, cid))
+    assert all(ev["action"] != "proposal_read" for ev in view["journal"])

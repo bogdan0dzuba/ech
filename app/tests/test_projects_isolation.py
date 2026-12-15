@@ -310,6 +310,8 @@ ISOLATION = {
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
     "audit_report": ROUTE + " (отчеты проекта по client_id)", "deletion_request": ROUTE, "audit_log": ADMIN,
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
+    "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
+    "site_edit_event": ROUTE + " (журнал безопасной правки)",
 }
 
 

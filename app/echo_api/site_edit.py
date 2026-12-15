@@ -362,8 +362,12 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         raise Refused("busy", 503, retry_after=30)
     with _inflight_lock:  # чтения этого сайта, начатые, но еще не записанные: считаются в часовом пределе
         _inflight[site.id] = _inflight.get(site.id, 0) + 1
+    read_id = None
     try:
-        st = _read(db, client_id, editor, int(pub.external_id))
+        try:
+            st = _read(db, client_id, editor, int(pub.external_id))
+        finally:
+            read_id = _note_read(db, client_id, site.id)  # каждое чтение сайта идет в часовой предел, даже без предложения
     finally:
         _read_slots.release()
         with _inflight_lock:
@@ -381,7 +385,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         db.rollback()
         raise Refused("permission_off")
     try:
-        _proposal_limits(db, site.id, 0)  # пределы еще раз под блокировкой: параллельные предложения не проходят сверх них
+        _proposal_limits(db, site.id, 0, read_id)  # пределы еще раз под блокировкой: параллельные предложения не проходят сверх них
     except Refused:
         db.rollback()
         raise
@@ -400,10 +404,25 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     return edit
 
 
-def _proposal_limits(db: Session, site_id, inflight: int) -> None:
-    """Предел предложений в час (каждое читает сайт; inflight: чтения этого процесса, еще не записанные) и открытых."""
-    hour = db.scalar(select(func.count()).select_from(SiteEdit).where(
-        SiteEdit.site_id == site_id, SiteEdit.created_at > func.now() - text("interval '1 hour'")))
+def _note_read(db: Session, client_id, site_id) -> int:
+    """Отметка о чтении сайта запросом предложения (в журнал выдачи не попадает): по ним считается часовой предел."""
+    db.rollback()  # чтение могло оборваться посреди транзакции
+    ev = SiteEditEvent(client_id=client_id, site_id=site_id, edit_id=None, actor_role="system", action="proposal_read",
+                       outcome="sent", detail={})
+    db.add(ev)
+    db.commit()
+    return ev.id
+
+
+def _proposal_limits(db: Session, site_id, inflight: int, before_id: int | None = None) -> None:
+    """Предел чтений сайта предложениями в час (читает каждое предложение, в том числе без итога) и открытых предложений.
+    inflight: чтения этого процесса, еще не записанные; before_id: считать только чтения раньше этого (перепроверка
+    под блокировкой: k-е чтение за час проходит, если k не больше предела)."""
+    q = select(func.count()).select_from(SiteEditEvent).where(
+        SiteEditEvent.site_id == site_id, SiteEditEvent.action == "proposal_read", SiteEditEvent.at > now() - timedelta(hours=1))
+    if before_id is not None:
+        q = q.where(SiteEditEvent.id < before_id)
+    hour = db.scalar(q)
     if hour + inflight >= MAX_PROPOSALS_PER_HOUR:
         raise Refused("rate_limited", 429, retry_after=600)
     if db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.site_id == site_id,
@@ -604,24 +623,29 @@ def _apply(db: Session, edit_id, editor) -> None:
             return _finish(db, edit_id, "applying", "verified", write_error and "reply_lost", "ok", "verify",
                            verified_at=now())
         if verdict == "unchanged":
-            if write_error is None and written is not None and _same(getattr(written, edit.field), edit.after_value):
+            if write_error is not None:
+                # ответ на запись потерян: запрос мог дойти и лечь на сайт позже проверочного чтения, «не вышло» не утверждаем
+                return _finish(db, edit_id, "applying", "unknown", "reply_unconfirmed", "error", "verify")
+            if written is not None and _same(getattr(written, edit.field), edit.after_value):
                 # сайт в ответе на запись показал новое значение, а чтение отдало прежнее (кеш): исход неясен, не «не вышло»
                 return _finish(db, edit_id, "applying", "unknown", "read_stale", "error", "verify")
             return _finish(db, edit_id, "applying", "failed", "not_applied", "error", "verify")
-        _undo(db, edit, adapter, snap, after)
+        _undo(db, edit, adapter, snap, after, written)
     finally:
         adapter.close()
 
 
-def _undo(db: Session, edit: SiteEdit, adapter, snap: dict, seen: PostState) -> None:
+def _undo(db: Session, edit: SiteEdit, adapter, snap: dict, seen: PostState, written: PostState | None = None) -> None:
     """Сверка не сошлась: вернуть прежнее значение поля и проверить. Не вышло: unknown, решает человек.
     Прежнее значение пишется только если поле сейчас таково, каким сделали его мы: иначе его изменил кто-то еще
-    (человек в админке WordPress, плагин), и чужое не затирается, решает человек (unknown, diverged)."""
+    (человек в админке WordPress, плагин), и чужое не затирается, решает человек (unknown, diverged). Наше значение,
+    которое сайт сохранил с изменением (фильтр темы), узнается по ответу сайта на нашу запись: оно возвращается."""
     _step(db, edit, "applying", "verify", "error", reason="mismatch")
     now_value = getattr(seen, edit.field)
     if _same(now_value, edit.before_value):  # поле уже прежнее: трогали лишнее, но не его
         return _finish(db, edit.id, "applying", "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
-    if not _same(now_value, edit.after_value):
+    ours = _same(now_value, edit.after_value) or (written is not None and _same(now_value, getattr(written, edit.field)))
+    if not ours:  # поле иное и не то, что сайт показал в ответе на нашу запись: его изменил кто-то еще
         return _finish(db, edit.id, "applying", "unknown", "diverged", "refused", "auto_rollback")
     _event(db, edit.client_id, edit.site_id, edit.id, "auto_rollback", "sent", field=edit.field)
     db.commit()
@@ -849,7 +873,7 @@ def view(db: Session, client_id, site: Site | None) -> dict:
     edits = db.scalars(select(SiteEdit).where(SiteEdit.site_id == site.id).order_by(SiteEdit.created_at.desc())
                        .limit(LIST_LIMIT)).all()
     out["edits"] = [edit_view(e, out["enabled"]) for e in edits]
-    events = db.scalars(select(SiteEditEvent).where(SiteEditEvent.site_id == site.id).order_by(SiteEditEvent.id.desc())
+    events = db.scalars(select(SiteEditEvent).where(SiteEditEvent.site_id == site.id, SiteEditEvent.action != "proposal_read").order_by(SiteEditEvent.id.desc())
                         .limit(EVENT_LIMIT)).all()
     out["journal"] = [event_view(ev) for ev in events]
     return out

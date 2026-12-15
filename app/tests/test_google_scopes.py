@@ -88,6 +88,15 @@ def test_invalid_setting_warns_once_without_secrets(genv, monkeypatch, caplog):
     assert "g-secret-value" not in lines[0].getMessage() and "g-client" not in lines[0].getMessage()
 
 
+def test_invalid_setting_never_logs_the_value(genv, monkeypatch, caplog):
+    monkeypatch.setenv(ENV, "gsc GOOGLE_CLIENT_SECRET=GOCSPX-abcdef")  # слитая строка env-файла (F6 приемки)
+    g._warned.clear()
+    with caplog.at_level(logging.WARNING, logger="echo_api.google_oauth"):
+        assert g.configured() is False
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert ENV in text and "GOCSPX" not in text and "gsc GOOGLE" not in text
+
+
 def test_configured_needs_keys_and_valid_setting(genv, monkeypatch):
     assert g.configured() is True
     monkeypatch.setenv(ENV, "gsc")

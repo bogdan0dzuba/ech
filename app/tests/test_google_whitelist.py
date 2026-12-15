@@ -1,7 +1,11 @@
-"""Белый список вызовов Google (Issue #354, часть A; решения 44 и 97): сейчас только чтение. Тест падает, если в коде
-появился адрес googleapis.com, метод HTTP или имя вызова, которых нет в списке. Запись (ступень 2, часть B) добавляется
-сюда осознанно, одной правкой списка и приемкой; удаление, изменение владельцев и пользователей не добавляется никогда
-(решение 44: запрещено всегда). Живой Google не вызывается: сеть подменена записью вызовов."""
+"""Белый список вызовов Google (Issue #354, часть A; решение 98).
+
+Правило «для клиентов только чтение»: docs/SEO-INTEGRATIONS.md и проект решения в Issue #332, комментарий 7704259981,
+раздел 3. Тест падает, если в коде появился адрес googleapis.com, метод HTTP или имя вызова, которых нет в списке.
+Запись (ступень 2, часть B) добавляется сюда осознанно, одной правкой списка и приемкой; удаление, изменение
+владельцев и пользователей не добавляется никогда. Модулем Google считается любой файл, который называется google*,
+содержит адрес googleapis.com или импортирует echo_api.google_api или echo_api.google_oauth, а не только файл с
+«google» в имени (приемка «сломай» PR 434, F1). Живой Google не вызывается: сеть подменена записью вызовов."""
 import ast
 import inspect
 import re
@@ -42,12 +46,26 @@ ALLOWED_REQUESTS = {  # (метод, имя константы с адресом
 ALLOWED_PUBLIC_METHODS = {"gsc_sites", "ga4_properties", "ga4_streams", "gsc_totals", "ga4_totals"}
 FORBIDDEN_METHODS = {"DELETE", "PUT", "PATCH"}
 # Запрещено всегда (решение 44): удаление, изменение владельцев и пользователей; сюда же ступень 2 пока не добавлена
+# Границы слова: site_address, website_added, sites_added_at не совпадают (приемка «сломай» PR 434, F7)
+_B, _E = r"(?<![a-z0-9])", r"(?![a-z0-9])"
 FORBIDDEN_NAMES = re.compile(
-    r"sites?[._]?(delete|update|insert|add)|sitemaps?[._]?(delete|submit)|web_?resource|user_?links?|access_?bindings?"
-    r"|(add|change|update|delete|remove)_?owners?|owners?[._](add|update|delete)|(add|update|delete|remove)_?users?\b|users?[._](add|update|delete)"
-    r"|batch_?delete|properties[._]?(create|delete|update)|key_?events?[._]?(create|delete)|data_?streams?[._]?(create|delete)",
+    _B + r"sites?[._]?(delete|update|insert|add)" + _E
+    + "|" + _B + r"sitemaps?[._]?(delete|submit)" + _E
+    + r"|web_?resource|user_?links?|access_?bindings?"
+    + "|" + _B + r"(add|change|update|delete|remove)_?owners?" + _E
+    + "|" + _B + r"owners?[._](add|update|delete)" + _E
+    + "|" + _B + r"(add|update|delete|remove)_?users?" + _E
+    + "|" + _B + r"users?[._](add|update|delete)" + _E
+    + "|" + _B + r"batch_?delete" + _E
+    + "|" + _B + r"properties[._]?(create|delete|update)" + _E
+    + "|" + _B + r"key_?events?[._]?(create|delete)" + _E
+    + "|" + _B + r"data_?streams?[._]?(create|delete)" + _E,
     re.IGNORECASE,
 )
+# Части адресов записи и подтверждения сайта: ищутся в строках кода ВСЕХ модулей, не только Google (F1)
+FORBIDDEN_URL_PARTS = ("/sitemaps", "webResource", "siteVerification")
+GOOGLE_MODULES = {"echo_api.google_api", "echo_api.google_oauth"}
+NOT_HTTP_RECEIVERS = {"router", "db", "app"}  # @router.put(...) и db.delete(...) это не HTTP-вызовы
 
 
 def _sources():
@@ -73,9 +91,24 @@ def _code_strings(tree):
     return [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip]
 
 
+def _imports_google(tree):
+    """Импортирует echo_api.google_api или echo_api.google_oauth (в том числе from echo_api import google_api, as g)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name in GOOGLE_MODULES for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if base in GOOGLE_MODULES or base.split(".")[-1] in {"google_api", "google_oauth"}:
+                return True
+            if base in {"echo_api", ""} and any(a.name in {"google_api", "google_oauth"} for a in node.names):
+                return True
+    return False
+
+
 def _is_google_module(path, tree):
-    """Модуль ходит к Google или назван по нему: google_*.py и любой с адресом googleapis.com в коде."""
-    return path.name.startswith("google") or any("googleapis.com" in n.value for n in _code_strings(tree))
+    """Модуль ходит к Google, назван по нему или использует его модули (импорт google_api, google_oauth)."""
+    return (path.name.startswith("google") or _imports_google(tree)
+            or any("googleapis.com" in n.value for n in _code_strings(tree)))
 
 
 def test_scan_finds_the_google_modules():
@@ -110,9 +143,23 @@ def test_no_write_http_methods_in_google_code():
                 if kw.arg == "method" and not (literal or (isinstance(kw.value, ast.Name) and kw.value.id == "method")):
                     bad.append((path.name, node.lineno, "method= не литерал GET или POST"))
         for node in ast.walk(tree):
-            is_name = isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-            if is_name and node.attr in {"delete", "put", "patch"} and node.value.id in {"requests", "httpx", "client"}:
-                bad.append((path.name, node.lineno, node.attr))
+            if isinstance(node, ast.Attribute) and node.attr in {"delete", "put", "patch"}:
+                receiver = node.value.id if isinstance(node.value, ast.Name) else ""
+                if receiver not in NOT_HTTP_RECEIVERS:  # s = requests.Session(); s.put(...) тоже сюда (F2)
+                    bad.append((path.name, node.lineno, node.attr))
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                if any(n.split(".")[0] in {"requests", "httpx"} for n in names):
+                    bad.append((path.name, node.lineno, "import requests/httpx в модуле Google"))
+    assert not bad, bad
+
+
+def test_no_write_url_parts_in_any_module():
+    """/sitemaps, webResource, siteVerification в строках кода любого модуля: адреса записи и подтверждения (F1)."""
+    bad = []
+    for path, tree in _sources():
+        for node in _code_strings(tree):
+            bad += [(path.name, node.lineno, part) for part in FORBIDDEN_URL_PARTS if part in node.value]
     assert not bad, bad
 
 
@@ -206,6 +253,29 @@ def test_whitelist_test_catches_a_violation(tmp_path, monkeypatch):
     assert FORBIDDEN_NAMES.search("sitemaps.delete") and FORBIDDEN_NAMES.search("webResource.update")
     assert FORBIDDEN_NAMES.search("sites.delete") and FORBIDDEN_NAMES.search("add_owner")
     assert not FORBIDDEN_NAMES.search("gsc_sites") and not FORBIDDEN_NAMES.search("sitemap_hash")
+    for ok in ("site_address", "website_added", "sites_added_at", "site_updated_at", "user_added_at"):
+        assert not FORBIDDEN_NAMES.search(ok), ok  # F7: ложные срабатывания
+
+
+def test_whitelist_catches_module_with_other_name_importing_google():
+    """F1: модуль metrics_sync.py (без «google» в имени) строит PUT и DELETE из констант google_api: ловится."""
+    src = (
+        "import urllib.request\n"
+        "from echo_api import google_api as ga\n"
+        "def push(site, feed):\n"
+        "    url = ga.GSC_SITES + '/' + site + '/sitemaps/' + feed\n"
+        "    urllib.request.Request(url, method='PUT')\n"
+        "    s = make_session()\n"
+        "    s.delete(url)\n"
+    )
+    tree = ast.parse(src)
+    path = Path("metrics_sync.py")
+    assert _is_google_module(path, tree)  # импорт google_api делает модуль Google
+    assert any(any(p in n.value for p in FORBIDDEN_URL_PARTS) for n in _code_strings(tree))
+    assert any(n.value.upper() in FORBIDDEN_METHODS for n in _code_strings(tree))
+    other = ast.parse("from echo_api.google_oauth import offered\nimport requests\n")
+    assert _is_google_module(Path("x.py"), other)
+    assert not _is_google_module(Path("x.py"), ast.parse("import os\n"))
 
 
 @pytest.mark.parametrize("name", ["gsc_sites", "ga4_properties", "site_url", "valid_site_url", "gsc_totals"])

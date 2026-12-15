@@ -493,6 +493,32 @@ class YmylSpecialist(Base):
             self.r.art(meta=card(ymyl="финансы"))
             self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
 
+    def test_refusal_or_placeholder_role_does_not_count(self):
+        for line in ("Специалист: Нет.", "Специалист: отсутствует", "Специалист: пока нет", "Специалист: не требуется",
+                     "Специалист: см. выше", "Специалист: none", "Специалист: <роль>", "Специалист: [роль]",
+                     "Специалист: <роль без имени, например практикующий врач>", "Специалист: ок"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+
+    def test_list_and_bold_forms_count(self):
+        for line in ("• Специалист: врач", "1. Специалист: врач", "2) Эксперт: юрист", "**Специалист:** врач",
+                     "- **Эксперт**: юрист", "__Специалист:__ врач", "+ Специалист: врач"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), [], line)
+
+    def test_unsupported_forms_do_not_count(self):
+        for line in ("> Специалист: врач", "## Специалист: врач", "Специалисты: врач", "Специалист： врач"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+
+    def test_role_on_later_line_counts(self):
+        self.r.client("acme", BRIEF + "\nСпециалист: нет\nЭксперт: невролог\n")
+        self.r.art(meta=card(ymyl="медицина"))
+        self.assertEqual(codes(self.r.run()), [])
+
     def test_word_in_text_without_label_does_not_count(self):
         self.r.client("acme", BRIEF + "\nНаш специалист: проверяет тексты.\nКонсультации специалиста по запросу.\n")
         self.r.art(meta=card(ymyl="медицина"))

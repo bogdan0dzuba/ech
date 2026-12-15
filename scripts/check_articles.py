@@ -326,23 +326,37 @@ def brief_domain(brief: str) -> str | None:
 
 
 SPECIALIST_RE = re.compile(
-    r"(?im)^[^\S\n]*(?:[-*][^\S\n]*)?(?:специалист|эксперт)(?:[^\S\n]+клиента)?[^\S\n]*:[^\S\n]*(\S[^\n]*)$")
-NO_ROLE = {"нет", "нет данных", "не указан", "не указано", "-", "–", "—", "?", "tbd", "todo"}
+    r"(?im)^[^\S\n]*(?:(?:[-*•+–]|\d+[.)])[^\S\n]*)?(?:\*\*|__)?(?:специалист|эксперт)(?:[^\S\n]+клиента)?"
+    r"(?:\*\*|__)?[^\S\n]*:(?:\*\*|__)?[^\S\n]*(\S[^\n]*)$")
+# первое слово значения, которое говорит «роли нет»: «нет данных», «не указан», «отсутствует», «пока нет», «см. выше», «N/A»
+NO_ROLE_FIRST = {"нет", "не", "отсутствует", "отсутствуют", "пока", "неизвестно", "неизвестен", "уточняется",
+                 "см", "none", "n", "na", "tbd", "todo"}
+
+
+def is_role(role: str) -> bool:
+    """Значение строки «Специалист:» это роль, а не отказ, прочерк или заготовка из подсказки («<роль>», «[роль]»)."""
+    words = re.findall(r"[A-Za-zА-я]+", role.lower())
+    return (bool(words) and words[0] not in NO_ROLE_FIRST and not re.search(r"[<>\[\]{}]", role)
+            and re.search(r"[A-Za-zА-я]{3}", role) is not None)
+
+
+def specialist_in_dir(cdir: Path) -> str | None:
+    """Роль специалиста клиента из облачного брифа (brief*.md в папке клиента, не файлы цен) или None. Отдельного поля
+    брифа нет: клиент пишет строку `Специалист: <роль>` (или `Эксперт: <роль>`) в разделе «Опыт компании» или «Факты и
+    ограничения»; сервер пропускает ее текстом (brief.public_text экранирует только строки domain:, домен:, сайт:,
+    channels:, каналы:). Роль, не имя: ФИО в облачный бриф не попадает (решение 87). Общая функция для CI и генератора."""
+    for p in sorted(cdir.glob("brief*.md")):
+        if not p.is_file():
+            continue
+        for m in SPECIALIST_RE.finditer(p.read_text(encoding="utf-8")):
+            role = m.group(1).strip()
+            if is_role(role):
+                return role
+    return None
 
 
 def brief_specialist(c: "Client") -> str | None:
-    """Роль специалиста клиента из облачного брифа (brief*.md, не файлы цен) или None. Отдельного поля брифа нет:
-    клиент пишет строку `Специалист: <роль>` (или `Эксперт: <роль>`) в разделе «Опыт компании» или «Факты и
-    ограничения»; сервер пропускает ее текстом (brief.public_text не экранирует эту строку, как domain: и channels:).
-    Роль, не имя: ФИО в облачный бриф не попадает (решение 87)."""
-    for p in c.brief_files:
-        if not p.name.startswith("brief"):
-            continue
-        for m in SPECIALIST_RE.finditer(p.read_text(encoding="utf-8")):
-            role = m.group(1).strip().strip(".").strip()
-            if role.lower() not in NO_ROLE and re.search(r"[A-Za-zА-я]{3}", role):
-                return role
-    return None
+    return specialist_in_dir(c.dir)
 
 
 def brief_channels(brief: str) -> set:

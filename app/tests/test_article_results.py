@@ -527,22 +527,35 @@ def test_client_budget_is_capped_by_run_hard_stop(web, db, genv, ggw, papi, monk
 
 
 def test_run_serves_longest_waiting_clients_first(web, db, genv, ggw, papi, monkeypatch):  # noqa: F811
-    """Прогон, упершийся в срок, не обслуживает каждый день одних и тех же: первыми клиенты без попыток, затем у кого
-    последняя попытка давнее."""
+    """Очередь сдвигается: первыми клиенты без попыток, затем те, у кого самая ПОЗДНЯЯ попытка Google давнее. Самая
+    ранняя не годится: отрезок пишется один раз и она не растет; строки Яндекса в счет не идут."""
     import uuid
 
     from test_publisher import make_client
 
     from echo_api import models as m
     cid = world(web, db, ggw)
-    published(db, cid, "a", TODAY - timedelta(days=20))
-    collect(cid, ggw, papi)  # у первого клиента есть записи и попытка сбора
-    other = make_client(db, slug="other", site="https://other.ru")
+    pid_a = published(db, cid, "a", TODAY - timedelta(days=20))
+    b = make_client(db, slug="b", site="https://b.ru")
+    pid_b = published(db, b, "b", TODAY - timedelta(days=20), url="https://b.ru/b/")
+    c = make_client(db, slug="c", site="https://c.ru")  # без записей
     src = db.scalar(select(Connection).where(Connection.client_id == cid, Connection.provider == "google"))
-    db.add(Connection(**{c.key: getattr(src, c.key) for c in m.Connection.__table__.columns
-                         if c.key not in ("id", "client_id")}, id=uuid.uuid4(), client_id=other))
+    for other in (b, c):
+        db.add(Connection(**{col.key: getattr(src, col.key) for col in m.Connection.__table__.columns
+                             if col.key not in ("id", "client_id")}, id=uuid.uuid4(), client_id=other))
+    t0 = now()
+
+    def row(client, pid, span, days_ago, source="google_search"):
+        db.add(ArticleResult(publication_id=pid, source=source, span=span, client_id=client, subject=SITE,
+                             status="error", error="error", fetched_at=t0, attempted_at=t0 - timedelta(days=days_ago)))
+
+    # A: самая ранняя попытка 30 дней назад, но недавно собирался (2 дня назад); B: одна попытка 10 дней назад
+    row(cid, pid_a, "after7", 30)
+    row(cid, pid_a, "before7", 2)
+    row(b, pid_b, "after7", 10)
+    row(b, pid_b, "index", 0, source="yandex_index")  # сегодняшняя запись Яндекса очередь Google не сдвигает
     db.commit()
     order = []
     monkeypatch.setattr(ar, "collect_one", lambda f, client_id, *a, **k: order.append(client_id) or Counter())
     ar.run(session_factory(), ggw, papi)
-    assert order == [other, cid]  # без записей первым, давно собиравшийся после
+    assert order == [c, b, cid]  # без записей; давнее всех B; недавно собиравшийся A в конце (по минимуму было бы A, B)

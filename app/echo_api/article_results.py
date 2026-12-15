@@ -288,10 +288,11 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
         lock.commit()
         try:
             with factory() as db:
-                # давно не собиравшиеся первыми: по последней попытке сбора результатов, клиенты без записей первыми,
-                # чтобы прогон, упершийся в срок, начал следующий с тех, до кого не дошел
-                last = (select(ArticleResult.client_id, func.min(ArticleResult.attempted_at).label("last"))
-                        .group_by(ArticleResult.client_id).subquery())
+                # давно не собиравшиеся первыми: по самой ПОЗДНЕЙ попытке сбора Google (отрезок пишется один раз, поэтому
+                # самая ранняя не растет и очередь стояла бы на месте), клиенты без записей первыми: прогон, упершийся
+                # в срок, начнет следующий с тех, до кого не дошел
+                last = (select(ArticleResult.client_id, func.max(ArticleResult.attempted_at).label("last"))
+                        .where(ArticleResult.source == SOURCE_GOOGLE).group_by(ArticleResult.client_id).subquery())
                 ids = list(db.scalars(
                     select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)
                     .where(Connection.provider == conns.GOOGLE, Connection.status == "active")

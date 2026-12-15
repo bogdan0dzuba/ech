@@ -52,11 +52,12 @@ export default function Home() {
   const sum = summary(conn);
   const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;
   const unknown = steps.filter((s) => s.state === "unknown").length;
+  const skippedSteps = steps.filter((s) => s.state === "skipped").length;
   return (
     <>
       <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены."}
+        sub={`${left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены."}${skippedSteps > 0 ? ` Пропущено: ${skippedSteps}, подключить можно позже.` : ""}`}
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="steps-h">

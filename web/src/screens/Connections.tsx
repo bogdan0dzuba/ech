@@ -11,8 +11,9 @@ import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
-function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> {
+function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
   const [state, setState] = useState<Loadable<T>>({ status: "loading" });
+  const [n, setN] = useState(0);
   const alive = useRef(true);
   const fn = useRef(load);
   fn.current = load;
@@ -28,8 +29,9 @@ function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> {
       (data) => alive.current && setState({ status: "ready", data }),
       () => alive.current && setState({ status: "failed" }),
     );
-  }, [enabled]);
-  return state;
+  }, [enabled, n]);
+  // Повтор после сбоя: снова «загружаем», затем ответ или снова «нет данных».
+  return { ...state, retry: () => (setState({ status: "loading" }), setN((x) => x + 1)) } as Loadable<T> & { retry: () => void };
 }
 
 /** Куда ведет основная кнопка карточки: сервис открывается напрямую, без прохода по остальным. */
@@ -118,6 +120,7 @@ export function Connections() {
         metrika_counter_id: id === "metrika" ? null : me.site.metrika_counter_id,
         webmaster_host_id: id === "webmaster" ? null : me.site.webmaster_host_id,
       });
+      setSkipped(me.client.id, id, false); // клиент отключил сам: устаревшая пометка «пропущено» не нужна
       await refresh();
       setConfirming(null);
       toast(id === "metrika" ? "Счетчик отключен" : "Сайт Вебмастера отключен");
@@ -167,6 +170,7 @@ export function Connections() {
             v={v}
             confirming={confirming === v.id}
             busy={busy === v.id}
+            onRetry={v.id === "access" && wordpress.status === "failed" ? wordpress.retry : v.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
             siteFormOpen={siteFormFor === v.id}
             onOpenSiteForm={() => setSiteFormFor(v.id)}
             onSiteSaved={() => {
@@ -194,6 +198,7 @@ function ServiceCard({
   v,
   confirming,
   busy,
+  onRetry,
   siteFormOpen,
   onOpenSiteForm,
   onSiteSaved,
@@ -205,6 +210,7 @@ function ServiceCard({
   v: ServiceView;
   confirming: boolean;
   busy: boolean;
+  onRetry?: () => void;
   siteFormOpen: boolean;
   onOpenSiteForm: () => void;
   onSiteSaved: () => void;
@@ -230,7 +236,11 @@ function ServiceCard({
         </div>
         <Badge tone={label.tone}>{label.label}</Badge>
       </div>
-      {v.note && <p className="small">{v.note}</p>}
+      {v.note && (
+        <p className="small" style={{ overflowWrap: "anywhere" }}>
+          {v.note}
+        </p>
+      )}
       {v.needsSite && !isSkipped && siteFormOpen && <QuickSite autoFocus onSaved={onSiteSaved} />}
       <div className="row">
         {v.needsSite ? (
@@ -249,6 +259,11 @@ function ServiceCard({
           <Link className="btn" to={TARGET.site}>
             Указать сайт
           </Link>
+        )}
+        {onRetry && (
+          <button className="btn" onClick={onRetry}>
+            Повторить
+          </button>
         )}
         {canSkip && (
           <button className="btn ghost" data-act="skip" onClick={() => onSkip(true)}>

@@ -254,4 +254,35 @@ describe("экран «Подключения»", () => {
     expect(within(card("metrika")).queryByRole("button", { name: "Подключить Яндекс" })).toBeNull();
     expect(within(card("metrika")).getByRole("link", { name: "Исправить" })).toBeTruthy();
   });
+
+  it("отключение само снимает устаревшую пометку «пропущено» (счетчик выбрали в другом браузере)", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["metrika"]');
+    await show({ ...baseMe, site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    const m = within(card("metrika"));
+    await userEvent.click(m.getByRole("button", { name: "Отключить" }));
+    await userEvent.click(m.getByRole("button", { name: "Да, отключить" }));
+    await waitFor(() => expect(m.getByText("В процессе")).toBeTruthy());
+    expect(m.queryByText("Пропущено")).toBeNull();
+    expect(window.localStorage.getItem("echo.connections.skipped.v1:c1")).toBe("[]");
+  });
+
+  it("сбой ответа о доступе WordPress: «нет данных» и кнопка «Повторить», повтор запрашивает снова", async () => {
+    const getWordPressAccess = vi.fn().mockRejectedValueOnce(new Error("500")).mockResolvedValue({ status: "connected" });
+    await show({ ...baseMe, site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getWordPressAccess });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    await waitFor(() => expect(within(card("access")).getByText("Нет данных")).toBeTruthy());
+    await userEvent.click(within(card("access")).getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(within(card("access")).getByText("Подключено")).toBeTruthy());
+    expect(getWordPressAccess).toHaveBeenCalledTimes(2);
+    expect(within(card("access")).queryByRole("button", { name: "Повторить" })).toBeNull();
+  });
+
+  it("сбой ответа о блоге: тоже есть «Повторить»", async () => {
+    const getBlog = vi.fn().mockRejectedValueOnce(new Error("500")).mockResolvedValue({ configured: false, state: "not_configured", host: null });
+    await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getBlog });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    await userEvent.click(await within(card("blog")).findByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(within(card("blog")).getByText("Не подключено")).toBeTruthy());
+  });
 });

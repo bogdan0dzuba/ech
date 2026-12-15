@@ -10,6 +10,9 @@
   по Москве. Публикатор берет согласованную статью, когда дата наступила (`publish_after <= now`) и предел позволяет.
 - `status: draft` не импортируется. Если такая статья уже в базе и публикация не начата, согласование снимается
   (`content.withdraw_article`): в main этой версии больше нет. Начатая публикация не трогается (отказ, решает человек).
+  Статья при этом получает признак `withdrawn_at`: согласовать и опубликовать ее нельзя, даже если хеш прежний; признак
+  снимает только следующий импорт ее файла без `status: draft` (в том числе с теми же байтами, итог `readmitted`),
+  согласование после него нужно новое (решение 84).
   Удаление файла из main импорт не видит: снять статью можно статусом draft, отказом в кабинете или паузой клиента.
 - Файлы только своего клиента: путь обязан лежать в `content/<имя>`, имя совпадает со slug клиента в базе; ссылки
   (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
@@ -240,7 +243,7 @@ def check_provenance(path: Path, merge_sha: str, main_ref: str = "origin/main") 
 @dataclass(frozen=True)
 class FileReport:
     path: str
-    status: str   # created, updated, unchanged, refused, withdrawn, skipped, error
+    status: str   # created, updated, readmitted, unchanged, refused, withdrawn, skipped, error
     reason: str = ""
     slug: str = ""
 

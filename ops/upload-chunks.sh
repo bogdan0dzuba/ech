@@ -15,9 +15,9 @@ chunk=${CHUNK_BYTES:-2097152}
 tries=${CHUNK_TRIES:-6}
 chunk_timeout=${CHUNK_TIMEOUT:-240}
 
-# При несовпадении хэша каталог удаляется целиком, поэтому по умолчанию допустим только каталог кусков релиза (без «..», без «/»).
-# UPLOAD_DIR_RE переопределяют только тесты.
-dir_re=${UPLOAD_DIR_RE:-'^/opt/echo/releases/[0-9a-f]{40}\.up-[0-9a-f]{12}$'}
+# При несовпадении хэша каталог удаляется целиком, поэтому по умолчанию допустим только каталог кусков релиза или статей ech-content
+# (content-deliver.yml, Issue 348), без «..», без «/». UPLOAD_DIR_RE переопределяют только тесты.
+dir_re=${UPLOAD_DIR_RE:-'^/opt/echo/(releases|content-ext)/[0-9a-f]{40}\.up-[0-9a-f]{12}$'}
 [[ "$rdir" =~ $dir_re ]] || { echo "upload-chunks: недопустимый каталог" >&2; exit 2; }
 [[ -f "$file" ]] || { echo "upload-chunks: нет файла $file" >&2; exit 2; }
 

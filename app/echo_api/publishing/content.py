@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
 
+from . import restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, channel_key, render_variant, sha256_text
 
@@ -64,7 +65,7 @@ class ImportedArticle:
     title: str
     html: str            # HTML статьи, одинаковый для людей и роботов
     content_sha256: str  # sha256 файла статьи в main
-    merge_sha: str       # коммит main, из которого импортировали
+    merge_sha: str       # коммит main, из которого импортировали (ech или ech-content, решение 83)
     brief_sha: str = ""
     pr_number: int | None = None
     meta_description: str = ""  # description из front matter (до 300 символов); часть файла, значит часть content_sha256
@@ -94,7 +95,7 @@ class ImportedArticle:
 
 @dataclass(frozen=True)
 class ImportResult:
-    status: str          # created, unchanged, updated, refused
+    status: str          # created, unchanged, updated, readmitted, refused, withdrawn, skipped
     article_id: uuid.UUID | None = None
     reason: str = ""
     refused_channels: tuple[str, ...] = ()
@@ -109,6 +110,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     в in_review и сбрасывает согласование статьи и всех вариантов; статья в publishing, unknown или published новый
     хеш не принимает. Вариант с новым хешем сбрасывает только себя и не принимается, если его канал уже начат."""
     lock_client(db, client_id)
+    # блокировка строки запрета до правок строк: тот же порядок, что у включения запрета (запрет, затем строки)
+    restore_guard.new_rows_need_check(db)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
     if art is None:
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
@@ -122,7 +125,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         db.add(Publication(client_id=client_id, article_id=art.id, channel="site", mode="auto",
                            idempotency_key=channel_key(client_id, art.id, "site"), status="pending",
                            attempts=0, auto_retries_from_unknown=0, last_reason="", needs_human=False,
-                           alert_pending=False, created_at=now, updated_at=now))
+                           alert_pending=False, restore_check=restore_guard.new_rows_need_check(db),
+                           created_at=now, updated_at=now))
         audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
         refused = _sync_variants(db, client_id, art, item, now, article_changed=False)
@@ -142,17 +146,28 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after = item.publish_after
         art.status, art.updated_at = "in_review", now
+    readmitted = art.withdrawn_at is not None
+    if readmitted:  # новый подтвержденный импорт (в том числе тех же байтов) возвращает право на согласование
+        art.withdrawn_at, art.updated_at = None, now
+        audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
+              merge_sha=item.merge_sha)
     refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
-    return ImportResult("unchanged" if not refused else "refused", art.id,
-                        "variant_started" if refused else "", refused)
+    if refused:  # вариант в начатом канале не принят: нужен человек, код выхода 3, как и без снятия
+        return ImportResult("refused", art.id, "variant_started", refused)
+    if readmitted:
+        return ImportResult("readmitted", art.id, "withdrawn")
+    return ImportResult("unchanged", art.id)
 
 
 def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> ImportResult:
     """В main у статьи `status: draft`: прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
-    не начата, согласование статьи и ее вариантов снимается (статья в in_review, событие в журнале), так что публикатор ее
-    не берет. Начатую публикацию не трогаем: отказ с причиной, дальше решает человек. Нет строки: ничего."""
+    не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
+    in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
+    (`approve_article`, `approve_variant`) и взять в публикацию (захват), даже если хеш содержимого прежний: право
+    возвращает только новый подтвержденный импорт (`import_article`), в том числе тех же байтов (решение 84).
+    Начатую публикацию не трогаем: отказ с причиной, дальше решает человек. Нет строки: ничего."""
     lock_client(db, client_id)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == slug))
     if art is None:
@@ -162,15 +177,18 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime) -> Imp
         return ImportResult("refused", art.id, "draft_article_%s" % site.status)
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
                 if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
-    if art.approved_sha256 is None and art.status != "approved" and not variants:
+    if art.withdrawn_at is not None and art.approved_sha256 is None and art.status != "approved" and not variants:
         return ImportResult("skipped", art.id, "draft")
+    was_approved = art.approved_sha256 is not None or art.status == "approved"
+    art.withdrawn_at = art.withdrawn_at or now
     art.approved_sha256, art.approved_at, art.approved_by = None, None, None
     if art.status == "approved":
         art.status = "in_review"
     art.updated_at = now
     for v in variants:
         v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
-    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main")
+    audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason="draft_in_main",
+          was_approved=was_approved)
     return ImportResult("withdrawn", art.id, "draft")
 
 
@@ -211,6 +229,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
                            mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
+                           restore_check=channel not in MANUAL_CHANNELS and restore_guard.new_rows_need_check(db),
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
     return tuple(sorted(refused))
@@ -220,12 +239,14 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
 
 def approve_article(db: Session, client_id, article_id, expected_sha256: str, *, user_id, role: str,
                     now: datetime) -> bool:
-    """Согласует ровно ту версию, которую видел человек: expected_sha256 должен совпасть с текущим хешем."""
+    """Согласует ровно ту версию, которую видел человек: expected_sha256 должен совпасть с текущим хешем. Снятую статью
+    (`withdrawn_at`) не согласует, пока ее не вернет новый импорт (решение 84)."""
     lock_client(db, client_id)
     done = db.execute(
         update(Article)
         .where(Article.id == article_id, Article.client_id == client_id,
-               Article.content_sha256 == expected_sha256, Article.status.in_(("in_review", "revision_requested")))
+               Article.content_sha256 == expected_sha256, Article.status.in_(("in_review", "revision_requested")),
+               Article.withdrawn_at.is_(None))
         .values(approved_sha256=Article.content_sha256, approved_at=now, approved_by=user_id, status="approved",
                 updated_at=now)
     ).rowcount
@@ -272,6 +293,9 @@ def reject_article(db: Session, client_id, article_id, comment: str, *, user_id,
 def approve_variant(db: Session, client_id, article_id, channel: str, expected_sha256: str, *, user_id, role: str,
                     now: datetime) -> bool:
     lock_client(db, client_id)
+    withdrawn = db.scalar(select(Article.withdrawn_at).where(Article.id == article_id, Article.client_id == client_id))
+    if withdrawn is not None:  # снятая статья: варианты тоже не согласуются до нового импорта (решение 84)
+        return False
     done = db.execute(
         update(ArticleVariant)
         .where(ArticleVariant.article_id == article_id, ArticleVariant.client_id == client_id,

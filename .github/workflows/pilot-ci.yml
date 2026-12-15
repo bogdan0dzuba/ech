@@ -1,0 +1,22 @@
+name: Пилот статей, тесты учета цены
+
+# Тесты pilot/run_pilot.py (A-COST-01): цена по этапам и попыткам, неизвестный usage = «нет данных». Без сети и ключей.
+on:
+  pull_request:
+    paths:
+      - 'pilot/**'
+      - '.github/workflows/pilot-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Тесты
+        run: python3 -I -m unittest discover -s pilot -p 'test_run_pilot.py' -v

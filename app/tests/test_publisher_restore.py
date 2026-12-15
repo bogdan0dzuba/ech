@@ -1,0 +1,548 @@
+"""Публикатор после восстановления базы (Issue #373, A-DR-01 отчета аудита Astra, решение 86).
+
+Сценарий Т4 отчета: копия базы снята, когда статья была pending; после копии площадка приняла пост; база
+восстановлена из копии. Без защиты публикатор выпускал второй пост (`posts 2 keys 1 reconciles 0`). Здесь Т4 дважды:
+имитацией в той же базе (строки возвращаются к копии, опознание базы как у копии из другой базы) и настоящим
+pg_dump/pg_restore в новую базу (если клиент pg_dump не старше сервера и роль может создавать базы).
+Площадка поддельная (test_publisher), данные синтетические.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import sessionmaker
+from test_publisher import (
+    SECRET,
+    T0,
+    Alerts,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    imp,
+    make_client,
+    make_user,
+    new_article,
+    pub,
+    publisher,
+    variant,
+)
+
+from echo_api.models import AuditLog, Publication, PublisherGuard
+from echo_api.publishing import __main__ as cli
+from echo_api.publishing import content as c
+from echo_api.publishing import publisher as pubmod
+from echo_api.publishing import restore_guard as rg
+from echo_api.publishing.publisher import MAX_RECONCILE_ERRORS, Publisher
+
+
+def guard(db) -> PublisherGuard:
+    db.expire_all()
+    return db.get(PublisherGuard, 1)
+
+
+def snapshot(db) -> dict:
+    """«Копия базы» для имитации: строки публикаций и опознания как в pg_dump."""
+    return {t: [dict(r) for r in db.execute(text("SELECT * FROM %s" % t)).mappings()]
+            for t in ("publication", "publisher_guard")}
+
+
+def restore(db, snap: dict, identity: str = "copy-of-another-db:1") -> None:
+    """Вернуть строки к копии. identity: опознание, которое лежит в копии (база, где ее сняли). Восстановление по
+    BACKUP.md идет в новую базу, поэтому оно всегда отличается от опознания текущей базы."""
+    for t in ("publication", "publisher_guard"):
+        db.execute(text("DELETE FROM %s" % t))
+        for row in snap[t]:
+            cols = ", ".join(row)
+            db.execute(text("INSERT INTO %s (%s) VALUES (%s)" % (t, cols, ", ".join(":" + k for k in row))), row)
+    db.execute(text("UPDATE publisher_guard SET db_identity = :i"), {"i": identity})
+    db.commit()
+
+
+class Counts:
+    def __init__(self):
+        self.counts = {}
+
+    def add(self, name, n=1):
+        self.counts[name] = self.counts.get(name, 0) + n
+
+
+def site(plat, **kw):
+    return Source(site=FakeChannel(plat, **kw))
+
+
+# ---------- Т4 ----------
+
+def test_t4_restored_pending_is_reconciled_not_republished(db):
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=1))
+    publisher(site(plat), clock, alerts).run_once()  # обычный запуск до копии: время запуска попадает в копию
+    aid = new_article(db, cid)
+    snap = snapshot(db)  # копия: статья согласована, строка pending
+    clock.advance(hours=1)
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 1 and pub(db, aid).status == "published"
+
+    restore(db, snap)  # авария, восстановление копии: строка снова pending без истории попытки
+    assert pub(db, aid).status == "pending" and not pub(db, aid).restore_check
+    clock.advance(hours=25)
+    ch = FakeChannel(plat)
+    report = publisher(Source(site=ch), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert plat.count() == 1 and plat.calls == 1, "повтор Т4 должен дать один пост"
+    assert ch.reconciles == 1 and report.counts["restore_found"] == 1 and report.counts["restore_hold"] == 1
+    assert p.status == "published" and p.last_reason == "restore_found" and not p.restore_check
+    assert p.external_id == "1" and p.url == "https://kuhni.ru/kak-vybrat/"
+    g = guard(db)
+    assert g.hold_since == clock() and g.hold_reason == "db_identity_changed"
+    assert g.window_from == T0 - timedelta(hours=1), "окно начинается с последнего запуска, записанного в копии"
+    assert g.db_identity == rg.db_identity(db) and not g.alert_pending
+    assert any("отправка запрещена" in a for a in alerts) and any("сверка нашла пост" in a for a in alerts)
+
+    # запрет держится до решения человека; после снятия второго поста тоже нет
+    clock.advance(hours=1)
+    publisher(site(plat), clock, alerts).run_once()
+    assert guard(db).hold_since is not None
+    assert rg.release(db, clock(), user_id=None, note="посты за окно сверены вручную", confirmed=True)
+    db.commit()
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 1 and plat.calls == 1
+
+
+def test_lock_lost_during_restore_reconcile_stops_further_requests(db, monkeypatch):
+    """Стык PR 312 и решения 86: блокировка запуска пропала после первой сверки окна, вторая строка не сверяется."""
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=1))
+    publisher(site(plat), clock, alerts).run_once()
+    a1 = new_article(db, cid, slug="pervaya")
+    a2 = new_article(db, cid, slug="vtoraya")
+    snap = snapshot(db)
+    clock.advance(hours=1)
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 2
+    restore(db, snap)
+    clock.advance(hours=25)
+    ch = FakeChannel(plat)
+    monkeypatch.setattr(pubmod, "_run_lock_held", lambda conn: ch.reconciles == 0)  # пропала после первой сверки
+    report = publisher(Source(site=ch), clock, alerts).run_once()
+    assert ch.reconciles == 1 and report.counts.get("run_lock_lost") == 1
+    assert plat.count() == 2 and plat.calls == 2, "второго поста нет"
+    rows = sorted([pub(db, a1).restore_check, pub(db, a2).restore_check])
+    assert rows == [False, True], "одна строка сверена, вторая ждет следующего запуска"
+
+
+def _dump_tools():
+    """pg_dump и pg_restore не старше сервера и право CREATEDB у роли тестов; иначе тест пропускается."""
+    url = os.environ.get("DATABASE_URL", "").replace("postgresql+psycopg://", "postgresql://")
+    if not url or not shutil.which("pg_dump") or not shutil.which("pg_restore"):
+        return None
+    out = subprocess.run(["pg_dump", "--version"], capture_output=True, text=True).stdout
+    try:
+        client_major = int(out.split()[-1].split(".")[0])
+    except (IndexError, ValueError):
+        return None
+    return url, client_major
+
+
+def test_t4_with_real_pg_dump_and_restore_into_new_database(db):
+    tools = _dump_tools()
+    if tools is None:
+        pytest.skip("нет pg_dump/pg_restore")
+    url, client_major = tools
+    server_major = int(db.execute(text("SHOW server_version_num")).scalar()) // 10000
+    can_create = db.execute(text("SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user")).scalar()
+    if client_major < server_major or not can_create:
+        pytest.skip("pg_dump %d старше сервера %d нет или роль не создает базы" % (client_major, server_major))
+
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=1))
+    publisher(site(plat), clock, alerts).run_once()
+    aid = new_article(db, cid)
+    dump = "/tmp/echo-t4-%s.dump" % uuid.uuid4().hex
+    name = "echo_t4_%s" % uuid.uuid4().hex[:12]
+    subprocess.run(["pg_dump", "-Fc", "-f", dump, "--dbname", url], check=True)
+    try:
+        clock.advance(hours=1)
+        publisher(site(plat), clock, alerts).run_once()
+        assert plat.count() == 1
+        db.execute(text("COMMIT"))
+        db.connection().connection.driver_connection.autocommit = True
+        db.execute(text('CREATE DATABASE "%s"' % name))
+        db.connection().connection.driver_connection.autocommit = False
+        base, _, _ = url.rpartition("/")
+        subprocess.run(["pg_restore", "--no-owner", "--exit-on-error", "--dbname", "%s/%s" % (base, name), dump],
+                       check=True)
+        engine = create_engine("%s/%s" % (base.replace("postgresql://", "postgresql+psycopg://"), name))
+        try:
+            factory = sessionmaker(bind=engine, expire_on_commit=False)
+            clock.advance(hours=25)
+            ch = FakeChannel(plat)
+            report = Publisher(factory, Source(site=ch), alerts, secret=SECRET, clock=clock).run_once()
+            with factory() as rdb:
+                p = rdb.scalar(select(Publication).where(Publication.article_id == aid))
+                g = rdb.get(PublisherGuard, 1)
+                assert p.status == "published" and p.last_reason == "restore_found"
+                assert g.hold_reason == "db_identity_changed" and g.hold_since is not None
+            assert plat.count() == 1 and plat.calls == 1 and ch.reconciles == 1, "повтор Т4 должен дать один пост"
+            assert report.counts["restore_found"] == 1
+        finally:
+            engine.dispose()
+    finally:
+        os.unlink(dump)
+        db.rollback()
+        db.connection().connection.driver_connection.autocommit = True
+        db.execute(text('DROP DATABASE IF EXISTS "%s" WITH (FORCE)' % name))
+        db.connection().connection.driver_connection.autocommit = False
+
+
+def test_without_guard_the_same_restore_would_post_twice(db):
+    """Контроль: опознание совпало (база та же) и запрет не включен: сверки нет, это и есть разрыв A-DR-01.
+    Поэтому процедура BACKUP.md для восстановления без смены базы велит включить запрет вручную (restore-hold)."""
+    cid = make_client(db)
+    plat = Platform()
+    clock = FakeClock()
+    aid = new_article(db, cid)
+    snap = snapshot(db)
+    publisher(site(plat), clock).run_once()
+    restore(db, snap, identity=rg.db_identity(db))
+    clock.advance(hours=25)
+    publisher(site(plat), clock).run_once()
+    assert plat.count() == 2 and pub(db, aid).status == "published"
+
+
+def test_manual_hold_closes_in_place_restore(db, capsys):
+    cid = make_client(db)
+    plat = Platform()
+    clock = FakeClock()
+    aid = new_article(db, cid)
+    snap = snapshot(db)
+    publisher(site(plat), clock).run_once()
+    restore(db, snap, identity=rg.db_identity(db))
+    clock.advance(hours=25)
+    assert cli.main(["restore-hold", "--since", (T0 - timedelta(minutes=5)).isoformat()]) == 0
+    assert "restore_hold yes marked 1" in capsys.readouterr().out
+    publisher(site(plat), clock).run_once()
+    assert plat.count() == 1 and pub(db, aid).status == "published" and guard(db).hold_reason == "manual"
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "restore_hold yes reason=manual" in out and "restore_check 0" in out
+
+
+# ---------- запрет и пометки ----------
+
+def test_identity_change_holds_marks_queue_and_sends_nothing(db):
+    cid = make_client(db)
+    a1 = new_article(db, cid, slug="a1")
+    a2 = new_article(db, cid, slug="a2")
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1', last_run_at = :t"), {"t": T0 - timedelta(hours=3)})
+    db.commit()
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock()
+    rep = publisher(site(plat), clock, alerts).run_once()
+    # сверка рано (окно моложе 10 минут нет: окно с T0-3ч), обе не найдены: пометка снята, но отправки нет
+    assert rep.counts["restore_not_found"] == 2 and plat.calls == 0 and rep.counts["claimed"] == 0
+    assert pub(db, a1).status == "pending" and not pub(db, a1).restore_check
+    assert [a for a in alerts if "отправка запрещена" in a] and len(alerts) == 1
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.calls == 0 and len(alerts) == 1, "оповещение о запрете один раз"
+    rows = db.scalars(select(AuditLog.action).where(AuditLog.action == "publication_restore_check")).all()
+    assert rows == ["publication_restore_check"]
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 2 and pub(db, a2).status == "published"
+
+
+def test_missing_guard_row_holds(db):
+    cid = make_client(db)
+    new_article(db, cid)
+    db.execute(text("DELETE FROM publisher_guard"))
+    db.commit()
+    plat = Platform()
+    clock = FakeClock()
+    rep = publisher(site(plat), clock).run_once()
+    g = guard(db)
+    assert g.hold_reason == "guard_missing" and g.window_from == T0 - rg.FALLBACK_WINDOW
+    assert plat.calls == 0 and rep.counts["restore_hold"] == 1
+
+
+def test_restored_publishing_row_goes_unknown_and_reconciles(db):
+    """Строка publishing в копии (вызов шел в момент копии): старая отметка живости, обычный разбор зависших."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat = Platform()
+    clock = FakeClock()
+    plat.add(pub(db, aid).idempotency_key)  # пост вышел
+    db.execute(text("UPDATE publication SET status = 'publishing', attempt_id = gen_random_uuid(), "
+                    "attempt_started_at = :t, heartbeat_at = :t"), {"t": T0 - timedelta(hours=2)})
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1'"))
+    db.commit()
+    publisher(site(plat), clock).run_once()
+    assert pub(db, aid).status == "unknown"
+    clock.advance(minutes=11)
+    publisher(site(plat), clock).run_once()
+    assert pub(db, aid).status == "published" and plat.count() == 1 and plat.calls == 0
+
+
+@pytest.mark.parametrize("case", ["no_auto", "ambiguous", "target"])
+def test_unreliable_reconcile_goes_to_human_and_never_posts(db, case):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    if case == "target":
+        db.execute(text("UPDATE publication SET target = 'old.kuhni.ru'"))
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1', last_run_at = :t"), {"t": T0 - timedelta(hours=1)})
+    db.commit()
+    plat = Platform()
+    if case == "ambiguous":
+        plat.similar = True
+    ch = FakeChannel(plat, auto=(case != "no_auto"))
+    clock = FakeClock()
+    rep = publisher(Source(site=ch), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and p.maybe_posted and not p.restore_check
+    assert p.last_reason.startswith("restore_window") and rep.counts["restore_needs_human"] == 1
+    assert ch.reconciles == (1 if case == "ambiguous" else 0)
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    clock.advance(hours=2)
+    publisher(Source(site=ch), clock).run_once()
+    assert plat.calls == 0 and pub(db, aid).status == "unknown", "без решения человека не публикуется"
+    uid = make_user(db)
+    assert c.resolve_unknown(db, cid, p.id, "failed", user_id=uid, role="admin", now=clock())
+
+
+def test_reconcile_errors_back_off_then_human(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1', last_run_at = :t"), {"t": T0 - timedelta(hours=1)})
+    db.commit()
+    plat = Platform()
+    plat.reconcile_error = True
+    clock = FakeClock()
+    for _ in range(MAX_RECONCILE_ERRORS - 1):
+        publisher(site(plat), clock).run_once()
+        p = pub(db, aid)
+        assert p.status == "pending" and p.restore_check and p.last_reason.startswith("restore_reconcile")
+        clock.advance(minutes=31)
+    publisher(site(plat), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and "reconcile_failing" in p.last_reason and plat.calls == 0
+
+
+def test_too_early_reconcile_waits(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(minutes=2))
+    db.commit()
+    plat = Platform()
+    rep = publisher(site(plat), clock).run_once()
+    p = pub(db, aid)
+    assert rep.counts["restore_reconcile_too_early"] == 1 and p.restore_check
+    assert p.reconcile_after == clock() + timedelta(minutes=9)
+    clock.advance(minutes=9)
+    publisher(site(plat), clock).run_once()
+    assert not pub(db, aid).restore_check and plat.calls == 0
+
+
+def test_release_keeps_unchecked_rows_out_of_claims(db):
+    """Снятие запрета не снимает пометки: строка без итога сверки не захватывается, сначала сверка, потом отправка."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    assert pub(db, aid).restore_check
+    plat = Platform()
+    ch = FakeChannel(plat)
+    pb = publisher(Source(site=ch), clock)
+    rep = Counts()
+    assert pb.claim(cid, {"site": ch}, rep) is None and ch.reconciles == 0
+    pb.run_once()
+    assert ch.reconciles == 1 and plat.count() == 1 and pub(db, aid).status == "published"
+
+
+def test_failed_rows_marked_and_checked_after_human_retry(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE publication SET status = 'failed', last_reason = 'Rejected: 401'"))
+    db.commit()
+    plat = Platform()
+    plat.add(pub(db, aid).idempotency_key)  # после копии человек повторил, пост вышел; база это потеряла
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=3))
+    db.commit()
+    assert pub(db, aid).restore_check
+    uid = make_user(db)
+    assert c.retry_failed(db, cid, pub(db, aid).id, user_id=uid, role="admin", now=clock())
+    db.commit()
+    assert rg.release(db, clock(), user_id=uid, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    publisher(site(plat), clock).run_once()
+    assert plat.count() == 1 and plat.calls == 0 and pub(db, aid).status == "published"
+
+
+def test_manual_rows_untouched_and_import_during_hold_marks_new_rows(db):
+    cid = make_client(db)
+    r = imp(db, cid, slug="a1", variants=[variant("vk")])
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    db.commit()
+    assert pub(db, r.article_id).restore_check and not pub(db, r.article_id, "vk").restore_check  # vk ручной
+    r2 = imp(db, cid, slug="a2", variants=[variant("tg")])
+    assert pub(db, r2.article_id).restore_check and pub(db, r2.article_id, "tg").restore_check
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    r3 = imp(db, cid, slug="a3")
+    assert not pub(db, r3.article_id).restore_check
+
+
+def test_hold_blocks_claim_inside_transaction(db):
+    cid = make_client(db)
+    new_article(db, cid)
+    plat = Platform()
+    ch = FakeChannel(plat)
+    clock = FakeClock()
+    pb = publisher(Source(site=ch), clock)
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    db.execute(text("UPDATE publication SET restore_check = false"))  # даже без пометки строк
+    db.commit()
+
+    rep = Counts()
+    assert pb.claim(cid, {"site": ch}, rep) is None and rep.counts == {"restore_hold_claim": 1}
+
+
+def test_release_rules(db):
+    clock = FakeClock()
+    with pytest.raises(rg.GuardError):
+        rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=False)
+    with pytest.raises(rg.GuardError):
+        rg.release(db, clock(), user_id=None, note="ок", confirmed=True)
+    assert not rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)  # запрета нет
+    with pytest.raises(rg.GuardError):
+        rg.hold(db, clock(), window_from=clock() + timedelta(minutes=1))
+    with pytest.raises(rg.GuardError):
+        rg.hold(db, clock(), window_from=clock().replace(tzinfo=None))
+    db.rollback()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=2))
+    rg.hold(db, clock() + timedelta(minutes=5), window_from=clock() - timedelta(hours=5))
+    g = guard(db)
+    assert g.window_from == clock() - timedelta(hours=5) and g.hold_since == clock(), "окно только расширяется"
+    assert cli.main(["restore-hold", "--since", "вчера"]) == 2
+
+
+# ---------- админка ----------
+
+def test_admin_routes(db, web, gw, monkeypatch):
+    from helpers import ORIGIN, sign_in
+
+    from echo_api.admin_routes import guarded
+    from echo_api.main import app
+    from echo_api.models import PlatformAuditLog
+
+    assert not [p for p in guarded(app) if "/publisher" in p]
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    h = {"Origin": ORIGIN}
+    r = web.get("/api/admin/publisher/guard", headers=h)
+    assert r.status_code == 200 and r.json()["held"] is False
+    r = web.post("/api/admin/publisher/guard/release", json={"note": "проверено по BACKUP.md", "confirmed": True},
+                 headers=h)
+    assert r.status_code == 409
+    r = web.post("/api/admin/publisher/guard/hold", json={"window_from": "2026-12-01T00:00:00+00:00"}, headers=h)
+    assert r.status_code == 200 and r.json()["held"] is True and r.json()["hold_reason"] == "manual"
+    r = web.post("/api/admin/publisher/guard/release", json={"note": "проверено", "confirmed": False}, headers=h)
+    assert r.status_code == 400
+    r = web.post("/api/admin/publisher/guard/release", json={"note": "посты за окно проверены", "confirmed": True},
+                 headers=h)
+    assert r.status_code == 200 and r.json()["held"] is False and r.json()["release_note"] == "посты за окно проверены"
+    db.expire_all()
+    acts = db.scalars(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id)).all()
+    assert "publisher_hold" in acts and "publisher_release" in acts
+    # несвежий вход: изменения закрыты
+    db.execute(text("UPDATE user_session SET created_at = now() - interval '2 hours'"))
+    db.commit()
+    r = web.post("/api/admin/publisher/guard/hold", json={"window_from": "2026-12-01T00:00:00+00:00"}, headers=h)
+    assert r.status_code == 403
+
+
+# ---------- находки приемки «сломай» PR 399 ----------
+
+def test_a2_import_started_before_hold_is_marked_after_commit(db):
+    """Импорт прочитал «запрета нет» и держит FOR SHARE: включение запрета ждет его коммита и помечает его строку."""
+
+    from echo_api.database import session_factory
+
+    cid = make_client(db)
+    clock = FakeClock()
+    s1 = session_factory()()
+    item = c.ImportedArticle(slug="lost", title="Как выбрать кухню: таблица размеров", html="<p>x</p>",
+                             content_sha256="b" * 64, merge_sha="a" * 40, variants=())
+    try:
+        r = c.import_article(s1, cid, item, now=clock())  # не закоммичен
+        _hold_waits_for(s1, clock)
+    finally:
+        s1.rollback()  # после коммита ничего не делает; при падении не держит блокировки до очистки таблиц
+        s1.close()
+    assert pub(db, r.article_id).restore_check
+
+
+def _hold_waits_for(s1, clock):
+    import threading
+
+    from echo_api.database import session_factory
+
+    done = {}
+
+    def hold():
+        with session_factory()() as s2, s2.begin():
+            done["marked"] = rg.hold(s2, clock(), window_from=clock() - timedelta(hours=3))
+
+    t = threading.Thread(target=hold)
+    t.start()
+    t.join(1.0)
+    waited = t.is_alive()
+    s1.commit()
+    t.join(10)
+    assert waited, "запрет ждет коммита импорта"
+    assert not t.is_alive() and done["marked"] == 1
+
+
+def test_a5_release_note_must_have_visible_chars(db):
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    with pytest.raises(rg.GuardError):
+        rg.release(db, clock(), user_id=None, note="​" * 12, confirmed=True)
+    with pytest.raises(rg.GuardError):
+        rg.release(db, clock(), user_id=None, note="ок ​⁠﻿        ", confirmed=True)
+    assert rg.release(db, clock(), user_id=None, note="посты сверены", confirmed=True)
+
+
+def test_a4_downgrade_refused_while_hold_or_marks(db):
+    """Откат 0033 при запрете или пометках отказывает: иначе защита молча пропадала бы (A4)."""
+    import pathlib
+
+    app_dir = pathlib.Path(__file__).resolve().parents[1]
+    clock = FakeClock()
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
+    db.commit()
+    alembic = [os.path.join(os.path.dirname(sys.executable), "alembic")]
+    if not os.path.exists(alembic[0]):
+        alembic = [sys.executable, "-m", "alembic"]
+    head = db.execute(text("SELECT version_num FROM alembic_version")).scalar()  # 0033 или более поздняя голова
+    try:
+        r = subprocess.run([*alembic, "downgrade", "0032"], cwd=app_dir, capture_output=True, text=True)
+        assert r.returncode != 0 and "0033" in (r.stderr + r.stdout)
+        assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == head  # откат целиком отменен
+        assert guard(db).hold_since is not None
+    finally:
+        subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)

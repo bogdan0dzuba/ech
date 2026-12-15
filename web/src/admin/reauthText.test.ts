@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "../api/types";
+import { emailErrorText } from "../errors";
 import { briefPublicErrorText } from "./BriefPublic";
 import { deletionAdminErrorText } from "./deletion";
 import { ledgerErrorText } from "./ledger";
@@ -14,5 +15,9 @@ describe("тексты reauth_required", () => {
     ["финансы", ledgerErrorText],
   ])("%s", (_name, fn) => {
     expect(fn(e)).toBe(REAUTH_TEXT);
+  });
+
+  it("смена способа входа: админу с приложением подсказка про код", () => {
+    expect(emailErrorText(e)).toContain("подтвердите вход кодом в «Защите входа»");
   });
 });

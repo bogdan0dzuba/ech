@@ -12,6 +12,7 @@ import {
 import {
   ApiRequestError,
   BRIEF_FIELDS,
+  BRIEF_RECIPIENTS,
   type ApiErrorData,
   type FinAccountInput,
   type FinAccountPatch,
@@ -35,6 +36,10 @@ import {
   type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
+  type BlogInput,
+  type BlogRecord,
+  type BlogState,
+  type BlogView,
   type AuditEntry,
   type AuditLead,
   type AuditLeadCounts,
@@ -76,7 +81,9 @@ import {
   type Brief,
   type BriefData,
   type BriefField,
+  type BriefExports,
   type BriefPublic,
+  type BriefRecipient,
   type DiscoverResponse,
   type AuthMethods,
   type EmailCodeSent,
@@ -255,6 +262,43 @@ export function normalizeBriefPublic(raw: unknown): BriefPublic {
     exported_sha: strOrNull(r.exported_sha),
     exported_at: strOrNull(r.exported_at),
     deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
+    schema_version: typeof r.schema_version === "number" ? r.schema_version : null,
+  };
+}
+
+const isRecipient = (v: unknown): v is BriefRecipient => typeof v === "string" && (BRIEF_RECIPIENTS as readonly string[]).includes(v);
+
+export function normalizeBriefExports(raw: unknown): BriefExports {
+  const r = asObj(raw);
+  const known = (v: unknown): v is BriefField => typeof v === "string" && (BRIEF_FIELDS as readonly string[]).includes(v);
+  return {
+    can_mark: r.can_mark === true,
+    schema_version: countOr0(r.schema_version),
+    recipients: Array.isArray(r.recipients)
+      ? r.recipients.flatMap((x) => {
+          const o = asObj(x);
+          return isRecipient(o.id) ? [{ id: o.id, label: str(o.label) }] : [];
+        })
+      : [],
+    outstanding: countOr0(r.outstanding),
+    items: Array.isArray(r.items)
+      ? r.items.flatMap((x) => {
+          const o = asObj(x);
+          if (!isRecipient(o.recipient) || typeof o.id !== "string") return [];
+          return [{
+            id: o.id,
+            sha: str(o.sha),
+            schema_version: countOr0(o.schema_version),
+            fields: Array.isArray(o.fields) ? o.fields.filter(known) : [],
+            recipient: o.recipient,
+            recipient_label: str(o.recipient_label),
+            path: str(o.path),
+            approved_at: strOrNull(o.approved_at),
+            exported_at: str(o.exported_at),
+            copy_deleted_at: strOrNull(o.copy_deleted_at),
+          }];
+        })
+      : [],
   };
 }
 
@@ -339,6 +383,39 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
           DNS: pick(ins.DNS, ["where", "record_type", "value"]),
         } as WebmasterStatus["instructions"])
       : null,
+  };
+}
+
+const BLOG_STATES = ["not_configured", "disabled", "unverified", "blocked", "ready"] as const;
+const blogRecord = (raw: unknown): BlogRecord => {
+  const r = asObj(raw);
+  return { type: str(r.type), name: str(r.name), value: str(r.value) };
+};
+/** Ответ /api/blog: незнакомое состояние = «не подключен», неизвестный статус DNS = null (нет данных), не «в порядке». */
+export function normalizeBlog(raw: unknown): BlogView {
+  const r = asObj(raw);
+  const sub = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+  const rec = r.records && typeof r.records === "object" ? sub(r.records) : null;
+  const own = sub(r.ownership);
+  const dns = sub(r.dns);
+  return {
+    configured: r.configured === true,
+    state: (BLOG_STATES as readonly unknown[]).includes(r.state) ? (r.state as BlogState) : "not_configured",
+    site_url: strOrNull(r.site_url),
+    suggested_host: strOrNull(r.suggested_host),
+    enabled: r.enabled === true,
+    host: strOrNull(r.host),
+    description: str(r.description),
+    metrika_id: strOrNull(r.metrika_id),
+    indexable: r.indexable !== false,
+    records: rec ? { a: blogRecord(rec.a), txt: blogRecord(rec.txt) } : null,
+    ownership: { verified: own.verified === true, verified_at: strOrNull(own.verified_at) },
+    dns: {
+      status: dns.status === "ok" || dns.status === "problem" ? dns.status : null,
+      problems: Array.isArray(dns.problems) ? dns.problems.filter((x): x is string => typeof x === "string") : [],
+      checked_at: strOrNull(dns.checked_at),
+    },
+    issues: Array.isArray(r.issues) ? r.issues.filter((x): x is string => typeof x === "string") : [],
   };
 }
 
@@ -638,6 +715,8 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     overdue: r.overdue === true,
     decided_at: strOrNull(r.decided_at),
     note: strOrNull(r.note),
+    client_ref: strOrNull(r.client_ref),
+    brief_copies: countOr0(r.brief_copies),
   };
 }
 
@@ -956,6 +1035,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     webmasterAdd: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/add")),
     webmasterCheck: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/check")),
     webmasterVerify: async (method: WebmasterMethod) => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/verify", { method })),
+    getBlog: async () => normalizeBlog(await must<unknown>("GET", "/api/blog")),
+    saveBlog: async (input: BlogInput) => normalizeBlog(await must<unknown>("PUT", "/api/blog", input)),
+    checkBlog: async () => normalizeBlog(await must<unknown>("POST", "/api/blog/check")),
+    disableBlog: async () => normalizeBlog(await must<unknown>("DELETE", "/api/blog")),
     listAudit: async (q: AuditQuery = {}) => {
       const p = new URLSearchParams();
       if (q.before) p.set("before", q.before);
@@ -990,8 +1073,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>
       normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/approve`, { sha })),
-    exportClientBriefPublic: async (clientId: string, sha: string) =>
-      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/export`, { sha })),
+    exportClientBriefPublic: async (clientId: string, sha: string, recipient: BriefRecipient) =>
+      normalizeBriefPublic(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public/export`, { sha, recipient })),
+    getClientBriefExports: async (clientId: string) =>
+      normalizeBriefExports(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-exports`)),
+    markBriefCopyDeleted: async (exportId: string) =>
+      normalizeBriefExports(await must<unknown>("POST", `/api/admin/brief-exports/${encodeURIComponent(exportId)}/copy-deleted`)),
+    getBriefExportsByRef: async (clientRef: string) =>
+      normalizeBriefExports(await must<unknown>("GET", `/api/admin/brief-exports?client_ref=${encodeURIComponent(clientRef)}`)),
     listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),

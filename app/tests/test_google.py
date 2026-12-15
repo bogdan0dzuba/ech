@@ -32,7 +32,8 @@ class FakeGoogle:
         self.revoke_ok = True
         self.refresh_scope = None
 
-    def exchange_code(self, code):
+    def exchange_code(self, code, revoke_missing=True):
+        self.revoke_missing_seen = revoke_missing
         if self.fail:
             raise self.fail
         if not g.complete(self.scope):
@@ -610,3 +611,109 @@ def test_digest_tells_to_reconnect_google_not_to_log_in(genv, web, db, gw, ggw):
 
     lines = digest.collect(db, c.client_id, ["connections"], now(), now())
     assert lines == ["Подключение Google требует действия: подключите Google заново в кабинете"]
+
+
+# ---- приемка PR 339 (F1, F2, F5): переподключение, смена аккаунта, слияние аккаунтов ----------------------------
+
+class RealGateway:
+    """Настоящий google_oauth.exchange_code с подставленным ответом Google: проверяем отзыв пустого согласия."""
+
+    def __init__(self, replies):
+        self.replies = iter(replies)
+        self.revoked = []
+
+    def exchange_code(self, code, revoke_missing=True):
+        return g.exchange_code(code, post=lambda u, d, h: next(self.replies), revoker=self.revoked.append,
+                               revoke_missing=revoke_missing)
+
+    def revoke(self, token):
+        self.revoked.append(token)
+        return True
+
+
+def _real(replies):
+    gw = RealGateway(replies)
+    app.dependency_overrides[get_google_gateway] = lambda: gw
+    return gw
+
+
+def _reply(access, refresh, scope):
+    return {"access_token": access, "refresh_token": refresh, "expires_in": 3600, "scope": scope}
+
+
+def test_reconnect_without_scopes_does_not_revoke_working_grant(genv, web, db, gw):
+    """F1: клиент подключен, при переподключении снял обе галочки. Выданный пустой токен у Google не отзываем: отзыв
+    мог бы снять весь грант вместе с прежним refresh-токеном, а наша строка осталась бы active."""
+    real = _real([_reply("a1", "r1", BOTH), _reply("a2", "r2", "openid")])
+    sign_in(web)
+    assert query_of(connect(web)) == {"connected": ["google"]}
+    assert query_of(connect(web, "c2")) == {"connect_error": ["scopes_missing"], "provider": ["google"]}
+    assert real.revoked == []  # у Google ничего не отозвано
+    c = gconn(db)
+    assert c.status == "active"
+    assert crypto.decrypt(c.refresh_token_enc, c.client_id, "google", "refresh") == "r1"  # прежний доступ цел
+
+
+def test_first_connect_without_scopes_still_revokes_issued_token(genv, web, db, gw):
+    """Рабочего подключения нет: выданный токен без прав отзываем (лучшее усилие), строки не создаем."""
+    real = _real([_reply("a2", "r2", "openid")])
+    sign_in(web)
+    assert query_of(connect(web)) == {"connect_error": ["scopes_missing"], "provider": ["google"]}
+    assert real.revoked == ["r2"]
+    assert gconn(db) is None
+
+
+def test_reconnect_after_disconnect_is_first_connect_for_revoke(genv, web, db, gw):
+    """Отключенное подключение (revoked) не считается рабочим: пустое согласие отзывается как при первом подключении."""
+    real = _real([_reply("a1", "r1", BOTH), _reply("a2", "r2", "")])
+    sign_in(web)
+    connect(web)
+    assert web.delete("/api/connections/google", headers=H).status_code == 200
+    real.revoked.clear()
+    assert query_of(connect(web, "c2"))["connect_error"] == ["scopes_missing"]
+    assert real.revoked == ["r2"]
+    assert gconn(db).status == "revoked"
+
+
+def test_reconnect_without_refresh_drops_previous_refresh(genv, web, db, gw):
+    """F2: ответ без refresh_token (другой аккаунт Google) не оставляет refresh прежнего аккаунта рядом с новым access."""
+    _real([_reply("acc-A", "ref-A", BOTH), _reply("acc-B", None, BOTH)])
+    sign_in(web)
+    connect(web)
+    connect(web, "c2")
+    c = gconn(db)
+    assert crypto.decrypt(c.access_token_enc, c.client_id, "google", "access") == "acc-B"
+    assert c.refresh_token_enc is None  # чужой refresh не остался; через час доступ кончится, клиент подключит заново
+
+
+def test_yandex_reconnect_without_refresh_keeps_refresh_for_same_account(env, db):
+    """Правило F2 только для Google: у Яндекса (провайдер с provider_uid) прежний refresh при том же аккаунте остается."""
+    import uuid as _uuid
+
+    from echo_api.models import Client
+
+    client = Client(name="Я", slug="y-%s" % _uuid.uuid4().hex[:6])
+    db.add(client)
+    db.flush()
+    connections.save_tokens(db, client.id, None, "uid1", y.Tokens("a1", "r1", 9999999999, " ".join(y.SCOPES)))
+    connections.save_tokens(db, client.id, None, "uid1", y.Tokens("a2", None, 9999999999, " ".join(y.SCOPES)))
+    c = connections.get(db, client.id)
+    assert crypto.decrypt(c.refresh_token_enc, client.id, "yandex", "refresh") == "r1"
+    db.rollback()
+
+
+def test_client_with_google_access_is_not_dropped_on_merge(genv, web, db, gw, ggw):
+    """F5: слияние не удаляет клиента с рабочим доступом Google (токены стерлись бы каскадом, не отозванные у Google);
+    после «Отключить» (revoked) такой клиент снова пустой."""
+    from echo_api import auth_service as svc
+    from echo_api.models import AppUser
+
+    sign_in(web)
+    user = db.scalar(select(AppUser))
+    assert svc._droppable(db, user) is True
+    connect(web)
+    db.expire_all()
+    assert svc._droppable(db, user) is False
+    assert web.delete("/api/connections/google", headers=H).status_code == 200
+    db.expire_all()
+    assert svc._droppable(db, user) is True

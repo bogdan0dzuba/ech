@@ -103,10 +103,18 @@ def _token_call(data, post, now, old_refresh=None, check_scopes=True, revoker=No
         raise y.OAuthError('Неожиданный ответ Google OAuth') from None
 
 
-def exchange_code(code, post=_post, now=None, revoker=None):
+def exchange_code(code, post=_post, now=None, revoker=None, revoke_missing=True):
+    """Обмен кода на токены. revoke_missing=False: если права на данные не выданы, выданный токен у Google не
+    отзываем. Так вызывает маршрут, когда у клиента уже есть рабочее подключение Google: отзыв токена пустого согласия
+    может снять весь грант аккаунта вместе с прежним refresh-токеном (RFC 7009, п. 2.1), а наша строка осталась бы
+    active (приемка PR 339, F1). Пустое согласие без прав ничего не открывает, отзывать его незачем."""
     now = now if now is not None else time.time()
+    if not revoke_missing:
+        revoker = None
+    elif revoker is None:
+        revoker = revoke
     return _token_call({'grant_type': 'authorization_code', 'code': code, 'redirect_uri': REDIRECT_URI}, post, now,
-                       revoker=revoker if revoker is not None else revoke)
+                       revoker=revoker)
 
 
 def refresh(refresh_token, post=_post_refresh, now=None):
@@ -140,8 +148,8 @@ def revoke(token, post=_post_status) -> bool:
 class GoogleGateway:
     """Вызовы Google OAuth одним объектом: в тестах подменяется зависимостью FastAPI."""
 
-    def exchange_code(self, code):
-        return exchange_code(code)
+    def exchange_code(self, code, revoke_missing=True):
+        return exchange_code(code, revoke_missing=revoke_missing)
 
     def refresh(self, refresh_token):
         return refresh(refresh_token)

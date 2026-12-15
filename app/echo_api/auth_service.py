@@ -16,6 +16,7 @@ from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
     Client,
+    Connection,
     Consent,
     Membership,
     OAuthNonce,
@@ -320,6 +321,14 @@ def _droppable(db: Session, user: AppUser) -> bool:
     # записи finance (Issue #93, #362): учет компании, такой клиент не пустой. Единственное разрешенное обращение к
     # finance вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение: test_only_finance_package_touches_...)
     if client_has_finance_records(db, cid):
+        return False
+    # доступ Google: каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие Echo AI, а
+    # отозвать его нечем), поэтому такой клиент не пустой; клиент сначала нажимает «Отключить» (приемка PR 339, F5)
+    if db.scalar(
+        select(Connection.id)
+        .where(Connection.client_id == cid, Connection.provider == "google", Connection.status != "revoked")
+        .limit(1)
+    ) is not None:
         return False
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:

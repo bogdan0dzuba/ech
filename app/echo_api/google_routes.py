@@ -82,7 +82,10 @@ def _finish(request, query, nonce, db, settings, gateway) -> Response:
         ref = y.check_state(y.state_key(), query.get("state", ""), nonce, str(sess.id), svc.DbNonceStore(db))
         if query.get("error") or not query.get("code") or ref != g.client_ref(client.id):
             raise y.OAuthError("неверный ответ")
-        tokens = gateway.exchange_code(query["code"])
+        # у клиента уже есть рабочее подключение: пустое согласие не отзываем у Google, иначе погаснет и прежний доступ
+        existing = connections.get(db, client.id, provider=PROVIDER)
+        keep = existing is not None and existing.status != "revoked" and existing.access_token_enc is not None
+        tokens = gateway.exchange_code(query["code"], revoke_missing=not keep)
         # личность в Google не запрашиваем (google_oauth.py): provider_uid пустой
         connections.save_tokens(db, client.id, user.id, "", tokens, provider=PROVIDER)
     except y.ScopesMissing:

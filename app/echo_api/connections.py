@@ -68,6 +68,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
     if tokens.refresh_token:
         conn.refresh_token_enc = crypto.encrypt(tokens.refresh_token, client_id, provider, "refresh")
+    elif provider == GOOGLE:
+        # личность в Google не хранится, смену аккаунта не увидеть: refresh-токен прежнего аккаунта не оставляем рядом
+        # с access-токеном нового (приемка PR 339, F2); без refresh-токена доступ кончится через час, клиент подключит заново
+        conn.refresh_token_enc = None
     conn.expires_at = _dt(tokens.expires_at)
     conn.status = "active" if full else "needs_action"
     conn.reason = None if full else "scopes_missing"

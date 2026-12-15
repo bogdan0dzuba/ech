@@ -581,10 +581,13 @@ def test_migration_constraint_matches_model_and_chain_is_single_head():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     model = next(c for c in SiteMetric.__table__.constraints if getattr(c, "name", None) == "ck_site_metric_source")
-    # модель с миграции 0044 (diagnostics Вебмастера, решение 117) шире: 0042 должна входить в нее целиком
-    allowed = str(model.sqltext).replace("\n", " ")
-    for key in sh.GOOGLE_KEYS:
-        assert "'%s'" % key in mod.NEW and "'%s'" % key in allowed
+    # модель знает и более поздние источники (diagnostics, миграция 0044): список только расширяется
+    model_sql = str(model.sqltext).replace("\n", " ")
+    assert model_sql.startswith(mod.NEW[:-1]) and model_sql.endswith(")")
+    for key in sh.SOURCES:
+        assert "'%s'" % key in model_sql
+    for key in ("google_search", "google_traffic"):
+        assert "'%s'" % key in mod.NEW
     assert all("'%s'" % key not in mod.OLD for key in sh.GOOGLE_KEYS)
     assert (mod.revision, mod.down_revision) == ("0042", "0041")
 
@@ -606,7 +609,7 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     ran = []
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter(ok=2))
-    monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 117)
+    monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 118)
     monkeypatch.setattr("echo_api.webmaster_collect.run", lambda *a, **k: Counter())
     assert token_health.main() == 0 and ran == [1]
     sent = []

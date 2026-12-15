@@ -1,0 +1,470 @@
+"""Сборщик Яндекс Вебмастера клиентов (Issue #36, решение 115): `python -m echo_api.webmaster_collect [--client SLUG]
+[--force]`. Один прогон, расписания в коде нет: таймер включается отдельным решением (docs/CABINET.md, раздел «Сборщик
+Вебмастера»).
+
+Что делает для клиента с активным подключением Яндекса, выбранным и подтвержденным сайтом Вебмастера:
+- indexing: статей опубликовано, из них в поиске, не в поиске дольше 14 дней, страниц сайта в поиске;
+- search: показы, клики, средняя позиция за 28 дней с отступом 3 дня (оба края периода передаются);
+- diagnostics: число проблем сайта по важности;
+- sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
+  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify.
+
+Правила (решение 78, AGENTS.md «Честность»):
+- два прогона одного клиента и источника одновременно не идут: pg_try_advisory_lock на пару клиент+источник; занятая
+  пара пропускается (busy), не ждет и не считается сбоем;
+- в site_health.record и record_error передается attempted_at/started_at (начало прогона источника), после записи
+  commit; отброшенная запись (в базе прогон новее) не ошибка;
+- сбой одного источника не прячет другие: каждый под своим try, результат записан как error с кодом из закрытого списка;
+  общий для клиента сбой (429, отвергнутый токен) останавливает остальные вызовы клиента, прежние числа остаются;
+- нет данных = нет записи: пустой ответ Яндекса ничего не пишет, ноль вместо «нет данных» не ставится;
+- ответ 429: срок из Retry-After или тела хранится в wm_sync.retry_after_at, до него клиента не трогаем;
+- токены только из connection этого клиента (connections.access), в журналы и базу не попадают; журнал клиента
+  (audit_log, роль system) получает запись об отправке карты и о появлении статей не в поиске.
+"""
+import argparse
+import logging
+import sys
+import time
+from collections import Counter
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from urllib.parse import unquote, urlsplit
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from echo_api import connections as conns
+from echo_api import crypto
+from echo_api import site_health as sh
+from echo_api import webmaster as wm
+from echo_api import webmaster_sitemap as sm
+from echo_api import yandex_oauth as y
+from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync
+from echo_api.yandex_api import ApiError, host_of
+
+log = logging.getLogger("echo_api.webmaster_collect")
+
+SOURCES = ("indexing", "search", "diagnostics")  # источники site_metric; карта сайта хранится в wm_sync
+LOCK_SOURCES = (*SOURCES, "sitemap")
+MIN_GAP = timedelta(hours=6)  # между прогонами одного клиента и источника: квоты Яндекса неизвестны (--force снимает)
+RUN_DEADLINE = 25 * 60  # секунд на весь прогон: остальные клиенты в следующий раз
+SEARCH_WINDOW_DAYS = 28
+SEARCH_LAG_DAYS = 3  # последние дни у Яндекса неполные (SEO-INTEGRATIONS, раздел 7)
+MIN_WAIT = 60  # секунд: минимальная пауза после 429
+PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
+SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "POSSIBLE_PROBLEM": "problems_possible",
+                 "RECOMMENDATION": "problems_recommendation"}
+# код ApiError -> код сбоя сбора из site_health.ERROR_CODES (иное это error)
+CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
+            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable"}
+
+
+class Stop(Exception):
+    """Остановить прогон клиента: дальнейшие вызовы заведомо провалятся (429, отвергнутый токен) или клиента трогать
+    нельзя (подключение отозвано)."""
+
+    def __init__(self, why):
+        super().__init__(why)
+        self.why = why
+
+
+def url_key(url: str) -> tuple[str, str]:
+    """Адрес страницы в виде для сравнения: имя без www, путь без косой черты на конце и в обычном виде (кириллица
+    и %-коды совпадают), запрос как есть. Схема не входит: сайт Вебмастера уже задает ее."""
+    parts = urlsplit(url.strip())
+    path = unquote(parts.path or "/")
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    return host_of(url), path + ("?" + parts.query if parts.query else "")
+
+
+def _utc_midnight(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+class ClientRun:
+    """Один прогон одного клиента. Токен берется лениво и один раз: сбой получения токена общий для источников."""
+
+    def __init__(self, factory, gateway, api, fetch, client_id, host_id, site_url, clock, counts, force):
+        self.factory, self.gateway, self.api, self.fetch = factory, gateway, api, fetch
+        self.client_id, self.host_id, self.site_url = client_id, host_id, site_url
+        self.clock, self.counts, self.force = clock, counts, force
+        self.subject = sh.norm_subject(host_id)
+        self._token = None
+        self._scopes = frozenset()
+        self._stop = None
+        self._after = None  # действие после удачной записи источника (журнал клиента)
+
+    # ---- токен и блокировка ----
+
+    def token(self) -> str:
+        if self._stop is not None:
+            raise Stop(self._stop)
+        if self._token is None:
+            with self.factory() as db:
+                conn = conns.get(db, self.client_id)
+                if conn is None or conn.status != "active":
+                    self._stop = "not_active"
+                    raise Stop(self._stop)
+                try:
+                    token, _used = conns.access(db, conn, self.gateway)
+                except conns.TemporaryError:
+                    raise ApiError("unavailable") from None
+                except crypto.KeyUnavailable:
+                    raise
+                except crypto.CryptoError:
+                    self._stop = "unreadable"
+                    raise Stop(self._stop) from None
+                except y.OAuthError:  # отозвано или отказ по существу: статус уже выставлен, клиента не трогаем
+                    self._stop = "not_active"
+                    raise Stop(self._stop) from None
+                self._scopes = frozenset((db.scalar(select(Connection.scopes).where(Connection.id == conn.id)) or "")
+                                         .split())
+            self._token = token
+        return self._token
+
+    @contextmanager
+    def lock(self, source: str):
+        """pg_try_advisory_lock на пару клиент+источник (решение 78). Сессионная блокировка на своем соединении."""
+        key = "echo:wm:%s:%s" % (self.client_id, source)
+        engine = self.factory.kw["bind"]
+        with engine.connect() as lock:
+            got = bool(lock.scalar(text("SELECT pg_try_advisory_lock(hashtextextended(:k, 0))"), {"k": key}))
+            lock.commit()
+            try:
+                yield got
+            finally:
+                if got:
+                    lock.execute(text("SELECT pg_advisory_unlock(hashtextextended(:k, 0))"), {"k": key})
+                    lock.commit()
+
+    # ---- запись результата ----
+
+    def _error(self, source: str, code: str, started: datetime) -> None:
+        with self.factory() as db:
+            sh.record_error(db, self.client_id, source, self.subject, code, started_at=started)
+            db.commit()  # после отброшенной записи сессия остается в транзакции без блокировок
+
+    def _write(self, source, data, started, period=(None, None)) -> bool:
+        with self.factory() as db:
+            try:
+                ok = sh.record(db, self.client_id, source, self.subject, data, period_from=period[0],
+                               period_to=period[1], attempted_at=started)
+            except sh.MetricError as e:
+                db.rollback()
+                log.warning("Вебмастер, источник %s: числа не приняты (%s)", source, e)
+                sh.record_error(db, self.client_id, source, self.subject, "bad_response", started_at=started)
+                db.commit()
+                self.counts[source + "_rejected"] += 1
+                return False
+            db.commit()
+            return ok
+
+    def _hold(self, seconds) -> None:
+        with self.factory() as db:
+            sm.ensure(db, self.client_id, self.subject)
+            sm.hold(db, self.client_id, max(MIN_WAIT, seconds or 0), self.clock())
+
+    def _failed(self, source: str, e: ApiError, started: datetime) -> None:
+        code = CODE_MAP.get(e.code, "error")
+        self._error(source, code, started)
+        self.counts["%s_%s" % (source, code)] += 1
+        if e.code == "rate_limited":
+            self._hold(e.retry_after)
+            self._stop = "rate_limited"
+            raise Stop(self._stop)
+        if e.code == "token_rejected":  # статус подключения решает ежедневная проверка (token_health), не сборщик
+            self._stop = "token_rejected"
+            raise Stop(self._stop)
+
+    def stored(self, source: str, produce) -> None:
+        """Один источник site_metric под блокировкой. produce(started) -> (данные, период) или None (данных нет)."""
+        with self.lock(source) as got:
+            if not got:
+                self.counts["busy"] += 1
+                return
+            started = self.clock()
+            with self.factory() as db:
+                last = db.get(SiteMetric, (self.client_id, source))
+                recent = last is not None and last.subject == self.subject and started - last.attempted_at < MIN_GAP
+            if recent and not self.force:
+                self.counts["recent"] += 1
+                return
+            self._after = None
+            try:
+                result = produce(started)
+            except ApiError as e:
+                self._failed(source, e, started)
+                return
+            except (Stop, crypto.KeyUnavailable):
+                raise
+            except Exception as e:  # noqa: BLE001 - ошибка в нашем коде не должна ронять остальные источники и клиентов
+                log.error("Вебмастер, источник %s: ошибка %s", source, type(e).__name__)
+                self.counts["error"] += 1
+                self._error(source, "error", started)
+                return
+            if result is None:
+                self.counts[source + "_empty"] += 1  # Яндекс ответил без чисел: строку не трогаем, нуля не пишем
+                return
+            data, period = result
+            after, self._after = self._after, None
+            if self._write(source, data, started, period):
+                self.counts[source + "_ok"] += 1
+                if after is not None:
+                    after()  # сигнал в журнал только после того, как числа легли
+            else:
+                self.counts[source + "_older"] += 1
+
+    # ---- источники ----
+
+    def indexing(self, started: datetime):
+        token = self.token()
+        pages = self.api.webmaster_summary(token, self.host_id)["searchable_pages"]
+        with self.factory() as db:
+            rows = db.execute(
+                select(Publication.url, Publication.published_at).where(
+                    Publication.client_id == self.client_id, Publication.channel == "site",
+                    Publication.status == "published", Publication.url.is_not(None))
+            ).all()
+            previous = db.get(SiteMetric, (self.client_id, "indexing"))
+            prev_late = ((previous.data or {}).get("articles_not_in_search_14d")
+                         if previous is not None and previous.status == "ok" and previous.subject == self.subject
+                         else None)
+        host = host_of(wm.origin_of(self.host_id) or "")
+        mine = {}  # свои статьи этого сайта Вебмастера (на другом имени сайта данных Вебмастера нет)
+        for url, at in rows:
+            if host and host_of(url) == host:
+                key = url_key(url)
+                if key not in mine or (at is not None and (mine[key] is None or at < mine[key])):
+                    mine[key] = at
+        in_search = late = None
+        if mine:
+            try:
+                listing = self.api.webmaster_in_search_urls(token, self.host_id)
+            except ApiError as e:
+                if e.code in ("rate_limited", "token_rejected"):
+                    raise
+                # путь выборки не входит в реестр и не проверен: его сбой не отнимает у источника остальные числа
+                self.counts["indexing_listing_" + CODE_MAP.get(e.code, "error")] += 1
+                listing = {"urls": [], "total": None, "complete": False}
+            if listing["complete"]:  # неполная выборка отсутствие адреса не доказывает: «нет данных»
+                present = {url_key(u) for u in listing["urls"]}
+                in_search = sum(1 for k in mine if k in present)
+                limit = timedelta(days=sh.LATE_DAYS)
+                late = sum(1 for k, at in mine.items() if k not in present and at is not None
+                           and started - at >= limit)
+                if pages is not None and pages < in_search:
+                    pages = None  # сводка отстает от выборки: числа не согласованы, страниц не заявляем
+                    self.counts["indexing_pages_inconsistent"] += 1
+        data = {"articles_published": len(mine), "articles_in_search": in_search,
+                "articles_not_in_search_14d": late, "pages_in_search": pages}
+        if late and (prev_late is None or late > prev_late):
+            self._after = lambda: self._journal("webmaster.not_in_search", {"articles": late, "days": sh.LATE_DAYS})
+        return data, (None, None)
+
+    def _journal(self, action: str, detail: dict, object_id: str = "") -> None:
+        """Журнал клиента (роль system): без токенов, адресов и текстов."""
+        with self.factory() as db:
+            db.add(AuditLog(client_id=self.client_id, actor_user_id=None, actor_role="system", action=action,
+                            object_id=object_id, detail=detail))
+            db.commit()
+
+    def search(self, started: datetime):
+        token = self.token()
+        end = started.date() - timedelta(days=SEARCH_LAG_DAYS)
+        begin = end - timedelta(days=SEARCH_WINDOW_DAYS - 1)
+        got = self.api.webmaster_search_history(token, self.host_id, begin, end)
+        shows = got.get("TOTAL_SHOWS")
+        if not shows:
+            return None  # дней нет: нет данных, а не ноль показов
+        days = [d for d in shows if begin.isoformat() <= d <= end.isoformat()]
+        if not days:
+            return None
+        impressions = sum(shows[d] for d in days)
+        clicks = got.get("TOTAL_CLICKS")
+        clicks_sum = sum(clicks[d] for d in days) if clicks and all(d in clicks for d in days) else None
+        pos = got.get("AVG_SHOW_POSITION")
+        position = None
+        if pos and impressions > 0:  # среднее по дням с весом показов; день без позиции не угадываем
+            weighted = [(shows[d], pos[d]) for d in days if d in pos and shows[d] > 0]
+            weight = sum(w for w, _ in weighted)
+            if weight > 0 and len(weighted) == sum(1 for d in days if shows[d] > 0):
+                avg = sum(w * p for w, p in weighted) / weight
+                position = round(avg, 2) if avg >= 1 else None  # позиция меньше 1 не бывает: не выдаем
+        data = {"impressions": round(impressions), "clicks": None if clicks_sum is None else round(clicks_sum),
+                "avg_position": position}
+        # период только по дням, которые Яндекс прислал: последние дни бывают неполными или не пришедшими, а
+        # отсутствующий день нулем не считаем (подпись «28 дней» над суммой за меньшее число дней была бы ложной)
+        first, last = min(days), max(days)
+        return data, (_utc_midnight(date.fromisoformat(first)), _utc_midnight(date.fromisoformat(last)))
+
+    def diagnostics(self, started: datetime):
+        got = self.api.webmaster_diagnostics(self.token(), self.host_id)
+        if not got["checked"]:
+            return None  # Яндекс ничего не проверил: нуля мы не знаем
+        unchecked = got.get("unchecked", ())
+        # важность с непроверенными проблемами: найденное число остается (не меньше), нуль заменяется «нет данных»
+        data = {SEVERITY_KEYS[k]: (None if k in unchecked and not got[k] else got[k]) for k in SEVERITY_KEYS}
+        if all(v is None for v in data.values()):
+            return None
+        return data, (None, None)
+
+    def sitemap(self) -> None:
+        """Прочитать карту, при необходимости отправить в Вебмастер (запись в аккаунт клиента). Не site_metric."""
+        with self.lock("sitemap") as got:
+            if not got:
+                self.counts["busy"] += 1
+                return
+            at = self.clock()
+            origin = wm.origin_of(self.host_id)
+            with self.factory() as db:
+                row = sm.ensure(db, self.client_id, self.subject)
+                if row.retry_after_at is not None and at < row.retry_after_at:
+                    self.counts["sitemap_rate_limit_wait"] += 1
+                    return
+                if (not self.force and row.read_status == "ok" and row.read_at is not None
+                        and at - row.read_at < MIN_GAP):
+                    self.counts["sitemap_recent"] += 1  # сайт клиента не читаем чаще, чем источники Яндекса
+                    return
+                db.rollback()  # на время запросов к сайту клиента транзакция не держится
+                try:
+                    found = sm.read(origin, self.fetch)
+                except sm.SitemapError as e:
+                    row = db.get(WmSync, self.client_id, populate_existing=True)
+                    sm.note_read_failed(db, row, e.code)
+                    self.counts["sitemap_read_" + e.code] += 1
+                    return
+                row = db.get(WmSync, self.client_id, populate_existing=True)
+                sm.note_read(db, row, found, at)
+                action, why = sm.decide(row, found, at)
+                self.counts["sitemap_" + why] += 1
+                if action != "submit":
+                    return
+                self.token()  # статус и права подключения известны только после его чтения
+                if not PERMIT <= self._scopes:
+                    sm.mark_permission_missing(db, row)  # запись в аккаунт клиента только с отдельным согласием
+                    self.counts["sitemap_permission_missing"] += 1
+                    return
+                if not sm.claim(db, self.client_id, at):
+                    self.counts["sitemap_daily_limit"] += 1
+                    return
+            self._submit(found, why, at)
+
+    def _submit(self, found: sm.Sitemap, why: str, at: datetime) -> None:
+        status, wait = "ok", None
+        try:
+            self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
+        except ApiError as e:
+            status = CODE_MAP.get(e.code, "error")
+            wait = e.retry_after if e.code == "rate_limited" else None
+        with self.factory() as db:
+            sm.finish(db, self.client_id, status, found.digest, self.clock())
+            db.commit()
+        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
+                      found.digest[:12])
+        self.counts["sitemap_submit_" + status] += 1
+        if status == "rate_limited":
+            self._hold(wait)
+            self._stop = "rate_limited"
+            raise Stop(self._stop)
+        if status == "token_rejected":
+            self._stop = "token_rejected"
+            raise Stop(self._stop)
+
+    def waiting(self) -> bool:
+        """Яндекс просил не обращаться (429) и срок не вышел: к нему по клиенту не ходим, даже с --force."""
+        with self.factory() as db:
+            until = db.scalar(select(WmSync.retry_after_at).where(WmSync.client_id == self.client_id))
+        return until is not None and self.clock() < until
+
+    def run(self) -> None:
+        if self.waiting():
+            self.counts["rate_limit_wait"] += 1
+            return
+        try:
+            self.stored("indexing", self.indexing)
+            self.stored("search", self.search)
+            self.stored("diagnostics", self.diagnostics)
+            self.sitemap()  # запись в Вебмастер последней: чтение важнее
+        except Stop as stop:
+            self.counts["stopped_" + stop.why] += 1
+        except ApiError as e:  # токен не получен (Яндекс недоступен): отмечено у источников, дальше не идем
+            self.counts["token_" + e.code] += 1
+
+
+def eligible(db: Session, only_slug: str | None = None):
+    """Клиенты с активным подключением, выбранным и подтвержденным сайтом Вебмастера. Давно не собиравшиеся первыми."""
+    query = (
+        select(Client.id, Site.webmaster_host_id, Site.url, Site)
+        .join(Site, Site.client_id == Client.id)
+        .join(Connection, (Connection.client_id == Client.id) & (Connection.provider == conns.PROVIDER))
+        .outerjoin(SiteMetric, (SiteMetric.client_id == Client.id) & (SiteMetric.source == "indexing"))
+        .where(Connection.status == "active", Site.webmaster_host_id.is_not(None), Site.wm_state == "VERIFIED")
+        .order_by(SiteMetric.attempted_at.asc().nulls_first(), Client.created_at)
+    )
+    if only_slug:
+        query = query.where(Client.slug == only_slug)
+    out = []
+    for client_id, host_id, url, site in db.execute(query):
+        if wm.origin_of(host_id) and wm.host_matches(site):  # чужой сайт Вебмастера за сайт клиента не выдаем
+            out.append((client_id, host_id, url))
+    return out
+
+
+def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=False,
+        deadline: float | None = None) -> Counter:
+    """Один прогон по клиентам. factory: sessionmaker. Возвращает счетчики итогов (без данных клиентов).
+
+    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (запуск из token_health делит один
+    срок службы с проверкой токенов и другими сборщиками); без него RUN_DEADLINE от начала прогона."""
+    clock = clock or (lambda: datetime.now(UTC))
+    counts = Counter()
+    with factory() as db:
+        todo = eligible(db, only_slug)
+    started = time.monotonic()
+    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
+    for n, (client_id, host_id, url) in enumerate(todo):
+        if time.monotonic() > stop_at:
+            counts["not_checked"] = len(todo) - n
+            break
+        try:
+            ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force).run()
+        except crypto.KeyUnavailable:
+            counts["key_unavailable"] += 1
+            log.error("Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
+            break
+        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
+            counts["error"] += 1
+            log.error("Вебмастер, клиент %s: ошибка %s", client_id, type(e).__name__)
+        finally:
+            getattr(api, "forget_tokens", lambda: None)()
+        counts["clients"] += 1
+    return counts
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m echo_api.webmaster_collect")
+    parser.add_argument("--client", help="slug клиента (по умолчанию все подходящие)")
+    parser.add_argument("--force", action="store_true", help="не соблюдать паузу между прогонами источника")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    from echo_api.database import session_factory
+    from echo_api.gateway import YandexGateway
+    from echo_api.yandex_api import YandexApi
+
+    try:
+        counts = run(session_factory(), YandexGateway(), YandexApi(), only_slug=args.client, force=args.force)
+    except Exception as e:  # noqa: BLE001 - база недоступна и т. п.: без этого прогон падал бы молча
+        log.error("Сбор Вебмастера упал: %s", type(e).__name__)
+        return 1
+    print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "клиентов нет"))
+    return 1 if failed(counts) else 0
+
+
+def failed(counts: Counter) -> bool:
+    """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются)."""
+    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

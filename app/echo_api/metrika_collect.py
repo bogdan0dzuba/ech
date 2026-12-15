@@ -214,14 +214,18 @@ def due_clients(factory) -> list:
         return list(db.scalars(query).all())
 
 
-def run(factory, gateway, api) -> Counter:
+def run(factory, gateway, api, deadline: float | None = None) -> Counter:
     """Один прогон по всем клиентам. Возвращает счетчики исходов (без данных клиентов). Сбой одного клиента не
-    останавливает остальных; недоступный ключ шифрования останавливает прогон (key_unavailable)."""
+    останавливает остальных; недоступный ключ шифрования останавливает прогон (key_unavailable).
+
+    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (запуск из token_health делит один
+    срок службы с проверкой токенов и сборщиком Google); без него RUN_DEADLINE от начала прогона."""
     counts = Counter()
     ids = due_clients(factory)
     started = time.monotonic()
+    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
     for n, client_id in enumerate(ids):
-        if time.monotonic() - started > RUN_DEADLINE:
+        if time.monotonic() > stop_at:
             counts["not_collected"] = len(ids) - n
             break
         try:

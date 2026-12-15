@@ -279,6 +279,7 @@ MERGE_RULES = {
     "membership": OWNER_ONLY,
     "site": BLOCK,
     "site_metric": BLOCK,
+    "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 115)
     # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его
     "site_baseline": BLOCK,
     "site_baseline_item": BLOCK,

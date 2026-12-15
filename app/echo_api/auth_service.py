@@ -273,7 +273,7 @@ MERGE_RULES = {
     "site_baseline": BLOCK,
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
-    "client_blog": BLOCK,  # поддомен блога, подтвержденный TXT-записью, и настройки (решение 89)
+    "client_blog": BLOCK,  # поддомен блога, подтвержденный TXT-записью, и настройки (решение 90)
     "brief": BLOCK,
     "article": BLOCK,
     "article_variant": BLOCK,

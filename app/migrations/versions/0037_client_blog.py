@@ -1,12 +1,12 @@
-"""Блог клиента на поддомене: настройки и подтверждение владения доменом (Issue #323, решение 89).
+"""Блог клиента на поддомене: настройки и подтверждение владения доменом (Issue #323, решение 90).
 
 Только расширяющая: одна новая таблица client_blog, существующие таблицы и код не затрагиваются. Подтвержденное имя
 уникально (частичный индекс), неподтвержденные заявки на одно имя разрешены. Номер миграции и родитель назначаются
 при слиянии по очереди Issue 181. Откат удаляет таблицу вместе с настройками блогов: после появления данных
 откатывать только код. Выкат после копии базы вне сервера (Issue #18).
 
-Revision ID: 0036
-Revises: 0035
+Revision ID: 0037
+Revises: 0036
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0036'
-down_revision: Union[str, Sequence[str], None] = '0035'
+revision: str = '0037'
+down_revision: Union[str, Sequence[str], None] = '0036'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

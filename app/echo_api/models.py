@@ -288,7 +288,7 @@ class Site(Base):
 
 
 class ClientBlog(Base):
-    """Блог клиента на его поддомене (Issue #323, решение 89, docs/CLIENT-BLOG.md). Одна строка на клиента.
+    """Блог клиента на его поддомене (Issue #323, решение 90, docs/CLIENT-BLOG.md). Одна строка на клиента.
 
     host вводит клиент в кабинете, но имя работает, только когда клиент подтвердил владение доменом TXT-записью
     с токеном verify_token (verified_at). Без ПДн: имя поддомена, описание блога и номер счетчика Метрики публичны.
@@ -617,6 +617,9 @@ class Publication(Base):
         CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
                         " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
         Index("ix_publication_client_status", "client_id", "status"),
+        # выбор клиентов с работой у публикатора (A-SCALE-01): открытых строк мало, опубликованных много
+        Index("ix_publication_open", "client_id", "channel",
+              postgresql_where=text("status IN ('pending', 'unknown') AND mode = 'auto'")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -674,6 +677,8 @@ class PublisherGuard(Base):
     hold_since: Mapped[datetime | None] = _ts(nullable=True)
     hold_reason: Mapped[str] = mapped_column(String(64), default="")
     window_from: Mapped[datetime | None] = _ts(nullable=True)
+    # круг обхода клиентов публикатором (A-SCALE-01, решение 89): последний клиент прошлой пачки; пусто = с начала
+    client_cursor: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
     released_at: Mapped[datetime | None] = _ts(nullable=True)
     released_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

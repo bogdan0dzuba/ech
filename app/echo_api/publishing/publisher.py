@@ -14,6 +14,11 @@
    всего, затем failed); Rejected -> failed; Unknown и любое неожиданное исключение -> unknown.
 5. Оповещение человеку при каждом переходе в unknown и failed: флаг alert_pending в строке снимается только после
    успешной отправки (сбой оповещения состояние публикации не меняет и не теряется).
+0а. Выбор клиентов (A-SCALE-01, решение 89): одной выборкой с пределом берутся только клиенты, у которых сейчас есть что
+   делать (согласованная статья наступила и клиент не на паузе; unknown к сверке; строка сверки окна после
+   восстановления). Адаптеры открываются только для каналов с такой работой. Обход по кругу по курсору в базе
+   (publisher_guard.client_cursor): несколько клиентов с нерасходуемой работой (предел суток) не задерживают остальных.
+   Захват (шаг 3) по-прежнему перепроверяет все условия под блокировкой клиента: выборка только подсказка.
 0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 86). База восстановлена из копии или перенесена:
    запрет отправки до решения человека, очередь помечается на сверку окна от копии до сбоя (restore_check); такие строки
    сверяются по ключу маркера (шаг 2а) и не захватываются до итога сверки.
@@ -28,8 +33,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, or_, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, distinct, func, or_, select, text, update
+from sqlalchemy.orm import Session, aliased
 
 from echo_api import site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
@@ -66,6 +71,7 @@ COUNTED = ("publishing", "unknown", "published")  # плюс pending и failed �
 RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: один публикатор за раз (класс 96, не 95 у клиентов)
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
 HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (вызов до 2 минут)
+MAX_CLIENTS_PER_RUN = 100  # клиентов с работой за один запуск; остальных берет следующий запуск по курсору (A-SCALE-01)
 MAX_RECONCILE_ERRORS = 6  # сбоев сверки перед повтором подряд (раз в 30 минут) до failed с оповещением
 
 
@@ -113,7 +119,8 @@ def _reason(exc: BaseException) -> str:
 
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
-                 max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY):
+                 max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
+                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
         без проверки варианты каналов не публикуются."""
@@ -128,6 +135,9 @@ class Publisher:
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
+        if max_clients_per_run < 1:
+            raise ValueError("max_clients_per_run: не меньше 1")
+        self._max_clients = max_clients_per_run
 
     # ---------- запуск ----------
     def run_once(self) -> RunReport:
@@ -157,10 +167,11 @@ class Publisher:
     def _run(self, report: RunReport) -> RunReport:
         held = self.guard_check(report)
         self.recover_stale(report)
-        for client_id in self._clients_with_work():
+        work = self._clients_with_work(held, report)
+        for client_id, channels in work:
             adapters = {}
             try:
-                adapters = self._adapters(client_id, report)
+                adapters = self._adapters(client_id, channels, report)
                 if adapters:
                     self.reconcile_restored(client_id, adapters, report)
                     self.reconcile_client(client_id, adapters, report)
@@ -189,19 +200,65 @@ class Publisher:
             except Exception:  # закрытие не должно терять итог
                 pass
 
-    def _clients_with_work(self) -> list:
-        with self._sessions() as db:
-            return list(db.scalars(select(Publication.client_id).where(Publication.status.in_(("pending", "unknown")),
-                                                                       Publication.mode == "auto")
-                                   .distinct().order_by(Publication.client_id)))
+    def _work_filter(self, now: datetime, held: bool):
+        """Условие «у строки сейчас есть работа публикатору» (подсказка для выбора клиентов; захват перепроверяет сам).
+        Три вида работы: сверка unknown (не ждет человека, срок пришел; идет и при паузе клиента), сверка окна после
+        восстановления (restore_check; то же), захват согласованной наступившей статьи (клиент не на паузе, запрета нет)."""
+        due = or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now)
+        reconcile = and_(Publication.status == "unknown", Publication.needs_human.is_(False), due)
+        restored = and_(Publication.status == "pending", Publication.restore_check.is_(True), due)
+        if held:  # запрет после восстановления: захватов нет, только сверка
+            return or_(reconcile, restored)
+        site_pub = aliased(Publication)  # строка сайта той же статьи: вариант канала ждет ее выхода (шаг 3, _build)
+        variant_ready = and_(
+            ArticleVariant.approved_sha256.is_not(None), ArticleVariant.approved_sha256 == ArticleVariant.content_sha256,
+            select(site_pub.id).where(site_pub.article_id == Publication.article_id, site_pub.channel == "site",
+                                      site_pub.status.in_(("pending", "publishing", "published"))).exists())
+        claimable = and_(
+            Publication.status == "pending", Publication.restore_check.is_(False), Client.publishing_paused_at.is_(None),
+            or_(Publication.not_before.is_(None), Publication.not_before <= now),
+            Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
+            Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
+            or_(Publication.channel == "site", variant_ready))  # анонс без согласования варианта работой не считается
+        return or_(reconcile, restored, claimable)
 
-    def _adapters(self, client_id, report) -> dict:
+    def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
+        """Не больше max_clients_per_run клиентов с работой и каналы этой работы, по кругу по client_id.
+
+        Короткие выборки (курсор и сама работа, не больше трех) независимо от числа клиентов в базе; клиент без готовой работы
+        (в том числе с pending у несогласованной статьи) в выборку не попадает и адаптер для него не открывается.
+        Курсор сохраняется сразу, до обработки: клиент, на котором запуск упал, не может остановить круг."""
+        now = self._clock()
+        with self._sessions() as db, db.begin():
+            cursor = db.scalar(select(PublisherGuard.client_cursor).where(PublisherGuard.id == 1))
+            q = (select(Publication.client_id, func.array_agg(distinct(Publication.channel)))
+                 .join(Article, Article.id == Publication.article_id)
+                 .join(Client, Client.id == Publication.client_id)
+                 .outerjoin(ArticleVariant, ArticleVariant.id == Publication.variant_id)
+                 .where(Publication.status.in_(("pending", "unknown")), Publication.mode == "auto",
+                        self._work_filter(now, held))
+                 .group_by(Publication.client_id).order_by(Publication.client_id).limit(self._max_clients))
+            if cursor is None:
+                rows = db.execute(q).all()
+            else:  # после курсора, а если до конца круга не хватило до предела, с начала круга до курсора
+                rows = db.execute(q.where(Publication.client_id > cursor)).all()
+                if len(rows) < self._max_clients:
+                    rows += db.execute(q.where(Publication.client_id <= cursor)
+                                       .limit(self._max_clients - len(rows))).all()
+            if len(rows) < self._max_clients:  # все, у кого есть работа, взяты: следующий запуск начнет сначала
+                nxt = None
+            else:
+                nxt = rows[-1][0]
+                report.add("clients_batch_full")
+            if nxt != cursor:
+                db.execute(update(PublisherGuard).where(PublisherGuard.id == 1).values(client_cursor=nxt))
+        report.add("clients_selected", len(rows))
+        return [(cid, tuple(sorted(chs))) for cid, chs in rows]
+
+    def _adapters(self, client_id, channels, report) -> dict:
         adapters = {}
         try:
             with self._sessions() as db:
-                channels = list(db.scalars(select(Publication.channel).where(
-                    Publication.client_id == client_id, Publication.status.in_(("pending", "unknown")),
-                    Publication.mode == "auto").distinct()))
                 for channel in channels:
                     adapter = self._source.get(db, client_id, channel)
                     if adapter is None:

@@ -111,7 +111,7 @@ describe("Стратегия продвижения", () => {
   });
 
   it("тема со своей страницей: «Обновить свою страницу» и адрес страницы", async () => {
-    const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "https://shop.ru/a", title: "Диваны", kind: "page" } });
+    const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "https://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });
     const table = await screen.findByRole("table", { name: "План месяца" });
     const row = table.querySelector('[data-topic="диван"]') as HTMLElement;

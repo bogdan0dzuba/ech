@@ -923,7 +923,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       asset: strOrNull(o.asset),
       reason_external: strOrNull(o.reason_external),
       demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source) } : null,
-      nearest: n ? { url: strOrNull(n.url), title: strOrNull(n.title), kind: str(n.kind) } : null,
+      nearest: n ? { url: strOrNull(n.url), slug: strOrNull(n.slug), title: strOrNull(n.title), kind: str(n.kind) } : null,
       decision: STRATEGY_DECISIONS.includes(o.decision as StrategyDecision) ? (o.decision as StrategyDecision) : "check",
       decision_reason: str(o.decision_reason),
       priority: STRATEGY_PRIORITIES.includes(o.priority as StrategyPriority) ? (o.priority as StrategyPriority) : "low",

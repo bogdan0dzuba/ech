@@ -237,3 +237,197 @@ def test_build_rate_limit(web, db, gw, monkeypatch):
     r = web.post("/api/strategy", headers=H)
     assert r.status_code == 429 and r.json() == {"error": "rate_limited"}
     assert web.get("/api/strategy").json()["builds_left"] == 0
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465
+
+def _member(gw, db, cid, login="olga", yid="2002", code="code-2"):
+    gw.info = y.YandexUser(yid, login, login.capitalize())
+    c = TestClient(app, follow_redirects=False)
+    sign_in(c, code)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == login))
+    db.execute(Membership.__table__.delete().where(Membership.user_id == uid))
+    db.add(Membership(user_id=uid, client_id=cid, role="member"))
+    db.commit()
+    gw.info = y.YandexUser("1001", "ivan", "Иван")
+    return c
+
+
+def test_member_cannot_approve_or_restore(web, db, gw, monkeypatch):
+    """M14: согласует и возвращает темы только владелец проекта."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = sign_boss(gw, monkeypatch)
+    admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("шкаф купе на заказ")))
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    s = web.post("/api/strategy", headers=H).json()["strategy"]
+    key = s["result"]["topics"][1]["key"]
+    assert web.post("/api/strategy/topics/reject", json={"key": key}, headers=H).status_code == 200
+    s = web.post("/api/strategy", headers=H).json()["strategy"]
+    olga = _member(gw, db, cid)
+    assert olga.post("/api/strategy/approve", json={"version": s["version"], "plan_sha": s["plan_sha"]},
+                     headers=H).status_code == 403
+    assert olga.post("/api/strategy/topics/restore", json={"key": key}, headers=H).status_code == 403
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(StrategyTopicVeto)) == 1
+    assert db.scalar(select(Strategy.approved_at).where(Strategy.client_id == cid, Strategy.version == s["version"])) is None
+
+
+def test_foreign_client_articles_do_not_count(web, db, gw):
+    """M30: статья другого клиента с тем же заголовком не становится «своей страницей» и не меняет решение."""
+    from notify_support import make_article
+
+    from echo_api.models import Client
+    sign_in(web)
+    cid = setup_site(web, db)
+    gw.info = y.YandexUser("3003", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    petr.put("/api/site", json={"url": "petr.ru", "engine": "wordpress"}, headers=H)
+    other = db.get(Client, client_of(db, "petr"))
+    make_article(db, other, title="Кухонный уголок: таблица размеров", slug="kuhonnyj-ugolok")
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    db.add(StrategyTopicSet(id=uuid.uuid4(), client_id=cid, site_id=db.scalar(select(Site.id).where(Site.client_id == cid)),
+                            site_url="https://shop.ru", source="manual", generator="", sha256="0" * 64,
+                            brief_sha=svc.cloud_brief_sha(db, cid), topics=[{**t("кухонный уголок"), "demand": None}]))
+    db.commit()
+    row = svc.build(db, cid, uid)
+    card = row.result["topics"][0]
+    assert card["decision"] == "new" and card["nearest"] is None, card
+    db.rollback()
+    # своя статья с тем же заголовком: обновление, с slug для выгрузки (статья еще не вышла, адреса нет)
+    make_article(db, db.get(Client, cid), title="Кухонный уголок: таблица размеров", slug="ugolok")
+    row = svc.build(db, cid, uid)
+    card = row.result["topics"][0]
+    assert card["decision"] == "update" and card["nearest"] == {"url": None, "slug": "ugolok", "kind": "article",
+                                                                "title": "Кухонный уголок: таблица размеров"}
+
+
+def test_build_holds_site_lock_when_health_source_fails(web, db, gw, monkeypatch):
+    """B1: site_health.build делает rollback при сбое источника; блокировка сайта берется после него и держится до конца."""
+    from sqlalchemy import text
+
+    from echo_api import site_health
+    from echo_api.database import session_factory
+    sign_in(web)
+    cid = setup_site(web, db)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    monkeypatch.setattr(site_health, "_probe_source", lambda *a, **k: 1 / 0)
+    with session_factory()() as s:
+        row = svc.build(s, cid, uid)
+        held = s.scalar(text("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()"))
+        assert held == 1 and row.version == 1
+        assert {x["name"]: x["status"] for x in row.inputs}["health"] == "ok"  # источник с ошибкой, остальное есть
+        s.rollback()
+
+
+def test_parallel_builds_get_distinct_versions(web, db, gw, monkeypatch):
+    """B1, M26: две сборки одновременно (одна ждет блокировку) дают версии 1 и 2, а не 500 IntegrityError."""
+    import threading
+
+    from echo_api import site_health
+    from echo_api.database import session_factory
+    sign_in(web)
+    cid = setup_site(web, db)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    monkeypatch.setattr(site_health, "_probe_source", lambda *a, **k: 1 / 0)
+    barrier = threading.Barrier(2, timeout=5)
+    real = svc._lock
+
+    def lock_then_wait(s, site):
+        real(s, site)
+        try:
+            barrier.wait(timeout=1)  # без блокировки обе сборки встретятся здесь и посчитают один номер версии
+        except threading.BrokenBarrierError:
+            pass
+
+    monkeypatch.setattr(svc, "_lock", lock_then_wait)
+    errors = []
+
+    def run():
+        with session_factory()() as s:
+            try:
+                svc.build(s, cid, uid)
+                s.commit()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(type(exc).__name__)
+                s.rollback()
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for x in threads:
+        x.start()
+    for x in threads:
+        x.join()
+    assert errors == []
+    db.expire_all()
+    assert sorted(db.scalars(select(Strategy.version).where(Strategy.client_id == cid)).all()) == [1, 2]
+
+
+def test_approved_plan_needs_same_site(web, db, gw, monkeypatch):
+    """M05: смена адреса без смены брифа (http -> https того же домена) тоже останавливает выдачу плана."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = sign_boss(gw, monkeypatch)
+    admin_import(b, cid, topics_body(db, cid, t("кухонный уголок")))
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    s = web.post("/api/strategy", headers=H).json()["strategy"]
+    assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H).status_code == 200
+    db.expire_all()
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.url = "http://shop.ru"  # облачный бриф по домену тот же
+    db.commit()
+    db.expire_all()
+    assert svc.approved_plan(db, cid) == {"status": "no_data", "reason": "site_changed", "version": 1, "topics": []}
+
+
+def test_stale_on_month_and_plan_change(web, db, gw, monkeypatch):
+    """M15, M16: смена потолка и новый запуск плана оптимизации видны как stale."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = sign_boss(gw, monkeypatch)
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 3}, headers=H)
+    web.post("/api/strategy", headers=H)
+    assert web.get("/api/strategy").json()["stale"] == []
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 4}, headers=H)
+    assert web.get("/api/strategy").json()["stale"] == ["month_changed"]
+    web.post("/api/strategy", headers=H)
+    plan, _ = plan_of(good_site())
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    db.execute(SitePlan.__table__.delete().where(SitePlan.client_id == cid))
+    db.add(SitePlan(client_id=cid, host="shop.ru", site_url=site.url, started_at=now(), finished_at=now(), running=False,
+                    result=plan))
+    db.commit()
+    assert web.get("/api/strategy").json()["stale"] == ["plan_changed"]
+
+
+def test_admin_limits(web, db, gw, monkeypatch):
+    """M20, M22, M29: предел загрузок в сутки, предел размера набора, потолок 0 отклоняется 422, не 500."""
+    from echo_api import strategy as st
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = sign_boss(gw, monkeypatch)
+    url = "/api/admin/clients/%s" % cid
+    assert b.put(url + "/strategy-month", json={"month_articles": 0}, headers=H).status_code == 422
+    limit = st.MAX_BYTES
+    monkeypatch.setattr(st, "MAX_BYTES", 400)
+    r = admin_import(b, cid, topics_body(db, cid, *[t("тема номер %d" % i) for i in range(10)]))
+    assert r.status_code in (413, 422) and r.json()["error"] in ("too_large", "too_many")
+    monkeypatch.setattr(st, "MAX_BYTES", limit)
+    monkeypatch.setattr(svc, "SETS_PER_DAY", 1)
+    assert admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"))).status_code == 201
+    r = admin_import(b, cid, topics_body(db, cid, t("кухонный уголок")))
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    deep = "[" * 100000 + "]" * 100000  # глубокая вложенность: 422, а не 500
+    r = b.post(url + "/strategy-topics", content=deep, headers={**H, "Content-Type": "application/json"})
+    assert r.status_code in (413, 422)
+
+
+def test_support_reads_strategy_only(web, db, gw, monkeypatch):
+    """Админ в режиме «поддержка» читает стратегию, но не собирает (docs/STRATEGY.md, раздел 6)."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = sign_boss(gw, monkeypatch)
+    r = b.post("/api/support/start", json={"client_id": str(cid), "reason": "Проверка стратегии"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert b.get("/api/strategy").status_code == 200
+    assert b.post("/api/strategy", headers=H).status_code == 403

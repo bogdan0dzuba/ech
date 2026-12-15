@@ -263,3 +263,75 @@ def test_close_queries_go_to_human_like_article_ci():
     c = card(r, "установка бойлера косвенного нагрева своими руками")
     assert c["decision"] == "check" and "похожа на тему" in c["decision_reason"]
     assert len(r["month_plan"]["topics"]) == 1
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465
+
+def _one(query, plan, intent="покупка", articles=()):
+    ts = {"source": "manual", "generator": "", "brief_sha": "a" * 64, "imported_at": None,
+          "topics": [{"cluster": "К", "query": query, "intent": intent, "asset": "таблица", "reason": "", "demand": None}]}
+    res = st.build(brief={}, site_url="https://shop.ru", health=None, plan_row={"plan": plan}, topic_set=ts,
+                   articles=list(articles), vetoes={}, month_articles=3, brief_sha="a" * 64)
+    return res["topics"][0], res
+
+
+@pytest.mark.parametrize("code", [503, 429, 403])
+def test_unreadable_page_makes_index_partial(code):
+    """B2: страница, ответившая обходчику ошибкой (не 404/410), могла быть своей: не «новая», а «нужна проверка»."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/b": (code, "")}))
+    assert plan["crawl"]["unreadable"] == 1 and "https://shop.ru/b" not in [p["url"] for p in plan["pages"]]
+    card, res = _one("кровати и матрасы в наличии", plan)
+    assert res["pages"]["status"] == "partial" and card["decision"] == "check"
+
+
+def test_missing_page_keeps_index_complete():
+    """404 значит «страницы нет»: индекс полный, тема может стать новой."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/b": (404, "")}))
+    assert plan["crawl"]["unreadable"] == 0
+    card, res = _one("кровати и матрасы в наличии", plan)
+    assert res["pages"]["status"] == "ok" and card["decision"] == "new"
+
+
+def test_plan_without_unreadable_field_is_partial():
+    plan, _ = plan_of(good_site())
+    del plan["crawl"]["unreadable"]
+    card, res = _one("кухонный уголок", plan)
+    assert res["pages"]["status"] == "partial" and card["decision"] == "check"
+
+
+def test_noindex_page_not_in_index():
+    """M28: закрытая от индексации страница не попадает в индекс своих страниц."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/b": (200, "<html><head><title>Кровати и матрасы в наличии</title>"
+                                                               "<meta name=robots content=noindex></head><body>x</body></html>")}))
+    assert "https://shop.ru/b" not in [p["url"] for p in plan["pages"]]
+    assert "https://shop.ru/a" in [p["url"] for p in plan["pages"]]
+
+
+def test_index_titles_are_one_line():
+    """З6: табуляции, переводы строк и управляющие знаки title не идут в индекс (выгрузка в plan.tsv, #320)."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/a": (200, "<html><head><title>Диваны\tс\nдоставкой\x07 по Москве</title>"
+                                                               "</head><body><h1>Диваны\r\nв наличии</h1></body></html>")}))
+    page = next(p for p in plan["pages"] if p["url"] == "https://shop.ru/a")
+    assert page["title"] == "Диваны с доставкой по Москве" and page["h1"] == "Диваны в наличии"
+
+
+@pytest.mark.parametrize("variant", ["кухон­ный уголок", "кухонный уголок͏", "кухонный уголок​",
+                                     "кухонный уголок", "ку́хонный уголок"])
+def test_invisible_and_decomposed_give_same_key(variant):
+    """З1: мягкий перенос, соединитель графем, разложенная «й», ударение не дают другой ключ (обход отклонения)."""
+    assert st.topic_key(variant) == st.topic_key("кухонный уголок")
+    clean = st.validate_topic_set({"source": "manual", "generator": "", "brief_sha": "a" * 64,
+                                   "topics": [{"cluster": "К", "query": variant, "intent": "покупка", "asset": "таблица"}]},
+                                  today=date(2026, 12, 15))
+    assert clean["topics"][0]["query"] == "кухонный уголок"
+
+
+def test_topic_set_size_limit(monkeypatch):
+    """M22: предел размера проверяется в самой проверке набора, не только пределом тела запроса в маршруте."""
+    body = {"source": "manual", "generator": "", "brief_sha": "a" * 64,
+            "topics": [{"cluster": "К", "query": "тема номер %d" % i, "intent": "покупка", "asset": "таблица"} for i in range(10)]}
+    assert len(st.validate_topic_set(body, today=date(2026, 12, 15))["topics"]) == 10
+    monkeypatch.setattr(st, "MAX_BYTES", 400)
+    with pytest.raises(st.TopicSetError) as err:
+        st.validate_topic_set(body, today=date(2026, 12, 15))
+    assert err.value.code == "too_large"

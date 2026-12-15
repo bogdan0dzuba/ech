@@ -39,7 +39,11 @@ function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Ac
         {t.nearest ? (
           <>
             {t.nearest.title ?? "без заголовка"}
-            {t.nearest.url && <div className="muted">{t.nearest.url}</div>}
+            {t.nearest.url ? (
+              <div className="muted">{t.nearest.url}</div>
+            ) : (
+              t.nearest.slug && <div className="muted">статья {t.nearest.slug}, еще не вышла</div>
+            )}
           </>
         ) : (
           <span className="muted">не нашли</span>

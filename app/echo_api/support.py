@@ -24,7 +24,8 @@ ADMIN_ROLES = ("admin", "super_admin")
 # (код подтверждения, токены клиента) не входят;
 # /api/site/health и /api/site/plan отдают только состояние, числа и найденное на сайте, без кодов и токенов.
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/plan", "/api/brief", "/api/articles",
-               "/api/connections/wordpress")  # статус доступа WordPress без пароля (решение 76)
+               "/api/connections/wordpress",  # статус доступа WordPress без пароля (решение 76)
+               "/api/strategy")  # стратегия сайта: поддержка только читает (docs/STRATEGY.md, раздел 6)
 # Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
 DENIED_GET = ("/api/me/deletion-request",)
 

@@ -581,7 +581,7 @@ function demoTopics(): StrategyTopic[] {
       reasons: ["спрос 880 в месяц (Яндекс Вордстат, 2026-11, Челябинск, снято 2026-12-09)", "намерение: сравнить и выбрать", "связана с услугами из анкеты"] }),
     base({ key: "обслуживан приточн установк", query: "обслуживание приточной установки", asset: "чек-лист сезонного обслуживания" }),
     base({ key: "монтаж приточн вентиляц", query: "монтаж приточной вентиляции", intent: "покупка", intent_text: "Купить или заказать", asset: "таблица сроков монтажа", decision: "update",
-      decision_reason: "есть своя страница под этот запрос: обновить ее, а не делать новую", nearest: { url: "https://ventprom.example/montazh", title: "Монтаж вентиляции", kind: "page" } }),
+      decision_reason: "есть своя страница под этот запрос: обновить ее, а не делать новую", nearest: { url: "https://ventprom.example/montazh", slug: null, title: "Монтаж вентиляции", kind: "page" } }),
     base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "нет своего актива (таблица, расчет, шаблон): тест допуска", priority: "low" }),
   ];
 }

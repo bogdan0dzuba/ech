@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from datetime import UTC, date, datetime
 
 from echo_api import query_norm
@@ -51,8 +52,26 @@ class TopicSetError(ValueError):
         self.code, self.index, self.field = code, index, field
 
 
+def clean(text: str) -> str:
+    """Перед ключом и основами: NFC (разложенная «й» = составная) и без невидимых и комбинирующих знаков (мягкий
+    перенос, нулевой ширины, ударение, соединитель графем). Иначе отклоненная тема возвращается в новом наборе под
+    другим ключом (приемка PR 465, З1). Сама нормализация остается общей с scripts/check_articles.py."""
+    out = []
+    for ch in unicodedata.normalize("NFC", text):
+        cat = unicodedata.category(ch)
+        if ch in "\t\n\r\x0b\x0c\x85" or cat in ("Zl", "Zp"):
+            out.append(" ")
+        elif cat not in ("Cc", "Cf", "Mn"):
+            out.append(ch)
+    return "".join(out)
+
+
 def topic_key(query: str) -> str:
-    return query_norm.key(query)
+    return query_norm.key(clean(query))
+
+
+def stemset(text) -> frozenset:
+    return query_norm.query_stemset(clean(text)) if isinstance(text, str) else frozenset()
 
 
 def _similar(a: frozenset, b: frozenset) -> bool:
@@ -68,7 +87,7 @@ def _text(raw, field: str, index: int, required: bool) -> str:
         raw = ""
     if not isinstance(raw, str):
         raise TopicSetError("bad_value", index, field)
-    value = re.sub(r"\s+", " ", _CONTROL.sub("", raw)).strip()
+    value = re.sub(r"\s+", " ", clean(_CONTROL.sub("", raw))).strip()
     if required and not value:
         raise TopicSetError("required", index, field)
     if len(value) > LIMITS[field]:
@@ -222,20 +241,25 @@ def _own_pages(plan_row: dict | None, articles: list):
     index = plan.get("pages") if isinstance(plan, dict) and plan.get("status") == "ok" else None
     if isinstance(index, list) and index:
         crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
-        full = not crawl.get("partial") and crawl.get("stop") is None and int(crawl.get("found") or 0) <= int(crawl.get("checked") or 0)
+        # страница, не отдавшая HTML не по 404/410 (403, 429, 5xx, таймаут), могла быть «своей»: обход не полный (B2);
+        # поля unreadable нет (план до этой правки): тоже не полный
+        full = (not crawl.get("partial") and crawl.get("stop") is None and crawl.get("unreadable") == 0
+                and int(crawl.get("found") or 0) <= int(crawl.get("checked") or 0))
         status = "ok" if full else "partial"
         for p in index:
             if not isinstance(p, dict) or not isinstance(p.get("url"), str):
                 continue
             checked += 1
             for text in (p.get("title"), p.get("h1")):
-                k = query_norm.query_stemset(text) if isinstance(text, str) else frozenset()
+                k = stemset(text)
                 if k:
-                    pages.append({"url": p["url"], "title": p.get("title") or p.get("h1"), "key": k, "kind": "page"})
+                    pages.append({"url": p["url"], "slug": None, "title": p.get("title") or p.get("h1"), "key": k,
+                                  "kind": "page"})
     for a in articles:
-        k = query_norm.query_stemset(a.get("title")) if isinstance(a.get("title"), str) else frozenset()
+        k = stemset(a.get("title"))
         if k:
-            pages.append({"url": a.get("url"), "title": a.get("title"), "key": k, "kind": "article"})
+            pages.append({"url": a.get("url"), "slug": a.get("slug"), "title": a.get("title"), "key": k,
+                          "kind": "article"})
     return pages, status, checked
 
 
@@ -267,7 +291,7 @@ RANK = {"high": 0, "medium": 1, "low": 2}
 def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_checked: int) -> None:
     match = next((p for p in pages if _similar(stems, p["key"])), None)
     if match is not None:
-        card["nearest"] = {"url": match["url"], "title": match["title"], "kind": match["kind"]}
+        card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         what = "статья" if match["kind"] == "article" else "страница"
         if not card["asset"]:
             card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а своего актива у темы нет" % what
@@ -299,7 +323,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
-    services = query_norm.query_stemset(brief.get("services")) if isinstance(brief.get("services"), str) else frozenset()
+    services = stemset(brief.get("services"))
     pages, page_status, pages_checked = _own_pages(plan_row, articles)
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
@@ -310,8 +334,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     order = sorted(range(len(raw)), key=lambda i: -(raw[i]["demand"]["count"] if raw[i].get("demand") else -1))
     for i in order:
         t = dict(raw[i])
-        stems = query_norm.query_stemset(t["query"])
-        key = query_norm.key(t["query"])
+        stems = stemset(t["query"])
+        key = topic_key(t["query"])
         t["_stems"] = stems
         card = {"key": key, "cluster": t["cluster"], "query": t["query"], "intent": t["intent"],
                 "intent_text": INTENTS[t["intent"]], "asset": t["asset"] or None, "reason_external": t["reason"] or None,

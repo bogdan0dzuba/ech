@@ -65,7 +65,7 @@ async def topics_import(client_id: str, request: Request, admin: Admin = Depends
         return _reply({"error": "too_large"}, 413)
     try:
         body = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # глубокая вложенность [[[...]]]: 422, а не 500 (приемка PR 465, З2)
         return _reply({"error": "bad_body"}, 422)
     cid = _client_id(db, client_id)
     if cid is None:

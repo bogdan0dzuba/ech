@@ -15,6 +15,7 @@ detail (audit_crawl), необязательно ответ «Здоровья �
 - «кто исправит»: клиент вручную, разработчик клиента или хостинг; признак адаптера движка (#365) показывает, подходит ли
   такая правка под будущую безопасную правку, но самой правки пока нет (available всегда False до решения по #365).
 """
+import re
 import urllib.parse
 from collections import deque
 from datetime import UTC, datetime
@@ -482,6 +483,24 @@ def _c_health(health, engine, out, cover):
 MAX_INDEX = 200  # страниц в индексе для стратегии (обход не дает больше 100, запас на адреса до переадресации)
 
 
+_INDEX_SPACE = re.compile(r"[\s\x00-\x1f\x7f\u0085\u2028\u2029]+")
+
+
+def _index_text(value, limit):
+    """title и h1 сайта как есть содержат табуляции, переводы строк и управляющие знаки: для индекса и выгрузки
+    в plan.tsv (#320) одна строка без них (приемка PR 465, З6)."""
+    if not isinstance(value, str):
+        return None
+    value = _INDEX_SPACE.sub(" ", value).strip()
+    return value[:limit] or None
+
+
+def _unreadable(site):
+    """Страницы, не отдавшие HTML не по 404 и 410 (401, 403, 429, 5xx, таймаут): страница может существовать, поэтому
+    индекс страниц для стратегии с ними неполный (приемка PR 465, B2)."""
+    return sum(1 for p in site.pages if not _has_html(p) and p.get("status") not in (404, 410))
+
+
 def _pages_index(site):
     """Индекс своих страниц для стратегии (Issue #452, docs/STRATEGY.md): адрес, title и h1 открытых для индексации страниц.
     Публичные данные сайта, без текста страниц. Нужен, чтобы тема не стала новой статьей при уже существующей странице."""
@@ -493,9 +512,7 @@ def _pages_index(site):
         if key in seen:
             continue
         seen.add(key)
-        title = p.get("title") if isinstance(p.get("title"), str) else None
-        h1 = p.get("h1_text") if isinstance(p.get("h1_text"), str) else None
-        out.append({"url": p["url"][:500], "title": title[:300] if title else None, "h1": h1[:120] if h1 else None})
+        out.append({"url": p["url"][:500], "title": _index_text(p.get("title"), 300), "h1": _index_text(p.get("h1_text"), 120)})
     return out
 
 
@@ -596,7 +613,8 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
               "no_data": sum(1 for c in coverage if c["status"] == "no_data")}
     return _clean({"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
                    "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
-                                                "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0)},
+                                                "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0),
+                                                "unreadable": _unreadable(site)},
                    "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE,
                    # индекс страниц только по полному или частичному обходу с данными; нет обхода: None («нет данных»)
                    "pages": _pages_index(site) if crawl_ok else None})
@@ -606,6 +624,6 @@ def failed(site_url, reason, stamp=None):
     """План, который собрать не удалось: «нет данных» с причиной простыми словами, без технических деталей."""
     return {"v": VERSION, "status": "no_data", "reason": str(reason)[:200], "site_url": site_url, "engine": "unknown",
             "checked_at": None, "built_at": stamp or _iso(datetime.now(UTC)),
-            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0},
+            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0, "unreadable": 0},
             "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
             "groups": GROUPS, "note": NOTE, "pages": None}

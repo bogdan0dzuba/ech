@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import query_norm, site_health
+from echo_api import site_health
 from echo_api import strategy as st
 from echo_api.models import (
     Article,
@@ -75,7 +75,7 @@ def _vetoes(db: Session, client_id, site: Site) -> dict:
     # ключ пересчитывается из запроса: смена правил нормализации не теряет отклонения (приемка схемы, Д2)
     out = {}
     for r in rows:
-        out[query_norm.key(r.query) or r.topic_key] = {"query": r.query, "reason": r.reason or None,
+        out[st.topic_key(r.query) or r.topic_key] = {"query": r.query, "reason": r.reason or None,
                                                         "rejected_at": _iso(r.rejected_at)}
     return out
 
@@ -100,12 +100,12 @@ def _plan_row(db: Session, client_id, site: Site) -> dict:
 
 
 def _articles(db: Session, client_id) -> list:
-    rows = db.execute(select(Article.title, Publication.url)
+    rows = db.execute(select(Article.title, Article.slug, Publication.url)
                       .outerjoin(Publication, (Publication.article_id == Article.id)
                                  & (Publication.client_id == Article.client_id)
                                  & (Publication.channel == "site") & (Publication.status == "published"))
                       .where(Article.client_id == client_id, Article.status != "rejected")).all()
-    return [{"title": t, "url": u} for t, u in rows]
+    return [{"title": t, "slug": sl, "url": u} for t, sl, u in rows]
 
 
 def _set_view(ts: StrategyTopicSet | None) -> dict | None:
@@ -156,18 +156,24 @@ def topic_set_view(db: Session, client_id) -> dict:
 # ---------------------------------------------------------------- сборка версии (кабинет)
 
 def build(db: Session, client_id, user_id) -> Strategy:
-    """Собрать новую версию стратегии. Одна транзакция под блокировкой сайта: номер версии без гонок."""
-    site = _site_required(db, client_id)
-    _lock(db, site)
-    if _today_count(db, Strategy, Strategy.built_at, client_id, site.id) >= BUILDS_PER_DAY:
-        raise StrategyError("rate_limited", 429)
-    brief_row = db.get(Brief, client_id)
-    brief = dict(brief_row.data or {}) if brief_row else {}
+    """Собрать новую версию стратегии. Здоровье сайта собирается до блокировки: site_health.build при сбое источника
+    делает rollback, а при записи чисел commit, и то и другое снимает транзакционную блокировку (приемка PR 465, B1).
+    Дальше одна транзакция под блокировкой сайта: предел сборок и номер версии без гонок."""
+    _site_required(db, client_id)
     health = None
     try:
         health = site_health.build(db, client_id)
     except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
         log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
+        db.rollback()
+    site = _site_required(db, client_id)  # заново: сайт мог смениться, пока собиралось здоровье
+    _lock(db, site)
+    if _today_count(db, Strategy, Strategy.built_at, client_id, site.id) >= BUILDS_PER_DAY:
+        raise StrategyError("rate_limited", 429)
+    brief_row = db.get(Brief, client_id)
+    brief = dict(brief_row.data or {}) if brief_row else {}
+    if health is not None and health.get("site") != site.url:
+        health = None  # здоровье собрано по прежнему адресу: числа чужого сайта в стратегию не идут
     plan_row = _plan_row(db, client_id, site)
     ts = topic_set_of(db, client_id, site)
     topic_set = None
@@ -297,7 +303,7 @@ def restore(db: Session, client_id, user_id, key) -> None:
     _lock(db, site)
     rows = [r for r in db.scalars(select(StrategyTopicVeto).where(StrategyTopicVeto.client_id == client_id,
                                                                   StrategyTopicVeto.site_id == site.id)).all()
-            if r.topic_key == key or query_norm.key(r.query) == key]
+            if r.topic_key == key or st.topic_key(r.query) == key]
     if not rows:
         raise StrategyError("topic_not_found", 404)
     for r in rows:

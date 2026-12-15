@@ -1310,7 +1310,7 @@ export interface StrategyTopic {
   asset: string | null;
   reason_external: string | null;
   demand: StrategyDemand | null;
-  nearest: { url: string | null; title: string | null; kind: string } | null;
+  nearest: { url: string | null; slug: string | null; title: string | null; kind: string } | null;
   decision: StrategyDecision;
   decision_reason: string;
   priority: StrategyPriority;

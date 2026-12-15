@@ -407,7 +407,18 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
     brief, brief_sha = read_brief(cdir)
     topics, notes = load_plan(cdir)
     have, per_day = existing_articles(cdir)
-    todo = [t for t in topics if t.slug not in have][:max_articles]
+    role = ca.specialist_in_dir(cdir)
+    todo = []
+    for t in topics:
+        if t.slug in have:
+            continue
+        if t.ymyl != "нет" and role is None:  # CI заблокировал бы статью (ymyl-specialist): оплачивать ее незачем
+            notes.append(f"{t.slug}: ymyl «{t.ymyl}», в {client}/brief-public.md нет строки «Специалист: <роль>»; "
+                         "тема пропущена до вызова модели, добавьте роль в бриф и выгрузите его заново "
+                         "(docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
+            continue
+        todo.append(t)
+    todo = todo[:max_articles]
     result = {"client": client, "brief_sha": brief_sha, "model": None, "price_unit": price_unit or None, "notes": notes,
               "articles": [], "failed": [], "findings": []}
     if not todo:

@@ -121,6 +121,28 @@ class Generate(Base):
         self.assertEqual(calls, [])  # модель и /models не вызывались
         self.assertTrue(any("без карточки" in n for n in res["notes"]))
 
+    def test_ymyl_topic_without_specialist_is_skipped_before_model(self):
+        self.plan(["med\tлечение зубов\t" + CARD[:-len("нет")] + "медицина"])
+        res, router, calls = self.run_gen([])
+        self.assertEqual(res["articles"], [])
+        self.assertEqual(calls, [])  # модель и /models не вызывались
+        self.assertTrue(any("med: ymyl «медицина»" in n and "Специалист" in n for n in res["notes"]), res["notes"])
+        self.assertIn("тема пропущена до вызова модели", ga.report(res))
+
+    def test_ymyl_topic_with_specialist_is_written(self):
+        (self.cdir / "brief-public.md").write_text(BRIEF + "\n- Специалист: практикующий врач\n", encoding="utf-8")
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD[:-len("нет")] + "медицина"])
+        res, _, _ = self.run_gen([ok()])
+        self.assertEqual(len(res["articles"]), 1)
+
+    def test_placeholder_role_does_not_unlock_and_skipped_topic_keeps_quota(self):
+        (self.cdir / "brief-public.md").write_text(BRIEF + "\nСпециалист: <роль>\n", encoding="utf-8")
+        self.plan(["med\tлечение зубов\t" + CARD[:-len("нет")] + "медицина",
+                   "kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD])
+        res, _, calls = self.run_gen([ok()])
+        self.assertEqual([a["slug"] for a in res["articles"]], ["kuhnya-na-zakaz-razmery"])  # квота не потрачена на пропуск
+        self.assertTrue(any(n.startswith("med:") for n in res["notes"]))
+
     def test_numbering_and_per_day_limit(self):
         month = self.cdir / "2026-12"
         month.mkdir()

@@ -302,21 +302,19 @@ export const scenarios = {
     check((await page.getByRole("heading", { name: "Ваш сайт" }).count()) === 0, "первым открывается экран подключений, а не мастер");
     check(await page.getByRole("link", { name: "Подключения" }).first().isVisible(), "в меню есть «Подключения»");
     check(await card("metrika").getByText(/осталось указать сайт/).isVisible(), "Метрика без сайта: объяснение, формы нет");
-    check((await page.getByLabel("Адрес сайта").count()) === 0, "на пустом экране нет ни одной формы адреса");
+    check((await page.getByLabel("Адрес сайта").count()) === 1 && (await card("site").getByLabel("Адрес сайта").isVisible()), "на пустом экране одна форма адреса, в строке «Сайт и движок»");
+    check((await page.getByRole("button", { name: "Указать сайт здесь" }).count()) === 0, "в других строках «Указать сайт здесь» нет");
+    check((await page.locator(".btn.primary").count()) === 1, "на экране одна синяя кнопка (в раскрытом шаге)");
     // Демо-сервер сообщает google_available: карточка Google стоит рядом с Вебмастером и тоже ждет сайт (Issue #333).
-    check((await card("google").count()) === 1 && (await card("google").getByText("Не подключено", { exact: true }).isVisible()), "карточка Google есть, пока не подключена");
+    check((await card("google").count()) === 1 && (await card("google").getAttribute("data-state")) === "not_connected", "карточка Google есть, пока не подключена");
     await noOverflow("экран подключений");
     await noYo("экран подключений");
     await shot("20-hub-empty");
-    // 1. сайт вводится прямо в карточке Метрики
-    await card("metrika").getByRole("button", { name: "Указать сайт здесь" }).click();
-    await card("webmaster").getByRole("button", { name: "Указать сайт здесь" }).click();
-    check((await page.getByLabel("Адрес сайта").count()) === 1, "форма адреса открыта только в одной карточке");
-    await card("metrika").getByRole("button", { name: "Указать сайт здесь" }).click();
-    await card("metrika").getByLabel("Адрес сайта").fill("ventprom.example");
-    await card("metrika").getByRole("button", { name: "Сохранить сайт" }).click();
-    await card("site").getByText("Подключено", { exact: true }).waitFor();
-    check(true, "сайт сохранен из карточки Метрики");
+    // 1. сайт вводится прямо в строке «Сайт и движок»
+    await card("site").getByLabel("Адрес сайта").fill("ventprom.example");
+    await card("site").getByRole("button", { name: "Сохранить сайт" }).click();
+    await page.locator('[data-service="site"][data-state="connected"]').waitFor(); // на телефоне текст «Подключено» скрыт, состояние в data-state
+    check(true, "сайт сохранен из строки сайта");
     // 2. Вебмастер раньше Метрики
     await card("webmaster").getByRole("link", { name: "Продолжить" }).click();
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
@@ -324,14 +322,15 @@ export const scenarios = {
     await page.getByText(/уже добавлен в Вебмастере/).waitFor();
     await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
-    await card("webmaster").getByText("Подключено", { exact: true }).waitFor();
+    await page.locator('[data-service="webmaster"][data-state="connected"]').waitFor(); // на телефоне текст «Подключено» скрыт, состояние в data-state
     check(await card("metrika").getByText("В процессе", { exact: true }).isVisible(), "Метрика ждет, Вебмастер подключен раньше нее");
     await shot("21-hub-webmaster-first");
     // 3. пропуск Метрики: не ошибка, переживает перезагрузку
-    await card("metrika").getByRole("button", { name: "Пропустить" }).click();
+    await card("metrika").getByRole("button", { name: "Еще: Яндекс Метрика" }).click();
+    await page.getByRole("menuitem", { name: "Пропустить" }).click();
     await card("metrika").getByText("Пропущено", { exact: true }).waitFor();
     check((await page.locator('[role="alert"]').count()) === 0, "пропуск не показан как ошибка");
-    check(await page.evaluate(() => document.activeElement?.textContent === "Не пропускать"), "после «Пропустить» фокус на «Не пропускать», не на body");
+    check(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Еще: Яндекс Метрика"), "после пропуска фокус на «⋯» этой строки, не на body");
     check(await page.getByRole("status").getByText(/Пропущено: Яндекс Метрика/).isVisible(), "пропуск объявлен уведомлением");
     await page.reload();
     await card("metrika").getByText("Пропущено", { exact: true }).waitFor();
@@ -349,26 +348,39 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
     await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
-    await card("metrika").getByText("Подключено", { exact: true }).waitFor();
+    await page.locator('[data-service="metrika"][data-state="connected"]').waitFor(); // на телефоне текст «Подключено» скрыт, состояние в data-state
     check(true, "пропущенная Метрика подключена после возврата");
     // 5. отключение с подтверждением
-    await card("metrika").getByRole("button", { name: "Отключить" }).click();
+    await card("metrika").getByRole("button", { name: "Еще: Яндекс Метрика" }).click();
+    await page.getByRole("menuitem", { name: "Отключить" }).click();
     await card("metrika").getByText(/Доступ к Яндексу остается/).waitFor();
     await card("metrika").getByRole("button", { name: "Да, отключить" }).click();
     await card("metrika").getByText("В процессе", { exact: true }).waitFor();
-    check(await card("webmaster").getByText("Подключено", { exact: true }).isVisible(), "отключение Метрики не трогает Вебмастер");
+    check((await card("webmaster").getAttribute("data-state")) === "connected", "отключение Метрики не трогает Вебмастер");
     await shot("23-hub-disconnected");
   },
 
   async connectGuided({ page, check, start, noOverflow, shot }) {
-    // «Пройти по шагам» остается помощником: шаги кликаются в любом порядке, ничего не блокируется.
+    // Помощник по шагам открывается синей кнопкой раскрытого шага (guided=1): шаги кликаются в любом порядке, ничего не блокируется.
     await start("fresh", "/connect");
-    await page.getByRole("link", { name: "Пройти по шагам" }).click();
-    await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
+    check((await page.getByRole("link", { name: "Пройти по шагам" }).count()) === 0, "кнопки «Пройти по шагам» нет: список сам ведет по шагам");
+    // ссылка закрытой строки открывает шаг напрямую, без помощника; без сайта шаг не заблокирован
+    await page.locator('[data-service="webmaster"]').getByRole("link").click();
+    await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
+    check(!page.url().includes("guided"), "ссылка закрытой строки открывает шаг напрямую, без помощника");
+    check(await page.getByLabel("Адрес сайта").isVisible(), "без сайта шаг не заблокирован: адрес вводится на месте");
+    await page.getByRole("link", { name: "Все подключения" }).click();
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    // сайт вводится в раскрытой строке, затем синяя кнопка следующего шага ведет в помощник (guided=1)
+    await page.locator('[data-service="site"]').getByLabel("Адрес сайта").fill("ventprom.example");
+    await page.locator('[data-service="site"]').getByRole("button", { name: "Сохранить сайт" }).click();
+    await page.locator('[data-service="site"][data-state="connected"]').waitFor();
+    await page.locator(".cx-row.is-open .btn.primary").click();
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    check(page.url().includes("guided=1"), "синяя кнопка раскрытого шага открывает помощника (guided=1)");
     const bar = page.getByRole("list", { name: "Шаги подключения" });
     await bar.getByRole("button", { name: /Вебмастер/ }).click();
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
-    check(await page.getByLabel("Адрес сайта").isVisible(), "без сайта шаг не заблокирован: адрес вводится на месте");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     // Google настроен в демо: после Вебмастера шаг Google, затем доступ
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
@@ -1211,7 +1223,7 @@ export const scenarios = {
     // Сохранили и сразу открыли шаг снова (сервер пускает один поиск в 15 секунд): список на месте, не сбой
     await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
-    await page.locator('[data-service="google"] a.btn.primary').click();
+    await page.locator('[data-service="google"] a.btn.primary, [data-service="google"] a.cx-link').first().click();
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторное открытие шага сразу после сохранения без сбоя");
   },

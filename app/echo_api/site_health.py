@@ -419,7 +419,7 @@ SITEMAP_READ_FAILS = {
     "not_found": ("action_required", "sitemap_not_found"),
     "empty": ("action_required", "sitemap_empty"),
     "unreadable": ("error", "sitemap_unreadable"),
-    "site_unreachable": ("error", "site_unreachable"),
+    "site_unreachable": ("error", "sitemap_site_unreachable"),
 }
 
 

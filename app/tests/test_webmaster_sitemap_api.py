@@ -153,7 +153,7 @@ def test_diagnostics_counts_only_present_problems():
     }
     api, rec = api_with((200, {"problems": problems}))
     assert api.webmaster_diagnostics("T", HOST) == {
-        "FATAL": 1, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 5}
+        "FATAL": 1, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 5, "undefined": 1}
     assert rec.calls[1][:2] == ("GET", BASE + "diagnostics")
 
 
@@ -172,7 +172,7 @@ def test_diagnostics_unknown_severity_or_shape_fails_closed():
 def test_diagnostics_nothing_checked_is_not_zero_problems():
     api, _ = api_with((200, {"problems": {"A": {"severity": "FATAL", "state": "UNDEFINED"}}}))
     got = api.webmaster_diagnostics("T", HOST)
-    assert got["checked"] == 0  # вызывающий видит «нет данных» и ноль не пишет
+    assert got["checked"] == 0 and got["undefined"] == 1  # вызывающий видит «нет данных» и ноль не пишет
 
 
 def test_search_history_request_and_parsing():

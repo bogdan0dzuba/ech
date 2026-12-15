@@ -617,8 +617,75 @@ def test_other_sitemap_address_is_a_new_sitemap(web, db, gw):
     site.pages = {SITE + "/robots.txt": resp(SITE + "/robots.txt", body=b"Sitemap: https://example.ru/map.xml\n"),
                   SITE + "/map.xml": resp(SITE + "/map.xml", body=urlset("/", "/a", "/b"))}
     counts = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=1), force=True)
-    assert counts["sitemap_submit_ok"] == 1  # другая карта: свой суточный предел
+    # другая карта это другая карта, но суточный предел записи в аккаунт клиента общий: адрес карты может «мигать»
+    # от сбоя robots.txt, и тогда запись шла бы при каждом прогоне
+    assert counts["sitemap_submit_ok"] == 0
+    assert [c[3] for c in api.calls if c[0] == "submit"] == [SM_URL]
+    counts = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)
+    assert counts["sitemap_submit_ok"] == 1
     assert [c[3] for c in api.calls if c[0] == "submit"] == [SM_URL, SITE + "/map.xml"]
+
+
+def test_flapping_sitemap_address_does_not_write_more_than_once_a_day(web, db, gw):
+    setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    robots = SITE + "/robots.txt"
+    full = {robots: resp(robots, body=b"Sitemap: https://example.ru/map.xml\n"),
+            SITE + "/map.xml": resp(SITE + "/map.xml", body=urlset("/", "/a")),
+            SM_URL: resp(SM_URL, body=urlset("/", "/a"))}
+    broken = {SM_URL: full[SM_URL]}  # robots.txt не ответил: остался запасной /sitemap.xml
+    t0 = now() - timedelta(days=3)
+    for i, pages in enumerate([full, broken, full, broken, full]):
+        collect(gw, api, fetch=FakeSite(dict(pages)), clock=lambda i=i: t0 + timedelta(minutes=10 * i), force=True)
+    assert len([c for c in api.calls if c[0] == "submit"]) == 1
+
+
+def test_sitemap_index_over_child_limit_is_unreadable_not_cut(web, db, gw):
+    children = "".join(f"<sitemap><loc>https://example.ru/s{i}.xml</loc></sitemap>" for i in range(sm.MAX_CHILDREN + 1))
+    index = f'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{children}</sitemapindex>'.encode()
+    pages = {SM_URL: resp(SM_URL, body=index)}
+    for i in range(sm.MAX_CHILDREN + 1):
+        pages[f"{SITE}/s{i}.xml"] = resp("s", body=urlset(f"/p{i}"))
+    with pytest.raises(sm.SitemapError) as e:  # часть вложенных карт не читаем: хеш по десяти был бы ложным
+        sm.read(SITE, FakeSite(pages))
+    assert e.value.code == "unreadable"
+    pages[SM_URL] = resp(SM_URL, body=index.replace(b"<sitemap><loc>https://example.ru/s10.xml</loc></sitemap>", b""))
+    assert sm.read(SITE, FakeSite(pages)).count == sm.MAX_CHILDREN  # ровно предел: читаем целиком
+
+
+def test_search_period_follows_days_yandex_sent(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    end = now().date() - timedelta(days=3)
+    api.history_days = [(end - timedelta(days=i)).isoformat() for i in range(5, 15)]  # свежие пять дней не пришли
+    collect(gw, api)
+    row = metric(db, cid, "search")
+    assert row.data["impressions"] == 1000  # десять дней, не 28
+    assert row.period_to.date() == end - timedelta(days=5) and (row.period_to - row.period_from).days == 9
+
+
+def test_diagnostics_with_unchecked_problems_do_not_claim_zero(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.diag = {"FATAL": 0, "CRITICAL": 0, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 1, "undefined": 19}
+    counts = collect(gw, api)
+    assert counts["diagnostics_empty"] == 1 and metric(db, cid, "diagnostics") is None
+    api.diag = {"FATAL": 0, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 3, "undefined": 17}
+    collect(gw, api, force=True)  # найденные проблемы это факт, даже если часть проверок не выполнена
+    assert metric(db, cid, "diagnostics").data["problems_critical"] == 2
+
+
+def test_token_cache_is_dropped_after_each_client(web, db, gw):
+    setup_client(web, db, gw)
+
+    class Spy(FakeWm):
+        dropped = 0
+
+        def forget_tokens(self):
+            Spy.dropped += 1
+
+    collect(gw, Spy())
+    assert Spy.dropped == 1
 
 
 def test_host_change_resets_sitemap_state(web, db, gw):
@@ -641,8 +708,8 @@ def test_sitemap_read_failures_are_visible_and_not_submitted(web, db, gw):
         ({SM_URL: resp(SM_URL, body=b"\x1f\x8b\x08gzip")}, "unreadable", "error", "sitemap_unreadable"),
         ({SM_URL: resp(SM_URL, body=b"<urlset>", truncated=True)}, "unreadable", "error", "sitemap_unreadable"),
         ({SM_URL: resp(SM_URL, body=urlset())}, "empty", "action_required", "sitemap_empty"),
-        ({SM_URL: site_probe.ProbeError("timeout", "x")}, "site_unreachable", "error", "site_unreachable"),
-        ({SM_URL: resp(SM_URL, status=503)}, "site_unreachable", "error", "site_unreachable"),
+        ({SM_URL: site_probe.ProbeError("timeout", "x")}, "site_unreachable", "error", "sitemap_site_unreachable"),
+        ({SM_URL: resp(SM_URL, status=503)}, "site_unreachable", "error", "sitemap_site_unreachable"),
         ({SM_URL: resp(SM_URL, body=b"<html>no</html>")}, "not_found", "action_required", "sitemap_not_found"),
     ]
     for pages, read, status, reason in cases:

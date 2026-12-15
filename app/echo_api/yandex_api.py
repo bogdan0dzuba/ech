@@ -317,6 +317,10 @@ class YandexApi:
         return "ok"
 
     # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 97) ----------------------------------------------------
+    def forget_tokens(self):
+        """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""
+        self._uids.clear()
+
     # Пути по реестру интеграций (docs/research/integrations-registry-2026-12.md в ветке PR #353, разделы 4 и 11).
     # Форматы ответов НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое отклонение дает
     # ApiError("bad_response"), чисел вместо него не выдумываем. Все вызовы идут через self.request: ответ 429 несет
@@ -445,25 +449,28 @@ class YandexApi:
 
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
-        проверенные не входит. checked == 0: данных нет (вызывающий не пишет ноль). Присутствующая проблема с
+        проверенные не входит (undefined). checked == 0 или undefined > 0 без найденных проблем: нуля мы не знаем
+        (вызывающий не пишет ноль). Присутствующая проблема с
         незнакомой важностью это bad_response: недосчет проблем хуже явного сбоя."""
         data = self._wm_get(token, host_id, "diagnostics")
         problems = data.get("problems")
         if not isinstance(problems, dict):
             raise ApiError("bad_response")
-        counts, checked = dict.fromkeys(DIAG_SEVERITIES, 0), 0
+        counts, checked, undefined = dict.fromkeys(DIAG_SEVERITIES, 0), 0, 0
         for item in problems.values():
             if not isinstance(item, dict):
                 raise ApiError("bad_response")
             state = item.get("state")
             if state in ("PRESENT", "ABSENT"):
                 checked += 1
+            else:
+                undefined += 1
             if state == "PRESENT":
                 severity = item.get("severity")
                 if severity not in counts:
                     raise ApiError("bad_response")
                 counts[severity] += 1
-        counts["checked"] = checked
+        counts["checked"], counts["undefined"] = checked, undefined
         return counts
 
 

@@ -2,8 +2,8 @@
 
 Чтение: обычный публичный GET сайта клиента через site_probe.Fetcher (только публичные адреса, только имя сайта
 Вебмастера клиента, редиректы на чужие имена запрещены, лимиты размера и времени). Сначала `Sitemap:` из robots.txt
-(тот же сайт), затем /sitemap.xml; индекс карт читается до MAX_CHILDREN вложенных карт. XML-парсера нет (как в
-audit_crawl): линейный разбор тегов loc. Сжатая (gzip), обрезанная по размеру и пустая карта не читаются как данные.
+(тот же сайт), затем /sitemap.xml; индекс карт читается, если в нем не больше MAX_CHILDREN вложенных карт (больше: unreadable, а не срез).
+XML-парсера нет (как в audit_crawl): линейный разбор тегов loc. Сжатая (gzip), обрезанная по размеру и пустая карта не читаются как данные.
 
 Что «карта изменилась»: хеш отсортированного списка адресов (не тела: дата изменения и порядок не важны). Решение об
 отправке (decide): только если карту еще не отправляли, она изменилась или прошлая отправка кончилась ошибкой или
@@ -152,15 +152,18 @@ def _read_one(fetch, address: str, host: str) -> Sitemap | None:
     if kind == "urlset":
         urls.update(_locs(text))
     else:
-        for child in [c for c in _locs(text) if _same_host(c, host)][:MAX_CHILDREN]:
+        children = [c for c in _locs(text) if _same_host(c, host)]
+        if len(children) > MAX_CHILDREN:
+            raise SitemapError("unreadable")  # часть вложенных карт не читаем: хеш по остальным был бы ложным
+        for child in children:
             part = fetch(child, site_probe.LIMIT_SITEMAP)
             if part.status != 200 or part.body[:2] == b"\x1f\x8b" or part.truncated:
                 raise SitemapError("unreadable")  # часть карты не прочитана: хеш по остальному был бы ложным
             if _is_sitemap_xml(part.text) != "urlset":
                 raise SitemapError("unreadable")
             urls.update(_locs(part.text))
-            if len(urls) >= MAX_URLS:
-                break
+            if len(urls) > MAX_URLS:
+                raise SitemapError("unreadable")  # больше предела протокола: по куску хеш не считаем
     if not urls:
         raise SitemapError("empty")
     digest = hashlib.sha256("\n".join(sorted(urls)).encode()).hexdigest()
@@ -188,9 +191,11 @@ def reset(row: WmSync) -> None:
 
 
 def note_read(db: Session, row: WmSync, found: Sitemap, at: datetime) -> None:
-    """Карта прочитана. Другой адрес карты: это другая карта, прежняя отправка к ней не относится."""
+    """Карта прочитана. Другой адрес карты: это другая карта, прежняя отправка к ней не относится. Суточный предел
+    (attempted_at) остается: адрес карты может «мигать» от сбоя robots.txt, запись в Вебмастер клиента не чаще раза
+    в сутки на клиента при любом адресе."""
     if row.sitemap_url != found.url:
-        row.submit_status = row.submit_hash = row.submitted_at = row.attempted_at = None
+        row.submit_status = row.submit_hash = row.submitted_at = None
     row.sitemap_url, row.sitemap_hash, row.sitemap_urls = found.url, found.digest, found.count
     row.read_status, row.read_at, row.updated_at = "ok", at, now()
     db.commit()

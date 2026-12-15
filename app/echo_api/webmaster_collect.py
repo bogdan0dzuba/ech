@@ -293,12 +293,16 @@ class ClientRun:
                 position = round(avg, 2) if avg >= 1 else None  # позиция меньше 1 не бывает: не выдаем
         data = {"impressions": round(impressions), "clicks": None if clicks_sum is None else round(clicks_sum),
                 "avg_position": position}
-        return data, (_utc_midnight(begin), _utc_midnight(end))
+        # период только по дням, которые Яндекс прислал: последние дни бывают неполными или не пришедшими, а
+        # отсутствующий день нулем не считаем (подпись «28 дней» над суммой за меньшее число дней была бы ложной)
+        first, last = min(days), max(days)
+        return data, (_utc_midnight(date.fromisoformat(first)), _utc_midnight(date.fromisoformat(last)))
 
     def diagnostics(self, started: datetime):
         got = self.api.webmaster_diagnostics(self.token(), self.host_id)
-        if not got["checked"]:
-            return None  # Яндекс ничего не проверил (UNDEFINED): нуля проблем мы не знаем
+        found = sum(got[k] for k in SEVERITY_KEYS)
+        if not got["checked"] or (got.get("undefined") and not found):
+            return None  # часть проверок Яндекса не выполнена (UNDEFINED), проблем не найдено: нуля мы не знаем
         return {SEVERITY_KEYS[k]: got[k] for k in SEVERITY_KEYS}, (None, None)
 
     def sitemap(self) -> None:
@@ -423,6 +427,8 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
         except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
             counts["error"] += 1
             log.error("Вебмастер, клиент %s: ошибка %s", client_id, type(e).__name__)
+        finally:
+            getattr(api, "forget_tokens", lambda: None)()
         counts["clients"] += 1
     return counts
 

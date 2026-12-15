@@ -146,7 +146,7 @@ describe("подключение кнопкой «Разрешить»", () => {
     const authorize = vi.fn().mockResolvedValue({ authorize_url: url });
     await show(owner, { authorizeWordPress: authorize });
     await userEvent.click(await screen.findByText("WordPress стоит не в корне сайта?"));
-    await userEvent.type(screen.getByLabelText("Папка, например /blog"), "/blog");
+    await userEvent.type(screen.getByLabelText("Подкаталог, например /blog"), "/blog");
     await userEvent.click(screen.getByRole("button", { name: "Разрешить доступ на сайте" }));
     await waitFor(() => expect(authorize).toHaveBeenCalledWith({ path: "/blog" }));
   });
@@ -161,9 +161,9 @@ describe("подключение кнопкой «Разрешить»", () => {
   });
 
   it.each([
-    ["network", /Повторите позже/],
+    ["network", /Сайт не ответил. Попробуйте позже.$/],
     ["resolve", /Повторите позже/],
-    ["unexpected", /Повторите позже/],
+    ["unexpected", /Сайт ответил неожиданно. Попробуйте позже или напишите нам.$/],
     ["tls", /Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную/],
     ["redirect", /Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную/],
     ["url", /Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную/],
@@ -205,6 +205,16 @@ describe("подключение кнопкой «Разрешить»", () => {
     await show(owner, {}, `/connect?step=access&wordpress=${code}`);
     await screen.findByText(text);
     expect(screen.getByRole("button", { name: "Разрешить доступ на сайте" })).toBeTruthy();
+  });
+
+  it.each(["state_invalid", "session_expired", "owner_only"])("возврат %s без принятого state: просим проверить профиль WordPress", async (code) => {
+    await show(owner, {}, `/connect?step=access&wordpress=${code}`);
+    await screen.findByText(/осталась запись «Echo AI», удалите ее/);
+  });
+
+  it("лишние права: подсказка выйти из-под администратора", async () => {
+    await show(owner, {}, "/connect?step=access&wordpress=excessive_rights");
+    await screen.findByText(/выйдите и войдите пользователем с ролью «Автор»/);
   });
 
   it("после сбоя возврата просим удалить запись «Echo AI», после отказа нет", async () => {

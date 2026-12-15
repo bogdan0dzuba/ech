@@ -22,7 +22,7 @@ const ADDRESS = new Set(["url", "tls", "redirect"]);
 function startErrorText(err: unknown): string {
   const text = wordpressErrorText(err);
   const code = err instanceof ApiRequestError ? err.code : "";
-  if (LATER.has(code)) return `${text} Повторите позже.`;
+  if (LATER.has(code)) return /позже|через 10 секунд/.test(text) ? text : `${text} Повторите позже.`;
   if (ADDRESS.has(code)) return `${text} Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную.`;
   return text;
 }
@@ -253,7 +253,7 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
               <details>
                 <summary>WordPress стоит не в корне сайта?</summary>
                 <div className="field">
-                  <label htmlFor="wp-path-auth">Папка, например /blog</label>
+                  <label htmlFor="wp-path-auth">Подкаталог, например /blog</label>
                   <input id="wp-path-auth" className="input" value={path} onChange={(e) => setPath(e.target.value)} maxLength={100} autoComplete="off" spellCheck={false} placeholder="/blog" />
                 </div>
               </details>

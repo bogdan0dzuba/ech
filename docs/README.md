@@ -39,6 +39,7 @@
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |
 | SEO-интеграции (Яндекс, Google, IndexNow) | [SEO-INTEGRATIONS.md](SEO-INTEGRATIONS.md) | справка |
+| IndexNow для блогов на поддомене | [INDEXNOW.md](INDEXNOW.md) | решение 123 |
 | Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
 | Бесплатный аудит: видимость в нейросетях (каркас, платный режим выключен) | [AUDIT-AI.md](AUDIT-AI.md) | проект решения |
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |

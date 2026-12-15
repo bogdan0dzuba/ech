@@ -328,7 +328,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
         "indexable": blog.indexable,
-        # файл ключа IndexNow кладется в корень блога только у индексируемого блога и только с выданным ключом (Issue #39)
+        # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
         "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",
         "approved": blog_export_map(db, client.id, blog.host),
         "ip": server_ip(),

@@ -441,7 +441,7 @@ def test_export_ready_has_only_public_fields(db):
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
         "site_url": "https://kuhni.ru", "description": "О кухнях", "metrika_id": "12345678", "indexable": True,
-        "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
+        "indexnow_key": "", "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
     }
     text_ = json.dumps(data, ensure_ascii=False)
     assert "verify_token" not in text_ and "a" * 32 not in text_ and "@" not in text_

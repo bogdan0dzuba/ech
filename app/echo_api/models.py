@@ -325,7 +325,7 @@ class ClientBlog(Base):
     dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)
-    # ключ IndexNow этого имени (Issue #39, решение 124, миграция 0045): по протоколу публичный, файл {ключ}.txt лежит в
+    # ключ IndexNow этого имени (Issue #39, решение 123, миграция 0045): по протоколу публичный, файл {ключ}.txt лежит в
     # корне блога; NULL = еще не выдан (выдает запись настроек и уведомитель). Смена имени блога меняет ключ.
     indexnow_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
@@ -677,14 +677,14 @@ class WmSync(Base):
 
 
 class IndexnowSubmission(Base):
-    """Журнал уведомлений IndexNow по блогам (Issue #39, решение 124, миграция 0045): одна строка на версию страницы
-    (клиент, имя блога, адрес, sha256 версии статьи). Строка создается атомарно ДО запроса к поисковику (резерв), поэтому
-    вторая попытка с той же версией невозможна; итог пишет только владелец резерва (ticket).
+    """Журнал уведомлений IndexNow по блогам (Issue #39, решение 123, миграция 0045): одна строка на версию страницы
+    (клиент, имя блога, адрес, sha256 версии статьи). Строка создается атомарно ДО запроса к поисковику (резерв),
+    поэтому вторая попытка с той же версией невозможна; итог пишет только владелец резерва (ticket).
 
-    Статусы: reserved (запрос мог уйти, итог не записан: автоповтора нет), received (200), key_pending (202), rate_limited
-    (429), invalid (400, 422), invalid_key (403), unknown (сбой сети и прочие коды: автоповтора нет). Повторяются только
-    key_pending и rate_limited, не больше MAX_ATTEMPTS попыток и не раньше next_try_at. Данных клиента, кроме публичного
-    адреса страницы блога, здесь нет; ключ не хранится."""
+    Статусы: reserved (запрос мог уйти, итог не записан: автоповтора нет), received (200), key_pending (202),
+    rate_limited (429), invalid (400, 422), invalid_key (403), unknown (сбой сети и прочие коды: автоповтора нет).
+    Повторяются только key_pending и rate_limited, не больше MAX_ATTEMPTS попыток и не раньше next_try_at.
+    Данных клиента, кроме публичного адреса страницы блога, здесь нет; ключ не хранится."""
 
     __tablename__ = "indexnow_submission"
     __table_args__ = (

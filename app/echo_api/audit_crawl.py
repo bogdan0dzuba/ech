@@ -39,6 +39,10 @@ BUDGET = 90.0  # весь обход, секунд; поверх срока пр
 MAX_SITEMAP_URLS = 1000
 MAX_LINKS_PER_PAGE = 300
 MAX_ERRORS_IN_ROW = 5
+# окончательный ответ «это не страница сайта»: ссылка ведет на другой сайт или запрещенный адрес. Это не сбой сети,
+# поэтому серия таких ссылок (/tg, /vk, /wa в подвале) не останавливает обход (стратегия, Issue #452)
+OFFSITE_ERRORS = frozenset({"foreign_host", "blocked_redirect", "blocked_address", "bad_redirect", "too_many_redirects",
+                            "bad_url", "bad_host", "bad_port", "bad_scheme"})
 MAX_VARIANT_REQUESTS = 4  # режим detail: запрос главной с другим www и до трех страниц со слешем и без
 MAX_DETAIL_LINKS = 300
 LIMIT_SITEMAP = 1024 * 1024
@@ -522,6 +526,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     queued = set(known)
     pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
+    files, dropped = 0, 0  # свои адреса с файлом вместо страницы (RSS, PDF); ссылки, не взятые из-за предела списка
     i = 0
     while i < len(known) and len(pages) < max_pages:
         if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
@@ -544,7 +549,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         try:
             response = fetch(url, PAGE_LIMIT)
         except ProbeError as error:
-            errors_in_row += 1
+            if error.code not in OFFSITE_ERRORS:
+                errors_in_row += 1
             pages.append({"url": url, "status": None, "error": error.code})
             if errors_in_row >= MAX_ERRORS_IN_ROW:
                 stop = "errors"
@@ -560,6 +566,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             errors_in_row = 0
         kind = (response.header("content-type") or [""])[0].lower()
         if response.status < 400 and kind and "html" not in kind:
+            files += 1
             continue  # не страница (файл по адресу без расширения): не считаем
         if response.url != url and not rules.allowed(_target(response.url)):
             skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
@@ -588,6 +595,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                 if n not in queued:
                     queued.add(n)
                     known.append(n)
+        elif response.status < 400:
+            dropped += sum(1 for n in targets if n not in queued)  # список адресов полон: эти ссылки не проверены
         if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
             progress(len(pages), min(max(len(known) - skipped_robots, len(pages)), max_pages))
     if stop is None and i < len(known) and len(pages) >= max_pages:
@@ -605,6 +614,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     if detail:
         result["sitemap_urls"] = sitemap_list
         result["sitemap_complete"] = bool(sitemap_info.get("complete")) and bool(sitemap_list)
+        # карты нет: none; прочитана вся: complete; есть, но прочитана не вся или с ошибкой: partial
+        no_map = not sitemap_info and sitemap.get("status") == "ok" and not sitemap.get("exists")
+        result["sitemap_state"] = ("none" if no_map else "complete" if sitemap_info.get("complete") else "partial")
+        result["files"], result["links_dropped"] = files, dropped
         result["variants"] = variants
     return result
 

@@ -20,7 +20,7 @@ import urllib.parse
 from collections import deque
 from datetime import UTC, datetime
 
-from echo_api import audit_checks, audit_pages
+from echo_api import audit_checks, audit_crawl, audit_pages
 
 VERSION = 1
 MAX_WHERE = 20  # адресов в одном пункте (остальные считаются числом)
@@ -496,8 +496,7 @@ def _index_text(value, limit):
 
 
 # окончательные ответы «это не своя страница»: ссылка ведет на другой сайт или запрещенный адрес (приемка PR 465, B4)
-_OFFSITE_ERRORS = frozenset({"foreign_host", "blocked_redirect", "blocked_address", "bad_redirect", "too_many_redirects",
-                             "bad_url", "bad_host", "bad_port", "bad_scheme"})
+_OFFSITE_ERRORS = audit_crawl.OFFSITE_ERRORS
 _UNREADABLE_CODES = frozenset({401, 403, 408, 429})
 
 
@@ -630,7 +629,11 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
                                                 "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0),
                                                 "unreadable": _unreadable(site),
                                                 "offsite": sum(1 for p in site.pages if p.get("status") is None
-                                                               and p.get("error") in _OFFSITE_ERRORS)},
+                                                               and p.get("error") in _OFFSITE_ERRORS),
+                                                # для полноты индекса страниц (стратегия): файлы вместо страниц, ссылки
+                                                # сверх предела списка, состояние карты сайта; нет поля: неизвестно
+                                                "files": crawl.get("files"), "links_dropped": crawl.get("links_dropped"),
+                                                "sitemap": crawl.get("sitemap_state")},
                    "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE,
                    # индекс страниц только по полному или частичному обходу с данными; нет обхода: None («нет данных»)
                    "pages": _pages_index(site) if crawl_ok else None})
@@ -641,6 +644,6 @@ def failed(site_url, reason, stamp=None):
     return {"v": VERSION, "status": "no_data", "reason": str(reason)[:200], "site_url": site_url, "engine": "unknown",
             "checked_at": None, "built_at": stamp or _iso(datetime.now(UTC)),
             "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0, "unreadable": 0,
-                     "offsite": 0},
+                     "offsite": 0, "files": None, "links_dropped": None, "sitemap": None},
             "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
             "groups": GROUPS, "note": NOTE, "pages": None}

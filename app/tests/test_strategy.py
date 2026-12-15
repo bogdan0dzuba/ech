@@ -191,8 +191,12 @@ def test_without_full_page_list_new_topic_needs_check():
     c = card(build(t, plan_row=row), "установка бойлера")
     assert c["decision"] == "check" and c["page_check"] == "partial"
     row = site_plan_row()
-    row["plan"]["crawl"]["found"] = row["plan"]["crawl"]["checked"] + 5  # найдено больше, чем проверено
+    row["plan"]["crawl"]["links_dropped"] = 5  # ссылки сверх предела списка не проверены
     assert card(build(t, plan_row=row), "установка бойлера")["decision"] == "check"
+    for state in ("partial", None):  # карта прочитана не вся; план до правки без поля
+        row = site_plan_row()
+        row["plan"]["crawl"]["sitemap"] = state
+        assert card(build(t, plan_row=row), "установка бойлера")["decision"] == "check"
     r = build(t)
     assert card(r, "установка бойлера")["decision"] == "new" and r["month_plan"]["status"] == "ok"
 
@@ -337,7 +341,7 @@ def test_topic_set_size_limit(monkeypatch):
     assert err.value.code == "too_large"
 
 
-@pytest.mark.parametrize("err", ["foreign_host", "blocked_redirect", "too_many_redirects"])
+@pytest.mark.parametrize("err", ["foreign_host", "blocked_redirect", "too_many_redirects", "bad_redirect"])
 def test_offsite_redirect_link_keeps_index_complete(err):
     """B4: ссылка на другой сайт (/tg с переадресацией на чужой домен) не делает индекс неполным навсегда."""
     from test_site_plan import HOME, ORG, html
@@ -350,7 +354,7 @@ def test_offsite_redirect_link_keeps_index_complete(err):
     assert res["pages"]["status"] == "ok" and card["decision"] == "new"
 
 
-@pytest.mark.parametrize("over, unreadable", [(("timeout", None), 1), (("connection", None), 1), ((400, None), 0),
+@pytest.mark.parametrize("over, unreadable", [(("timeout", None), 1), (("connection", None), 1), ((400, None), 0), ((401, None), 1),
                                               ((451, None), 0), ((408, None), 1), ((502, None), 1)])
 def test_unreadable_counts_only_own_pages_that_did_not_answer(over, unreadable):
     from test_site_plan import HOME, ORG, html
@@ -365,3 +369,70 @@ def test_unreadable_counts_only_own_pages_that_did_not_answer(over, unreadable):
     assert card["decision"] == ("check" if unreadable else "new")
     if unreadable:
         assert "не ответили 1" in card["decision_reason"]
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта 1fe4374 (N1-N3)
+
+def _complete(plan):
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    assert res["pages"]["status"] == "ok", plan["crawl"]
+    assert card["decision"] == "new", card
+
+
+@pytest.mark.parametrize("kind", ["application/rss+xml", "application/pdf", "image/jpeg"])
+def test_own_file_link_keeps_index_complete(kind):
+    """N1: своя ссылка отдает файл (RSS /feed/, PDF, картинка): это не страница, индекс остается полным."""
+    from test_site_plan import HOME, ORG, html
+    plan, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/feed/"], ld=ORG, canonical=HOME)),
+                                   "https://shop.ru/feed/": (200, "<rss/>", kind)}))
+    assert plan["crawl"]["files"] == 1 and plan["crawl"]["unreadable"] == 0
+    _complete(plan)
+
+
+def test_sitemap_images_and_files_keep_index_complete():
+    """N2: картинки (image:loc) и PDF в карте сайта увеличивают число адресов пробы, но это не страницы."""
+    from test_site_plan import HOME, probe, sitemap
+    body = ("<urlset>" + "".join("<url><loc>%s</loc><image:image><image:loc>https://shop.ru/i%d.jpg</image:loc>"
+                                 "</image:image></url>" % (u, n) for n, u in enumerate((HOME, "https://shop.ru/a",
+                                                                                         "https://shop.ru/b")))
+            + "</urlset>")
+    plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (200, body, "application/xml")}),
+                      probe_result=probe(entries=6))
+    assert plan["crawl"]["sitemap"] == "complete"
+    _complete(plan)
+    plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (200, sitemap(HOME, "https://shop.ru/a", "https://shop.ru/b",
+                                                                                "https://shop.ru/price.pdf"),
+                                                                   "application/xml")}), probe_result=probe(entries=4))
+    _complete(plan)
+
+
+def test_offsite_links_in_row_do_not_stop_crawl():
+    """N3: пять своих коротких ссылок подряд на соцсети (/tg, /vk, ...) не останавливают обход: это ответ, а не сбой."""
+    from test_site_plan import HOME, ORG, html, probe, sitemap
+
+    from echo_api.site_probe import ProbeError
+    links = ["/tg", "/vk", "/wa", "/yt", "/ok", "/c"]
+    over = {HOME: (200, html(links=links, ld=ORG, canonical=HOME)),
+            "https://shop.ru/sitemap.xml": (200, sitemap(HOME), "application/xml"),
+            "https://shop.ru/c": (200, html(title="Котлы и бойлеры", links=["/"], canonical="https://shop.ru/c"))}
+    for link in links[:5]:
+        over["https://shop.ru" + link] = ProbeError("foreign_host", "x")
+    plan, crawl = plan_of(good_site(**over), probe_result=probe(entries=1))
+    assert crawl["stop"] is None and plan["crawl"]["offsite"] == 5
+    assert "https://shop.ru/c" in [p["url"] for p in plan["pages"]]
+    _complete(plan)
+
+
+def test_network_errors_in_row_still_stop_crawl():
+    """Серия сбоев сети по-прежнему останавливает обход, и индекс неполный."""
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api.site_probe import ProbeError
+    links = ["/t%d" % i for i in range(6)]
+    over = {HOME: (200, html(links=links, ld=ORG, canonical=HOME))}
+    for link in links:
+        over["https://shop.ru" + link] = ProbeError("timeout", "x")
+    plan, crawl = plan_of(good_site(**over))
+    assert crawl["stop"] == "errors"
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    assert res["pages"]["status"] == "partial" and card["decision"] == "check"

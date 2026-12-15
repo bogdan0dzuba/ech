@@ -241,11 +241,13 @@ def _own_pages(plan_row: dict | None, articles: list):
     index = plan.get("pages") if isinstance(plan, dict) and plan.get("status") == "ok" else None
     if isinstance(index, list) and index:
         crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
-        # своя страница, которая не ответила (403, 429, 5xx, таймаут), могла быть «своей»: обход не полный (B2);
-        # поля unreadable нет (план до этой правки): тоже не полный. Ссылки на другой сайт (offsite) найдены, но не
-        # проверяются: это не свои страницы (B4)
+        # Полный: обход не остановлен (очередь адресов пройдена до конца), ни одна своя страница не осталась без ответа
+        # (401, 403, 429, 5xx, таймаут: B2), ни одна ссылка не отброшена пределом списка, карта сайта прочитана целиком
+        # или ее нет. Число «найдено» не сравнивается: в него входят картинки и PDF карты, файлы по ссылкам (RSS) и
+        # ссылки на другие сайты, которые страницами сайта не являются (приемка PR 465, B4, N1-N3). Нет поля (план до
+        # этой правки): не полный.
         full = (not crawl.get("partial") and crawl.get("stop") is None and crawl.get("unreadable") == 0
-                and int(crawl.get("found") or 0) <= int(crawl.get("checked") or 0) + int(crawl.get("offsite") or 0))
+                and crawl.get("links_dropped") == 0 and crawl.get("sitemap") in ("none", "complete"))
         status = "ok" if full else "partial"
         for p in index:
             if not isinstance(p, dict) or not isinstance(p.get("url"), str):

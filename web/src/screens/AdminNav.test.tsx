@@ -224,12 +224,12 @@ describe("меню клиента: подписи и пункты", () => {
   });
   const sideLinks = () => within(screen.getByRole("navigation", { name: "Разделы кабинета" }));
 
-  it("Обзор, Статьи, Интеграции, О компании ведут на свои адреса; старых подписей нет", async () => {
+  it("Обзор, Статьи, Подключения, О компании ведут на свои адреса; старых подписей нет", async () => {
     await show("client");
     const nav = sideLinks();
     expect(nav.getByRole("link", { name: "Обзор" }).getAttribute("href")).toBe("/");
     expect(nav.getByRole("link", { name: "Статьи" }).getAttribute("href")).toBe("/articles");
-    expect(nav.getByRole("link", { name: "Интеграции" }).getAttribute("href")).toBe("/connect");
+    expect(nav.getByRole("link", { name: "Подключения" }).getAttribute("href")).toBe("/connect");
     expect(nav.getByRole("link", { name: "О компании" }).getAttribute("href")).toBe("/brief");
     for (const old of ["Блог", "Подключение", "Бриф"]) expect(nav.queryByRole("link", { name: old })).toBeNull();
   });
@@ -259,10 +259,10 @@ describe("меню клиента: подписи и пункты", () => {
     expect(side.getByText("сайт не указан")).toBeTruthy();
   });
 
-  it("мобильная панель: Обзор, Статьи, Интеграции, Меню", async () => {
+  it("мобильная панель: Обзор, Статьи, Подключения, Меню", async () => {
     await show("client");
     const bar = within(screen.getByRole("navigation", { name: "Быстрые разделы" }));
-    expect(bar.getAllByRole("link").map((a) => a.textContent)).toEqual(["Обзор", "Статьи", "Интеграции"]);
+    expect(bar.getAllByRole("link").map((a) => a.textContent)).toEqual(["Обзор", "Статьи", "Подключения"]);
     expect(bar.getByRole("button", { name: "Меню" })).toBeTruthy();
   });
 

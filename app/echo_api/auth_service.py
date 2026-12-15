@@ -16,6 +16,7 @@ from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
     Client,
+    Connection,
     Consent,
     Membership,
     OAuthNonce,
@@ -130,7 +131,7 @@ def _slug_free(db: Session, slug: str) -> bool:
 def _adopt_owner_client(db: Session, user: AppUser):
     """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз).
 
-    Только у человека с единственным проектом: при нескольких (решение 100) пустой проект это осознанно созданный
+    Только у человека с единственным проектом: при нескольких (решение 102) пустой проект это осознанно созданный
     «Новый проект», и переименовывать его в Echo AI нельзя."""
     if len(db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()) != 1:
         return
@@ -326,6 +327,17 @@ def _droppable(db: Session, user: AppUser) -> bool:
     # записи finance (Issue #93, #362): учет компании, такой клиент не пустой. Единственное разрешенное обращение к
     # finance вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение: test_only_finance_package_touches_...)
     if client_has_finance_records(db, cid):
+        return False
+    # доступ Google: каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие Echo AI, а
+    # отозвать его нечем), поэтому такой клиент не пустой; клиент сначала нажимает «Отключить» (приемка PR 339, F5)
+    # FOR UPDATE без фильтра по статусу: строка, которую переподключение уже обновило до active, но еще не
+    # зафиксировало, по условию status != 'revoked' была бы пропущена без ожидания (приемка PR 425, N2)
+    google = db.scalars(
+        select(Connection.status)
+        .where(Connection.client_id == cid, Connection.provider == "google")
+        .with_for_update()
+    ).all()
+    if any(status != "revoked" for status in google):
         return False
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:

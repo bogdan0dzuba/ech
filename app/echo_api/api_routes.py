@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, mfa, projects, site_check, wp_credentials
+from echo_api import access, connections, crypto, google_oauth, mfa, projects, site_check, wp_credentials
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -20,6 +20,7 @@ from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_c
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
+from echo_api.google_api import gsc_matches
 from echo_api.models import Client, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -69,7 +70,7 @@ def account(
 
 
 def _project_of(request: Request, db: Session, user) -> tuple:
-    """Проект запроса из членств человека (решение 100): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
+    """Проект запроса из членств человека (решение 102): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
     старый. Проект из заголовка, где человека нет, и несуществующий неразличимы: 404 project_not_found. Устаревший
     id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта."""
     items = projects.memberships(db, user)
@@ -128,6 +129,8 @@ def _site_view(site):
         "engine": site.engine,
         "metrika_counter_id": None if site.metrika_counter_id is None else str(site.metrika_counter_id),
         "webmaster_host_id": site.webmaster_host_id,
+        "gsc_site_url": site.gsc_site_url,  # Google (Issue #332): null = не выбрано
+        "ga4_property_id": site.ga4_property_id,
     }
 
 
@@ -147,7 +150,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_linked": cur.user.yandex_uid is not None,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
-        # проекты человека для переключателя (решение 100); в режиме «поддержка» не показываются: это кабинет клиента
+        # проекты человека для переключателя (решение 102); в режиме «поддержка» не показываются: это кабинет клиента
         "projects": [] if cur.support is not None else projects.listing(db, cur.user, cur.client.id),
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
@@ -155,7 +158,10 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "admin_mfa": mfa.status(db, cur.user, cur.session),
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
-        "connections": connections.summary(connections.get(db, cur.client.id)),
+        "connections": connections.summary(
+            connections.get(db, cur.client.id), connections.get(db, cur.client.id, provider=connections.GOOGLE)
+        ),
+        "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
         "site": _site_view(_site(db, cur.client.id)),
     }
 
@@ -326,6 +332,12 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
+    if site.url != url:
+        # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
+        if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):
+            site.gsc_site_url = None
+        if host_of(site.url) != host_of(url):
+            site.ga4_property_id = None
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine

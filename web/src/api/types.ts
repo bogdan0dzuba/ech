@@ -9,7 +9,8 @@ export type MembershipRole = "owner" | "member";
 export type ConnectionStatus = "not_connected" | "connected" | "action_required" | "error" | "revoked";
 
 export interface Connection {
-  provider: "yandex";
+  /** google: Search Console и GA4 клиента (Issue #332), scopes: адреса прав webmasters.readonly и analytics.readonly. */
+  provider: "yandex" | "google";
   status: ConnectionStatus;
   /** Выданные права, например metrika:read, webmaster:hostinfo, login:info. */
   scopes: string[];
@@ -33,6 +34,9 @@ export interface Site {
   engine: Engine;
   metrika_counter_id: string | null;
   webmaster_host_id: string | null;
+  /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
+  gsc_site_url?: string | null;
+  ga4_property_id?: string | null;
 }
 
 /**
@@ -48,7 +52,7 @@ export interface Me {
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
   /**
-   * Проекты человека для переключателя (решение 100): у каждого своя роль, current отмечает проект этого запроса.
+   * Проекты человека для переключателя (решение 102): у каждого своя роль, current отмечает проект этого запроса.
    * Нет поля (старый ответ) или режим «поддержка»: один проект, переключателя нет.
    */
   projects?: Project[];
@@ -68,6 +72,8 @@ export interface Me {
    * Решение всегда у сервера.
    */
   admin_mfa?: AdminMfa | null;
+  /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
+  google_available?: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
 export interface Project {

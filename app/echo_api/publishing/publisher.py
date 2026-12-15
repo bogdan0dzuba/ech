@@ -910,6 +910,7 @@ def blog_export_map(db: Session, client_id, host: str) -> dict[str, str]:
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
                Publication.mode == "auto", Publication.target == fit_target(blog_target(host)),
-               Publication.status == "published", Article.approved_sha256 == Article.content_sha256)
+               Publication.status == "published", Article.approved_sha256 == Article.content_sha256,
+               Article.withdrawn_at.is_(None))  # снятая статья (решение 84) из карты уходит: страница блога снимется
     ).all()
     return {slug: sha for slug, sha in rows}

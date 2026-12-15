@@ -240,6 +240,17 @@ def test_map_has_only_the_blog_rows_not_wordpress_or_manual(db):
     assert set(data["approved"]) == {"cherez-blog"}
 
 
+def test_map_drops_withdrawn_article(db):
+    """Снятая статья (решение 84) в карту выгрузки не попадает: ее страница на поддомене снимается."""
+    cid = blog_client(db)
+    aid = new_article(db, cid, slug="snyata")
+    publisher(live(), FakeClock(now())).run_once()
+    assert set(blog_export_map(db, cid, HOST)) == {"snyata"}
+    db.get(Article, aid).withdrawn_at = now()
+    db.commit()
+    assert blog_export_map(db, cid, HOST) == {}
+
+
 def test_map_ignores_hand_marked_row_even_with_blog_target(db):
     """Защита в глубину: строка `manual` не попадает в карту, даже если у нее оказалось назначение блога."""
     cid = blog_client(db)

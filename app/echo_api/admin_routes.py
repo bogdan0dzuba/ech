@@ -52,8 +52,8 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     user, sess, touched = found
     if user.platform_role not in ADMIN_ROLES:
         raise HTTPException(403, "admin_only")
-    # второй фактор (Issue #64, ADMIN.md правило 5): без подключенного приложения TOTP роль не активна,
-    # в каждой сессии сначала код. 403 totp_setup_required или totp_required
+    # второй фактор (Issue #64, ADMIN.md правило 5, решение 93): добровольный; кто подключил приложение TOTP,
+    # в каждой сессии сначала вводит код (403 totp_required)
     mfa.check_session(db, user, sess)
     if touched:
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
@@ -61,9 +61,10 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
 
 
 def fresh_until(sess):
-    """Конец окна опасных действий. У админа отсчет от последнего ввода кода TOTP в этой сессии (Issue #64): в
-    админку без кода не попасть (check_session), поэтому для маршрутов админки mfa_at всегда задан. Без кода (клиент)
-    от входа, как раньше. Для людей с подключенным приложением вне админки: mfa.fresh_until."""
+    """Конец окна опасных действий. У админа с подключенным приложением отсчет от последнего ввода кода TOTP в этой
+    сессии (Issue #64): такому админу без кода в админку не попасть (check_session), поэтому mfa_at задан. Без
+    приложения (решение 93) mfa_at пуст (mfa.reset снимает отметки) и отсчет от входа, как у клиента (решение 48).
+    Для людей с подключенным приложением вне админки: mfa.fresh_until."""
     base = sess.mfa_at if sess.mfa_at is not None else sess.created_at
     until = svc._aware(base) + FRESH_LOGIN
     return until if until > now() else None

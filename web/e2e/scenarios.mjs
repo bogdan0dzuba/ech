@@ -647,6 +647,46 @@ export const scenarios = {
     await page.getByText("Такой статьи нет").waitFor();
   },
 
+  async manualPublish({ page, check, go, noOverflow, noYo, shot, start }) {
+    // Ручная публикация и вышедшие материалы (Issue #317): статья a6 согласована, автоматика на демо-сайте не подключена
+    await start("connected", "/articles/a6");
+    await page.getByRole("heading", { name: /Как проверить вентиляцию склада/ }).waitFor();
+    await page.getByRole("heading", { name: "Публикация статьи" }).waitFor();
+    await noOverflow("карточка согласованной статьи");
+    await noYo("карточка согласованной статьи");
+    await shot("17-manual-auto");
+    check((await page.getByRole("button", { name: "Скопировать текст" }).count()) === 0, "текст не выдается, пока статью не взяли вручную");
+    await page.getByRole("button", { name: "Опубликовать вручную" }).click();
+    await page.getByText(/автоматически статья не выйдет/).waitFor();
+    await page.getByRole("button", { name: "Да, публикую сам" }).click();
+    await page.getByRole("button", { name: "Скопировать текст" }).waitFor();
+    check(await page.getByRole("button", { name: "Вернуть автоматике" }).isVisible(), "до копирования статью можно вернуть автоматике");
+    await page.getByRole("button", { name: "Скопировать текст" }).click();
+    await page.getByRole("textbox", { name: /Текст страницы/ }).waitFor();
+    check((await page.getByRole("button", { name: "Вернуть автоматике" }).count()) === 0, "после копирования вернуть автоматике нельзя");
+    await noOverflow("ручная публикация: текст");
+    await noYo("ручная публикация: текст");
+    await shot("18-manual-text");
+    await page.getByLabel("Адрес вышедшей страницы").fill("https://chuzhoy.example/stat/");
+    await page.getByRole("button", { name: "Опубликовано вручную" }).click();
+    await page.getByText(/Адрес должен быть на вашем сайте/).waitFor();
+    check(true, "чужой адрес не принимается");
+    await page.getByLabel("Адрес вышедшей страницы").fill("https://ventprom.example/kak-proverit-ventilyaciyu-sklada/");
+    await page.getByRole("button", { name: "Опубликовано вручную" }).click();
+    await page.getByText("Вышла", { exact: true }).waitFor();
+    await shot("19-manual-published");
+    await go("/published");
+    await page.getByRole("heading", { name: "Вышедшие материалы" }).waitFor();
+    await page.getByText("Как проверить вентиляцию склада самостоятельно").waitFor();
+    check(await page.getByText(/· вручную/).isVisible(), "в списке отмечено, что вышла вручную");
+    check(await page.getByText("Шум вентиляции").isVisible(), "ранее вышедшая статья в списке");
+    check((await page.locator("ul[aria-label=\"Вышедшие материалы\"] a").count()) === 2, "у каждой строки ссылка");
+    check(!/позици|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет позиций и трафика");
+    await noOverflow("вышедшие материалы");
+    await noYo("вышедшие материалы");
+    await shot("20-published");
+  },
+
   async audit({ page, check, go, noOverflow, noYo, shot, start }) {
     const KEY = "demo-audit-key-0000000000000000000000000000";
     await start("connected", "/audit");

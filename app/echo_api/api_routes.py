@@ -48,7 +48,7 @@ def current(
     user, sess, touched = found
     support = support_mod.active(db, request, user)
     if support is not None and not mfa.session_ok(db, user, sess):
-        support = None  # чужой кабинет только из сессии с введенным кодом TOTP (Issue #64): иначе свой кабинет
+        support = None  # с подключенным приложением чужой кабинет только из сессии с кодом (Issue #64): иначе свой
     if support is not None:  # режим «поддержка»: кабинет выбранного клиента, только чтение (Issue #90)
         support_mod.restrict(db, request, support, user)
         client = db.get(Client, support.client_id)
@@ -58,8 +58,8 @@ def current(
         cur.support = support
         return cur
     if request.url.path != "/api/me":
-        # свой кабинет админа тоже только с кодом TOTP (приемка PR 325, решение 82): у super_admin это клиент «Echo AI»
-        # с подключениями и доступами сайта компании. /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
+        # свой кабинет админа с подключенным приложением тоже только с кодом TOTP (приемка PR 325, решения 82 и 93): у
+        # super_admin это клиент «Echo AI». /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
         mfa.check_session(db, user, sess)
     membership = svc.client_for_user(db, user)
     if membership is None:
@@ -107,7 +107,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
-        # второй фактор админа (Issue #64): null у клиента, setup (подключить приложение), verify (ввести код), ok
+        # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
         "admin_mfa": mfa.status(db, cur.user, cur.session),
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},

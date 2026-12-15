@@ -51,6 +51,37 @@ export function wordpressErrorText(e: unknown): string {
   return errorText(e);
 }
 
+/** Ручная публикация (Issue #317): свои коды сервера, остальное как в errorText. */
+const MANUAL_REASONS: Record<string, string> = {
+  paused: "Публикации на паузе. Снимите паузу на экране «Обзор», потом повторите.",
+  not_approved: "Эта версия статьи не утверждена. Откройте статью и утвердите ее.",
+  withdrawn: "Статью сняли: опубликовать ее можно только после нового импорта.",
+  not_manual: "Эта статья публикуется автоматически. Сначала выберите ручную публикацию.",
+  not_pending: "Статья уже опубликована или не ждет публикации. Обновите страницу.",
+  text_shown: "Текст уже выдавали: вернуть статью автоматике нельзя, чтобы не получилось два экземпляра.",
+  not_takeable: "Статья уже в работе у автоматики или мы ждем проверки: ручную публикацию включить нельзя. Напишите нам.",
+  invalid_url: "Нужен адрес с https:// без логина, пробелов и обратной косой черты. Для сайта: до 400 знаков, без # и utm_.",
+  foreign_host: "Адрес должен быть на вашем сайте или его поддомене, а для канала на площадке этого канала.",
+  secret_missing: "Текст для этого канала сейчас недоступен. Напишите нам.",
+  site_not_published: "Сначала статья должна выйти на сайте.",
+  variant_not_approved: "Анонс для этого канала еще не утвержден.",
+  text_changed: "Текст изменился после утверждения. Откройте статью и утвердите заново.",
+  not_due: "Дата выхода статьи по календарю еще не наступила: опубликовать ее можно в этот день.",
+  restore_hold: "Идет проверка после восстановления данных: публикации временно остановлены. Мы напишем, когда можно продолжать.",
+  baseline_missing: "Мы еще не сняли исходные показатели вашего сайта: без них первую статью выпускать нельзя. Напишите нам или подождите.",
+  baseline_unsealed: "Исходные показатели вашего сайта еще не зафиксированы: первую статью выпускать нельзя. Напишите нам или подождите.",
+  variant_invalid: "Анонс нельзя собрать. Напишите нам.",
+};
+/** Причина, по которой ручное действие сейчас недоступно (поле reason строки): тот же словарь, что у ошибок. */
+export function manualReasonText(code: string): string {
+  return Object.prototype.hasOwnProperty.call(MANUAL_REASONS, code) ? MANUAL_REASONS[code] : `Сейчас недоступно (код: ${code.slice(0, 40)}).`;
+}
+export function manualErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(MANUAL_REASONS, e.code)) return MANUAL_REASONS[e.code];
+  if (e instanceof ApiRequestError && e.code === "owner_only") return "Публикацию отмечает только владелец кабинета.";
+  return errorText(e);
+}
+
 export function authErrorText(code: string | null): string | null {
   if (!code) return null;
   return AUTH_ERRORS[code] ?? `Не удалось войти (код: ${code.slice(0, 40)}). Попробуйте еще раз.`;

@@ -111,7 +111,7 @@ describe("блок «Первая диагностика»", () => {
   it("участник не запускает: видит, что запускает владелец", async () => {
     const autoSitePlan = vi.fn();
     show("member", { getSitePlan: vi.fn().mockResolvedValue(state({ waiting: true })), autoSitePlan });
-    await screen.findByText(/ее запускает владелец клиента/);
+    await screen.findByText(/запустится после действия владельца клиента или сама/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60000);
     });

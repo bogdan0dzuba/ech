@@ -95,7 +95,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
       )}
       {v?.kind === "no_site" && (
         <div className="row-between">
-          <p className="small muted">Нет данных: сайт не сохранен. Диагностика запустится сама, когда вы сохраните адрес сайта.</p>
+          <p className="small muted">Нет данных: сайт не сохранен. Сохраните адрес сайта, и диагностика запустится.</p>
           {owner && (
             <Link className="btn sm" to="/connect?step=site">
               Указать сайт
@@ -114,7 +114,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
           <p className="small muted">
             <Badge>Ждет запуска</Badge>{" "}
             {!v.owner
-              ? "Диагностика этого адреса еще не запускалась: ее запускает владелец клиента."
+              ? "Диагностика этого адреса еще не запускалась: она запустится после действия владельца клиента или сама."
               : v.gaveUp
                 ? "Автоматически запустить не получилось (сервер занят или не прошел интервал между проверками). Запустите вручную."
                 : v.minutes > 0 && data && data.retry_after > 0

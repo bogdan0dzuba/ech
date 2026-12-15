@@ -403,7 +403,8 @@ def test_channel_busy_over_30_min_notifies_once_then_again_after_free(tmp_path):
 
     p = tmp_path / "l"
     notes = []
-    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lambda: AccountLock(p), notify=notes.append)
+    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lambda: AccountLock(p),
+                      notify=lambda m: notes.append(m) or True)  # доставку подтверждает только True (решение 95)
     held = _fake_old_holder(p, 40 * 60)
     try:
         for _ in range(6):  # таймер каждые 5 минут
@@ -415,6 +416,23 @@ def test_channel_busy_over_30_min_notifies_once_then_again_after_free(tmp_path):
     held = _fake_old_holder(p, 50 * 60)
     try:
         assert ch.ready() == "tilda_busy" and len(notes) == 2  # новая долгая занятость оповещает заново
+    finally:
+        held.__exit__(None, None, None)
+
+
+def test_channel_busy_notify_not_confirmed_repeats_until_delivered(tmp_path):
+    """Транспорт вернул False или None: отметка «оповещено» не ставится, оповещение повторяется (решение 95)."""
+    from echo_api.publishing.channels import TildaChannel
+
+    p = tmp_path / "l"
+    notes, answers = [], [False, None, True]
+    ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lambda: AccountLock(p),
+                      notify=lambda m: notes.append(m) or answers.pop(0) if answers else notes.append(m) or True)
+    held = _fake_old_holder(p, 40 * 60)
+    try:
+        for _ in range(5):
+            assert ch.ready() == "tilda_busy"
+        assert len(notes) == 3  # три отправки: False, None, True; после подтверждения тишина
     finally:
         held.__exit__(None, None, None)
 
@@ -440,6 +458,7 @@ def test_failed_notification_is_retried_next_time(tmp_path):
         calls.append(m)
         if len(calls) == 1:
             raise RuntimeError("down")
+        return True
 
     ch = TildaChannel(lambda: None, HaltFlag(tmp_path / "halt"), "1", lambda: AccountLock(p), notify=flaky)
     held = _fake_old_holder(p, 40 * 60)

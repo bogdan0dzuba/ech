@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 MIN_SECRET = 32
 TOKEN_LEN = 24
 ARTICLE_URL_MARK = "{{article_url}}"
-_URL_BAD = re.compile(r"[\s\x00-\x1f\x7f]")
+_URL_BAD = re.compile(r"[\s\x00-\x1f\x7f\\]")  # обратная косая: браузер читает ее как разделитель пути (WHATWG)
 
 
 class MarkerSecretMissing(RuntimeError):

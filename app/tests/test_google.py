@@ -504,10 +504,11 @@ def test_yandex_disconnect_keeps_google(genv, web, db, gw, ggw):
     assert gconn(db).status == "active"
 
 
-def test_site_google_selection_validation(genv, web, db, gw):
+def test_site_google_selection_validation(genv, web, db, gw, ggw, gapi):
     sign_in(web)
     assert web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru"}, headers=H).status_code == 409
     put_site(web)
+    connect(web)  # ресурс GA4 сверяется с ресурсами клиента (Issue #494)
     for bad, code in (("javascript:x", "bad_gsc_site"), ("sc-domain:other.ru", "host_mismatch"),
                       ("https://example.ru.evil.com/", "host_mismatch")):
         r = web.put("/api/site/google", json={"gsc_site_url": bad}, headers=H)
@@ -528,10 +529,12 @@ def test_site_google_selection_validation(genv, web, db, gw):
     assert db.scalar(select(Site.gsc_site_url)) is None
 
 
-def test_site_google_domain_property_survives_subdomain_change(genv, web, db, gw):
+def test_site_google_domain_property_survives_subdomain_change(genv, web, db, gw, ggw, gapi):
     sign_in(web)
     put_site(web)
-    web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru", "ga4_property_id": "5"}, headers=H)
+    connect(web)
+    r = web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru", "ga4_property_id": "111"}, headers=H)
+    assert r.status_code == 200, r.text
     put_site(web, "shop.example.ru")
     db.expire_all()
     site = db.scalar(select(Site))

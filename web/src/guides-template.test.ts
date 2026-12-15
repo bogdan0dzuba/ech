@@ -113,7 +113,7 @@ describe("тексты инструкций", () => {
       for (const text of [g.title, g.body]) {
         expect(text, id).not.toMatch(/[\u0451\u0401]/);
         expect(text, id).not.toMatch(/\bCMS\b/i);
-        expect(text, id).not.toMatch(/(вход|войти|войдите|входа|sign in|log in)\s+(через|с помощью|with|via)\s+(аккаунт\w*\s+)?google/i);
+        expect(text, id).not.toMatch(/(вход\w*|войти|войдите|авториз\w*|sign in|log in)[^.\n]{0,40}google/i);
       }
     }
   });

@@ -1,6 +1,7 @@
 """API статей кабинета /api/articles: список, карточка, решение. Изоляция клиентов, роли, журнал."""
 import hashlib
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +18,13 @@ URL = "/api/articles"
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 MERGE = "a" * 40
 HTML = "<h2>Размеры</h2><p>Стандартная <b>высота</b> столешницы.</p><ul><li>85 см</li><li>90 см</li></ul><h3>Итог</h3>"
+
+
+def moment(iso):
+    """Момент времени из ответа API: сравниваем с учетом зоны, не строкой (A-TEST-01)."""
+    m = datetime.fromisoformat(iso)
+    assert m.tzinfo is not None
+    return m
 
 
 def sha(s):
@@ -128,14 +136,28 @@ def test_scheduled_published_failed_statuses(owner, db):
     art.publish_after = T0 + timedelta(days=1)
     db.commit()
     d = web.get(f"{URL}/{aid}").json()
-    assert d["status"] == "scheduled" and d["publish_at"].startswith("2026-12-11")
+    assert d["status"] == "scheduled" and moment(d["publish_at"]) == T0 + timedelta(days=1)
     pub.status, pub.published_at = "published", T0 + timedelta(days=1, hours=1)
     db.commit()
     d = web.get(f"{URL}/{aid}").json()
-    assert d["status"] == "published" and d["publish_at"].startswith("2026-12-11T10")
+    assert d["status"] == "published" and moment(d["publish_at"]) == T0 + timedelta(days=1, hours=1)
     pub.status = "failed"
     db.commit()
     assert web.get(f"{URL}/{aid}").json()["status"] == "failed"
+
+
+def test_publish_at_calendar_day_in_moscow(owner, db):
+    """Граница суток по Москве: 21:30 UTC 10 декабря уже 11 декабря в Москве, момент не зависит от зоны соединения."""
+    web, client = owner
+    aid = add_article(db, client)
+    decide(web, aid, "approve")
+    art = db.get(Article, aid, populate_existing=True)
+    art.publish_after = datetime(2026, 12, 10, 21, 30, tzinfo=UTC)
+    db.commit()
+    got = moment(web.get(f"{URL}/{aid}").json()["publish_at"])
+    assert got == datetime(2026, 12, 10, 21, 30, tzinfo=UTC)
+    assert got.astimezone(UTC).date().isoformat() == "2026-12-10"
+    assert got.astimezone(ZoneInfo("Europe/Moscow")).date().isoformat() == "2026-12-11"
 
 
 def test_request_revision_and_reject_need_comment(owner, db):

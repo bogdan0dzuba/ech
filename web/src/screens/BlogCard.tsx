@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
-import type { BlogView } from "../api/types";
+import type { BlogView, SiteProbe } from "../api/types";
 import { blogErrorText } from "../errors";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
+import { platformOf, providerAccess, type ProviderAccess } from "../found";
+import { probeIsFor } from "../wizard";
+import { CopyButton, ProviderGuide } from "./ProviderGuide";
 
 const STATE: Record<BlogView["state"], { label: string; tone?: "ok" | "warn" | "crit" }> = {
   not_configured: { label: "Не подключен" },
@@ -32,8 +35,12 @@ function RecordRow({ rec }: { rec: { type: string; name: string; value: string }
   return (
     <tr>
       <td className="mono small">{rec.type}</td>
-      <td className="mono small" style={{ overflowWrap: "anywhere" }}>{rec.name}</td>
-      <td className="mono small" style={{ overflowWrap: "anywhere" }}>{rec.value}</td>
+      <td className="mono small" style={{ overflowWrap: "anywhere" }}>
+        <span>{rec.name}</span> <CopyButton value={rec.name} what={`имя записи ${rec.type}`} />
+      </td>
+      <td className="mono small" style={{ overflowWrap: "anywhere" }}>
+        <span>{rec.value}</span> <CopyButton value={rec.value} what={`значение записи ${rec.type}`} />
+      </td>
     </tr>
   );
 }
@@ -54,6 +61,7 @@ export function BlogCard() {
   const [counter, setCounter] = useState("");
   const [indexable, setIndexable] = useState(true);
   const [confirmOff, setConfirmOff] = useState(false);
+  const [probe, setProbe] = useState<SiteProbe | null>(null);
 
   const fill = (v: BlogView) => {
     setView(v);
@@ -71,6 +79,13 @@ export function BlogCard() {
       (v) => alive && fill(v),
       (e) => alive && setError(blogErrorText(e)),
     );
+    // Последняя проба сайта нужна только для инструкции под провайдера; нет пробы или сбой: общий текст.
+    Promise.resolve()
+      .then(() => api.getProbe())
+      .then(
+        (p) => alive && setProbe(p),
+        () => undefined,
+      );
     return () => {
       alive = false;
     };
@@ -90,6 +105,10 @@ export function BlogCard() {
       setBusy(null);
     }
   }
+
+  // Адрес платформы видно по адресу сайта и без пробы (у client.tilda.ws блог на поддомене невозможен); остальное только по пробе этого сайта.
+  const platform = view?.site_url ? platformOf(view.site_url) : null;
+  const access: ProviderAccess = platform ? { kind: "platform", platform } : view?.site_url && probeIsFor(probe, view.site_url) ? providerAccess(probe) : providerAccess(null);
 
   const save = () => run("save", () => api.saveBlog({ host, description, metrika_id: counter.trim() || null, indexable }), "Настройки блога сохранены");
 
@@ -112,14 +131,24 @@ export function BlogCard() {
           ))}
           {!owner && <p className="small muted">Настройки блога меняет только владелец клиента.</p>}
 
-          {view.configured && view.enabled && view.records && (
+          {/* Сайт на адресе платформы: своего домена нет, записи добавить негде, поэтому шагов и таблицы нет. */}
+          {access.kind === "platform" && <ProviderGuide access={access} />}
+
+          {view.configured && view.enabled && view.records && access.kind !== "platform" && (
             <div className="stack">
-              <b>Что сделать, три шага</b>
-              <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-                <li>Откройте управление вашим доменом там, где вы его оформили или продлеваете.</li>
-                <li>Добавьте две записи из таблицы ниже. Значения копируйте целиком, остальное в домене не меняйте.</li>
-                <li>Вернитесь сюда и нажмите «Проверить запись». Изменения доходят от нескольких минут до суток.</li>
-              </ol>
+              <b>{access.kind === "provider" ? "Что сделать" : "Что сделать, три шага"}</b>
+              <ProviderGuide
+                access={access}
+                recordCount={Object.keys(view.records).length}
+                fallback={
+                  <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+                    <li>Откройте управление вашим доменом там, где вы его оформили или продлеваете.</li>
+                    <li>Добавьте две записи из таблицы ниже. Значения копируйте целиком, остальное в домене не меняйте.</li>
+                    <li>Вернитесь сюда и нажмите «Проверить запись». Изменения доходят от нескольких минут до суток.</li>
+                  </ol>
+                }
+              />
+              {access.kind === "provider" && <p className="small" style={{ margin: 0 }}>Значения для записей в таблице ниже, у каждого есть кнопка «Копировать». Потом вернитесь сюда и нажмите «Проверить запись».</p>}
               <div style={{ overflowX: "auto" }}>
                 <table className="small" style={{ width: "100%" }}>
                   <thead>
@@ -181,7 +210,7 @@ export function BlogCard() {
 
           {view.state === "disabled" && <Banner kind="info">Блог выключен: имя поддомена освобождено, подтверждение домена снято. Чтобы подключить блог снова, сохраните настройки и подтвердите домен заново.</Banner>}
 
-          {owner && view.site_url && (
+          {owner && view.site_url && (access.kind !== "platform" || view.configured) && (
             <div className="stack">
               <b>{view.configured && view.enabled ? "Настройки блога" : "Подключить блог"}</b>
               <div className="field">

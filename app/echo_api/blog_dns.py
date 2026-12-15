@@ -23,7 +23,7 @@ import sys
 from dataclasses import dataclass, field
 
 DEFAULT_RESOLVERS = ("1.1.1.1", "8.8.8.8")
-TYPES = {"A": 1, "CNAME": 5, "TXT": 16, "AAAA": 28, "CAA": 257}
+TYPES = {"A": 1, "NS": 2, "CNAME": 5, "TXT": 16, "AAAA": 28, "CAA": 257}
 _TYPE_NAMES = {v: k for k, v in TYPES.items()}
 OWNERSHIP_PREFIX = "_echo-blog."
 OWNERSHIP_VALUE = "echo-blog-verify="
@@ -43,8 +43,8 @@ class DnsError(Exception):
 
 @dataclass(frozen=True)
 class Record:
-    rtype: str  # A, AAAA, CNAME, TXT, CAA
-    value: object  # A/AAAA: адрес строкой; CNAME: имя; TXT: строка; CAA: (флаги, тег, значение)
+    rtype: str  # A, NS, AAAA, CNAME, TXT, CAA
+    value: object  # A/AAAA: адрес строкой; NS и CNAME: имя; TXT: строка; CAA: (флаги, тег, значение)
 
 
 @dataclass(frozen=True)
@@ -160,7 +160,7 @@ def _parse_rdata(kind, data, at, rdata):
         if len(rdata) != 16:
             raise DnsError("bad_reply")
         return socket.inet_ntop(socket.AF_INET6, rdata)
-    if kind == "CNAME":
+    if kind in ("CNAME", "NS"):  # NS нужен определению провайдера домена (echo_api.domain_info, Issue #496)
         return _read_name(data, at)[0]
     if kind == "TXT":
         parts, i = [], 0

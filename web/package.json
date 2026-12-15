@@ -6,8 +6,8 @@
   "engines": { "node": ">=24 <25" },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "build:mock": "tsc --noEmit && VITE_API_MODE=mock vite build --outDir dist-mock",
+    "build": "node scripts/gen-search-updates.mjs && tsc --noEmit && vite build",
+    "build:mock": "node scripts/gen-search-updates.mjs && tsc --noEmit && VITE_API_MODE=mock vite build --outDir dist-mock",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "node e2e/run.mjs",

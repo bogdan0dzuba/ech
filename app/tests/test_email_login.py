@@ -955,7 +955,8 @@ def test_agency_yandex_id_connects_data_to_other_account_without_link_or_merge(w
     boss_conn = db.scalar(select(Connection))
     assert boss_conn is not None and boss_conn.provider_uid == "1001"
     boss_token = boss_conn.access_token_enc
-    email_login(web, box)  # Лида: отдельный аккаунт по почте, с данными (слить с аккаунтом владельца нельзя: бриф и роль super_admin)
+    # Лида: отдельный аккаунт по почте, с данными (слить с аккаунтом владельца нельзя: бриф и роль super_admin)
+    email_login(web, box)
     lida = db.scalar(select(AppUser).where(AppUser.email == "anna@mail.ru"))
     lida_client = db.scalar(select(Membership.client_id).where(Membership.user_id == lida.id))
     db.add(Brief(client_id=lida_client, data={"company": "Лида"}))

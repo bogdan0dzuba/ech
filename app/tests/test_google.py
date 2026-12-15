@@ -1243,3 +1243,42 @@ def test_google_app_failure_breaks_the_unavailable_streak(genv, web, db, gw, ggw
     gcheck.answer = lambda token, scopes: "unavailable"
     hrun(gw, ggw, gcheck, notes)  # одна сетевая неудача после сбоя у нас не третья подряд
     assert gconn(db).check_failures == 1 and not any("недоступен" in m for m in notes.sent)
+
+
+def test_google_token_issued_this_run_is_not_refreshed_twice(genv, web, db, gw, ggw, gcheck):
+    """Токен только что выдан обновлением этого прогона и отвергнут: второе обновление дало бы такой же."""
+    sign_in(web)
+    connect(web)
+    expire(db)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_needs_action"] == 1 and ggw.refreshed == 1 and len(gcheck.seen) == 1
+    assert gconn(db).reason == "api_rejected"
+
+
+def test_google_invalid_grant_on_retry_refresh_is_also_decided_by_the_run(genv, web, db, gw, ggw, gcheck):
+    """Токен не просрочен, запрос дал 401, повторное обновление отклонено (invalid_grant): как и суточное
+    обновление, это решает прогон: одиночный отказ «нужно действие», массовый не меняет статусы."""
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+
+    def revoked(token):
+        raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+
+    ggw.refresh = revoked
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_needs_action"] == 1 and gconn(db).reason == "refresh_rejected"
+    # массово: статусы не меняются
+    connect(web, "c2")
+    _extra_google(db, 3)
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_api_rejected_held"] == 4 and counts["google_needs_action"] == 0
+    assert db.scalar(select(func.count()).select_from(Connection).where(
+        Connection.provider == "google", Connection.status == "active")) == 4
+
+
+def test_google_api_disabled_outranks_other_service_ok():
+    api = GoogleApi(lambda method, url, headers, body=None: (_ for _ in ()).throw(ApiError("app_unavailable"))
+                    if "analyticsadmin" in url else {})
+    assert api.check("T", BOTH) == "app_unavailable"

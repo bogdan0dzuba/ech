@@ -158,18 +158,18 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         db.rollback()
         return Result("needs_action")
     try:
+        # Google: отказ в обновлении решает прогон (_settle), а не refresh: массовый invalid_grant (сменили
+        # приложение, а не клиенты) статусы не меняет, как массовый отказ API
+        deferred = conn.provider == conns.GOOGLE and conn.refresh_token_enc is not None
+        before = conn.access_token_enc
         if _due(conn):
             # токен еще действует: отказ в обновлении сначала проверяем; у Google отказ (invalid_grant) окончателен
             planned = conn.provider != conns.GOOGLE and not conns._expiring(conn)
-            # Google: отказ в обновлении решает прогон (_settle), а не refresh: массовый invalid_grant (сменили
-            # приложение, а не клиенты) статусы не меняет, как массовый отказ API
-            deferred = conn.provider == conns.GOOGLE and conn.refresh_token_enc is not None
-            current = conn.access_token_enc
             try:
                 token, used = conns.refresh(db, conn, gateway, _due, mark_rejected=not (planned or deferred))
             except y.OAuthRejected:
                 if deferred:
-                    return Result("api_rejected", used=current, reason="refresh_rejected")
+                    return Result("api_rejected", used=before, reason="refresh_rejected")
                 if not planned:
                     raise
                 return _refresh_lost(db, conn_id, api)
@@ -182,8 +182,18 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         db.rollback()  # между запросами к сервису строка не держится (объект после этого перечитывается из базы)
         state = _probe(api, provider, token, scopes)
         if state in REJECTED:
+            reason = "scopes_missing" if state == "scope_missing" else "api_rejected"
+            if provider == conns.GOOGLE and used != before:
+                # токен выдан в этом же прогоне: второе обновление дало бы такой же и зря потратило бы запрос
+                return Result("api_rejected", used=used, reason=reason)
             # один раз обновить: если другой процесс уже сменил токен, refresh не тратится, берется его токен
-            token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected)
+            try:
+                token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected,
+                                            mark_rejected=not deferred)
+            except y.OAuthRejected:
+                if deferred:
+                    return Result("api_rejected", used=used, reason="refresh_rejected")
+                raise
             scopes = conn.scopes  # после обновления Google мог урезать права
             db.rollback()
             state = _probe(api, provider, token, scopes)
@@ -212,7 +222,7 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
     if state != "ok":
         return Result("unavailable")
     if conn.provider == conns.GOOGLE:
-        return Result("ok")  # access-токен Google живет час: срок конца у него не «истекает», refresh-токен бессрочный
+        return Result("ok")  # access-токен Google живет час и «истекает» всегда; refresh-токен проверило обновление
     if conns._expiring(conn, REFRESH_AHEAD):  # обновили, а срок не продлился, или обновить нечем
         if conn.expires_at is None:
             return Result("expiring")  # срок неизвестен: «нет данных», не ноль

@@ -49,7 +49,7 @@ SECTION_KEYS = tuple(x["key"] for x in SECTIONS)
 GRANTABLE = frozenset(x["key"] for x in SECTIONS if x["grantable"])
 ADMIN_DEFAULT = frozenset(x["key"] for x in SECTIONS if x["default_for_admin"])
 # Разделы сверх умолчания (деньги, ключи, интеграции, журнал, заявки, настройки): выдача такого раздела admin требует
-# входа не старше 10 минут, как до решения 110, а не окна «Команды» в 12 часов (team_routes.set_sections).
+# входа не старше 10 минут, как до решения 112, а не окна «Команды» в 12 часов (team_routes.set_sections).
 SENSITIVE_SECTIONS = GRANTABLE - ADMIN_DEFAULT
 SIGNUP_MODE = "signup_mode"
 INVITE_TTL = timedelta(days=7)
@@ -190,7 +190,7 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> bool:
 
     Приглашение применяется и к уже существующему человеку: суперадмин мог пригласить его, пока тот входил впервые.
     Отключенный человек сюда не доходит (вход отказывает раньше). super_admin приглашение не понижает.
-    Возвращает True, если по приглашению выдана роль admin (вызывающий после commit оповещает владельца, решение 110).
+    Возвращает True, если по приглашению выдана роль admin (вызывающий после commit оповещает владельца, решение 112).
     """
     keys = keys_for(user)
     if not keys:

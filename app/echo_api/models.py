@@ -544,7 +544,9 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_metric_source"),
+        CheckConstraint(  # миграция 0042: источники Google (решение 110)
+            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic')",
+            name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
         CheckConstraint("status = 'error' OR data IS NOT NULL", name="ck_site_metric_ok_data"),

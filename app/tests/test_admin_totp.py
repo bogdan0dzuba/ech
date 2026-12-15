@@ -369,7 +369,7 @@ def test_dangerous_actions_need_code_within_ten_minutes(owner, db, monkeypatch):
     r = owner.post("/api/admin/ai-keys", headers=H, json={  # ключи ИИ остаются на окне 10 минут
         "name": "Роутер", "base_url": "https://routerai.ru/api/v1", "model": "m", "key": "k" * 40, "is_primary": True})
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    r = owner.put("/api/admin/signup", json={"mode": "open"}, headers=H)  # «открыта всем» тоже (решение 110)
+    r = owner.put("/api/admin/signup", json={"mode": "open"}, headers=H)  # «открыта всем» тоже (решение 112)
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert owner.get("/api/admin/signup").json()["strict_fresh_until"] is None
     assert owner.get("/api/admin/signup").json()["fresh_until"] is not None  # обычные изменения «Команды»: 12 часов

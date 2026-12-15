@@ -8,7 +8,7 @@ beforeEach(() => {
   clearReturn();
 });
 
-describe("возврат после повторного входа (решение 110)", () => {
+describe("возврат после повторного входа (решение 112)", () => {
   it("адрес только внутри админки, без чужих хостов и лишних знаков", () => {
     for (const ok of ["/admin", "/admin/team", "/admin/team/", "/admin/ai-keys"]) expect(safeReturnPath(ok)).toBe(ok);
     for (const bad of ["//evil.example/admin", "https://evil.example", "/admin/../etc", "/admin/team?x=1", "/admin/team#h", "/settings", "javascript:alert(1)", "/admin\\team", "/admin/" + "a".repeat(250), ""])

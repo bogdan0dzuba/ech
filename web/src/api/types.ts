@@ -678,7 +678,7 @@ export interface AdminInvite {
   /** Прием почтовым сервисом, не подтверждение доставки; старый API может не вернуть поле. */
   mail_status?: AdminInviteMailStatus;
 }
-/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (12 часов, решение 110);
+/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (12 часов, решение 112);
  * null = нужен повторный вход. strict_fresh_until: то же для опасных действий (10 минут). */
 export interface AdminTeam {
   items: AdminUser[];

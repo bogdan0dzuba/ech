@@ -144,7 +144,7 @@ export function RequireAuth() {
   const location = useLocation();
   const navigate = useNavigate();
   const ready = state.status === "ready";
-  // Повторный вход из админки (решение 110): после возврата на «/» открываем ту страницу, откуда человек ушел.
+  // Повторный вход из админки (решение 112): после возврата на «/» открываем ту страницу, откуда человек ушел.
   useEffect(() => {
     if (!ready || location.pathname !== "/") return;
     const back = takeReturn();

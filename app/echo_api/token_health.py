@@ -59,6 +59,7 @@ FAILS_TO_ALERT = 3  # прогонов подряд с недоступным с
 RUN_DEADLINE = 20 * 60  # секунд на прогон (TimeoutStartSec 30 мин): остальное в следующий прогон, сообщение уходит
 GOOGLE_MIN_BUDGET = 3 * 60  # секунд на Google, даже если Яндекс выбрал свой срок (срок проверяется между подключениями:
 # худший случай Яндекс 20 мин + последняя проверка до 2 мин, Google 3 мин + до 2 мин, меньше TimeoutStartSec 30 мин)
+METRICS_DEADLINE = 25 * 60  # секунд от начала запуска: позже сбор чисел Google новых клиентов не берет (лимит 30 мин)
 MASS_MIN = 3  # предохранитель: от стольких отказов API за прогон и больше половины проверенных статусы не меняем
 LOCK_KEY = 111_000_111  # pg_advisory_lock: один прогон за раз (один на оба сервиса)
 MAX_LINES = 40
@@ -481,6 +482,7 @@ def main() -> int:
     from echo_api.google_api import GoogleApi
     from echo_api.yandex_api import YandexApi
 
+    started = time.monotonic()
     try:
         counts = run(session_factory(), YandexGateway(), YandexApi(), google=(g.GoogleGateway(), GoogleApi()))
     except Exception as e:  # база недоступна и т. п.: без этого прогон падал бы молча
@@ -491,7 +493,33 @@ def main() -> int:
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "подключений нет"))
     # busy (идет другой прогон) и google_not_configured (выключатель) не ошибки
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
-    return 1 if any(counts[k] or counts["google_" + k] for k in bad) else 0
+    failed = any(counts[k] or counts["google_" + k] for k in bad)
+    # Числа Google для «Здоровья сайта» (Issue #335): тот же суточный запуск, отдельный сбор под своим try, чтобы его
+    # сбой не менял итог проверки подключений (и наоборот). Без ключа шифрования токены не читаются: не запускаем.
+    if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
+        failed = _collect_google_numbers(session_factory, started) or failed
+    return 1 if failed else 0
+
+
+def _collect_google_numbers(session_factory, started: float) -> bool:
+    """Сбор чисел Google после проверки подключений. True = сбой сбора (код возврата службы 1)."""
+    from echo_api import google_metrics
+    from echo_api.google_api import GoogleApi
+
+    try:
+        mcounts = google_metrics.run(session_factory(), g.GoogleGateway(), GoogleApi(),
+                                     deadline=started + METRICS_DEADLINE)
+    except Exception as e:  # noqa: BLE001 - сбор чисел не должен ронять проверку подключений
+        log.error("Сбор чисел Google упал: %s", type(e).__name__)
+        alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
+                    "Прежние числа клиентам остаются с их датой." % type(e).__name__)
+        return True
+    print("итог Google (числа): " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "подключений нет"))
+    if mcounts["key_unavailable"] or mcounts["client_failed"]:
+        alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта»: ключ шифрования недоступен или сбор упал у "
+                    "клиентов (%d), смотрите журнал echo-token-health." % (mcounts["client_failed"] or 0))
+        return True
+    return False
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ type Notice = { kind: "info" | "warn" | "crit"; text: string };
 
 /** Поле логина с кнопкой. Логин только обрезается по краям: нормализует сервер. */
 function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit, hint, draftKey }: { label: string; button: string; busyLabel: string; busy: boolean; error: string | null; onSubmit: (login: string) => Promise<boolean>; onEdit: () => void; hint?: string; draftKey: string }) {
-  // Введенное не теряется при повторном входе через Яндекс: поле читают перед уходом, подставляют после возврата (решение 110).
+  // Введенное не теряется при повторном входе через Яндекс: поле читают перед уходом, подставляют после возврата (решение 112).
   const [value, setValue] = useState(() => takeDraft(draftKey));
   const valueRef = useRef(value);
   valueRef.current = value;

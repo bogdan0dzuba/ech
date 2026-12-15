@@ -202,7 +202,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
-            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 110)
+            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
                 alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
             return user
         except IntegrityError:  # два первых входа одновременно или совпал slug: одна повторная попытка с нуля
@@ -247,7 +247,7 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
-            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 110)
+            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
                 alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
             return user
         except IntegrityError:  # два первых входа одним адресом одновременно: вторая попытка найдет аккаунт

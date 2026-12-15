@@ -33,7 +33,7 @@ def invitation_mailbox(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def owner_alerts(monkeypatch):
-    """Оповещения владельцу в Telegram (решение 110) собираются в список, настоящий Telegram не вызывается."""
+    """Оповещения владельцу в Telegram (решение 112) собираются в список, настоящий Telegram не вызывается."""
     sent = []
     monkeypatch.setattr(alerts, "send", lambda text, *a, **k: sent.append(text) or True)
     monkeypatch.setattr(alerts, "send_async", lambda text: sent.append(text))
@@ -66,7 +66,7 @@ def actions(db):
     return [a for (a,) in db.execute(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id))]
 
 
-OLD = 12 * 60 + 5  # старше окна «Команды» (решение 110)
+OLD = 12 * 60 + 5  # старше окна «Команды» (решение 112)
 
 
 def age(db, minutes=OLD):
@@ -242,7 +242,7 @@ def test_owner_variable_change_does_not_hand_over_super_admin(boss, db, gw, monk
 
 
 def test_changes_need_fresh_login(boss, db):
-    """Окно «Команды» 12 часов (решение 110): старше него любое изменение закрыто."""
+    """Окно «Команды» 12 часов (решение 112): старше него любое изменение закрыто."""
     age(db)
     assert boss.get("/api/admin/admins").json()["fresh_until"] is None
     assert boss.get("/api/admin/signup").json()["fresh_until"] is None
@@ -807,7 +807,7 @@ def test_disable_needs_fresh_login_and_audit_has_no_login(boss, db, gw, monkeypa
     assert "olga" not in json.dumps([r.detail for r in db.scalars(select(PlatformAuditLog))])
 
 
-# ---- окно «Команды» 12 часов, опасное на 10 минутах (решение 110, поручение владельца 15.12.2026) -----------------
+# ---- окно «Команды» 12 часов, опасное на 10 минутах (решение 112, поручение владельца 15.12.2026) -----------------
 
 def test_team_window_is_twelve_hours_not_ten_minutes(boss, db):
     for minutes, allowed in ((11, True), (6 * 60, True), (12 * 60 - 2, True), (12 * 60 + 2, False)):
@@ -925,7 +925,7 @@ def test_other_sections_keep_ten_minutes(boss, db):
 
 def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, monkeypatch):
     """Отключение хранит роль и разделы: включение такому админу возвращало бы деньги и ключи, поэтому окно 10 минут
-    (решение 110). Без разделов сверх умолчаний включение идет в окне «Команды»; отключить можно в любом окне."""
+    (решение 112). Без разделов сверх умолчаний включение идет в окне «Команды»; отключить можно в любом окне."""
     _, oid = _staff(boss, db, gw, monkeypatch)
     assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
                     headers=H).status_code == 200
@@ -944,7 +944,7 @@ def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, mo
     assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200
 
 
-# ---- оповещения владельцу о доступе админов (решение 110) -----------------------------------------------------
+# ---- оповещения владельцу о доступе админов (решение 112) -----------------------------------------------------
 
 def test_alert_on_grant_to_existing_person_reports_session_age_without_logins(boss, db, gw, monkeypatch, owner_alerts):
     open_signup(db, monkeypatch)

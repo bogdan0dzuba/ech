@@ -24,7 +24,7 @@ from echo_api.notify import bot as notify_bot
 
 ADMIN_ROLES = ("admin", "super_admin")
 FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
-# Окно для обычных действий раздела «Команда» (решение 110, поручение владельца 15.12.2026): 12 часов. Опасные действия
+# Окно для обычных действий раздела «Команда» (решение 112, поручение владельца 15.12.2026): 12 часов. Опасные действия
 # «Команды» (team_routes.STRICT_NOTE) и все остальные разделы остаются на FRESH_LOGIN.
 TEAM_FRESH_LOGIN = timedelta(hours=12)
 
@@ -109,7 +109,7 @@ def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
 
 
 def require_team_fresh(admin: Admin = Depends(require_super)) -> Admin:
-    """Обычные изменения в «Команде»: вход (или код TOTP) не старше 12 часов (TEAM_FRESH_LOGIN, решение 110). Опасные
+    """Обычные изменения в «Команде»: вход (или код TOTP) не старше 12 часов (TEAM_FRESH_LOGIN, решение 112). Опасные
     действия раздела дополнительно проверяют окно в 10 минут сами (team_routes.require_strict)."""
     if fresh_until(admin.session, TEAM_FRESH_LOGIN) is None:
         raise HTTPException(403, "reauth_required")

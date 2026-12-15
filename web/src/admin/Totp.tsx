@@ -128,7 +128,7 @@ function ReloginBanner({ text }: { text: string }) {
           type="button"
           onClick={() => {
             setError(null);
-            // вернуться после входа на эту же страницу, введенное сохраняется (решение 110)
+            // вернуться после входа на эту же страницу, введенное сохраняется (решение 112)
             rememberReturn(window.location.pathname);
             beginLogin(api).catch((e: unknown) => {
               clearReturn();

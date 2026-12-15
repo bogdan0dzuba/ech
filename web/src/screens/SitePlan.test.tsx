@@ -100,7 +100,8 @@ describe("План оптимизации", () => {
     show({ getSitePlan: vi.fn().mockResolvedValue(state({ plan: plan({ items: [it1] }) })) });
     const table = await screen.findByRole("table", { name: "План оптимизации" });
     const row = table.querySelector('[data-item="title_missing"]') as HTMLElement;
-    expect(within(row).getByText(/Для материалов, опубликованных Echo AI, подойдет безопасная правка \(пока не включена\)/)).toBeTruthy();
+    expect(row.textContent).toContain("Для материалов, опубликованных Echo AI, подойдет безопасная правка (пока не включена)");
+    expect(within(row).getByRole("link", { name: "безопасная правка" }).getAttribute("href")).toBe("/edit");
   });
 
   it("проверки без данных названы словами, не «в порядке»", async () => {

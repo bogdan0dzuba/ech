@@ -391,7 +391,7 @@ def test_priorities_roles_and_adapter_flag():
     assert "еще не включена" in t["adapter"]["note"]
     assert item(plan, "broken_links")["adapter"] == {"fits": False, "available": False, "note": None}
     # главную и страницы клиента адаптер не правит (решение 76, Issue 365): рекомендация разметки признака не получает
-    assert "structured_org" not in sp.ADAPTER_FITS and "jsonld_invalid" in sp.ADAPTER_FITS
+    assert "structured_org" not in sp.ADAPTER_FITS and "jsonld_invalid" not in sp.ADAPTER_FITS  # тело записи в первой версии не правится (решение 103)
     org, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b"]))}), engine="wordpress")
     assert item(org, "structured_org")["adapter"]["fits"] is False
     tilda, _ = plan_of(site, engine="tilda")

@@ -110,6 +110,10 @@ class EditSite(FakeWordPress):
             for k, v in data.items():
                 if k in ("title", "excerpt"):
                     post[k] = {"raw": v}
+            if mode == "recat":  # плагин заодно меняет рубрики
+                post["categories"] = [1, 7]
+            if mode == "reslug":
+                post["slug"] = post["slug"] + "-2"
             if mode in ("mangle", "mangle_once"):  # сайт заодно портит текст записи
                 post["content"] = {"raw": post["content"]["raw"] + "<p>лишнее</p>"}
                 if mode == "mangle_once":
@@ -931,3 +935,80 @@ def test_plan_overlay_marks_only_editable_items_and_only_when_enabled(db, fake):
     db.commit()
     db.expire_all()
     assert se.overlay_plan(db, cid, site_of(db, cid), plan) is plan
+
+
+# ---------- добавлено по мутациям: защита второго рубежа ----------
+
+def test_permission_row_off_without_rejecting_proposals_still_blocks_approval(db, fake):
+    cid, pid, p, edit = ready(db, fake)
+    db.execute(text("UPDATE site_edit_setting SET enabled = false"))  # состояние, которого API не создает: страховка
+    db.commit()
+    n = len(fake.requests)
+    assert refused(approve, db, fake, cid, edit) == "permission_off"
+    assert len(fake.requests) == n and reload(db, edit).status == "proposed"
+
+
+def test_value_changed_without_new_modified_stamp_is_still_stale(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    p["title"] = {"raw": "Подмена без смены метки"}  # метка изменения не сдвинулась (кеш, часы)
+    approve(db, fake, cid, edit)
+    assert reload(db, edit).status == "stale" and fake.writes == []
+
+
+@pytest.mark.parametrize("mode", ["recat", "reslug"])
+def test_side_effect_on_categories_or_slug_triggers_rollback(db, fake, mode):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    fake.fail_update = mode
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert e.status == "failed" and e.error == "mismatch" and p["title"]["raw"] == "Кухни"
+
+
+def test_pool_failure_returns_the_slot(db, fake):
+    class Broken:
+        def submit(self, fn):
+            raise RuntimeError("пул закрыт")
+
+    cid, pid, p, edit = ready(db, fake)
+    free = se._job_slots._value
+    approve(db, fake, cid, edit, runner=Broken())
+    assert se._job_slots._value == free
+
+
+def test_check_after_interrupted_rollback_marks_rolled_back(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    fake.edit_by_client(p, title="Кухни")  # откат дошел до сайта, ответ потерян
+    db.execute(text("UPDATE site_edit SET status = 'unknown', phase = 'rollback'"))
+    db.commit()
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    e = reload(db, edit)
+    assert e.status == "rolled_back" and e.rolled_back_at
+
+
+def test_access_revoked_after_preview_blocks_approval(db, fake):
+    cid, pid, p, edit = ready(db, fake)
+    wpc.revoke(db, cid, None)
+    n = len(fake.requests)
+    assert refused(approve, db, fake, cid, edit) == "no_access"
+    assert len(fake.requests) == n and fake.writes == []
+
+
+def test_readers_are_limited_per_process(db, fake):
+    cid, pid, p = setup_client(db, fake)
+    enable(db, cid)
+    taken = 0
+    while se._read_slots.acquire(blocking=False):
+        taken += 1
+    try:
+        assert refused(propose, db, fake, cid, pid) == "busy"
+        assert fake.requests == []
+    finally:
+        for _ in range(taken):
+            se._read_slots.release()
+
+
+def test_plan_items_that_fit_the_adapter_are_exactly_the_editable_ones():
+    from echo_api import site_plan as sp
+    assert se.EDIT_ITEMS == sp.ADAPTER_FITS  # план не обещает правку, которой нет, и не прячет ту, что есть

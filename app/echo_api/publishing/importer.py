@@ -271,6 +271,17 @@ def _duplicate_slugs(client_root: Path) -> dict[str, list[str]]:
     return {k: v for k, v in seen.items() if len(v) > 1}
 
 
+def _lock_client_slug(db, client_id, client_slug: str) -> None:
+    """Первое действие транзакции файла: строка клиента под FOR KEY SHARE с проверкой, что slug все еще прежний
+    (Issue #457). Переименование slug берет FOR UPDATE той же строки, поэтому либо оно ждет эту транзакцию и после ее
+    коммита видит статью и отказывает, либо импорт ждет переименование и после него не находит клиента по старому
+    slug: статья не ляжет клиенту с другим именем папки."""
+    found = db.scalar(select(Client.id).where(Client.id == client_id, Client.slug == client_slug)
+                      .with_for_update(read=True, key_share=True))
+    if found is None:
+        raise ContentError("slug клиента изменился во время импорта")
+
+
 def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_number: int | None = None,
                 dry_run: bool = False, now: datetime | None = None) -> list[FileReport]:
     """Импортирует все статьи под `root` клиента `client_slug`; каждая в своей транзакции."""
@@ -304,6 +315,7 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
             continue
         try:
             with sessions() as db:
+                _lock_client_slug(db, client_id, client_slug)
                 if parsed.status == "draft":
                     result = withdraw_article(db, client_id, parsed.slug, now=now)
                 else:

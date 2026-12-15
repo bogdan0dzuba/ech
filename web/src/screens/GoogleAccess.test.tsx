@@ -131,6 +131,9 @@ describe("карточка Google в настройках", () => {
     const api = await show(<GoogleCard />, withConn());
     await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
     expect(api.revokeGoogle).not.toHaveBeenCalled();
+    // Issue #502: экран подтверждения говорит, что удалится
+    expect(screen.getByText(/выбор сайта Search Console и ресурса GA4 и собранные числа Google/)).toBeTruthy();
+    expect(screen.getByText(/Данные Яндекса и других сайтов в вашем аккаунте не изменятся/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
     await waitFor(() => expect(api.revokeGoogle).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/Google не подтвердил/)).toBeNull();

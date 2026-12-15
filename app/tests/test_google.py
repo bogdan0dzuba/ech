@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from helpers import ORIGIN, count, sign_in, state_of
 from notify_support import web_user
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from echo_api import backup_check, connections, crypto, token_health
 from echo_api import google_api as ga
@@ -1470,3 +1470,159 @@ def test_google_crash_keeps_yandex_result_and_is_reported(genv, web, db, gw, ggw
     counts = hrun(gw, ggw, gcheck, notes)
     assert counts["ok"] == 1 and counts["google_error"] == 1
     assert "Google упала (OSError)" in notes.sent[-1]
+
+
+# ---- Issue #502: «Отключить Google» стирает данные Google проекта --------------------------------------
+
+def _seed_google_data(db, cid, gsc="sc-domain:example.ru", ga4="111"):
+    """Выбор сайта и ресурса, числа Google (в том числе отметка no_rows) и числа Яндекса одного проекта."""
+    from echo_api.models import SiteMetric, now
+
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    if site is None:
+        site = Site(client_id=cid, url="https://example.ru", engine="wordpress",
+                    webmaster_host_id="https:example.ru:443")
+        db.add(site)
+    site.gsc_site_url, site.ga4_property_id = gsc, ga4
+    stamp = now()
+    db.execute(text("DELETE FROM site_metric WHERE client_id = :c"), {"c": cid})
+    db.add(SiteMetric(client_id=cid, source="google_search", subject=gsc, status="ok", fetched_at=stamp,
+                      data={"impressions": 10, "clicks": 1, "ctr": 10.0, "avg_position": 3.0},
+                      period_from=stamp, period_to=stamp))
+    db.add(SiteMetric(client_id=cid, source="google_traffic", subject=ga4, status="error", error="no_rows",
+                      fetched_at=stamp))
+    db.add(SiteMetric(client_id=cid, source="search", subject="https:example.ru:443", status="ok", fetched_at=stamp,
+                      data={"impressions": 5}, period_from=stamp, period_to=stamp))
+    db.commit()
+
+
+def _google_state(db, cid):
+    """Все данные Google проекта, как они лежат в базе: токены, числа, выбор."""
+    from echo_api.models import SiteMetric
+
+    cid = uuid.UUID(str(cid))
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid, Connection.provider == "google")
+                     .execution_options(populate_existing=True))
+    site = db.scalar(select(Site).where(Site.client_id == cid).execution_options(populate_existing=True))
+    metrics = db.scalars(select(SiteMetric.source).where(SiteMetric.client_id == cid,
+                                                         SiteMetric.source.in_(("google_search", "google_traffic")))
+                         .execution_options(populate_existing=True)).all()
+    return {
+        "tokens": conn is not None and (conn.access_token_enc is not None or conn.refresh_token_enc is not None),
+        "metrics": sorted(metrics),
+        "gsc": site.gsc_site_url if site else None,
+        "ga4": site.ga4_property_id if site else None,
+    }
+
+
+def _yandex_metrics(db, cid):
+    from echo_api.models import SiteMetric
+
+    return db.scalars(select(SiteMetric.source).where(SiteMetric.client_id == uuid.UUID(str(cid)),
+                                                      SiteMetric.source == "search")).all()
+
+
+def _two_projects_and_a_stranger(genv, web, db, gw, ggw):
+    sign_in(web)
+    first = web.get("/api/me").json()["client"]["id"]
+    second = _new_project(web)
+    for pid in (first, second):
+        r = web.get("/auth/google/callback", params={"code": "c", "state": state_of(_start_at(web, pid))})
+        assert query_of(r) == {"connected": ["google"]}
+    petr = web_user(gw, "2002", "petr")
+    foreign = petr.get("/api/me").json()["client"]["id"]
+    assert query_of(petr.get("/auth/google/callback", params={
+        "code": "c", "state": state_of(petr.post("/api/connections/google/start", headers=H).json()["url"])
+    })) == {"connected": ["google"]}
+    for cid in (first, second, foreign):
+        _seed_google_data(db, uuid.UUID(cid))
+    return first, second, foreign
+
+
+def test_disconnect_wipes_google_data_of_the_project_only(genv, web, db, gw, ggw):
+    first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    full = {"tokens": True, "metrics": ["google_search", "google_traffic"], "gsc": "sc-domain:example.ru", "ga4": "111"}
+    assert [_google_state(db, c) for c in (first, second, foreign)] == [full, full, full]
+    r = web.delete("/api/connections/google", headers={**H, "X-Echo-Project": first})
+    assert r.status_code == 200 and r.json() == {"google_revoked": True}
+    # в базе нет данных Google этого проекта: токены, числа (включая отметку no_rows), выбор
+    assert _google_state(db, first) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+    # Яндекс этого проекта не тронут; второй проект того же человека и чужой клиент не тронуты
+    assert _yandex_metrics(db, first) == ["search"]
+    site = db.scalar(select(Site).where(Site.client_id == uuid.UUID(first)).execution_options(populate_existing=True))
+    assert site.webmaster_host_id == "https:example.ru:443" and site.url == "https://example.ru"
+    assert _google_state(db, second) == full and _google_state(db, foreign) == full
+    assert _yandex_metrics(db, second) == ["search"] and _yandex_metrics(db, foreign) == ["search"]
+    for cid in (second, foreign):
+        conn = db.scalar(select(Connection).where(Connection.client_id == uuid.UUID(cid),
+                                                  Connection.provider == "google")
+                         .execution_options(populate_existing=True))
+        assert conn.status == "active"
+    # теперь второй проект: первый остается стертым
+    assert web.delete("/api/connections/google", headers={**H, "X-Echo-Project": second}).status_code == 200
+    assert _google_state(db, second)["metrics"] == [] and _google_state(db, foreign) == full
+    assert _google_state(db, first) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+
+
+def test_disconnect_twice_and_without_connection_is_safe(genv, web, db, gw, ggw):
+    sign_in(web)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    _seed_google_data(db, cid)  # подключения нет вовсе (остаток данных): отключение не падает и стирает
+    r = web.delete("/api/connections/google", headers=H)
+    assert r.status_code == 200 and r.json() == {"google_revoked": False} and ggw.revoked == []
+    assert _google_state(db, cid) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+    connect(web)
+    _seed_google_data(db, cid, gsc="sc-domain:new.ru", ga4="222")
+    assert web.delete("/api/connections/google", headers=H).json() == {"google_revoked": True}
+    assert web.delete("/api/connections/google", headers=H).json() == {"google_revoked": False}  # повтор
+    assert _google_state(db, cid) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+    assert _yandex_metrics(db, cid) == ["search"]
+
+
+def test_disconnect_wipes_even_if_google_does_not_confirm_revoke(genv, web, db, gw, ggw):
+    sign_in(web)
+    connect(web)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    _seed_google_data(db, cid)
+    ggw.revoke_ok = False  # Google не подтвердил (сеть, доступ уже снят): у нас все равно стерто, ответ честный
+    assert web.delete("/api/connections/google", headers=H).json() == {"google_revoked": False}
+    assert _google_state(db, cid) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+
+
+def test_disconnect_wipes_before_the_revoke_call_even_if_it_fails_hard(genv, web, db, gw, ggw, monkeypatch):
+    sign_in(web)
+    connect(web)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    _seed_google_data(db, cid)
+
+    def boom(token):
+        raise RuntimeError("сеть")
+
+    monkeypatch.setattr(ggw, "revoke", boom)
+    from fastapi.testclient import TestClient
+
+    quiet = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
+    quiet.cookies.update(web.cookies)
+    assert quiet.delete("/api/connections/google", headers=H).status_code == 500
+    assert _google_state(db, cid) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+
+
+def test_disconnect_without_key_wipes_nothing(genv, web, db, gw, ggw, monkeypatch):
+    sign_in(web)
+    connect(web)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    _seed_google_data(db, cid)
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    assert web.delete("/api/connections/google", headers=H).status_code == 503
+    assert _google_state(db, cid) == {"tokens": True, "metrics": ["google_search", "google_traffic"],
+                                      "gsc": "sc-domain:example.ru", "ga4": "111"}  # ничего не стерто: токен цел
+
+
+def test_yandex_disconnect_keeps_google_numbers_and_selection(genv, web, db, gw, ggw):
+    sign_in(web)
+    connect(web)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    _seed_google_data(db, cid)
+    assert web.delete("/api/connections/yandex", headers=H).status_code == 204
+    assert _google_state(db, cid) == {"tokens": True, "metrics": ["google_search", "google_traffic"],
+                                      "gsc": "sc-domain:example.ru", "ga4": "111"}

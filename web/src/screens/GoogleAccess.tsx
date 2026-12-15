@@ -8,7 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
+import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -161,7 +161,7 @@ export function GoogleCard() {
       )}
       {confirm && (
         <Banner kind="warn">
-          <b>Отключить Google?</b> Мы сотрем сохраненные токены у нас и попросим Google отозвать доступ Echo AI. Подключить заново можно в любой момент.
+          <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
           <span className="row" style={{ marginTop: 10 }}>
             <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
               {busy ? "Отключаем…" : "Да, отключить"}

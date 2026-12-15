@@ -34,8 +34,9 @@ REQUIRED_SOURCES = ("indexing", "search", "goals", "speed")  # по каждом
 ORIGINS = {
     "yandex_webmaster": {"title": "Яндекс Вебмастер", "sources": ("indexing", "search")},
     "yandex_metrika": {"title": "Яндекс Метрика", "sources": ("goals",)},
-    "google_search_console": {"title": "Google Search Console", "sources": ("search",)},
-    "google_ga4": {"title": "Google Analytics 4", "sources": ("goals",)},
+    # Issue #502 (решение владельца 15.12.2026): числа Search Console и GA4 в неизменяемый срез вручную не пишутся
+    # (после «Отключить Google» их нельзя стереть, а данные Google клиента стираются). Строки google_search_console и
+    # google_ga4, записанные до этого решения, остаются в срезе (таблица только для добавления) и читаются как раньше
     "pagespeed": {"title": "Google PageSpeed Insights", "sources": ("speed",)},
 }
 # источник каталога по умолчанию для поставщика при копировании проекции
@@ -256,8 +257,6 @@ def add_item(db: Session, client_id, user, *, source: str, origin: str, status: 
             values["target_version"] = tv
         elif target_version is not None:
             raise BaselineError("target_version_goals_only")
-        if method == "projection" and origin.startswith("google"):
-            raise BaselineError("bad_method")  # проекция «Здоровья сайта» только про Яндекс и PageSpeed
         if origin in ("yandex_webmaster", "yandex_metrika", "pagespeed"):
             expected = sh.subject_of(source, site)
             if expected is None or subj != sh.norm_subject(expected):
@@ -315,7 +314,8 @@ def effective_items(db: Session, baseline_id) -> list[SiteBaselineItem]:
                       .order_by(SiteBaselineItem.recorded_at, SiteBaselineItem.id)).all()
     last: dict[tuple, SiteBaselineItem] = {}
     for it in rows:
-        # ресурсы Google (домен и префикс URL в Search Console, разные свойства GA4) разные объекты: объект в ключе;
+        # прежние строки Google (запись закрыта в Issue #502): домен и префикс URL в Search Console, разные свойства
+        # GA4 разные объекты: объект в ключе;
         # у Яндекса и PageSpeed объект один (сверяется с кабинетом) и в ключ не входит
         last[(it.source, it.origin, it.region, it.query, it.device,
               it.subject if it.origin.startswith("google") else None)] = it

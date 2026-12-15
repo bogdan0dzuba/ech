@@ -170,7 +170,10 @@ export function googleSourceErrorText(code: string): string {
 export const GOOGLE_NOW = "Сейчас кабинет сохраняет доступ и ваш выбор сайта и ресурса. Показатели Search Console и GA4 в кабинете пока не выводятся.";
 
 /** Итог отключения. false: у нас токены стерты, но Google отзыв не подтвердил. */
-export const GOOGLE_REVOKE_OK = "Google отключен: токены стерты у нас, доступ отозван у Google.";
+export const GOOGLE_REVOKE_OK = "Google отключен: токены и данные Google стерты у нас, доступ отозван у Google.";
+/** Что удалит «Отключить Google» (Issue #502): показывается на экране подтверждения. Яндекс и остальное не затрагиваются. */
+export const GOOGLE_DISCONNECT_ERASES =
+  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google (Search Console и GA4, включая отметки «нет данных») и попросим Google отозвать доступ Echo AI. Данные Яндекса и других сайтов в вашем аккаунте не изменятся. Подключить Google заново можно в любой момент: числа соберутся заново.";
 export const GOOGLE_REVOKE_UNCONFIRMED =
   "Токены стерты у нас, но Google не подтвердил отзыв доступа. Проверьте доступы в аккаунте Google и, если Echo AI там остался, уберите его вручную.";
 

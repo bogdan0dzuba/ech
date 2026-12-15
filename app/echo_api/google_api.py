@@ -19,7 +19,9 @@ Google (прочитано 14.12.2026) и НЕ проверены на живо�
 - forbidden: прочий 403 (например, нет доступа к выбранному сайту или ресурсу);
 - проверка живости токена (check, token_health.py, Issue #334): запрос чтения по каждому выданному праву, итог ok,
   token_rejected, app_unavailable или unavailable;
-- rate_limited (429), unavailable (сеть, 5xx, неожиданный ответ), bad_id (неверный идентификатор в запросе).
+- rate_limited (429), unavailable (сеть, 5xx, неожиданный ответ), bad_id (неверный идентификатор в запросе);
+- not_found: только у точечного чтения ресурса GA4 (ga4_property): 404 «такого ресурса нет» (Issue #494). В остальных
+  вызовах 404 остается unavailable: коды списка и сбора чисел не меняются.
 """
 import http.client
 import json
@@ -48,19 +50,25 @@ MAX_BODY = 1024 * 1024
 PERMISSIONS = ("siteOwner", "siteFullUser", "siteRestrictedUser", "siteUnverifiedUser")
 # идентификатор сайта Search Console: свойство домена (sc-domain:имя) или адрес-префикс (https://имя/путь/)
 GSC_SITE_RE = re.compile(r"(?:sc-domain:[a-z0-9.-]{1,253}|https?://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?/[^\s<>\"']{0,200})")
-PROPERTY_RE = re.compile(r"[0-9]{1,20}")
+PROPERTY_RE = re.compile(r"[1-9][0-9]{0,19}")  # без ведущих нулей: «0424242» и «424242» один ресурс
 MEASUREMENT_RE = re.compile(r"G-[A-Z0-9]{4,20}")
 _REASON_RE = re.compile(r"[A-Za-z_]{1,60}")
 _SCOPE_REASONS = {"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"}
+# 403 из-за лимита или квоты, а не из-за доступа: точечное чтение ресурса GA4 (ga4_property) отдает его как rate_limited
+_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
+                 "RATE_LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED", "RATE_LIMIT", "QUOTA_EXCEEDED"}
 _APP_REASONS = {"SERVICE_DISABLED", "accessNotConfigured", "API_DISABLED", "CONSUMER_INVALID", "PROJECT_DENIED"}
 
 
 class ApiError(RuntimeError):
-    """code: см. описание модуля. Без тел ответов и токенов."""
+    """code: см. описание модуля. status: HTTP-статус ответа Google (None: сети не было). rate: 403 с причиной лимита
+    или квоты в теле (флаг, не текст). Без тел ответов и токенов."""
 
-    def __init__(self, code):
+    def __init__(self, code, status=None, rate=False):
         super().__init__(code)
         self.code = code
+        self.status = status
+        self.rate = rate
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -79,6 +87,8 @@ def _reasons(raw):
         err = json.loads(raw).get("error") or {}
         items = list(err.get("errors") or []) + list(err.get("details") or [])
         found = {i.get("reason") for i in items if isinstance(i, dict)}
+        if isinstance(err.get("status"), str):
+            found.add(err["status"])  # например RESOURCE_EXHAUSTED
     except (ValueError, TypeError, AttributeError):
         return set()
     return {r for r in found if isinstance(r, str) and _REASON_RE.fullmatch(r)}
@@ -117,7 +127,8 @@ def _http(method, url, headers, body=None):
         except (OSError, http.client.HTTPException):
             raw = b""
         e.close()
-        raise ApiError(error_code(status, raw)) from None
+        rate = status == 403 and bool(_reasons(raw) & _RATE_REASONS)
+        raise ApiError(error_code(status, raw), status, rate) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
     if not isinstance(parsed, dict):
@@ -282,6 +293,23 @@ class GoogleApi:
                     raise
                 p["streams"] = None
         return props
+
+    def ga4_property(self, token, property_id):
+        """Один ресурс GA4 точечно (Issue #494): один запрос потоков данных, тот же разбор, что у списка (ga4_streams).
+        Чтение потоков и есть проверка доступа: 403 (forbidden) и 404 (not_found) значат «ресурса нет у клиента», 403
+        с причиной лимита или квоты это rate_limited. Формат ответов Admin API для чужого и несуществующего ресурса
+        живьем не проверен (приложения Google у сервиса еще нет). Элемент как у ga4_properties; name и account пусты
+        (точечный запрос их не читает), streams всегда список. Прочие ApiError (token_rejected, unavailable,
+        rate_limited, scope_missing, app_unavailable) пробрасываются: это не ответ о принадлежности."""
+        try:
+            streams = self.ga4_streams(token, property_id)
+        except ApiError as e:
+            if e.status == 404:
+                raise ApiError("not_found", 404) from None
+            if e.code == "forbidden" and e.rate:
+                raise ApiError("rate_limited", e.status) from None  # 403 из-за лимита или квоты: не «нет доступа»
+            raise
+        return {"property_id": property_id, "name": "", "account": "", "streams": streams}
 
     def ga4_streams(self, token, property_id):
         if not valid_property(property_id):

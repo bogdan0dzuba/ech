@@ -86,6 +86,22 @@ def _plan(db: Session, client_id) -> tuple[dict, object] | None:
     return (todo, conn.id) if todo else None
 
 
+def guard(db: Session, client_id, source: str, subject: str) -> bool:
+    """Можно ли писать числа Google этого источника (Issue #502). Строка подключения блокируется до конца транзакции:
+    «Отключить» (connections.revoke) ждет сборщика или, если успело раньше, сборщик видит отзыв и не пишет. Не пишем и
+    когда выбор сайта или ресурса снят или изменен после начала сбора (после отключения выбор стерт). False: сессия
+    откатывается, числа и отметка проверки не записываются."""
+    conn = conns.get(db, client_id, lock=True, provider=conns.GOOGLE)
+    if conn is None or conn.status == "revoked":
+        db.rollback()
+        return False
+    column = {"google_search": Site.gsc_site_url, "google_traffic": Site.ga4_property_id}[source]
+    if db.scalar(select(column).where(Site.client_id == client_id)) != subject:
+        db.rollback()
+        return False
+    return True
+
+
 def _record_failure(db: Session, client_id, source: str, subject: str, code: str, started: datetime) -> None:
     sh.record_error(db, client_id, source, subject, code, started_at=started)
 
@@ -137,6 +153,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
                         data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat())
                 except ga.ApiError as e:
                     db.rollback()
+                    if not guard(db, client_id, source, subject):
+                        counts["skipped"] += 1
+                        continue
                     _record_failure(db, client_id, source, subject, e.code, started)
                     db.commit()
                     counts["error"] += 1
@@ -144,6 +163,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
                     continue
                 except conns.TemporaryError as e:  # сбой или отказ нашему приложению при обновлении токена
                     db.rollback()
+                    if not guard(db, client_id, source, subject):
+                        counts["skipped"] += 1
+                        continue
                     _record_failure(db, client_id, source, subject, "app_unavailable" if e.app else "unavailable",
                                     started)
                     db.commit()
@@ -154,6 +176,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
                     raise  # без ключа нечего расшифровывать: прогон останавливается целиком
                 except crypto.CryptoError:
                     db.rollback()
+                    if not guard(db, client_id, source, subject):
+                        counts["skipped"] += 1
+                        continue
                     _record_failure(db, client_id, source, subject, "error", started)
                     db.commit()
                     counts["error"] += 1
@@ -163,6 +188,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
                     db.rollback()
                     counts["skipped"] += 1
                     return counts
+                if not guard(db, client_id, source, subject):
+                    counts["skipped"] += 1  # отключено, пока шел запрос к Google: числа и отметка не записываются
+                    continue
                 if data is None:
                     # нет строк: «нет данных», не ноль и не сбой; пишется отметка проверки (код no_rows, без чисел),
                     # прежние числа того же объекта остаются со своей датой
@@ -176,6 +204,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
                 except sh.MetricError as e:
                     db.rollback()
                     log.warning("Google: числа %s не приняты (%s)", source, e)  # только код проверки, без чисел
+                    if not guard(db, client_id, source, subject):
+                        counts["skipped"] += 1
+                        continue
                     _record_failure(db, client_id, source, subject, "bad_response", started)
                     db.commit()
                     counts["error"] += 1

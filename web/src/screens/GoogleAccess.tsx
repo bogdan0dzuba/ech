@@ -8,7 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
+import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -161,7 +161,7 @@ export function GoogleCard() {
       )}
       {confirm && (
         <Banner kind="warn">
-          <b>Отключить Google?</b> Мы сотрем сохраненные токены у нас и попросим Google отозвать доступ Echo AI. Подключить заново можно в любой момент.
+          <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
           <span className="row" style={{ marginTop: 10 }}>
             <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
               {busy ? "Отключаем…" : "Да, отключить"}
@@ -363,9 +363,9 @@ function GscRow({ s }: { s: GscSite }) {
   const label = gscLabel(s.site_url);
   return (
     <>
-      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>} {s.suggested && sameDomain}
+      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Search Console</Badge>} {s.suggested && sameDomain}
       <div className="sub">{label.kind}</div>
-      {!s.verified && <div className="sub">Выбрать нельзя, пока в Search Console не подтверждены права на сайт.</div>}
+      {!s.verified && <div className="sub">Выбрать нельзя, пока сайт не подтвержден в Search Console.</div>}
       {s.verified && s.suggested === false && <div className="sub">Другой домен, к вашему сайту не относится: выбрать нельзя.</div>}
     </>
   );
@@ -378,7 +378,7 @@ function Ga4Row({ p }: { p: Ga4Property }) {
       <b>{p.name || "Без названия"}</b> <span className="mono xs muted">№ {p.property_id}</span> {p.suggested && sameDomain}
       <div className="sub">
         {p.account ? `Аккаунт: ${p.account}. ` : ""}
-        {p.streams === null ? "Адреса веб-потоков не читали: совпадение с вашим сайтом неизвестно." : hosts.length > 0 ? `Веб-поток: ${hosts.join(", ")}` : "Веб-потоков нет."}
+        {p.streams === null ? "Адрес сайта в этом ресурсе не смотрели: совпадение с вашим сайтом неизвестно." : hosts.length > 0 ? `Адрес сайта в ресурсе: ${hosts.join(", ")}` : "Адрес сайта в ресурсе не указан."}
       </div>
     </>
   );

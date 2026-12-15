@@ -502,7 +502,7 @@ function ConnectWizard() {
                   title="Сайты в Вебмастере"
                   none={
                     <>
-                      В Вебмастере на этом аккаунте сайтов нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить права</Link>.
+                      В Вебмастере на этом аккаунте сайтов нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
                     </>
                   }
                   value={hostValue}
@@ -511,11 +511,11 @@ function ConnectWizard() {
                   render={(h) => (
                     <>
                       <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
-                      {h.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>}
+                      {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
                       {(h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                       {!h.verified && (
                         <div className="sub">
-                          Выбрать нельзя, пока не подтверждены права. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
+                          Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
                         </div>
                       )}
                     </>
@@ -656,12 +656,12 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
 
 function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict; listed: boolean }) {
   const guide = webmasterGuide(verdict);
-  if (verdict.kind === "verified") return <Banner kind="info">Ваш сайт уже добавлен в Вебмастере, права подтверждены. Выбрали его ниже.</Banner>;
+  if (verdict.kind === "verified") return <Banner kind="info">Ваш сайт уже добавлен в Вебмастере и подтвержден. Выбрали его ниже.</Banner>;
   if (verdict.kind === "unverified")
     return (
       <Banner kind="warn">
-        <p>Ваш сайт есть в Вебмастере, но права на него не подтверждены, поэтому читать данные мы не сможем.</p>
-        <p>{guide && <Link className="btn sm" to={guideUrl(guide)}>Как подтвердить права</Link>}</p>
+        <p>Ваш сайт есть в Вебмастере, но он еще не подтвержден, поэтому читать данные мы не сможем.</p>
+        <p>{guide && <Link className="btn sm" to={guideUrl(guide)}>Как подтвердить сайт</Link>}</p>
       </Banner>
     );
   // Списка нет совсем: подсказка уже стоит в блоке списка, второй раз не повторяем.
@@ -669,7 +669,7 @@ function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict
     return (
       <Banner kind="info">
         <p>Вашего сайта в Вебмастере на этом аккаунте нет.</p>
-        <p>{guide && <Link className="btn sm" to={guideUrl(guide)}>Как добавить сайт и подтвердить права</Link>}</p>
+        <p>{guide && <Link className="btn sm" to={guideUrl(guide)}>Как добавить сайт и подтвердить его</Link>}</p>
       </Banner>
     );
   return null;
@@ -705,7 +705,7 @@ function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine
           {engine === "other" && (
             <>
               {" "}
-              Название поддомена и адрес для DNS мы пришлем:{" "}
+              Название адреса блога и что указать там, где управляется ваш домен, мы пришлем:{" "}
               <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
                 напишите нам
               </a>

@@ -51,6 +51,11 @@ export interface Me {
    */
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
+  /**
+   * Проекты человека для переключателя (решение 107): у каждого своя роль, current отмечает проект этого запроса.
+   * Нет поля (старый ответ) или режим «поддержка»: один проект, переключателя нет.
+   */
+  projects?: Project[];
   platform_role: PlatformRole;
   /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
   membership_role: MembershipRole;
@@ -89,6 +94,25 @@ export interface GoogleCapabilities {
   gsc_write: boolean;
   site_verify: boolean;
   ga4_edit: boolean;
+}
+/** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+export interface Project {
+  id: string;
+  name: string;
+  slug: string;
+  role: MembershipRole;
+  site_url: string | null;
+  current: boolean;
+}
+/** GET /api/projects: проекты человека и предел проектов, где он владелец. */
+export interface ProjectList {
+  projects: Project[];
+  current: string;
+  limit: number;
+}
+export interface ProjectInput {
+  name: string;
+  site_url?: string;
 }
 export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
@@ -1366,6 +1390,14 @@ export interface Api {
   /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
   linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
+  /** GET /api/projects: проекты человека (переключатель в шапке). */
+  listProjects(): Promise<ProjectList>;
+  /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
+  createProject(input: ProjectInput): Promise<Project>;
+  /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */
+  selectProject(id: string): Promise<Project>;
+  /** PATCH /api/projects/{id}: новое название (только владелец проекта). */
+  renameProject(id: string, name: string): Promise<Project>;
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;

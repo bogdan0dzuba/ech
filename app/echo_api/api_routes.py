@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, google_oauth, mfa, site_check, wp_credentials
+from echo_api import access, connections, crypto, google_oauth, mfa, projects, site_check, wp_credentials
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -21,7 +21,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import Client, Site, now
+from echo_api.models import AppUser, Client, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
@@ -35,17 +35,64 @@ class Current:
         self.user, self.session, self.client, self.role = user, session, client, role
 
 
+def _login(request: Request, db: Session, settings: Settings):
+    """Человек и серверная сессия из cookie или 401. Роль и отключение читаются из базы на каждый запрос."""
+    raw = request.cookies.get(SESSION_COOKIE)
+    found = svc.user_for_session(db, raw, settings)
+    if found is None:
+        raise HTTPException(401, "unauthorized")
+    user, sess, touched = found
+    return raw, user, sess, touched
+
+
+class Account:
+    """Человек без выбранного проекта: маршруты аккаунта (список и создание проектов, Issue #436)."""
+
+    def __init__(self, user, session):
+        self.user, self.session = user, session
+
+
+def account(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Account:
+    """Вход без проекта. Режим «поддержка» эти маршруты не открывает: проекты админа и чужой кабинет не смешиваются."""
+    raw, user, sess, touched = _login(request, db, settings)
+    support = support_mod.active(db, request, user)
+    if support is not None and mfa.session_ok(db, user, sess):
+        raise HTTPException(403, "support_forbidden")
+    mfa.check_session(db, user, sess)
+    if touched:
+        put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
+    return Account(user, sess)
+
+
+def _project_of(request: Request, db: Session, user) -> tuple:
+    """Проект запроса из членств человека (решение 107): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
+    старый. Проект из заголовка, где человека нет, и несуществующий неразличимы: 404 project_not_found. Устаревший
+    id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта."""
+    items = projects.memberships(db, user)
+    if not items:
+        raise HTTPException(403, "no_client")
+    asked = request.headers.get(projects.HEADER)
+    if asked is not None and asked.strip():
+        found = projects.find(items, asked.strip())  # непонятный id не равен «без заголовка»
+        if found is None:
+            raise HTTPException(404, "project_not_found")
+        return found
+    hint = projects.parse_id(request.cookies.get(projects.COOKIE))
+    return projects.pick(items, hint) or items[0]
+
+
 def current(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Current:
-    raw = request.cookies.get(SESSION_COOKIE)
-    found = svc.user_for_session(db, raw, settings)
-    if found is None:
-        raise HTTPException(401, "unauthorized")
-    user, sess, touched = found
+    raw, user, sess, touched = _login(request, db, settings)
     support = support_mod.active(db, request, user)
     if support is not None and not mfa.session_ok(db, user, sess):
         support = None  # с подключенным приложением чужой кабинет только из сессии с кодом (Issue #64): иначе свой
@@ -61,12 +108,10 @@ def current(
         # свой кабинет админа с подключенным приложением тоже только с кодом TOTP (приемка PR 325, решения 82 и 93): у
         # super_admin это клиент «Echo AI». /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
         mfa.check_session(db, user, sess)
-    membership = svc.client_for_user(db, user)
-    if membership is None:
-        raise HTTPException(403, "no_client")
+    client, role = _project_of(request, db, user)
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
-    return Current(user, sess, membership[0], membership[1])
+    return Current(user, sess, client, role)
 
 
 def owner(cur: Current = Depends(current)) -> Current:
@@ -97,6 +142,7 @@ def _site(db, client_id):
 def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Форма ответа совпадает с типом Me в web/src/api/types.ts."""
     google = connections.get(db, cur.client.id, provider=connections.GOOGLE)
+    mfa_state = mfa.status(db, cur.user, cur.session)
     return {
         "user": {
             "id": str(cur.user.id),
@@ -106,10 +152,13 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_linked": cur.user.yandex_uid is not None,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
+        # проекты человека для переключателя (решение 107); в режиме «поддержка» не показываются: это кабинет клиента
+        "projects": [] if cur.support is not None or mfa_state == "verify"
+        else projects.listing(db, cur.user, cur.client.id),
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
         # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
-        "admin_mfa": mfa.status(db, cur.user, cur.session),
+        "admin_mfa": mfa_state,
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id), google),
@@ -270,6 +319,12 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     except ValueError:
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
+    # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
+    # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+    if projects.site_taken(db, cur.user, url, cur.client.id):
+        db.rollback()
+        raise HTTPException(409, "project_exists")
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)

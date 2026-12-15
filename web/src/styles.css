@@ -279,6 +279,20 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .side-foot { margin-top: auto; display: grid; gap: 8px; }
 
 /* Кнопка аккаунта и всплывающее меню */
+.proj-wrap { position: relative; }
+.proj-btn { width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; position: relative; padding-right: 28px; }
+.proj-btn:hover, .proj-btn:focus-visible { background: var(--surface-2); }
+.proj-caret { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); }
+.pop.proj-pop { bottom: auto; top: calc(100% + 6px); max-height: 70vh; overflow: auto; }
+.proj-item { justify-content: space-between; }
+.proj-item[aria-checked="true"] { background: var(--surface-2); }
+.proj-name { display: grid; gap: 1px; min-width: 0; }
+.proj-name b { font-weight: 600; overflow-wrap: anywhere; }
+.proj-name span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.proj-form { display: grid; gap: 8px; padding: 6px 8px 8px; }
+.proj-form label { display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
+.proj-form input { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--fg); }
+.proj-form .err { font-size: 13px; color: var(--crit, #b3261e); }
 .acct-wrap { position: relative; }
 .acct { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 12px; border: 0; background: none; width: 100%; text-align: left; cursor: pointer; }
 .acct:hover, .acct[aria-expanded="true"], .acct.active { background: var(--hover-2); }

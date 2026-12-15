@@ -160,6 +160,12 @@ interface State {
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
+  /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  extraProjects: { id: string; name: string; site_url: string | null }[];
+  /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
+  currentProject: string;
+  /** Переименованный первый проект. */
+  projectNames?: { c1?: string };
 }
 /** Строка сайта в демо: автоматика (auto) или ручная публикация (manual); textShown закрывает возврат автоматике. */
 interface MockManual { mode: "auto" | "manual"; published: boolean; url: string | null; at: string | null; textShown: boolean }
@@ -577,6 +583,8 @@ function initial(scenario: MockScenario): State {
     notifyBot: { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW },
     notifyChats: notifyChatsInitial(scenario),
     notifyPending: null,
+    extraProjects: [],
+    currentProject: "c1",
   };
 }
 
@@ -737,6 +745,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.notifyBot ??= { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW };
   state.notifyChats ??= notifyChatsInitial(state.scenario);
   state.notifyPending ??= null;
+  state.extraProjects ??= [];
+  state.currentProject ??= "c1";
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
   state.google ??= null;
@@ -979,21 +989,73 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
+      const main = { id: "c1", name: state.projectNames?.c1 ?? "ВентПром", site_url: state.site?.url ?? null };
+      const all = [main, ...state.extraProjects];
+      const now = all.find((p) => p.id === state.currentProject) ?? main;
+      const role = state.scenario === "member" ? "member" : "owner";
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
-        client: { id: "c1", name: "ВентПром", slug: "ventprom" },
+        client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id },
+        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
         google_available: state.googleMode !== "off",
         google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
         google_capabilities: googleCapabilities(state.google),
-        site: state.site,
+        site: now.id === "c1" ? state.site : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
         admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
       };
+    },
+    async listProjects() {
+      need();
+      await delay(80);
+      const me = (await this.me()) as Me;
+      return { projects: me.projects ?? [], current: me.client.id, limit: 10 };
+    },
+    async createProject(input) {
+      need();
+      await delay(120);
+      const name = input.name.trim();
+      if (!name || name.length > 200) throw new ApiRequestError("bad_name", 422);
+      if (state.extraProjects.length >= 9) throw new ApiRequestError("project_limit", 409);
+      const site_url = input.site_url?.trim() ? "https://" + input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase() : null;
+      const taken = [state.site?.url, ...state.extraProjects.map((p) => p.site_url)];
+      if (site_url && taken.includes(site_url)) throw new ApiRequestError("project_exists", 409);
+      const project = { id: `p${state.extraProjects.length + 2}`, name, site_url };
+      state.extraProjects.push(project);
+      state.currentProject = project.id;
+      save();
+      return { id: project.id, name, slug: project.id, role: "owner" as const, site_url, current: true };
+    },
+    async selectProject(id) {
+      need();
+      await delay(60);
+      const me = (await this.me()) as Me;
+      const found = (me.projects ?? []).find((p) => p.id === id);
+      if (!found) throw new ApiRequestError("project_not_found", 404);
+      state.currentProject = id;
+      save();
+      return { ...found, current: true };
+    },
+    async renameProject(id, name) {
+      need();
+      await delay(80);
+      const clean = name.trim();
+      if (!clean || clean.length > 200) throw new ApiRequestError("bad_name", 422);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (id === "c1") (state.projectNames ??= {}).c1 = clean;
+      else {
+        const p = state.extraProjects.find((x) => x.id === id);
+        if (!p) throw new ApiRequestError("project_not_found", 404);
+        p.name = clean;
+      }
+      save();
+      const me = (await this.me()) as Me;
+      return (me.projects ?? []).find((p) => p.id === id) as NonNullable<Me["projects"]>[number];
     },
     async logout() {
       await delay(80);

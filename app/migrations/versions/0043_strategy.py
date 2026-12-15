@@ -6,8 +6,8 @@ uq_site_id_client на site (опора составных ключей) соз�
 вместе с версиями, наборами тем и отклонениями клиента: перед откатом на боевой базе нужна копия (решение 6). Номер и
 родитель предварительные: выставляются при слиянии по main (COORDINATION, раздел 6).
 
-Revision ID: 0042
-Revises: 0041
+Revision ID: 0043
+Revises: 0042
 Create Date: 2026-12-15
 """
 from typing import Sequence, Union
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0042'
-down_revision = '0041'
+revision: str = '0043'
+down_revision = '0042'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -293,6 +293,7 @@ MERGE_RULES = {
     "article": BLOCK,
     "article_variant": BLOCK,
     "publication": BLOCK,
+    "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
     "audit_report": BLOCK,  # привязанный отчет аудита, ON DELETE SET NULL (Issue #360, решение 70)

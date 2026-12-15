@@ -569,6 +569,42 @@ export interface PublishedList {
   items: PublishedItem[];
 }
 
+/** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
+export type ResultSpan = "before7" | "after7" | "before28" | "after28";
+export interface ResultWindow {
+  /** ok: числа есть; no_rows: источник ответил без строк (нет данных, не ноль); pending: отрезок еще не закончился или
+   * не прочитан; error: последняя попытка не удалась; unavailable: нет подключения или сайта (см. reason);
+   * too_early: прошло меньше min_age_days со дня выхода; support_hidden: режим поддержки, числа Google скрыты. */
+  status: "ok" | "no_rows" | "pending" | "error" | "unavailable" | "too_early" | "support_hidden";
+  from: string;
+  to: string;
+  impressions: number | null;
+  clicks: number | null;
+  /** Доля кликов от показов, проценты. */
+  ctr: number | null;
+  position: number | null;
+  fetched_at: string | null;
+  source: string;
+  ready_on?: string | null;
+  reason?: string;
+}
+export interface PublishedResultItem {
+  publication_id: string;
+  article_id: string;
+  url: string;
+  /** День выхода (UTC), отсюда считаются отрезки. */
+  published_on: string;
+  age_days: number;
+  too_early: boolean;
+  indexing: { source: string; state: "in_search" | "not_in_search" | null; checked_at: string | null };
+  windows: Record<ResultSpan, ResultWindow>;
+}
+export interface PublishedResults {
+  google: "ok" | "not_connected" | "action_required" | "no_permission" | "no_site";
+  min_age_days: number;
+  items: PublishedResultItem[];
+}
+
 export interface ApiError {
   error: string;
 }
@@ -1461,6 +1497,8 @@ export interface SitePlanState {
   outdated: boolean;
   /** Через сколько секунд можно запустить заново (0 = можно). */
   retry_after: number;
+  /** Сайт сохранен, а диагностика этого адреса еще не запускалась (Issue #439): ее поставит сервер или экран «Обзор». */
+  waiting: boolean;
 }
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
@@ -1639,6 +1677,8 @@ export interface Api {
   runSitePlan(): Promise<SitePlanState>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
+  /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
+  autoSitePlan(): Promise<SitePlanState>;
   /** POST /api/strategy (только владелец): собрать новую версию. 409 no_site, 429 rate_limited. */
   buildStrategy(): Promise<StrategyState>;
   /** POST /api/strategy/topics/reject и restore (только владелец): отклонить или вернуть тему. */
@@ -1666,6 +1706,8 @@ export interface Api {
   markManualPublished(articleId: string, channel: string, url: string): Promise<void>;
   /** GET /api/published: вышедшие материалы клиента. */
   listPublished(): Promise<PublishedList>;
+  /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
+  listPublishedResults(): Promise<PublishedResults>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */

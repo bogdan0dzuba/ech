@@ -547,6 +547,7 @@ def test_token_health_entry_collects_google_numbers_in_its_own_try(genv, web, db
 
     sent = []
     monkeypatch.setattr(google_metrics, "run", fake_run)
+    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: google_metrics.Counter())  # шаг статей отдельно
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     assert token_health._collect_google_numbers(session_factory, 0.0) is True
     assert seen["deadline"] == token_health.METRICS_DEADLINE and len(sent) == 1
@@ -611,6 +612,7 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter(ok=2))
     monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 118)
     monkeypatch.setattr("echo_api.webmaster_collect.run", lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: Counter())  # результаты статей (#453)
     assert token_health.main() == 0 and ran == [1]
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)

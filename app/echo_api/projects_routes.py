@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import projects
+from echo_api import projects, site_plan_service
 from echo_api.api_routes import Account, _project_of, account, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
@@ -44,6 +44,8 @@ def create_project(
     acc: Account = Depends(account),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    tools=Depends(site_plan_service.get_tools),
+    runner=Depends(site_plan_service.get_runner),
 ):
     """Новый проект: название обязательно, адрес сайта нет (мастер спросит его на первом шаге). Проект сразу
     становится выбранным в этом браузере."""
@@ -59,7 +61,11 @@ def create_project(
     except projects.ProjectError as e:
         status = 409 if e.code in ("project_limit", "project_exists") else 422
         raise HTTPException(status, e.code) from None
-    response = JSONResponse(projects.view(client, "owner", url, client.id), status_code=201, headers=NO_STORE)
+    body_out = projects.view(client, "owner", url, client.id)
+    if url is not None:
+        # сайт сохранен: первая диагностика (Issue #439)
+        site_plan_service.after_save(db, client.id, tools, runner, settings)
+    response = JSONResponse(body_out, status_code=201, headers=NO_STORE)
     _remember(response, client.id, settings)
     return response
 

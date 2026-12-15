@@ -451,7 +451,7 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        # diagnostics добавлен миграцией 0040 (Issue #36, решение 97): список только расширяется (решение 6)
+        # diagnostics добавлен миграцией 0040 (Issue #36, решение 98): список только расширяется (решение 6)
         CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals', 'diagnostics')",
                         name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
@@ -475,7 +475,7 @@ class SiteMetric(Base):
 
 
 class WmSync(Base):
-    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 97, миграция 0040). Строка на клиента.
+    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 98, миграция 0040). Строка на клиента.
 
     Пишет только сборщик Вебмастера (echo_api.webmaster_collect). host_id: сайт Вебмастера, к которому относится
     строка; сменился сайт или адрес карты: прежняя отметка об отправке к новому не относится. NULL = «нет данных»

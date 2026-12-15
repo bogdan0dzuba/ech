@@ -53,7 +53,7 @@ function ItemRow({ item }: { item: PlanItem }) {
         <div className="small">{item.fix_by.length ? item.fix_by.map((r) => ROLE[r]).join("; ") : "нет данных"}</div>
         {item.adapter.fits && (
           <div className="small muted" title={item.adapter.note ?? undefined}>
-            Подойдет под безопасную правку через адаптер (пока не включена)
+            Для материалов, опубликованных Echo AI, подойдет безопасная правка (пока не включена); остальные страницы исправляете вы или разработчик
           </div>
         )}
       </td>

@@ -95,6 +95,14 @@ describe("План оптимизации", () => {
     expect(screen.getByTestId("plan-summary").textContent).toContain("Найдено пунктов: 2 (срочно: 1, важно: 0, можно позже: 1)");
   });
 
+  it("пункт под безопасную правку: в видимом тексте только материалы Echo AI, не вся страница", async () => {
+    const it1 = item({ id: "title_missing", title: "Нет заголовка", adapter: { fits: true, available: false, note: "заметка" } });
+    show({ getSitePlan: vi.fn().mockResolvedValue(state({ plan: plan({ items: [it1] }) })) });
+    const table = await screen.findByRole("table", { name: "План оптимизации" });
+    const row = table.querySelector('[data-item="title_missing"]') as HTMLElement;
+    expect(within(row).getByText(/Для материалов, опубликованных Echo AI, подойдет безопасная правка \(пока не включена\)/)).toBeTruthy();
+  });
+
   it("проверки без данных названы словами, не «в порядке»", async () => {
     show();
     await screen.findByRole("table");

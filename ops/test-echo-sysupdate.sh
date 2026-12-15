@@ -365,6 +365,11 @@ bad_ds dsstatus 7 'sed -i "s/^  status)\$/  status)\n    exit 7/" ops/deploy-swi
 chk 'grep -q "Прежний deploy-switch возвращен и отвечает на status" "$ST/out"' "прежний файл вернул сам root-apply.sh (не только снимок sysupdate)"
 bad_ds dsnonsense 6 'sed -i "s/^  \*) die \"команды.*\$/  *) exit 0 ;;/" ops/deploy-switch' 'deploy-switch принял неизвестную команду' "deploy-switch, принимающий неизвестную команду, отвергнут"
 chk 'grep -q "Прежний deploy-switch возвращен и отвечает на status" "$ST/out"' "прежний файл вернул сам root-apply.sh (неизвестная команда)"
+# Зависший status нового скрипта (приемка PR 404, Ж4): проверка ограничена 90 секундами, прежний файл возвращается (занимает около 90 с)
+t0=$(date +%s)
+bad_ds dshang 5 'sed -i "s/^  status)\$/  status)\n    exec sleep 300/" ops/deploy-switch' 'новый deploy-switch не отвечает на status' "deploy-switch с зависшим status: проверка root-apply ограничена по времени, прежний файл возвращен"
+chk 'grep -q "Прежний deploy-switch возвращен и отвечает на status" "$ST/out"' "после таймаута прежний файл возвращен самим root-apply.sh"
+chk '(( $(date +%s) - t0 < 200 ))' "проверка не ждала зависший status дольше 200 с"
 a=$(snapfs)
 bundle dssyntax 5 $((NOW+201)) 'echo "if then" >> ops/deploy-switch'; ctl sysupdate-apply; b=$(snapfs)
 chk '[[ $rc != 0 && "$a" == "$b" ]] && ! grep -q "1а. deploy-switch" "$ST/out"' "синтаксическая ошибка в deploy-switch: отказ до первого изменения"

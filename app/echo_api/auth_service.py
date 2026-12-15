@@ -274,7 +274,7 @@ MERGE_RULES = {
     "site_baseline": BLOCK,
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
-    # безопасная правка сайта (решение 103): разрешение, правки с прежними значениями и журнал: каскад стер бы доказательство
+    # безопасная правка сайта (решение 106): разрешение, правки и журнал; каскад стер бы доказательство
     "site_edit_setting": BLOCK,
     "site_edit": BLOCK,
     "site_edit_event": BLOCK,

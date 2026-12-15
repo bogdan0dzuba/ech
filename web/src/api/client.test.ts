@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, normalizeMe, normalizeWordPress } from "./client";
+import { createHttpApi, isGoogleUrl, normalizeGoogleDiscover, normalizeMe, normalizeWordPress } from "./client";
 import { onUnauthorized } from "./events";
 import { ApiRequestError } from "./types";
 
@@ -281,5 +281,78 @@ describe("доступ к WordPress", () => {
     expect((f.mock.calls[3] as [string, RequestInit])[1].method).toBe("DELETE");
     await expect(api.saveWordPressAccess({ username: "admin", app_password: "x" })).rejects.toMatchObject({ code: "excessive_rights", status: 422 });
     await expect(api.checkWordPressAccess()).rejects.toMatchObject({ code: "not_connected", status: 409 });
+  });
+});
+
+describe("Google: клиент API", () => {
+  it("адрес согласия: только https и accounts.google.com", () => {
+    expect(isGoogleUrl("https://accounts.google.com/o/oauth2/v2/auth?x=1")).toBe(true);
+    for (const bad of ["http://accounts.google.com/", "https://accounts.google.com.evil.example/", "https://evil.example/?accounts.google.com", "javascript:alert(1)", "не адрес"]) expect(isGoogleUrl(bad)).toBe(false);
+  });
+
+  it("start: POST, адрес Google отдается, чужой адрес отвергается", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ url: "https://accounts.google.com/o/oauth2/v2/auth?c=1" })).mockResolvedValueOnce(json({ url: "https://evil.example/" })).mockResolvedValueOnce(json({ error: "not_configured" }, 503));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.startGoogleConnect()).toBe("https://accounts.google.com/o/oauth2/v2/auth?c=1");
+    expect((f.mock.calls[0] as [string, RequestInit])[0]).toBe("https://api.test/api/connections/google/start");
+    await expect(api.startGoogleConnect()).rejects.toMatchObject({ code: "bad_login_url" });
+    await expect(api.startGoogleConnect()).rejects.toMatchObject({ code: "not_configured", status: 503 });
+  });
+
+  it("PUT /api/site/google шлет только переданные поля, null снимает выбор", async () => {
+    const f = vi.fn().mockResolvedValue(json({ url: "https://a.ru", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null, ga4_property_id: "1" }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.saveGoogleSite({ gsc_site_url: null });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/site/google");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toEqual({ gsc_site_url: null });
+  });
+
+  it("DELETE: google_revoked только при явном true, иначе совет проверить доступы", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ google_revoked: true })).mockResolvedValueOnce(json({ google_revoked: false })).mockResolvedValueOnce(json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: true });
+    expect((f.mock.calls[0] as [string, RequestInit])[1].method).toBe("DELETE");
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
+  });
+
+  it("discover: каждый сервис отдельно, сбой одного не прячет другой", async () => {
+    const f = vi.fn().mockResolvedValue(
+      json({
+        search_console: { status: "ok", items: [{ site_url: "sc-domain:a.ru", permission: "siteOwner", verified: true, suggested: true, selected: false }] },
+        analytics: { status: "error", error: "app_unavailable", items: [] },
+      }),
+    );
+    const r = await createHttpApi("https://api.test", f as unknown as typeof fetch).discoverGoogle();
+    expect(r.search_console.status).toBe("ok");
+    expect(r.analytics).toEqual({ status: "error", error: "app_unavailable", items: [] });
+  });
+
+  it("discover: not_granted, none, потоки null и пустые не путаются, мусор это сбой ответа", () => {
+    const r = normalizeGoogleDiscover({
+      search_console: { status: "not_granted", items: [] },
+      analytics: { status: "ok", items: [{ property_id: "1", name: "A", account: "B", streams: null }, { property_id: "2", name: "C", account: "D", streams: [] }, { nope: 1 }] },
+    });
+    expect(r.search_console).toEqual({ status: "not_granted", items: [] });
+    expect(r.analytics.status === "ok" && r.analytics.items.map((x) => x.streams)).toEqual([null, []]);
+    expect(normalizeGoogleDiscover({ search_console: { status: "none", items: [] }, analytics: { status: "wat" } })).toEqual({
+      search_console: { status: "none", items: [] },
+      analytics: { status: "error", error: "bad_response", items: [] },
+    });
+    // записи пришли, но не разобраны: сбой ответа, не «нет ресурсов»; номер ресурса числом принимается
+    expect(normalizeGoogleDiscover({ search_console: { status: "ok", items: [{ nope: 1 }] }, analytics: { status: "ok", items: [{ property_id: 123456789, name: "A", account: "B", streams: [] }] } })).toMatchObject({
+      search_console: { status: "error", error: "bad_response" },
+      analytics: { status: "ok", items: [{ property_id: "123456789" }] },
+    });
+    expect(normalizeGoogleDiscover({ search_console: null, analytics: { status: "ok", items: "x" } }).search_console).toMatchObject({ status: "error" });
+  });
+
+  it("/api/me: google_available только при явном true", () => {
+    const raw = { user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, connections: [], site: null };
+    expect(normalizeMe(raw).google_available).toBe(false);
+    expect(normalizeMe({ ...raw, google_available: "yes" }).google_available).toBe(false);
+    expect(normalizeMe({ ...raw, google_available: true }).google_available).toBe(true);
   });
 });

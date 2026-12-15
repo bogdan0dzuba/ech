@@ -69,6 +69,26 @@ export interface Me {
   admin_mfa?: AdminMfa | null;
   /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
   google_available?: boolean;
+  /**
+   * Какие сервисы Google сервер предлагает сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+   * (также ["ga4"]); [] при недопустимой настройке или без ключей приложения (google_available false). Нет поля: считать оба. Не звать переподключаться ради сервиса,
+   * которого здесь нет.
+   */
+  google_offered?: GoogleService[];
+  /**
+   * Возможности по фактически выданным правам подключения Google (не по настройке сервера). Это «право выдано», а не
+   * «работает»: работоспособность подключения показывает его status в connections. Нет подключения: все false.
+   */
+  google_capabilities?: GoogleCapabilities;
+}
+export type GoogleService = "gsc" | "ga4";
+/** gsc_write, site_verify, ga4_edit зарезервированы для ступени 2 (Issue #354, часть B): пока всегда false. */
+export interface GoogleCapabilities {
+  gsc_read: boolean;
+  ga4_read: boolean;
+  gsc_write: boolean;
+  site_verify: boolean;
+  ga4_edit: boolean;
 }
 export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
@@ -122,6 +142,48 @@ export type SourceResult<T> =
 export interface DiscoverResponse {
   metrika: SourceResult<MetrikaCounter>;
   webmaster: SourceResult<WebmasterHost>;
+}
+
+/**
+ * Сайт Search Console (POST /api/connections/google/discover). site_url: `sc-domain:имя` (свойство домена) или адрес-префикс.
+ * verified false: права на сайт в Search Console не подтверждены, читать его мы не сможем.
+ */
+export interface GscSite {
+  site_url: string;
+  permission: string | null;
+  verified: boolean;
+  /** Сервер отметил: подходит к сайту клиента (тот же домен, свойство домена покрывает поддомены). */
+  suggested?: boolean;
+  /** Это сайт, уже выбранный клиентом. */
+  selected?: boolean;
+}
+export interface Ga4Stream {
+  measurement_id: string | null;
+  uri: string;
+}
+/** Ресурс GA4. streams null: веб-потоки не читали (это не «потоков нет»). */
+export interface Ga4Property {
+  property_id: string;
+  name: string;
+  account: string;
+  streams: Ga4Stream[] | null;
+  suggested?: boolean;
+  selected?: boolean;
+}
+/** Как SourceResult, плюс not_granted: клиент не дал право на этот сервис (это не «нет данных» и не сбой). */
+export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] };
+export interface GoogleDiscoverResponse {
+  search_console: GoogleSource<GscSite>;
+  analytics: GoogleSource<Ga4Property>;
+}
+/** PUT /api/site/google: непереданное поле не меняется, null снимает выбор. */
+export interface GoogleSiteInput {
+  gsc_site_url?: string | null;
+  ga4_property_id?: string | null;
+}
+/** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
+export interface GoogleRevokeResult {
+  google_revoked: boolean;
 }
 
 export interface SiteInput {
@@ -1242,7 +1304,7 @@ export interface SitePlanState {
   retry_after: number;
 }
 
-/** Безопасная правка сайта (Issue #365, решение 103): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
+/** Безопасная правка сайта (Issue #365, решение 106): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
 export type SiteEditField = "title" | "excerpt";
 export interface SiteEditItem {
@@ -1384,6 +1446,14 @@ export interface Api {
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
+  /** POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено. */
+  startGoogleConnect(): Promise<string>;
+  /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
+  discoverGoogle(): Promise<GoogleDiscoverResponse>;
+  /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
+  saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
+  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
+  revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** POST /api/site/probe (только владелец): проверить сайт без его участия. Не чаще раза в 30 секунд (429 rate_limited). */
   probeSite(url: string): Promise<SiteProbe>;

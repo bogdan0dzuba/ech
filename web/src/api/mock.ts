@@ -2,6 +2,9 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
+// Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
+//   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
+//   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении).
 // Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
 // Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
 // Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
@@ -11,6 +14,7 @@
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import { createLedgerMock } from "./mockLedger";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
   type ClientPayment,
@@ -54,6 +58,10 @@ import {
   BRIEF_RECIPIENTS,
   type Connection,
   type DiscoverResponse,
+  type Ga4Property,
+  type GoogleDiscoverResponse,
+  type GoogleSiteInput,
+  type GscSite,
   type Me,
   type NotifyBot,
   type NotifyChat,
@@ -146,8 +154,15 @@ const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
+/** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
+type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed"];
+
 interface State {
   signedIn: boolean;
+  /** Подключение Google клиента (Issue #333). null = такой строки у клиента нет. */
+  google: Connection | null;
+  googleMode: GoogleMode;
   probe: SiteProbe | null;
   /** План оптимизации сайта (демо): появляется после «Проверить сайт». */
   plan: OptimizationPlan | null;
@@ -563,6 +578,8 @@ function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
+    google: null,
+    googleMode: "on",
     probe: null,
     plan: null,
     scenario,
@@ -611,6 +628,49 @@ function discoverFor(s: MockScenario): DiscoverResponse {
   };
 }
 
+const googleHost = (u: string) => u.replace(/^sc-domain:/, "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#:].*$/, "").toLowerCase();
+
+/** Демо-ответ Google на сайте клиента: свойство домена, адрес-префикс, неподтвержденный сайт; ресурсы GA4 с потоками и без. */
+function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): GoogleDiscoverResponse {
+  const wanted = site ? googleHost(site.url) : "";
+  const has = (scope: string) => g.scopes.includes(scope);
+  if (mode === "empty") {
+    return { search_console: has(GSC_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] }, analytics: has(GA4_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] } };
+  }
+  const sc = (url: string, verified: boolean): GscSite => ({
+    site_url: url,
+    permission: verified ? "siteOwner" : "siteUnverifiedUser",
+    verified,
+    suggested: verified && wanted !== "" && (googleHost(url) === wanted || (url.startsWith("sc-domain:") && wanted.endsWith(`.${googleHost(url)}`))),
+    selected: site?.gsc_site_url === url,
+  });
+  const prop = (id: string, name: string, account: string, uri: string | null): Ga4Property => ({
+    property_id: id,
+    name,
+    account,
+    streams: uri === null ? null : uri === "" ? [] : [{ measurement_id: "G-DEMO0001", uri }],
+    suggested: uri ? googleHost(uri) === wanted && wanted !== "" : false,
+    selected: site?.ga4_property_id === id,
+  });
+  const search_console: GoogleDiscoverResponse["search_console"] = !has(GSC_SCOPE)
+    ? { status: "not_granted", items: [] }
+    : { status: "ok", items: [sc("sc-domain:ventprom.example", true), sc("https://old-ventprom.example/", true), sc("https://unverified.example/", false)] };
+  const analytics: GoogleDiscoverResponse["analytics"] = !has(GA4_SCOPE)
+    ? { status: "not_granted", items: [] }
+    : mode === "failing"
+      ? { status: "error", error: "unavailable", items: [] }
+      : {
+          status: "ok",
+          items: [
+            prop("123456789", "ВентПром, сайт", "ВентПром", "https://ventprom.example"),
+            prop("987654321", "Старый сайт", "ВентПром", "https://old-ventprom.example"),
+            prop("555000111", "Ресурс без веб-потока", "Другой аккаунт", ""),
+            prop("555000222", "Потоки не читали", "Другой аккаунт", null),
+          ],
+        };
+  return { search_console, analytics };
+}
+
 /** Демо-проба по имени сайта: каждый домен показывает один из случаев мастера. Боевой сервер отвечает такой же формой. */
 function probeFor(url: string): SiteProbe {
   const host = url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "");
@@ -657,10 +717,23 @@ function demoFinance() {
   return { clients, payments };
 }
 
+/** ?mock_google=...: режим демо-Google и, для connected, partial и expired, готовое подключение (чтобы экран можно было открыть сразу). */
+function applyMockGoogle(state: State, ask: string | null) {
+  if (ask === null) return;
+  const full = [GSC_SCOPE, GA4_SCOPE];
+  state.googleMode = ask === "0" ? "off" : (GOOGLE_MODES as string[]).includes(ask) ? (ask as GoogleMode) : "on";
+  if (ask === "connected") state.google = { provider: "google", status: "connected", scopes: full, updated_at: NOW, reason: null, checked_at: null };
+  else if (ask === "partial") state.google = null; // подключение появится после «Подключить Google»
+  else if (ask === "expired") state.google = { provider: "google", status: "action_required", scopes: full, updated_at: NOW, reason: "refresh_rejected", checked_at: null };
+  else if (ask === "0" || ask === "1") state.google = null;
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
   let state: State;
+  // Как на сервере (allow_discover): один поиск Google в 15 секунд.
+  let lastGoogleDiscover = 0;
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -682,6 +755,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.notifyPending ??= null;
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
+  state.google ??= null;
+  state.googleMode ??= "on";
+  applyMockGoogle(state, params.get("mock_google"));
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -919,7 +995,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         client: { id: "c1", name: "ВентПром", slug: "ventprom" },
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
-        connections: [state.connection],
+        connections: state.google ? [state.connection, state.google] : [state.connection],
+        google_available: state.googleMode !== "off",
         site: state.site,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
@@ -1083,12 +1160,71 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(500);
       return discoverFor(state.scenario);
     },
+    async startGoogleConnect() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (state.googleMode === "off") throw new ApiRequestError("not_configured", 503);
+      await delay(100);
+      // Демо: Google «выдал» права сразу, возврат на кабинет с ?connected=google (или с отказом).
+      if (state.googleMode === "denied") return `${location.origin}/?connect_error=denied&provider=google`;
+      const scopes = state.googleMode === "partial" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
+      state.google = { provider: "google", status: "connected", scopes, updated_at: NOW, reason: null, checked_at: null };
+      save();
+      return `${location.origin}/?connected=google`;
+    },
+    async discoverGoogle() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.google || state.google.status === "revoked") throw new ApiRequestError("not_connected", 409);
+      if (state.google.status !== "connected") throw new ApiRequestError("reconnect_needed", 409);
+      const now = Date.now();
+      if (lastGoogleDiscover && now - lastGoogleDiscover < 15_000) throw new ApiRequestError("rate_limited", 429);
+      lastGoogleDiscover = now;
+      await delay(500);
+      return googleDiscoverFor(state.google, state.googleMode, state.site);
+    },
+    async saveGoogleSite(input: GoogleSiteInput): Promise<Site> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const site: Site = { ...state.site, gsc_site_url: state.site.gsc_site_url ?? null, ga4_property_id: state.site.ga4_property_id ?? null };
+      if ("gsc_site_url" in input) {
+        const v = input.gsc_site_url || null;
+        if (v !== null) {
+          const h = googleHost(v);
+          const mine = googleHost(site.url);
+          if (!/^(sc-domain:[a-z0-9.-]+|https?:\/\/[^\s]+)$/i.test(v)) throw new ApiRequestError("bad_gsc_site", 422);
+          if (h !== mine && !(v.startsWith("sc-domain:") && mine.endsWith(`.${h}`))) throw new ApiRequestError("host_mismatch", 422);
+        }
+        site.gsc_site_url = v;
+      }
+      if ("ga4_property_id" in input) {
+        const v = input.ga4_property_id || null;
+        if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
+        site.ga4_property_id = v;
+      }
+      state.site = site;
+      save();
+      return site;
+    },
+    async revokeGoogle() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay();
+      const was = state.google !== null && state.google.status !== "revoked";
+      state.google = { provider: "google", status: "revoked", scopes: [], updated_at: NOW, reason: null, checked_at: null };
+      save();
+      return { google_revoked: was && state.googleMode !== "unconfirmed" };
+    },
     async saveSite(input: SiteInput): Promise<Site> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
-      state.site = { ...input };
+      // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
+      const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
+      state.site = { ...input, gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null, ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null };
       save();
       return state.site;
     },

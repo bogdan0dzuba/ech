@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Me } from "./api/types";
+import type { Connection, Me } from "./api/types";
+import { GA4_SCOPE, GSC_SCOPE } from "./google";
 import { computeSteps, needsYandexHint } from "./setup";
 
 const base: Me = {
@@ -58,6 +59,57 @@ describe("шаги запуска", () => {
     expect(needsYandexHint(emailUser)).toBe(true);
     expect(needsYandexHint(base)).toBe(false);
     expect(needsYandexHint({ ...emailUser, connections: base.connections })).toBe(false);
+  });
+});
+
+describe("шаги запуска: Google и «по желанию»", () => {
+  const site = { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: null, ga4_property_id: null };
+  const g = (c: Partial<Connection> = {}): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null, ...c });
+  const ids = (me: Me) => computeSteps(me, { briefFilled: false }).map((s) => s.id);
+
+  it("Метрика, Вебмастер, Search Console и GA4 помечены «по желанию», вход, сайт, доступ и бриф нет", () => {
+    const steps = computeSteps({ ...base, google_available: true }, { briefFilled: false });
+    expect(steps.filter((s) => s.optional).map((s) => s.id)).toEqual(["metrika", "webmaster", "search_console", "ga4"]);
+    expect(steps.filter((s) => !s.optional).map((s) => s.id)).toEqual(["login", "site", "access", "brief"]);
+  });
+  it("Google не настроен и не подключен: шагов Google нет", () => {
+    expect(ids(base)).not.toContain("search_console");
+    expect(ids({ ...base, google_available: false })).not.toContain("ga4");
+  });
+  it("Google настроен: шаги рядом с Вебмастером", () => {
+    expect(ids({ ...base, google_available: true }).slice(2, 6)).toEqual(["metrika", "webmaster", "search_console", "ga4"]);
+    expect(get({ ...base, google_available: true }, "search_console").state).toBe("todo");
+  });
+  it("Google подключен, сайт и ресурс выбраны раздельно: каждый шаг сам по себе", () => {
+    const me: Me = { ...base, google_available: true, connections: [g()], site: { ...site, gsc_site_url: "sc-domain:a.ru" } };
+    expect(get(me, "search_console").state).toBe("done");
+    expect(get(me, "search_console").note).toBe("Сайт a.ru");
+    expect(get(me, "ga4").state).toBe("todo");
+    const both: Me = { ...me, site: { ...site, ga4_property_id: "123" } };
+    expect(get(both, "ga4").state).toBe("done");
+    expect(get(both, "search_console").state).toBe("todo");
+  });
+  it("выдано одно право: второй шаг честно говорит, что доступа нет", () => {
+    const me: Me = { ...base, google_available: true, connections: [g({ scopes: [GSC_SCOPE] })], site };
+    expect(get(me, "ga4").state).toBe("todo");
+    expect(get(me, "ga4").note).toContain("не выдан");
+    expect(get(me, "search_console").note).not.toContain("не выдан");
+  });
+  it("«нужно действие» у Google не зависит от Яндекса и наоборот", () => {
+    const me: Me = { ...base, google_available: true, connections: [base.connections[0], g({ status: "action_required", reason: "refresh_rejected" })], site };
+    expect(get(me, "search_console").state).toBe("attention");
+    expect(get(me, "metrika").state).toBe("done");
+    const yaBad: Me = { ...me, connections: [{ provider: "yandex", status: "action_required", scopes: [], updated_at: null }, g()] };
+    expect(get(yaBad, "metrika").state).toBe("attention");
+    expect(get(yaBad, "search_console").state).toBe("todo");
+  });
+  it("отключенный Google: шаг «не сделано», не «нужно действие»", () => {
+    const me: Me = { ...base, google_available: true, connections: [g({ status: "revoked", scopes: [] })], site };
+    expect(get(me, "ga4").state).toBe("todo");
+  });
+  it("права не пришли списком: нет данных, а не «не выдано»", () => {
+    const me: Me = { ...base, google_available: true, connections: [g({ scopes: [] })], site };
+    expect(get(me, "ga4").state).toBe("unknown");
   });
 });
 

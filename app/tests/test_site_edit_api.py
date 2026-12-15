@@ -1,4 +1,4 @@
-"""Безопасная правка в кабинете (Issue #365, решение 103): /api/site/edit. Сайт поддельный, настоящих запросов нет."""
+"""Безопасная правка в кабинете (Issue #365, решение 106): /api/site/edit. Сайт поддельный, настоящих запросов нет."""
 import httpx
 import pytest
 from fastapi.testclient import TestClient

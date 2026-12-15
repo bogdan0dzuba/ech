@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectErrorText, emailErrorText, errorText, linkErrorText, sourceErrorText, waitText } from "./errors";
+import { connectErrorText, emailErrorText, errorText, googleErrorText, linkErrorText, sourceErrorText, waitText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 describe("тексты ошибок", () => {
@@ -48,5 +48,27 @@ describe("тексты входа по почте", () => {
     expect(linkErrorText("merge_needs_support")).toContain("объединим вручную");
     expect(linkErrorText("new")).toContain("new");
     expect(linkErrorText(null)).toBeNull();
+  });
+});
+
+describe("тексты Google и подсказка при слиянии аккаунтов", () => {
+  it.each(["not_configured", "oauth_failed", "google_unavailable", "not_connected", "reconnect_needed", "host_mismatch", "bad_gsc_site", "bad_property"])("код %s: свой текст про Google без кода и без «ё»", (c) => {
+    const t = googleErrorText(new ApiRequestError(c, 409));
+    expect(t).toMatch(/Google|Search Console|GA4/);
+    expect(t).not.toContain(c);
+    expect(t).not.toMatch(/[ёЁ]/);
+    expect(t).not.toMatch(/Яндекс/);
+  });
+  it("прочие коды идут в общий разбор", () => {
+    expect(googleErrorText(new ApiRequestError("owner_only", 403))).toContain("владелец");
+    expect(googleErrorText(new Error("x"))).toContain("Не получилось");
+  });
+  it("merge_needs_support: подсказка «сначала отключите Google» только когда Google в кабинете есть", () => {
+    const e = new ApiRequestError("merge_needs_support", 409);
+    expect(emailErrorText(e)).not.toContain("Google");
+    expect(emailErrorText(e, { googleHint: true })).toContain("сначала отключите его");
+    expect(linkErrorText("merge_needs_support")).not.toContain("Google");
+    expect(linkErrorText("merge_needs_support", { googleHint: true })).toContain("сначала отключите его");
+    expect(linkErrorText("denied", { googleHint: true })).not.toContain("Google");
   });
 });

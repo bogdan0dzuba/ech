@@ -211,7 +211,7 @@ def test_clients_are_collected_in_order_of_last_google_attempt(genv, web, db, gw
     db.commit()
     order = []
     monkeypatch.setattr(google_metrics, "collect_one",
-                        lambda f, c, g_, a, today=None: order.append(c) or google_metrics.Counter())
+                        lambda f, c, g_, a, today=None, budget=None: order.append(c) or google_metrics.Counter())
     google_metrics.run(session_factory(), ggw, api)
     assert order == [cid2, first]  # без записей Google первым, потом самый давний сбор
 
@@ -483,11 +483,11 @@ def test_one_failing_client_does_not_stop_the_others(genv, web, db, gw, ggw, api
     calls = []
     real = google_metrics.collect_one
 
-    def flaky(factory, client_id, gateway, a, today=None):
+    def flaky(factory, client_id, gateway, a, today=None, budget=None):
         calls.append(client_id)
         if len(calls) == 1:
             raise RuntimeError("сбой")
-        return real(factory, client_id, gateway, a, today)
+        return real(factory, client_id, gateway, a, today, budget)
 
     # второй клиент с готовым подключением Google
     cid2 = db.scalar(text("INSERT INTO client (id, name, slug, created_at) VALUES (gen_random_uuid(), 'x', 'c-two', "
@@ -541,7 +541,7 @@ def test_token_health_entry_collects_google_numbers_in_its_own_try(genv, web, db
     world(web, db, ggw)
     seen = {}
 
-    def fake_run(factory, gateway, a, deadline=None):
+    def fake_run(factory, gateway, a, deadline=None, hard_stop=None):
         seen["deadline"] = deadline
         raise RuntimeError("упал сбор")
 
@@ -680,3 +680,40 @@ def test_collector_in_flight_does_not_write_no_rows_mark_after_disconnect(genv, 
 
 def test_wipe_list_matches_google_sources_of_the_catalog():
     assert conns.GOOGLE_METRIC_SOURCES == sh.GOOGLE_KEYS
+
+
+# ---- Issue #523: предел времени на клиента (решение 119) -----------------------------------------------------------
+
+
+def test_second_source_is_not_started_after_the_client_limit(genv, web, db, gw, ggw, api):
+    from echo_api import collect_budget as cb
+
+    cid = world(web, db, ggw)
+    clock = [1000.0]
+    real = api.gsc_totals
+
+    def slow_gsc(*a):
+        clock[0] += 300  # поиск отвечал дольше предела клиента
+        return real(*a)
+
+    api.gsc_totals = slow_gsc
+    counts = google_metrics.collect_one(session_factory(), cid, ggw, api, None, cb.Budget(240, clock=lambda: clock[0]))
+    assert counts["ok"] == 1 and counts["client_timeout"] == 1
+    assert row(db, cid, "google_search").status == "ok"  # начатый источник записан
+    assert row(db, cid, "google_traffic") is None and api.seen("ga4") == []  # второй не начат
+
+
+def test_budget_not_exhausted_collects_both_sources(genv, web, db, gw, ggw, api):
+    from echo_api import collect_budget as cb
+
+    cid = world(web, db, ggw)
+    counts = google_metrics.collect_one(session_factory(), cid, ggw, api, None, cb.Budget(240))
+    assert counts["ok"] == 2 and counts["client_timeout"] == 0
+
+
+def test_run_with_service_deadline_passed_does_not_call_google_and_reports_it(genv, web, db, gw, ggw, api):
+    import time
+
+    world(web, db, ggw)
+    counts = google_metrics.run(session_factory(), ggw, api, hard_stop=time.monotonic() - 1)
+    assert counts["client_timeout"] == 1 and api.calls == []

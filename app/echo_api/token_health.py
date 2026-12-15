@@ -38,10 +38,13 @@ Google (Issue #334) идет за Яндексом тем же кодом (Servi
 - два прогона одновременно не идут (pg_try_advisory_lock).
 """
 import logging
+import signal
 import sys
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
@@ -50,6 +53,7 @@ from echo_api import alerts, crypto
 from echo_api import connections as conns
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
+from echo_api.collect_budget import CLIENT_LIMIT
 from echo_api.models import Client, Connection, now
 
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
@@ -61,6 +65,10 @@ GOOGLE_MIN_BUDGET = 3 * 60  # секунд на Google, даже если Янд
 # худший случай Яндекс 20 мин + последняя проверка до 2 мин, Google 3 мин + до 2 мин, меньше TimeoutStartSec 30 мин)
 # секунд от начала запуска: позже сборщики чисел (Google, Метрика, Вебмастер) новых клиентов не берут (лимит 30 мин)
 METRICS_DEADLINE = 25 * 60
+# секунд от начала запуска: жесткий срок сборщиков чисел (решение 124, Issue #523). Клиент, начатый до METRICS_DEADLINE,
+# не делает новых вызовов после него (collect_budget): худший конец службы HARD_STOP плюс один вызов (до 25 с) и
+# оповещения, не позже 28 минут при TimeoutStartSec 30 минут. Раньше срок проверялся только между клиентами.
+HARD_STOP = 27 * 60
 MASS_MIN = 3  # предохранитель: от стольких отказов API за прогон и больше половины проверенных статусы не меняем
 LOCK_KEY = 111_000_111  # pg_advisory_lock: один прогон за раз (один на оба сервиса)
 MAX_LINES = 40
@@ -476,7 +484,38 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
     return counts
 
 
+class Terminated(BaseException):
+    """Служба получила SIGTERM: systemd по TimeoutStartSec (30 минут) или остановка службы. BaseException, чтобы
+    ни один `except Exception` в сборщиках не проглотил сигнал и не продолжил работу."""
+
+
+def _on_term(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # второй сигнал не прерывает оповещение; потом systemd добьет SIGKILL
+    raise Terminated()
+
+
 def main() -> int:
+    """Вход службы. SIGTERM (systemd завершает службу по сроку) раньше обрывал ее молча: теперь о прерывании узнаем
+    (Issue #523, решение 124). Сообщение уходит из самой службы, пока systemd ждет TimeoutStopSec до SIGKILL."""
+    if threading.current_thread() is not threading.main_thread():
+        return _main()
+    begun = time.monotonic()
+    previous = signal.signal(signal.SIGTERM, _on_term)
+    try:
+        try:
+            return _main()
+        except Terminated:
+            minutes = int((time.monotonic() - begun) // 60)
+            log.error("Служба echo-token-health прервана сигналом SIGTERM через %d мин", minutes)
+            alerts.send("Echo AI, служба echo-token-health прервана сигналом через %d мин (срок службы 30 мин или "
+                        "остановка): незавершенные клиенты пойдут в следующем запуске, прежние числа клиентам "
+                        "остаются с их датой, смотрите журнал echo-token-health." % minutes)
+            return 143
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     from echo_api.database import session_factory
     from echo_api.gateway import YandexGateway
@@ -495,14 +534,26 @@ def main() -> int:
     # busy (идет другой прогон) и google_not_configured (выключатель) не ошибки
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
     failed = any(counts[k] or counts["google_" + k] for k in bad)
-    # Числа Google для «Здоровья сайта» (Issue #335): тот же суточный запуск, отдельный сбор под своим try, чтобы его
-    # сбой не менял итог проверки подключений (и наоборот). Без ключа шифрования токены не читаются: не запускаем.
+    return 1 if _collect_numbers(session_factory, started, counts) or failed else 0
+
+
+def _day() -> int:
+    """Номер дня для порядка сборщиков (подменяется в тестах)."""
+    return datetime.now(UTC).date().toordinal()
+
+
+def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
+    """Сборщики чисел (Google, Метрика, Вебмастер) после проверки подключений. True = сбой хотя бы одного.
+
+    Каждый под своим try (сбой одного не меняет итог проверки подключений и других сборщиков). Без ключа шифрования
+    токены не читаются: Google не запускается при нехватке ключа проверки Google, Яндекс при нехватке ключа Яндекса.
+    Срок METRICS_DEADLINE делится поровну на оставшиеся сборщики, а порядок сдвигается каждый день (решение 124, Ж3 из
+    приемки PR 510): последний по очереди не остается без времени, когда проверка токенов задержалась."""
+    steps = []
     if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
-        failed = _collect_google_numbers(session_factory, started) or failed
-    # Числа Яндекса (Метрика, Issue #35; Вебмастер, Issue #36): тот же суточный запуск после Google, каждый сборщик под
-    # своим try и в общем сроке METRICS_DEADLINE (новых клиентов после него не начинают). Без ключа шифрования токены
-    # Яндекса не читаются: не запускаем. Статус подключения сборщики не решают (это проверка выше).
+        steps.append(_collect_google_numbers)
     if not counts["key_unavailable"]:
+<<<<<<< HEAD
         failed = _collect_yandex_numbers(session_factory, started) or failed
     # Результаты по вышедшим статьям (Issue #453): после чисел сайта, под своим try, тот же срок
     if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
@@ -533,47 +584,82 @@ def _collect_article_results(session_factory, started: float) -> bool:
 
 def _collect_yandex_numbers(session_factory, started: float) -> bool:
     """Сбор чисел Метрики и Вебмастера после проверки подключений и Google. True = сбой сбора (код возврата 1)."""
+=======
+        steps.append(lambda factory, begun, deadline: _collect_yandex("metrika", "Метрики", factory, begun, deadline))
+        steps.append(lambda factory, begun, deadline: _collect_yandex("webmaster", "Вебмастера", factory, begun,
+                                                                      deadline))
+    if not steps:
+        return False
+    shift = _day() % len(steps)
+    steps = steps[shift:] + steps[:shift]
+    end, bad = started + METRICS_DEADLINE, False
+    for n, step in enumerate(steps):
+        at = time.monotonic()
+        deadline = at + max(0.0, end - at) / (len(steps) - n)  # новых клиентов этот сборщик после него не берет
+        bad = step(session_factory, started, deadline) or bad
+    return bad
+
+
+def _numbers_problem(c: Counter) -> str:
+    """Что случилось со сбором чисел, только числом: без имен и адресов клиентов (оповещение уходит в Telegram)."""
+    parts = []
+    if c["client_timeout"]:
+        parts.append("не уложились в предел %d мин на клиента: %d (остальное в следующем запуске, прежние числа "
+                     "остаются с датой)" % (CLIENT_LIMIT // 60, c["client_timeout"]))
+    left = c["not_checked"] + c["not_collected"]
+    if left:
+        parts.append("прогон не дошел до клиентов из-за общего срока: %d" % left)
+    if c["key_unavailable"]:
+        parts.append("ключ шифрования недоступен")
+    other = sum(c[k] for k in ("error", "client_failed", "unreadable", "bad_counter", "bad_metric", "bad_period"))
+    if other:  # исходы Метрики, Вебмастера и Google, которые поднимают код выхода 1 (кроме предела и общего срока)
+        parts.append("сбой у клиентов: %d" % other)
+    return "; ".join(parts) or "сбой у клиентов"
+
+
+def _collect_yandex(name: str, title: str, session_factory, started: float, deadline: float) -> bool:
+    """Сбор чисел Метрики или Вебмастера. True = сбой сбора (код возврата 1)."""
+>>>>>>> origin/main
     from echo_api import metrika_collect, webmaster_collect
     from echo_api.gateway import YandexGateway
     from echo_api.yandex_api import YandexApi
 
-    bad = False
-    collectors = (("metrika", "Метрики", metrika_collect), ("webmaster", "Вебмастера", webmaster_collect))
-    for name, title, module in collectors:
-        try:
-            mcounts = module.run(session_factory(), YandexGateway(), YandexApi(), deadline=started + METRICS_DEADLINE)
-        except Exception as e:  # noqa: BLE001 - сбор одного сервиса не должен ронять проверку и другой сбор
-            log.error("Сбор чисел %s упал: %s", title, type(e).__name__)
-            alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
-                        "Прежние числа клиентам остаются с их датой." % (title, type(e).__name__))
-            bad = True
-            continue
-        print("итог %s (числа): " % name + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items()))
-                                            or "клиентов нет"))
-        if module.failed(mcounts):
-            alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта»: сбой у клиентов, ключ шифрования недоступен или "
-                        "прогон не дошел до всех клиентов, смотрите журнал echo-token-health." % title)
-            bad = True
-    return bad
+    module = {"metrika": metrika_collect, "webmaster": webmaster_collect}[name]
+    try:
+        mcounts = module.run(session_factory(), YandexGateway(), YandexApi(), deadline=deadline,
+                             hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - сбор одного сервиса не должен ронять проверку и другой сбор
+        log.error("Сбор чисел %s упал: %s", title, type(e).__name__)
+        alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
+                    "Прежние числа клиентам остаются с их датой." % (title, type(e).__name__))
+        return True
+    print("итог %s (числа): " % name + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items()))
+                                        or "клиентов нет"))
+    if module.failed(mcounts):
+        alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
+                    % (title, _numbers_problem(mcounts)))
+        return True
+    return False
 
 
-def _collect_google_numbers(session_factory, started: float) -> bool:
+def _collect_google_numbers(session_factory, started: float, deadline: float | None = None) -> bool:
     """Сбор чисел Google после проверки подключений. True = сбой сбора (код возврата службы 1)."""
     from echo_api import google_metrics
     from echo_api.google_api import GoogleApi
 
     try:
         mcounts = google_metrics.run(session_factory(), g.GoogleGateway(), GoogleApi(),
-                                     deadline=started + METRICS_DEADLINE)
+                                     deadline=started + METRICS_DEADLINE if deadline is None else deadline,
+                                     hard_stop=started + HARD_STOP)
     except Exception as e:  # noqa: BLE001 - сбор чисел не должен ронять проверку подключений
         log.error("Сбор чисел Google упал: %s", type(e).__name__)
         alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
                     "Прежние числа клиентам остаются с их датой." % type(e).__name__)
         return True
     print("итог Google (числа): " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "подключений нет"))
-    if mcounts["key_unavailable"] or mcounts["client_failed"]:
-        alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта»: ключ шифрования недоступен или сбор упал у "
-                    "клиентов (%d), смотрите журнал echo-token-health." % (mcounts["client_failed"] or 0))
+    if mcounts["key_unavailable"] or mcounts["client_failed"] or mcounts["client_timeout"] or mcounts["not_collected"]:
+        alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(mcounts))
         return True
     return False
 

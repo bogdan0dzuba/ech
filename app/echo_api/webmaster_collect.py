@@ -18,6 +18,8 @@
   общий для клиента сбой (429, отвергнутый токен) останавливает остальные вызовы клиента, прежние числа остаются;
 - нет данных = нет записи: пустой ответ Яндекса ничего не пишет, ноль вместо «нет данных» не ставится;
 - ответ 429: срок из Retry-After или тела хранится в wm_sync.retry_after_at, до него клиента не трогаем;
+- у клиента свой предел времени (collect_budget, Issue #523, решение 124): новое чтение карты, страница выборки
+  адресов и следующий источник не начинаются после срока; источник записывает сбой `timeout` (прежние числа остаются);
 - токены только из connection этого клиента (connections.access), в журналы и базу не попадают; журнал клиента
   (audit_log, роль system) получает запись об отправке карты и о появлении статей не в поиске.
 """
@@ -40,6 +42,7 @@ from echo_api import site_health as sh
 from echo_api import webmaster as wm
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
+from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync
 from echo_api.yandex_api import ApiError, host_of
 
@@ -86,8 +89,9 @@ def _utc_midnight(day: date) -> datetime:
 class ClientRun:
     """Один прогон одного клиента. Токен берется лениво и один раз: сбой получения токена общий для источников."""
 
-    def __init__(self, factory, gateway, api, fetch, client_id, host_id, site_url, clock, counts, force):
+    def __init__(self, factory, gateway, api, fetch, client_id, host_id, site_url, clock, counts, force, budget=None):
         self.factory, self.gateway, self.api, self.fetch = factory, gateway, api, fetch
+        self.budget = budget or Budget(CLIENT_LIMIT)  # предел времени клиента (Issue #523, решение 124)
         self.client_id, self.host_id, self.site_url = client_id, host_id, site_url
         self.clock, self.counts, self.force = clock, counts, force
         self.subject = sh.norm_subject(host_id)
@@ -180,6 +184,7 @@ class ClientRun:
 
     def stored(self, source: str, produce) -> None:
         """Один источник site_metric под блокировкой. produce(started) -> (данные, период) или None (данных нет)."""
+        self.budget.check()  # время клиента вышло: новый источник не начинаем (ClientTimeout, без записи сбоя)
         with self.lock(source) as got:
             if not got:
                 self.counts["busy"] += 1
@@ -197,6 +202,10 @@ class ClientRun:
             except ApiError as e:
                 self._failed(source, e, started)
                 return
+            except ClientTimeout:
+                self._error(source, "timeout", started)  # прежние числа и их дата остаются
+                self.counts[source + "_timeout"] += 1
+                raise
             except (Stop, crypto.KeyUnavailable):
                 raise
             except Exception as e:  # noqa: BLE001 - ошибка в нашем коде не должна ронять остальные источники и клиентов
@@ -241,7 +250,7 @@ class ClientRun:
         in_search = late = None
         if mine:
             try:
-                listing = self.api.webmaster_in_search_urls(token, self.host_id)
+                listing = self.api.webmaster_in_search_urls(token, self.host_id, check=self.budget.check)
             except ApiError as e:
                 if e.code in ("rate_limited", "token_rejected"):
                     raise
@@ -323,6 +332,7 @@ class ClientRun:
 
     def sitemap(self) -> None:
         """Прочитать карту, при необходимости отправить в Вебмастер (запись в аккаунт клиента). Не site_metric."""
+        self.budget.check()
         with self.lock("sitemap") as got:
             if not got:
                 self.counts["busy"] += 1
@@ -340,7 +350,12 @@ class ClientRun:
                     return
                 db.rollback()  # на время запросов к сайту клиента транзакция не держится
                 try:
-                    found = sm.read(origin, self.fetch)
+                    found = sm.read(origin, self.fetch, self.budget.child(SITEMAP_LIMIT))
+                except ClientTimeout:  # чтение карты не уложилось в предел: прежний хеш и дата чтения остаются
+                    row = db.get(WmSync, self.client_id, populate_existing=True)
+                    sm.note_read_failed(db, row, "timeout")
+                    self.counts["sitemap_read_timeout"] += 1
+                    raise
                 except sm.SitemapError as e:
                     row = db.get(WmSync, self.client_id, populate_existing=True)
                     sm.note_read_failed(db, row, e.code)
@@ -400,6 +415,8 @@ class ClientRun:
             self.sitemap()  # запись в Вебмастер последней: чтение важнее
         except Stop as stop:
             self.counts["stopped_" + stop.why] += 1
+        except ClientTimeout:  # время клиента вышло: остальное в следующем запуске, сообщение нам шлет token_health
+            self.counts["client_timeout"] += 1
         except ApiError as e:  # токен не получен (Яндекс недоступен): отмечено у источников, дальше не идем
             self.counts["token_" + e.code] += 1
 
@@ -424,11 +441,13 @@ def eligible(db: Session, only_slug: str | None = None):
 
 
 def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=False,
-        deadline: float | None = None) -> Counter:
+        deadline: float | None = None, hard_stop: float | None = None) -> Counter:
     """Один прогон по клиентам. factory: sessionmaker. Возвращает счетчики итогов (без данных клиентов).
 
     deadline: момент time.monotonic(), после которого новых клиентов не начинаем (запуск из token_health делит один
-    срок службы с проверкой токенов и другими сборщиками); без него RUN_DEADLINE от начала прогона."""
+    срок службы с проверкой токенов и другими сборщиками); без него RUN_DEADLINE от начала прогона.
+    hard_stop: момент time.monotonic(), позже которого клиент не делает новых вызовов (жесткий срок службы): у каждого
+    клиента свой предел CLIENT_LIMIT, ограниченный сверху hard_stop (Issue #523, collect_budget)."""
     clock = clock or (lambda: datetime.now(UTC))
     counts = Counter()
     with factory() as db:
@@ -440,7 +459,8 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
             counts["not_checked"] = len(todo) - n
             break
         try:
-            ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force).run()
+            budget = Budget(CLIENT_LIMIT, hard_stop)
+            ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force, budget).run()
         except crypto.KeyUnavailable:
             counts["key_unavailable"] += 1
             log.error("Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
@@ -474,8 +494,9 @@ def main(argv=None) -> int:
 
 
 def failed(counts: Counter) -> bool:
-    """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются)."""
-    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"])
+    """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются).
+    Клиент, не уложившийся в свой предел времени, тоже сбой прогона: у него есть недособранное (Issue #523)."""
+    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"] or counts["client_timeout"])
 
 
 if __name__ == "__main__":

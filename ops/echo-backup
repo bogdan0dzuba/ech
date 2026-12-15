@@ -1,13 +1,15 @@
 #!/bin/bash
 # Резервные копии Echo AI (Issue #18, решения 21 и 22). Запускается от root: таймером systemd и через echo-ctl.
 # Команды:
-#   run                 копия базы echo и каталогов /var/lib/echo/clients и /var/lib/echo/admin (выписки, если есть), шифрование age, отправка в Beget S3, ротация
-#   verify-remote       проверка, что свежая копия лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
+#   run                 копия базы echo и каталогов /var/lib/echo/clients и /var/lib/echo/admin (выписки, если есть), шифрование age, отправка в Beget S3,
+#                       МАНИФЕСТ комплекта последним объектом (решение 97), ротация
+#   verify-remote       проверка, что свежий ЗАВЕРШЕННЫЙ комплект (манифест, база и файлы одного запуска) лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
 #   gate                условие миграций: восстановление проверено для текущего ключа и владелец подтвердил, что сохранил ключ
 #   confirm-key         отметить, что владелец сохранил приватный ключ (вызывает launch-setup.sh после сверки)
 #   protect-check       защита копий от удаления в хранилище: версионирование и блокировка объектов (только чтение, ничего не меняет)
 #   restore FILE KEYFILE DBNAME   восстановить копию в НОВУЮ базу (существующую и echo не трогает)
+#   restore-set СЕТ|latest KEYFILE DBNAME FILESDIR   восстановить завершенный комплект (по манифесту): базу в НОВУЮ базу и файлы в НОВЫЙ каталог
 #   drill-init | drill-off          включить/выключить проверку восстановления боевой копии на сервере (второй получатель age, решение 75)
 #   drill-restore | drill-finish    свежую боевую копию расшифровать ключом проверки и восстановить в базу echo_drill; отметка и удаление базы
 # Параметр --conf FILE (первым): другой файл настроек, только root:root 0600; нужен launch-setup.sh до подтверждения ключа.
@@ -77,6 +79,7 @@ pg() { runuser -u postgres -- "$@"; }
 pgsafe() { runuser -u postgres -- env PGOPTIONS='-c search_path=pg_catalog,pg_temp' "$@"; }
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
+key_id() { printf '%s' "$1" | sha256sum | cut -c1-16; }   # отпечаток публичного ключа age, как в rcpt= отметок
 
 upload() {  # локальный файл -> подкаталог хранилища, рядом sha256; сверка размера после отправки
   local f=$1 sub=$2 name sum
@@ -125,39 +128,107 @@ restore_into() {  # зашифрованный файл + ключ -> новая
   fi
 }
 
-prune() {
-  local now name d age_d dow
+prune() {  # комплект удаляется целиком одним правилом по дате метки; манифест идет первым, и части удаляются только если манифест удален (иначе остался бы манифест без частей)
+  local now name d stamp_of age_d dow kind
+  local -A kept=()
   now=$(date -u +%s)
-  while read -r name; do
-    d=$(sed -n 's/^[a-z]*-\([0-9]\{8\}\)T.*/\1/p' <<< "$name"); [[ -n "$d" ]] || continue
-    age_d=$(( (now - $(date -u -d "$d" +%s)) / 86400 )); dow=$(date -u -d "$d" +%u)
-    if (( age_d > 56 )) || { (( age_d > 14 )) && (( dow != 7 )); }; then
-      rclone deletefile "$REMOTE/db/$name" 2>/dev/null || rclone deletefile "$REMOTE/files/$name" 2>/dev/null || true
-      rclone deletefile "$REMOTE/db/$name.sha256" 2>/dev/null || rclone deletefile "$REMOTE/files/$name.sha256" 2>/dev/null || true
-    fi
-  done < <({ rclone lsf --files-only "$REMOTE/db" 2>/dev/null; rclone lsf --files-only "$REMOTE/files" 2>/dev/null; } | grep -v '\.sha256$' || true)
+  for kind in sets db files; do
+    while read -r name; do
+      [[ "$name" =~ ^(set|db|files)-(([0-9]{8})T[0-9]{6}Z)\.(manifest|dump\.age|tar\.age)$ ]] || continue   # чужие и битые имена не трогаем и не ломают запуск
+      d=${BASH_REMATCH[3]}; stamp_of=${BASH_REMATCH[2]}
+      date -u -d "$d" +%s >/dev/null 2>&1 || continue
+      [[ -z "${kept[$stamp_of]:-}" ]] || continue   # манифест этого комплекта не удален: его части остаются
+      age_d=$(( (now - $(date -u -d "$d" +%s)) / 86400 )); dow=$(date -u -d "$d" +%u)
+      if (( age_d > 56 )) || { (( age_d > 14 )) && (( dow != 7 )); }; then
+        if rclone deletefile "$REMOTE/$kind/$name" 2>/dev/null; then
+          rclone deletefile "$REMOTE/$kind/$name.sha256" 2>/dev/null || true
+        elif [[ "$kind" == sets ]]; then
+          kept[$stamp_of]=1
+        fi
+      fi
+    done < <(rclone lsf --files-only "$REMOTE/$kind" 2>/dev/null | grep -v '\.sha256$' || true)
+  done
   # локально хранятся три последние копии каждого вида
-  for p in 'db-*.dump.age' 'files-*.tar.age'; do
+  for p in 'db-*.dump.age' 'files-*.tar.age' 'set-*.manifest'; do
     ls -1t "$DIR"/$p 2>/dev/null | tail -n +4 | while read -r f; do rm -f -- "$f" "$f.sha256"; done
   done
 }
 
-fetch_newest() {  # fetch_newest db|files ПУТЬ: свежайшая копия вида (не старше MAX_AGE_H) скачивается в ПУТЬ, сумма сверена; имя в DRILL_NAME
-  local kind=$1 dest=$2 newest ts when age_h
-  newest=$(rclone lsf --files-only "$REMOTE/$kind" | grep -v '\.sha256$' | sort | tail -n 1 || true)
-  [[ "$newest" =~ ^(db|files)-[0-9]{8}T[0-9]{6}Z\.(dump|tar)\.age$ ]] || die "в хранилище нет копий ($kind) или имя неожиданного вида"
-  ts=${newest#"$kind"-}; ts=${ts%%.*}
-  when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)
-  age_h=$(( ($(date -u +%s) - when) / 3600 ))
-  (( age_h < MAX_AGE_H )) || die "последняя копия ($kind) в хранилище старше $MAX_AGE_H ч: $newest"
-  rclone copyto "$REMOTE/$kind/$newest" "$dest" >/dev/null; rclone copyto "$REMOTE/$kind/$newest.sha256" "$dest.sha256" >/dev/null
-  [[ "$(cut -d' ' -f1 "$dest.sha256")" == "$(sha_of "$dest")" ]] || die "контрольная сумма скачанной копии ($kind) не совпала"
-  # Сумма из хранилища лежит рядом с копией и подменяется вместе с ней: для базы сверяем еще и с суммой, записанной самим сервером при `run` (last-ok)
-  if [[ "$kind" == db ]]; then
-    local want; want=$(sed -n "s/^[0-9]* db=$newest files=[^ ]* db_sha256=\([0-9a-f]\{64\}\)\$/\1/p" "$DIR/last-ok" 2>/dev/null || true)
-    [[ -n "$want" && "$want" == "$(sha_of "$dest")" ]] || die "копия базы $newest не совпала с записью сервера о последней копии (подмена в хранилище, либо последний запуск копии не дошел до конца: выполните backup-run и повторите)"
+schema_rev() {  # ревизия схемы боевой базы (alembic_version) или none; читается только из обычной таблицы (не из представления роли приложения)
+  local kind v
+  kind=$(pgsafe psql -X -qAt -d "$LIVE_DB" -c "SELECT relkind FROM pg_class WHERE oid = to_regclass('public.alembic_version')" 2>/dev/null | head -n 1 || true)
+  [[ "$kind" == r ]] || { printf none; return 0; }
+  v=$(pgsafe psql -X -qAt -d "$LIVE_DB" -c "SELECT version_num FROM public.alembic_version LIMIT 1" 2>/dev/null | head -n 1 || true)
+  [[ "$v" =~ ^[0-9A-Za-z_.-]{1,64}$ ]] && printf '%s' "$v" || printf none
+}
+
+upload_last() {  # манифест комплекта: сначала сумма рядом, потом сам файл; манифест в хранилище всегда ПОСЛЕДНИЙ объект комплекта
+  local f=$1 name want got
+  name=$(basename "$f")
+  printf '%s  %s\n' "$(sha_of "$f")" "$name" > "$f.sha256"
+  rclone copyto "$f.sha256" "$REMOTE/sets/$name.sha256" >/dev/null
+  rclone copyto "$f" "$REMOTE/sets/$name" >/dev/null
+  want=$(stat -c %s "$f"); got=$(rclone size --json "$REMOTE/sets/$name" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')
+  [[ "$want" == "$got" ]] || die "размер манифеста в хранилище ($got) не равен локальному ($want): $name"
+}
+
+MANIFEST_KEYS=" set schema key_id verify_key_id db db_bytes db_sha256 db_at files files_bytes files_sha256 files_at tar_code "
+declare -A MF=()
+read_manifest() {  # строгий разбор манифеста как данных: первая строка, известный набор ключей без повторов, значения из узкого набора символов
+  local f=$1 line k v n=0 seen=" "
+  MF=()
+  [[ -f "$f" && ! -L "$f" && $(stat -c %s "$f") -le 2048 ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    if (( n == 1 )); then [[ "$line" == "echo-backup-manifest 1" ]] || return 1; continue; fi
+    [[ "$line" =~ ^([a-z_0-9]+)=([A-Za-z0-9._-]+)$ ]] || return 1
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    [[ "$MANIFEST_KEYS" == *" $k "* && "$seen" != *" $k "* ]] || return 1
+    seen+="$k "; MF[$k]=$v
+  done < "$f"
+  for k in $MANIFEST_KEYS; do [[ -n "${MF[$k]:-}" ]] || return 1; done
+  [[ "${MF[set]}" =~ ^[0-9]{8}T[0-9]{6}Z$ && "${MF[schema]}" =~ ^[0-9A-Za-z_.-]{1,64}$ ]] || return 1
+  [[ "${MF[key_id]}" =~ ^[0-9a-f]{16}$ && "${MF[verify_key_id]}" =~ ^([0-9a-f]{16}|none)$ ]] || return 1
+  [[ "${MF[db]}" == "db-${MF[set]}.dump.age" && "${MF[files]}" == "files-${MF[set]}.tar.age" ]] || return 1
+  for k in db_bytes files_bytes db_at files_at; do [[ "${MF[$k]}" =~ ^[0-9]{1,15}$ ]] || return 1; done
+  for k in db_sha256 files_sha256; do [[ "${MF[$k]}" =~ ^[0-9a-f]{64}$ ]] || return 1; done
+  [[ "${MF[tar_code]}" =~ ^[01]$ ]] || return 1
+}
+
+fetch_set() {  # fetch_set СЕТ|latest ПАПКА ВОЗРАСТ(0|1) ЗАПИСЬ(0|1): завершенный комплект целиком в ПАПКУ (manifest, db.age, files.age); поля манифеста в MF
+  # Комплект завершен, только если есть манифест и обе части совпали с ним по размеру и SHA-256: «свежая база и вчерашние файлы» комплектом не считаются.
+  local want=$1 dest=$2 chkage=$3 chklocal=$4 mname ts when age_h line
+  if [[ "$want" == latest ]]; then
+    mname=$(rclone lsf --files-only "$REMOTE/sets" 2>/dev/null | grep -E '^set-[0-9]{8}T[0-9]{6}Z\.manifest$' | sort | tail -n 1 || true)
+    [[ -n "$mname" ]] || die "в хранилище нет манифестов комплектов (копии без манифеста не считаются завершенными: выполните backup-run)"
+  else
+    [[ "$want" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "метка комплекта неверного вида (нужна ГГГГММДДTЧЧММССZ или latest)"
+    mname=set-$want.manifest
   fi
-  DRILL_NAME=$newest
+  ts=${mname#set-}; ts=${ts%.manifest}
+  { rclone copyto "$REMOTE/sets/$mname" "$dest/manifest" && rclone copyto "$REMOTE/sets/$mname.sha256" "$dest/manifest.sha256"; } >/dev/null 2>&1 \
+    || die "манифест $mname не скачан: комплект $ts не существует или не завершен"
+  [[ "$(cut -d' ' -f1 "$dest/manifest.sha256")" == "$(sha_of "$dest/manifest")" ]] || die "контрольная сумма манифеста $mname не совпала"
+  read_manifest "$dest/manifest" || die "манифест $mname неверного вида"
+  [[ "${MF[set]}" == "$ts" ]] || die "метка в манифесте ${MF[set]} не совпала с именем $mname"
+  when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" 2>/dev/null +%s) || die "метка комплекта $ts не дата"
+  (( when <= $(date -u +%s) + 600 )) || die "метка комплекта $ts из будущего (часы сервера или подмена): комплект не принимается"
+  if (( chkage )); then
+    age_h=$(( ($(date -u +%s) - when) / 3600 ))
+    (( age_h < MAX_AGE_H )) || die "последний завершенный комплект старше $MAX_AGE_H ч: $ts"
+    [[ "${MF[key_id]}" == "$(key_id "$RECIPIENT")" ]] || die "комплект $ts сделан для другого ключа age (после смены ключа нужна новая копия: backup-run)"
+  fi
+  if (( chklocal )); then
+    # Манифест лежит в хранилище рядом с копиями и подменяется вместе с ними: сверяем с суммой, записанной самим сервером при `run` (last-ok)
+    line=$(sed -n "s/^[0-9]* db=[^ ]* files=[^ ]* db_sha256=[0-9a-f]\{64\} set=$ts manifest_sha256=\([0-9a-f]\{64\}\)\$/\1/p" "$DIR/last-ok" 2>/dev/null || true)
+    [[ -n "$line" && "$line" == "$(sha_of "$dest/manifest")" ]] || die "комплект $ts не совпал с записью сервера о последней копии (подмена в хранилище, либо последний запуск копии не дошел до конца: выполните backup-run и повторите)"
+  fi
+  local part
+  for part in db files; do
+    rclone copyto "$REMOTE/$part/${MF[$part]}" "$dest/$part.age" >/dev/null 2>&1 || die "часть комплекта $ts не скачана: ${MF[$part]} (комплект неполный)"
+    [[ "$(stat -c %s "$dest/$part.age")" == "${MF[${part}_bytes]}" && "$(sha_of "$dest/$part.age")" == "${MF[${part}_sha256]}" ]] \
+      || die "часть комплекта ${MF[$part]} не совпала с манифестом (размер или контрольная сумма)"
+  done
 }
 
 drill_key_check() {  # ключ проверки: обычный файл root 0600 в каталоге без симлинка, подходит к публичному ключу в настройках
@@ -176,7 +247,10 @@ case "$cmd" in
   run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     ts=$(stamp)
-    db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"
+    db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"; mf="$DIR/set-$ts.manifest"
+    # Комплект = база + файлы + манифест одного запуска (общая метка $ts). Ревизия схемы и время снимков пишутся в манифест: база и файлы
+    # снимаются последовательно, а не в один момент, и манифест это честно фиксирует.
+    schema=$(schema_rev); db_at=$(date -u +%s)
     dump_db "$LIVE_DB" "$db"
     # Каталог принадлежит пользователю echo (служба в интернете): root его не создает и не меняет, по симлинку не идет.
     [[ -d "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT/clients" && ! -L "$CLIENTS_ROOT" ]] || die "$CLIENTS_ROOT/clients отсутствует или является симлинком"
@@ -200,29 +274,35 @@ case "$cmd" in
     fi
     set +e; tar -cf - -C "$CLIENTS_ROOT" "${members[@]}" "${extra[@]}" | age "${AGE_R[@]}" -o "$fl"; rcs=("${PIPESTATUS[@]}"); set -e
     [[ -z "$stage" ]] || rm -rf -- "$stage"; stage=""
+    files_at=$(date -u +%s); tar_code=${rcs[0]}
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
     upload "$db" db; upload "$fl" files
+    # Манифест последним: пока его нет в хранилище, комплект не завершен, и проверка и восстановление его не принимают
+    vid=none; [[ -z "$VERIFY" ]] || vid=$(key_id "$VERIFY")
+    printf '%s\n' "echo-backup-manifest 1" "set=$ts" "schema=$schema" "key_id=$(key_id "$RECIPIENT")" "verify_key_id=$vid" \
+      "db=$(basename "$db")" "db_bytes=$(stat -c %s "$db")" "db_sha256=$(sha_of "$db")" "db_at=$db_at" \
+      "files=$(basename "$fl")" "files_bytes=$(stat -c %s "$fl")" "files_sha256=$(sha_of "$fl")" "files_at=$files_at" "tar_code=$tar_code" > "$mf"
+    read_manifest "$mf" || die "собранный манифест не прошел собственную проверку формата"
+    upload_last "$mf"
     prune
-    printf '%s db=%s files=%s db_sha256=%s\n' "$(date -u +%s)" "$(basename "$db")" "$(basename "$fl")" "$(sha_of "$db")" > "$DIR/last-ok.tmp"
+    printf '%s db=%s files=%s db_sha256=%s set=%s manifest_sha256=%s\n' "$(date -u +%s)" "$(basename "$db")" "$(basename "$fl")" "$(sha_of "$db")" "$ts" "$(sha_of "$mf")" > "$DIR/last-ok.tmp"
     mv -T "$DIR/last-ok.tmp" "$DIR/last-ok"
-    log "копия готова: $(basename "$db") ($(stat -c %s "$db") байт), $(basename "$fl")" ;;
+    log "копия готова: комплект $ts, $(basename "$db") ($(stat -c %s "$db") байт), $(basename "$fl"), манифест, схема $schema" ;;
   verify-remote)
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
-    for kind in db files; do
-      newest=$(rclone lsf --files-only "$REMOTE/$kind" | grep -v '\.sha256$' | sort | tail -n 1 || true)
-      [[ -n "$newest" ]] || die "в хранилище нет копий ($kind)"
-      ts=${newest#"$kind"-}; ts=${ts%%.*}
-      when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)
-      age_h=$(( ($(date -u +%s) - when) / 3600 ))
-      (( age_h < MAX_AGE_H )) || die "последняя копия ($kind) в хранилище старше $MAX_AGE_H ч: $newest"
-      rclone copyto "$REMOTE/$kind/$newest" "$tmp/f" >/dev/null; rclone copyto "$REMOTE/$kind/$newest.sha256" "$tmp/f.sha256" >/dev/null
-      [[ "$(cut -d' ' -f1 "$tmp/f.sha256")" == "$(sha_of "$tmp/f")" ]] || die "контрольная сумма скачанной копии ($kind) не совпала"
-      head -c 22 "$tmp/f" | grep -q '^age-encryption.org/' || die "скачанный файл ($kind) не в формате age"
-      log "в хранилище $newest ($kind), ей $age_h ч, сумма совпала, формат age"
+    tmp=$(mktemp -d "$DIR/.verify.XXXXXX"); trap 'rm -rf -- "$tmp"' EXIT   # рядом с копиями: части комплекта скачиваются целиком
+    fetch_set latest "$tmp" 1 1
+    for part in db files; do head -c 22 "$tmp/$part.age" | grep -q '^age-encryption.org/' || die "скачанный файл (${MF[$part]}) не в формате age"; done
+    # Объекты новее последнего манифеста это остаток прерванной копии: в комплект они не входят
+    for part in db files; do
+      newest=$(rclone lsf --files-only "$REMOTE/$part" | grep -v '\.sha256$' | sort | tail -n 1 || true)
+      if [[ -n "$newest" && "$newest" > "${MF[$part]}" ]]; then log "ПРЕДУПРЕЖДЕНИЕ: в хранилище $newest ($part) новее последнего завершенного комплекта ${MF[set]}: незавершенная копия, в проверку не входит"; fi
     done
+    age_h=$(( ($(date -u +%s) - $(date -u -d "${MF[set]:0:4}-${MF[set]:4:2}-${MF[set]:6:2} ${MF[set]:9:2}:${MF[set]:11:2}:${MF[set]:13:2}" +%s)) / 3600 ))
+    [[ "${MF[tar_code]}" == 0 ]] || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1): комплект ${MF[set]} может не содержать последние изменения"
+    log "в хранилище завершенный комплект ${MF[set]}, ему $age_h ч, схема ${MF[schema]}, база и файлы совпали с манифестом по размеру и SHA-256, формат age"
     date -u +%s > "$DIR/remote-ok" ;;
   selftest)
     [[ $# -eq 2 ]] || die "нужен файл ключа"
@@ -358,8 +438,8 @@ SQL
     trap '[[ $keep == 1 ]] || pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
     pg dropdb --if-exists --force "$DRILL_DB"   # остаток прежней проверки
     rm -f -- "$DIR/drill-pending"
-    fetch_newest db "$tmp/db.age"; dbname=$DRILL_NAME
-    fetch_newest files "$tmp/files.age"; flname=$DRILL_NAME
+    fetch_set latest "$tmp" 1 1; dbname=${MF[db]}; flname=${MF[files]}
+    [[ "${MF[verify_key_id]}" == "$(key_id "$VERIFY")" ]] || die "комплект ${MF[set]} сделан до включения проверки или для другого ключа проверки: выполните backup-run и повторите"
     # Обе копии скачаны: блокировку echo-backup отпускаем, долгое восстановление не должно задерживать ночную копию и копию перед миграцией
     flock -u 9
     # Место: восстановленная копия лежит в том же кластере (нужно не меньше двух размеров боевой базы и запас), иначе проверка сама забьет диск
@@ -422,5 +502,37 @@ SQL
     restore_into "$2" "$3" "$4"
     table_digest "$4"
     log "восстановлено в базу $4" ;;
-  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
+  restore-set)  # завершенный комплект по манифесту: файлы в НОВЫЙ каталог, база в НОВУЮ базу; ничего существующего не трогает
+    [[ $# -eq 5 ]] || die "использование: restore-set СЕТ|latest KEYFILE DBNAME FILESDIR"
+    key=$3; rdb=$4; fdir=$5; made=""
+    [[ -f "$key" ]] || die "нет файла ключа"
+    [[ "$fdir" == /* && ! -e "$fdir" && ! -L "$fdir" ]] || die "каталог для файлов должен быть новым и задан полным путем"
+    tmp=$(mktemp -d "$DIR/.restore.XXXXXX"); ok=0; own_db=""
+    trap 'rm -rf -- "$tmp"; [[ $ok == 1 || -z "$made" ]] || rm -rf -- "$made"; [[ $ok == 1 || -z "$own_db" ]] || pg dropdb --if-exists --force "$own_db" >/dev/null 2>&1 || true' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду (уборка в EXIT), а не продолжает ее после уборки
+    fetch_set "$2" "$tmp" 0 0
+    fits=0
+    while IFS= read -r pub; do   # в файле может быть несколько ключей (владельца и проверки): подходит любой
+      [[ "$pub" =~ ^age1[a-z0-9]{50,}$ ]] || continue
+      kid=$(key_id "$pub"); [[ "$kid" == "${MF[key_id]}" || "$kid" == "${MF[verify_key_id]}" ]] && fits=1
+    done < <(age-keygen -y "$key" 2>/dev/null || true)
+    (( fits )) || die "этот приватный ключ не подходит к комплекту ${MF[set]}"
+    mkdir -m 0700 -- "$fdir" 2>/dev/null || die "каталог для файлов не создан (родительский каталог должен существовать)"; made=$fdir
+    # Комплект не подписан (age не подтверждает отправителя, манифест лежит рядом с частями), а архив распаковывает root: до распаковки
+    # допускаются только каталоги и обычные файлы под clients/, admin/ и publisher.env, без «..»; права и владелец из архива не берутся.
+    age -d -i "$key" "$tmp/files.age" | tar -tv --numeric-owner -f - > "$tmp/list" || die "архив файлов комплекта ${MF[set]} не читается"
+    ! grep -qv '^[-d]' "$tmp/list" || die "в архиве файлов комплекта ${MF[set]} есть ссылки, устройства или другие особые файлы: распаковка запрещена"
+    age -d -i "$key" "$tmp/files.age" | tar -t -f - > "$tmp/names" || die "архив файлов комплекта ${MF[set]} не читается"
+    ! grep -Ev '^((clients|admin)(/.*)?|publisher\.env)$' "$tmp/names" | grep -q . || die "в архиве файлов комплекта ${MF[set]} неожиданные имена"
+    ! grep -Eq '(^|/)\.\.(/|$)' "$tmp/names" || die "в архиве файлов комплекта ${MF[set]} имя с «..»"
+    age -d -i "$key" "$tmp/files.age" | tar -x --no-same-owner --no-same-permissions --no-overwrite-dir -C "$fdir" || die "архив файлов комплекта ${MF[set]} не распакован"
+    chmod 0700 -- "$fdir"
+    [[ -d "$fdir/clients" ]] || die "в архиве файлов комплекта ${MF[set]} нет каталога clients"
+    # база, созданная этим запуском, при обрыве (сигнал, сбой) удаляется вместе с каталогом файлов: половинного состояния не остается
+    [[ "$rdb" =~ ^[a-z][a-z0-9_]{2,40}$ && -z "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] && own_db=$rdb
+    restore_into "$tmp/db.age" "$key" "$rdb"
+    ok=1
+    table_digest "$rdb"
+    log "комплект ${MF[set]} восстановлен: база $rdb (схема ${MF[schema]}), файлы $fdir; база снята $(date -u -d "@${MF[db_at]}" +%FT%TZ), файлы $(date -u -d "@${MF[files_at]}" +%FT%TZ)$([[ "${MF[tar_code]}" == 0 ]] || printf ', файлы менялись при копировании')" ;;
+  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | restore-set СЕТ KEYFILE DBNAME FILESDIR | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
 esac

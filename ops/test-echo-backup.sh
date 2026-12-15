@@ -39,7 +39,7 @@ age-keygen -o "$T/other" 2>/dev/null
 # 3. копия базы echo: создаем базу echo (пустую и с данными) только если ее нет
 if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   runuser -u postgres -- createdb echo
-  trap 'runuser -u postgres -- dropdb --if-exists echo; for d in echo_restored echo_rs1 echo_rs2 echo_rs3 echo_rs4 echo_rs6 echo_rs7 echo_rs8; do runuser -u postgres -- dropdb --if-exists "$d" >/dev/null 2>&1 || true; done; cleanup_role; rm -rf "$T"' EXIT
+  trap 'runuser -u postgres -- dropdb --if-exists echo; for d in echo_restored echo_rs1 echo_rs2 echo_rs3 echo_rs4 echo_rs6 echo_rs7 echo_rs8 echo_rs9 echo_rs10 echo_rs11; do runuser -u postgres -- dropdb --if-exists "$d" >/dev/null 2>&1 || true; done; cleanup_role; rm -rf "$T"' EXIT
   "$T/eb" run 2>/dev/null || fail "run на пустой базе"
   runuser -u postgres -- psql -X -q -d echo -c "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g; CREATE SCHEMA finance; CREATE TABLE finance.fin_x(id int, amount bigint); INSERT INTO finance.fin_x VALUES (1,100),(2,200),(3,300);"
   "$T/eb" run 2>/dev/null || fail "run"
@@ -135,6 +135,20 @@ SHIM
     ebf "$@" || rc=$?; [[ $rc != 0 ]] || fail "принято, а должно быть отвергнуто ($want)"
     grep -q -- "$want" "$T/err" || { cat "$T/err" >&2; fail "нет сообщения «$want»"; }
   }
+  # ротация: если манифест старого комплекта удалить не удалось, его части остаются (манифеста без частей и частей без манифеста не появляется)
+  od=$(date -u -d '-80 days' +%Y%m%d)
+  : > "$T/remote/sets/set-${od}T020000Z.manifest"; : > "$T/remote/sets/set-${od}T020000Z.manifest.sha256"
+  : > "$T/remote/db/db-${od}T020000Z.dump.age"; : > "$T/remote/files/files-${od}T020000Z.tar.age"
+  echo "*/sets/set-${od}T*.manifest" > "$T/fail"; sleep 1.2; ebf run || fail "run при сбое удаления манифеста"; : > "$T/fail"
+  [[ -e "$T/remote/sets/set-${od}T020000Z.manifest" && -e "$T/remote/db/db-${od}T020000Z.dump.age" && -e "$T/remote/files/files-${od}T020000Z.tar.age" ]] \
+    || fail "после сбоя удаления манифеста комплект разобран частично"
+  sleep 1.2; ebf run || fail "run после сбоя удаления"
+  [[ ! -e "$T/remote/sets/set-${od}T020000Z.manifest" && ! -e "$T/remote/db/db-${od}T020000Z.dump.age" && ! -e "$T/remote/files/files-${od}T020000Z.tar.age" ]] \
+    || fail "следующий запуск не удалил старый комплект целиком"
+  # объекты с неверной датой и чужие имена не роняют запуск
+  : > "$T/remote/sets/set-20261399T000000Z.manifest"; : > "$T/remote/db/db-20261399T000000Z.dump.age"; : > "$T/remote/sets/junk.txt"
+  sleep 1.2; ebf run || { cat "$T/err" >&2; fail "run с мусорными именами в хранилище"; }
+  rm -f "$T/remote/sets/set-20261399T000000Z.manifest" "$T/remote/db/db-20261399T000000Z.dump.age" "$T/remote/sets/junk.txt"
   runuser -u postgres -- psql -X -q -d echo -c "CREATE TABLE public.alembic_version(version_num varchar(32) PRIMARY KEY); INSERT INTO public.alembic_version VALUES ('rev0042')"
   # завершенный комплект: манифест с общей меткой, хешами, схемой и ключом
   sleep 1.2; ebf run || fail "run (комплект)"
@@ -193,7 +207,7 @@ SHIM
   back
   # манифест без частей собственной суммы, неверный вид, чужие ключи, метка не по имени
   printf 'x' >> "$m"; expect_fail 'контрольная сумма манифеста' verify-remote; back
-  for mut in 's/^db_sha256=.*/db_sha256=xyz/' '/^schema=/d' 's/^tar_code=0/tar_code=7/' 's/^db=.*/db=db-..\/..\/etc.dump.age/' '$a\evil=1' '$a\set=20200101T000000Z' 's/^key_id=.*/key_id=bad/'; do
+  for mut in 's/^db_sha256=.*/db_sha256=xyz/' '/^schema=/d' 's/^tar_code=0/tar_code=7/' 's/^db=.*/db=db-..\/..\/etc.dump.age/' '$a\evil=1' '$a\set=20200101T000000Z' '$a\tar_code=0' 's/^key_id=.*/key_id=bad/'; do
     sed -i "$mut" "$m"; printf '%s  %s\n' "$(sha256sum "$m" | cut -d' ' -f1)" "$(basename "$m")" > "$m.sha256"
     expect_fail 'неверного вида' verify-remote; back
   done
@@ -202,6 +216,45 @@ SHIM
   sed -i 's/20[0-9]\{6\}T[0-9]\{6\}Z/20200101T000000Z/g' "$m"; printf '%s  %s\n' "$(sha256sum "$m" | cut -d' ' -f1)" "$(basename "$m")" > "$m.sha256"
   expect_fail 'метка в манифесте' verify-remote; back
   ebf verify-remote || fail "verify-remote после возврата подмен"
+  # подложенный архив файлов (манифест и части согласованы между собой): особые файлы, ссылки и чужие имена при восстановлении не распаковываются
+  for kind in symlink hardlink fifo dotdot foreign absolute; do
+    python3 -I - "$T/evil.tar" "$kind" <<'PY'
+import io, sys, tarfile
+out, kind = sys.argv[1:3]
+with tarfile.open(out, "w", format=tarfile.GNU_FORMAT) as t:
+    d = tarfile.TarInfo("clients"); d.type = tarfile.DIRTYPE; d.mode = 0o777; t.addfile(d)
+    f = tarfile.TarInfo("clients/a.txt"); data = b"x"; f.size = 1; t.addfile(f, io.BytesIO(data))
+    e = tarfile.TarInfo({"symlink": "clients/l", "hardlink": "clients/h", "fifo": "clients/p", "dotdot": "clients/../evil", "foreign": "etc/evil", "absolute": "/evil"}[kind])
+    if kind == "symlink": e.type = tarfile.SYMTYPE; e.linkname = "/tmp"
+    elif kind == "hardlink": e.type = tarfile.LNKTYPE; e.linkname = "clients/a.txt"
+    elif kind == "fifo": e.type = tarfile.FIFOTYPE
+    else: e.size = 1; t.addfile(e, io.BytesIO(b"y")); e = None
+    if e is not None: t.addfile(e)
+PY
+    age -r "$rec" -o "$fl3" "$T/evil.tar"; reseal
+    expect_fail 'в архиве файлов комплекта' restore-set "$set3" "$T/key" echo_rs9 "$T/rsroot/9"
+    [[ ! -e "$T/rsroot/9" ]] || fail "каталог остался после отклоненного архива ($kind)"
+    [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo_rs9'")" ]] || fail "база создана для отклоненного архива ($kind)"
+    back
+  done
+  ebf restore-set "$set3" "$T/key" echo_rs9 "$T/rsroot/9" >/dev/null || { cat "$T/err" >&2; fail "restore-set после возврата архива"; }
+  runuser -u postgres -- dropdb echo_rs9; rm -rf "$T/rsroot/9"
+  # файл ключа с двумя ключами (владельца и проверки): подходящий не отвергается
+  age-keygen -o "$T/extra" 2>/dev/null; cat "$T/extra" "$T/key" > "$T/key2"
+  ebf restore-set "$set3" "$T/key2" echo_rs10 "$T/rsroot/10" >/dev/null || { cat "$T/err" >&2; fail "ключ из двух identity отвергнут"; }
+  runuser -u postgres -- dropdb echo_rs10; rm -rf "$T/rsroot/10"
+  # метка из будущего: ни проверка, ни latest, ни явная метка
+  fut=20990101T000000Z
+  sed "s/$set3/$fut/g" "$m" > "$T/remote/sets/set-$fut.manifest"; cp "$db3" "$T/remote/db/db-$fut.dump.age"; cp "$fl3" "$T/remote/files/files-$fut.tar.age"
+  printf '%s  %s\n' "$(sha256sum "$T/remote/sets/set-$fut.manifest" | cut -d' ' -f1)" "set-$fut.manifest" > "$T/remote/sets/set-$fut.manifest.sha256"
+  expect_fail 'из будущего' verify-remote
+  expect_fail 'из будущего' restore-set latest "$T/key" echo_rs11 "$T/rsroot/11"
+  expect_fail 'из будущего' restore-set "$fut" "$T/key" echo_rs11 "$T/rsroot/11"
+  rm -f "$T/remote/sets/set-$fut".* "$T/remote/db/db-$fut.dump.age" "$T/remote/files/files-$fut.tar.age"
+  # запись сервера: проверка хранилища сверяет сумму манифеста с last-ok
+  cp "$T/dir/last-ok" "$T/lastok.keep"; sed -i 's/manifest_sha256=[0-9a-f]*/manifest_sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$T/dir/last-ok"
+  expect_fail 'записью сервера' verify-remote; cp "$T/lastok.keep" "$T/dir/last-ok"
+  ebf verify-remote || fail "verify-remote после возврата last-ok"
   # манифест старше предела: тот же комплект больше суток не проходит проверку свежести
   mv "$T/remote/sets" "$T/sets.keep"; mkdir "$T/remote/sets"
   sed 's/20[0-9]\{6\}T[0-9]\{6\}Z/20200101T000000Z/g' "$T/sets.keep/set-$set3.manifest" > "$T/remote/sets/set-20200101T000000Z.manifest"
@@ -223,6 +276,8 @@ SHIM
   runuser -u postgres -- psql -X -q -d echo -c "DROP TABLE public.alembic_version"
   for d in echo_rs1 echo_rs8; do runuser -u postgres -- dropdb --if-exists "$d"; done
   [[ -z "$(find "$T/dir" -maxdepth 1 -name '.restore.*' -o -maxdepth 1 -name '.verify.*' | head -n1)" ]] || fail "остались временные каталоги после проверок и восстановления"
+else
+  fail "база echo уже существует: разделы про копию базы и комплекты не выполнены (удалите ее или запустите на чистом PostgreSQL)"
 fi
 # 4. без настроек не работает
 sed "s#^CONF=.*#CONF=$T/nope.env#" "$T/eb" > "$T/eb2"; chmod +x "$T/eb2"

@@ -128,16 +128,23 @@ restore_into() {  # зашифрованный файл + ключ -> новая
   fi
 }
 
-prune() {  # комплект удаляется целиком одним правилом по дате метки; манифест (kind sets) идет первым, чтобы не осталось манифеста без частей
-  local now name d age_d dow kind
+prune() {  # комплект удаляется целиком одним правилом по дате метки; манифест идет первым, и части удаляются только если манифест удален (иначе остался бы манифест без частей)
+  local now name d stamp_of age_d dow kind
+  local -A kept=()
   now=$(date -u +%s)
   for kind in sets db files; do
     while read -r name; do
-      d=$(sed -n 's/^[a-z]*-\([0-9]\{8\}\)T.*/\1/p' <<< "$name"); [[ -n "$d" ]] || continue
+      [[ "$name" =~ ^(set|db|files)-(([0-9]{8})T[0-9]{6}Z)\.(manifest|dump\.age|tar\.age)$ ]] || continue   # чужие и битые имена не трогаем и не ломают запуск
+      d=${BASH_REMATCH[3]}; stamp_of=${BASH_REMATCH[2]}
+      date -u -d "$d" +%s >/dev/null 2>&1 || continue
+      [[ -z "${kept[$stamp_of]:-}" ]] || continue   # манифест этого комплекта не удален: его части остаются
       age_d=$(( (now - $(date -u -d "$d" +%s)) / 86400 )); dow=$(date -u -d "$d" +%u)
       if (( age_d > 56 )) || { (( age_d > 14 )) && (( dow != 7 )); }; then
-        rclone deletefile "$REMOTE/$kind/$name" 2>/dev/null || true
-        rclone deletefile "$REMOTE/$kind/$name.sha256" 2>/dev/null || true
+        if rclone deletefile "$REMOTE/$kind/$name" 2>/dev/null; then
+          rclone deletefile "$REMOTE/$kind/$name.sha256" 2>/dev/null || true
+        elif [[ "$kind" == sets ]]; then
+          kept[$stamp_of]=1
+        fi
       fi
     done < <(rclone lsf --files-only "$REMOTE/$kind" 2>/dev/null | grep -v '\.sha256$' || true)
   done
@@ -204,8 +211,9 @@ fetch_set() {  # fetch_set СЕТ|latest ПАПКА ВОЗРАСТ(0|1) ЗАПИ
   [[ "$(cut -d' ' -f1 "$dest/manifest.sha256")" == "$(sha_of "$dest/manifest")" ]] || die "контрольная сумма манифеста $mname не совпала"
   read_manifest "$dest/manifest" || die "манифест $mname неверного вида"
   [[ "${MF[set]}" == "$ts" ]] || die "метка в манифесте ${MF[set]} не совпала с именем $mname"
+  when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" 2>/dev/null +%s) || die "метка комплекта $ts не дата"
+  (( when <= $(date -u +%s) + 600 )) || die "метка комплекта $ts из будущего (часы сервера или подмена): комплект не принимается"
   if (( chkage )); then
-    when=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s)
     age_h=$(( ($(date -u +%s) - when) / 3600 ))
     (( age_h < MAX_AGE_H )) || die "последний завершенный комплект старше $MAX_AGE_H ч: $ts"
     [[ "${MF[key_id]}" == "$(key_id "$RECIPIENT")" ]] || die "комплект $ts сделан для другого ключа age (после смены ключа нужна новая копия: backup-run)"
@@ -285,7 +293,7 @@ case "$cmd" in
   verify-remote)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     tmp=$(mktemp -d "$DIR/.verify.XXXXXX"); trap 'rm -rf -- "$tmp"' EXIT   # рядом с копиями: части комплекта скачиваются целиком
-    fetch_set latest "$tmp" 1 0
+    fetch_set latest "$tmp" 1 1
     for part in db files; do head -c 22 "$tmp/$part.age" | grep -q '^age-encryption.org/' || die "скачанный файл (${MF[$part]}) не в формате age"; done
     # Объекты новее последнего манифеста это остаток прерванной копии: в комплект они не входят
     for part in db files; do
@@ -499,14 +507,28 @@ SQL
     key=$3; rdb=$4; fdir=$5; made=""
     [[ -f "$key" ]] || die "нет файла ключа"
     [[ "$fdir" == /* && ! -e "$fdir" && ! -L "$fdir" ]] || die "каталог для файлов должен быть новым и задан полным путем"
-    tmp=$(mktemp -d "$DIR/.restore.XXXXXX"); ok=0
-    trap 'rm -rf -- "$tmp"; [[ $ok == 1 || -z "$made" ]] || rm -rf -- "$made"' EXIT
+    tmp=$(mktemp -d "$DIR/.restore.XXXXXX"); ok=0; own_db=""
+    trap 'rm -rf -- "$tmp"; [[ $ok == 1 || -z "$made" ]] || rm -rf -- "$made"; [[ $ok == 1 || -z "$own_db" ]] || pg dropdb --if-exists --force "$own_db" >/dev/null 2>&1 || true' EXIT HUP TERM INT
     fetch_set "$2" "$tmp" 0 0
-    kid=$(key_id "$(age-keygen -y "$key")")
-    [[ "$kid" == "${MF[key_id]}" || "$kid" == "${MF[verify_key_id]}" ]] || die "этот приватный ключ не подходит к комплекту ${MF[set]}"
+    fits=0
+    while IFS= read -r pub; do   # в файле может быть несколько ключей (владельца и проверки): подходит любой
+      [[ "$pub" =~ ^age1[a-z0-9]{50,}$ ]] || continue
+      kid=$(key_id "$pub"); [[ "$kid" == "${MF[key_id]}" || "$kid" == "${MF[verify_key_id]}" ]] && fits=1
+    done < <(age-keygen -y "$key" 2>/dev/null || true)
+    (( fits )) || die "этот приватный ключ не подходит к комплекту ${MF[set]}"
     mkdir -m 0700 -- "$fdir" 2>/dev/null || die "каталог для файлов не создан (родительский каталог должен существовать)"; made=$fdir
-    age -d -i "$key" "$tmp/files.age" | tar -x --no-same-owner -C "$fdir" || die "архив файлов комплекта ${MF[set]} не распакован"
+    # Комплект не подписан (age не подтверждает отправителя, манифест лежит рядом с частями), а архив распаковывает root: до распаковки
+    # допускаются только каталоги и обычные файлы под clients/, admin/ и publisher.env, без «..»; права и владелец из архива не берутся.
+    age -d -i "$key" "$tmp/files.age" | tar -tv --numeric-owner -f - > "$tmp/list" || die "архив файлов комплекта ${MF[set]} не читается"
+    ! grep -qv '^[-d]' "$tmp/list" || die "в архиве файлов комплекта ${MF[set]} есть ссылки, устройства или другие особые файлы: распаковка запрещена"
+    age -d -i "$key" "$tmp/files.age" | tar -t -f - > "$tmp/names" || die "архив файлов комплекта ${MF[set]} не читается"
+    ! grep -Ev '^((clients|admin)(/.*)?|publisher\.env)$' "$tmp/names" | grep -q . || die "в архиве файлов комплекта ${MF[set]} неожиданные имена"
+    ! grep -Eq '(^|/)\.\.(/|$)' "$tmp/names" || die "в архиве файлов комплекта ${MF[set]} имя с «..»"
+    age -d -i "$key" "$tmp/files.age" | tar -x --no-same-owner --no-same-permissions --no-overwrite-dir -C "$fdir" || die "архив файлов комплекта ${MF[set]} не распакован"
+    chmod 0700 -- "$fdir"
     [[ -d "$fdir/clients" ]] || die "в архиве файлов комплекта ${MF[set]} нет каталога clients"
+    # база, созданная этим запуском, при обрыве (сигнал, сбой) удаляется вместе с каталогом файлов: половинного состояния не остается
+    [[ "$rdb" =~ ^[a-z][a-z0-9_]{2,40}$ && -z "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] && own_db=$rdb
     restore_into "$tmp/db.age" "$key" "$rdb"
     ok=1
     table_digest "$rdb"

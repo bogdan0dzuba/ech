@@ -131,6 +131,14 @@ rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "подмена копи
 grep -q 'записью сервера' "$T/err" || fail "нет сообщения о несовпадении с записью сервера"
 cp "$T/new.saved" "$new"; cp "$T/new.sha.saved" "$new.sha256"; cp "$T/m.saved" "$m"; cp "$T/m.sha.saved" "$m.sha256"
 
+# 5г. комплект сделан для другого ключа проверки: отвергается, даже если манифест и запись сервера пересчитаны
+m=$(newest_manifest); cp "$m" "$T/m.saved"; cp "$m.sha256" "$T/m.sha.saved"; cp "$T/dir/last-ok" "$T/lastok.saved"
+sed -i 's/^verify_key_id=.*/verify_key_id=0123456789abcdef/' "$m"; reseal 1
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "комплект для другого ключа проверки принят"
+grep -q 'другого ключа проверки' "$T/err" || fail "нет сообщения про ключ проверки комплекта"
+[[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill осталась после сбоя ключа проверки"
+cp "$T/m.saved" "$m"; cp "$T/m.sha.saved" "$m.sha256"; cp "$T/lastok.saved" "$T/dir/last-ok"
+
 # 6. остаток прежней базы drill удаляется, поврежденная копия и старая копия отвергаются
 runuser -u postgres -- createdb "$DRILL"
 eb drill-restore || fail "drill-restore поверх остатка"

@@ -27,6 +27,7 @@ METRIKA_MAX_METRICS = 20  # показателей в одном запросе 
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
+WEBMASTER_HOST = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/%s"
 MAX_ITEMS = 100
 
 VERIFY_METHODS = ("META_TAG", "HTML_FILE", "DNS")  # явные способы (ApiExplicitVerificationType)
@@ -40,6 +41,39 @@ UIN_RE = re.compile(r"[A-Za-z0-9_-]{6,128}")
 METRIKA_METRIC_RE = re.compile(r"ym:s:(?:visits|goal[0-9]{1,18}reaches)")
 _ERROR_CODE_RE = re.compile(r"[A-Z_]{1,60}")
 _REASON_RE = re.compile(r"[A-Z_ ]{1,60}")
+
+SITEMAP_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ,])")
+SEARCH_INDICATORS = ("TOTAL_SHOWS", "TOTAL_CLICKS", "AVG_SHOW_POSITION")
+DIAG_SEVERITIES = ("FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION")
+IN_SEARCH_PAGE = 100  # адресов в одном запросе выборки
+IN_SEARCH_MAX_PAGES = 30  # предел вызовов за прогон: больше 3000 адресов в поиске = «полного списка нет»
+MAX_URL_LEN = 2048
+MAX_SITEMAP_URL = 500
+
+
+def _count(value):
+    """Неотрицательное целое из ответа Яндекса; иначе None («нет данных»). bool и дробные не принимаются."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or isinstance(value, float) and (
+            not math.isfinite(value) or value != int(value)):
+        return None
+    return int(value) if value >= 0 else None
+
+
+def _sitemap_address(value):
+    """Адрес карты сайта для тела запроса: http(s), без логина, пробелов и фрагмента."""
+    if not isinstance(value, str) or not value or len(value) > MAX_SITEMAP_URL or any(c.isspace() or ord(c) < 32
+                                                                                        for c in value):
+        raise ApiError("bad_url")
+    try:
+        parts = urllib.parse.urlsplit(value)
+        parts.port  # noqa: B018 - проверка порта
+    except ValueError:
+        raise ApiError("bad_url") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password \
+            or parts.fragment:
+        raise ApiError("bad_url")
+    return value
 
 
 class ApiError(RuntimeError):
@@ -386,6 +420,165 @@ class YandexApi:
                 raise ApiError("bad_response")
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}
+
+    # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
+    def forget_tokens(self):
+        """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""
+        self._uids.clear()
+
+    # Пути по реестру интеграций (docs/research/integrations-registry-2026-12.md в ветке PR #353, разделы 4 и 11).
+    # Форматы ответов НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое отклонение дает
+    # ApiError("bad_response"), чисел вместо него не выдумываем. Все вызовы идут через self.request: ответ 429 несет
+    # срок ожидания (rate_limited), токен только в заголовке, перенаправления не выполняются. Отправка Sitemap это
+    # запись в Вебмастер клиента: ее разрешение и частоту решает вызывающий (webmaster_collect), здесь только вызов.
+
+    def _wm_user_id(self, token):
+        """Номер пользователя Вебмастера (кэш по токену на время жизни объекта); 429 несет срок ожидания."""
+        if token not in self._uids:
+            status, data = self._write_call("GET", WEBMASTER_USER, token)
+            if not 200 <= status < 300:
+                raise ApiError(_write_error(status, _error_code(data)) or "unavailable")
+            try:
+                self._uids[token] = int(data["user_id"])
+            except (KeyError, TypeError, ValueError):
+                raise ApiError("bad_response") from None
+        return self._uids[token]
+
+    def _wm_url(self, token, host_id, tail):
+        if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
+            raise ApiError("bad_host_id")
+        return WEBMASTER_HOST % (self._wm_user_id(token), urllib.parse.quote(host_id, safe=":"), tail)
+
+    @staticmethod
+    def _wm_data(status, data):
+        """Тело успешного ответа или ApiError: общие коды записи, 404 HOST_NOT_FOUND (сайт убран из Вебмастера)."""
+        if 200 <= status < 300:
+            return data
+        code = _error_code(data)
+        if status == 404 and code == "HOST_NOT_FOUND":
+            raise ApiError("host_not_found")
+        raise ApiError(_write_error(status, code) or "unavailable")
+
+    def _wm_get(self, token, host_id, tail, query=None):
+        url = self._wm_url(token, host_id, tail)
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        return self._wm_data(*self._write_call("GET", url, token))
+
+    def webmaster_submit_sitemap(self, token, host_id, sitemap_url):
+        """POST /v4/user/{user-id}/hosts/{host-id}/user-added-sitemaps/, тело {"url": ...} (не /sitemaps: реестр
+        интеграций, раздел 11). Права по реестру: webmaster:hostinfo и webmaster:verify. 2xx = принято (в ответе
+        sitemap_id, если он есть и безопасен); успех запроса не значит индексацию. 409 SITEMAP_ALREADY_ADDED (код не
+        проверен) = уже добавлена; иной 409 это ApiError("conflict")."""
+        address = _sitemap_address(sitemap_url)
+        status, data = self._write_call(
+            "POST", self._wm_url(token, host_id, "user-added-sitemaps/"), token, {"url": address}
+        )
+        code = _error_code(data)
+        if 200 <= status < 300:
+            sid = data.get("sitemap_id")
+            return {"sitemap_id": sid if isinstance(sid, str) and SITEMAP_ID_RE.fullmatch(sid) else None,
+                    "already_added": False}
+        if status == 409:
+            if code == "SITEMAP_ALREADY_ADDED":
+                return {"sitemap_id": None, "already_added": True}
+            raise ApiError("conflict")
+        if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
+            raise ApiError("bad_url")
+        return self._wm_data(status, data)  # всегда ApiError: 2xx выше
+
+    def webmaster_summary(self, token, host_id):
+        """GET .../summary/: число страниц в поиске и исключенных; нет поля = None («нет данных»), не 0."""
+        data = self._wm_get(token, host_id, "summary/")
+        return {"searchable_pages": _count(data.get("searchable_pages_count")),
+                "excluded_pages": _count(data.get("excluded_pages_count"))}
+
+    def webmaster_in_search_urls(self, token, host_id):
+        """GET .../search-urls/in-search/samples/ постранично (offset, limit). НЕ входит в реестр интеграций: путь и
+        формат ({"count": N, "samples": [{"url": ...}]}) по памяти о справочнике и требуют сверки (вопрос в PR).
+        Возвращает {"urls", "total", "complete"}: complete только если число адресов в ответах дошло до общего числа
+        (Яндекс отдает выборку: иначе отсутствие адреса в списке ничего не доказывает)."""
+        urls, seen, total, offset = [], set(), None, 0
+        for _ in range(IN_SEARCH_MAX_PAGES):
+            data = self._wm_get(token, host_id, "search-urls/in-search/samples/",
+                                {"offset": offset, "limit": IN_SEARCH_PAGE})
+            samples = data.get("samples")
+            if not isinstance(samples, list):
+                raise ApiError("bad_response")
+            count = _count(data.get("count"))
+            total = count if count is not None else total
+            if not samples:
+                break
+            for item in samples:
+                address = item.get("url") if isinstance(item, dict) else None
+                if isinstance(address, str) and 0 < len(address) <= MAX_URL_LEN:
+                    urls.append(address)
+            offset += len(samples)
+            fresh = [u for u in urls if u not in seen]
+            if not fresh:  # страница ничего нового не дала (offset игнорируется или ответ повторился): дальше не идем
+                break
+            seen.update(fresh)
+            if total is not None and len(seen) >= total:
+                break
+        urls = list(dict.fromkeys(urls))
+        return {"urls": urls, "total": total, "complete": total is not None and len(urls) >= total}
+
+    def webmaster_search_history(self, token, host_id, date_from, date_to):
+        """GET .../search-queries/all/history/ (реестр, раздел 11): показы, клики и позиция по дням сайта целиком.
+        date_from, date_to: date. Возвращает {"TOTAL_SHOWS": {"YYYY-MM-DD": число}, ...}; None у показателя, которого
+        в ответе нет («нет данных»), пустой словарь: ответ пришел без дней."""
+        query = [("query_indicator", name) for name in SEARCH_INDICATORS]
+        query += [("date_from", date_from.isoformat()), ("date_to", date_to.isoformat())]
+        data = self._wm_get(token, host_id, "search-queries/all/history/", query)
+        indicators = data.get("indicators")
+        if not isinstance(indicators, dict):
+            raise ApiError("bad_response")
+        out = {}
+        for name in SEARCH_INDICATORS:
+            series = indicators.get(name)
+            if series is None:
+                out[name] = None
+                continue
+            if not isinstance(series, list):
+                raise ApiError("bad_response")
+            days = {}
+            for point in series:
+                day = point.get("date") if isinstance(point, dict) else None
+                value = point.get("value") if isinstance(point, dict) else None
+                if not (isinstance(day, str) and DAY_RE.match(day)) or isinstance(value, bool) \
+                        or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+                    raise ApiError("bad_response")
+                days[day[:10]] = value
+            out[name] = days
+        return out
+
+    def webmaster_diagnostics(self, token, host_id):
+        """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
+        проверенные не входит (undefined); unchecked: важности, у которых есть непроверенные проблемы, у них нуля мы не
+        знаем (вызывающий пишет там null, найденное число остается как «найдено не меньше»). Присутствующая проблема с
+        незнакомой важностью это bad_response: недосчет проблем хуже явного сбоя."""
+        data = self._wm_get(token, host_id, "diagnostics")
+        problems = data.get("problems")
+        if not isinstance(problems, dict):
+            raise ApiError("bad_response")
+        counts, checked, undefined, unchecked = dict.fromkeys(DIAG_SEVERITIES, 0), 0, 0, set()
+        for item in problems.values():
+            if not isinstance(item, dict):
+                raise ApiError("bad_response")
+            state = item.get("state")
+            if state in ("PRESENT", "ABSENT"):
+                checked += 1
+            else:
+                undefined += 1
+                severity = item.get("severity")  # непроверенная проблема: ее важность «не знаем»
+                unchecked.update((severity,) if isinstance(severity, str) and severity in counts else DIAG_SEVERITIES)
+            if state == "PRESENT":
+                severity = item.get("severity")
+                if severity not in counts:
+                    raise ApiError("bad_response")
+                counts[severity] += 1
+        counts["checked"], counts["undefined"], counts["unchecked"] = checked, undefined, frozenset(unchecked)
+        return counts
 
 
 def _normalize_verification(data):

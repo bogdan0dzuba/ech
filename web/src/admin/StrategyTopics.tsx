@@ -36,7 +36,8 @@ const GEN_CODES: Record<string, string> = {
   public_client: "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
   not_approved_brief: "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
   no_brief: "У клиента нет брифа: облачный бриф не из чего собрать.",
-  stale: "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
+  brief_stale: "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
+  stale: "План изменился после просмотра: откройте выгрузку заново и проверьте темы.",
   incomplete: "В облачном брифе не заполнены обязательные поля.",
   pii_found: "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
   deletion_pending: "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
@@ -132,10 +133,15 @@ export default function StrategyTopicsPanel({ clientId, name, onClose }: { clien
     setError(null);
     setDone(null);
     try {
-      saveBlob(await api.exportClientGenerationInput(clientId, ymyl), `content-${gen?.slug ?? "client"}.zip`);
+      saveBlob(await api.exportClientGenerationInput(clientId, ymyl, gen?.plan_sha ?? ""), `content-${gen?.slug ?? "client"}.zip`);
       setDone("Архив скачан. Положите папку content/<slug>/ в ech-content PR-ом: бриф вне России записан в журнал копий.");
     } catch (e) {
       setError(generationErrorText(e));
+      // план или бриф сменились после просмотра: старый plan_sha повторно не примут, просмотр читается заново
+      if (e instanceof ApiRequestError && (e.code === "stale" || e.code === "brief_stale")) {
+        setYmyl({});
+        void openGeneration();
+      }
     } finally {
       setBusy(false);
     }

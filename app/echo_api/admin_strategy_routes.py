@@ -101,6 +101,7 @@ class GenerationIn(BaseModel):
     """ymyl по ключу темы (docs/STRATEGY.md, раздел 6б): сервер его не угадывает, называет человек."""
     model_config = ConfigDict(extra="forbid")
     ymyl: dict[StrictStr, StrictStr] = {}
+    plan_sha: StrictStr  # из просмотра: другой согласованный план, чем видел админ, выгружать нельзя (409)
 
 
 @router.get("/{client_id}/generation-input")
@@ -124,7 +125,7 @@ def generation_export(client_id: str, body: GenerationIn, admin: Admin = Depends
         return _reply({"error": "not_found"}, 404)
     client = db.get(Client, cid)
     try:
-        data, summary = gen.export(db, client, admin.user, body.ymyl)
+        data, summary = gen.export(db, client, admin.user, body.ymyl, body.plan_sha)
         access.audit(db, admin.user, "brief.export", cid, sha=summary["brief_sha"], recipient=gen.RECIPIENT,
                      schema=brief_mod.EXPORT_SCHEMA_VERSION)
         access.audit(db, admin.user, "strategy.generation_export", cid, version=summary["version"],

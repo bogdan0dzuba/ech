@@ -83,8 +83,8 @@ def test_without_site_every_source_says_no_data_not_zero(web, db, gw):
     body = get(web)
     assert body["site"] is None
     keys = [s["key"] for s in body["sources"]]
-    assert keys == ["probe", "connection", "webmaster", "indexing", "search", "goals", "google_search",
-                    "google_traffic", "speed"]
+    assert keys == ["probe", "connection", "webmaster", "sitemap", "indexing", "search", "diagnostics", "goals",
+                    "google_search", "google_traffic", "speed"]
     for s in body["sources"]:
         if s["key"] == "connection":
             assert s["status"] == "no_data" and s["reason"] == "not_checked_yet"  # подключен, проверка еще не шла

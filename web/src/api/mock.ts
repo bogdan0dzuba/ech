@@ -2067,6 +2067,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         blocked: null,
         topics: [{ key: "kuhonnyj-ugolok", slug: "kuhonnyy-ugolok", primary_query: "кухонный уголок", decision: "новая", closest: "нет", demand: "нет данных" }],
         skipped: [{ key: "divany", query: "диваны с доставкой", reason: "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет" }],
+        plan_sha: "e".repeat(64),
         ymyl_values: ["нет", "медицина", "право", "финансы", "безопасность"],
         brief: { ready: true, approved: true },
         pages: 3,

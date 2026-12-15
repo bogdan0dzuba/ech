@@ -1124,6 +1124,7 @@ export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
     blocked: b ? { code: str(b.code), message: str(b.message) } : null,
     topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand) })),
     skipped: list(r.skipped).map((x) => ({ key: str(x.key), query: str(x.query), reason: str(x.reason) })),
+    plan_sha: str(r.plan_sha),
     ymyl_values: stringList(r.ymyl_values),
     brief: { ready: br.ready === true, approved: br.approved === true },
     pages: typeof r.pages === "number" && Number.isInteger(r.pages) && r.pages >= 0 ? r.pages : 0,
@@ -1532,8 +1533,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
     getClientGenerationInput: async (clientId: string) =>
       normalizeGenerationInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`)),
-    exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>) =>
-      (await raw("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`, undefined, { ymyl })).blob(),
+    exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>, planSha: string) =>
+      (await raw("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`, undefined, { ymyl, plan_sha: planSha })).blob(),
     getClientBriefPublic: async (clientId: string) =>
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>

@@ -14,6 +14,7 @@ const preview = (over: Partial<GenerationInputPreview> = {}): GenerationInputPre
     { key: "k2", slug: "ugolok", primary_query: "уголок для кухни", decision: "обновление ugolok", closest: "ugolok", demand: "нет данных" },
   ],
   skipped: [{ key: "k3", query: "диваны", reason: "обновление страницы сайта: правка страницы клиента" }],
+  plan_sha: "f".repeat(64),
   ymyl_values: ["нет", "медицина", "право", "финансы", "безопасность"],
   brief: { ready: true, approved: true },
   pages: 3,
@@ -107,7 +108,7 @@ describe("Набор тем стратегии (админка)", () => {
       expect(download.disabled).toBe(false);
       fireEvent.click(download);
       await waitFor(() => expect(save).toHaveBeenCalledWith(blob, "content-shop-ru.zip"));
-      expect(api.exportClientGenerationInput).toHaveBeenCalledWith("c1", { k1: "нет", k2: "финансы" });
+      expect(api.exportClientGenerationInput).toHaveBeenCalledWith("c1", { k1: "нет", k2: "финансы" }, "f".repeat(64));
       expect(screen.getByText(/Архив скачан/)).toBeTruthy();
     });
 
@@ -127,6 +128,11 @@ describe("Набор тем стратегии (админка)", () => {
       fireEvent.change(screen.getByLabelText("ymyl: уголок для кухни"), { target: { value: "нет" } });
       fireEvent.click(screen.getByRole("button", { name: "Скачать архив" }));
       expect(await screen.findByText(/изменился облачный бриф/)).toBeTruthy();
+    });
+
+    it("план сменился между просмотром и выгрузкой: понятный текст", () => {
+      expect(generationErrorText(new ApiRequestError("stale", 409))).toContain("План изменился");
+      expect(generationErrorText(new ApiRequestError("brief_stale", 409))).toContain("Облачный бриф изменился");
     });
 
     it("тексты отказов и нормализация ответа", () => {

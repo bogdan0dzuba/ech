@@ -8,10 +8,10 @@
   brief-public.md  облачный бриф последней одобренной версии, побайтно, с записью в журнал выгрузки (решение 87)
 
 Правила (честность, AGENTS.md):
-- в план идут только темы, которые клиент согласовал и не отклонил после; «обновление» страницы сайта (не нашей статьи)
-  это правка страницы клиента, в генерацию не идет;
-- slug «новой» темы это транслитерация запроса, slug «обновления» это slug статьи; `ymyl` сервер не угадывает: его
-  называет человек по каждой теме при выгрузке, нет значения: отказ с номером темы;
+- в план идут только темы, которые клиент согласовал и не отклонил после; «обновление» страницы сайта это правка
+  страницы клиента, «обновление» своей статьи отложено (решение 33): обе в генерацию не идут, причина в `skipped`;
+- slug «новой» темы это транслитерация запроса; `ymyl` сервер не угадывает: его называет человек по каждой теме,
+  без значения отказ с номером темы; запрос и актив темы проходят проверку ПДн (модуль pii), как облачный бриф;
 - план другого адреса или другого облачного брифа не выгружается; клиент со случайным slug `c-xxxxxxxx` не выгружается
   (сначала переименование, Issue #457), собственный клиент Echo AI тоже: его папка лежит в публичном репозитории;
 - в архиве нет контактов брифа и чисел Search Console и GA4: карточка темы их не содержит, бриф берется только из
@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug
+from echo_api import client_slug, pii
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client, SitePlan
@@ -49,19 +49,20 @@ MESSAGES = {
     "not_approved": "Нет согласованного плана: клиент еще не согласовал план месяца в кабинете.",
     "site_changed": "План устарел: после согласования сменился адрес сайта. Нужна новая версия плана и согласование.",
     "brief_changed": "План устарел: после согласования изменился облачный бриф. Нужна новая версия и согласование.",
-    "no_topics": "В плане нет тем для генерации (обновления страниц сайта и отклоненные клиентом темы не выгружаются).",
+    "no_topics": "В плане нет тем для генерации (обновления страниц и статей и отклоненные клиентом темы не выгружаются).",
     "slug_random": "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его (папка статей это slug).",
     "public_client": "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
+    "stale": "План изменился после просмотра: откройте выгрузку заново и проверьте темы.",
     "ymyl_missing": "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента.",
     "ymyl_bad": "Неверное значение ymyl: нет, медицина, право, финансы или безопасность.",
     "no_brief": "У клиента нет брифа: облачный бриф не из чего собрать.",
-    "stale": "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
+    "brief_stale": "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
     "incomplete": "В облачном брифе не заполнены обязательные поля.",
     "pii_found": "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
     "not_approved_brief": "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
     "deletion_pending": "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
 }
-BRIEF_ERRORS = {"no_brief": "no_brief", "stale": "stale", "incomplete": "incomplete", "pii_found": "pii_found",
+BRIEF_ERRORS = {"no_brief": "no_brief", "stale": "brief_stale", "incomplete": "incomplete", "pii_found": "pii_found",
                 "not_approved": "not_approved_brief", "deletion_pending": "deletion_pending"}
 
 
@@ -127,46 +128,40 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     for card in plan_topics:
         query, asset = field(card.get("query")), field(card.get("asset"))
         near = card.get("nearest") if isinstance(card.get("nearest"), dict) else None
+        if card.get("decision") == "update":
+            if near and near.get("kind") == "article":  # генератор такую строку пропустил бы молча (slug уже есть)
+                skip(card, "правка опубликованной статьи отложена (решение 33): в генерацию не идет")
+            else:
+                skip(card, "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет")
+            continue
+        if card.get("decision") != "new":
+            skip(card, "%s: в генерацию не идет" % st.DECISIONS.get(card.get("decision"), "решение не принято"))
+            continue
         if not query:
             skip(card, "пустой запрос")
+            continue
+        found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)))
+        if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
+            skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found))
             continue
         if len(asset) < ASSET_MIN:
             skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN)
             continue
-        if card.get("decision") == "update":
-            if not near or near.get("kind") != "article":
-                skip(card, "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет")
-                continue
-            slug = near.get("slug") or ""
-            if not SLUG_RE.fullmatch(slug) or len(slug) > MAX_SLUG:
-                skip(card, "у статьи нет подходящего slug")
-                continue
-            if slug in used:
-                skip(card, "повтор статьи: slug %s уже в плане" % slug)
-                continue
-            ref = _plain(near.get("url")) or slug
-            decision, closest = "обновление " + ref, ref
-        elif card.get("decision") == "new":
-            base = translit(query)
-            if not base:
-                skip(card, "из запроса не получился slug")
-                continue
-            if base in taken:  # статья уже есть: генерация пропустила бы тему, а суффикс породил бы дубль статьи
-                skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base)
-                continue
-            slug, n = base, 1
-            while slug in used:  # два запроса плана дали один slug: второй получает суффикс
-                n += 1
-                slug = "%s-%d" % (base, n)
-            decision = "новая"
-            closest = (_plain(near.get("url")) or near.get("slug") or "нет") if near else "нет"
-        else:
-            label = st.DECISIONS.get(card.get("decision"), "решение не принято")
-            skip(card, "%s: в генерацию не идет" % label)
+        base = translit(query)
+        if not base:
+            skip(card, "из запроса не получился slug")
             continue
+        if base in taken:  # статья уже есть: генерация пропустила бы тему, а суффикс породил бы дубль статьи
+            skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base)
+            continue
+        slug, n = base, 1
+        while slug in used or slug in taken:  # суффикс не совпадает ни с темой плана, ни со статьей клиента
+            n += 1
+            slug = "%s-%d" % (base, n)
         used.add(slug)
+        closest = (_plain(near.get("url")) or _plain(near.get("slug")) or "нет") if near else "нет"
         rows.append({"key": card["key"], "slug": slug, "primary_query": query, "intent": card["intent"], "asset": asset,
-                     "decision": decision, "closest": closest, "demand": demand_text(card.get("demand"))})
+                     "decision": "новая", "closest": closest, "demand": demand_text(card.get("demand"))})
     return rows, skipped
 
 
@@ -263,10 +258,12 @@ def preview(db: Session, client: Client) -> dict:
     return out
 
 
-def export(db: Session, client: Client, admin_user, ymyl_given) -> tuple[bytes, dict]:
+def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tuple[bytes, dict]:
     """Собрать архив и записать выгрузку облачного брифа в журнал (тот же brief.export_public, получатель ech-content).
     Коммит делает вызывающий. Возвращает (zip, сводка для журнала платформы)."""
     prep = prepare(db, client)
+    if plan_sha != prep["plan"]["plan_sha"]:  # между просмотром и выгрузкой согласован другой план
+        raise GenerationError("stale")
     ymyl = check_ymyl(prep["rows"], ymyl_given)
     full_sha = brief_mod.public_state(db, client.id)["full_sha"]
     try:

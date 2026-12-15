@@ -59,7 +59,8 @@ FAILS_TO_ALERT = 3  # прогонов подряд с недоступным с
 RUN_DEADLINE = 20 * 60  # секунд на прогон (TimeoutStartSec 30 мин): остальное в следующий прогон, сообщение уходит
 GOOGLE_MIN_BUDGET = 3 * 60  # секунд на Google, даже если Яндекс выбрал свой срок (срок проверяется между подключениями:
 # худший случай Яндекс 20 мин + последняя проверка до 2 мин, Google 3 мин + до 2 мин, меньше TimeoutStartSec 30 мин)
-METRICS_DEADLINE = 25 * 60  # секунд от начала запуска: позже сбор чисел Google новых клиентов не берет (лимит 30 мин)
+# секунд от начала запуска: позже сборщики чисел (Google, Метрика, Вебмастер) новых клиентов не берут (лимит 30 мин)
+METRICS_DEADLINE = 25 * 60
 MASS_MIN = 3  # предохранитель: от стольких отказов API за прогон и больше половины проверенных статусы не меняем
 LOCK_KEY = 111_000_111  # pg_advisory_lock: один прогон за раз (один на оба сервиса)
 MAX_LINES = 40
@@ -498,7 +499,38 @@ def main() -> int:
     # сбой не менял итог проверки подключений (и наоборот). Без ключа шифрования токены не читаются: не запускаем.
     if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
         failed = _collect_google_numbers(session_factory, started) or failed
+    # Числа Яндекса (Метрика, Issue #35; Вебмастер, Issue #36): тот же суточный запуск после Google, каждый сборщик под
+    # своим try и в общем сроке METRICS_DEADLINE (новых клиентов после него не начинают). Без ключа шифрования токены
+    # Яндекса не читаются: не запускаем. Статус подключения сборщики не решают (это проверка выше).
+    if not counts["key_unavailable"]:
+        failed = _collect_yandex_numbers(session_factory, started) or failed
     return 1 if failed else 0
+
+
+def _collect_yandex_numbers(session_factory, started: float) -> bool:
+    """Сбор чисел Метрики и Вебмастера после проверки подключений и Google. True = сбой сбора (код возврата 1)."""
+    from echo_api import metrika_collect, webmaster_collect
+    from echo_api.gateway import YandexGateway
+    from echo_api.yandex_api import YandexApi
+
+    bad = False
+    collectors = (("metrika", "Метрики", metrika_collect), ("webmaster", "Вебмастера", webmaster_collect))
+    for name, title, module in collectors:
+        try:
+            mcounts = module.run(session_factory(), YandexGateway(), YandexApi(), deadline=started + METRICS_DEADLINE)
+        except Exception as e:  # noqa: BLE001 - сбор одного сервиса не должен ронять проверку и другой сбор
+            log.error("Сбор чисел %s упал: %s", title, type(e).__name__)
+            alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
+                        "Прежние числа клиентам остаются с их датой." % (title, type(e).__name__))
+            bad = True
+            continue
+        print("итог %s (числа): " % name + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items()))
+                                            or "клиентов нет"))
+        if module.failed(mcounts):
+            alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта»: сбой у клиентов, ключ шифрования недоступен или "
+                        "прогон не дошел до всех клиентов, смотрите журнал echo-token-health." % title)
+            bad = True
+    return bad
 
 
 def _collect_google_numbers(session_factory, started: float) -> bool:

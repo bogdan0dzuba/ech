@@ -93,7 +93,8 @@ jobs:
           MODEL: ${{ inputs.model }}
         run: |
           rc=0
-          python -I ech/scripts/generate_articles.py --repo . --client "$CLIENT" --max-articles "$MAX" --model "$MODEL" \
+          # не -I: он убирает каталог скрипта из sys.path, и import check_articles не находится; -E -s отбрасывают PYTHON* и пользовательский site
+          python -E -s ech/scripts/generate_articles.py --repo . --client "$CLIENT" --max-articles "$MAX" --model "$MODEL" \
             --config ech/content/quality.toml --out gen-out || rc=$?
           cat gen-out/report.md >> "$GITHUB_STEP_SUMMARY"
           mkdir -p gen-out/files

@@ -9,6 +9,9 @@ on:
       - 'scripts/test_check_articles.py'
       - 'scripts/requirements-articles.txt'
       - '.github/workflows/content-ci.yml'
+  # PR генерации (content-generate.yml) создает токен работы, а такой PR pull_request-проверки не запускает:
+  # генерация запускает эту проверку явно по ветке PR (Issue #515), результат ложится на тот же коммит.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -33,5 +36,5 @@ jobs:
         run: python -m unittest test_check_articles
       - name: Проверить статьи, измененные в PR
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
         run: python -I scripts/check_articles.py --base "origin/${BASE_REF}"

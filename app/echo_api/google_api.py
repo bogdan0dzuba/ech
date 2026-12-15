@@ -127,7 +127,10 @@ def _http(method, url, headers, body=None):
 def site_host(url):
     """Полное имя сайта клиента (с www, если оно есть), строчными, кириллица в punycode."""
     value = (url or "").strip().lower()
-    host = urllib.parse.urlsplit(value if "//" in value else "//" + value).hostname or ""
+    try:
+        host = urllib.parse.urlsplit(value if "//" in value else "//" + value).hostname or ""
+    except ValueError:  # например «http://[x»: не адрес
+        return ""
     try:
         return host.encode("idna").decode()
     except UnicodeError:

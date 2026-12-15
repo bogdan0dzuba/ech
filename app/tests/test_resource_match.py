@@ -9,6 +9,7 @@ from sqlalchemy import select
 from test_connections import FakeApi
 from test_google import BOTH, G_ACCESS, G_REFRESH, FakeGoogleApi
 
+from echo_api import api_routes, google_routes
 from echo_api import connections as conn_svc
 from echo_api import resource_match as rm
 from echo_api import yandex_oauth as y
@@ -16,7 +17,7 @@ from echo_api.google_api import get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
 from echo_api.models import AppUser, Client, Membership, Site, SiteProbe
-from echo_api.yandex_api import ApiError, YandexApi, get_api
+from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 H = {"Origin": ORIGIN}
 PROJECT = "X-Echo-Project"
@@ -615,3 +616,101 @@ def test_old_mirrors_field_accepts_strings_and_objects():
     items = YandexApi(get).metrika_counters("T")
     assert [c["mirrors"] for c in items] == [["example.ru"], ["example.ru"], ["a.ru", "b.ru"]]
     assert rm.counter_fits(items[0], "https://example.ru") and rm.counter_fits(items[1], "https://example.ru")
+
+
+# ---- идентификатор потока G-... из пробы главной; снимок без сверки; битый адрес ------
+
+def set_probe_ga4(db, client_id, url, ids, status="ok", ga4_status="found"):
+    view = {"url": url, "checked_at": "2026-12-14T10:00:00Z", "status": status, "reason": None, "engine": "wordpress",
+            "counters": {"status": "no_data", "ids": []}, "ga4": {"status": ga4_status, "ids": ids},
+            "verification": None}
+    db.merge(SiteProbe(client_id=client_id, host="example.ru", result=view, running=False))
+    db.commit()
+
+
+def test_rule_ga4_stream_id_from_the_probe_proves_without_a_stream_address():
+    prop = {"streams": [{"measurement_id": "G-PROBE01", "uri": ""}]}
+    assert rm.ga4_fits(prop, "https://example.ru") is False  # пробы нет: решает домен, а адреса у потока нет
+    assert rm.ga4_fits(prop, "https://example.ru", frozenset({"G-PROBE01"})) is True
+    assert rm.ga4_fits(prop, "https://example.ru", frozenset({"G-OTHER99"})) is False
+    # домен потока достаточен и без пробы
+    by_domain = {"streams": [{"measurement_id": None, "uri": "https://example.ru"}]}
+    assert rm.ga4_fits(by_domain, "https://example.ru") is True
+    # потоки не читались: идентификатор из пробы сверить не с чем
+    assert rm.ga4_fits({"streams": None}, "https://example.ru", frozenset({"G-PROBE01"})) is None
+
+
+def test_ga4_stream_id_found_on_the_home_page_makes_the_property_fit(genv, web, db, gw, gapi):
+    sign_in(web)
+    cid = client_of(web)
+    assert put_site(web).status_code == 200
+    attach(db, cid, google=True)
+    gapi.props.append({"property_id": "777", "name": "Без адреса", "account": "Акк", "streams": [
+        {"measurement_id": "G-PROBE01", "uri": ""}]})
+    assert err(put_google(web, {"ga4_property_id": "777"})) == (422, {"error": "resource_mismatch"})  # пробы нет
+    set_probe_ga4(db, cid, "https://another.ru", ["G-PROBE01"])  # проба другого адреса не доказывает
+    assert put_google(web, {"ga4_property_id": "777"}).status_code == 422
+    set_probe_ga4(db, cid, "https://example.ru", [], status="no_data", ga4_status="no_data")  # сайт не открылся
+    assert put_google(web, {"ga4_property_id": "777"}).status_code == 422
+    assert put_google(web, {"ga4_property_id": "111"}).status_code == 200  # домен решает и без пробы
+    set_probe_ga4(db, cid, "https://example.ru", ["G-PROBE01"])
+    body = web.post("/api/connections/google/discover", headers=H).json()
+    props = {p["property_id"]: p for p in body["analytics"]["items"]}
+    assert props["777"]["fits"] is True and props["222"]["fits"] is False
+    assert put_google(web, {"ga4_property_id": "777"}).json()["ga4_property_id"] == "777"
+
+
+def _after_site_read(monkeypatch, module, inner_request):
+    """Один раз после чтения сайта (снимок взят, блокировок еще нет) выполняет чужой запрос того же человека."""
+    original, fired = module._site, []
+
+    def wrapper(db, client_id):
+        site = original(db, client_id)
+        if not fired:
+            fired.append(1)
+            assert inner_request().status_code == 200
+        return site
+
+    monkeypatch.setattr(module, "_site", wrapper)
+
+
+def test_put_site_without_a_check_does_not_write_the_old_counter_back(web, db, gw, yapi, monkeypatch):
+    sign_in(web)
+    assert put_site(web, "example.ru", 11).status_code == 200
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+    _after_site_read(monkeypatch, api_routes, lambda: put_site(inner, "example.ru", 13))
+    # тот же счетчик и домен: сверки нет, но пока шло ожидание, счетчик сменили: молча вернуть 11 нельзя
+    assert err(put_site(web, "example.ru", 11)) == (409, {"error": "site_changed"})
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id)) == 13
+
+
+def test_put_site_google_without_a_check_does_not_write_the_old_resource_back(genv, web, db, gw, gapi, monkeypatch):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    assert put_google(web, {"ga4_property_id": "111"}).status_code == 200
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+    _after_site_read(monkeypatch, google_routes, lambda: put_google(inner, {"ga4_property_id": None}))
+    assert err(put_google(web, {"ga4_property_id": "111"})) == (409, {"error": "site_changed"})
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) is None
+
+
+def test_broken_address_is_no_host_and_does_not_break_discover(genv, web, db, gw, yapi, gapi):
+    assert host_of("http://[x") == "" and host_of("https://[::1") == ""
+    sign_in(web)
+    assert put_site(web, counter=11).status_code == 200
+    yapi.counters.append({"id": 30, "name": "Битый", "site": "http://[x"})
+    items = {c["id"]: c for c in web.post("/api/connections/yandex/discover", headers=H).json()["metrika"]["items"]}
+    assert items["30"]["fits"] is False
+    attach(db, client_of(web), google=True)
+    gapi.sites.append({"site_url": "https://[x/", "permission": "siteOwner", "verified": True})
+    gapi.props.append({"property_id": "778", "name": "Битый", "account": "Акк", "streams": [
+        {"measurement_id": None, "uri": "http://[x"}]})
+    r = web.post("/api/connections/google/discover", headers=H)
+    assert r.status_code == 200
+    assert [s["fits"] for s in r.json()["search_console"]["items"]][-1] is False
+    assert {p["property_id"]: p["fits"] for p in r.json()["analytics"]["items"]}["778"] is False

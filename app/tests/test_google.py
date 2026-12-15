@@ -361,7 +361,7 @@ def test_api_totals_and_no_data():
         "impressions": 120, "clicks": 7, "ctr": 0.058, "avg_position": 14.2}
     replies["reply"] = {"rows": [{"metricValues": [{"value": "50"}, {"value": "40"}]}]}
     assert api.ga4_totals("T", "111", "a", "b") == {"sessions": 50, "users": 40}
-    for bad in ("../1", "1 2", "properties/1", "0424242", "0", "-1", "1" * 21):  # ведущие нули: тот же ресурс под другой записью
+    for bad in ("../1", "1 2", "properties/1", "0424242", "0", "-1", "1" * 21):
         with pytest.raises(ApiError):
             api.ga4_totals("T", bad, "a", "b")
     with pytest.raises(ApiError):

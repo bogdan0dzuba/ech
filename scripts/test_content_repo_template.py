@@ -338,11 +338,20 @@ class EchGenerate(unittest.TestCase):
         git("remote", "add", "origin", str(remote))
         return remote, work, git
 
-    def _stub_gh(self, d):
+    def _stub_gh(self, d, remote=None, wrong_sha=False, fail_delete=False):
+        """Подставной gh: GET git/ref/heads/<ветка> отвечает SHA из remote (или чужим), DELETE пишется в gh.log."""
         bin_ = d / "bin"
         bin_.mkdir()
         gh = bin_ / "gh"
-        gh.write_text(f'#!/bin/sh\necho "$@" >> {d}/gh.log\n')
+        gh.write_text(f'''#!/bin/sh
+echo "$@" >> {d}/gh.log
+case "$*" in
+  *"-X DELETE"*) {"exit 1" if fail_delete else "exit 0"} ;;
+  *git/ref/heads/*)
+    for a in "$@"; do case "$a" in *git/ref/heads/*) name="${{a#*git/ref/heads/}}";; esac; done
+    {"echo 0000000000000000000000000000000000000000" if wrong_sha else (f'git --git-dir={remote} rev-parse "refs/heads/$name"' if remote else "true")} ;;
+esac
+''')
         gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
         return {"PATH": f"{bin_}:{os.environ['PATH']}"}
 
@@ -404,63 +413,128 @@ class EchGenerate(unittest.TestCase):
         self.assertEqual((r.returncode, pushed.strip()), (0, ""))
 
     # --- чистка веток прошлых генераций ---
+    def _cleanup(self, build, branch="gen/echo-ai/5", wrong_sha=False, fail_delete=False):
+        """build(git, work, branch) готовит main и ветку; результат (код, лог gh, вывод) шага чистки в клоне origin."""
+        script = run_block(self.gatesteps[self.CLEAN])
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            remote, work, git = self._repo(d)
+            (work / "content/echo-ai/2026-11").mkdir(parents=True)
+            (work / "content/echo-ai/2026-11/01-old.md").write_text("# Старая\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            build(git, work, branch)
+            git("switch", "-q", "main")
+            git("push", "-q", "origin", "main")
+            clone = d / "clone"  # как checkout с fetch-depth: 0 в Actions
+            subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
+            env = {**os.environ, **self._stub_gh(d, remote, wrong_sha, fail_delete), "CLIENT": "echo-ai", "GITHUB_REPOSITORY": "o/r",
+                   "GH_TOKEN": "x"}
+            r = subprocess.run(["bash", "-c", script], cwd=clone, env=env, capture_output=True, text=True)
+            return r.returncode, (d / "gh.log").read_text() if (d / "gh.log").exists() else "", r.stdout + r.stderr
+
+    @staticmethod
+    def _branch(files=(), remove=(), rename=None, chmod=None, merge="none", extra=()):
+        """Ветка gen/echo-ai/5 с правками; merge: none | ff | squash (после него в main могут идти extra-коммиты)."""
+        def build(git, work, branch):
+            git("switch", "-q", "-c", branch)
+            for name, text in files:
+                f = work / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+            for name in remove:
+                git("rm", "-q", name)
+            if rename:
+                git("mv", rename[0], rename[1])
+            if chmod:
+                (work / chmod).chmod(0o755)
+            git("add", "-A")
+            git("commit", "-q", "-m", "gen")
+            git("push", "-q", "origin", branch)
+            git("switch", "-q", "main")
+            if merge == "ff":
+                git("merge", "-q", "--ff-only", branch)
+            elif merge == "squash":
+                git("merge", "-q", "--squash", branch)
+                git("commit", "-q", "-m", "squash")
+            for name, text in extra:
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text(text)
+                git("add", "-A")
+                git("commit", "-q", "-m", "extra")
+        return build
+
     def test_cleanup_step_behaviour(self):
         """Влитая ветка gen/<клиент>/... удаляется до модели, не влитая или чужого вида останавливает запуск."""
-        script = run_block(self.gatesteps[self.CLEAN])
         art = "content/echo-ai/2026-12/01-tema.md"
+        for merge in ("ff", "squash"):
+            code, log, out = self._cleanup(self._branch(files=[(art, "# Статья\n")], merge=merge))
+            self.assertEqual(code, 0, (merge, out))
+            self.assertIn("-X DELETE repos/o/r/git/refs/heads/gen/echo-ai/5", log, merge)
+            self.assertIn("Удалена влитая ветка gen/echo-ai/5", out)
+        # не влитые: ничего не удаляется, понятный текст
+        old = "content/echo-ai/2026-11/01-old.md"
+        unmerged = {
+            "open": dict(files=[(art, "# Статья\n")]),
+            "squash-edited": dict(files=[(art, "# Статья\n")], merge="squash", extra=[(art, "# Правка\n")]),
+            "remove-file": dict(remove=[old]),
+            "chmod": dict(chmod=old),
+            # атаки приемки: пути с кириллицей, кавычкой, TAB в имени (git квотирует их в --name-only)
+            "cyrillic": dict(files=[("content/echo-ai/2026-12/01-статья.md", "# Статья\n")]),
+            "quote": dict(files=[('content/echo-ai/2026-12/01 "x".md', "# Статья\n")]),
+            "tab": dict(files=[("content/echo-ai/2026-12/01\tx.md", "# Статья\n")]),
+            "backslash": dict(files=[("content/echo-ai/2026-12/01\\x.md", "# Статья\n")]),
+            # переименование в ветке, а в main только копия нового имени: старый файл остался, удаление ветки потеряло бы переименование
+            "rename-copy": dict(rename=(old, "content/echo-ai/2026-11/02-new.md"), extra=[("content/echo-ai/2026-11/02-new.md", "# Старая\n")]),
+        }
+        for name, kw in unmerged.items():
+            code, log, out = self._cleanup(self._branch(**kw))
+            self.assertNotEqual(code, 0, name)
+            self.assertNotIn("DELETE", log, name)
+            self.assertNotIn("Удалена", out, name)
+            self.assertIn("не влита в main", out, name)
+        # те же имена после squash-слияния влиты и удаляются
+        for fname in ("content/echo-ai/2026-12/01-статья.md", 'content/echo-ai/2026-12/01 "x".md', "content/echo-ai/2026-12/01\tx.md"):
+            code, log, out = self._cleanup(self._branch(files=[(fname, "# Статья\n")], merge="squash"))
+            self.assertEqual(code, 0, (fname, out))
+            self.assertIn("-X DELETE", log)
+        code, log, out = self._cleanup(self._branch(files=[(art, "x\n")], merge="ff"), branch="gen/echo-ai/a+b")
+        self.assertNotEqual(code, 0)  # имя вне ожидаемого вида: вручную, не удаляется
+        self.assertNotIn("DELETE", log)
 
-        def scenario(kind, extra_branch=None):
-            with tempfile.TemporaryDirectory() as d:
-                d = Path(d)
-                remote, work, git = self._repo(d)
-                git("push", "-q", "origin", "main")
-                git("switch", "-q", "-c", "gen/echo-ai/5")
-                (work / art).parent.mkdir(parents=True)
-                (work / art).write_text("# Статья\n")
-                git("add", "-A")
-                git("commit", "-q", "-m", "gen")
-                git("push", "-q", "origin", "gen/echo-ai/5")
-                if kind == "ff":  # слияние перемоткой или merge-коммитом: ветка предок main
-                    git("switch", "-q", "main")
-                    git("merge", "-q", "--ff-only", "gen/echo-ai/5")
-                elif kind == "squash":  # squash: ветка не предок main, но файлы в main те же
-                    git("switch", "-q", "main")
-                    git("merge", "-q", "--squash", "gen/echo-ai/5")
-                    git("commit", "-q", "-m", "squash")
-                elif kind == "squash-edited":  # после squash файл правили в main: автоматически не удаляем
-                    git("switch", "-q", "main")
-                    git("merge", "-q", "--squash", "gen/echo-ai/5")
-                    git("commit", "-q", "-m", "squash")
-                    (work / art).write_text("# Правка\n")
-                    git("commit", "-q", "-am", "edit")
-                git("switch", "-q", "main")
-                git("push", "-q", "origin", "main")
-                if extra_branch:
-                    git("switch", "-q", "-c", extra_branch)
-                    git("push", "-q", "origin", extra_branch)
-                    git("switch", "-q", "main")
-                clone = d / "clone"  # как checkout с fetch-depth: 0 в Actions
-                subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
-                env = {**os.environ, **self._stub_gh(d), "CLIENT": "echo-ai", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "x"}
-                r = subprocess.run(["bash", "-c", script], cwd=clone, env=env, capture_output=True, text=True)
-                return r, (d / "gh.log").read_text() if (d / "gh.log").exists() else ""
+    def test_cleanup_refuses_when_branch_moved_or_delete_fails(self):
+        """Удаляется только проверенный SHA; сбой удаления не печатает «Удалена» и останавливает запуск."""
+        build = self._branch(files=[("content/echo-ai/2026-12/01-tema.md", "# Статья\n")], merge="ff")
+        code, log, out = self._cleanup(build, wrong_sha=True)
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("DELETE", log)
+        self.assertIn("изменилась после проверки", out)
+        code, log, out = self._cleanup(build, fail_delete=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("DELETE", log)
+        self.assertNotIn("Удалена", out)
+        self.assertIn("не удалось удалить", out)
 
-        for kind in ("ff", "squash"):
-            r, log = scenario(kind)
-            self.assertEqual(r.returncode, 0, (kind, r.stdout, r.stderr))
-            self.assertIn("-X DELETE repos/o/r/git/refs/heads/gen/echo-ai/5", log, kind)
-            self.assertIn("Удалена влитая ветка gen/echo-ai/5", r.stdout)
-        for kind in ("open", "squash-edited"):
-            r, log = scenario(kind)
-            self.assertNotEqual(r.returncode, 0, kind)
-            self.assertEqual(log, "", kind)  # не влитое не удаляется
-            self.assertIn("не влита в main", r.stdout + r.stderr)
-        r, log = scenario("ff", extra_branch="gen/echo-ai/6")  # вторая ветка, пустая: предок main? нет, отведена от main: влита
-        self.assertEqual(r.returncode, 0, r.stdout)
-        r, log = scenario("ff", extra_branch="gen/echo-ai/a+b")
-        self.assertNotEqual(r.returncode, 0)  # имя вне ожидаемого вида: вручную
-        r, log = scenario("open", extra_branch="gen/other-client/1")  # чужой клиент не трогается
-        self.assertNotIn("other-client", log)
+    def test_cleanup_other_clients_and_names(self):
+        art = "content/echo-ai/2026-12/01-tema.md"
+        for odd in ("gen/echo-ai/a/b",):  # вложенное имя вне ожидаемого вида
+            def build(git, work, branch, odd=odd):
+                self._branch(files=[(art, "x\n")], merge="ff")(git, work, "gen/echo-ai/5")
+                git("switch", "-q", "-c", odd)
+                git("push", "-q", "origin", odd)
+            code, log, out = self._cleanup(build)
+            self.assertNotEqual(code, 0, odd)
+        def other(git, work, branch):
+            git("switch", "-q", "-c", "gen/other-client/1")
+            git("push", "-q", "origin", "gen/other-client/1")  # не влитая ветка чужого клиента (отведена от main: предок, но не наша)
+            git("switch", "-q", "main")
+        code, log, out = self._cleanup(other)
+        self.assertEqual((code, log), (0, ""))  # чужой клиент не трогается и не мешает
+
+    def test_gate_fetches_full_history(self):
+        """Без fetch-depth: 0 ветки gen/ не попадают в клон, и невлитая ветка не остановила бы оплачиваемую генерацию."""
+        co = re.search(r"uses: actions/checkout@v4\n        with:\n((?:          .+\n)+)", self.gate).group(1)
+        self.assertIn("fetch-depth: 0", co)
 
     def test_cleanup_deletes_nothing_for_other_prefix(self):
         self.assertIn('"refs/remotes/origin/gen/${CLIENT}/"', self.gatesteps[self.CLEAN])  # слэш после slug: echo-ai-x не задет

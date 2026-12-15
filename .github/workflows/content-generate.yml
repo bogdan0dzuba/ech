@@ -70,7 +70,7 @@ jobs:
       - name: Ветки прошлых генераций этого клиента
         # В ech «Automatically delete head branches» выключено (настройки агенты не меняют). Ветка прошлого запуска, не влитая
         # в main, останавливает запуск до модели: те же темы были бы написаны и оплачены второй раз (приемка PR 461, Д4).
-        # Влитая (предок main или все ее файлы уже в main с тем же содержимым: squash-слияние) удаляется здесь же.
+        # Влитая (предок main или squash: слияние ветки с main не меняет дерево main) удаляется здесь же.
         env:
           CLIENT: ${{ inputs.client }}
           GH_TOKEN: ${{ github.token }}
@@ -78,12 +78,11 @@ jobs:
           set -uo pipefail
           merged() {
             git merge-base --is-ancestor "$1" refs/remotes/origin/main && return 0
-            local f files
-            files=$(git diff --name-only "refs/remotes/origin/main...$1") || return 1
-            [ -n "$files" ] || return 1
-            while IFS= read -r f; do
-              git diff --quiet "refs/remotes/origin/main" "$1" -- "$f" || return 1
-            done <<< "$files"
+            # squash: изменения ветки, наложенные на main, не меняют его дерево (без разбора путей: кавычки core.quotePath,
+            # переименования и удаления учитывает сам git; merge-tree --write-tree есть с git 2.38, на раннере 2.43)
+            local t
+            t=$(git merge-tree --write-tree refs/remotes/origin/main "$1" 2>/dev/null) || return 1
+            [ "$t" = "$(git rev-parse 'refs/remotes/origin/main^{tree}')" ]
           }
           bad=0
           while IFS= read -r ref; do
@@ -91,8 +90,18 @@ jobs:
             name="${ref#refs/remotes/origin/}"
             [[ "$name" =~ ^gen/${CLIENT}/[A-Za-z0-9._-]+$ ]] || { echo "::error::неожиданное имя ветки ${name}: удалите ее вручную"; bad=1; continue; }
             if merged "$ref"; then
-              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${name}" --silent
-              echo "Удалена влитая ветка ${name}"
+              # удаляется только проверенный коммит: в ветку могли отправить новый после fetch
+              sha=$(git rev-parse "$ref")
+              now=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${name}" --jq .object.sha 2>/dev/null) || now=""
+              if [ "$now" != "$sha" ]; then
+                echo "::error::ветка ${name} изменилась после проверки или недоступна: запустите снова"
+                bad=1
+              elif gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${name}" --silent; then
+                echo "Удалена влитая ветка ${name}"
+              else
+                echo "::error::не удалось удалить влитую ветку ${name}: удалите ее вручную и запустите снова"
+                bad=1
+              fi
             else
               echo "::error::ветка прошлой генерации ${name} не влита в main: влейте ее PR или закройте PR и удалите ветку вручную, затем запустите снова"
               bad=1

@@ -9,7 +9,7 @@
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), и только при праве webmaster:verify.
 
-Правила (решения 78, 83, AGENTS.md «Честность»):
+Правила (решение 78, AGENTS.md «Честность»):
 - два прогона одного клиента и источника одновременно не идут: pg_try_advisory_lock на пару клиент+источник; занятая
   пара пропускается (busy), не ждет и не считается сбоем;
 - в site_health.record и record_error передается attempted_at/started_at (начало прогона источника), после записи
@@ -125,7 +125,7 @@ class ClientRun:
 
     @contextmanager
     def lock(self, source: str):
-        """pg_try_advisory_lock на пару клиент+источник (решения 78, 83). Сессионная блокировка на своем соединении."""
+        """pg_try_advisory_lock на пару клиент+источник (решение 78). Сессионная блокировка на своем соединении."""
         key = "echo:wm:%s:%s" % (self.client_id, source)
         engine = self.factory.kw["bind"]
         with engine.connect() as lock:
@@ -300,10 +300,14 @@ class ClientRun:
 
     def diagnostics(self, started: datetime):
         got = self.api.webmaster_diagnostics(self.token(), self.host_id)
-        found = sum(got[k] for k in SEVERITY_KEYS)
-        if not got["checked"] or (got.get("undefined") and not found):
-            return None  # часть проверок Яндекса не выполнена (UNDEFINED), проблем не найдено: нуля мы не знаем
-        return {SEVERITY_KEYS[k]: got[k] for k in SEVERITY_KEYS}, (None, None)
+        if not got["checked"]:
+            return None  # Яндекс ничего не проверил: нуля мы не знаем
+        unchecked = got.get("unchecked", ())
+        # важность с непроверенными проблемами: найденное число остается (не меньше), нуль заменяется «нет данных»
+        data = {SEVERITY_KEYS[k]: (None if k in unchecked and not got[k] else got[k]) for k in SEVERITY_KEYS}
+        if all(v is None for v in data.values()):
+            return None
+        return data, (None, None)
 
     def sitemap(self) -> None:
         """Прочитать карту, при необходимости отправить в Вебмастер (запись в аккаунт клиента). Не site_metric."""

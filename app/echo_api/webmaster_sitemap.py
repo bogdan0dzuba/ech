@@ -27,7 +27,7 @@ from echo_api.audit_crawl import iter_locs
 from echo_api.models import WmSync, now
 from echo_api.site_probe import ProbeError
 
-SUBMIT_INTERVAL = timedelta(hours=24)  # одна попытка отправки на карту в сутки
+SUBMIT_INTERVAL = timedelta(hours=24)  # одна попытка отправки на клиента в сутки
 MAX_CHILDREN = 10  # вложенных карт индекса за чтение
 MAX_URLS = 50_000  # адресов за чтение (предел карты по протоколу)
 MAX_SITEMAP_CANDIDATES = 3  # адресов карт из robots.txt
@@ -77,8 +77,11 @@ def _is_sitemap_xml(text: str) -> str | None:
 
 
 def _locs(text: str) -> list[str]:
-    out = []
-    for value in iter_locs(text, MAX_URLS):
+    out, raw = [], 0
+    for value in iter_locs(text, MAX_URLS + 1):  # на один больше предела: так видно, что карта не поместилась
+        raw += 1
+        if raw > MAX_URLS:  # по числу тегов, до отбора и слияния повторов: часть карты не прочитана
+            raise SitemapError("unreadable")
         value = html.unescape(value).strip()
         if value.lower().startswith(("http://", "https://")):
             out.append(value)
@@ -152,6 +155,8 @@ def _read_one(fetch, address: str, host: str) -> Sitemap | None:
     urls: set[str] = set()
     if kind == "urlset":
         urls.update(_locs(text))
+        if len(urls) > MAX_URLS:
+            raise SitemapError("unreadable")  # больше предела протокола: по куску хеш не считаем
     else:
         children = [c for c in _locs(text) if _same_host(c, host)]
         if len(children) > MAX_CHILDREN:
@@ -175,7 +180,8 @@ def _read_one(fetch, address: str, host: str) -> Sitemap | None:
 
 def ensure(db: Session, client_id, host_id: str) -> WmSync:
     """Строка состояния клиента. Сайт Вебмастера сменился: прежнее чтение и отправка к новому не относятся
-    (пауза после 429 остается: она про токен клиента). Фиксирует сессию."""
+    (пауза после 429 и суточный предел записи остаются: они про клиента и его токен, иначе переключением сайта
+    предел обходился бы). Фиксирует сессию."""
     db.execute(insert(WmSync).values(client_id=client_id, host_id=host_id, updated_at=now()).on_conflict_do_nothing())
     row = db.get(WmSync, client_id, populate_existing=True)
     if row.host_id != host_id:
@@ -187,7 +193,7 @@ def ensure(db: Session, client_id, host_id: str) -> WmSync:
 
 def reset(row: WmSync) -> None:
     row.sitemap_url = row.sitemap_hash = row.sitemap_urls = row.read_status = row.read_at = None
-    row.submit_status = row.submit_hash = row.submitted_at = row.attempted_at = None
+    row.submit_status = row.submit_hash = row.submitted_at = None  # attempted_at остается: сутки на клиента
     row.updated_at = now()
 
 

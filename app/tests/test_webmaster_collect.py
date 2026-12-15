@@ -667,12 +667,17 @@ def test_search_period_follows_days_yandex_sent(web, db, gw):
 def test_diagnostics_with_unchecked_problems_do_not_claim_zero(web, db, gw):
     cid, _ = setup_client(web, db, gw)
     api = FakeWm()
-    api.diag = {"FATAL": 0, "CRITICAL": 0, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 1, "undefined": 19}
+    every = frozenset({"FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION"})
+    api.diag = {"FATAL": 0, "CRITICAL": 0, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 1, "undefined": 19,
+                "unchecked": every}
     counts = collect(gw, api)
     assert counts["diagnostics_empty"] == 1 and metric(db, cid, "diagnostics") is None
-    api.diag = {"FATAL": 0, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 3, "undefined": 17}
-    collect(gw, api, force=True)  # найденные проблемы это факт, даже если часть проверок не выполнена
-    assert metric(db, cid, "diagnostics").data["problems_critical"] == 2
+    api.diag = {"FATAL": 0, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 3, "undefined": 17,
+                "unchecked": frozenset({"FATAL", "CRITICAL", "POSSIBLE_PROBLEM"})}
+    collect(gw, api, force=True)  # найденные проблемы это факт, непроверенная важность без находок это «нет данных»
+    data = metric(db, cid, "diagnostics").data
+    assert data == {"problems_fatal": None, "problems_critical": 2, "problems_possible": None,
+                    "problems_recommendation": 0}
 
 
 def test_token_cache_is_dropped_after_each_client(web, db, gw):
@@ -699,6 +704,31 @@ def test_host_change_resets_sitemap_state(web, db, gw):
     row = state(db, cid)
     assert row.host_id == "https:www.example.ru:443" and row.submit_status == "ok"
     assert [c[2] for c in api.calls if c[0] == "submit"] == [HOST, "https:www.example.ru:443"]
+
+
+def test_switching_webmaster_site_does_not_reset_the_daily_write_limit(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    other = "https:www.example.ru:443"
+    site = FakeSite({SM_URL: resp(SM_URL, body=urlset("/", "/a")),
+                     "https://www.example.ru/sitemap.xml": resp("x", body=urlset("/", host="https://www.example.ru"))})
+    t0 = now() - timedelta(days=3)
+    for i, host in enumerate([HOST, other, HOST, other, HOST]):
+        db.execute(text("UPDATE site SET webmaster_host_id = :h"), {"h": host})
+        db.commit()
+        collect(gw, api, fetch=site, clock=lambda i=i: t0 + timedelta(minutes=10 * i), force=True)
+    assert len([c for c in api.calls if c[0] == "submit"]) == 1  # переключением сайта запись не обходится
+
+
+def test_single_sitemap_over_url_limit_is_unreadable_not_cut(monkeypatch):
+    monkeypatch.setattr(sm, "MAX_URLS", 3)
+    with pytest.raises(sm.SitemapError) as e:
+        sm.read(SITE, FakeSite({SM_URL: resp(SM_URL, body=urlset("/a", "/b", "/c", "/d"))}))
+    assert e.value.code == "unreadable"
+    assert sm.read(SITE, FakeSite({SM_URL: resp(SM_URL, body=urlset("/a", "/b", "/c"))})).count == 3
+    # повтор внутри предела не прячет, что карта длиннее: считаем теги, а не уникальные адреса
+    with pytest.raises(sm.SitemapError):
+        sm.read(SITE, FakeSite({SM_URL: resp(SM_URL, body=urlset("/a", "/a", "/b", "/b"))}))
 
 
 def test_sitemap_read_failures_are_visible_and_not_submitted(web, db, gw):

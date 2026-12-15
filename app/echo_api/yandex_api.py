@@ -449,14 +449,14 @@ class YandexApi:
 
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
-        проверенные не входит (undefined). checked == 0 или undefined > 0 без найденных проблем: нуля мы не знаем
-        (вызывающий не пишет ноль). Присутствующая проблема с
+        проверенные не входит (undefined); unchecked: важности, у которых есть непроверенные проблемы, у них нуля мы не
+        знаем (вызывающий пишет там null, найденное число остается как «найдено не меньше»). Присутствующая проблема с
         незнакомой важностью это bad_response: недосчет проблем хуже явного сбоя."""
         data = self._wm_get(token, host_id, "diagnostics")
         problems = data.get("problems")
         if not isinstance(problems, dict):
             raise ApiError("bad_response")
-        counts, checked, undefined = dict.fromkeys(DIAG_SEVERITIES, 0), 0, 0
+        counts, checked, undefined, unchecked = dict.fromkeys(DIAG_SEVERITIES, 0), 0, 0, set()
         for item in problems.values():
             if not isinstance(item, dict):
                 raise ApiError("bad_response")
@@ -465,12 +465,14 @@ class YandexApi:
                 checked += 1
             else:
                 undefined += 1
+                severity = item.get("severity")  # непроверенная проблема: ее важность «не знаем»
+                unchecked.update((severity,) if isinstance(severity, str) and severity in counts else DIAG_SEVERITIES)
             if state == "PRESENT":
                 severity = item.get("severity")
                 if severity not in counts:
                     raise ApiError("bad_response")
                 counts[severity] += 1
-        counts["checked"], counts["undefined"] = checked, undefined
+        counts["checked"], counts["undefined"], counts["unchecked"] = checked, undefined, frozenset(unchecked)
         return counts
 
 

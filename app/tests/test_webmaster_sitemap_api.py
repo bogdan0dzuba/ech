@@ -153,7 +153,8 @@ def test_diagnostics_counts_only_present_problems():
     }
     api, rec = api_with((200, {"problems": problems}))
     assert api.webmaster_diagnostics("T", HOST) == {
-        "FATAL": 1, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 5, "undefined": 1}
+        "FATAL": 1, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 5, "undefined": 1,
+        "unchecked": frozenset({"RECOMMENDATION"})}
     assert rec.calls[1][:2] == ("GET", BASE + "diagnostics")
 
 
@@ -300,3 +301,11 @@ def test_in_search_urls_repeated_page_is_not_complete():
     api, rec = api_with((200, page), (200, page))  # offset игнорируется: вторая страница та же
     got = api.webmaster_in_search_urls("T", HOST)
     assert got["complete"] is False and len(got["urls"]) == 100 and len(rec.calls) == 3
+
+
+def test_diagnostics_odd_severity_of_unchecked_problem_is_not_a_crash():
+    api, _ = api_with((200, {"problems": {"A": {"severity": ["CRITICAL"], "state": "UNDEFINED"},
+                                          "B": {"severity": "FATAL", "state": "ABSENT"}}}))
+    got = api.webmaster_diagnostics("T", HOST)
+    assert got["checked"] == 1 and got["unchecked"] == frozenset({"FATAL", "CRITICAL", "POSSIBLE_PROBLEM",
+                                                                  "RECOMMENDATION"})

@@ -294,6 +294,74 @@ class Render(unittest.TestCase):
             self.assertIn("**85%**", Path(op).read_text(encoding="utf-8"))
 
 
+class Connect(unittest.TestCase):
+    """Рубеж «можно начать подключать»: пометка connect в items.json (Issue 366)."""
+
+    def test_connect_milestone_counts_only_marked_items(self):
+        d = data(item("A", size=2, connect=True), item("B", size=1, depends=["A"]), item("C", size=1, gate="commercial", connect=True, depends=["A"]))
+        res = R.compute(d, snap())
+        c = res["connect"]
+        self.assertEqual((c["count"], c["done"], c["agent_days"]), (2, 0, 3))
+        self.assertEqual(c["critical"], ["A", "C"])
+        # рубежи не зависят от пометки
+        self.assertEqual(res["milestones"]["first"]["count"], 2)
+
+    def test_connect_can_include_commercial_item_without_changing_its_gate(self):
+        d = data(item("A", gate="commercial", connect=True))
+        res = R.compute(d, snap())
+        self.assertEqual(res["connect"]["count"], 1)
+        self.assertEqual(res["milestones"]["first"]["count"], 0)
+
+    def test_connect_scenarios_follow_item_scenario(self):
+        d = data(item("A", connect=True), item("M", connect=True, scenario="manual", depends=["A"]),
+                 item("W", connect=True, scenario="auto", depends=["A"]))
+        sc = R.compute(d, snap())["connect"]["scenarios"]
+        self.assertEqual((sc["manual"]["count"], sc["auto"]["count"]), (2, 2))
+        self.assertEqual(sc["manual"]["critical"], ["A", "M"])
+        self.assertEqual(sc["auto"]["critical"], ["A", "W"])
+
+    def test_dependency_outside_connect_is_error(self):
+        d = data(item("B1.1"), item("B1.2", connect=True, depends=["B1.1"]))
+        self.assertTrue(any("B1.1" in e and "connect" in e for e in R.validate(d)))
+        d = data(item("B1.1", connect=True), item("B1.2", connect=True, depends=["B1.1"]))
+        self.assertEqual(R.validate(d), [])
+
+    def test_flags_must_be_true_and_exclusive(self):
+        self.assertTrue(R.validate(data(item("B1.1", connect=False))))
+        self.assertTrue(R.validate(data(item("B1.1", connect="да"))))
+        self.assertTrue(any("next_stage" in e for e in R.validate(data(item("B1.1", gate="commercial", connect=True, next_stage=True)))))
+
+    def test_next_stage_not_allowed_in_gate_first(self):
+        self.assertTrue(R.validate(data(item("B1.1", gate="first", next_stage=True))))
+        self.assertEqual(R.validate(data(item("B1.1", gate="commercial", next_stage=True))), [])
+
+    def test_render_shows_connect_row_and_path(self):
+        d = data(item("A", connect=True, kind="ci", prs=[1]), item("B", connect=True, depends=["A"]))
+        md = R.render(d, snap(prs={"1": merged("m")}), R.compute(d, snap(prs={"1": merged("m")})))
+        self.assertIn("Можно начать подключать", md)
+        self.assertIn("### Критический путь до «можно начать подключать»", md)
+        self.assertIn("подключение", md)
+
+    def test_render_without_connect_has_no_extra_sections(self):
+        d = data(item("A"))
+        md = R.render(d, snap(), R.compute(d, snap()))
+        self.assertNotIn("Можно начать подключать", md)
+
+    def test_repository_connect_set_is_closed_and_has_both_scenarios(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        c = R.compute(d, snap())["connect"]
+        self.assertGreater(c["count"], 0)
+        by = {it["id"]: it for it in R.all_items(d)}
+        # #36 и #35 перенесены в первый клиент (Issue 366)
+        self.assertEqual((by["B5.5"]["gate"], by["B5.6"]["gate"]), ("first", "first"))
+        for iid in ("B3.1", "B4.1", "B4.12", "B4.13", "B5.5", "B5.6", "B5.11", "B7.4", "B7.5", "B12.3", "B12.8"):
+            self.assertTrue(by[iid].get("connect"), iid)
+        # следующий этап не тянет ресурсы критического пути рубежа
+        for iid in ("B4.9", "B7.11", "B7.12", "B7.13", "B11.2", "B11.3"):
+            self.assertTrue(by[iid].get("next_stage") and not by[iid].get("connect"), iid)
+        self.assertTrue(all(c["scenarios"][s]["count"] > 0 for s in R.SCENARIOS))
+
+
 class Validate(unittest.TestCase):
     def test_repository_items_are_valid(self):
         d = R.load_items(str(ROOT / "docs/roadmap/items.json"))

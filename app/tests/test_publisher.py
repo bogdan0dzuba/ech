@@ -903,7 +903,7 @@ def test_blog_channel_and_export_map(db):
     publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock()).run_once()
     p = pub(db, aid)
     assert p.url == "https://blog.kuhni.ru/kak-vybrat/"
-    assert blog_export_map(db, cid) == {"kak-vybrat": db.get(Article, aid).content_sha256}
+    assert blog_export_map(db, cid, "blog.kuhni.ru") == {"kak-vybrat": db.get(Article, aid).content_sha256}
 
 
 def test_client_isolation_in_human_actions(db):

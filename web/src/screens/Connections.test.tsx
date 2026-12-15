@@ -80,19 +80,32 @@ describe("экран «Подключения»", () => {
     expect(screen.getByRole("link", { name: "Пройти по шагам" })).toBeTruthy();
   });
 
-  it("без сайта карточка Метрики объясняет это и дает ввести сайт на месте, экран не заблокирован", async () => {
+  it("без сайта: ни одной формы адреса, в карточках «Нужен адрес сайта» и кнопка; форма раскрывается в одной карточке за раз", async () => {
     const api = await show(baseMe);
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    const m = within(card("metrika"));
-    expect(m.getByText(/нужен адрес сайта/)).toBeTruthy();
-    // остальные карточки доступны
+    expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
+    for (const id of ["metrika", "webmaster", "access", "blog"]) {
+      expect(within(card(id)).getByText(/сайт/, { selector: "p.small:not(.muted)" })).toBeTruthy(); // что нужно, сказано в строке состояния
+      expect(within(card(id)).getByRole("button", { name: "Указать сайт здесь" })).toBeTruthy();
+    }
+    // остальные карточки доступны, экран не заблокирован
     expect(within(card("site")).getByRole("link", { name: "Указать сайт" })).toBeTruthy();
     expect(within(card("webmaster")).getByRole("button", { name: "Пропустить" })).toBeTruthy();
-    await userEvent.type(m.getByLabelText("Адрес сайта"), "ventprom.example");
-    await userEvent.click(m.getByRole("button", { name: "Сохранить сайт" }));
+    const m = within(card("metrika"));
+    await userEvent.click(m.getByRole("button", { name: "Указать сайт здесь" }));
+    expect(screen.getAllByLabelText("Адрес сайта")).toHaveLength(1);
+    expect(document.activeElement).toBe(m.getByLabelText("Адрес сайта"));
+    // открыли в другой карточке: форма переезжает, а не размножается
+    await userEvent.click(within(card("webmaster")).getByRole("button", { name: "Указать сайт здесь" }));
+    expect(screen.getAllByLabelText("Адрес сайта")).toHaveLength(1);
+    expect(within(card("webmaster")).getByLabelText("Адрес сайта")).toBeTruthy();
+    await userEvent.type(within(card("webmaster")).getByLabelText("Адрес сайта"), "ventprom.example");
+    await userEvent.click(within(card("webmaster")).getByRole("button", { name: "Сохранить сайт" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null }));
     await waitFor(() => expect(within(card("site")).getByText("Подключено")).toBeTruthy());
-    expect(within(card("metrika")).queryByLabelText("Адрес сайта")).toBeNull();
+    expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
+    // после сохранения фокус на заголовке карточки сайта, а не на body
+    await waitFor(() => expect(document.activeElement).toBe(within(card("site")).getByRole("heading", { name: "Сайт и движок" })));
   });
 
   it("пропуск: карточка «Пропущено», это не ошибка, остальные не блокируются, пометка переживает перезагрузку", async () => {
@@ -208,5 +221,37 @@ describe("экран «Подключения»", () => {
     await screen.findByRole("heading", { name: "Яндекс Вебмастер" });
     expect(where()).toBe("/connect?step=webmaster&guided=1");
     expect(screen.getByRole("button", { name: "Метрика, пропущено" })).toBeTruthy();
+  });
+
+  it("фокус не теряется: после «Пропустить» на «Не пропускать» и обратно, объявляется через уведомление", async () => {
+    await show({ ...baseMe, site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    const m = within(card("metrika"));
+    await userEvent.click(m.getByRole("button", { name: "Пропустить" }));
+    expect(document.activeElement).toBe(m.getByRole("button", { name: "Не пропускать" }));
+    await userEvent.click(m.getByRole("button", { name: "Не пропускать" }));
+    expect(document.activeElement).toBe(m.getByRole("button", { name: "Пропустить" }));
+  });
+
+  it("фокус при отключении: на «Да, отключить», при отмене назад на «Отключить», после отключения на заголовок", async () => {
+    await show({ ...baseMe, site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    const m = within(card("metrika"));
+    await userEvent.click(m.getByRole("button", { name: "Отключить" }));
+    expect(document.activeElement).toBe(m.getByRole("button", { name: "Да, отключить" }));
+    await userEvent.click(m.getByRole("button", { name: "Отмена" }));
+    expect(document.activeElement).toBe(m.getByRole("button", { name: "Отключить" }));
+    await userEvent.click(m.getByRole("button", { name: "Отключить" }));
+    await userEvent.click(m.getByRole("button", { name: "Да, отключить" }));
+    await waitFor(() => expect(document.activeElement).toBe(m.getByRole("heading", { name: "Яндекс Метрика" })));
+  });
+
+  it("«нужно действие»: «Отключить» нет, исправление одно", async () => {
+    await show({ ...baseMe, connections: [{ ...ya, status: "action_required" }], site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    expect(within(card("metrika")).getByText("Нужно действие")).toBeTruthy();
+    expect(within(card("metrika")).queryByRole("button", { name: "Отключить" })).toBeNull();
+    expect(within(card("metrika")).queryByRole("button", { name: "Подключить Яндекс" })).toBeNull();
+    expect(within(card("metrika")).getByRole("link", { name: "Исправить" })).toBeTruthy();
   });
 });

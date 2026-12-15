@@ -285,12 +285,17 @@ export const scenarios = {
     const card = (id) => page.locator(`[data-service="${id}"]`);
     check((await page.getByRole("heading", { name: "Ваш сайт" }).count()) === 0, "первым открывается экран подключений, а не мастер");
     check(await page.getByRole("link", { name: "Подключения" }).first().isVisible(), "в меню есть «Подключения»");
-    check(await card("metrika").getByText(/нужен адрес сайта/).isVisible(), "Метрика без сайта: объяснение и форма на месте");
+    check(await card("metrika").getByText(/осталось указать сайт/).isVisible(), "Метрика без сайта: объяснение, формы нет");
+    check((await page.getByLabel("Адрес сайта").count()) === 0, "на пустом экране нет ни одной формы адреса");
     check((await card("google").count()) === 0, "карточек Google нет, пока сервер не сообщит google_available");
     await noOverflow("экран подключений");
     await noYo("экран подключений");
     await shot("20-hub-empty");
     // 1. сайт вводится прямо в карточке Метрики
+    await card("metrika").getByRole("button", { name: "Указать сайт здесь" }).click();
+    await card("webmaster").getByRole("button", { name: "Указать сайт здесь" }).click();
+    check((await page.getByLabel("Адрес сайта").count()) === 1, "форма адреса открыта только в одной карточке");
+    await card("metrika").getByRole("button", { name: "Указать сайт здесь" }).click();
     await card("metrika").getByLabel("Адрес сайта").fill("ventprom.example");
     await card("metrika").getByRole("button", { name: "Сохранить сайт" }).click();
     await card("site").getByText("Подключено", { exact: true }).waitFor();
@@ -309,6 +314,8 @@ export const scenarios = {
     await card("metrika").getByRole("button", { name: "Пропустить" }).click();
     await card("metrika").getByText("Пропущено", { exact: true }).waitFor();
     check((await page.locator('[role="alert"]').count()) === 0, "пропуск не показан как ошибка");
+    check(await page.evaluate(() => document.activeElement?.textContent === "Не пропускать"), "после «Пропустить» фокус на «Не пропускать», не на body");
+    check(await page.getByRole("status").getByText(/Пропущено: Яндекс Метрика/).isVisible(), "пропуск объявлен уведомлением");
     await page.reload();
     await card("metrika").getByText("Пропущено", { exact: true }).waitFor();
     check(await card("metrika").getByText(/можно подключить позже/).isVisible(), "после перезагрузки пропуск на месте");

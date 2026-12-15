@@ -111,7 +111,7 @@ export default function Home() {
           <h2 id="conn-h">Подключения</h2>
         </div>
         <p className="small muted">
-          Подключайте в любом порядке: пропущенное можно подключить позже. Подключено: {sum.connected} из {sum.total}
+          Подключайте в любом порядке: пропущенное можно подключить позже. Сайт, Метрика и Вебмастер: подключено {sum.connected} из {sum.total}
           {sum.skipped ? `, пропущено: ${sum.skipped}` : ""}.
         </p>
         {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}

@@ -40,7 +40,7 @@ export function parseClientConfig(cfg) {
   const name = typeof cfg.name === 'string' ? cfg.name.trim() : '';
   if (!name || name.length > 80 || /[\u0000-\u001f<>]/.test(name)) throw new Error('name: от 1 до 80 знаков, без управляющих знаков и угловых скобок');
   const host = validateHost(cfg.host);
-  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null };
+  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null, indexnowKey: '' };
   if (!cfg.site_url) throw new Error('site_url: нужен адрес сайта клиента, например https://example.ru');
   out.siteUrl = originOf(cfg.site_url, 'site_url');
   // Поддомен блога должен принадлежать домену сайта клиента: чужой домен, корень и домены вида example.msk.ru не проходят.
@@ -58,6 +58,11 @@ export function parseClientConfig(cfg) {
   if (cfg.indexable != null) {
     if (typeof cfg.indexable !== 'boolean') throw new Error('indexable: true или false');
     out.indexable = cfg.indexable;
+  }
+  // Ключ IndexNow (Issue #39): по протоколу публичный, файл {ключ}.txt в корне блога. Пустая строка и нет поля: файла нет.
+  if (cfg.indexnow_key != null && cfg.indexnow_key !== '') {
+    if (typeof cfg.indexnow_key !== 'string' || !/^[A-Za-z0-9-]{8,128}$/.test(cfg.indexnow_key)) throw new Error('indexnow_key: от 8 до 128 знаков, латиница, цифры и дефис');
+    out.indexnowKey = cfg.indexnow_key;
   }
   if (cfg.accent != null) {
     if (typeof cfg.accent !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(cfg.accent)) throw new Error('accent: цвет вида #2146e0');
@@ -218,6 +223,8 @@ export function renderClientBlog(cfg, posts, { today, cssBase }) {
   const urls = [`  <url><loc>${url(cfg, '/')}</loc>${lastIndex ? `<lastmod>${lastIndex}</lastmod>` : ''}</url>`,
     ...posts.map((p) => `  <url><loc>${url(cfg, `/${p.slug}/`)}</loc><lastmod>${p.updated}</lastmod></url>`)];
   files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
+  // Файл ключа IndexNow только у индексируемого блога: закрытому от индексации блогу поисковики не нужны.
+  if (cfg.indexnowKey && cfg.indexable) files.set(`${cfg.indexnowKey}.txt`, cfg.indexnowKey);
   files.set('robots.txt', `User-agent: *\nAllow: /\n${cfg.indexable ? `\nSitemap: ${url(cfg, '/sitemap.xml')}\n` : ''}`);
   return files;
 }

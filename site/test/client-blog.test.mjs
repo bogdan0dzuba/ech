@@ -93,6 +93,28 @@ test('noindex при indexable=false: страницы закрыты, sitemap �
   assert.doesNotMatch(read(site, 'robots.txt'), /Sitemap/);
 });
 
+test('IndexNow: файл ключа в корне только у индексируемого блога с ключом, ключ с мусором отклоняется, смена ключа убирает старый файл', () => {
+  const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const a = run({ ...cfgA, indexnow_key: key });
+  assert.equal(read(a.site, `${key}.txt`), key);
+  assert.ok(!existsSync(join(a.site, 'x.txt')));
+  // без ключа и с пустым ключом файла нет
+  assert.ok(!readdirSync(run({ ...cfgA }).site).some((f) => /^[0-9a-f]{32}\.txt$/.test(f)));
+  assert.ok(!readdirSync(run({ ...cfgA, indexnow_key: '' }).site).some((f) => /^[0-9a-f]{32}\.txt$/.test(f)));
+  // закрытый от индексации блог ключ не получает
+  assert.ok(!existsSync(join(run({ ...cfgA, indexnow_key: key, indexable: false }).site, `${key}.txt`)));
+  for (const bad of ['short', 'a'.repeat(129), 'ключ-ключ-ключ', '../etc/passwd1', 'abc def gh', 42]) {
+    assert.throws(() => parseClientConfig({ approved: {}, ...cfgA, indexnow_key: bad }), /indexnow_key/);
+  }
+  // смена ключа: новый файл есть, старый снят по списку прошлой выгрузки
+  const out = tmp();
+  run({ ...cfgA, indexnow_key: key }, articles, out);
+  const key2 = 'ffffffffeeeeeeee1111111122222222';
+  const b = run({ ...cfgA, indexnow_key: key2 }, articles, out);
+  assert.equal(read(b.site, `${key2}.txt`), key2);
+  assert.ok(!existsSync(join(b.site, `${key}.txt`)));
+});
+
 test('запись атомарная: повторный запуск ничего не меняет, временных файлов нет', () => {
   const out = tmp();
   const first = run(cfgA, articles, out);

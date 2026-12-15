@@ -198,9 +198,10 @@ put "$src/deploy-switch" "$ds" 0755
 if (( ds_changed )); then flock -u 8; exec 8>&-; fi
 ds_ok() {  # status отвечает двумя строками, неизвестная команда отвергнута; от echo-deploy через sudo, как в Actions
   local out
-  out=$(runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) || return 1
+  # timeout: сам status ждет блокировку выката до 60 секунд, зависший скрипт не должен повесить ручной запуск root-apply.sh (приемка PR 404, Ж4)
+  out=$(timeout 90 runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) || return 1
   grep -q '^current=' <<< "$out" && grep -q '^previous=' <<< "$out" || return 1
-  if runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then return 2; fi
+  if timeout 90 runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then return 2; fi
   return 0
 }
 restore_ds() {  # возвращает прежний deploy-switch только если этот запуск его менял (копия своя, каталог уникален); rename безопасен и без блокировки

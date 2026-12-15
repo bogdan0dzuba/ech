@@ -166,6 +166,8 @@ chk 'tail -1 /opt/echo/bin/deploy-switch | grep -q "# v2" && cmp -s <(head -n -1
 chk 'tail -1 /opt/echo/bin/echo-ctl | grep -q "# v2"' "echo-ctl из архива установлен"
 chk 'cmp -s "$repo/ops/echo-backup" /opt/echo/bin/echo-backup && [[ "$(stat -c %U:%a /opt/echo/bin/echo-backup)" == root:755 ]]' "echo-backup из архива установлен (Issue 18: protect-check доходит до сервера)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка примененного коммита"
+chk '[[ -e $ST/enabled_echo-token-health.timer && -e $ST/active_echo-token-health.timer ]] && grep -q "однократное включение автоматикой" "$ST/out"' "echo-token-health.timer включен автоматикой при первом применении (Issue 511)"
+chk '[[ "$(cat /var/lib/echo-sysupdate/token-health-enabled)" == "pending=$(printf "b%.0s" {1..40})" && "$(stat -c %U:%a /var/lib/echo-sysupdate/token-health-enabled)" == root:600 ]]' "отметка включения: pending=<коммит архива>, root 0600"
 chk '[[ ! -e /var/backups/echo-sysupdate/*/in/token ]] 2>/dev/null; ! ls /var/backups/echo-sysupdate/*/in/token >/dev/null 2>&1' "копия токена удалена после применения"
 chk 'grep -q "проверено: коммит bbbb" /var/log/echo/sysupdate.log' "журнал на сервере"
 ctl sysupdate-status
@@ -174,6 +176,7 @@ chk '[[ $rc == 0 ]] && grep -q "применено: commit=bbbb" "$ST/out" && gr
 echo "== 3. повтор того же архива: без изменений"
 a=$(snapfs); bundle v2b b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl' 'echo "# v2" >> ops/deploy-switch'; ctl sysupdate-apply; b=$(snapfs)
 chk '[[ $rc == 0 && "$a" == "$b" ]]' "повтор rc=0, файлы не изменились"
+chk '[[ "$(cat /var/lib/echo-sysupdate/token-health-enabled)" == done && -e $ST/enabled_echo-token-health.timer ]]' "следующий запуск подтвердил отметку (pending -> done), таймер остался включенным"
 
 echo "== 4. откат версии запрещен"
 a=$(snapfs); bundle old a $((NOW-5000)) 'echo "# old" >> ops/echo-ctl'; ctl sysupdate-apply; b=$(snapfs)
@@ -420,6 +423,70 @@ for _ in $(seq 40); do [[ -f $ST/marker ]] && break; sleep 0.5; done
 chk '[[ $rc == 0 ]] && tail -1 /opt/echo/bin/deploy-switch | grep -q "# v-run"' "apply при идущем switch прошел, новый deploy-switch установлен"
 chk '[[ -f $ST/released ]] && (( $(stat -c %Z /opt/echo/bin/deploy-switch) >= $(<"$ST/released") ))' "замена произошла после снятия блокировки идущим switch"
 chk '[[ "$(cat "$ST/marker" 2>/dev/null)" == finished-old ]]' "идущий switch дочитал прежний файл (замена через rename, не поверх)"
+
+echo "== 25 (Issue 511). echo-token-health.timer: однократное включение автоматикой, выключенный владельцем остается выключенным"
+mark=/var/lib/echo-sysupdate/token-health-enabled
+cc() { printf "$1%.0s" {1..40}; }
+last_applied() { sed -n 's/^commit=//p' /var/lib/echo-sysupdate/applied; }
+th_on() { [[ -e $ST/enabled_echo-token-health.timer ]]; }
+th_off() { rm -f "$ST/enabled_echo-token-health.timer" "$ST/active_echo-token-health.timer"; }
+th_off; rm -f "$mark"
+bundle th1 a $((NOW+300)) 'echo "# th1" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 ]] && th_on && [[ -e $ST/active_echo-token-health.timer && "$(cat $mark)" == "pending=$(cc a)" ]] && grep -q "однократное включение автоматикой" "$ST/out"' "нет отметки, таймер выключен: включен, записана pending=<коммит>"
+bundle th2 b $((NOW+301)) 'echo "# th2" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on && grep -q "запуск подтвержден" "$ST/out"' "следующее применение: pending -> done, таймер не трогается"
+th_off
+bundle th3 c $((NOW+302)) 'echo "# th3" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && ! th_on && grep -q "уже включался автоматикой: не трогаю" "$ST/out"' "выключен владельцем после отметки: автоматика не включает"
+# check (--dry-run) отметку не меняет и не подтверждает; план говорит, что будет
+printf 'pending=%s\n' "$(last_applied)" > "$mark"; a=$(cat "$mark")
+BMODE=check bundle th4 d $((NOW+303)) 'echo "# th4" >> ops/echo-ctl'
+ctl sysupdate-check
+chk '[[ $rc == 0 && "$(cat $mark)" == "$a" ]] && ! th_on && grep -q "запуск подтвержден" "$ST/out"' "check: отметка не меняется, таймер не включается"
+rm -f "$mark"; BMODE=check bundle th4b d $((NOW+303)) 'echo "# th4" >> ops/echo-ctl'
+ctl sysupdate-check
+chk '[[ $rc == 0 && ! -e $mark ]] && ! th_on && grep -q "будет включен однократно: echo-token-health.timer" "$ST/out"' "check без отметки: только план, отметки и включения нет"
+# запуск с отметкой откачен (сбой после шага 4): отметка остается, но коммит не применен, поэтому следующий запуск включает заново
+rm -f "$mark"; th_off
+bundle thrb e $((NOW+304)) "sed -i 's/^log \"Готово\\./exit 9; log \"Готово./' ops/root-apply.sh"
+ctl sysupdate-apply
+chk '[[ $rc != 0 ]] && grep -q "ОТКАТ выполнен, сервер в прежнем состоянии" "$ST/out" && ! th_on && [[ "$(cat $mark)" == "pending=$(cc e)" && "$(last_applied)" == "$(cc c)" ]]' "откат после включения: таймер выключен как был, отметка pending осталась, коммит не применен"
+bundle thok f $((NOW+305)) 'echo "# th5" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 ]] && th_on && [[ "$(cat $mark)" == "pending=$(cc f)" ]] && grep -q "однократное включение автоматикой" "$ST/out"' "после отката pending не подтверждена: таймер включен заново"
+bundle thok2 9 $((NOW+306)) 'echo "# th6" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on' "после успешного применения отметка done"
+# повреждение отметки: автоматика ничего не включает и не переписывает
+th_off; echo мусор > "$mark"
+bundle th6 8 $((NOW+307)) 'echo "# th7" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && "$(cat $mark)" == мусор ]] && ! th_on && grep -q "повреждена: echo-token-health.timer не трогаю" "$ST/out"' "поврежденная отметка: таймер не включается, файл не переписан"
+echo 'pending=zzz' > "$mark"
+bundle th6b 7 $((NOW+308)) 'echo "# th8" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && "$(cat $mark)" == pending=zzz ]] && ! th_on' "pending с неверным коммитом считается поврежденной отметкой"
+cp /etc/passwd "$S/passwd.keep"; rm -f "$mark"; ln -s /etc/passwd "$mark"
+bundle th7 6 $((NOW+309)) 'echo "# th9" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && -L $mark ]] && ! th_on && cmp -s /etc/passwd "$S/passwd.keep" && grep -q "не обычный файл" "$ST/out"' "отметка-симлинк: таймер не включается, цель не тронута"
+rm -f "$mark"
+# ручной запуск (владелец): --enable-token-health включает и пишет done; без флага ничего не включает и отметку не создает; подтверждает pending
+th_off
+rc=0; bash "$man/ops/root-apply.sh" --enable-token-health > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on' "ручной --enable-token-health: таймер включен, отметка done"
+th_off; rm -f "$mark"
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && ! -e $mark ]] && ! th_on && grep -q "установлен, но не включен" "$ST/out"' "ручной запуск без флага и без отметки: не включает, отметку не создает"
+printf 'pending=%s\n' "$(last_applied)" > "$mark"
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && ! th_on' "ручной запуск подтверждает pending примененного коммита, таймер не трогает"
+printf 'pending=%s\n' "$(cc 5)" > "$mark"
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(cat $mark)" == "pending=$(cc 5)" ]] && ! th_on' "ручной запуск чужую pending не подтверждает и не включает"
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

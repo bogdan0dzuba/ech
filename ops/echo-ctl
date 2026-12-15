@@ -14,6 +14,7 @@
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off)
+#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus и строку «итог:» со счетчиками (Issue #511); коды 0, 1, 2 (еще идет), 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -404,6 +405,36 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
   else rm -f -- "$PUB_TMP"; die "publisher.env появился во время записи, не перезаписан"; fi
 }
 
+TH_UNIT=echo-token-health.service
+TH_WAIT=600   # меньше ожидания чужих команд на блокировке echo-ctl (900 с)
+token_health_run() {  # token_health_run: разовый запуск службы проверки токенов и ожидание итога; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
+  local rc=0 cond res st inv sum
+  # Условия службы (ConditionPathExists) systemd проверяет молча: без них запуск «успешен» и ничего не делает, поэтому сначала свои проверки с понятным отказом.
+  [[ -f $FLAG && ! -L $FLAG ]] || { log "token-health-run: службе API не разрешен запуск (нет $FLAG): проверка не запущена"; return 3; }
+  [[ -d $ROOT/current/api ]] || { log "token-health-run: нет текущего релиза ($ROOT/current/api): проверка не запущена"; return 3; }
+  [[ -f /etc/systemd/system/$TH_UNIT ]] || { log "token-health-run: нет unit-файла $TH_UNIT (его ставит root-apply.sh)"; return 3; }
+  # Блокирующий запуск: итог относится именно к этому запуску, а не к прошлому (с --no-block Result показывал бы прежний прогон).
+  # Предел ожидания обрывает только сам systemctl; служба в systemd продолжает работу и по таймауту.
+  timeout --kill-after=10 "$TH_WAIT" systemctl start "$TH_UNIT" >/dev/null 2>&1 || rc=$?
+  if (( rc == 124 || rc == 137 )); then log "token-health-run: проверка еще идет (ждали ${TH_WAIT} с); итог смотрите в «server-verify» (таймеры) или повторите команду позже"; return 2; fi
+  cond=$(systemctl show -p ConditionResult --value "$TH_UNIT" 2>/dev/null || true)
+  res=$(systemctl show -p Result --value "$TH_UNIT" 2>/dev/null || true)
+  st=$(systemctl show -p ExecMainStatus --value "$TH_UNIT" 2>/dev/null || true)
+  [[ "$cond" =~ ^(yes|no)$ ]] || cond=неизвестно
+  [[ "$res" =~ ^[a-z-]{1,40}$ ]] || res=неизвестно
+  [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
+  if [[ "$cond" == no ]]; then log "token-health-run: условие службы не выполнено, она не запускалась (Result=$res)"; return 3; fi
+  log "token-health-run: Result=$res ExecMainStatus=$st"
+  # В публичный журнал Actions идет только строка со счетчиками из журнала службы этого запуска (имена клиентов и тексты ошибок не передаются).
+  inv=$(systemctl show -p InvocationID --value "$TH_UNIT" 2>/dev/null || true)
+  if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then
+    sum=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null | grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' | tail -n 1 || true)
+    if [[ -n "$sum" ]]; then log "token-health-run: $sum"; else log "token-health-run: строки «итог:» в журнале службы нет"; fi
+  fi
+  [[ "$res" == success && "$st" == 0 ]] || return 1
+  return 0
+}
+
 blog_export() {  # blog_export: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
@@ -586,6 +617,12 @@ case "$cmd" in
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
+  token-health-run)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE   # обрыв SSH не должен убить команду до итога
+    rc=0; token_health_run || rc=$?
+    log "token-health-run: код выхода $rc (0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен)"
+    exit "$rc" ;;
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
@@ -672,5 +709,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | sync-env | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

@@ -303,7 +303,7 @@ function GscRow({ s }: { s: GscSite }) {
       <b>{label.title}</b> {s.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>} {s.suggested && sameDomain}
       <div className="sub">{label.kind}</div>
       {!s.verified && <div className="sub">Выбрать нельзя, пока в Search Console не подтверждены права на сайт.</div>}
-      {s.verified && !s.suggested && <div className="sub">Другой домен, к вашему сайту не относится: выбрать нельзя.</div>}
+      {s.verified && s.suggested === false && <div className="sub">Другой домен, к вашему сайту не относится: выбрать нельзя.</div>}
     </>
   );
 }
@@ -432,7 +432,7 @@ export function GoogleStep({ onNext, onBack, discover }: { onNext: () => void; o
             id={(x) => x.site_url}
             value={gscValue}
             onPick={setGscPick}
-            disabledFor={(x) => !x.verified || !x.suggested}
+            disabledFor={(x) => !x.verified || x.suggested === false}
             render={(x) => <GscRow s={x} />}
             saved={savedGsc}
             savedLabel={(v) => gscLabel(v).title}

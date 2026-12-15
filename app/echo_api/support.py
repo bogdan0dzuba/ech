@@ -22,8 +22,8 @@ ADMIN_ROLES = ("admin", "super_admin")
 # Разрешенные GET клиентского кабинета (новый маршрут добавляется сюда осознанно).
 # Подключения (кроме статуса доступа WordPress без пароля), способы входа, Telegram и маршруты Вебмастера
 # (код подтверждения, токены клиента) не входят;
-# /api/site/health отдает только состояние и числа, без кодов и токенов.
-ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/brief", "/api/articles",
+# /api/site/health и /api/site/plan отдают только состояние, числа и найденное на сайте, без кодов и токенов.
+ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/plan", "/api/brief", "/api/articles",
                "/api/connections/wordpress")  # статус доступа WordPress без пароля (решение 76)
 # Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
 DENIED_GET = ("/api/me/deletion-request",)

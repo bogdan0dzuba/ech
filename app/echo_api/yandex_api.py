@@ -494,13 +494,17 @@ class YandexApi:
         return {"searchable_pages": _count(data.get("searchable_pages_count")),
                 "excluded_pages": _count(data.get("excluded_pages_count"))}
 
-    def webmaster_in_search_urls(self, token, host_id):
+    def webmaster_in_search_urls(self, token, host_id, check=None):
         """GET .../search-urls/in-search/samples/ постранично (offset, limit). НЕ входит в реестр интеграций: путь и
         формат ({"count": N, "samples": [{"url": ...}]}) по памяти о справочнике и требуют сверки (вопрос в PR).
         Возвращает {"urls", "total", "complete"}: complete только если число адресов в ответах дошло до общего числа
-        (Яндекс отдает выборку: иначе отсутствие адреса в списке ничего не доказывает)."""
+        (Яндекс отдает выборку: иначе отсутствие адреса в списке ничего не доказывает).
+        check: функция без аргументов, вызывается перед каждой страницей; она сама бросает исключение, когда время
+        клиента вышло (collect_budget.Budget.check, Issue #523): до 30 страниц по 20 с не должны пережить службу."""
         urls, seen, total, offset = [], set(), None, 0
         for _ in range(IN_SEARCH_MAX_PAGES):
+            if check is not None:
+                check()
             data = self._wm_get(token, host_id, "search-urls/in-search/samples/",
                                 {"offset": offset, "limit": IN_SEARCH_PAGE})
             samples = data.get("samples")

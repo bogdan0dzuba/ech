@@ -622,3 +622,77 @@ def test_period_window_is_pinned_to_28_days_with_3_day_gap():
     first, last = metrika_collect.period(datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
     assert first.isoformat() == "2026-11-15T00:00:00+03:00"
     assert last.isoformat() == "2026-12-12T23:59:59+03:00"
+
+
+# ---- Issue #523: предел времени на клиента (решение 119) ----------------------------------------------------------
+
+
+class SlowClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def slow_world(world, clock, seconds):
+    """Каждый запрос к Метрике «занимает» seconds по часам теста."""
+    real = world.request
+
+    def request(*a, **k):
+        clock.t += seconds
+        return real(*a, **k)
+
+    world.request = request
+
+
+def test_client_with_many_goals_stops_between_reports_at_the_limit_and_keeps_old_numbers(db, gw, world):
+    from echo_api import collect_budget as cb
+
+    cid = make_client(db)
+    world.add(111, "TOKEN-A", goals=range(1, 46), visits=100)  # 46 показателей: три отчета по 20
+    assert collect(gw, world, cid) == "ok"
+    good = row(db, cid)
+    keep = (dict(good.data), good.fetched_at)
+    world.calls.clear()
+    clock = SlowClock()
+    slow_world(world, clock, 100)
+    out = metrika_collect.collect_client(session_factory(), gw, world.api(), cid, cb.Budget(240, clock=clock))
+    assert out == "client_timeout"
+    after = row(db, cid)
+    assert (after.status, after.error) == ("error", "timeout") and (dict(after.data), after.fetched_at) == keep
+    assert len(world.calls) == 3  # счетчик, цели и один отчет; второй и третий отчеты не начаты
+    assert view(db, cid)["status"] == "error" and view(db, cid)["reason"] == "timeout"
+
+
+def test_run_gives_every_client_its_own_limit_and_keeps_going(db, gw, world, monkeypatch):
+    from echo_api import collect_budget as cb
+
+    a, b = make_client(db, 1, "TOKEN-A", 111), make_client(db, 2, "TOKEN-B", 222)
+    world.add(111, "TOKEN-A", goals=range(1, 46))
+    world.add(222, "TOKEN-B", goals=[1])
+    clock = SlowClock()
+    monkeypatch.setattr(metrika_collect, "Budget",
+                        lambda limit, hard_stop=None: cb.Budget(limit, hard_stop, clock=clock))
+    real = world.request
+
+    def request(method, url, headers, body=None):
+        if "TOKEN-A" in headers["Authorization"]:
+            clock.t += 100  # у первого клиента запросы медленные, у второго мгновенные
+        return real(method, url, headers, body)
+
+    world.request = request
+    counts = metrika_collect.run(session_factory(), gw, world.api())
+    assert counts["client_timeout"] == 1 and counts["ok"] == 1 and metrika_collect.failed(counts)
+    assert {row(db, a).error, row(db, b).error} == {"timeout", None}
+    assert row(db, b).status == "ok"
+
+
+def test_run_with_service_deadline_passed_starts_no_requests(db, gw, world):
+    import time
+
+    cid = make_client(db)
+    world.add(111, "TOKEN-A", goals=[1])
+    counts = metrika_collect.run(session_factory(), gw, world.api(), hard_stop=time.monotonic() - 1)
+    assert counts["client_timeout"] == 1 and world.calls == [] and metrika_collect.failed(counts)
+    assert row(db, cid).error == "timeout"  # у клиента виден сбой «не уложились», а не молчание

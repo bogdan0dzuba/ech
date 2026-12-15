@@ -63,7 +63,7 @@ OWN_ADDRESSES = frozenset({'159.194.252.11'})
 # будущие) запрещены всегда, даже если попадут в список блогов.
 OWN_ZONE = 'echo-ai.tech'
 # Сайты, которые Caddy на нашем сервере отдает как статику (ops/Caddyfile, блоки echo-ai.tech и www.echo-ai.tech).
-# Сверку со словарем Caddyfile держит тест test_site_probe.CaddyfileGuardTests: имя с reverse_proxy сюда не попадет.
+# Сверку с ops/Caddyfile держит тест app/tests/test_own_sites.py, CaddyfileGuardTests: имя с reverse_proxy сюда не попадет.
 OWN_STATIC_SITES = frozenset({'echo-ai.tech', 'www.echo-ai.tech'})
 
 
@@ -337,8 +337,9 @@ class Fetcher:
         return ips
 
     def own_allowed(self, host):
-        """Собственный адрес только с именем из списка и только при проверке сертификата (TLS подтверждает, что
-        отвечает сайт с этим именем). Порт уже проверен parse_url: 80 или 443."""
+        """Собственный адрес только с именем из списка и только при контексте с проверкой сертификата. Порт уже
+        проверен parse_url: на 443 TLS подтверждает, что отвечает сайт с этим именем; на 80 TLS нет, там Caddy
+        публичного адреса отдает только переадресации на https, а переход проверяется заново (решение 100)."""
         context = self.context
         if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
             return False

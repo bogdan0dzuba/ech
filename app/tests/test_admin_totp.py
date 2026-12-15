@@ -145,6 +145,9 @@ def test_me_reports_mfa_state(owner, gw):
     second = new_session(gw)
     assert second.get("/api/me").json()["admin_mfa"] == "verify"
     assert client_user(gw).get("/api/me").json()["admin_mfa"] is None
+    # до ввода кода список проектов (названия и адреса сайтов) не отдается, после кода отдается (Issue #436)
+    assert second.get("/api/me").json()["projects"] == []
+    assert len(owner.get("/api/me").json()["projects"]) == 1
 
 
 def test_client_and_anonymous_cannot_use_totp(web, gw, db):

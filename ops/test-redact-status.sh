@@ -54,4 +54,12 @@ grep -q 'fakescope' <<< "$out6" && fail "ECHO_GOOGLE_SCOPES: посторонн�
 grep -qxF 'ECHO_GOOGLE_SCOPES: gsc' <<< "$out6" || fail "ECHO_GOOGLE_SCOPES с пробелами и кавычками потерян"
 grep -qxF 'ECHO_GOOGLE_SCOPES: не задан' <<< "$out6" || fail "ECHO_GOOGLE_SCOPES: «не задан» потерян"
 [[ $(grep -cxF 'ECHO_GOOGLE_SCOPES: задан' <<< "$out6") -eq 3 ]] || fail "ECHO_GOOGLE_SCOPES: ожидалось 3 строки «задан»"
+# ECHO_ADMIN_INVITE_MAIL (не секрет, Issue 469): on и off проходят как есть, любое другое значение -> «задан»
+in7=$'== несекретные настройки (значения)\nECHO_ADMIN_INVITE_MAIL=on\n ECHO_ADMIN_INVITE_MAIL = "off"\nECHO_ADMIN_INVITE_MAIL=fakemail21\n== несекретные настройки (режим)\nECHO_ADMIN_INVITE_MAIL: on\nECHO_ADMIN_INVITE_MAIL: не задан\nECHO_ADMIN_INVITE_MAIL: fakemail22\n'
+out7=$("$here/redact-status.sh" <<< "$in7")
+grep -q 'fakemail' <<< "$out7" && fail "ECHO_ADMIN_INVITE_MAIL: постороннее значение прошло"
+[[ $(grep -cxF 'ECHO_ADMIN_INVITE_MAIL: on' <<< "$out7") -eq 2 ]] || fail "ECHO_ADMIN_INVITE_MAIL: on потерян"
+grep -qxF 'ECHO_ADMIN_INVITE_MAIL: off' <<< "$out7" || fail "ECHO_ADMIN_INVITE_MAIL с пробелами и кавычками потерян"
+grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out7" || fail "ECHO_ADMIN_INVITE_MAIL: «не задан» потерян"
+[[ $(grep -cxF 'ECHO_ADMIN_INVITE_MAIL: задан' <<< "$out7") -eq 2 ]] || fail "ECHO_ADMIN_INVITE_MAIL: ожидалось 2 строки «задан»"
 echo "redact-status: все проверки прошли"

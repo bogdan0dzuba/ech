@@ -107,6 +107,9 @@ import {
   type NotifyKind,
   type NotifyOverview,
   type NotifyPurpose,
+  type Project,
+  type ProjectInput,
+  type ProjectList,
   type Ga4Property,
   type GoogleCapabilities,
   type GoogleDiscoverResponse,
@@ -124,7 +127,8 @@ import {
   type TotpState,
   type TotpVerifyResult,
 } from "./types";
-import { emitUnauthorized } from "./events";
+import { emitProjectLost, emitUnauthorized } from "./events";
+import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
@@ -147,6 +151,32 @@ export function isGoogleUrl(u: string): boolean {
 }
 
 /** Приводит ответ /api/me к типу Me: принимает форму PR 82 (роли сверху) и PR 77 (роли внутри user и client). */
+export function normalizeProject(raw: unknown): Project | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || r.id === "" || typeof r.name !== "string") return null;
+  return {
+    id: r.id,
+    name: r.name,
+    slug: str(r.slug),
+    role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
+    site_url: strOrNull(r.site_url),
+    current: r.current === true,
+  };
+}
+
+function projectOrFail(raw: unknown): Project {
+  const p = normalizeProject(raw);
+  if (!p) throw new ApiRequestError("bad_response", 502);
+  return p;
+}
+
+export function normalizeProjectList(raw: unknown): ProjectList {
+  const r = asObj(raw);
+  const list = (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null);
+  return { projects: list, current: str(r.current), limit: typeof r.limit === "number" && r.limit > 0 ? Math.floor(r.limit) : 10 };
+}
+
 export function normalizeMe(raw: unknown): Me {
   const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   // Нет клиента: пространство не создано, выдумывать пустого клиента нельзя.
@@ -164,6 +194,8 @@ export function normalizeMe(raw: unknown): Me {
   return {
     user: user as Me["user"],
     client: client as Me["client"],
+    // Нет списка (старый сервер) или режим «поддержка»: один проект, переключатель не показывается.
+    projects: (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null),
     platform_role: (r.platform_role ?? userRole ?? "client") as Me["platform_role"],
     // Нет данных о роли = не владелец: лишних кнопок не показываем, решает все равно сервер.
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
@@ -1004,11 +1036,16 @@ export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean } = {}): Promise<T | null> {
     let res: Response;
+    const project = activeProject();
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
         credentials: "include",
-        headers: body === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(project && !path.startsWith("/auth/") ? { [PROJECT_HEADER]: project } : {}),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
@@ -1027,6 +1064,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (res.status === 404 && code === "project_not_found" && project) {
+        // проект вкладки больше не доступен человеку: забываем его, кабинет перечитает /api/me и покажет доступный
+        if (activeProject() === project) setActiveProject(null);
+        emitProjectLost();
+      }
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
@@ -1037,11 +1079,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
   async function raw(method: string, path: string, file?: Blob): Promise<Response> {
     let res: Response;
+    const project = activeProject();
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
         credentials: "include",
-        headers: file === undefined ? { Accept: "application/json, text/csv" } : { Accept: "application/json", "Content-Type": "text/csv" },
+        headers: {
+          ...(file === undefined ? { Accept: "application/json, text/csv" } : { Accept: "application/json", "Content-Type": "text/csv" }),
+          ...(project ? { [PROJECT_HEADER]: project } : {}),
+        },
         body: file,
       });
     } catch {
@@ -1094,6 +1140,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
       return raw ? normalizeMe(raw) : null;
     },
+    listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
+    createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
+    selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
+    renameProject: async (id: string, name: string) => projectOrFail(await must<unknown>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name })),
     logout: async () => {
       await call("POST", "/auth/logout");
     },
@@ -1177,7 +1227,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditPdf: async (id: string) => {
       let res: Response;
       try {
-        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, { credentials: "include" });
+        const project = activeProject();
+        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
+          credentials: "include",
+          headers: project ? { [PROJECT_HEADER]: project } : {},
+        });
       } catch {
         throw new ApiRequestError("network", 0);
       }

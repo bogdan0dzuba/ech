@@ -29,6 +29,17 @@ sed -e "s#^CONF=.*#CONF=$T/backup.env#" -e "s#^DIR=.*#DIR=$T/dir#" -e "s#^CLIENT
     -e "s#^LIVE_DB=.*#LIVE_DB=$LIVE#" -e "s#^DRILL_DB=.*#DRILL_DB=$DRILL#" "$here/echo-backup" > "$T/eb"
 chmod +x "$T/eb"
 eb() { "$T/eb" "$@" 2>"$T/err"; }
+newest_manifest() { ls -1 "$T/remote/sets"/set-*.manifest | tail -n1; }
+# Манифест новейшего комплекта пересчитан по объектам в хранилище, как сделал бы тот, у кого есть доступ к хранилищу (sync=1: еще и запись сервера last-ok)
+reseal() {
+  local sync=$1 m db fl h
+  m=$(newest_manifest); db="$T/remote/db/$(sed -n 's/^db=//p' "$m")"; fl="$T/remote/files/$(sed -n 's/^files=//p' "$m")"
+  sed -i -e "s/^db_bytes=.*/db_bytes=$(stat -c %s "$db")/" -e "s/^db_sha256=.*/db_sha256=$(sha256sum "$db" | cut -d' ' -f1)/" \
+         -e "s/^files_bytes=.*/files_bytes=$(stat -c %s "$fl")/" -e "s/^files_sha256=.*/files_sha256=$(sha256sum "$fl" | cut -d' ' -f1)/" "$m"
+  h=$(sha256sum "$m" | cut -d' ' -f1)
+  printf '%s  %s\n' "$h" "$(basename "$m")" > "$m.sha256"
+  if [[ $sync == 1 ]]; then sed -i -e "s/manifest_sha256=.*/manifest_sha256=$h/" -e "s/db_sha256=[0-9a-f]*/db_sha256=$(sha256sum "$db" | cut -d' ' -f1)/" "$T/dir/last-ok"; fi
+}
 runuser -u postgres -- dropdb --if-exists "$LIVE"; runuser -u postgres -- dropdb --if-exists "$DRILL"
 runuser -u postgres -- createdb "$LIVE"
 pgd "$LIVE" "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g; CREATE SCHEMA finance; CREATE TABLE finance.fin_x(id int, amount bigint); INSERT INTO finance.fin_x VALUES (1,100),(2,200);" >/dev/null
@@ -98,10 +109,14 @@ fl=$(ls -1 "$T/remote/files"/*.tar.age | tail -n1); cp "$fl" "$T/fl.saved"; cp "
 mkdir -p "$T/other/x"; echo y > "$T/other/x/f"
 tar -cf - -C "$T/other" x | age -r "$rec" -r "$(age-keygen -y "$T/etc/backup-verify.key")" -o "$fl"
 printf '%s  %s\n' "$(sha256sum "$fl" | cut -d' ' -f1)" "$(basename "$fl")" > "$fl.sha256"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "подмененный архив файлов принят"
+grep -q 'не совпала с манифестом' "$T/err" || fail "подмену файлов без манифеста не заметили"
+m=$(newest_manifest); cp "$m" "$T/m.saved"; cp "$m.sha256" "$T/m.sha.saved"; cp "$T/dir/last-ok" "$T/lastok.saved"
+reseal 1   # манифест и запись сервера пересчитаны: остается проверка содержимого архива
 rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "архив файлов без clients принят"
 grep -q 'нет каталога clients' "$T/err" || fail "нет сообщения про отсутствие clients"
 [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill осталась после сбоя проверки файлов"
-cp "$T/fl.saved" "$fl"; cp "$T/fl.sha.saved" "$fl.sha256"
+cp "$T/fl.saved" "$fl"; cp "$T/fl.sha.saved" "$fl.sha256"; cp "$T/m.saved" "$m"; cp "$T/m.sha.saved" "$m.sha256"; cp "$T/lastok.saved" "$T/dir/last-ok"
 
 # 5в. подмена копии в хранилище вместе с ее sha256 (старая валидная копия под именем новой): запись сервера не совпадает
 cp "$new" "$T/new.saved"; cp "$new.sha256" "$T/new.sha.saved"
@@ -109,8 +124,12 @@ prev=$(ls -1 "$T/remote/db"/*.dump.age | head -n1)
 [[ "$prev" != "$new" ]] || fail "нет второй копии для подмены"
 cp "$prev" "$new"; printf '%s  %s\n' "$(sha256sum "$new" | cut -d' ' -f1)" "$(basename "$new")" > "$new.sha256"
 rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "подмененная копия принята"
+grep -q 'не совпала с манифестом' "$T/err" || fail "подмену копии при прежнем манифесте не заметили"
+m=$(newest_manifest); cp "$m" "$T/m.saved"; cp "$m.sha256" "$T/m.sha.saved"
+reseal 0   # хранилище подменено целиком вместе с манифестом: остается запись сервера
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "подмена копии вместе с манифестом принята"
 grep -q 'записью сервера' "$T/err" || fail "нет сообщения о несовпадении с записью сервера"
-cp "$T/new.saved" "$new"; cp "$T/new.sha.saved" "$new.sha256"
+cp "$T/new.saved" "$new"; cp "$T/new.sha.saved" "$new.sha256"; cp "$T/m.saved" "$m"; cp "$T/m.sha.saved" "$m.sha256"
 
 # 6. остаток прежней базы drill удаляется, поврежденная копия и старая копия отвергаются
 runuser -u postgres -- createdb "$DRILL"
@@ -120,11 +139,20 @@ cp "$new" "$T/new.saved"; cp "$new.sha256" "$T/new.sha.saved"
 printf 'x' >> "$new"
 rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "поврежденная копия принята"
 cp "$T/new.saved" "$new"
-oldname="$T/remote/db/db-20200101T000000Z.dump.age"
-mv "$new" "$oldname"; mv "$new.sha256" "$oldname.sha256"; rm -f "$old" "$old.sha256"
-rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "копия старше 36 ч принята"
+# комплект старше 36 ч: единственный манифест с давней меткой
+mkdir "$T/sets.keep"; mv "$T/remote/sets"/* "$T/sets.keep/"
+m=$(ls -1 "$T/sets.keep"/set-*.manifest | tail -n1)
+sed -e 's/20[0-9]\{6\}T[0-9]\{6\}Z/20200101T000000Z/g' "$m" > "$T/remote/sets/set-20200101T000000Z.manifest"
+cp "$new" "$T/remote/db/db-20200101T000000Z.dump.age"; cp "$(ls -1 "$T/remote/files"/*.tar.age | tail -n1)" "$T/remote/files/files-20200101T000000Z.tar.age"
+printf '%s  %s\n' "$(sha256sum "$T/remote/sets/set-20200101T000000Z.manifest" | cut -d' ' -f1)" set-20200101T000000Z.manifest > "$T/remote/sets/set-20200101T000000Z.manifest.sha256"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "комплект старше 36 ч принят"
 grep -q 'старше' "$T/err" || fail "нет сообщения про возраст"
-mv "$oldname" "$new"; mv "$oldname.sha256" "$new.sha256"
+rm -rf "$T/remote/sets"/* "$T/remote/db/db-20200101T000000Z.dump.age" "$T/remote/files/files-20200101T000000Z.tar.age"; mv "$T/sets.keep"/* "$T/remote/sets/"; rmdir "$T/sets.keep"
+# копия до введения манифеста: комплектом не считается
+mv "$T/remote/sets" "$T/sets.away"; mkdir "$T/remote/sets"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "копия без манифеста принята"
+grep -q 'нет манифестов' "$T/err" || fail "нет сообщения про отсутствие манифестов"
+rmdir "$T/remote/sets"; mv "$T/sets.away" "$T/remote/sets"
 
 # 7. ключ проверки: симлинк, права, чужой ключ
 mv "$T/etc/backup-verify.key" "$T/etc/real.key"; ln -s "$T/etc/real.key" "$T/etc/backup-verify.key"

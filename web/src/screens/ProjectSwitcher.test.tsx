@@ -41,7 +41,7 @@ async function show(api: Partial<Api>) {
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("button", { name: /Сменить проект/ });
+  await screen.findByRole("button", { name: /Сменить сайт/ });
 }
 
 beforeEach(() => {
@@ -67,13 +67,13 @@ describe("переключатель проектов", () => {
       }),
     };
     await show(api);
-    await userEvent.click(screen.getByRole("button", { name: /Сменить проект/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     expect(screen.getByRole("menuitemradio", { name: /Echo AI/ }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText(/Чужой проект/)).toBeTruthy();
     expect(screen.getByText(/вы участник/)).toBeTruthy();
     await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
     await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Проект: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
     expect(activeProject()).toBe("p2");
     expect(api.me).toHaveBeenCalledTimes(2);
   });
@@ -89,13 +89,13 @@ describe("переключатель проектов", () => {
       }),
     };
     await show(api);
-    await userEvent.click(screen.getByRole("button", { name: /Сменить проект/ }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Новый проект" }));
-    await userEvent.type(screen.getByLabelText("Название проекта"), "  Лида ");
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "  Лида ");
     await userEvent.type(screen.getByLabelText(/Адрес сайта/), "lida-ai.ru");
     await userEvent.click(screen.getByRole("button", { name: "Создать" }));
     await waitFor(() => expect(api.createProject).toHaveBeenCalledWith({ name: "Лида", site_url: "lida-ai.ru" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Проект: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
     expect(activeProject()).toBe("p2");
   });
 
@@ -105,19 +105,19 @@ describe("переключатель проектов", () => {
       createProject: vi.fn().mockRejectedValue(new ApiRequestError("project_limit", 409)),
     };
     await show(api);
-    await userEvent.click(screen.getByRole("button", { name: /Сменить проект/ }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Новый проект" }));
-    await userEvent.type(screen.getByLabelText("Название проекта"), "Еще один");
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Еще один");
     await userEvent.click(screen.getByRole("button", { name: "Создать" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Достигнут предел проектов");
-    expect((screen.getByLabelText("Название проекта") as HTMLInputElement).value).toBe("Еще один");
+    expect((await screen.findByRole("alert")).textContent).toContain("Достигнут предел сайтов");
+    expect((screen.getByLabelText("Название сайта или компании") as HTMLInputElement).value).toBe("Еще один");
     expect(activeProject()).toBe("p1");
   });
 
   it("пустое название не отправляется", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [own])) });
-    await userEvent.click(screen.getByRole("button", { name: /Сменить проект/ }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Новый проект" }));
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Добавить сайт" }));
     expect((screen.getByRole("button", { name: "Создать" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -134,14 +134,14 @@ describe("переключатель проектов", () => {
       </ApiProvider>,
     );
     expect(await screen.findByText("Лида")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Сменить проект/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Сменить сайт/ })).toBeNull();
     expect(activeProject()).toBeNull();
   });
 
   it("старый ответ без списка проектов: один проект, переключатель все равно работает как карточка", async () => {
     const old = meOf(own, [], { projects: undefined });
     await show({ me: vi.fn().mockResolvedValue(old) });
-    await userEvent.click(screen.getByRole("button", { name: /Сменить проект/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
   });
 });

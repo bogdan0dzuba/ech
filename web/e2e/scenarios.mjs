@@ -641,7 +641,7 @@ export const scenarios = {
   },
 
   async projects({ page, check, go, noOverflow, noYo, shot, start }) {
-    // Несколько проектов в одном аккаунте (решение 98): создать, переключиться и вернуться
+    // Несколько проектов в одном аккаунте (решение 100): создать, переключиться и вернуться
     await start("connected", "/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();
@@ -649,21 +649,21 @@ export const scenarios = {
     const open = async () => {
       if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
       const scope = isMobile ? page.getByRole("dialog") : page.locator(".side");
-      await scope.getByRole("button", { name: /Сменить проект/ }).click();
+      await scope.getByRole("button", { name: /Сменить сайт/ }).click();
       return scope;
     };
     let scope = await open();
-    check((await scope.getByRole("button", { name: /Сменить проект/ }).innerText()).includes("ВентПром"), "текущий проект в карточке");
-    await page.getByRole("menuitem", { name: "Новый проект" }).click();
-    await page.getByLabel("Название проекта").fill("Лида");
+    check((await scope.getByRole("button", { name: /Сменить сайт/ }).innerText()).includes("ВентПром"), "текущий проект в карточке");
+    await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
+    await page.getByLabel("Название сайта или компании").fill("Лида");
     await page.getByLabel(/Адрес сайта/).fill("lida-ai.ru");
     await noOverflow("форма нового проекта");
     await shot("14-new-project");
     await page.getByRole("button", { name: "Создать" }).click();
     if (isMobile) await page.getByRole("dialog").waitFor({ state: "detached" });
-    else await page.locator(".side").getByRole("button", { name: /Проект: Лида/ }).waitFor(); // форма закрылась, проект выбран
+    else await page.locator(".side").getByRole("button", { name: /Сайт: Лида/ }).waitFor(); // форма закрылась, проект выбран
     scope = await open();
-    check((await scope.getByRole("button", { name: /Проект: Лида/ }).innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
+    check((await scope.getByRole("button", { name: /Сайт: Лида/ }).innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
     check((await page.getByRole("menuitemradio").count()) === 2, "в списке два проекта");
     await noOverflow("список проектов");
     await shot("15-project-switcher");
@@ -673,7 +673,7 @@ export const scenarios = {
       await page.getByRole("button", { name: "Открыть меню" }).click();
     }
     scope = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await scope.getByRole("button", { name: /Проект: ВентПром/ }).waitFor();
+    await scope.getByRole("button", { name: /Сайт: ВентПром/ }).waitFor();
     await noOverflow("после переключения");
     await noYo("переключатель проектов");
   },

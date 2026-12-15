@@ -5,7 +5,7 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Project } from "../api/types";
 
-/** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 98). */
+/** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 100). */
 export function ProjectSwitcher() {
   const me = useMe();
   const { switchProject, addProject } = useSession();
@@ -100,7 +100,7 @@ export function ProjectSwitcher() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
-        aria-label={`Проект: ${me.client.name}. Сменить проект`}
+        aria-label={`Сайт: ${me.client.name}. Сменить сайт`}
         onClick={() => setOpen((v) => !v)}
       >
         <b>{me.client.name}</b>
@@ -108,7 +108,7 @@ export function ProjectSwitcher() {
         <span className="proj-caret" aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="pop proj-pop" id={popId} role="menu" aria-label="Проекты">
+        <div className="pop proj-pop" id={popId} role="menu" aria-label="Сайты">
           {projects.map((p) => (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === me.client.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>
               <span className="proj-name">
@@ -122,11 +122,11 @@ export function ProjectSwitcher() {
           {adding ? (
             <form className="proj-form" onSubmit={(e) => void create(e)}>
               <label>
-                Название проекта
+                Название сайта или компании
                 <input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} required autoFocus autoComplete="off" />
               </label>
               <label>
-                Адрес сайта (можно позже)
+                Адрес сайта (можно указать позже)
                 <input value={site} onChange={(e) => setSite(e.target.value)} maxLength={300} placeholder="example.ru" autoComplete="off" inputMode="url" />
               </label>
               {error && <div className="err" role="alert">{error}</div>}
@@ -141,7 +141,7 @@ export function ProjectSwitcher() {
             </form>
           ) : (
             <button type="button" role="menuitem" className="it" onClick={() => setAdding(true)}>
-              Новый проект
+              Добавить сайт
             </button>
           )}
         </div>

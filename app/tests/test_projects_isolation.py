@@ -1,4 +1,4 @@
-"""Изоляция проектов одного аккаунта и чужих аккаунтов (Issue #436, решение 98): чужой проект недоступен ни в одном
+"""Изоляция проектов одного аккаунта и чужих аккаунтов (Issue #436, решение 100): чужой проект недоступен ни в одном
 маршруте кабинета. Три проекта: два у Ивана (P1, P2), один у Петра (P3). В каждом свои данные с меткой."""
 import hashlib
 import uuid
@@ -74,7 +74,7 @@ def test_every_cabinet_route_resolves_the_project_in_one_place():
         if api_routes.current in calls or api_routes.account in calls:
             assert path not in NO_PROJECT, path + ": маршрут выбирает проект, строка в NO_PROJECT лишняя"
             continue
-        assert path in NO_PROJECT, "%s %s не выбирает проект через current или account (решение 98)" % (methods, path)
+        assert path in NO_PROJECT, "%s %s не выбирает проект через current или account (решение 100)" % (methods, path)
     assert seen > 50
 
 
@@ -298,7 +298,7 @@ def test_two_tabs_do_not_cross_write(world, db):
 # --- каждая таблица с client_id учтена -------------------------------------------------------------------------
 
 # Таблица с client_id -> как проект отделен. Новая таблица с client_id без строки здесь роняет тест: ее маршрут или
-# фоновая задача обязаны фильтровать по клиенту, а вид отделения записывается явно (решение 98, как MERGE_RULES).
+# фоновая задача обязаны фильтровать по клиенту, а вид отделения записывается явно (решение 100, как MERGE_RULES).
 ROUTE = "кабинет: маршруты берут client_id из current (проверено в этом файле и по маршрутам)"
 ADMIN = "админка: список по всем клиентам, раздел и право проверяет require_section"
 WORKER = "фоновая задача (публикатор, сводки, проверки): работает по строкам, клиент в самой строке"
@@ -323,6 +323,6 @@ def test_every_table_with_client_id_is_classified():
 
 def test_client_tables_never_gain_a_project_pointer_on_the_user():
     """Выбор проекта не хранится на человеке и сессии: у них нет связи с client, поэтому слияние аккаунтов и удаление
-    клиента не задевают выбор (решение 98: заголовок и cookie, миграции нет)."""
+    клиента не задевают выбор (решение 100: заголовок и cookie, миграции нет)."""
     for name in ("app_user", "user_session"):
         assert not [fk for fk in Base.metadata.tables[name].foreign_keys if fk.column.table.name == "client"], name

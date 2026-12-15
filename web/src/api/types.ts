@@ -48,7 +48,7 @@ export interface Me {
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
   /**
-   * Проекты человека для переключателя (решение 98): у каждого своя роль, current отмечает проект этого запроса.
+   * Проекты человека для переключателя (решение 100): у каждого своя роль, current отмечает проект этого запроса.
    * Нет поля (старый ответ) или режим «поддержка»: один проект, переключателя нет.
    */
   projects?: Project[];

@@ -10,6 +10,7 @@
 """
 import logging
 import os
+import threading
 from typing import Callable, Optional
 
 from echo_api.telegram_publisher import OK, TelegramApi, TelegramError, normalize_chat_id, redact
@@ -53,3 +54,21 @@ def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False
     return True
+
+
+def send_async(text: str) -> None:
+    """Оповещение из потока, который нельзя задерживать (вход человека): сбой Telegram не ломает и не тормозит запрос.
+    Вызывать только после commit, когда событие уже зафиксировано."""
+    threading.Thread(target=send, args=(text,), name="echo-alert", daemon=True).start()
+
+
+# Оповещения о доступе админов (решение 110): в тексте нет логинов и адресов, только что произошло. Нужны, потому что
+# окно «Команды» 12 часов: украденная сессия суперадмина может выдать роль admin или вернуть вход, и владелец должен
+# узнать об этом сразу, а не из журнала.
+ADMIN_GRANTED_TEXT = ("Echo AI: суперадмин выдал роль админа (разделы Клиенты и Статьи). "
+                      "Вход суперадмина старше 10 минут: %s. "
+                      "Если это были не вы, откройте «Админка, Команда», снимите права и закройте свои сессии.")
+ADMIN_INVITE_USED_TEXT = ("Echo AI: человек вошел по приглашению и получил роль админа (разделы Клиенты и Статьи). "
+                          "Если приглашение вы не создавали, откройте «Админка, Команда» и снимите права.")
+ADMIN_ENABLED_TEXT = ("Echo AI: суперадмин включил вход отключенному админу (разделов сверх умолчаний: %s). "
+                      "Вход суперадмина старше 10 минут: %s. Если это были не вы, отключите вход в «Админка, Команда».")

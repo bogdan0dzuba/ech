@@ -12,14 +12,14 @@
 """
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, admin_invite_mail, mail, mfa
+from echo_api import access, admin_invite_mail, alerts, mail, mfa
 from echo_api import support as support_mod
 from echo_api.admin_routes import (
     FRESH_LOGIN,
@@ -66,6 +66,10 @@ def _fresh(admin: Admin):
 
 def _strict_fresh(admin: Admin):
     return _iso(fresh_until(admin.session, FRESH_LOGIN))
+
+
+def _yes_no(value: bool) -> str:
+    return "да" if value else "нет"
 
 
 def require_strict(admin: Admin) -> None:
@@ -136,7 +140,7 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
 
 
 @router.post("/admins")
-def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_team_fresh),
+def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: Admin = Depends(require_team_fresh),
               db: Session = Depends(get_db), sender=Depends(admin_invite_mail.get_invite_mailer),
               settings: Settings = Depends(get_settings)):
     """Есть такой человек: роль admin сразу. Нет: приглашение на 7 дней, роль при первом входе."""
@@ -161,6 +165,8 @@ def add_admin(body: LoginIn, response: Response, admin: Admin = Depends(require_
         access.set_sections(db, user, access.ADMIN_DEFAULT, admin.user)
         access.audit(db, admin.user, "admin.grant", user.id, sections=sorted(access.ADMIN_DEFAULT))
         db.commit()
+        stale = fresh_until(admin.session, FRESH_LOGIN) is None
+        tasks.add_task(alerts.send, alerts.ADMIN_GRANTED_TEXT % _yes_no(stale))
         return {"result": "granted", "item": _admin_view(db, user, admin.user)}
     old = db.scalar(select(AccessGrant).where(AccessGrant.kind == "admin_invite", AccessGrant.identity == identity)
                     .with_for_update())
@@ -223,7 +229,7 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     return None
 
 
-def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db: Session):
+def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db: Session, tasks: BackgroundTasks):
     """Отключить или включить вход админа (Issue #196). Роль и доступы остаются, сессии при отключении закрываются."""
     uid = _uuid(user_id)
     if uid == admin.user.id:
@@ -237,7 +243,8 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
         return _error(response, "not_admin", 409)
     if off == (user.disabled_at is not None):
         return _error(response, "already_disabled" if off else "not_disabled", 409)
-    if not off and set(access.sections_of(db, user)) & access.SENSITIVE_SECTIONS:
+    extra = set(access.sections_of(db, user)) & access.SENSITIVE_SECTIONS
+    if not off and extra:
         require_strict(admin)  # вход возвращает уже выданные деньги и ключи: окно 10 минут (решение 110)
     user.disabled_at = now() if off else None
     if off:
@@ -245,20 +252,23 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount if off else 0
     access.audit(db, admin.user, "admin.disable" if off else "admin.enable", uid, sessions_ended=ended)
     db.commit()
+    if not off:
+        stale = fresh_until(admin.session, FRESH_LOGIN) is None
+        tasks.add_task(alerts.send, alerts.ADMIN_ENABLED_TEXT % (len(extra), _yes_no(stale)))
     return _admin_view(db, user, admin.user)
 
 
 @router.post("/admins/{user_id}/disable")
-def disable_admin(user_id: str, response: Response, admin: Admin = Depends(require_team_fresh),
-                  db: Session = Depends(get_db)):
+def disable_admin(user_id: str, response: Response, tasks: BackgroundTasks,
+                  admin: Admin = Depends(require_team_fresh), db: Session = Depends(get_db)):
     """Отключить вход админа: все его сессии закрываются, войти он не сможет, пока вход не включат."""
-    return _set_disabled(user_id, True, response, admin, db)
+    return _set_disabled(user_id, True, response, admin, db, tasks)
 
 
 @router.post("/admins/{user_id}/enable")
-def enable_admin(user_id: str, response: Response, admin: Admin = Depends(require_team_fresh),
-                 db: Session = Depends(get_db)):
-    return _set_disabled(user_id, False, response, admin, db)
+def enable_admin(user_id: str, response: Response, tasks: BackgroundTasks,
+                 admin: Admin = Depends(require_team_fresh), db: Session = Depends(get_db)):
+    return _set_disabled(user_id, False, response, admin, db, tasks)
 
 
 @router.post("/admins/{user_id}/totp/reset")

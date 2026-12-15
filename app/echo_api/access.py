@@ -185,15 +185,17 @@ def audit(db: Session, actor: AppUser | None, action: str, object_id="", **detai
                             action=action, object_id=str(object_id), detail=detail))
 
 
-def apply_on_login(db: Session, user: AppUser, created: bool) -> None:
+def apply_on_login(db: Session, user: AppUser, created: bool) -> bool:
     """После входа (до commit): отметить использованный допуск и выдать роль admin по приглашению.
 
     Приглашение применяется и к уже существующему человеку: суперадмин мог пригласить его, пока тот входил впервые.
     Отключенный человек сюда не доходит (вход отказывает раньше). super_admin приглашение не понижает.
+    Возвращает True, если по приглашению выдана роль admin (вызывающий после commit оповещает владельца, решение 110).
     """
     keys = keys_for(user)
     if not keys:
-        return
+        return False
+    granted = False
     current = now()
     if created:
         for grant in db.scalars(select(AccessGrant).where(
@@ -205,6 +207,8 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> None:
             user.platform_role = "admin"
             set_sections(db, user, ADMIN_DEFAULT, None)
             audit(db, None, "admin.invite_used", user.id, invite_id=str(invite.id), sections=sorted(ADMIN_DEFAULT))
+            granted = True
+    return granted
 
 
 def sections_of(db: Session, user: AppUser) -> list[str]:

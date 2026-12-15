@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, admin_invite_mail, mail
+from echo_api import access, admin_invite_mail, alerts, mail
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
@@ -28,6 +28,15 @@ def invitation_mailbox(monkeypatch):
 
     monkeypatch.setattr(mail, "send", send)
     monkeypatch.setenv("ECHO_ADMIN_INVITE_MAIL", "on")  # выключатель по умолчанию выкл.: тесты включают явно
+    return sent
+
+
+@pytest.fixture(autouse=True)
+def owner_alerts(monkeypatch):
+    """Оповещения владельцу в Telegram (решение 110) собираются в список, настоящий Telegram не вызывается."""
+    sent = []
+    monkeypatch.setattr(alerts, "send", lambda text, *a, **k: sent.append(text) or True)
+    monkeypatch.setattr(alerts, "send_async", lambda text: sent.append(text))
     return sent
 
 
@@ -933,3 +942,59 @@ def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, mo
     assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200
     age(db, 11)
     assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200
+
+
+# ---- оповещения владельцу о доступе админов (решение 110) -----------------------------------------------------
+
+def test_alert_on_grant_to_existing_person_reports_session_age_without_logins(boss, db, gw, monkeypatch, owner_alerts):
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    assert owner_alerts == [alerts.ADMIN_GRANTED_TEXT % "нет"]
+    login_as(gw, "4004", "petr")
+    age(db, 11)
+    assert boss.post("/api/admin/admins", json={"login": "petr"}, headers=H).status_code == 200
+    assert owner_alerts[-1] == alerts.ADMIN_GRANTED_TEXT % "да" and len(owner_alerts) == 2
+    assert not any("olga" in t or "petr" in t for t in owner_alerts)
+
+
+def test_no_alert_when_nothing_changed_or_login_only_invited(boss, db, gw, monkeypatch, owner_alerts):
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    owner_alerts.clear()
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 409  # уже админ
+    assert boss.post("/api/admin/admins", json={"login": "ivan"}, headers=H).status_code == 409  # суперадмин
+    assert boss.post("/api/admin/admins", json={"login": "!!"}, headers=H).status_code == 400
+    assert boss.post("/api/admin/admins", json={"login": "new.person"}, headers=H).status_code == 201  # приглашение
+    age(db)
+    assert boss.post("/api/admin/admins", json={"login": "other"}, headers=H).status_code == 403
+    assert owner_alerts == []
+
+
+def test_alert_when_invited_person_logs_in_and_not_otherwise(boss, db, gw, owner_alerts):
+    boss.post("/api/admin/admins", json={"login": "petr.sidorov"}, headers=H)
+    assert owner_alerts == []  # создание приглашения: оповещения нет, срабатывает вход
+    login_as(gw, "5005", "stranger")  # чужой вход без приглашения
+    assert owner_alerts == []
+    _, resp = login_as(gw, "4004", "petr.sidorov")
+    assert errors(resp) is None
+    assert owner_alerts == [alerts.ADMIN_INVITE_USED_TEXT]
+    login_as(gw, "4004", "petr.sidorov")  # повторный вход
+    assert owner_alerts == [alerts.ADMIN_INVITE_USED_TEXT]
+
+
+def test_alert_on_enable_only_and_counts_sensitive_sections(boss, db, gw, monkeypatch, owner_alerts):
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance", "api"]}, headers=H)
+    owner_alerts.clear()
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200
+    assert owner_alerts == []  # отключение защитное: без оповещения
+    assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200
+    assert owner_alerts == [alerts.ADMIN_ENABLED_TEXT % (2, "нет")]
+    boss.post(f"/api/admin/admins/{oid}/disable", headers=H)
+    owner_alerts.clear()
+    age(db, 11)
+    assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 403  # отказ: оповещения нет
+    assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).json() == {"error": "reauth_required"}
+    assert owner_alerts == []

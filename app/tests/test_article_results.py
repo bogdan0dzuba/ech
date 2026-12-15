@@ -88,7 +88,7 @@ def test_spans_and_ready_days():
     assert s["after28"] == (date(2026, 11, 20), date(2026, 12, 17))
     assert s["before7"] == (date(2026, 11, 13), date(2026, 11, 19))
     assert s["before28"] == (date(2026, 10, 23), date(2026, 11, 19))
-    assert ar.ready_on(date(2026, 11, 26)) == date(2026, 11, 30)  # конец + 3 дня задержки + 1
+    assert ar.ready_on(date(2026, 11, 26)) == date(2026, 11, 29)  # конец + 3 дня задержки
 
 
 def test_page_pattern_is_anchored_and_escaped():
@@ -401,3 +401,32 @@ def test_webmaster_incomplete_listing_writes_no_article_state(web, db, gw):
     api.listing = {"urls": [WM_SITE + "/x"], "total": 5000, "complete": False}  # отсутствие адреса ничего не доказывает
     wm_collect(gw, api)
     assert rows(db, cid, "yandex_index") == {}
+
+
+def test_yandex_disconnect_hides_index_state_in_view(web, db, genv, ggw):  # noqa: F811
+    cid = world(web, db, ggw)
+    published(db, cid, "mid", date.today() - timedelta(days=20))
+    with session_factory()() as s:
+        ar.record_index(s, cid, "https:example.ru:443", "example.ru", {"https://example.ru/mid"}, key_of, now())
+    assert view(web)["items"][0]["indexing"]["state"] == "in_search"
+    db.execute(text("UPDATE connection SET status = 'revoked' WHERE provider = 'yandex'"))
+    db.commit()
+    assert view(web)["items"][0]["indexing"] == {"source": "Яндекс Вебмастер", "state": None, "checked_at": None}
+
+
+def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypatch):
+    from collections import Counter
+
+    from echo_api import token_health
+
+    called = []
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
+    monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    for mod in ("google_metrics", "metrika_collect", "webmaster_collect"):
+        monkeypatch.setattr("echo_api.%s.run" % mod, lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: called.append(1) or Counter())
+    assert token_health.main() == 0 and called == [1]
+    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: Counter(client_failed=1))
+    assert token_health.main() == 1  # сбой сбора результатов виден в коде возврата службы
+    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: 1 / 0)
+    assert token_health.main() == 1

@@ -11,6 +11,9 @@
 - В поиске ли страница в Google, мы не проверяем отдельным вызовом: есть показы страницы = она в поиске; нет показов не
   значит «нет в поиске».
 
+Даты отрезков считаются по дню выхода в UTC; Search Console считает дни по тихоокеанскому времени, расхождение до
+суток принято и названо в docs/CABINET.md.
+
 Правила (AGENTS.md «Отчеты клиентам», «Честность»):
 - у каждого числа источник, отрезок дат и дата получения; нет подключения, нет данных или прошло меньше 14 дней со дня
   выхода: «нет данных» или «рано судить», не ноль и не вывод (build_view отдает экрану это решение, не числа);
@@ -47,7 +50,7 @@ RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальны
 LAG_DAYS = 3  # данные Search Console окончательные не сразу (как у суммарных чисел сайта, google_metrics)
 MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
 MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
-MAX_PAGES = 100  # статей клиента за прогон (новые первыми)
+MAX_PAGES = 200  # статей клиента, которые собираем и показываем (новые первыми): одно число для сборщика и экрана
 MAX_CALLS = 40  # вызовов Search Console на клиента за прогон
 SOURCE_GOOGLE = "google_search"
 SOURCE_INDEX = "yandex_index"
@@ -70,8 +73,8 @@ def spans(published: date) -> dict[str, tuple[date, date]]:
 
 
 def ready_on(end: date) -> date:
-    """С какого дня отрезок можно читать: все его дни прошли, и данные окончательные."""
-    return end + timedelta(days=LAG_DAYS + 1)
+    """С какого дня отрезок можно читать: конец отрезка не позже «сегодня минус 3 дня» (как у суммарных чисел сайта)."""
+    return end + timedelta(days=LAG_DAYS)
 
 
 def _published_day(value: datetime) -> date:
@@ -335,6 +338,7 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
     today = today or now().date()
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     gconn = conns.get(db, client_id, provider=conns.GOOGLE)
+    yandex = conns.get(db, client_id)
     subject = site.gsc_site_url if site is not None else None
     if gconn is None or gconn.status == "revoked":
         google = "not_connected"
@@ -346,9 +350,10 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
         google = "no_site"
     else:
         google = "ok"
-    pages = site_pages(db, client_id, limit=200)
-    article_of = dict(db.execute(select(Publication.id, Publication.article_id)
-                                 .where(Publication.client_id == client_id, Publication.id.in_([p[0] for p in pages]))))
+    pages = site_pages(db, client_id)
+    article_of = {pid: aid for pid, aid in db.execute(
+        select(Publication.id, Publication.article_id)
+        .where(Publication.client_id == client_id, Publication.id.in_([p[0] for p in pages])))}
     rows = {(r.publication_id, r.source, r.span): r
             for r in db.scalars(select(ArticleResult).where(ArticleResult.client_id == client_id))}
     items = []
@@ -359,8 +364,10 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
         if reason is None and not ga.gsc_matches(subject, url):
             reason = "other_site"  # адрес статьи не принадлежит выбранному сайту Search Console
         idx = rows.get((pid, SOURCE_INDEX, "index"))
-        index = {"source": ORIGIN[SOURCE_INDEX], "state": idx.state if idx is not None and idx.status == "ok" else None,
-                 "checked_at": idx.fetched_at.isoformat() if idx is not None and idx.status == "ok" else None}
+        if idx is None or idx.status != "ok" or yandex is None or yandex.status != "active":
+            idx = None  # Яндекс отключен или нужно действие: прежнее состояние как текущее не показываем
+        index = {"source": ORIGIN[SOURCE_INDEX], "state": idx.state if idx is not None else None,
+                 "checked_at": idx.fetched_at.isoformat() if idx is not None else None}
         win = spans(day)
         windows = {}
         for span in SPAN_ORDER:

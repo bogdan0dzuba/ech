@@ -18,7 +18,8 @@ export function collect(dir) {
     const base = join(dir, platform);
     if (!existsSync(base)) continue;
     for (const name of readdirSync(base).filter((n) => n.endsWith(".json")).sort()) {
-      const r = JSON.parse(readFileSync(join(base, name), "utf8"));
+      let r;
+      try { r = JSON.parse(readFileSync(join(base, name), "utf8")); } catch { console.warn(`пропущена запись ${platform}/${name}: не разобран JSON`); continue; }
       if (r.editorial_status !== "published" || r.platform !== platform) continue;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(r.event_date)) continue;
       const end = /^\d{4}-\d{2}-\d{2}$/.test(r.end_date ?? "") && r.end_date >= r.event_date ? r.end_date : r.event_date;

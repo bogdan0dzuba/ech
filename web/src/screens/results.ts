@@ -26,10 +26,12 @@ const dec = (n: number, digits: number) => n.toLocaleString("ru-RU", { minimumFr
 export function windowText(w: ResultWindow, fmtDate: (iso: string | null | undefined) => string): string {
   switch (w.status) {
     case "ok": {
-      const parts = [`показы ${num(w.impressions ?? 0)}`, `клики ${num(w.clicks ?? 0)}`];
-      parts.push(w.ctr == null ? "CTR нет данных" : `CTR ${dec(w.ctr, 2)}%`);
-      parts.push(w.position == null ? "позиция нет данных" : `позиция ${dec(w.position, 1)}`);
-      return parts.join(" · ");
+      const part = (label: string, v: number | null) => (v == null ? `${label} нет данных` : `${label} ${num(v)}`);
+      return [
+        part("показы", w.impressions), part("клики", w.clicks),
+        w.ctr == null ? "CTR нет данных" : `CTR ${dec(w.ctr, 2)}%`,
+        w.position == null ? "позиция нет данных" : `позиция ${dec(w.position, 1)}`,
+      ].join(" · ");
     }
     case "no_rows": return "Google не вернул данных за этот период";
     case "pending": return w.ready_on ? `Ждем окончательных данных, будут с ${fmtDate(w.ready_on)}` : "Еще не получено, собираем раз в сутки";

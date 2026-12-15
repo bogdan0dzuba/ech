@@ -218,21 +218,30 @@ def _verify_property(db, cur, gateway, api, property_id, url):
         items = api.ga4_properties(token)
     except crypto.KeyUnavailable:
         raise
-    except (connections.TemporaryError, y.OAuthError, crypto.CryptoError, ga.ApiError):
+    except ga.ApiError as e:
+        # scope_missing: Google сам говорит «права Analytics нет» (постоянная причина, как нет права в выданных)
+        raise HTTPException(409, "ga4_not_granted" if e.code == "scope_missing" else "resource_unverifiable") from None
+    except (connections.TemporaryError, y.OAuthError, crypto.CryptoError):
         raise HTTPException(409, "resource_unverifiable") from None
     found = next((p for p in items if p["property_id"] == property_id), None)
     # список обрезан пределом: ресурс мог остаться за ним, это «нет данных», а не «чужой»
     if found is None and len(items) < ga.MAX_ITEMS:
         raise HTTPException(422, "resource_mismatch")
+    in_list = found is not None
     probe_ids = resource_match.probe_ga4_ids(db, cur.client.id, url)
-    fits = None if found is None else resource_match.ga4_fits(found, url, probe_ids)
+    fits = resource_match.ga4_fits(found, url, probe_ids) if in_list else None
     if fits is None:
         try:
             found = api.ga4_property(token, property_id)
         except ga.ApiError as e:
-            # 403 (нет доступа к этому ресурсу) и 404 (такого ресурса нет): ресурса нет у клиента; прочее это не ответ о
-            # принадлежности (сеть, 5xx, 429, токен, право или приложение): нет данных
-            if e.code in ("forbidden", "not_found"):
+            # Формат ответов Admin API для чужого и несуществующего ресурса живьем не проверен (Issue #494).
+            # scope_missing: права Analytics нет, постоянная причина. 403 (forbidden) и 404 (not_found) значат
+            # «ресурса нет у клиента» ТОЛЬКО для ресурса вне списка (список клиента его не содержит и обрезан):
+            # ресурс, найденный в списке клиента, с отказом на потоки это «нет данных». Прочее (сеть, 5xx, лимит и
+            # квота, токен, приложение): нет данных.
+            if e.code == "scope_missing":
+                raise HTTPException(409, "ga4_not_granted") from None
+            if e.code in ("forbidden", "not_found") and not in_list:
                 raise HTTPException(422, "resource_mismatch") from None
             raise HTTPException(409, "resource_unverifiable") from None
         fits = resource_match.ga4_fits(found, url, probe_ids)

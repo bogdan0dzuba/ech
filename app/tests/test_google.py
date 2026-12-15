@@ -311,6 +311,40 @@ def test_http_error_carries_status_and_404_stays_unavailable_for_the_rest(monkey
     assert ApiError("x").status is None
 
 
+def test_ga4_property_403_with_a_rate_or_quota_reason_is_rate_limited_other_403_stay_forbidden(monkeypatch):
+    """403 из-за лимита или квоты не «нет доступа к ресурсу» (Issue #494): в точечном чтении это rate_limited. Остальные
+    вызовы и общий код 403 не меняются. Формат ответов Admin API живьем не проверен."""
+    def raising(body):
+        def opener(req, timeout=20):
+            raise urllib.error.HTTPError(req.full_url, 403, "x", {}, io.BytesIO(json.dumps(body).encode()))
+        return opener
+
+    rate_bodies = [
+        {"error": {"errors": [{"reason": "rateLimitExceeded"}]}},
+        {"error": {"errors": [{"reason": "userRateLimitExceeded"}]}},
+        {"error": {"errors": [{"reason": "quotaExceeded"}]}},
+        {"error": {"details": [{"reason": "RATE_LIMIT_EXCEEDED"}]}},
+        {"error": {"status": "RESOURCE_EXHAUSTED", "message": "SECRET-BODY"}},
+    ]
+    for body in rate_bodies:
+        monkeypatch.setattr(ga._OPENER, "open", raising(body))
+        with pytest.raises(ApiError) as e:
+            GoogleApi().ga4_property("SECRET-TOKEN", "1")
+        assert e.value.code == "rate_limited" and "SECRET" not in str(e.value), body
+        with pytest.raises(ApiError) as e:  # общий код 403 прежний: список, проверка живости и сбор чисел его не знают
+            GoogleApi().ga4_streams("SECRET-TOKEN", "1")
+        assert e.value.code == "forbidden", body
+    for body, code in (({"error": {"errors": [{"reason": "forbidden"}]}}, "forbidden"),
+                       ({"error": {"status": "PERMISSION_DENIED"}}, "forbidden"),
+                       ({"error": {"errors": [{"reason": "insufficientPermissions"}]}}, "scope_missing"),
+                       ({"error": {"details": [{"reason": "SERVICE_DISABLED"}]}}, "app_unavailable"),
+                       ({"error": {"status": ["x"]}}, "forbidden"), ("не json", "forbidden")):
+        monkeypatch.setattr(ga._OPENER, "open", raising(body))
+        with pytest.raises(ApiError) as e:
+            GoogleApi().ga4_property("T", "1")
+        assert e.value.code == code, body
+
+
 def test_api_totals_and_no_data():
     replies = {}
 

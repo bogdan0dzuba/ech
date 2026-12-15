@@ -429,25 +429,61 @@ def test_ga4_point_lookup_without_web_streams_is_mismatch(genv, web, db, gw, gap
 
 
 @pytest.mark.parametrize("code,expected", [
-    ("forbidden", (422, "resource_mismatch")),  # у клиента нет доступа к ресурсу
-    ("not_found", (422, "resource_mismatch")),  # ресурса нет
+    # ресурс ЕСТЬ в списке клиента, потоки не читались: отказ на потоки это «нет данных», а не «чужой ресурс»
+    ("forbidden", (409, "resource_unverifiable")),
+    ("not_found", (409, "resource_unverifiable")),
+    ("rate_limited", (409, "resource_unverifiable")),  # 403 с причиной лимита приходит из GoogleApi как rate_limited
     ("unavailable", (409, "resource_unverifiable")),  # сеть, 5xx
-    ("rate_limited", (409, "resource_unverifiable")),
     ("token_rejected", (409, "resource_unverifiable")),
-    ("scope_missing", (409, "resource_unverifiable")),  # про право, а не про ресурс
     ("app_unavailable", (409, "resource_unverifiable")),  # сбой нашего приложения, не про ресурс
     ("bad_id", (409, "resource_unverifiable")),
+    ("scope_missing", (409, "ga4_not_granted")),  # постоянная причина: права Analytics нет
 ])
-def test_ga4_point_lookup_errors_map_to_the_right_refusal(genv, web, db, gw, gapi, code, expected):
+def test_ga4_resource_in_the_list_with_unread_streams_point_errors(genv, web, db, gw, gapi, code, expected):
     sign_in(web)
     assert put_site(web).status_code == 200
     attach(db, client_of(web), google=True)
     assert put_google(web, {"ga4_property_id": "111"}).status_code == 200  # прежний выбор должен остаться
-    gapi.point["444"] = code
+    gapi.point["444"] = code  # 444 есть в списке клиента, потоки списком не читались
     assert err(put_google(web, {"ga4_property_id": "444"})) == (expected[0], {"error": expected[1]})
     assert gapi.point_calls == ["444"]
     db.expire_all()
     assert db.scalar(select(Site.ga4_property_id)) == "111"
+
+
+@pytest.mark.parametrize("code,expected", [
+    # ресурса НЕТ в списке клиента (список обрезан): только отказ по доступу дает «ресурса нет у клиента»
+    ("forbidden", (422, "resource_mismatch")),
+    ("not_found", (422, "resource_mismatch")),
+    ("rate_limited", (409, "resource_unverifiable")),
+    ("unavailable", (409, "resource_unverifiable")),
+    ("token_rejected", (409, "resource_unverifiable")),
+    ("app_unavailable", (409, "resource_unverifiable")),
+    ("scope_missing", (409, "ga4_not_granted")),
+])
+def test_ga4_resource_outside_the_cut_list_point_errors(genv, web, db, gw, gapi, code, expected):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    assert put_google(web, {"ga4_property_id": "111"}).status_code == 200
+    fill_to_the_limit(gapi)
+    gapi.point["999"] = code
+    assert err(put_google(web, {"ga4_property_id": "999"})) == (expected[0], {"error": expected[1]})
+    assert gapi.point_calls == ["999"]
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) == "111"
+
+
+def test_ga4_scope_missing_when_reading_the_list_is_not_granted_other_errors_are_temporary(genv, web, db, gw, gapi):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    for code, expected in (("scope_missing", "ga4_not_granted"), ("forbidden", "resource_unverifiable"),
+                           ("rate_limited", "resource_unverifiable"), ("unavailable", "resource_unverifiable"),
+                           ("token_rejected", "resource_unverifiable")):
+        gapi.ga_error = code
+        assert err(put_google(web, {"ga4_property_id": "111"})) == (409, {"error": expected}), code
+    assert gapi.point_calls == []
 
 
 def test_ga4_resource_outside_the_cut_list_is_found_by_the_point_lookup(genv, web, db, gw, gapi):
@@ -462,7 +498,7 @@ def test_ga4_resource_outside_the_cut_list_is_found_by_the_point_lookup(genv, we
     assert err(put_google(web, {"ga4_property_id": "998"})) == (422, {"error": "resource_mismatch"})
     assert err(put_google(web, {"ga4_property_id": "997"})) == (
         409, {"error": "resource_unverifiable"})  # сбой по умолчанию
-    gapi.point["996"] = "forbidden"  # чужой ресурс: Google не дает его потоки
+    gapi.point["996"] = "forbidden"  # вне списка: Google не дает его потоки (нет у клиента)
     assert err(put_google(web, {"ga4_property_id": "996"})) == (422, {"error": "resource_mismatch"})
     gapi.point["995"] = "not_found"
     assert err(put_google(web, {"ga4_property_id": "995"})) == (422, {"error": "resource_mismatch"})

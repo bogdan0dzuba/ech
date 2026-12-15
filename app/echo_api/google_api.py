@@ -53,16 +53,21 @@ PROPERTY_RE = re.compile(r"[0-9]{1,20}")
 MEASUREMENT_RE = re.compile(r"G-[A-Z0-9]{4,20}")
 _REASON_RE = re.compile(r"[A-Za-z_]{1,60}")
 _SCOPE_REASONS = {"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"}
+# 403 из-за лимита или квоты, а не из-за доступа: точечное чтение ресурса GA4 (ga4_property) отдает его как rate_limited
+_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
+                 "RATE_LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED", "RATE_LIMIT", "QUOTA_EXCEEDED"}
 _APP_REASONS = {"SERVICE_DISABLED", "accessNotConfigured", "API_DISABLED", "CONSUMER_INVALID", "PROJECT_DENIED"}
 
 
 class ApiError(RuntimeError):
-    """code: см. описание модуля. status: HTTP-статус ответа Google (None: сети не было). Без тел ответов и токенов."""
+    """code: см. описание модуля. status: HTTP-статус ответа Google (None: сети не было). rate: 403 с причиной лимита
+    или квоты в теле (флаг, не текст). Без тел ответов и токенов."""
 
-    def __init__(self, code, status=None):
+    def __init__(self, code, status=None, rate=False):
         super().__init__(code)
         self.code = code
         self.status = status
+        self.rate = rate
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -81,6 +86,8 @@ def _reasons(raw):
         err = json.loads(raw).get("error") or {}
         items = list(err.get("errors") or []) + list(err.get("details") or [])
         found = {i.get("reason") for i in items if isinstance(i, dict)}
+        if isinstance(err.get("status"), str):
+            found.add(err["status"])  # например RESOURCE_EXHAUSTED
     except (ValueError, TypeError, AttributeError):
         return set()
     return {r for r in found if isinstance(r, str) and _REASON_RE.fullmatch(r)}
@@ -119,7 +126,8 @@ def _http(method, url, headers, body=None):
         except (OSError, http.client.HTTPException):
             raw = b""
         e.close()
-        raise ApiError(error_code(status, raw), status) from None
+        rate = status == 403 and bool(_reasons(raw) & _RATE_REASONS)
+        raise ApiError(error_code(status, raw), status, rate) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
     if not isinstance(parsed, dict):
@@ -258,15 +266,18 @@ class GoogleApi:
 
     def ga4_property(self, token, property_id):
         """Один ресурс GA4 точечно (Issue #494): один запрос потоков данных, тот же разбор, что у списка (ga4_streams).
-        Чтение потоков и есть проверка доступа: ресурса нет у клиента, если Google отвечает 403 (forbidden) или 404
-        (not_found). Элемент как у ga4_properties; name и account пусты (точечный запрос их не читает), streams всегда
-        список. Прочие ApiError (token_rejected, unavailable, rate_limited, scope_missing,
-        app_unavailable) пробрасываются: это не ответ о принадлежности."""
+        Чтение потоков и есть проверка доступа: 403 (forbidden) и 404 (not_found) значат «ресурса нет у клиента», 403
+        с причиной лимита или квоты это rate_limited. Формат ответов Admin API для чужого и несуществующего ресурса
+        живьем не проверен (приложения Google у сервиса еще нет). Элемент как у ga4_properties; name и account пусты
+        (точечный запрос их не читает), streams всегда список. Прочие ApiError (token_rejected, unavailable,
+        rate_limited, scope_missing, app_unavailable) пробрасываются: это не ответ о принадлежности."""
         try:
             streams = self.ga4_streams(token, property_id)
         except ApiError as e:
             if e.status == 404:
                 raise ApiError("not_found", 404) from None
+            if e.code == "forbidden" and e.rate:
+                raise ApiError("rate_limited", e.status) from None  # 403 из-за лимита или квоты: не «нет доступа»
             raise
         return {"property_id": property_id, "name": "", "account": "", "streams": streams}
 

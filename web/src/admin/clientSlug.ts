@@ -39,6 +39,8 @@ export function slugErrorText(e: unknown): string {
         return "Это имя зарезервировано или похоже на случайное (c- и 8 шестнадцатеричных знаков): выберите другое.";
       case "slug_taken":
         return "Такое имя уже занято другим клиентом.";
+      case "slug_was_used":
+        return "Это имя раньше носил другой клиент: в папке content/<имя>/ могли остаться его файлы. Выберите другое имя.";
       case "slug_unchanged":
         return "Это имя уже стоит.";
       case "reauth_required":

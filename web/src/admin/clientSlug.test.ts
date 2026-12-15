@@ -20,7 +20,7 @@ describe("slug клиента: форма и тексты", () => {
     }
   });
   it("отказы сервера", () => {
-    for (const code of ["invalid_slug", "slug_reserved", "slug_taken", "slug_unchanged", "slug_has_articles", "slug_locked_own", "super_admin_only", "not_found", "reauth_required", "unknown_code"]) {
+    for (const code of ["invalid_slug", "slug_reserved", "slug_taken", "slug_was_used", "slug_unchanged", "slug_has_articles", "slug_locked_own", "super_admin_only", "not_found", "reauth_required", "unknown_code"]) {
       const t = slugErrorText(new ApiRequestError(code, 409));
       expect(t.length).toBeGreaterThan(5);
       expect(t).not.toMatch(/slug_[a-z]|invalid_|_only/);

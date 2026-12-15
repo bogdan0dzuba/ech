@@ -1,10 +1,10 @@
 """Читаемый slug клиента: переименование суперадмином, пока к slug ничего не привязано (Issue #457).
 
 Новый клиент получает случайный slug `c-xxxxxxxx` (auth_service._new_slug). По slug привязаны каталог содержимого
-`content/<slug>/` в репозитории статей, импорт, выгрузка блога, путь файла облачного брифа и каталог
-`/var/lib/echo/clients/<slug>/`. Поэтому переименовать можно только клиента, у которого еще нет статей, блога на
-поддомене и выгрузок облачного брифа (случай «Лида до первой статьи»). Смена после первой статьи это отдельная задача
-с переносом папок и переадресацией. Формат и зарезервированные имена здесь, права, свежий вход и журнал в маршруте.
+`content/<slug>/` в репозитории статей, импорт, выгрузка блога и путь файла облачного брифа. Поэтому переименовать
+можно только клиента, у которого еще нет статей, блога на поддомене и выгрузок облачного брифа (случай «Лида до
+первой статьи»). Смена после первой статьи это отдельная задача с переносом папок и переадресацией. Формат и
+зарезервированные имена здесь, права, свежий вход и журнал в маршруте.
 """
 import re
 
@@ -12,7 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api.auth_service import OWN_SLUG
-from echo_api.models import Article, BriefExport, Client, ClientBlog
+from echo_api.brief import PUBLIC_REPO_CLIENTS
+from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAuditLog
 
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]")  # 3-32 знака; проверять только fullmatch
 RANDOM_RE = re.compile(r"c-[0-9a-f]{8}")  # форма случайных slug: вручную такое имя не занять
@@ -29,7 +30,8 @@ def check_format(slug: str) -> None:
     """Формат нового slug. Вызывается до обращения к базе. fullmatch, а не match: `$` пропустил бы перевод строки."""
     if not isinstance(slug, str) or SLUG_RE.fullmatch(slug) is None:
         raise SlugError("invalid_slug")
-    if slug == OWN_SLUG or slug in RESERVED:
+    # публичные клиенты (их папка лежит в открытом репозитории ech): имя другого клиента увело бы туда его бриф и статьи
+    if slug == OWN_SLUG or slug in RESERVED or slug in PUBLIC_REPO_CLIENTS:
         raise SlugError("slug_reserved", 409)
     if RANDOM_RE.fullmatch(slug):
         raise SlugError("slug_reserved", 409)
@@ -47,6 +49,14 @@ def blocker(db: Session, client: Client) -> str | None:
     if db.scalar(select(BriefExport.id).where(BriefExport.client_ref == str(client.id)).limit(1)) is not None:
         return "slug_has_brief_export"
     return None
+
+
+def _was_used_by_other(db: Session, client_id, slug: str) -> bool:
+    """Имя раньше носил другой клиент (журнал `client.slug`, поле old). Его файлы, еще не принятые в базу, могли
+    остаться в `content/<имя>/`: новый владелец имени получил бы их публикацию. Свое прежнее имя вернуть можно."""
+    rows = db.scalars(select(PlatformAuditLog.object_id).where(
+        PlatformAuditLog.action == "client.slug", PlatformAuditLog.detail["old"].as_string() == slug))
+    return any(r != str(client_id) for r in rows)
 
 
 def blocked_ids(db: Session, ids: list) -> dict:
@@ -79,6 +89,8 @@ def rename(db: Session, client_id, new_slug: str) -> tuple[str, str]:
         raise SlugError(code, 409)
     if db.scalar(select(Client.id).where(Client.slug == new_slug)) is not None:
         raise SlugError("slug_taken", 409)
+    if _was_used_by_other(db, client.id, new_slug):
+        raise SlugError("slug_was_used", 409)
     old, client.slug = client.slug, new_slug
     db.flush()  # уникальный индекс: гонку двух переименований ловит маршрут (IntegrityError, ответ slug_taken)
     return old, new_slug

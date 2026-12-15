@@ -129,6 +129,7 @@ export default function Settings() {
           <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
           <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
           <div><dt className="muted">Проект</dt><dd style={{ margin: 0 }}>{me.client.name}</dd></div>
+          <div><dt className="muted">Идентификатор для папки статей</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
       <section className="card stack" aria-labelledby="login-h">

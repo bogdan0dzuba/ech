@@ -220,12 +220,17 @@ def test_journals_platform_and_client_without_personal_data(web, db, gw, monkeyp
     assert "Петр" not in str(plat.detail) and "petr" not in str(row.detail)
 
 
-def test_old_slug_is_free_again(web, db, gw, monkeypatch):
+def test_old_slug_of_another_client_is_not_reused_but_own_can_return(web, db, gw, monkeypatch):
+    """Освобожденное имя другому клиенту не отдается: в content/<имя>/ могли остаться файлы прежнего владельца (B2
+    приемки). Свое прежнее имя вернуть можно."""
     admin, petr, cid = two(web, gw, monkeypatch)
     assert rename(admin, cid, "lida").status_code == 200
     assert rename(admin, cid, "lida-2").status_code == 200
     third = extra_client(db)
-    assert rename(admin, str(third.id), "lida").status_code == 200  # «lida» освободилась
+    r = rename(admin, str(third.id), "lida")
+    assert (r.status_code, r.json()) == (409, {"error": "slug_was_used"})
+    assert slug_of(db, third.id) == "c-12345678"
+    assert rename(admin, cid, "lida").json() == {"slug": "lida", "previous": "lida-2"}  # вернуть свое имя
 
 
 def test_rename_does_not_touch_other_clients(web, db, gw, monkeypatch):
@@ -278,3 +283,97 @@ def test_article_inserted_in_parallel_wins_over_rename(web, db, gw, monkeypatch)
     assert slug_of(db, cid) == before
     db.execute(text("DELETE FROM article"))
     db.commit()
+
+
+def test_public_repo_clients_are_reserved(web, db, gw, monkeypatch):
+    """Имя клиента из публичного репозитория (PUBLIC_REPO_CLIENTS) не берется: бриф и статьи ушли бы в открытый ech."""
+    from echo_api import brief
+
+    admin, petr, cid = two(web, gw, monkeypatch)
+    monkeypatch.setattr(client_slug, "PUBLIC_REPO_CLIENTS", brief.PUBLIC_REPO_CLIENTS | {"publichnyj"})
+    r = rename(admin, cid, "publichnyj")
+    assert (r.status_code, r.json()) == (409, {"error": "slug_reserved"})
+    assert client_slug.PUBLIC_REPO_CLIENTS >= brief.PUBLIC_REPO_CLIENTS
+
+
+# ---- импорт статей и переименование: оба порядка (B1 приемки «сломай») -------------------------------
+
+def _rename_in_other_tx(cid, new):
+    from echo_api.database import session_factory
+
+    with session_factory()() as s:
+        client_slug.rename(s, cid, new)
+        s.commit()
+
+
+def test_rename_after_import_lookup_before_insert_gives_import_error_not_misplaced_article(db, tmp_path):
+    """Импорт нашел клиента по slug, суперадмин переименовал до вставки статьи: статья не ложится клиенту с другим
+    именем папки (раньше ложилась, следующий импорт каталога отвечал «клиента нет в базе»)."""
+    from test_publisher import make_client
+    from test_publishing_import import MERGE, NOW, write
+
+    from echo_api.database import session_factory
+    from echo_api.models import Article
+    from echo_api.publishing.importer import import_tree
+
+    cid = make_client(db, slug="kuhni")
+    write(tmp_path)  # content/kuhni/2026-12/01-kak-vybrat.md
+    real = session_factory()
+    calls = {"n": 0}
+
+    def sessions():
+        calls["n"] += 1
+        if calls["n"] == 2:  # клиент найден по старому slug, статьи еще нет: переименование между ними
+            _rename_in_other_tx(cid, "lida")
+        return real()
+
+    reports = import_tree(sessions, "kuhni", tmp_path / "content" / "kuhni", merge_sha=MERGE, now=NOW)
+    db.expire_all()
+    assert slug_of(db, cid) == "lida"
+    assert db.scalar(select(Article.id).where(Article.client_id == cid)) is None
+    assert [r.status for r in reports] == ["error"] and reports[0].reason == "ContentError"
+
+
+def test_rename_started_between_client_lock_and_insert_waits_and_refuses(db, tmp_path, monkeypatch):
+    """Обратный порядок: импорт уже взял строку клиента (до вставки статьи), переименование приходит в этот момент.
+    Оно ждет коммита импорта и после него видит статью. Без блокировки в начале транзакции файла переименование
+    прошло бы сразу, и статья легла бы клиенту с другим именем папки."""
+    import threading
+    import time
+
+    from test_publisher import make_client
+    from test_publishing_import import MERGE, NOW, write
+
+    from echo_api.database import session_factory
+    from echo_api.models import Article
+    from echo_api.publishing import importer
+    from echo_api.publishing.importer import import_tree
+
+    cid = make_client(db, slug="kuhni")
+    write(tmp_path)
+    out = {}
+
+    def try_rename():
+        try:
+            _rename_in_other_tx(cid, "lida")
+        except client_slug.SlugError as e:
+            out["error"] = e.code
+
+    real_import = importer.import_article
+
+    def import_with_rename(session, client_id, item, **kw):
+        t = threading.Thread(target=try_rename)
+        t.start()
+        time.sleep(1.0)
+        out["waited"] = t.is_alive()  # переименование ждет, а не проскочило до вставки
+        out["thread"] = t
+        return real_import(session, client_id, item, **kw)
+
+    monkeypatch.setattr(importer, "import_article", import_with_rename)
+    reports = import_tree(session_factory(), "kuhni", tmp_path / "content" / "kuhni", merge_sha=MERGE, now=NOW)
+    out["thread"].join(10)
+    db.expire_all()
+    assert [r.status for r in reports] == ["created"]
+    assert out["waited"] is True and out["error"] == "slug_has_articles"
+    assert slug_of(db, cid) == "kuhni"
+    assert db.scalar(select(Article.id).where(Article.client_id == cid)) is not None

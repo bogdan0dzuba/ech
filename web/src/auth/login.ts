@@ -17,3 +17,9 @@ export async function beginLink(api: Api): Promise<void> {
   const url = await api.linkYandex();
   window.location.assign(url);
 }
+
+/** Подключение Search Console и GA4: сервер отдает адрес согласия Google, возврат на кабинет с ?connected=google или ?connect_error=...&provider=google. Это доступ к данным, не вход. */
+export async function beginGoogleConnect(api: Api): Promise<void> {
+  const url = await api.startGoogleConnect();
+  window.location.assign(url);
+}

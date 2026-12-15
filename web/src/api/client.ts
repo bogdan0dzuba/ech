@@ -112,6 +112,11 @@ import {
   type NotifyKind,
   type NotifyOverview,
   type NotifyPurpose,
+  type Ga4Property,
+  type GoogleDiscoverResponse,
+  type GoogleSiteInput,
+  type GoogleSource,
+  type GscSite,
   type Site,
   type SiteInput,
   type SiteProbe,
@@ -129,6 +134,16 @@ export function isYandexUrl(u: string): boolean {
   try {
     const x = new URL(u);
     return x.protocol === "https:" && /(^|\.)(yandex\.(ru|com)|ya\.ru)$/.test(x.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Адрес согласия Google: только https и accounts.google.com, как Яндекс выше: ответ сервера не должен уводить на чужой сайт. */
+export function isGoogleUrl(u: string): boolean {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && x.hostname === "accounts.google.com";
   } catch {
     return false;
   }
@@ -157,12 +172,49 @@ export function normalizeMe(raw: unknown): Me {
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
+    // Только явное true: нет поля или иное значение = кнопку Google не показываем.
+    google_available: r.google_available === true,
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
     admin_mfa: r.admin_mfa === "off" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
+}
+
+/** Один сервис в ответе Google: неизвестный статус или не список = сбой ответа (код bad_response), а не «нет данных». */
+function normalizeGoogleSource<T>(raw: unknown, item: (x: unknown) => T | null): GoogleSource<T> {
+  const r: Record<string, unknown> = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (r.status === "not_granted") return { status: "not_granted", items: [] };
+  if (r.status === "error") return { status: "error", error: typeof r.error === "string" && r.error !== "" ? r.error : "unavailable", items: [] };
+  if ((r.status === "ok" || r.status === "none") && Array.isArray(r.items)) {
+    const items = r.items.map(item).filter((x): x is T => x !== null);
+    // Пришли записи, но ни одну не разобрали: это сбой ответа, а не «ничего нет».
+    if (items.length === 0 && r.items.length > 0) return { status: "error", error: "bad_response", items: [] };
+    return items.length > 0 ? { status: "ok", items } : { status: "none", items: [] };
+  }
+  return { status: "error", error: "bad_response", items: [] };
+}
+const optBool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+function gscSite(raw: unknown): GscSite | null {
+  const r = asObj(raw);
+  if (typeof r.site_url !== "string" || r.site_url === "") return null;
+  return { site_url: r.site_url, permission: strOrNull(r.permission), verified: r.verified === true, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+}
+function ga4Property(raw: unknown): Ga4Property | null {
+  const r = asObj(raw);
+  // Номер ресурса GA4 в JSON бывает и числом.
+  const pid = typeof r.property_id === "number" && Number.isSafeInteger(r.property_id) ? String(r.property_id) : r.property_id;
+  if (typeof pid !== "string" || pid === "") return null;
+  const streams = Array.isArray(r.streams)
+    ? r.streams.map((x) => asObj(x)).map((x) => ({ measurement_id: strOrNull(x.measurement_id), uri: typeof x.uri === "string" ? x.uri : "" }))
+    : null;
+  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+}
+/** POST /api/connections/google/discover к типу экрана: каждый сервис отвечает отдельно, сбой одного не прячет другой. */
+export function normalizeGoogleDiscover(raw: unknown): GoogleDiscoverResponse {
+  const r = asObj(raw);
+  return { search_console: normalizeGoogleSource(r.search_console, gscSite), analytics: normalizeGoogleSource(r.analytics, ga4Property) };
 }
 
 export function normalizeTotpState(raw: unknown): TotpState {
@@ -1177,6 +1229,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return r.url;
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
+    startGoogleConnect: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start");
+      if (typeof r.url !== "string" || !isGoogleUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
+    },
+    discoverGoogle: async () => normalizeGoogleDiscover(await must<unknown>("POST", "/api/connections/google/discover")),
+    saveGoogleSite: (input: GoogleSiteInput) => must<Site>("PUT", "/api/site/google", input),
+    revokeGoogle: async () => {
+      // Нет явного true = Google отзыв не подтвердил: клиенту советуем проверить доступы, а не говорим «отозвано».
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/google"));
+      return { google_revoked: r.google_revoked === true };
+    },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),

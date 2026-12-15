@@ -2,12 +2,13 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent,
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
-import { beginConnect } from "../auth/login";
+import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
 import { useApi } from "../api/context";
 import type { Me } from "../api/types";
-import { errorText } from "../errors";
+import { errorText, googleErrorText } from "../errors";
 import { reconnectNotice } from "../setup";
+import { googleReconnectNotice } from "../google";
 import { AuditPendingClaim } from "./Audit";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
 
@@ -134,22 +135,38 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-/** На всех экранах, пока подключение Яндекса требует действия. */
+/** На всех экранах, пока подключение Яндекса или Google требует действия. Плашки отдельные: у каждого свои причины и своя кнопка. */
 export function ReconnectBanner() {
   const me = useMe();
   const api = useApi();
   const notice = reconnectNotice(me);
-  if (!notice) return null;
+  const googleNotice = googleReconnectNotice(me);
+  if (!notice && !googleNotice) return null;
   const start = () => beginConnect(api).catch((e) => toast(errorText(e)));
+  const startGoogle = () => beginGoogleConnect(api).catch((e) => toast(googleErrorText(e)));
   return (
-    <Banner kind="warn">
-      {notice.text}{" "}
-      {notice.canReconnect && (
-        <button className="btn sm primary" onClick={() => void start()}>
-          Подключить заново
-        </button>
+    <>
+      {notice && (
+        <Banner kind="warn">
+          {notice.text}{" "}
+          {notice.canReconnect && (
+            <button className="btn sm primary" onClick={() => void start()}>
+              Подключить заново
+            </button>
+          )}
+        </Banner>
       )}
-    </Banner>
+      {googleNotice && (
+        <Banner kind="warn">
+          {googleNotice.text}{" "}
+          {googleNotice.canReconnect && (
+            <button className="btn sm primary" onClick={() => void startGoogle()}>
+              Подключить Google заново
+            </button>
+          )}
+        </Banner>
+      )}
+    </>
   );
 }
 

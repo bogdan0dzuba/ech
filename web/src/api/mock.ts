@@ -76,6 +76,9 @@ import {
   type Site,
   type SiteHealth,
   type OptimizationPlan,
+  type SiteEditItem,
+  type SiteEditProposal,
+  type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
   type StrategyState,
@@ -125,6 +128,35 @@ const publishingView = (): PublishingState => ({
 const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
+
+/** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
+const DEMO_POSTS = [
+  { publication_id: "pub-1", post_id: 10, url: "https://echo-ai.tech/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
+];
+let editEnabled = false;
+let editItems: SiteEditItem[] = [];
+let editJournal: SiteEditState["journal"] = [];
+const editNote = "Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего согласия на каждую правку.";
+const editView = (): SiteEditState => ({
+  available: true,
+  reason: null,
+  enabled: editEnabled,
+  note: editNote,
+  limits: { per_day: 5, used_today: editItems.filter((e) => e.status === "verified" || e.status === "rolled_back").length, title_max: 200, excerpt_max: 500 },
+  posts: DEMO_POSTS,
+  edits: editItems,
+  journal: editJournal,
+});
+const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
+  editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
+};
+const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
+  const cur = editItems.find((e) => e.id === id);
+  if (!cur) throw new ApiRequestError("not_found", 404);
+  const next = { ...cur, ...patch };
+  editItems = editItems.map((e) => (e.id === id ? next : e));
+  return next;
+};
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -1446,6 +1478,78 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       strategyDemo = { ...strategyDemo, approvedVersion: version };
       return demoStrategy(state.site?.url ?? null);
+    },
+    async getSiteEdit(): Promise<SiteEditState> {
+      need();
+      await delay(100);
+      return editView();
+    },
+    async setSiteEditEnabled(enabled: boolean): Promise<SiteEditState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(150);
+      editEnabled = enabled;
+      editLog(null, enabled ? "permission_on" : "permission_off");
+      return editView();
+    },
+    async proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!editEnabled) throw new ApiRequestError("permission_off", 409);
+      if (!input.value.trim() || /[<>]/.test(input.value)) throw new ApiRequestError("bad_value", 422);
+      await delay(200);
+      const item: SiteEditItem = {
+        id: `edit-${editItems.length + 1}`,
+        publication_id: input.publication_id,
+        post_url: DEMO_POSTS[0].url,
+        field: input.field,
+        before: input.field === "title" ? "Кухни" : "",
+        after: input.value.trim(),
+        basis: "manual",
+        status: "proposed",
+        status_text: "Ждет вашего согласия",
+        error: null,
+        before_sha: `sha-${editItems.length + 1}`,
+        created_at: NOW,
+        expires_at: "2026-12-11T12:00:00Z",
+        verified_at: null,
+        can_approve: true,
+        can_reject: true,
+        can_rollback: false,
+        can_check: false,
+      };
+      editItems = [item, ...editItems];
+      editLog(item.id, "proposed");
+      return item;
+    },
+    async approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const cur = editItems.find((e) => e.id === id);
+      if (!cur) throw new ApiRequestError("not_found", 404);
+      if (cur.before_sha !== beforeSha) throw new ApiRequestError("preview_changed", 409);
+      await delay(400);
+      editLog(id, "approved");
+      editLog(id, "verify");
+      return setEdit(id, { status: "verified", status_text: "Выполнено и проверено на сайте", verified_at: NOW, can_approve: false, can_reject: false, can_rollback: true });
+    },
+    async rejectSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      editLog(id, "rejected");
+      return setEdit(id, { status: "rejected", status_text: "Отклонено", can_approve: false, can_reject: false });
+    },
+    async rollbackSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(300);
+      editLog(id, "rollback");
+      return setEdit(id, { status: "rolled_back", status_text: "Откат выполнен", can_rollback: false });
+    },
+    async checkSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return setEdit(id, { can_check: false });
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

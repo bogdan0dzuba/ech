@@ -1,12 +1,13 @@
 """Стратегия продвижения сайта клиента (Issue #452, docs/STRATEGY.md; номер решения выдается при слиянии).
 
-Только расширяющая: столбец client.strategy_month_articles (NULL: не задан), ограничение uq_site_id_client на site
-(опора составных ключей, данные не меняются: id уже уникален) и три новые таблицы. Откат удаляет таблицы стратегии
+Только расширяющая: столбец client.strategy_month_articles (NULL: не задан) и три новые таблицы. Ограничение
+uq_site_id_client на site (опора составных ключей) создает миграция 0041 (правка сайта, Issue #365), здесь оно
+используется и при откате не удаляется. Откат удаляет таблицы стратегии
 вместе с версиями, наборами тем и отклонениями клиента: перед откатом на боевой базе нужна копия (решение 6). Номер и
 родитель предварительные: выставляются при слиянии по main (COORDINATION, раздел 6).
 
-Revision ID: 0041
-Revises: 0040
+Revision ID: 0042
+Revises: 0041
 Create Date: 2026-12-15
 """
 from typing import Sequence, Union
@@ -15,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0041'
-down_revision = '0040'
+revision: str = '0042'
+down_revision = '0041'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -27,7 +28,6 @@ def upgrade() -> None:
     op.add_column('client', sa.Column('strategy_month_articles', sa.SmallInteger(), nullable=True))
     op.create_check_constraint('ck_client_strategy_month', 'client',
                                'strategy_month_articles IS NULL OR strategy_month_articles BETWEEN 1 AND 60')
-    op.create_unique_constraint('uq_site_id_client', 'site', ['id', 'client_id'])
     op.create_table(
         'strategy_topic_set',
         sa.Column('id', sa.Uuid(), primary_key=True),
@@ -94,6 +94,5 @@ def downgrade() -> None:
     op.drop_table('strategy')
     op.drop_index('ix_strategy_topic_set_site', table_name='strategy_topic_set')
     op.drop_table('strategy_topic_set')
-    op.drop_constraint('uq_site_id_client', 'site', type_='unique')
     op.drop_constraint('ck_client_strategy_month', 'client', type_='check')
     op.drop_column('client', 'strategy_month_articles')

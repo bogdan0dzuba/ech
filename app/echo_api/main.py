@@ -32,6 +32,7 @@ from echo_api import (
     projects_routes,
     publisher_guard_routes,
     publishing_routes,
+    site_edit_routes,
     site_health_routes,
     site_plan_routes,
     strategy_routes,
@@ -121,6 +122,7 @@ app.include_router(blog_routes.router)  # /api/blog: блог клиента н�
 app.include_router(site_health_routes.router)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)
+app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin

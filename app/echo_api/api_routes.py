@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, google_oauth, mfa, projects, site_check, wp_credentials
+from echo_api import access, connections, crypto, google_oauth, mfa, projects, site_check, site_edit, wp_credentials
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -345,6 +345,8 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
+    # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие
+    site_edit.on_site_changed(db, cur.client.id, site, url, body.engine, cur.user.id)
     if site.url != url:
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
         if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):

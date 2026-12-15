@@ -12,7 +12,7 @@ import { Banner, toast } from "../ui/kit";
  * но экран из-за этого не блокируется. Движок определяется пробой, если она ответила; иначе сохраняется «не знаю»,
  * и клиент уточнит его на шаге «Сайт». Пробы нет = «нет данных», а не догадка.
  */
-export function QuickSite({ onSaved, autoFocus = false }: { onSaved?: () => void; autoFocus?: boolean }) {
+export function QuickSite({ onSaved, autoFocus = false, hint = true }: { onSaved?: () => void; autoFocus?: boolean; hint?: boolean }) {
   const api = useApi();
   const { refresh } = useSession();
   const id = useId();
@@ -51,7 +51,8 @@ export function QuickSite({ onSaved, autoFocus = false }: { onSaved?: () => void
 
   return (
     <form className="stack" onSubmit={submit} noValidate>
-      <p className="small muted">Для этого подключения нужен адрес сайта. Укажите его здесь, остальное можно сделать позже.</p>
+      {/* В строке «Сайт и движок» пояснение уже есть над формой: там подсказку не повторяем. */}
+      {hint && <p className="small muted">Для этого подключения нужен адрес сайта. Укажите его здесь, остальное можно сделать позже.</p>}
       <div className="field">
         <label htmlFor={id}>Адрес сайта</label>
         <input ref={input} id={id} autoFocus={autoFocus} className={`input ${error ? "invalid" : ""}`} inputMode="url" autoComplete="url" placeholder="company.ru" value={url} onChange={(e) => setUrl(e.target.value)} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-err` : undefined} />

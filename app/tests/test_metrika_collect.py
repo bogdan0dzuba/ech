@@ -615,3 +615,10 @@ def test_main_exit_code_and_summary(db, monkeypatch, capsys):
     assert metrika_collect.main() == 1  # ключ шифрования не подходит ко всем токенам
     monkeypatch.setattr(metrika_collect, "run", lambda *a: Counter())
     assert metrika_collect.main() == 0 and "клиентов нет" in capsys.readouterr().out
+
+
+def test_period_window_is_pinned_to_28_days_with_3_day_gap():
+    """Окно закреплено числами раздела 7 SEO-INTEGRATIONS (28 суток, отступ 3), а не константами модуля."""
+    first, last = metrika_collect.period(datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+    assert first.isoformat() == "2026-11-15T00:00:00+03:00"
+    assert last.isoformat() == "2026-12-12T23:59:59+03:00"

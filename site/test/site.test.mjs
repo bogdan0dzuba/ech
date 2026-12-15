@@ -238,3 +238,13 @@ test('главная: блок «Как это работает» без обе�
   // Блок не зависит от скриптов: в разметке нет обработчиков и скрытых по умолчанию шагов
   assert.ok(!/\son[a-z]+=|\shidden[\s>=]/.test(sec));
 });
+
+test('Google: главная описывает подключение (только чтение), кабинет без «в разработке» (#483)', () => {
+  const home = read(out, 'index.html');
+  const sec = home.slice(home.indexOf('id="google"'), home.indexOf('id="dlya-kogo"'));
+  for (const x of ['Search Console', 'Google Analytics 4', 'Только на чтение', 'webmasters.readonly', 'analytics.readonly', 'Отключить Google', 'Limited Use', '/politika-konfidencialnosti/', 'myaccount.google.com/permissions']) assert.ok(sec.includes(x), x);
+  const cab = read(out, 'kabinet/index.html');
+  assert.ok(!/в разработке|скоро/i.test(cab));
+  assert.match(cab, /href="https:\/\/app\.echo-ai\.tech"/);
+  assert.ok(!/личный кабинет в разработке/.test(read(out, 'llms.txt')));
+});

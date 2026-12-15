@@ -1,0 +1,189 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeStrategy } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type Me, type StrategyState, type StrategyTopic } from "../api/types";
+import { SessionProvider } from "../auth/session";
+import Strategy from "./Strategy";
+import { staleText, strategyErrorText } from "./strategy";
+
+const topic = (over: Partial<StrategyTopic> = {}): StrategyTopic => ({
+  key: "калькулятор котл",
+  cluster: "Котлы",
+  query: "калькулятор мощности котла",
+  intent: "сравнение",
+  intent_text: "Сравнить и выбрать",
+  asset: "калькулятор",
+  reason_external: null,
+  demand: null,
+  nearest: null,
+  decision: "new",
+  decision_reason: "своей страницы под этот запрос не нашли",
+  priority: "medium",
+  reasons: ["спрос: нет данных", "намерение: сравнить и выбрать"],
+  vetoed_now: null,
+  page_check: "ok",
+  pages_checked: 12,
+  ...over,
+});
+
+const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [topic()], planKeys = ["калькулятор котл"]): StrategyState => ({
+  site: "https://shop.ru",
+  strategy: {
+    version: 2,
+    built_at: "2026-12-15T10:00:00Z",
+    plan_sha: "abc",
+    approved: false,
+    approved_at: null,
+    result: {
+      built_at: "2026-12-15T10:00:00Z",
+      site_url: "https://shop.ru",
+      goals: { goal: { label: "Цель продвижения", value: null, reason: "в анкете не заполнено" } },
+      state: [
+        { key: "search", title: "Показы и клики в Яндексе", origin: "Яндекс Вебмастер", status: "no_data", reason: "not_collected_yet", observed_at: null, items: [] },
+        { key: "gsc", title: "Показы и клики в Google", origin: "Google", status: "not_connected", reason: null, observed_at: null, items: [] },
+      ],
+      site_actions: { status: "no_data", reason: "plan_missing", built_at: null, items: [] },
+      pages: { status: "ok", checked: 12 },
+      clusters: [{ name: "Котлы", priority: "medium", topics: topics.map((t) => t.key), admitted: 1, reason: "допущено тем: 1 из 1" }],
+      topics,
+      month_plan: planKeys.length
+        ? { status: "ok", reason: null, month_articles: 4, topics: planKeys }
+        : { status: "no_data", reason: "потолок статей в месяц еще не задан (задает Echo AI по договору)", month_articles: null, topics: [] },
+      topic_set: { source: "manual", generator: null, imported_at: "2026-12-15T09:00:00Z", count: topics.length, brief_match: true },
+      note: "Стратегия не обещает ни позиций, ни трафика.",
+    },
+  },
+  versions: [{ version: 2, built_at: "2026-12-15T10:00:00Z", approved_at: null }],
+  topic_set: { source: "manual", count: topics.length, imported_at: "2026-12-15T09:00:00Z" },
+  vetoes: [],
+  stale: [],
+  builds_left: 28,
+  ...over,
+});
+
+const me = (role: "owner" | "member"): Me => ({
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "Магазин", slug: "m" },
+  platform_role: "client",
+  membership_role: role,
+  admin_sections: [],
+  connections: [],
+  site: null,
+});
+
+function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "owner") {
+  const api = {
+    me: vi.fn().mockResolvedValue(me(role)),
+    getStrategy: vi.fn().mockResolvedValue(state()),
+    buildStrategy: vi.fn().mockResolvedValue(state()),
+    rejectStrategyTopic: vi.fn().mockResolvedValue(state()),
+    restoreStrategyTopic: vi.fn().mockResolvedValue(state()),
+    approveStrategy: vi.fn().mockResolvedValue(state()),
+    ...over,
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Strategy />
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  return api;
+}
+
+describe("Стратегия продвижения", () => {
+  it("нет данных у источников и спроса показывается словами, не нулем", async () => {
+    show();
+    await screen.findByRole("table", { name: "План месяца" });
+    const search = document.querySelector('[data-source="search"]') as HTMLElement;
+    expect(search.textContent).toContain("нет данных: данные еще не собирались");
+    expect((document.querySelector('[data-source="gsc"]') as HTMLElement).textContent).toContain("не подключено");
+    const row = screen.getByRole("table", { name: "План месяца" }).querySelector('[data-topic="калькулятор котл"]') as HTMLElement;
+    expect(within(row).getByText("нет данных")).toBeTruthy();
+    expect(within(row).queryByText(/^0/)).toBeNull();
+    expect(screen.getByTestId("goals").textContent).toContain("Цель продвижения: нет данных");
+    expect(screen.getByTestId("site-actions").textContent).toContain("план оптимизации еще не составлялся");
+  });
+
+  it("тема со своей страницей: «Обновить свою страницу» и адрес страницы", async () => {
+    const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "https://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
+    show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });
+    const table = await screen.findByRole("table", { name: "План месяца" });
+    const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
+    expect(row.dataset.decision).toBe("update");
+    expect(within(row).getByText("Обновить свою страницу")).toBeTruthy();
+    expect(within(row).getByText("https://shop.ru/a")).toBeTruthy();
+  });
+
+  it("владелец отклоняет тему и согласует план; участник не видит кнопок", async () => {
+    const api = show();
+    const table = await screen.findByRole("table", { name: "План месяца" });
+    await userEvent.click(within(table).getByRole("button", { name: "Отклонить" }));
+    expect(api.rejectStrategyTopic).toHaveBeenCalledWith("калькулятор котл", "");
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать план месяца" }));
+    expect(api.approveStrategy).toHaveBeenCalledWith(2, "abc");
+  });
+
+  it("участник только читает", async () => {
+    show({}, "member");
+    await screen.findByRole("table", { name: "План месяца" });
+    await waitFor(() => expect(screen.getByText(/может только владелец проекта/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+  });
+
+  it("устаревшая версия: баннер с причиной, согласования нет", async () => {
+    show({ getStrategy: vi.fn().mockResolvedValue(state({ stale: ["vetoes_changed", "brief_changed"] })) });
+    expect(await screen.findByText(/вы отклонили или вернули тему, изменилась анкета компании/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+  });
+
+  it("план пуст: причина словами, согласовывать нечего", async () => {
+    show({ getStrategy: vi.fn().mockResolvedValue(state({}, [topic()], [])) });
+    expect(await screen.findByText(/Плана нет: потолок статей в месяц еще не задан/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+  });
+
+  it("сайта нет: ссылка на «Подключения»", async () => {
+    show({ getStrategy: vi.fn().mockResolvedValue({ ...state(), site: null, strategy: null }) });
+    expect(await screen.findByText("Адрес сайта не указан")).toBeTruthy();
+  });
+
+  it("ошибка сборки показывается текстом", async () => {
+    show({ buildStrategy: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
+    await userEvent.click(await screen.findByRole("button", { name: "Собрать заново" }));
+    expect(await screen.findByText(/не больше 30 раз в сутки/)).toBeTruthy();
+  });
+
+  it("не показывает обещаний позиций и трафика", async () => {
+    show();
+    await screen.findByRole("table", { name: "План месяца" });
+    const text = (document.body.textContent ?? "").toLowerCase();
+    expect(text).not.toMatch(/гарантир|топ-?\d|рост трафика на/);
+  });
+});
+
+describe("normalizeStrategy", () => {
+  it("битые поля: неизвестное решение = нужна проверка, спрос не число = нет данных", () => {
+    const s = normalizeStrategy({
+      site: "https://x.ru",
+      strategy: { version: 1, plan_sha: "a", result: { topics: [{ key: "k", query: "q", decision: "publish", priority: "top", demand: { count: "много" } }, 5] } },
+    });
+    const t = s.strategy?.result.topics ?? [];
+    expect(t).toHaveLength(1);
+    expect(t[0].decision).toBe("check");
+    expect(t[0].priority).toBe("low");
+    expect(t[0].demand).toBeNull();
+    expect(s.strategy?.result.month_plan.status).toBe("no_data");
+  });
+
+  it("тексты: устаревание и ошибки", () => {
+    expect(staleText(["site_changed", "x"])).toBe("сменился адрес сайта, изменились входные данные");
+    expect(strategyErrorText(new ApiRequestError("stale", 409))).toContain("Соберите стратегию заново");
+  });
+});

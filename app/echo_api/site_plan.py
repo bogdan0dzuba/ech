@@ -16,11 +16,12 @@ detail (audit_crawl), необязательно ответ «Здоровья �
   такая правка под безопасную правку (#365, решение 109). Сборка плана ничего не включает: available здесь всегда False,
   а «включена» кабинет показывает при чтении (site_edit.overlay_plan), когда клиент разрешил правку и доступ действует.
 """
+import re
 import urllib.parse
 from collections import deque
 from datetime import UTC, datetime
 
-from echo_api import audit_checks, audit_pages
+from echo_api import audit_checks, audit_crawl, audit_pages
 
 VERSION = 1
 MAX_WHERE = 20  # адресов в одном пункте (остальные считаются числом)
@@ -481,6 +482,55 @@ def _c_health(health, engine, out, cover):
 
 # ---------------------------------------------------------------- сборка
 
+MAX_INDEX = 200  # страниц в индексе для стратегии (обход не дает больше 100, запас на адреса до переадресации)
+
+
+_INDEX_SPACE = re.compile(r"[\s\x00-\x1f\x7f\u0085\u2028\u2029]+")
+
+
+def _index_text(value, limit):
+    """title и h1 сайта как есть содержат табуляции, переводы строк и управляющие знаки: для индекса и выгрузки
+    в plan.tsv (#320) одна строка без них (приемка PR 465, З6)."""
+    if not isinstance(value, str):
+        return None
+    value = _INDEX_SPACE.sub(" ", value).strip()
+    return value[:limit] or None
+
+
+# окончательные ответы «это не своя страница»: ссылка ведет на другой сайт или запрещенный адрес (приемка PR 465, B4)
+_OFFSITE_ERRORS = audit_crawl.OFFSITE_ERRORS
+_UNREADABLE_CODES = frozenset({401, 403, 408, 429})
+
+
+def _unreadable(site):
+    """Страницы своего сайта, которые не ответили: 401, 403, 408, 429, 5xx, сбой сети (таймаут, соединение, TLS, DNS,
+    незнакомый код). Такая страница может существовать, поэтому индекс страниц для стратегии с ними неполный (B2).
+    Переадресация на другой сайт и запрещенный адрес не считаются: это ответ «не своя страница» (B4)."""
+    n = 0
+    for p in site.pages:
+        status = p.get("status")
+        if status is None:
+            n += p.get("error") not in _OFFSITE_ERRORS
+        elif isinstance(status, int) and (status in _UNREADABLE_CODES or status >= 500):
+            n += 1
+    return n
+
+
+def _pages_index(site):
+    """Индекс своих страниц для стратегии (Issue #452, docs/STRATEGY.md): адрес, title и h1 открытых для индексации страниц.
+    Публичные данные сайта, без текста страниц. Нужен, чтобы тема не стала новой статьей при уже существующей странице."""
+    out, seen = [], set()
+    for p in site.got:
+        if not _indexable(p) or len(out) >= MAX_INDEX:
+            continue
+        key = _key(p["url"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"url": p["url"][:500], "title": _index_text(p.get("title"), 300), "h1": _index_text(p.get("h1_text"), 120)})
+    return out
+
+
 def _page_seen(got):
     """Число страниц, на которых проверка дала данные (нет данных в долю не входит): для статуса «в порядке» или «нет данных»."""
     seen = {}
@@ -578,14 +628,24 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
               "no_data": sum(1 for c in coverage if c["status"] == "no_data")}
     return _clean({"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
                    "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
-                                                "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0)},
-                   "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE})
+                                                "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0),
+                                                "unreadable": _unreadable(site),
+                                                "offsite": sum(1 for p in site.pages if p.get("status") is None
+                                                               and p.get("error") in _OFFSITE_ERRORS),
+                                                # для полноты индекса страниц (стратегия): файлы вместо страниц, ссылки
+                                                # сверх предела списка, состояние карты сайта; нет поля: неизвестно
+                                                "files": crawl.get("files"), "links_dropped": crawl.get("links_dropped"),
+                                                "sitemap": crawl.get("sitemap_state")},
+                   "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE,
+                   # индекс страниц только по полному или частичному обходу с данными; нет обхода: None («нет данных»)
+                   "pages": _pages_index(site) if crawl_ok else None})
 
 
 def failed(site_url, reason, stamp=None):
     """План, который собрать не удалось: «нет данных» с причиной простыми словами, без технических деталей."""
     return {"v": VERSION, "status": "no_data", "reason": str(reason)[:200], "site_url": site_url, "engine": "unknown",
             "checked_at": None, "built_at": stamp or _iso(datetime.now(UTC)),
-            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0},
+            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0, "unreadable": 0,
+                     "offsite": 0, "files": None, "links_dropped": None, "sitemap": None},
             "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
-            "groups": GROUPS, "note": NOTE}
+            "groups": GROUPS, "note": NOTE, "pages": None}

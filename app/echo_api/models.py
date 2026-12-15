@@ -47,6 +47,8 @@ class Client(Base):
                         name="ck_client_paused_role"),
         CheckConstraint("status IS NULL OR status IN ('trial', 'active', 'suspended', 'closed')",
                         name="ck_client_status"),
+        CheckConstraint("strategy_month_articles IS NULL OR strategy_month_articles BETWEEN 1 AND 60",
+                        name="ck_client_strategy_month"),
     )
     id: Mapped[uuid.UUID] = _id()
     name: Mapped[str] = mapped_column(String(200))
@@ -64,6 +66,9 @@ class Client(Base):
     # это не «активен» и не «пробный». Пока только отметка для учета: доступ клиента статус не ограничивает.
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     status_changed_at: Mapped[datetime | None] = _ts(nullable=True)
+    # потолок статей в месяц по договору (Issue #452, docs/STRATEGY.md): меняет админ, не генератор тем; NULL: не задан.
+    # Потолок, а не цель: план месяца бывает короче (решение 34, «объем месяца не цель»)
+    strategy_month_articles: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
 
 
 class AppUser(Base):
@@ -263,7 +268,7 @@ class Site(Base):
     __tablename__ = "site"
     __table_args__ = (
         UniqueConstraint("client_id", name="uq_site_client"),
-        UniqueConstraint("id", "client_id", name="uq_site_id_client"),  # ключ для таблиц правки сайта (0041)
+        UniqueConstraint("id", "client_id", name="uq_site_id_client"),  # ключ правки сайта (0041) и стратегии (#452)
         CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')", name="ck_site_engine"),
         CheckConstraint(
             "wm_state IS NULL OR wm_state IN "
@@ -447,6 +452,81 @@ class SitePlan(Base):
     result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
+class StrategyTopicSet(Base):
+    """Набор кандидатов тем стратегии (Issue #452, docs/STRATEGY.md): приходит снаружи (генерация по
+    решению 49 или вручную), загружает админ. Только добавление: действует последний набор сайта. Без ПДн: запросы,
+    кластеры, активы, спрос с датой. Привязан к клиенту и сайту составным ключом: чужой сайт сослаться не даст."""
+
+    __tablename__ = "strategy_topic_set"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_set_site"),
+        CheckConstraint("source IN ('model', 'manual')", name="ck_strategy_topic_set_source"),
+        UniqueConstraint("id", "client_id", name="uq_strategy_topic_set_id_client"),
+        Index("ix_strategy_topic_set_site", "site_id", "imported_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент загрузки
+    source: Mapped[str] = mapped_column(String(8))
+    generator: Mapped[str] = mapped_column(String(100), default="")
+    sha256: Mapped[str] = mapped_column(String(64))  # хеш проверенного набора (канонический JSON)
+    brief_sha: Mapped[str] = mapped_column(String(64))  # полный sha256 облачного брифа, по которому сделан набор
+    topics: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    imported_at: Mapped[datetime] = _ts(default=now)
+    imported_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class Strategy(Base):
+    """Версия стратегии продвижения сайта (Issue #452, docs/STRATEGY.md). Собирается сервером без сети из брифа, чисел
+    источников, плана оптимизации, набора тем и отклонений клиента. После записи меняется только согласование плана
+    месяца, один раз (approved_sha = plan_sha на момент согласования)."""
+
+    __tablename__ = "strategy"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_site"),
+        ForeignKeyConstraint(["topic_set_id", "client_id"], ["strategy_topic_set.id", "strategy_topic_set.client_id"],
+                             name="fk_strategy_topic_set"),
+        UniqueConstraint("site_id", "version", name="uq_strategy_site_version"),
+        CheckConstraint("version >= 1", name="ck_strategy_version"),
+        CheckConstraint("(approved_at IS NULL) = (approved_sha IS NULL)", name="ck_strategy_approved_pair"),
+        Index("ix_strategy_client_built", "client_id", "built_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    site_url: Mapped[str] = mapped_column(String(255))
+    version: Mapped[int] = mapped_column(Integer)
+    topic_set_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    veto_sha: Mapped[str] = mapped_column(String(64))  # хеш набора отклонений на момент сборки (признак «устарела»)
+    inputs: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    result: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    plan_sha: Mapped[str] = mapped_column(String(64))
+    built_at: Mapped[datetime] = _ts(default=now)
+    built_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class StrategyTopicVeto(Base):
+    """Тема, отклоненная клиентом (Issue #452, docs/STRATEGY.md): по ключу темы, а не по версии, поэтому переживает
+    пересборку и новый набор тем. Удаление строки возвращает тему; история в журнале действий клиента."""
+
+    __tablename__ = "strategy_topic_veto"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_veto_site"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    reason: Mapped[str] = mapped_column(String(500), default="")
+    rejected_at: Mapped[datetime] = _ts(default=now)
+    rejected_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 class SiteEditSetting(Base):
     """Разрешение клиента на безопасную правку своего сайта (Issue #365, решение 109): одна строка на сайт.
     Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента."""
@@ -544,7 +624,7 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        # миграция 0042: источники Google (решение 110); diagnostics добавлен миграцией 0044 (Issue #36, решение 116):
+        # миграция 0042: источники Google (решение 110); diagnostics добавлен миграцией 0044 (Issue #36, решение 117):
         # список только расширяется (решение 6)
         CheckConstraint(
             "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
@@ -570,7 +650,7 @@ class SiteMetric(Base):
 
 
 class WmSync(Base):
-    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 116, миграция 0043). Строка на клиента.
+    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 117, миграция 0044). Строка на клиента.
 
     Пишет только сборщик Вебмастера (echo_api.webmaster_collect). host_id: сайт Вебмастера, к которому относится
     строка; сменился сайт или адрес карты: прежняя отметка об отправке к новому не относится. NULL = «нет данных»

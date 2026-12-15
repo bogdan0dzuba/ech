@@ -581,7 +581,7 @@ def test_migration_constraint_matches_model_and_chain_is_single_head():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     model = next(c for c in SiteMetric.__table__.constraints if getattr(c, "name", None) == "ck_site_metric_source")
-    # модель с миграции 0043 (diagnostics Вебмастера, решение 116) шире: 0042 должна входить в нее целиком
+    # модель с миграции 0044 (diagnostics Вебмастера, решение 117) шире: 0042 должна входить в нее целиком
     allowed = str(model.sqltext).replace("\n", " ")
     for key in sh.GOOGLE_KEYS:
         assert "'%s'" % key in mod.NEW and "'%s'" % key in allowed
@@ -606,7 +606,7 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     ran = []
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter(ok=2))
-    monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 116)
+    monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 117)
     monkeypatch.setattr("echo_api.webmaster_collect.run", lambda *a, **k: Counter())
     assert token_health.main() == 0 and ran == [1]
     sent = []

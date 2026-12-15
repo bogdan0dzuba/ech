@@ -61,6 +61,7 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/published", label: "Вышедшие", icon: ICONS.log },
   { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
   { to: "/plan", label: "План оптимизации", icon: ICONS.log },
+  { to: "/strategy", label: "Стратегия", icon: ICONS.chart },
   { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
   { to: "/brief", label: "О компании", icon: ICONS.brief },
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },

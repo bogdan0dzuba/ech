@@ -1,4 +1,4 @@
-"""Суточный запуск сборщиков Яндекса из token_health (Issue #35, #36, решение 116): Метрика и Вебмастер после
+"""Суточный запуск сборщиков Яндекса из token_health (Issue #35, #36, решение 117): Метрика и Вебмастер после
 проверки токенов и сбора Google, каждый под своим try, в общем сроке METRICS_DEADLINE. Яндекс не вызывается."""
 import contextlib
 import importlib.util
@@ -106,9 +106,9 @@ def _migration(name):
     return mod
 
 
-def test_migration_0043_extends_0042_and_matches_model():
-    m42, m43 = _migration("0042_site_metric_google.py"), _migration("0043_wm_sync.py")
-    assert (m43.revision, m43.down_revision) == ("0043", "0042")
+def test_migration_0044_extends_0042_list_and_matches_model():
+    m42, m43 = _migration("0042_site_metric_google.py"), _migration("0044_wm_sync.py")
+    assert (m43.revision, m43.down_revision) == ("0044", "0043")
     assert m43.OLD == m42.NEW  # откат возвращает ровно проверку 0042, а не список до Google
     model = next(c for c in SiteMetric.__table__.constraints if getattr(c, "name", None) == "ck_site_metric_source")
     assert str(model.sqltext).replace("\n", " ") == m43.NEW

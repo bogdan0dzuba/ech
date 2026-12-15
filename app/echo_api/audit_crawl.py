@@ -185,6 +185,8 @@ class PageParser(html.parser.HTMLParser):
         self.microdata = False
         self.links = []
         self.links_cut = False  # ссылок больше MAX_LINKS_PER_PAGE: остальные не прочитаны
+        self._seen_links = set()
+        self.base = None  # <base href>: от него браузер и поисковик разрешают относительные ссылки
         self.tel = self.mail = False
         self.words = 0
         self.lang = None
@@ -206,6 +208,8 @@ class PageParser(html.parser.HTMLParser):
             self.imgs += 1
             if not a.get("alt", "").strip():
                 self.imgs_no_alt += 1
+        elif tag == "base" and a.get("href") and self.base is None:
+            self.base = a["href"].strip()
         elif tag == "a" and a.get("href"):
             href = a["href"].strip()
             low = href.lower()
@@ -213,7 +217,10 @@ class PageParser(html.parser.HTMLParser):
                 self.tel = True
             elif low.startswith("mailto:"):
                 self.mail = True
+            elif href.startswith("#") or low.startswith("javascript:") or href in self._seen_links:
+                pass  # якорь, скрипт или повтор (мобильное меню): не новый адрес, предел не расходует
             elif len(self.links) < MAX_LINKS_PER_PAGE:
+                self._seen_links.add(href)
                 self.links.append(href)
             else:
                 self.links_cut = True
@@ -318,12 +325,13 @@ def parse_page(url, response):
         "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
         "lang": (parser.lang or "").strip()[:35] or None,
         "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links, "links_cut": parser.links_cut,
+        "links_base": parser.base,
     }
 
 
 # ---------------------------------------------------------------- адреса
 
-def normalize(base, href, hosts, home_host, allow_xml=False):
+def normalize(base, href, hosts, home_host, allow_xml=False, cut=None):
     """Ссылка -> адрес страницы того же сайта или None. Хост приводится к хосту главной (www и без это один сайт).
     allow_xml: адрес карты сайта (вложенная карта читается, хотя .xml для страниц пропускается)."""
     href = href.strip()
@@ -341,10 +349,16 @@ def normalize(base, href, hosts, home_host, allow_xml=False):
         return None
     path = parts.path or "/"
     ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
-    if (ext in SKIP_EXT and not (allow_xml and ext == "xml")) or path.count("/") > 7:
+    if ext in SKIP_EXT and not (allow_xml and ext == "xml"):
+        return None
+    if path.count("/") > 7:
+        if cut is not None:
+            cut.add(path)  # своя страница глубже предела: не проверена (обход неполный)
         return None
     query = [p for p in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if not TRACKING.match(p[0])]
     if len(query) > 2:
+        if cut is not None:
+            cut.add(path + "?" + parts.query)  # фильтры, поиск или сайт без ЧПУ: адрес не проверен (обход неполный)
         return None  # фильтры и поиск: бесконечное число адресов
     q = urllib.parse.urlencode(query)
     return "%s://%s%s%s" % (parts.scheme, home_host, urllib.parse.quote(path, safe="/%:@!$&'()*+,;=~"), "?" + q if q else "")
@@ -423,6 +437,8 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None):
         if response.status != 200 or response.body[:2] == b"\x1f\x8b":
             complete = False
             continue
+        if response.truncated:
+            complete = False  # карта обрезана по LIMIT_SITEMAP: адреса после обреза не прочитаны
         text = response.text
         locs = list(iter_locs(text, MAX_SITEMAP_URLS * 3))  # линейный разбор без регулярных выражений
         if _INDEX.search(text):
@@ -576,17 +592,23 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             continue
         page = parse_page(response.url, response)
         links = page.pop("links")
+        link_base = page.pop("links_base")
+        try:
+            link_base = urllib.parse.urljoin(response.url, link_base) if link_base else response.url
+        except ValueError:
+            link_base = response.url
         if page.pop("links_cut") or response.truncated:
             if response.status < 400:
                 dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
         targets = []
         if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
-            seen_targets = set()
+            seen_targets, cut = set(), set()
             for href in links:
-                n = normalize(response.url, href, hosts, home_host)
+                n = normalize(link_base, href, hosts, home_host, cut=cut)
                 if n and n not in seen_targets:
                     seen_targets.add(n)
                     targets.append(n)
+            dropped += len(cut)  # свои адреса за пределами глубины или числа параметров: не проверены
         if detail:
             page["links"] = targets[:MAX_DETAIL_LINKS]
             page["redirects"] = len(response.chain)

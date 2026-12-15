@@ -460,7 +460,7 @@ def test_links_over_list_limit_are_counted_end_to_end(monkeypatch):
 def test_many_links_on_page_are_counted_end_to_end():
     """N4: ссылок на странице больше 300 (мега-меню): остальные не прочитаны, индекс неполный."""
     from test_site_plan import HOME, ORG, html
-    links = ["/a", "/b"] + ["#m%d" % i for i in range(300)] + ["/kotly"]
+    links = ["/a", "/b"] + ["https://partner%d.ru/" % i for i in range(300)] + ["/kotly"]  # разные адреса
     plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME)),
                                        "https://shop.ru/kotly": (200, html(title="Ремонт газового котла"))}))
     assert crawl["links_dropped"] >= 1
@@ -500,3 +500,73 @@ def test_sitemap_state_from_real_crawl():
     assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
     plan, _ = plan_of(good_site())
     assert plan["crawl"]["sitemap"] == "complete" and _strategy_pages(plan) == ("ok", "new")
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта b961b3b (N6-N9)
+
+def test_unreachable_own_addresses_are_counted_end_to_end():
+    """N6, N7: своя ссылка с тремя и более параметрами (сайт без ЧПУ) или глубже 7 уровней не проверяется: индекс
+    неполный. Магазин с фильтрами в три параметра тоже получит «нужна проверка» (STRATEGY.md 3а)."""
+    from test_site_plan import HOME, ORG, html
+    for link in ("/index.php?route=product/product&path=20&product_id=42", "/a/b/c/d/e/f/g/kotly"):
+        plan, crawl = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", link], ld=ORG, canonical=HOME))}))
+        assert crawl["links_dropped"] == 1, link
+        assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_base_href_resolves_relative_links():
+    """N8: относительные ссылки разрешаются от <base href>, как у браузера и поисковика."""
+    from test_site_plan import HOME, ORG, html
+    page = html(links=["kotly"], ld=ORG, canonical=HOME).replace("<head>", "<head><base href='https://shop.ru/catalog/'>")
+    plan, crawl = plan_of(good_site(**{HOME: (200, page),
+                                       "https://shop.ru/catalog/kotly": (200, html(title="Ремонт газового котла"))}))
+    assert "https://shop.ru/catalog/kotly" in [p["url"] for p in plan["pages"]]
+    card, _res = _one("ремонт газового котла", plan, intent="обучение")
+    assert card["decision"] != "new"
+
+
+def test_truncated_sitemap_is_partial():
+    """N9: карта сайта, обрезанная по пределу чтения, прочитана не вся."""
+    from echo_api.site_probe import Response
+
+    class CutMap:
+        def __init__(self, site):
+            self.site = site
+
+        def __call__(self, url, limit):
+            r = self.site(url, limit)
+            if url.endswith("sitemap.xml"):
+                return Response(r.url, r.status, r.headers, r.body, True, r.chain, r.elapsed_ms)
+            return r
+
+    plan, _ = plan_of(CutMap(good_site()))
+    assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
+
+
+def test_cut_error_page_does_not_count():
+    """M76: обрезанная страница с ошибкой (404, 500) ссылок не дает, неполной ее не считаем по обрезу."""
+    from test_site_plan import HOME
+
+    from echo_api.site_probe import Response
+
+    class CutError:
+        def __init__(self, site):
+            self.site = site
+
+        def __call__(self, url, limit):
+            r = self.site(url, limit)
+            if url == "https://shop.ru/gone":
+                return Response(r.url, r.status, r.headers, r.body, True, r.chain, r.elapsed_ms)
+            return r
+
+    from test_site_plan import ORG, html
+    plan, crawl = plan_of(CutError(good_site(**{HOME: (200, html(links=["/a", "/b", "/gone"], ld=ORG, canonical=HOME))})))
+    assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")
+
+
+def test_anchors_and_repeats_do_not_spend_link_limit():
+    """Якоря, javascript: и повторы ссылок (мобильное меню) не расходуют предел 300: индекс остается полным."""
+    from test_site_plan import HOME, ORG, html
+    links = ["/a", "/b"] + ["#m%d" % i for i in range(310)] + ["/a"] * 310 + ["javascript:void(0)"] * 5
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME))}))
+    assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")

@@ -1249,6 +1249,67 @@ export interface OptimizationPlan {
   groups: Record<string, string>;
   note: string;
 }
+/** Стратегия продвижения сайта (Issue #452, docs/STRATEGY.md). */
+export type StrategyPriority = "high" | "medium" | "low";
+export type StrategyDecision = "new" | "update" | "refuse" | "check";
+export interface StrategyDemand {
+  count: number;
+  month: string;
+  region: string | null;
+  checked_at: string;
+  source: string;
+}
+export interface StrategyTopic {
+  key: string;
+  cluster: string;
+  query: string;
+  intent: string;
+  intent_text: string;
+  asset: string | null;
+  reason_external: string | null;
+  demand: StrategyDemand | null;
+  nearest: { url: string | null; title: string | null; kind: string } | null;
+  decision: StrategyDecision;
+  decision_reason: string;
+  priority: StrategyPriority;
+  reasons: string[];
+  /** Отклонена клиентом сейчас (после сборки тоже). */
+  vetoed_now: { reason: string | null; at: string | null } | null;
+  page_check: string;
+  pages_checked: number;
+}
+export interface StrategyStateItem {
+  key: string;
+  title: string;
+  origin: string | null;
+  status: string;
+  reason: string | null;
+  observed_at: string | null;
+  items: { label: string; value: number | null; unit: string; text: string | null }[];
+}
+export interface StrategyResult {
+  built_at: string | null;
+  site_url: string | null;
+  goals: Record<string, { label: string; value: string | null; reason: string | null }>;
+  state: StrategyStateItem[];
+  site_actions: { status: string; reason: string | null; built_at: string | null; items: { id: string; title: string; priority: string; count: number; of: number }[] };
+  pages: { status: string; checked: number };
+  clusters: { name: string; priority: StrategyPriority | null; topics: string[]; admitted: number; reason: string }[];
+  topics: StrategyTopic[];
+  month_plan: { status: string; reason: string | null; month_articles: number | null; topics: string[] };
+  topic_set: { source: string; generator: string | null; imported_at: string | null; count: number; brief_match: boolean } | null;
+  note: string;
+}
+export interface StrategyState {
+  site: string | null;
+  strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult } | null;
+  versions: { version: number; built_at: string | null; approved_at: string | null }[];
+  topic_set: { source: string; count: number; imported_at: string | null } | null;
+  vetoes: { key: string; query: string; reason: string | null; rejected_at: string | null }[];
+  /** Что изменилось после сборки последней версии (site_changed, topics_changed, vetoes_changed, brief_changed, month_changed, plan_changed). */
+  stale: string[];
+  builds_left: number;
+}
 export interface SitePlanState {
   site: string | null;
   /** Запуск идет сейчас: экран опрашивает сервер, пока не придет результат. */
@@ -1346,6 +1407,15 @@ export interface Api {
   getSitePlan(): Promise<SitePlanState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
   runSitePlan(): Promise<SitePlanState>;
+  /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
+  getStrategy(): Promise<StrategyState>;
+  /** POST /api/strategy (только владелец): собрать новую версию. 409 no_site, 429 rate_limited. */
+  buildStrategy(): Promise<StrategyState>;
+  /** POST /api/strategy/topics/reject и restore (только владелец): отклонить или вернуть тему. */
+  rejectStrategyTopic(key: string, reason: string): Promise<StrategyState>;
+  restoreStrategyTopic(key: string): Promise<StrategyState>;
+  /** POST /api/strategy/approve (только владелец): согласовать план месяца версии. 409 stale, empty_plan, already_approved. */
+  approveStrategy(version: number, planSha: string): Promise<StrategyState>;
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;

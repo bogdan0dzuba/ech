@@ -28,6 +28,7 @@
 | Аудит кабинетов (срез 11.12, разрывы с кодом) | [AUDIT-CABINETS.md](AUDIT-CABINETS.md) | срез состояния |
 | Скорость проверок CI (замеры) | [CI-SPEED.md](CI-SPEED.md) | доказательства |
 | Качество статей, допуск, чек-лист | [CONTENT-QUALITY.md](CONTENT-QUALITY.md) | правила |
+| Стратегия продвижения сайта: что считает сервер, набор тем, план месяца, согласование | [STRATEGY.md](STRATEGY.md) | спецификация |
 | Целостность связей статьи, варианта и публикации в схеме (миграция 0035, решение 88) | [DATA-INTEGRITY.md](DATA-INTEGRITY.md) | справка |
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |

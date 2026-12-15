@@ -67,6 +67,8 @@ import {
   type SiteHealth,
   type OptimizationPlan,
   type SitePlanState,
+  type StrategyState,
+  type StrategyTopic,
   type SiteInput,
   type SiteProbe,
   type SignupAllowItem,
@@ -524,6 +526,95 @@ function demoPlan(url: string): OptimizationPlan {
     totals: { items: 3, high: 1, medium: 1, low: 1, checks: 4, ok: 3, no_data: 1 },
     groups: { indexing: "Индексация", metadata: "Метаданные", structured_data: "Структурированные данные", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
     note: "План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.",
+  };
+}
+
+/** Демо-стратегия (Issue #452): в памяти, как доступ WordPress; темы набора заданы заранее, сборка считает только отклонения. */
+let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string } = {
+  version: 0,
+  approvedVersion: null,
+  vetoes: {},
+  builtVetoes: "",
+};
+
+function demoTopics(): StrategyTopic[] {
+  const base = (over: Partial<StrategyTopic>): StrategyTopic => ({
+    key: "",
+    cluster: "Вентиляция складов",
+    query: "",
+    intent: "обучение",
+    intent_text: "Узнать или научиться",
+    asset: null,
+    reason_external: null,
+    demand: null,
+    nearest: null,
+    decision: "new",
+    decision_reason: "своей страницы под этот запрос не нашли",
+    priority: "medium",
+    reasons: ["спрос: нет данных", "намерение: узнать или научиться", "связана с услугами из анкеты"],
+    vetoed_now: null,
+    page_check: "ok",
+    pages_checked: 24,
+    ...over,
+  });
+  return [
+    base({ key: "вентиляц расчет склад", query: "расчет вентиляции склада", intent: "сравнение", intent_text: "Сравнить и выбрать", asset: "калькулятор воздухообмена", priority: "high",
+      demand: { count: 880, month: "2026-11", region: "Челябинск", checked_at: "2026-12-09", source: "wordstat" },
+      reasons: ["спрос 880 в месяц (Яндекс Вордстат, 2026-11, Челябинск, снято 2026-12-09)", "намерение: сравнить и выбрать", "связана с услугами из анкеты"] }),
+    base({ key: "обслуживан приточн установк", query: "обслуживание приточной установки", asset: "чек-лист сезонного обслуживания" }),
+    base({ key: "монтаж приточн вентиляц", query: "монтаж приточной вентиляции", intent: "покупка", intent_text: "Купить или заказать", asset: "таблица сроков монтажа", decision: "update",
+      decision_reason: "есть своя страница под этот запрос: обновить ее, а не делать новую", nearest: { url: "https://ventprom.example/montazh", title: "Монтаж вентиляции", kind: "page" } }),
+    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "нет своего актива (таблица, расчет, шаблон): тест допуска", priority: "low" }),
+  ];
+}
+
+function demoStrategy(site: string | null): StrategyState {
+  const d = strategyDemo;
+  const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
+  if (!site || d.version === 0) {
+    return { site, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
+  }
+  const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null }));
+  const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
+  const admitted = topics.filter((t) => (t.decision === "new" || t.decision === "update") && !(t.key in built));
+  const versions = Array.from({ length: d.version }, (_, i) => ({ version: d.version - i, built_at: NOW, approved_at: d.approvedVersion === d.version - i ? NOW : null }));
+  return {
+    site,
+    strategy: {
+      version: d.version,
+      built_at: NOW,
+      plan_sha: `demo-${d.version}`,
+      approved: d.approvedVersion === d.version,
+      approved_at: d.approvedVersion === d.version ? NOW : null,
+      result: {
+        built_at: NOW,
+        site_url: site,
+        goals: {
+          goal: { label: "Цель продвижения", value: null, reason: "в анкете не заполнено" },
+          services: { label: "Услуги и товары", value: "Монтаж и обслуживание приточной вентиляции", reason: null },
+          regions: { label: "Регионы", value: "Челябинск, Екатеринбург", reason: null },
+        },
+        state: [
+          { key: "search", title: "Показы и клики в Яндексе", origin: "Яндекс Вебмастер", status: "no_data", reason: "not_collected_yet", observed_at: null, items: [] },
+          { key: "goals", title: "Цели и визиты", origin: "Яндекс Метрика", status: "no_data", reason: "not_collected_yet", observed_at: null, items: [] },
+          { key: "gsc", title: "Показы и клики в Google", origin: "Google", status: "not_connected", reason: null, observed_at: null, items: [] },
+        ],
+        site_actions: { status: "ok", reason: null, built_at: NOW, items: [{ id: "broken_links", title: "Внутренние ссылки ведут на несуществующие страницы", priority: "high", count: 1, of: 23 }] },
+        pages: { status: "ok", checked: 24 },
+        clusters: [{ name: "Вентиляция складов", priority: "high", topics: topics.map((t) => t.key), admitted: admitted.length, reason: `допущено тем: ${admitted.length} из ${topics.length}` }],
+        topics,
+        month_plan: admitted.length
+          ? { status: "ok", reason: null, month_articles: 4, topics: admitted.map((t) => t.key) }
+          : { status: "no_data", reason: "нет допущенных тем", month_articles: 4, topics: [] },
+        topic_set: { source: "manual", generator: "сотрудник Echo AI", imported_at: NOW, count: 4, brief_match: true },
+        note: "Стратегия собрана правилами из анкеты, данных подключенных сервисов, плана оптимизации и набора тем. Она не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей. Где данных нет, так и написано.",
+      },
+    },
+    versions,
+    topic_set: { source: "manual", count: 4, imported_at: NOW },
+    vetoes,
+    stale: JSON.stringify(d.vetoes) !== d.builtVetoes ? ["vetoes_changed"] : [],
+    builds_left: 30 - d.version,
   };
 }
 
@@ -1094,6 +1185,43 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.plan = demoPlan(state.site.url);
       save();
       return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0 };
+    },
+    async getStrategy(): Promise<StrategyState> {
+      need();
+      await delay(120);
+      return demoStrategy(state.site?.url ?? null);
+    },
+    async buildStrategy(): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(300);
+      strategyDemo = { ...strategyDemo, version: strategyDemo.version + 1, builtVetoes: JSON.stringify(strategyDemo.vetoes) };
+      return demoStrategy(state.site.url);
+    },
+    async rejectStrategyTopic(key: string, reason: string): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      strategyDemo = { ...strategyDemo, vetoes: { ...strategyDemo.vetoes, [key]: reason } };
+      return demoStrategy(state.site?.url ?? null);
+    },
+    async restoreStrategyTopic(key: string): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      const vetoes = { ...strategyDemo.vetoes };
+      delete vetoes[key];
+      strategyDemo = { ...strategyDemo, vetoes };
+      return demoStrategy(state.site?.url ?? null);
+    },
+    async approveStrategy(version: number): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (version !== strategyDemo.version || JSON.stringify(strategyDemo.vetoes) !== strategyDemo.builtVetoes) throw new ApiRequestError("stale", 409);
+      await delay(150);
+      strategyDemo = { ...strategyDemo, approvedVersion: version };
+      return demoStrategy(state.site?.url ?? null);
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

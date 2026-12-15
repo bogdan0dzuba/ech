@@ -1,4 +1,4 @@
-"""Поле каналов публикации в брифе кабинета (Issue #327, решение 103): строка `channels:` облачного брифа собирается
+"""Поле каналов публикации в брифе кабинета (Issue #327, решение 105): строка `channels:` облачного брифа собирается
 сервером из проверенных кодов и читается scripts/check_articles.py."""
 import ast
 import importlib.util
@@ -63,7 +63,7 @@ def test_too_long_channels_rejected():
 
 
 def test_no_channels_keeps_text_and_sha_of_old_briefs_unchanged():
-    """Бриф без каналов (и только с сайтом) байт в байт как до решения 103: хеш выгруженных брифов не меняется."""
+    """Бриф без каналов (и только с сайтом) байт в байт как до решения 105: хеш выгруженных брифов не меняется."""
     base = brief_svc.public_text(FULL, "ventprom.ru")
     assert "channels" not in base
     assert brief_svc.public_text({**FULL, "channels": ""}, "ventprom.ru") == base

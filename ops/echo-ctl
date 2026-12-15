@@ -13,7 +13,7 @@
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
-#   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST)
+#   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -444,7 +444,9 @@ case "$cmd" in
       echo "ECHO_SIGNUP: ${mode:-не задан}"
       al=$(sed -n 's/^ECHO_SIGNUP_ALLOWLIST=//p' "$ETC/api-public.env" | tail -1)
       if [[ -n "$al" ]]; then echo "ECHO_SIGNUP_ALLOWLIST: задан, записей: $(tr ',' '\n' <<< "$al" | grep -c .)"; else echo "ECHO_SIGNUP_ALLOWLIST: не задан"; fi
-      echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST)=|^#|^$' "$ETC/api-public.env" || true)"
+      sc=$(sed -n 's/^ECHO_GOOGLE_SCOPES=//p' "$ETC/api-public.env" | tail -1)
+      if [[ "$sc" == gsc || "$sc" == gsc,ga4 ]]; then echo "ECHO_GOOGLE_SCOPES: $sc"; elif [[ -n "$sc" ]]; then echo "ECHO_GOOGLE_SCOPES: задан"; else echo "ECHO_GOOGLE_SCOPES: не задан"; fi
+      echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     echo "== копии"
     cur_rc=""   # отпечаток ТЕКУЩЕГО публичного ключа age: сравнивается с отметками, сам не печатается (Issue 180)
@@ -585,7 +587,7 @@ case "$cmd" in
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
-    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID "
+    allowed=" YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID "
     tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
     declare -A seen=()
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -606,6 +608,7 @@ case "$cmd" in
     case "$name" in
       ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
       ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую" ;;
+      ECHO_GOOGLE_SCOPES) [[ "$value" == gsc || "$value" == gsc,ga4 ]] || die "ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4" ;;
       ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): по нему владелец получает роль super_admin при входе (решение 48), поэтому через CI его задавать нельзя" ;;
       *) die "имя не из белого списка" ;;
     esac

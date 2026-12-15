@@ -70,7 +70,7 @@ def account(
 
 
 def _project_of(request: Request, db: Session, user) -> tuple:
-    """Проект запроса из членств человека (решение 105): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
+    """Проект запроса из членств человека (решение 107): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
     старый. Проект из заголовка, где человека нет, и несуществующий неразличимы: 404 project_not_found. Устаревший
     id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта."""
     items = projects.memberships(db, user)
@@ -152,7 +152,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_linked": cur.user.yandex_uid is not None,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
-        # проекты человека для переключателя (решение 105); в режиме «поддержка» не показываются: это кабинет клиента
+        # проекты человека для переключателя (решение 107); в режиме «поддержка» не показываются: это кабинет клиента
         "projects": [] if cur.support is not None or mfa_state == "verify"
         else projects.listing(db, cur.user, cur.client.id),
         "platform_role": cur.user.platform_role,

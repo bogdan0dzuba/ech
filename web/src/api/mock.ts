@@ -92,6 +92,7 @@ import {
   type AuditLeadPage,
   type AuditPage,
   type AuditQuery,
+  type AdminClient,
   type AdminClientList,
   type PublishingState,
   type TotpSetup,
@@ -157,7 +158,7 @@ interface State {
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
-  /** Дополнительные проекты (демо, решение 105): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
   extraProjects: { id: string; name: string; site_url: string | null }[];
   /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
   currentProject: string;
@@ -275,17 +276,19 @@ const DEMO_RECIPIENTS: BriefExports["recipients"] = [
 ];
 let demoExports: BriefExportItem[] = [];
 function demoExportsView(): BriefExports {
-  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+  return { can_mark: true, schema_version: 2, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
 }
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
+  const chans = (data.channels ?? "").split(/[\s,;]+/).filter((c) => ["tg", "max", "vk", "ok", "dzen"].includes(c));
+  if (chans.length) text += `channels: site, ${["tg", "max", "vk", "ok", "dzen"].filter((c) => chans.includes(c)).join(", ")}\n\n`;
   for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
   let h = 0;
   for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 2, path: "content/demo/brief-public.md" };
 }
 
 function articles(): ArticleDetail[] {
@@ -799,6 +802,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     need();
     if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
   };
+  // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
+  const demoClients: AdminClient[] = [
+    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_locked_own", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
+  ];
   const needSuper = () => {
     need();
     if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
@@ -1765,6 +1773,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
     },
+    async renameClientSlug(clientId: string, slug: string) {
+      needFresh();
+      await delay(120);
+      const c = demoClients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      if (c.slug_locked) throw new ApiRequestError(c.slug_locked, 409);
+      if (demoClients.some((x) => x.slug === slug)) throw new ApiRequestError("slug_taken", 409);
+      const previous = c.slug;
+      c.slug = slug;
+      return { slug, previous };
+    },
     // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
     async getClientBriefPublic(): Promise<BriefPublic> {
       needSuper();
@@ -1785,7 +1804,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
       const at = new Date().toISOString();
       demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
-      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 2, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
     async getClientBriefExports(): Promise<BriefExports> {
@@ -1808,15 +1827,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);
-      return {
-        total: 2,
-        with_site: 2,
-        yandex_connected: 1,
-        items: [
-          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
-          { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
-        ],
-      };
+      return { total: demoClients.length, with_site: 2, yandex_connected: 1, can_rename_slug: state.scenario === "admin", items: demoClients.map((c) => ({ ...c })) };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
     async listPaymentClients(): Promise<FinClientList> {

@@ -357,6 +357,7 @@ export function normalizeBriefPublic(raw: unknown): BriefPublic {
     exported_at: strOrNull(r.exported_at),
     deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
     schema_version: typeof r.schema_version === "number" ? r.schema_version : null,
+    path: typeof r.path === "string" && /^content\/[a-z0-9][a-z0-9-]*\/brief-public\.md$/.test(r.path) ? r.path : null,
   };
 }
 
@@ -597,11 +598,14 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
     total: countOr0(r.total),
     with_site: countOr0(r.with_site),
     yandex_connected: countOr0(r.yandex_connected),
+    can_rename_slug: r.can_rename_slug === true,
     items: r.items.map((x): AdminClient => {
       const o = asObj(x);
       return {
         id: reqId(o.id),
         name: str(o.name),
+        slug: str(o.slug),
+        slug_locked: strOrNull(o.slug_locked),
         site_url: strOrNull(o.site_url),
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
@@ -1284,6 +1288,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });
+    },
+    renameClientSlug: async (clientId: string, slug: string) => {
+      const r = asObj(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/slug`, { slug }));
+      return { slug: str(r.slug), previous: str(r.previous) };
     },
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);

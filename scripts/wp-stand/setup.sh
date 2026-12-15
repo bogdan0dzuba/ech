@@ -5,7 +5,7 @@
 # Использование: scripts/wp-stand/setup.sh up | reseed | down | status   (каталог стенда: WP_STAND_DIR, по умолчанию /tmp/wpstand)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIR="${WP_STAND_DIR:-/tmp/wpstand}"
+DIR="$(realpath -m "${WP_STAND_DIR:-/tmp/wpstand}")"   # без «..» и символических ссылок до проверок ниже
 export WP_STAND_WWW="$DIR/www" WP_STAND_CREDS="${WP_STAND_CREDS:-$DIR/creds.json}"
 SOCK="$DIR/run/m.sock"
 
@@ -14,7 +14,7 @@ if [ -e /opt/echo ] || [ -e /etc/caddy ] || [ -e /etc/echo ]; then
   echo "отказ: это похоже на продуктовый сервер (есть /opt/echo, /etc/caddy или /etc/echo)"; exit 3
 fi
 case "$(basename "$DIR")" in wpstand*) ;; *) echo "отказ: WP_STAND_DIR должен заканчиваться на wpstand"; exit 3;; esac
-case "$DIR" in /tmp/*|/var/tmp/*|"$HOME"/*) ;; *) echo "отказ: WP_STAND_DIR только в /tmp, /var/tmp или домашнем каталоге"; exit 3;; esac
+case "$DIR" in /tmp/*|/var/tmp/*) ;; *) echo "отказ: WP_STAND_DIR только в /tmp или /var/tmp (после разбора .. и ссылок)"; exit 3;; esac
 
 stop_stand() {
   pkill -f "php -S 127.0.0.1:8088" || true
@@ -34,19 +34,30 @@ case "${1:-up}" in
   *) echo "up | reseed | down | status"; exit 2;;
 esac
 
+# чужие apache2 и mariadb не трогаем: если они уже работают, отказываемся (стенд ставит и отключает свои)
+if pgrep -x apache2 >/dev/null || pgrep -x apache2ctl >/dev/null; then echo "отказ: apache2 уже работает на этой машине"; exit 3; fi
+if pgrep -x mariadbd >/dev/null && ! pgrep -f "mariadbd.*--datadir=$DIR/db" >/dev/null; then echo "отказ: чужой mariadbd уже работает на этой машине"; exit 3; fi
+INSTALLED_NOW=0
+# наш policy-rc.d помечен: оставшийся после аварийного выхода убираем, чужой не трогаем
+if [ -e /usr/sbin/policy-rc.d ] && grep -q "echo-wp-stand" /usr/sbin/policy-rc.d 2>/dev/null; then rm -f /usr/sbin/policy-rc.d; fi
 if ! command -v mariadbd >/dev/null || [ ! -d /usr/share/wordpress ]; then
+  INSTALLED_NOW=1
   # пакет wordpress тянет apache2 (порт 80 на всех адресах), mariadb-server сам стартует: на время установки службы не запускаем,
   # после установки отключаем (стенду нужны только наши процессы на 127.0.0.1)
   # свой policy-rc.d ставим и убираем только если его не было (чужой не трогаем)
   if [ ! -e /usr/sbin/policy-rc.d ]; then
-    printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
+    printf '#!/bin/sh\n# echo-wp-stand\nexit 101\n' >/usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
     trap 'rm -f /usr/sbin/policy-rc.d' EXIT; OWN_PRC=1
   fi
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mariadb-server wordpress >/dev/null
   if [ "${OWN_PRC:-0}" = 1 ]; then rm -f /usr/sbin/policy-rc.d; trap - EXIT; fi
 fi
-if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
-  systemctl disable --now apache2 mariadb 2>/dev/null || true
+if [ "$INSTALLED_NOW" = 1 ] && command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+  systemctl disable --now apache2 mariadb 2>/dev/null || true   # только то, что поставил этот запуск
+fi
+if ss -ltn 2>/dev/null | grep -qE '(0\.0\.0\.0|\*|\[::\]):80\s'; then
+  pkill -x apache2 || true; sleep 1
+  if ss -ltn | grep -qE '(0\.0\.0\.0|\*|\[::\]):80\s'; then echo "отказ: порт 80 слушает не стенд, остановите службу вручную"; exit 4; fi
 fi
 stop_stand
 rm -rf "$DIR"; mkdir -p "$DIR"/{db,run,www}

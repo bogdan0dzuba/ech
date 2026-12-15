@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from helpers import ORIGIN, count, sign_in, state_of
 from notify_support import web_user
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from echo_api import backup_check, connections, crypto, token_health
 from echo_api import google_api as ga
@@ -576,7 +576,7 @@ def test_backup_check_counts_google_by_its_provider(genv, web, db, gw, ggw):
     assert res["google"] == (2, 0) and res["yandex"] == (2, 0)
 
 
-def test_token_health_skips_google(genv, web, db, gw, ggw):
+def test_token_health_without_google_argument_checks_only_yandex(genv, web, db, gw, ggw):
     sign_in(web)
     connect(web)
     seen = []
@@ -880,3 +880,592 @@ def test_google_start_for_a_site_where_the_person_is_only_a_member_is_refused(ge
     r = web.post("/api/connections/google/start", headers={**H, "X-Echo-Project": shared})
     assert r.status_code == 403 and r.json() == {"error": "owner_only"}
     assert web.post("/api/connections/google/start", headers={**H, "X-Echo-Project": own}).status_code == 200
+
+
+# ---- живость токенов Google (Issue #334) ---------------------------------------------------------------
+
+class CheckGoogle:
+    """Поддельные Search Console и GA4 для проверки живости: ответ задается функцией от токена и выданных прав."""
+
+    def __init__(self):
+        self.seen = []
+        self.answer = lambda token, scopes: "ok"
+
+    def check(self, token, scopes):
+        self.seen.append((token, scopes))
+        return self.answer(token, scopes)
+
+
+class CheckYandex:
+    def __init__(self):
+        self.seen = []
+
+    def check(self, token):
+        self.seen.append(token)
+        return "ok"
+
+
+class Notes:
+    def __init__(self, ok=True):
+        self.sent, self.ok = [], ok
+
+    def __call__(self, message):
+        self.sent.append(message)
+        return self.ok
+
+
+@pytest.fixture
+def gcheck():
+    return CheckGoogle()
+
+
+def hrun(gw, ggw, gcheck, notes=None, yandex=None):
+    return token_health.run(session_factory(), gw, yandex or CheckYandex(), notes or Notes(), google=(ggw, gcheck))
+
+
+def set_g(db, **values):
+    from sqlalchemy import update
+
+    db.execute(update(Connection).where(Connection.provider == "google").values(**values))
+    db.commit()
+
+
+def expire(db):
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    set_g(db, expires_at=now() - timedelta(minutes=5))
+
+
+def g_access(c):
+    return crypto.decrypt(c.access_token_enc, c.client_id, "google", "access")
+
+
+def g_refresh(c):
+    return crypto.decrypt(c.refresh_token_enc, c.client_id, "google", "refresh")
+
+
+def _extra_google(db, n, prefix="c-gmass"):
+    from sqlalchemy import text
+
+    for i in range(n):
+        cid = db.scalar(text("INSERT INTO client (id, name, slug, created_at) "
+                             "VALUES (gen_random_uuid(), 'x', :s, now()) RETURNING id"), {"s": "%s%d" % (prefix, i)})
+        db.execute(text("INSERT INTO connection (id, client_id, provider, provider_uid, scopes, status, "
+                        "check_failures, access_token_enc, refresh_token_enc, expires_at, refreshed_at, created_at, "
+                        "updated_at) VALUES (gen_random_uuid(), :c, 'google', '', :sc, 'active', 0, :a, :r, "
+                        "now() + interval '30 minutes', now(), now(), now())"),
+                   {"c": cid, "sc": BOTH, "a": crypto.encrypt("GTOK%d" % i, cid, "google", "access"),
+                    "r": crypto.encrypt("GREF%d" % i, cid, "google", "refresh")})
+    db.commit()
+
+
+def test_google_daily_refresh_keeps_refresh_token_and_checks_new_access(genv, web, db, gw, ggw, gcheck):
+    """Плановое обновление access-токена, ответ без refresh_token: прежний refresh остается, проверка новым токеном."""
+    sign_in(web)
+    connect(web)
+    expire(db)
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_ok"] == 1 and ggw.refreshed == 1 and notes.sent == []
+    c = gconn(db)
+    assert c.status == "active" and g_access(c) == "ya29.NEW" and g_refresh(c) == G_REFRESH
+    assert [(t, set(sc.split())) for t, sc in gcheck.seen] == [("ya29.NEW", set(BOTH.split()))]
+    assert c.check_result == "ok" and c.checked_at is not None
+
+
+def test_google_not_expired_token_is_checked_without_refresh_until_daily_due(genv, web, db, gw, ggw, gcheck):
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    sign_in(web)
+    connect(web)
+    set_g(db, expires_at=now() + timedelta(minutes=40), refreshed_at=now() - timedelta(hours=2))
+    assert hrun(gw, ggw, gcheck)["google_ok"] == 1 and ggw.refreshed == 0 and gcheck.seen[0][0] == G_ACCESS
+    set_g(db, refreshed_at=now() - timedelta(hours=21))  # сутки почти прошли: плановое обновление живого токена
+    assert hrun(gw, ggw, gcheck)["google_ok"] == 1 and ggw.refreshed == 1 and gcheck.seen[-1][0] == "ya29.NEW"
+
+
+def test_google_real_refresh_reply_without_refresh_token_keeps_it(genv, web, db, gw, ggw, gcheck):
+    """Настоящий разбор ответа Google (google_oauth.refresh): refresh_token в ответе нет, прежний сохраняется."""
+    sign_in(web)
+    connect(web)
+    expire(db)
+    posts = []
+
+    def post(url, data, headers):
+        posts.append((url, data["grant_type"], data["refresh_token"]))
+        return {"access_token": "ya29.REAL", "expires_in": 3599, "scope": BOTH, "token_type": "Bearer"}
+
+    class Real:
+        def refresh(self, refresh_token):
+            return g.refresh(refresh_token, post=post)
+
+    assert hrun(gw, Real(), gcheck)["google_ok"] == 1
+    c = gconn(db)
+    assert g_access(c) == "ya29.REAL" and g_refresh(c) == G_REFRESH
+    assert posts == [(g.TOKEN_URL, "refresh_token", G_REFRESH)]
+
+
+def test_google_hour_access_token_is_never_reported_as_expiring(genv, web, db, gw, ggw, gcheck):
+    """У Google срок access-токена час: после обновления это не «токен истекает» (оно только у Яндекса)."""
+    import time
+
+    sign_in(web)
+    connect(web)
+    expire(db)
+    ggw.refresh = lambda token: y.Tokens("ya29.H", None, int(time.time()) + 3599, BOTH)
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_ok"] == 1 and counts["google_expiring"] == 0 and notes.sent == []
+
+
+def test_google_checks_only_granted_services(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    ggw.scope = g.GSC_SCOPE  # клиент дал только Search Console: GA4 это not_granted
+    connect(web)
+    assert gconn(db).scopes == g.GSC_SCOPE
+    notes = Notes()
+    assert hrun(gw, ggw, gcheck, notes)["google_ok"] == 1
+    assert gcheck.seen == [(G_ACCESS, g.GSC_SCOPE)] and notes.sent == []
+
+
+def test_google_api_probe_urls_follow_granted_scopes():
+    calls = []
+
+    def request(method, url, headers, body=None):
+        calls.append((method, url, headers["Authorization"]))
+        return {}
+
+    api = GoogleApi(request)
+    assert api.check("T", g.GSC_SCOPE) == "ok"
+    assert calls == [("GET", ga.GSC_SITES, "Bearer T")]
+    calls.clear()
+    assert api.check("T", g.GA4_SCOPE + " openid") == "ok"
+    assert calls == [("GET", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries?pageSize=1", "Bearer T")]
+    calls.clear()
+    assert api.check("T", BOTH) == "ok" and len(calls) == 2
+    calls.clear()
+    assert api.check("T", "openid") == "unavailable" and api.check("T", None) == "unavailable" and calls == []
+
+
+@pytest.mark.parametrize("answers,expected", [
+    (["ok", "ok"], "ok"),
+    (["token_rejected", "ok"], "token_rejected"),
+    (["ok", "token_rejected"], "token_rejected"),
+    (["app_unavailable", "ok"], "app_unavailable"),
+    (["token_rejected", "app_unavailable"], "token_rejected"),
+    (["scope_missing", "ok"], "ok"),  # права в строке устарели, второй сервис жив
+    (["scope_missing", "scope_missing"], "scope_missing"),  # доступ пуст: одно обновление и повтор
+    (["rate_limited", "ok"], "ok"),  # токен жив: отказ второго сервиса не про живость токена
+    (["forbidden", "ok"], "ok"),
+    (["rate_limited", "forbidden"], "unavailable"),
+    (["unavailable", "scope_missing"], "unavailable"),
+])
+def test_google_probe_classification(answers, expected):
+    replies = iter(answers)
+
+    def request(method, url, headers, body=None):
+        code = next(replies)
+        if code != "ok":
+            raise ApiError(code)
+        return {}
+
+    assert GoogleApi(request).check("T", BOTH) == expected
+
+
+def test_google_http_codes_map_to_probe_states(monkeypatch):
+    """Разбор ответов: 401 токен, 403 SERVICE_DISABLED и accessNotConfigured наш проект, прочий 403 нет."""
+    disabled = json.dumps({"error": {"code": 403, "errors": [{"reason": "accessNotConfigured"}],
+                                     "details": [{"reason": "SERVICE_DISABLED"}]}}).encode()
+    assert ga.error_code(401) == "token_rejected"
+    assert ga.error_code(403, disabled) == "app_unavailable"
+    assert ga.error_code(403, b'{"error": {"errors": [{"reason": "forbidden"}]}}') == "forbidden"
+    insufficient = b'{"error": {"details": [{"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}'
+    assert ga.error_code(403, insufficient) == "scope_missing"
+    assert ga.error_code(429) == "rate_limited" and ga.error_code(503) == "unavailable"
+
+
+def test_google_api_rejection_refreshes_once_then_ok(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "token_rejected" if token == G_ACCESS else "ok"
+    notes = Notes()
+    assert hrun(gw, ggw, gcheck, notes)["google_ok"] == 1
+    c = gconn(db)
+    assert ggw.refreshed == 1 and c.status == "active" and g_access(c) == "ya29.NEW" and notes.sent == []
+
+
+def test_google_api_rejection_after_refresh_needs_action_and_digest_says_reconnect(genv, web, db, gw, ggw, gcheck):
+    from echo_api.models import now
+    from echo_api.notify import digest
+
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_needs_action"] == 1 and ggw.refreshed == 1
+    c = gconn(db)
+    assert (c.status, c.reason) == ("needs_action", "api_rejected")
+    assert "подключения Google" in notes.sent[0] and "Search Console или Analytics отклоняют токен" in notes.sent[0]
+    assert "подключите Google заново" in notes.sent[0]
+    lines = digest.collect(db, c.client_id, ["connections"], now(), now())
+    assert lines == ["Подключение Google требует действия: подключите Google заново в кабинете"]
+    # повторный прогон: «нужно действие» уже сообщено, Google не трогаем
+    ggw.refreshed, calls = 0, len(gcheck.seen)
+    notes2 = Notes()
+    assert hrun(gw, ggw, gcheck, notes2)["google_needs_action"] == 1
+    assert ggw.refreshed == 0 and len(gcheck.seen) == calls and notes2.sent == []
+
+
+def test_google_refresh_invalid_grant_is_the_clients_needs_action(genv, web, db, gw, ggw, gcheck):
+    """Доступ отозван клиентом или кончился refresh-токен режима Testing (7 дней): это не сбой нашего приложения."""
+    sign_in(web)
+    connect(web)
+    expire(db)
+
+    def revoked(token):
+        raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+
+    ggw.refresh = revoked
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    c = gconn(db)
+    assert counts["google_needs_action"] == 1 and (c.status, c.reason) == ("needs_action", "refresh_rejected")
+    assert "отозвал доступ" in notes.sent[0] and "Testing" in notes.sent[0] and gcheck.seen == []
+    assert c.refresh_token_enc is not None  # данные не стираем: решает клиент и мы
+
+
+def test_google_planned_refresh_of_live_token_rejected_is_final_for_google(genv, web, db, gw, ggw, gcheck):
+    """Ежесуточное обновление еще действующего access-токена: invalid_grant сразу «нужно действие» (у Яндекса токен
+    пока работает, у Google refresh-токен без доступа бесполезен: через час доступ кончится)."""
+    from datetime import timedelta
+
+    from echo_api.models import now
+
+    sign_in(web)
+    connect(web)
+    set_g(db, refreshed_at=now() - timedelta(hours=22))
+
+    def revoked(token):
+        raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+
+    ggw.refresh = revoked
+    assert hrun(gw, ggw, gcheck)["google_needs_action"] == 1
+    assert gconn(db).reason == "refresh_rejected"
+
+
+def test_google_app_rejected_at_refresh_is_ours_not_clients(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    expire(db)
+
+    def bad_client(token):
+        raise y.AppRejected("Google OAuth HTTP 401 invalid_client")
+
+    ggw.refresh = bad_client
+    notes = Notes()
+    for _ in range(4):
+        assert hrun(gw, ggw, gcheck, notes)["google_app_rejected"] == 1
+    c = gconn(db)
+    assert c.status == "active" and c.check_failures == 0
+    assert notes.sent
+    assert all("Google отклоняет наше приложение" in m and "GOOGLE_CLIENT_SECRET" in m for m in notes.sent)
+
+
+def test_google_api_disabled_in_our_project_is_ours_not_clients(genv, web, db, gw, ggw, gcheck):
+    """403 SERVICE_DISABLED и accessNotConfigured: сбой нашего приложения, клиент остается подключенным."""
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "app_unavailable"
+    notes = Notes()
+    for _ in range(4):
+        counts = hrun(gw, ggw, gcheck, notes)
+        assert counts["google_app_unavailable"] == 1 and counts["google_needs_action"] == 0
+    c = gconn(db)
+    assert c.status == "active" and c.check_failures == 0 and c.check_result == "app_unavailable"
+    assert ggw.refreshed == 0
+    assert notes.sent and all("API выключен" in m and "Search Console API" in m for m in notes.sent)
+
+
+def test_google_mass_api_rejection_does_not_touch_clients(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    _extra_google(db, 3)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+    ggw.refresh = lambda token: y.Tokens("ya29.N", None, 9999999999, BOTH)
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_api_rejected_held"] == 4 and counts["google_needs_action"] == 0
+    assert db.scalar(select(func.count()).select_from(Connection).where(
+        Connection.provider == "google", Connection.status == "active")) == 4
+    assert "у 4 из 4" in notes.sent[0] and "Google Cloud" in notes.sent[0]
+
+
+def test_google_single_api_rejection_among_many_is_marked(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    _extra_google(db, 3)
+    ggw.refresh = lambda token: y.Tokens("ya29.N", None, 9999999999, BOTH)
+    gcheck.answer = lambda token, scopes: "token_rejected" if token in (G_ACCESS, "ya29.N") else "ok"
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_needs_action"] == 1 and counts["google_ok"] == 3
+
+
+def test_google_mass_invalid_grant_is_marked_with_one_explaining_line(genv, web, db, gw, ggw, gcheck):
+    """Режим Testing: refresh-токены всех тестовых клиентов кончаются разом (7 дней). Это не сбой нашего приложения:
+    клиентам «нужно действие», нам одна поясняющая строка про Testing."""
+    sign_in(web)
+    connect(web)
+    _extra_google(db, 3)
+    expire(db)
+
+    def revoked(token):
+        raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+
+    ggw.refresh = revoked
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_needs_action"] == 4 and counts["google_api_rejected_held"] == 0
+    assert db.scalar(select(func.count()).select_from(Connection).where(
+        Connection.provider == "google", Connection.status == "needs_action")) == 4
+    assert "сразу у 4 из 4" in notes.sent[-1] and "Testing" in notes.sent[-1] and gcheck.seen == []
+
+
+def test_google_single_invalid_grant_among_many_is_the_clients(genv, web, db, gw, ggw, gcheck):
+    """Один отказ среди живых: клиент отозвал доступ или кончился refresh-токен режима Testing (7 дней)."""
+    sign_in(web)
+    connect(web)
+    _extra_google(db, 3)
+    expire(db)
+
+    def refresh(token):
+        if token == G_REFRESH:
+            raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+        return y.Tokens("ya29.N", None, 9999999999, BOTH)
+
+    ggw.refresh = refresh
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_needs_action"] == 1 and counts["google_ok"] == 3
+    assert db.scalar(select(Connection.reason).where(Connection.provider == "google",
+                                                     Connection.status == "needs_action")) == "refresh_rejected"
+
+
+def test_google_temporary_failure_alerts_after_three_runs(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "unavailable"
+    notes = Notes()
+    for _ in range(2):
+        assert hrun(gw, ggw, gcheck, notes)["google_unavailable"] == 1
+    assert notes.sent == []
+    hrun(gw, ggw, gcheck, notes)
+    c = gconn(db)
+    assert c.status == "active" and c.check_failures == 3
+    assert len(notes.sent) == 1 and "Google недоступен" in notes.sent[0] and "Яндекс" not in notes.sent[0]
+
+
+def test_google_reduced_scopes_at_refresh_check_only_remaining_service(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    expire(db)
+    ggw.refresh_scope = g.GA4_SCOPE  # клиент снял Search Console в аккаунте Google
+    assert hrun(gw, ggw, gcheck)["google_ok"] == 1
+    c = gconn(db)
+    assert c.status == "active" and c.scopes == g.GA4_SCOPE
+    assert gcheck.seen == [("ya29.NEW", g.GA4_SCOPE)]
+
+
+def test_google_refresh_without_any_data_scope_needs_action(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    expire(db)
+    ggw.refresh_scope = "openid"
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    c = gconn(db)
+    assert counts["google_needs_action"] == 1 and (c.status, c.reason) == ("needs_action", "scopes_missing")
+    assert gcheck.seen == [] and "выданы не все права" in notes.sent[0]
+
+
+def test_google_without_app_keys_is_skipped_quietly(web, db, gw, ggw, gcheck, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    sign_in(web)
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_not_configured"] == 1 and gcheck.seen == [] and ggw.refreshed == 0 and notes.sent == []
+    assert counts["google_skipped_connections"] == 0
+    assert not any(k.startswith("google_") and k != "google_not_configured" for k in counts)
+    assert counts["ok"] == 1  # Яндекс проверен как обычно
+
+
+def test_google_failure_does_not_hide_yandex_and_messages_are_separate(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "app_unavailable"
+    yandex = CheckYandex()
+    yandex.check = lambda token: "token_rejected"
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes, yandex)
+    assert counts["needs_action"] == 1 and counts["google_app_unavailable"] == 1
+    assert len(notes.sent) == 2
+    assert notes.sent[0].startswith("Echo AI, подключения Яндекса:")
+    assert notes.sent[1].startswith("Echo AI, подключения Google:")
+
+
+def test_google_revoked_connection_is_not_checked(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    assert web.delete("/api/connections/google", headers=H).status_code == 200
+    counts = hrun(gw, ggw, gcheck)
+    assert gcheck.seen == [] and not [k for k in counts if k.startswith("google_")]
+
+
+def test_google_missing_key_stops_the_whole_run(genv, web, db, gw, ggw, gcheck, monkeypatch):
+    sign_in(web)
+    connect(web)
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["key_unavailable"] == 1 and len(notes.sent) == 1 and gcheck.seen == []
+
+
+def test_google_our_code_error_is_reported_without_tokens(genv, web, db, gw, ggw, gcheck, caplog, capsys):
+    import logging
+
+    sign_in(web)
+    connect(web)
+
+    def boom(token, scopes):
+        raise RuntimeError("Bearer %s %s" % (token, G_REFRESH))
+
+    gcheck.answer = boom
+    notes = Notes()
+    with caplog.at_level(logging.DEBUG):
+        counts = hrun(gw, ggw, gcheck, notes)
+    out = capsys.readouterr()
+    assert counts["google_error"] == 1 and gconn(db).status == "active"
+    for place in (caplog.text, out.out, out.err, " ".join(notes.sent)):
+        assert G_ACCESS not in place and G_REFRESH not in place
+
+
+def test_google_reconnect_resets_health_marks(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+    notes = Notes()
+    hrun(gw, ggw, gcheck, notes)
+    assert gconn(db).status == "needs_action" and gconn(db).alert_kind == "needs_action"
+    connect(web, "c2")  # клиент подключил заново
+    c = gconn(db)
+    assert c.status == "active" and c.alert_kind is None and c.checked_at is None
+
+
+def test_main_exit_code_counts_google_failures(monkeypatch):
+    from collections import Counter
+
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_error=1))
+    monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    assert token_health.main() == 1
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_not_configured=1, ok=2, busy=1))
+    assert token_health.main() == 0
+
+
+def test_google_empty_grant_after_refresh_is_scopes_missing(genv, web, db, gw, ggw, gcheck):
+    """Все выданные сервисы отвечают «недостаточно прав» и после обновления: причина scopes_missing, не api_rejected."""
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "scope_missing"
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    c = gconn(db)
+    assert counts["google_needs_action"] == 1 and ggw.refreshed == 1
+    assert (c.status, c.reason) == ("needs_action", "scopes_missing") and "выданы не все права" in notes.sent[0]
+
+
+def test_google_app_failure_breaks_the_unavailable_streak(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "unavailable"
+    notes = Notes()
+    for _ in range(2):
+        hrun(gw, ggw, gcheck, notes)
+    assert gconn(db).check_failures == 2
+    gcheck.answer = lambda token, scopes: "app_unavailable"
+    hrun(gw, ggw, gcheck, notes)
+    assert gconn(db).check_failures == 0
+    gcheck.answer = lambda token, scopes: "unavailable"
+    hrun(gw, ggw, gcheck, notes)  # одна сетевая неудача после сбоя у нас не третья подряд
+    assert gconn(db).check_failures == 1 and not any("недоступен" in m for m in notes.sent)
+
+
+def test_google_token_issued_this_run_is_probed_again_not_refreshed_twice(genv, web, db, gw, ggw, gcheck):
+    """Токен только что выдан обновлением этого прогона и отвергнут: второе обновление дало бы такой же, поэтому
+    повторяем только запрос (разовый сбой 401 не переводит клиента в «нужно действие»)."""
+    sign_in(web)
+    connect(web)
+    expire(db)
+    answers = iter(["token_rejected", "ok"])
+    gcheck.answer = lambda token, scopes: next(answers)
+    assert hrun(gw, ggw, gcheck)["google_ok"] == 1 and ggw.refreshed == 1 and len(gcheck.seen) == 2
+    assert gconn(db).status == "active"
+    expire(db)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_needs_action"] == 1 and ggw.refreshed == 2 and gconn(db).reason == "api_rejected"
+
+
+def test_google_invalid_grant_on_retry_refresh_is_the_clients_immediately(genv, web, db, gw, ggw, gcheck):
+    """Токен не просрочен, запрос дал 401, повторное обновление отклонено (invalid_grant): «нужно действие»."""
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "token_rejected"
+
+    def revoked(token):
+        raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+
+    ggw.refresh = revoked
+    counts = hrun(gw, ggw, gcheck)
+    assert counts["google_needs_action"] == 1 and gconn(db).reason == "refresh_rejected"
+
+
+def test_google_api_disabled_outranks_other_service_ok():
+    api = GoogleApi(lambda method, url, headers, body=None: (_ for _ in ()).throw(ApiError("app_unavailable"))
+                    if "analyticsadmin" in url else {})
+    assert api.check("T", BOTH) == "app_unavailable"
+
+
+def test_google_without_app_keys_counts_skipped_and_warns(genv, web, db, gw, ggw, gcheck, monkeypatch, caplog):
+    import logging
+
+    sign_in(web)
+    connect(web)
+    monkeypatch.delenv("GOOGLE_CLIENT_ID")
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET")
+    notes = Notes()
+    with caplog.at_level(logging.WARNING):
+        counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_not_configured"] == 1 and counts["google_skipped_connections"] == 1
+    assert notes.sent == [] and gcheck.seen == [] and "1 подключений Google не проверены" in caplog.text
+    assert G_ACCESS not in caplog.text
+
+
+def test_google_crash_keeps_yandex_result_and_is_reported(genv, web, db, gw, ggw, gcheck, monkeypatch):
+    sign_in(web)
+    connect(web)
+    real = token_health._run
+
+    def run(factory, svc, *args):
+        if svc.provider == "google":
+            raise OSError("база недоступна")
+        return real(factory, svc, *args)
+
+    monkeypatch.setattr(token_health, "_run", run)
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["ok"] == 1 and counts["google_error"] == 1
+    assert "Google упала (OSError)" in notes.sent[-1]

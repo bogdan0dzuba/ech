@@ -90,7 +90,7 @@ class SplitCORS:
         self.cabinet = CORSMiddleware(
             app, allow_origins=[cabinet_origin], allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 105)
+            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 107)
         self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
                                      allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
                                      expose_headers=["Retry-After", "Content-Disposition"])

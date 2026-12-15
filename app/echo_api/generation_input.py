@@ -1,0 +1,283 @@
+"""Вход генерации статей из согласованного плана стратегии (Issue #514, #320; docs/STRATEGY.md, раздел 6б).
+
+Админ одной кнопкой получает архив в раскладке закрытого репозитория содержимого `content/<slug клиента>/`:
+  plan.tsv         темы согласованного плана со статусом ok: slug, primary_query, intent, asset, decision, closest,
+                   demand, ymyl
+  site-pages.tsv   индекс страниц последнего плана оптимизации (адрес, title, H1): его читают проверка статей и
+                   генерация
+  brief-public.md  облачный бриф последней одобренной версии, побайтно, с записью в журнал выгрузки (решение 87)
+
+Правила (честность, AGENTS.md):
+- в план идут только темы, которые клиент согласовал и не отклонил после; «обновление» страницы сайта (не нашей статьи)
+  это правка страницы клиента, в генерацию не идет;
+- slug «новой» темы это транслитерация запроса, slug «обновления» это slug статьи; `ymyl` сервер не угадывает: его
+  называет человек по каждой теме при выгрузке, нет значения: отказ с номером темы;
+- план другого адреса или другого облачного брифа не выгружается; клиент со случайным slug `c-xxxxxxxx` не выгружается
+  (сначала переименование, Issue #457), собственный клиент Echo AI тоже: его папка лежит в публичном репозитории;
+- в архиве нет контактов брифа и чисел Search Console и GA4: карточка темы их не содержит, бриф берется только из
+  белого списка полей (brief.public_text).
+Архив детерминирован: одни данные дают одни байты (фиксированные даты записей, порядок файлов, без сжатия).
+Формат строк проверяется теми же правилами, что `scripts/generate_articles.py::load_plan` (тест сверяет): строка,
+которую генерация отвергла бы целиком (и остановила запуск), в план не попадает, тема уходит в `skipped` с причиной.
+"""
+import io
+import re
+import zipfile
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import brief as brief_mod
+from echo_api import client_slug
+from echo_api import strategy as st
+from echo_api import strategy_service as svc
+from echo_api.models import Article, Client, SitePlan
+
+RECIPIENT = "ech-content"
+YMYL = ("нет", "медицина", "право", "финансы", "безопасность")  # как YMYL в scripts/check_articles.py
+PLAN_COLS = ("slug", "primary_query", "intent", "asset", "decision", "closest", "demand", "ymyl")
+SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # как в scripts/generate_articles.py и publishing/base.py
+MAX_SLUG = 150
+TRANSLIT_MAX = 60
+ASSET_MIN = 10  # generate_articles.load_plan: «asset не описан»
+_BAD = re.compile(r"[\x00-\x1f\x7f<>\"]")
+_SPACES = re.compile(r"\s+")
+_FIXED_DATE = (1980, 1, 1, 0, 0, 0)
+
+MESSAGES = {
+    "no_site": "У клиента не сохранен сайт: стратегии нет.",
+    "not_approved": "Нет согласованного плана: клиент еще не согласовал план месяца в кабинете.",
+    "site_changed": "План устарел: после согласования сменился адрес сайта. Нужна новая версия плана и согласование.",
+    "brief_changed": "План устарел: после согласования изменился облачный бриф. Нужна новая версия и согласование.",
+    "no_topics": "В плане нет тем для генерации (обновления страниц сайта и отклоненные клиентом темы не выгружаются).",
+    "slug_random": "У клиента случайный slug (c-xxxxxxxx): сначала переименуйте его (папка статей это slug).",
+    "public_client": "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
+    "ymyl_missing": "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента.",
+    "ymyl_bad": "Неверное значение ymyl: нет, медицина, право, финансы или безопасность.",
+    "no_brief": "У клиента нет брифа: облачный бриф не из чего собрать.",
+    "stale": "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
+    "incomplete": "В облачном брифе не заполнены обязательные поля.",
+    "pii_found": "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
+    "not_approved_brief": "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
+    "deletion_pending": "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
+}
+BRIEF_ERRORS = {"no_brief": "no_brief", "stale": "stale", "incomplete": "incomplete", "pii_found": "pii_found",
+                "not_approved": "not_approved_brief", "deletion_pending": "deletion_pending"}
+
+
+class GenerationError(Exception):
+    def __init__(self, code: str, status: int = 409, **extra):
+        super().__init__(code)
+        self.code, self.status, self.extra = code, status, extra
+
+    @property
+    def message(self) -> str:
+        return MESSAGES.get(self.code, self.code)
+
+
+_TR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+               ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t",
+                "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"], strict=True))
+
+
+def translit(query: str) -> str:
+    """slug темы из запроса: латиница нижнего регистра, цифры, дефисы; до 60 знаков по границе слова. Буква не из
+    русского алфавита и не латиница (украинская, арабская): пусто, тема не выгружается, а не слитый из кусков slug."""
+    low = st.clean(query).lower()
+    if any(ch.isalpha() and not ch.isascii() and ch not in _TR for ch in low):
+        return ""
+    out = "".join(_TR.get(ch, ch) for ch in low)
+    out = re.sub(r"[^a-z0-9]+", "-", out).strip("-")
+    if len(out) > TRANSLIT_MAX:
+        cut = out[:TRANSLIT_MAX]
+        out = (cut if out[TRANSLIT_MAX] == "-" or "-" not in cut else cut.rsplit("-", 1)[0]).strip("-")
+    return out
+
+
+def field(value) -> str:
+    """Поле строки plan.tsv: без управляющих знаков, табуляций, кавычек и угловых скобок (generate_articles отвергает
+    их и останавливает весь запуск)."""
+    return _SPACES.sub(" ", _BAD.sub(" ", st.clean(value) if isinstance(value, str) else "")).strip()
+
+
+def demand_text(demand) -> str:
+    """`<число>, Вордстат, <регион>, <период>, ДД.ММ.ГГГГ` или `нет данных` (карточка статьи, CONTENT-QUALITY.md, 3).
+    Запятая в регионе ломает разбор строки: заменяется на точку с запятой."""
+    if not isinstance(demand, dict):
+        return "нет данных"
+    y, m, d = demand["checked_at"].split("-")
+    region = field((demand.get("region") or "").replace(",", ";")) or "все регионы"
+    return "%d, Вордстат, %s, %s, %s.%s.%s" % (demand["count"], region, demand["month"], d, m, y)
+
+
+def _plain(value) -> str | None:
+    """Ссылка без пробелов и запрещенных знаков (попадает в `обновление <ссылка>`), иначе None."""
+    return value if isinstance(value, str) and value and field(value) == value and " " not in value else None
+
+
+def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
+    """(строки плана, пропущенные темы). Строка: словарь колонок plan.tsv без ymyl и ключ темы `key`."""
+    taken = {a for (a,) in db.execute(select(Article.slug).where(Article.client_id == client_id))}
+    used: set = set()
+    rows, skipped = [], []
+
+    def skip(card, why):
+        skipped.append({"key": card.get("key"), "query": card.get("query"), "reason": why})
+
+    for card in plan_topics:
+        query, asset = field(card.get("query")), field(card.get("asset"))
+        near = card.get("nearest") if isinstance(card.get("nearest"), dict) else None
+        if not query:
+            skip(card, "пустой запрос")
+            continue
+        if len(asset) < ASSET_MIN:
+            skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN)
+            continue
+        if card.get("decision") == "update":
+            if not near or near.get("kind") != "article":
+                skip(card, "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет")
+                continue
+            slug = near.get("slug") or ""
+            if not SLUG_RE.fullmatch(slug) or len(slug) > MAX_SLUG:
+                skip(card, "у статьи нет подходящего slug")
+                continue
+            if slug in used:
+                skip(card, "повтор статьи: slug %s уже в плане" % slug)
+                continue
+            ref = _plain(near.get("url")) or slug
+            decision, closest = "обновление " + ref, ref
+        elif card.get("decision") == "new":
+            base = translit(query)
+            if not base:
+                skip(card, "из запроса не получился slug")
+                continue
+            if base in taken:  # статья уже есть: генерация пропустила бы тему, а суффикс породил бы дубль статьи
+                skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base)
+                continue
+            slug, n = base, 1
+            while slug in used:  # два запроса плана дали один slug: второй получает суффикс
+                n += 1
+                slug = "%s-%d" % (base, n)
+            decision = "новая"
+            closest = (_plain(near.get("url")) or near.get("slug") or "нет") if near else "нет"
+        else:
+            label = st.DECISIONS.get(card.get("decision"), "решение не принято")
+            skip(card, "%s: в генерацию не идет" % label)
+            continue
+        used.add(slug)
+        rows.append({"key": card["key"], "slug": slug, "primary_query": query, "intent": card["intent"], "asset": asset,
+                     "decision": decision, "closest": closest, "demand": demand_text(card.get("demand"))})
+    return rows, skipped
+
+
+def prepare(db: Session, client: Client) -> dict:
+    """Что войдет в выгрузку (без ymyl и без брифа) или GenerationError с причиной."""
+    plan = svc.approved_plan(db, client.id)
+    if plan["status"] != "ok":
+        raise GenerationError(plan["reason"])
+    if client.slug in brief_mod.PUBLIC_REPO_CLIENTS:
+        raise GenerationError("public_client")
+    if client_slug.RANDOM_RE.fullmatch(client.slug):
+        raise GenerationError("slug_random")
+    rows, skipped = rows_of(db, client.id, plan["topics"])
+    if not rows:
+        raise GenerationError("no_topics", skipped=skipped)
+    return {"plan": plan, "rows": rows, "skipped": skipped}
+
+
+def site_pages(db: Session, client_id) -> list:
+    """Индекс страниц последнего плана оптимизации того же адреса: [(url, title, h1)]. Нет индекса: пусто."""
+    site = svc.site_of(db, client_id)
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
+    if site is None or row is None or not isinstance(row.result, dict) or row.site_url != site.url:
+        return []
+    if row.result.get("status") != "ok" or not isinstance(row.result.get("pages"), list):
+        return []
+    out = []
+    for p in row.result["pages"]:
+        if isinstance(p, dict) and isinstance(p.get("url"), str) and field(p["url"]) and " " not in field(p["url"]):
+            out.append((field(p["url"]), field(p.get("title")), field(p.get("h1"))))
+    return out
+
+
+def plan_tsv(rows: list, ymyl: dict) -> str:
+    head = "# " + "\t".join(PLAN_COLS)
+    body = ["\t".join([r["slug"], r["primary_query"], r["intent"], r["asset"], r["decision"], r["closest"], r["demand"],
+                       ymyl[r["key"]]]) for r in rows]
+    return "\n".join([head, *body]) + "\n"
+
+
+def site_pages_tsv(pages: list) -> str:
+    if not pages:
+        return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
+    return "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
+
+
+def check_ymyl(rows: list, given) -> dict:
+    """ymyl по ключу темы; нет значения у темы: отказ с номером темы (с нуля, как index в других ответах)."""
+    given = given if isinstance(given, dict) else {}
+    out = {}
+    for i, r in enumerate(rows):
+        value = given.get(r["key"])
+        if value is None or value == "":
+            raise GenerationError("ymyl_missing", 422, index=i, field="ymyl", query=r["primary_query"])
+        if value not in YMYL:
+            raise GenerationError("ymyl_bad", 422, index=i, field="ymyl", query=r["primary_query"])
+        out[r["key"]] = value
+    return out
+
+
+def archive(slug: str, files: dict) -> bytes:
+    """zip без сжатия, с фиксированными датами и порядком: одинаковый вход дает одинаковые байты."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        for name in sorted(files):
+            info = zipfile.ZipInfo("content/%s/%s" % (slug, name), date_time=_FIXED_DATE)
+            info.compress_type, info.create_system, info.external_attr = zipfile.ZIP_STORED, 3, 0o644 << 16
+            z.writestr(info, files[name])
+    return buf.getvalue()
+
+
+def preview(db: Session, client: Client) -> dict:
+    """Что получит админ: темы плана, пропущенные с причиной, состояние брифа. Журнал не пишется."""
+    out = {"slug": client.slug, "blocked": None, "topics": [], "skipped": [], "ymyl_values": list(YMYL),
+           "brief": None, "pages": len(site_pages(db, client.id))}
+    state = brief_mod.public_state(db, client.id)
+    out["brief"] = {"ready": state["ready"], "approved": state["approved"], "sha": state["sha"],
+                    "deletion_pending": state["deletion_pending"]}
+    try:
+        prep = prepare(db, client)
+    except GenerationError as exc:
+        out["blocked"] = {"code": exc.code, "message": exc.message}
+        out["skipped"] = exc.extra.get("skipped", [])
+        return out
+    plan = prep["plan"]
+    out["version"], out["approved_at"], out["plan_sha"] = plan["version"], plan["approved_at"], plan["plan_sha"]
+    shown = ("key", "slug", "primary_query", "decision", "closest", "demand")
+    out["topics"] = [{k: r[k] for k in shown} for r in prep["rows"]]
+    out["skipped"] = prep["skipped"]
+    code = ("deletion_pending" if state["deletion_pending"] else "incomplete" if state["missing"]
+            else "pii_found" if state["findings"] else None if state["approved"] else "not_approved_brief")
+    if code:
+        out["blocked"] = {"code": code, "message": MESSAGES[code]}
+    return out
+
+
+def export(db: Session, client: Client, admin_user, ymyl_given) -> tuple[bytes, dict]:
+    """Собрать архив и записать выгрузку облачного брифа в журнал (тот же brief.export_public, получатель ech-content).
+    Коммит делает вызывающий. Возвращает (zip, сводка для журнала платформы)."""
+    prep = prepare(db, client)
+    ymyl = check_ymyl(prep["rows"], ymyl_given)
+    full_sha = brief_mod.public_state(db, client.id)["full_sha"]
+    try:
+        exported = brief_mod.export_public(db, client.id, full_sha, admin_user.id, RECIPIENT)
+    except brief_mod.BriefError as exc:
+        raise GenerationError(BRIEF_ERRORS.get(exc.code, exc.code)) from None
+    if prep["plan"]["brief_sha"] != exported["full_sha"]:  # бриф сменился между проверкой плана и выгрузкой
+        raise GenerationError("brief_changed")
+    files = {"brief-public.md": exported["text"].encode("utf-8"),
+             "plan.tsv": plan_tsv(prep["rows"], ymyl).encode("utf-8"),
+             "site-pages.tsv": site_pages_tsv(site_pages(db, client.id)).encode("utf-8")}
+    summary = {"version": prep["plan"]["version"], "plan_sha": prep["plan"]["plan_sha"], "topics": len(prep["rows"]),
+               "skipped": len(prep["skipped"]), "brief_sha": exported["full_sha"]}
+    return archive(client.slug, files), summary

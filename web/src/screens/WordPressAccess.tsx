@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { WordPressAccess as Access } from "../api/types";
+import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
-import { wordpressErrorText, wordpressReasonText } from "../errors";
+import { wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 
@@ -11,10 +12,36 @@ type Load = { status: "loading" } | { status: "failed"; message: string } | { st
 const REMOTE_OK = "Пароль приложения удален на сайте и у нас.";
 const REMOTE_MANUAL = "У нас пароль удален. Отзовите пароль приложения в профиле пользователя WordPress (раздел Application Passwords).";
 
+/** Коды, после которых кнопка не поможет и сразу открывается ручной ввод: способа на сайте нет или он у нас не настроен. */
+const MANUAL_ONLY = new Set(["no_authorize", "not_configured", "oauth_failed"]);
+/** Временные сбои: кнопка остается, просим повторить позже. */
+const LATER = new Set(["network", "resolve", "unexpected", "busy"]);
+/** Адрес сайта не подошел: подсказка про адрес, обе возможности (кнопка и ручной ввод) остаются. */
+const ADDRESS = new Set(["url", "tls", "redirect"]);
+
+function startErrorText(err: unknown): string {
+  const text = wordpressErrorText(err);
+  const code = err instanceof ApiRequestError ? err.code : "";
+  if (LATER.has(code)) return /позже|через 10 секунд/.test(text) ? text : `${text} Повторите позже.`;
+  if (ADDRESS.has(code)) return `${text} Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную.`;
+  return text;
+}
+
+/** Подкаталог установки из адреса сохраненного доступа (https://хост/blog даст /blog), чтобы заменить доступ на том же адресе. */
+function pathOf(siteUrl: string | null): string {
+  try {
+    return siteUrl ? new URL(siteUrl).pathname.replace(/\/+$/, "") : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Блок «Доступ к сайту на WordPress»: пароль приложения хранится у нас в зашифрованном виде.
+ * Блок «Доступ к сайту на WordPress»: основной путь кнопка «Разрешить доступ на сайте» (встроенная страница WordPress,
+ * пароль приходит на сервер и в кабинет не попадает), запасной ручной ввод. Доступ хранится у нас в зашифрованном виде.
  * Владелец подключает, проверяет, заменяет и отключает; остальные участники видят только статус.
- * Пароль живет в состоянии формы только до отправки: после нее поле очищается всегда, пароль никуда больше не пишется.
+ * Пароль ручного ввода живет в состоянии формы только до отправки: после нее поле очищается всегда, пароль никуда больше не пишется.
+ * Возврат с сайта: ?wordpress=<ok или код ошибки> показывается один раз и убирается из адреса.
  */
 export function WordPressAccess({ compact = false }: { compact?: boolean }) {
   const api = useApi();
@@ -29,6 +56,8 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [returned, setReturned] = useState<{ ok: boolean; text: string } | null>(null);
+  const [params, setParams] = useSearchParams();
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -46,6 +75,33 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
   useEffect(() => {
     fetchState();
   }, [fetchState]);
+  // Возврат со страницы «Разрешить»: код результата без пароля, показываем и убираем из адреса.
+  useEffect(() => {
+    const code = params.get("wordpress");
+    if (code === null) return;
+    const r = wordpressReturnText(code);
+    setReturned(r);
+    if (MANUAL_ONLY.has(code)) setFormOpen(true);
+    const rest = new URLSearchParams(params);
+    rest.delete("wordpress");
+    setParams(rest, { replace: true });
+  }, [params, setParams]);
+
+  async function authorize(sub: string) {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    setReturned(null);
+    try {
+      const r = await api.authorizeWordPress({ path: sub });
+      window.location.assign(r.authorize_url); // дальше клиент на своем сайте; возврат придет на этот экран с ?wordpress=
+    } catch (err) {
+      if (!alive.current) return;
+      setError(startErrorText(err));
+      if (err instanceof ApiRequestError && MANUAL_ONLY.has(err.code)) setFormOpen(true);
+      setBusy(false);
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -101,7 +157,7 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
 
   const data = load.status === "ready" ? load.data : null;
   const live = data?.status === "connected" || data?.status === "action_required";
-  const showForm = owner && data !== null && (!live || formOpen);
+  const showForm = owner && data !== null && formOpen;
 
   return (
     <section className="card stack" aria-labelledby="wp-h">
@@ -129,8 +185,8 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
         <>
           {!compact && !live && (
             <p className="small muted">
-              Чтобы публиковать утвержденные вами статьи, нам нужен отдельный пароль приложения WordPress. Основной пароль сюда не вводите. Пароль хранится у нас в зашифрованном виде, вы можете отключить его в любой момент. Заведите отдельного пользователя
-              WordPress с ролью «Автор»: прав минимум, для публикации достаточно. «Редактора» и администратора кабинет не примет: они могут вставлять на сайт любой код.
+              Нажмите кнопку: откроется страница вашего сайта. Войдите в WordPress под пользователем с ролью «Автор» и подтвердите доступ. Мы сохраним его в зашифрованном виде, отключить можно в любой момент.
+              Администратора и «Редактора» кабинет не примет: они могут вставлять на сайт любой код.
             </p>
           )}
 
@@ -155,6 +211,7 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
           )}
           {data.status === "revoked" && wordpressReasonText(data.reason) && <Banner kind="info">{wordpressReasonText(data.reason)}</Banner>}
           {note && <Banner kind="info">{note}</Banner>}
+          {returned && <Banner kind={returned.ok ? "info" : "crit"}>{returned.text}</Banner>}
           {error && <Banner kind="crit">{error}</Banner>}
 
           {!owner && <p className="small muted">Подключение доступа к WordPress меняет только владелец клиента.</p>}
@@ -164,9 +221,12 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
               <button className="btn" onClick={() => void check()} disabled={busy}>
                 {busy ? "Проверяем…" : "Проверить доступ"}
               </button>
+              <button className="btn" onClick={() => void authorize(pathOf(data.site_url))} disabled={busy}>
+                Разрешить доступ заново
+              </button>
               {!formOpen && (
-                <button className="btn" onClick={() => { setFormOpen(true); setError(null); setNote(null); }} disabled={busy}>
-                  Заменить пароль
+                <button className="btn ghost" onClick={() => { setFormOpen(true); setError(null); setNote(null); setReturned(null); }} disabled={busy}>
+                  Заменить вручную
                 </button>
               )}
               <button className="btn danger" onClick={() => setConfirm(true)} disabled={busy}>
@@ -188,8 +248,33 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
             </Banner>
           )}
 
+          {owner && !live && !confirm && (
+            <div className="stack">
+              <details>
+                <summary>WordPress стоит не в корне сайта?</summary>
+                <div className="field">
+                  <label htmlFor="wp-path-auth">Подкаталог, например /blog</label>
+                  <input id="wp-path-auth" className="input" value={path} onChange={(e) => setPath(e.target.value)} maxLength={100} autoComplete="off" spellCheck={false} placeholder="/blog" />
+                </div>
+              </details>
+              <div className="row">
+                <button className="btn primary" onClick={() => void authorize(path.trim())} disabled={busy}>
+                  {busy ? "Открываем сайт…" : "Разрешить доступ на сайте"}
+                </button>
+                {!formOpen && (
+                  <button className="btn ghost" onClick={() => { setFormOpen(true); setError(null); setReturned(null); }} disabled={busy}>
+                    Не получилось? Подключить вручную
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {showForm && (
             <form className="stack" onSubmit={(e) => void submit(e)} autoComplete="off" aria-label="Пароль приложения WordPress">
+              <p className="small muted">
+                Заведите отдельного пользователя с ролью «Автор», создайте в его профиле пароль приложения (раздел Application Passwords) и введите логин и пароль ниже. Основной пароль сюда не вводите.
+              </p>
               <div className="field">
                 <label htmlFor="wp-user">Логин WordPress</label>
                 <input id="wp-user" className="input" value={username} onChange={(e) => setUsername(e.target.value)} maxLength={60} autoComplete="off" spellCheck={false} />
@@ -199,13 +284,15 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
                 <input id="wp-pass" className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} maxLength={64} autoComplete="off" spellCheck={false} />
                 <p className="hint">24 буквы и цифры группами по 4. Не отправляйте этот пароль в почту и мессенджеры, в том числе нам.</p>
               </div>
-              <details>
-                <summary>WordPress в подкаталоге?</summary>
-                <div className="field">
-                  <label htmlFor="wp-path">Подкаталог, например /blog</label>
-                  <input id="wp-path" className="input" value={path} onChange={(e) => setPath(e.target.value)} maxLength={100} autoComplete="off" spellCheck={false} placeholder="/blog" />
-                </div>
-              </details>
+              {live && (
+                <details>
+                  <summary>WordPress в подкаталоге?</summary>
+                  <div className="field">
+                    <label htmlFor="wp-path">Подкаталог, например /blog</label>
+                    <input id="wp-path" className="input" value={path} onChange={(e) => setPath(e.target.value)} maxLength={100} autoComplete="off" spellCheck={false} placeholder="/blog" />
+                  </div>
+                </details>
+              )}
               <div className="row">
                 <button className="btn primary" type="submit" disabled={busy || !username.trim() || !password.trim()}>
                   {busy ? "Проверяем…" : "Проверить и сохранить"}

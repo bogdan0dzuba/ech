@@ -1420,6 +1420,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
+    authorizeWordPress: async (input?: { path?: string }) => {
+      const r = asObj(await must<unknown>("POST", "/api/connections/wordpress/authorize", { path: input?.path ?? "" }));
+      // переводим браузер только на https-адрес: любой другой ответ сервера считаем сбоем
+      if (typeof r.authorize_url !== "string" || !r.authorize_url.startsWith("https://")) throw new ApiRequestError("unexpected", 502);
+      return { authorize_url: r.authorize_url };
+    },
     checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
     disconnectWordPress: async () => {
       const r = asObj(await must<unknown>("DELETE", "/api/connections/wordpress"));

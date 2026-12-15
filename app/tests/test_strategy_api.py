@@ -325,12 +325,18 @@ def test_parallel_builds_get_distinct_versions(web, db, gw, monkeypatch):
     """B1, M26: две сборки одновременно (одна ждет блокировку) дают версии 1 и 2, а не 500 IntegrityError."""
     import threading
 
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import NullPool
+
     from echo_api import site_health
-    from echo_api.database import session_factory
+    from echo_api.database import database_url
     sign_in(web)
     cid = setup_site(web, db)
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
     monkeypatch.setattr(site_health, "_probe_source", lambda *a, **k: 1 / 0)
+    # свои соединения, не общий пул: в полном наборе пул бывает занят, и поток ждал бы соединение, а не блокировку
+    engine = create_engine(database_url(), poolclass=NullPool)
     barrier = threading.Barrier(2, timeout=5)
     real = svc._lock
 
@@ -345,19 +351,20 @@ def test_parallel_builds_get_distinct_versions(web, db, gw, monkeypatch):
     errors = []
 
     def run():
-        with session_factory()() as s:
+        with Session(engine, expire_on_commit=False) as s:
             try:
                 svc.build(s, cid, uid)
                 s.commit()
             except Exception as exc:  # noqa: BLE001
-                errors.append(type(exc).__name__)
+                errors.append("%s: %s" % (type(exc).__name__, str(exc)[:300]))
                 s.rollback()
 
     threads = [threading.Thread(target=run) for _ in range(2)]
     for x in threads:
         x.start()
     for x in threads:
-        x.join()
+        x.join(timeout=60)
+    engine.dispose()
     assert errors == []
     db.expire_all()
     assert sorted(db.scalars(select(Strategy.version).where(Strategy.client_id == cid)).all()) == [1, 2]

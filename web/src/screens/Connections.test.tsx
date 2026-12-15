@@ -397,12 +397,28 @@ describe("экран «Подключения»", () => {
     expect(primaries()).toHaveLength(0);
   });
 
-  it("пока открыто подтверждение отключения, в меню нет второго «Отключить»", async () => {
+  it("пока открыто подтверждение отключения, кнопки «⋯» нет, а не пустое меню", async () => {
     await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await menuPick("metrika", "Отключить");
     await within(card("metrika")).findByRole("button", { name: "Да, отключить" });
-    await userEvent.click(within(card("metrika")).getByRole("button", { name: /^Еще: / }));
-    expect(screen.queryByRole("menuitem", { name: "Отключить" })).toBeNull();
+    expect(within(card("metrika")).queryByRole("button", { name: /^Еще: / })).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+    await userEvent.click(within(card("metrika")).getByRole("button", { name: "Отмена" }));
+    expect(within(card("metrika")).getByRole("button", { name: /^Еще: / })).toBeTruthy();
+  });
+
+  it("у меню есть имя, Tab закрывает его и оставляет фокус на «⋯»", async () => {
+    await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    const more = within(card("metrika")).getByRole("button", { name: /^Еще: / });
+    await userEvent.click(more);
+    expect(screen.getByRole("menu", { name: /^Действия: / })).toBeTruthy();
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+    await userEvent.keyboard("{Tab}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.getAttribute("role")).not.toBe("menuitem");
   });
 });

@@ -282,7 +282,8 @@ function ServiceRow({
   const canSkip = Boolean(v?.skippable) && !isSkipped && (state === "not_connected" || state === "in_progress" || state === "no_data");
   // «Отключить» только у подключенного: при «нужно действие» главное дело это исправить подключение.
   const canDisconnect = Boolean(v?.canDisconnect) && state === "connected";
-  const hasMenu = canSkip || isSkipped || canDisconnect;
+  // Пока открыто подтверждение отключения, пунктов меню нет, значит нет и кнопки «⋯».
+  const hasMenu = canSkip || isSkipped || (canDisconnect && !confirming);
   const heading = `c-${row.id}`;
   const popId = useId();
   const [menu, setMenu] = useState(false);
@@ -300,13 +301,18 @@ function ServiceRow({
       if (e.key === "Escape") {
         setMenu(false);
         btn.current?.focus();
-      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
         const items = [...(pop.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
         if (items.length === 0) return;
         e.preventDefault();
         const at = items.indexOf(document.activeElement as HTMLElement);
-        items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
-      } else if (e.key === "Tab") setMenu(false);
+        const to = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[to].focus();
+      } else if (e.key === "Tab") {
+        // Фокус сначала на «⋯», тогда Tab уходит к следующему элементу после него, а не назад в строку.
+        setMenu(false);
+        btn.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -412,7 +418,7 @@ function ServiceRow({
               {DOTS}
             </button>
             {menu && (
-              <div className="pop cx-pop" id={popId} role="menu" ref={pop}>
+              <div className="pop cx-pop" id={popId} role="menu" aria-label={`Действия: ${row.title}`} ref={pop}>
                 {canSkip && (
                   <button className="it" role="menuitem" onClick={pick(() => onSkip(true))}>
                     Пропустить
@@ -423,7 +429,7 @@ function ServiceRow({
                     Не пропускать
                   </button>
                 )}
-                {canDisconnect && !confirming && (
+                {canDisconnect && (
                   <button className="it" role="menuitem" onClick={pick(onAskDisconnect)}>
                     Отключить
                   </button>

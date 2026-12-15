@@ -66,7 +66,9 @@ class EditSite(FakeWordPress):
         return {"id": p["id"], "status": p["status"], "type": p["type"], "link": p["link"], "slug": p["slug"],
                 "modified_gmt": p["modified_gmt"], "title": {"raw": p["title"]["raw"], "rendered": p["title"]["raw"]},
                 "excerpt": {"raw": p["excerpt"]["raw"]}, "content": {"raw": p["content"]["raw"]},
-                "categories": p["categories"], "author": p["author"]}
+                "categories": p["categories"], "author": p["author"], "tags": p.get("tags", []),
+                "featured_media": p.get("featured_media", 0), "password": p.get("password", ""),
+                "sticky": p.get("sticky", False), "date_gmt": p.get("date_gmt", "2026-12-01T10:00:00")}
 
     def __call__(self, request):
         m = re.fullmatch(r".*/wp-json/wp/v2/posts/(\d+)", request.url.path)
@@ -114,6 +116,10 @@ class EditSite(FakeWordPress):
                 post["categories"] = [1, 7]
             if mode == "reslug":
                 post["slug"] = post["slug"] + "-2"
+            if mode == "tags":  # плагин заодно ставит метки
+                post["tags"] = [5]
+            if mode == "password":  # плагин закрывает запись паролем
+                post["password"] = "x"
             if mode in ("mangle", "mangle_once"):  # сайт заодно портит текст записи
                 post["content"] = {"raw": post["content"]["raw"] + "<p>лишнее</p>"}
                 if mode == "mangle_once":
@@ -955,7 +961,7 @@ def test_value_changed_without_new_modified_stamp_is_still_stale(db, fake):
     assert reload(db, edit).status == "stale" and fake.writes == []
 
 
-@pytest.mark.parametrize("mode", ["recat", "reslug"])
+@pytest.mark.parametrize("mode", ["recat", "reslug", "tags", "password"])
 def test_side_effect_on_categories_or_slug_triggers_rollback(db, fake, mode):
     cid, pid, p, edit = ready(db, fake, title="Кухни")
     fake.fail_update = mode
@@ -1012,3 +1018,216 @@ def test_readers_are_limited_per_process(db, fake):
 def test_plan_items_that_fit_the_adapter_are_exactly_the_editable_ones():
     from echo_api import site_plan as sp
     assert se.EDIT_ITEMS == sp.ADAPTER_FITS  # план не обещает правку, которой нет, и не прячет ту, что есть
+
+
+# ---------- правки по приемке «сломай» PR 468 (SHA 1cd03b8) ----------
+
+class RaceSite(EditSite):
+    def _update(self, request, post):
+        resp = super()._update(request, post)
+        if len(self.writes) == 1:  # сразу после нашей записи человек в админке WordPress меняет заголовок
+            self.edit_by_client(post, title="Правка редактора клиента")
+        return resp
+
+
+def test_auto_rollback_does_not_overwrite_a_concurrent_human_edit(db):
+    fake = RaceSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert p["title"]["raw"] == "Правка редактора клиента" and len(fake.writes) == 1
+    assert e.status == "unknown" and e.error == "diverged"
+
+
+def test_auto_rollback_with_field_already_previous_writes_nothing(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    fake.fail_update = "mangle"
+    before = edit.before_value
+
+    def undo_by_site(request, post, orig=fake._update):
+        resp = orig(request, post)
+        post["title"] = {"raw": before}  # поле вернулось к прежнему само, а текст тронут
+        return resp
+
+    fake._update = undo_by_site
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert e.status == "failed" and e.error == "mismatch" and len(fake.writes) == 1
+
+
+def test_rollback_writes_count_against_limits(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    assert reload(db, edit).status == "verified"
+    fake.fail_update = "ignore"  # сайт отвечает 200, но поле не меняет (кеш, плагин)
+    kw = dict(client_id=cid, user_id=None, edit_id=edit.id, editor=editor_for(fake), runner=se.InlineRunner())
+    for _ in range(se.MAX_ROLLBACKS_PER_EDIT):
+        se.start_rollback(db, site=site_of(db, cid), **kw)
+        assert reload(db, edit).status == "unknown"
+        se.start_check(db, site=site_of(db, cid), **kw)
+        assert reload(db, edit).status == "verified"
+    n = len(fake.writes)
+    with pytest.raises(se.Refused) as ei:
+        se.start_rollback(db, site=site_of(db, cid), **kw)
+    assert ei.value.code == "rollback_limit" and ei.value.status == 429
+    assert len(fake.writes) == n and n <= se.MAX_PER_DAY and reload(db, edit).status == "verified"
+
+
+class SlowSite(EditSite):
+    def __init__(self, n):
+        super().__init__()
+        self.barrier = threading.Barrier(n, timeout=20)
+
+    def _get_one(self, post):
+        try:
+            self.barrier.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return super()._get_one(post)
+
+
+def test_hourly_proposal_limit_holds_under_parallel_proposals(db, monkeypatch):
+    n = 4
+    fake = SlowSite(n)
+    cid, pid0, p0 = setup_client(db, fake)
+    enable(db, cid)
+    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 1)
+    pids = []
+    for i in range(n):
+        p = fake.add_post(slug="post-%d" % i)
+        aid = new_article(db, cid, slug="post-%d" % i)
+        row = pub(db, aid)
+        row.status, row.external_id, row.url, row.target, row.published_at = (
+            "published", str(p["id"]), p["link"], "wordpress:client.example", now())
+        db.commit()
+        pids.append(row.id)
+    out = []
+
+    def go(pid):
+        from echo_api.database import session_factory
+        with session_factory()() as s:
+            try:
+                se.propose(s, client_id=cid, site=site_of(s, cid), user_id=None, publication_id=pid, field="title",
+                           value="Новый заголовок", basis="manual", editor=editor_for(fake))
+                out.append("ok")
+            except se.Refused as e:
+                out.append(e.code)
+
+    ts = [threading.Thread(target=go, args=(pid,)) for pid in pids]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    created = db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.client_id == cid))
+    assert created <= 1 and out.count("ok") <= 1, out
+    assert not se._inflight  # счетчик чтений в работе возвращается в ноль
+
+
+class StaleReadSite(EditSite):
+    def _get_one(self, post):
+        if self.writes and getattr(self, "cached", None):
+            self.reads += 1
+            return httpx.Response(200, json=self.cached)
+        r = super()._get_one(post)
+        self.cached = self.view(post)
+        return r
+
+
+def test_stale_read_after_acknowledged_write_is_unknown_and_check_resolves_it(db):
+    fake = StaleReadSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert p["title"]["raw"] == edit.after_value and e.status == "unknown" and e.error == "read_stale"
+    fake.cached = None  # кеш обновился
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    assert reload(db, edit).status == "verified"
+
+
+def test_write_ignored_by_site_with_old_value_in_reply_is_still_failed(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    fake.fail_update = "ignore"
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert e.status == "failed" and e.error == "not_applied"
+
+
+def test_check_after_permission_off_reads_but_never_writes(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    fake.fail_one_after = "connect"
+    approve(db, fake, cid, edit)
+    assert reload(db, edit).status == "unknown"
+    se.set_permission(db, client_id=cid, site=site_of(db, cid), user_id=None, on=False)
+    fake.fail_one_after = None
+    writes = len(fake.writes)
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    assert reload(db, edit).status == "verified" and len(fake.writes) == writes
+
+
+def test_on_site_changed_turns_permission_off_and_rejects_open_proposals(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    site = site_of(db, cid)
+    assert se.on_site_changed(db, cid, site, "https://" + "client.example", "wordpress", None) is False  # тот же сайт
+    assert se.enabled(db, site.id) and reload(db, edit).status == "proposed"
+    assert se.on_site_changed(db, cid, site, "https://other.example", "wordpress", None) is True
+    db.commit()
+    assert not se.enabled(db, site.id)
+    e = reload(db, edit)
+    assert e.status == "rejected" and e.error == "site_changed"
+
+
+def test_on_site_changed_when_engine_is_no_longer_wordpress(db, fake):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    site = site_of(db, cid)
+    assert se.on_site_changed(db, cid, site, site.url, "tilda", None) is True
+    db.commit()
+    assert not se.enabled(db, site.id) and reload(db, edit).status == "rejected"
+
+
+def test_reads_in_flight_count_toward_the_hourly_limit(db, fake, monkeypatch):
+    cid, pid, p = setup_client(db, fake)
+    enable(db, cid)
+    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 1)
+    monkeypatch.setitem(se._inflight, site_of(db, cid).id, 1)  # одно чтение этого сайта уже идет
+    reads = fake.reads
+    with pytest.raises(se.Refused) as ei:
+        se.propose(db, client_id=cid, site=site_of(db, cid), user_id=None, publication_id=pid, field="title",
+                   value="Новый заголовок", basis="manual", editor=editor_for(fake))
+    assert ei.value.code == "rate_limited" and fake.reads == reads
+
+
+class OtherProcessSite(EditSite):
+    """Пока идет чтение, другой процесс успевает создать предложение по другой записи (его чтения в _inflight нет)."""
+    hook = None
+
+    def _get_one(self, post):
+        hook, self.hook = self.hook, None
+        if hook:
+            hook()
+        return super()._get_one(post)
+
+
+def test_hourly_limit_is_rechecked_under_the_lock_before_inserting(db, monkeypatch):
+    fake = OtherProcessSite()
+    cid, pid, p = setup_client(db, fake)
+    enable(db, cid)
+    p2 = fake.add_post(slug="vtoraya")
+    row = pub(db, new_article(db, cid, slug="vtoraya"))
+    row.status, row.external_id, row.url, row.target, row.published_at = (
+        "published", str(p2["id"]), p2["link"], "wordpress:client.example", now())
+    db.commit()
+    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 1)
+
+    def other():
+        se._inflight.clear()
+        from echo_api.database import session_factory
+        with session_factory()() as s:
+            se.propose(s, client_id=cid, site=site_of(s, cid), user_id=None, publication_id=row.id, field="title",
+                       value="Другой заголовок", basis="manual", editor=editor_for(fake))
+
+    fake.hook = other
+    with pytest.raises(se.Refused) as ei:
+        se.propose(db, client_id=cid, site=site_of(db, cid), user_id=None, publication_id=pid, field="title",
+                   value="Новый заголовок", basis="manual", editor=editor_for(fake))
+    assert ei.value.code == "rate_limited"
+    assert db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.client_id == cid)) == 1

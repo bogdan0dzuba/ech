@@ -193,3 +193,20 @@ def test_support_mode_reads_state_but_cannot_act(web, db, gw, wp, monkeypatch):
     assert (r.status_code, r.json()) == (403, {"error": "support_read_only"})
     r = admin.put("/api/site/edit/permission", json={"enabled": False}, headers=H)
     assert r.status_code == 403 and len(wp.requests) == n and wp.writes == []
+
+
+def test_changing_the_site_turns_the_edit_permission_off(web, db, gw, wp):
+    cid, pid, post = connect_owner(web, db, wp)
+    r = web.put("/api/site/edit/permission", json={"enabled": True, "confirm": True}, headers=H)
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    # владелец меняет сайт на другой домен: доступ стирается (решение 76), разрешение на правку тоже (решение 106)
+    assert web.put("/api/site", json={"url": "other.example", "engine": "wordpress"}, headers=H).status_code == 200
+    from echo_api import wp_credentials as wpc
+    db.expire_all()
+    assert wpc.get(db, cid).status == "revoked"
+    wpc.save(db, cid, None, "https://other.example", "echo-ai", PLAIN, wpc.CheckResult(None))
+    db.commit()
+    state = web.get("/api/site/edit").json()
+    assert state["available"] is True and state["enabled"] is False
+    # новое согласие нужно и для нового сайта
+    assert web.put("/api/site/edit/permission", json={"enabled": True, "confirm": True}, headers=H).status_code == 200

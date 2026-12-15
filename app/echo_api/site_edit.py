@@ -6,7 +6,8 @@
 Правила (распоряжение владельца 14.12.2026, шаг 3, Issue #181):
 - Разрешение клиента по функции: по умолчанию выключено, включает и выключает только владелец клиента. Нет разрешения:
   ни предложения, ни согласования, ни одного запроса к сайту (откат уже сделанной правки клиент может нажать и после
-  выключения: возврат прежнего значения это его явное действие, а не новая правка).
+  выключения: возврат прежнего значения это его явное действие, а не новая правка; сверка неизвестного исхода только
+  читает запись). Смена сайта клиента выключает разрешение (on_site_changed).
 - Правка идет через предпросмотр: предложение читает запись, показывает «было / станет» и ждет согласия владельца. Согласие
   привязано к предпросмотру (before_sha): если запись успела измениться, согласие не действует, нужен новый предпросмотр.
 - Править можно только запись, созданную нашим публикатором: строка publication этого клиента и сайта, площадка та же, что
@@ -52,6 +53,8 @@ PROPOSAL_TTL = timedelta(hours=72)
 MAX_PER_DAY = 5            # записей на сайт за 24 часа (считаются все начатые, в том числе неудачные)
 MAX_PROPOSALS_PER_HOUR = 10  # предложений на сайт в час: каждое читает сайт клиента
 MAX_OPEN = 20              # открытых предложений на сайт
+MAX_ROLLBACKS_PER_EDIT = 2   # записей отката одной правки (откат и сверка по кругу не обходят суточный предел)
+MAX_ROLLBACKS_PER_DAY = 2 * MAX_PER_DAY  # записей отката на сайт за 24 часа
 STALE_SECONDS = 600        # действие без шагов дольше этого считается оборванным: unknown, сверка кнопкой
 CALL_DEADLINE = 100.0      # секунд на один вызов сайта (на действие их до четырех: чтение, запись, чтение, откат)
 WORKERS = 2
@@ -103,6 +106,8 @@ class InlineRunner:
 _runner = Runner()
 _job_slots = threading.BoundedSemaphore(MAX_PENDING)
 _read_slots = threading.BoundedSemaphore(MAX_READERS)
+_inflight: dict = {}  # site_id -> чтений предложений в работе (в этом процессе)
+_inflight_lock = threading.Lock()
 
 
 def get_runner():
@@ -183,7 +188,8 @@ def preview_sha(post_id: int, field: str, before: str, after: str, modified: str
 
 def _snapshot(st: PostState) -> dict:
     return {"status": st.status, "slug": st.slug, "link": st.link, "title": st.title, "excerpt": st.excerpt,
-            "content_sha256": st.content_sha256, "categories": list(st.categories), "modified": st.modified}
+            "content_sha256": st.content_sha256, "categories": list(st.categories), "modified": st.modified,
+            "extra": dict(st.extra)}
 
 
 # ---------- журнал, блокировки, служебное ----------
@@ -258,11 +264,32 @@ def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bo
     if changed:
         _event(db, client_id, site.id, None, "permission_on" if on else "permission_off", "ok", user_id=user_id)
     if not on:
-        for edit_id in db.scalars(update(SiteEdit).where(SiteEdit.site_id == site.id, SiteEdit.status == "proposed")
-                                  .values(status="rejected", error="permission_off", updated_at=func.now())
-                                  .returning(SiteEdit.id)).all():
-            _event(db, client_id, site.id, edit_id, "rejected", "ok", user_id=user_id, reason="permission_off")
+        _reject_open(db, client_id, site.id, user_id, "permission_off")
     db.commit()
+
+
+def _reject_open(db: Session, client_id, site_id, user_id, reason: str) -> None:
+    for edit_id in db.scalars(update(SiteEdit).where(SiteEdit.site_id == site_id, SiteEdit.status == "proposed")
+                              .values(status="rejected", error=reason, updated_at=func.now())
+                              .returning(SiteEdit.id)).all():
+        _event(db, client_id, site_id, edit_id, "rejected", "ok", user_id=user_id, reason=reason)
+
+
+def on_site_changed(db: Session, client_id, site: Site, new_url: str, new_engine: str, user_id) -> bool:
+    """Сайт клиента в кабинете сменился (другой хост или уже не WordPress): разрешение относилось к прежнему сайту и
+    снимается, открытые предложения отклоняются. Новый сайт правится только после нового согласия клиента. Без commit:
+    вызывающий сохраняет сайт и снятие в одной транзакции. Возвращает True, если разрешение было включено."""
+    if site is None or site.id is None or (wp_credentials.same_site(site.url, new_url)
+                                          and not (site.engine == "wordpress" and new_engine != "wordpress")):
+        return False
+    _lock(db, site.id)
+    setting = db.get(SiteEditSetting, site.id)
+    was_on = bool(setting is not None and setting.enabled)
+    if setting is not None and setting.enabled:
+        setting.enabled, setting.changed_by, setting.changed_at = False, user_id, now()
+        _event(db, client_id, site.id, None, "permission_off", "ok", user_id=user_id, reason="site_changed")
+    _reject_open(db, client_id, site.id, user_id, "site_changed")
+    return was_on
 
 
 # ---------- какие записи можно править ----------
@@ -330,19 +357,19 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     pub = _eligible_pub(db, client_id, site, publication_id)
     _sweep(db, site.id)
     db.commit()
-    hour = db.scalar(select(func.count()).select_from(SiteEdit).where(
-        SiteEdit.site_id == site.id, SiteEdit.created_at > func.now() - text("interval '1 hour'")))
-    if hour >= MAX_PROPOSALS_PER_HOUR:
-        raise Refused("rate_limited", 429, retry_after=600)
-    if db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.site_id == site.id,
-                                                                  SiteEdit.status == "proposed")) >= MAX_OPEN:
-        raise Refused("too_many_open")
+    _proposal_limits(db, site.id, _inflight.get(site.id, 0))
     if not _read_slots.acquire(blocking=False):
         raise Refused("busy", 503, retry_after=30)
+    with _inflight_lock:  # чтения этого сайта, начатые, но еще не записанные: считаются в часовом пределе
+        _inflight[site.id] = _inflight.get(site.id, 0) + 1
     try:
         st = _read(db, client_id, editor, int(pub.external_id))
     finally:
         _read_slots.release()
+        with _inflight_lock:
+            _inflight[site.id] = _inflight.get(site.id, 1) - 1
+            if _inflight[site.id] <= 0:
+                _inflight.pop(site.id, None)
     code = _ownership(pub, st)
     if code:
         raise Refused(code)
@@ -353,6 +380,11 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     if not enabled(db, site.id):  # выключили, пока читали сайт
         db.rollback()
         raise Refused("permission_off")
+    try:
+        _proposal_limits(db, site.id, 0)  # пределы еще раз под блокировкой: параллельные предложения не проходят сверх них
+    except Refused:
+        db.rollback()
+        raise
     edit = SiteEdit(client_id=client_id, site_id=site.id, publication_id=pub.id, post_id=st.post_id, post_url=pub.url[:1000],
                     field=field, before_value=before, after_value=new, before_modified=st.modified,
                     before_sha=preview_sha(st.post_id, field, before, new, st.modified), basis=basis, status="proposed",
@@ -366,6 +398,17 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     _event(db, client_id, site.id, edit.id, "proposed", "ok", user_id=user_id, field=field, post_id=st.post_id, basis=basis)
     db.commit()
     return edit
+
+
+def _proposal_limits(db: Session, site_id, inflight: int) -> None:
+    """Предел предложений в час (каждое читает сайт; inflight: чтения этого процесса, еще не записанные) и открытых."""
+    hour = db.scalar(select(func.count()).select_from(SiteEdit).where(
+        SiteEdit.site_id == site_id, SiteEdit.created_at > func.now() - text("interval '1 hour'")))
+    if hour + inflight >= MAX_PROPOSALS_PER_HOUR:
+        raise Refused("rate_limited", 429, retry_after=600)
+    if db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.site_id == site_id,
+                                                                  SiteEdit.status == "proposed")) >= MAX_OPEN:
+        raise Refused("too_many_open")
 
 
 def _read(db: Session, client_id, editor, post_id: int) -> PostState:
@@ -511,7 +554,7 @@ def _verdict(snap: dict, st: PostState, edit: SiteEdit) -> str:
     other = "excerpt" if edit.field == "title" else "title"
     rest_same = (st.has_marker and st.status == snap["status"] and st.slug == snap["slug"] and st.link == snap["link"]
                  and st.content_sha256 == snap["content_sha256"] and list(st.categories) == snap["categories"]
-                 and _same(getattr(st, other), snap[other]))
+                 and dict(st.extra) == snap.get("extra", dict(st.extra)) and _same(getattr(st, other), snap[other]))
     now_value = getattr(st, edit.field)
     if rest_same and _same(now_value, edit.after_value):
         return "ok"
@@ -544,9 +587,10 @@ def _apply(db: Session, edit_id, editor) -> None:
             return db.rollback()
         _event(db, edit.client_id, edit.site_id, edit.id, "write", "sent", field=edit.field, post_id=edit.post_id)
         db.commit()  # прежнее состояние сохранено до записи: оборвавшееся действие можно сверить и откатить
-        write_error = None
+        write_error, written = None, None
         try:
-            adapter.update_post(edit.post_id, edit.field, edit.after_value, deadline=adapter.deadline_in(CALL_DEADLINE))
+            written = adapter.update_post(edit.post_id, edit.field, edit.after_value,
+                                          deadline=adapter.deadline_in(CALL_DEADLINE))
         except EditError as e:
             if not e.sent:  # запрос не принят: сайт не менялся
                 return _finish(db, edit_id, "applying", "failed", "write_" + e.code, "error", "write")
@@ -560,15 +604,25 @@ def _apply(db: Session, edit_id, editor) -> None:
             return _finish(db, edit_id, "applying", "verified", write_error and "reply_lost", "ok", "verify",
                            verified_at=now())
         if verdict == "unchanged":
+            if write_error is None and written is not None and _same(getattr(written, edit.field), edit.after_value):
+                # сайт в ответе на запись показал новое значение, а чтение отдало прежнее (кеш): исход неясен, не «не вышло»
+                return _finish(db, edit_id, "applying", "unknown", "read_stale", "error", "verify")
             return _finish(db, edit_id, "applying", "failed", "not_applied", "error", "verify")
-        _undo(db, edit, adapter, snap)
+        _undo(db, edit, adapter, snap, after)
     finally:
         adapter.close()
 
 
-def _undo(db: Session, edit: SiteEdit, adapter, snap: dict) -> None:
-    """Сверка не сошлась: вернуть прежнее значение поля и проверить. Не вышло: unknown, решает человек."""
+def _undo(db: Session, edit: SiteEdit, adapter, snap: dict, seen: PostState) -> None:
+    """Сверка не сошлась: вернуть прежнее значение поля и проверить. Не вышло: unknown, решает человек.
+    Прежнее значение пишется только если поле сейчас таково, каким сделали его мы: иначе его изменил кто-то еще
+    (человек в админке WordPress, плагин), и чужое не затирается, решает человек (unknown, diverged)."""
     _step(db, edit, "applying", "verify", "error", reason="mismatch")
+    now_value = getattr(seen, edit.field)
+    if _same(now_value, edit.before_value):  # поле уже прежнее: трогали лишнее, но не его
+        return _finish(db, edit.id, "applying", "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
+    if not _same(now_value, edit.after_value):
+        return _finish(db, edit.id, "applying", "unknown", "diverged", "refused", "auto_rollback")
     _event(db, edit.client_id, edit.site_id, edit.id, "auto_rollback", "sent", field=edit.field)
     db.commit()
     try:
@@ -615,6 +669,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str) -> 
             db.rollback()
             raise Refused("in_progress")
         if kind == "rollback":
+            _rollback_limits(db, site.id, edit.id)
             edit.status, edit.phase = "rolling_back", "rollback"
         else:  # сверка идет в состоянии rolling_back без записи: чтобы одно действие на сайт за раз соблюдалось и здесь
             edit.status = "rolling_back"
@@ -637,6 +692,15 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str) -> 
         _set(db, edit.id, "rolling_back", status="verified" if kind == "rollback" else "unknown", error="not_started")
         db.commit()
     return edit
+
+
+def _rollback_limits(db: Session, site_id, edit_id) -> None:
+    """Записи отката тоже идут на сайт клиента: цикл «откат, проверка, откат» не обходит суточный предел."""
+    base = select(func.count()).select_from(SiteEditEvent).where(SiteEditEvent.action == "rollback_write")
+    if db.scalar(base.where(SiteEditEvent.edit_id == edit_id)) >= MAX_ROLLBACKS_PER_EDIT or db.scalar(
+            base.where(SiteEditEvent.site_id == site_id, SiteEditEvent.at > now() - timedelta(hours=24))) >= MAX_ROLLBACKS_PER_DAY:
+        db.rollback()
+        raise Refused("rollback_limit", 429, retry_after=3600)
 
 
 def run_rollback(edit_id, editor) -> None:

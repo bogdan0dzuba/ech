@@ -111,6 +111,7 @@ class PostState:
     has_marker: bool       # в теле есть наш HTML-комментарий <!-- ref:<токен> -->: запись создана публикатором Echo AI
     categories: tuple
     author: int
+    extra: dict = field(default_factory=dict)  # что правка трогать не должна: метки, пароль записи, обложка, дата, закрепление
 
 
 class EditError(RuntimeError):
@@ -608,4 +609,17 @@ def _post_state(d, write=False):
     return PostState(post_id=d["id"], status=d["status"], type=d["type"], link=d["link"], slug=d["slug"],
                      modified=d["modified_gmt"][:40], title=title, excerpt=excerpt,
                      content_sha256=hashlib.sha256(content.encode("utf-8", "replace")).hexdigest(),
-                     has_marker=bool(_MARKER_RE.search(content)), categories=tuple(sorted(cats)), author=d["author"])
+                     has_marker=bool(_MARKER_RE.search(content)), categories=tuple(sorted(cats)), author=d["author"],
+                     extra=_post_extra(d))
+
+
+def _post_extra(d) -> dict:
+    """Поля записи, которых правка заголовка или описания касаться не должна. Нет поля в ответе: значение по умолчанию
+    (один и тот же ответ дает одно и то же), поэтому старый WordPress без поля не дает ложного расхождения."""
+    tags = d.get("tags")
+    media = d.get("featured_media")
+    return {"tags": sorted(t for t in tags if isinstance(t, int)) if isinstance(tags, list) else [],
+            "featured_media": media if isinstance(media, int) and not isinstance(media, bool) else 0,
+            "password": d.get("password") if isinstance(d.get("password"), str) else "",
+            "sticky": d.get("sticky") is True,
+            "date_gmt": str(d.get("date_gmt"))[:40] if d.get("date_gmt") is not None else ""}

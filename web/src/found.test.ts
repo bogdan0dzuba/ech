@@ -83,9 +83,22 @@ describe("Строка «Домен»", () => {
     expect(r.text).toContain("Beget");
     expect(r.warning).toBeUndefined();
   });
-  it("Selectel legacy: предупреждение", () => {
+  it("Selectel legacy: не «найдено», предупреждение, без фразы про добавление записи", () => {
     const r = row(probe({ domain: domain("selectel", "example.ru", { legacy: true }) }), "domain");
+    expect(r.status).toBe("unknown");
+    expect(r.label).not.toBe(LABEL.found);
     expect(r.warning).toBe("Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(r.text).not.toContain("добавляется запись");
+    expect(r.text).toContain("старые серверы");
+  });
+  it("RU-CENTER и REG.RU хостинг: найдено, но без обещания шагов", () => {
+    for (const id of ["nic_ru", "regru_hosting"] as const) {
+      const r = row(probe({ domain: domain(id) }), "domain");
+      expect(r.status).toBe("found");
+      expect(r.text).not.toContain("там добавляется запись");
+      expect(r.text).toContain("не подтвердили");
+    }
+    expect(row(probe({ domain: domain("beget") }), "domain").text).toContain("там добавляется запись для блога");
   });
   it("не определили: «Не определили, у кого настроен ваш домен», не «нет»", () => {
     const r = row(probe({ domain: domain("unknown") }), "domain");
@@ -164,6 +177,14 @@ describe("Движок, Метрика, Google, подтверждения", () 
     expect(none.text).toContain("тег-менеджер");
     expect(row(probe({ counters: { status: "not_determined", ids: [] } }), "metrika").status).toBe("unknown");
     expect(row(probe({ counters: { status: "no_data", ids: [] } }), "metrika")).toMatchObject({ status: "unknown", label: "Не удалось проверить" });
+  });
+  it("найдено, но номеров нет: «Не удалось определить», не «не нашли»", () => {
+    const m = row(probe({ counters: { status: "found", ids: [] } }), "metrika");
+    expect(m.status).toBe("unknown");
+    expect(m.text).toContain("Не удалось определить");
+    const g = row(probe({ ga4: { status: "found", ids: [] } }), "ga4");
+    expect(g.status).toBe("unknown");
+    expect(g.text).toContain("Не удалось определить");
   });
   it("тег Google: найден, нет, нет поля (старая проба)", () => {
     expect(row(probe({ ga4: { status: "found", ids: ["G-ABC123"] } }), "ga4")).toMatchObject({ status: "found" });

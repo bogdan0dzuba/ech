@@ -82,12 +82,55 @@ describe("Found: строки и статусы словами", () => {
     expect(screen.queryByText(/Cloudflare/)).toBeNull();
   });
 
-  it("Selectel legacy: предупреждение и в строке, и в инструкции; обычных шагов нет", async () => {
+  it("Selectel legacy: не «Найдено», предупреждение в строке, кнопки и шагов нет", () => {
     render(<Found probe={probe({ domain: domain("selectel", { legacy: true }) })} />);
-    expect(within(rowOf("Домен")).getByRole("note").textContent).toBe("Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.");
-    await userEvent.click(screen.getByRole("button", { name: "Показать, как добавить запись у вашего провайдера" }));
+    const r = rowOf("Домен");
+    expect(within(r).getByRole("note").textContent).toBe("Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(within(r).queryByText("Найдено")).toBeNull();
+    expect(within(r).getByText("Не удалось проверить")).toBeTruthy();
+    expect(within(r).queryByText(/там добавляется запись/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Показать/ })).toBeNull();
     expect(screen.queryByText(/Доменные зоны/)).toBeNull();
-    expect(screen.getAllByText(/Старые серверы Selectel отключены/).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("провайдер без подтвержденных шагов: кнопка «Показать справку провайдера», не «как добавить запись»", async () => {
+    for (const id of ["regru_hosting", "nic_ru"] as const) {
+      const { unmount } = render(<Found probe={probe({ domain: domain(id) })} />);
+      expect(screen.queryByRole("button", { name: /как добавить запись/ })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Показать справку провайдера" }));
+      expect(screen.getByText(/Не подтверждено/)).toBeTruthy();
+      expect(screen.getAllByRole("link").length).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+
+  it("обзорный режим: в шагах нет слов про таблицу и возврат в кабинет, есть пояснение про шаг блога", async () => {
+    for (const id of ["beget", "timeweb", "regru", "selectel", "yandex360", "cloudflare"] as const) {
+      const { container, unmount } = render(<Found probe={probe({ domain: domain(id) })} />);
+      await userEvent.click(screen.getByRole("button", { name: /как добавить запись/ }));
+      if (id === "timeweb") await userEvent.click(screen.getByRole("radio", { name: "Хостинг Timeweb" }));
+      const guide = container.querySelector("#found-guide") as HTMLElement;
+      expect(guide.textContent).not.toMatch(/таблиц|вернитесь|вернуться/i);
+      expect(guide.textContent).toContain("кабинет Echo AI покажет");
+      expect(guide.querySelectorAll("ol li").length).toBeGreaterThanOrEqual(3);
+      unmount();
+    }
+  });
+
+  it("контейнер инструкции всегда в DOM и скрыт, пока закрыт; aria-controls указывает на него", async () => {
+    const { container } = render(<Found probe={probe()} />);
+    const guide = container.querySelector("#found-guide") as HTMLElement;
+    expect(guide.hidden).toBe(true);
+    expect(screen.getByRole("button", { name: /как добавить запись/ }).getAttribute("aria-controls")).toBe("found-guide");
+    await userEvent.click(screen.getByRole("button", { name: /как добавить запись/ }));
+    expect(guide.hidden).toBe(false);
+  });
+
+  it("счетчик найден без номера: «Не удалось проверить», не «Не нашли»", () => {
+    render(<Found probe={probe({ counters: { status: "found", ids: [] } })} />);
+    const r = rowOf("Счетчик Яндекс Метрики");
+    expect(within(r).getByText("Не удалось проверить")).toBeTruthy();
+    expect(within(r).queryByText("Не нашли")).toBeNull();
   });
 });
 
@@ -130,12 +173,12 @@ describe("Found: инструкция провайдера раскрывает�
 
   it("REG.RU хостинг и RU-CENTER: помечено «не подтверждено», без выдуманных шагов", async () => {
     const { unmount } = render(<Found probe={probe({ domain: domain("regru_hosting") })} />);
-    await userEvent.click(screen.getByRole("button", { name: /как добавить запись/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Показать справку провайдера" }));
     expect(screen.getByText(/Не подтверждено/)).toBeTruthy();
     expect(document.querySelector("ol")).toBeNull();
     unmount();
     render(<Found probe={probe({ domain: domain("nic_ru") })} />);
-    await userEvent.click(screen.getByRole("button", { name: /как добавить запись/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Показать справку провайдера" }));
     expect(screen.getByText(/Путь не подтвержден/)).toBeTruthy();
   });
 
@@ -175,8 +218,17 @@ describe("Connect: «Что мы нашли» после пробы, перед 
     const legend = await screen.findByText("На чем сделан сайт", { selector: "legend" });
     expect(card.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
-  it("проба не удалась: карточки нет (остается прежнее сообщение)", async () => {
-    await open(probe({ status: "no_data", reason: "Сайт не отвечает", engine: null }));
+  it("сайт не открылся, но домен или блог из пробы есть: карточка с честными строками", async () => {
+    await open(probe({ status: "no_data", reason: "Сайт не отвечает", engine: null, counters: { status: "no_data", ids: [] }, ga4: undefined, verification: undefined }));
+    await screen.findByText(/Сайт проверить не удалось/);
+    expect(await screen.findByRole("heading", { name: "Что мы нашли" })).toBeTruthy();
+    expect(within(rowOf("Домен")).getByText("Найдено")).toBeTruthy();
+    expect(within(document.querySelector('[data-row="engine"]') as HTMLElement).getByText("Не удалось проверить")).toBeTruthy();
+    expect(within(rowOf("Счетчик Яндекс Метрики")).getByText("Не удалось проверить")).toBeTruthy();
+    expect(within(rowOf("Тег Google")).getByText("Не проверялось")).toBeTruthy();
+  });
+  it("сайт не открылся и полей domain и blog нет: карточки нет (остается прежнее сообщение)", async () => {
+    await open(probe({ status: "no_data", reason: "Сайт не отвечает", engine: null, domain: undefined, blog: undefined }));
     await screen.findByText(/Сайт проверить не удалось/);
     expect(screen.queryByRole("heading", { name: "Что мы нашли" })).toBeNull();
   });
@@ -212,10 +264,52 @@ describe("BlogCard: инструкция под провайдера вмест�
     expect(screen.getByRole("heading", { name: "Блог на вашем поддомене" })).toBeTruthy();
     const write = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
-    fireEvent.click(screen.getAllByRole("button", { name: "Копировать значение записи" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Копировать значение записи A" }));
     await waitFor(() => expect(write).toHaveBeenCalledWith("159.194.252.11"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Копировать имя записи" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Копировать имя записи TXT" }));
     await waitFor(() => expect(write).toHaveBeenCalledWith("_echo-blog.blog.a.ru"));
+  });
+
+  it("полный режим: шаги отсылают к таблице записей", async () => {
+    await open(probe({ domain: domain("beget") }));
+    expect(await screen.findByText(/Значения берите из таблицы с записями для блога/)).toBeTruthy();
+    expect(screen.queryByText(/покажет кабинет Echo AI на шаге блога/)).toBeNull();
+  });
+
+  it("сайт на адресе платформы: баннер, без таблицы записей, без «Что сделать» и без «Подключить блог»", async () => {
+    const platformView: BlogView = { ...view, configured: false, state: "not_configured", enabled: false, host: null, records: null, site_url: "https://client.tilda.ws", suggested_host: "blog.client.tilda.ws" };
+    const api = { me: vi.fn().mockResolvedValue(me()), getBlog: vi.fn().mockResolvedValue(platformView), getProbe: vi.fn().mockResolvedValue(probe({ url: "https://client.tilda.ws", domain: domain("cloudflare", { zone: "tilda.ws" }) })) };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter>
+            <Ready><BlogCard /></Ready>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText(/Сайт открывается на адресе платформы, своего домена нет/)).toBeTruthy();
+    expect(screen.queryByText(/Что сделать/)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Подключить блог" })).toBeNull();
+    expect(screen.queryByText(generic)).toBeNull();
+  });
+
+  it("платформа и блог уже подключен: таблицы и шагов нет, «Выключить блог» остается", async () => {
+    const api = { me: vi.fn().mockResolvedValue(me()), getBlog: vi.fn().mockResolvedValue({ ...view, site_url: "https://client.tilda.ws" }), getProbe: vi.fn().mockResolvedValue(probe({ url: "https://client.tilda.ws", domain: domain("cloudflare", { zone: "tilda.ws" }) })) };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter>
+            <Ready><BlogCard /></Ready>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText(/своего домена нет/)).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/Что сделать/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
   });
 
   it("unknown и no_data: общий текст остается запасным, провайдера не называем", async () => {

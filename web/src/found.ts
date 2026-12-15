@@ -3,7 +3,7 @@
 // Нет данных = «нет данных», не ноль.
 import type { ProbeBlog, ProbeCounters, ProbeDomain, SiteProbe } from "./api/types";
 import { ENGINE_LABEL } from "./guides";
-import { isProviderId, PROVIDERS, SELECTEL_LEGACY_WARNING, UNKNOWN_PROVIDER_TITLE, type ProviderId } from "./providers";
+import { isProviderId, providerHasSteps, PROVIDERS, SELECTEL_LEGACY_WARNING, UNKNOWN_PROVIDER_TITLE, type ProviderId } from "./providers";
 import { engineFromProbe, hostOf } from "./wizard";
 
 export type FoundStatus = "found" | "not_found" | "unknown";
@@ -126,9 +126,12 @@ function domainRow(probe: SiteProbe): FoundRow {
       return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: "Не удалось сопоставить найденные настройки домена с адресом вашего сайта, поэтому инструкцию провайдера не показываем." };
     case "provider": {
       const name = PROVIDERS[acc.provider].name;
-      const row: FoundRow = { id: "domain", title, status: "found", label: LABEL.found, text: `Настройки домена ${acc.zone} ведутся у провайдера ${name}: там добавляется запись для блога.` };
-      if (acc.legacy) row.warning = SELECTEL_LEGACY_WARNING;
-      return row;
+      // Старые серверы Selectel отключены: где домен настроен сейчас, мы не знаем, это не «найдено».
+      if (acc.legacy) {
+        return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: `В настройках домена ${acc.zone} указаны старые серверы ${name}. Где домен настроен сейчас, мы сказать не можем.`, warning: SELECTEL_LEGACY_WARNING };
+      }
+      const how = providerHasSteps(acc.provider) ? "там добавляется запись для блога" : "точные шаги для его панели мы не подтвердили";
+      return { id: "domain", title, status: "found", label: LABEL.found, text: `Настройки домена ${acc.zone} ведутся у провайдера ${name}: ${how}.` };
     }
     default:
       return notChecked("domain", title);
@@ -167,7 +170,10 @@ function codeRow(id: FoundRowId, title: string, what: string, c: ProbeCounters |
   if (probe.status !== "ok" || c.status === "no_data") {
     return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось проверить: ${probe.status !== "ok" ? (probe.reason ?? "сайт не ответил") : "код главной страницы не прочитали"}.` };
   }
-  if (c.status === "found" && c.ids.length > 0) return { id, title, status: "found", label: LABEL.found, text: idsText(c.ids) };
+  if (c.status === "found" && c.ids.length === 0) {
+    return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось определить: ${what} как будто есть, но его номер прочитать не получилось.` };
+  }
+  if (c.status === "found") return { id, title, status: "found", label: LABEL.found, text: idsText(c.ids) };
   if (c.status === "not_determined") {
     return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось определить: ${what} может быть подключен через тег-менеджер или страница прочитана не полностью.` };
   }

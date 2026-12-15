@@ -4,6 +4,7 @@ import {
   CHECKED_ON,
   NO_DATA_PROVIDER_TITLE,
   PROVIDERS,
+  resolveStep,
   SELECTEL_LEGACY_HELP,
   SELECTEL_LEGACY_WARNING,
   UNKNOWN_PROVIDER_QUESTION,
@@ -62,8 +63,10 @@ function Providerless({ title, children, fallback }: { title: string; children?:
  * Инструкция «где добавить запись» под провайдера домена (Issue #498). Шаги из таблицы providers.ts, значения записи клиент
  * копирует из таблицы кабинета. Для unknown, no_data и прочих случаев показывается запасной общий текст (fallback).
  * Пароли и ключи не просим, запись сами не создаем, серверы имен не меняем.
+ * mode "full": есть таблица записей (карточка блога), шаги отсылают к ней. mode "preview": таблицы еще нет (карточка «Что мы нашли»),
+ * шаги только показывают, где у провайдера добавляются записи для блога; значения кабинет покажет на шаге блога.
  */
-export function ProviderGuide({ access, fallback }: { access: ProviderAccess; fallback?: ReactNode }) {
+export function ProviderGuide({ access, fallback, mode = "full" }: { access: ProviderAccess; fallback?: ReactNode; mode?: "full" | "preview" }) {
   const [variantId, setVariantId] = useState<string | null>(null);
 
   switch (access.kind) {
@@ -118,6 +121,7 @@ export function ProviderGuide({ access, fallback }: { access: ProviderAccess; fa
       <b>Как добавить запись для блога: {info.name}</b>
       <p className="small muted" style={{ margin: 0 }}>
         Пароль от кабинета провайдера нам не нужен: запись вы добавляете сами. Серверы имен домена, корень домена и почту не трогайте.
+        {mode === "preview" && " Это ориентир, где у провайдера добавляются записи для блога. Нужные значения кабинет Echo AI покажет, когда вы подключите блог."}
       </p>
       {info.choice && (
         <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -137,7 +141,7 @@ export function ProviderGuide({ access, fallback }: { access: ProviderAccess; fa
           {variant.steps.length > 0 && (
             <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               {variant.steps.map((s) => (
-                <li key={s}>{s}</li>
+                <li key={s}>{resolveStep(s, mode)}</li>
               ))}
             </ol>
           )}

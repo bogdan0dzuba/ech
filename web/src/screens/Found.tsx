@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { SiteProbe } from "../api/types";
 import { foundRows, LABEL, providerAccess, type FoundRow } from "../found";
-import { UNKNOWN_PROVIDER_QUESTION } from "../providers";
+import { providerHasSteps, UNKNOWN_PROVIDER_QUESTION } from "../providers";
 import { Badge, fmtDate } from "../ui/kit";
 import { ProviderGuide } from "./ProviderGuide";
 
@@ -19,7 +19,11 @@ export function Found({ probe }: { probe: SiteProbe }) {
   const [open, setOpen] = useState(false);
   const rows = foundRows(probe);
   const access = providerAccess(probe);
-  const canGuide = access.kind === "provider";
+  // Выбор шагов: у провайдера с подтвержденным путем кнопка «как добавить запись»; без шагов (RU-CENTER, REG.RU хостинг) только справка;
+  // у старых серверов Selectel предупреждение уже в строке, кнопки нет.
+  const canGuide = access.kind === "provider" && !access.legacy;
+  const hasSteps = access.kind === "provider" && providerHasSteps(access.provider);
+  const openLabel = hasSteps ? "Показать, как добавить запись у вашего провайдера" : "Показать справку провайдера";
   return (
     <section className="found" aria-labelledby="found-h">
       <div className="row-between">
@@ -51,14 +55,12 @@ export function Found({ probe }: { probe: SiteProbe }) {
         <div className="stack">
           <div>
             <button type="button" className="btn sm found-toggle" aria-expanded={open} aria-controls="found-guide" onClick={() => setOpen((v) => !v)}>
-              {open ? "Скрыть инструкцию провайдера" : "Показать, как добавить запись у вашего провайдера"}
+              {open ? "Скрыть инструкцию провайдера" : openLabel}
             </button>
           </div>
-          {open && (
-            <div id="found-guide">
-              <ProviderGuide access={access} />
-            </div>
-          )}
+          <div id="found-guide" hidden={!open}>
+            {open && <ProviderGuide access={access} mode="preview" />}
+          </div>
         </div>
       )}
     </section>

@@ -444,7 +444,7 @@ function ConnectWizard() {
               <Banner kind="info">Сайт проверить не удалось: {probeForUrl.reason ?? "нет данных"}. Выберите, на чем он сделан, сами.</Banner>
             )}
             {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
-            {!probeBusy && probeForUrl && probeForUrl.status === "ok" && <Found probe={probeForUrl} />}
+            {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} />}
             {showEngines && !probeBusy && (
               <>
                 <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
+import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, providerHasSteps, resolveStep, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
 
 /** Ссылки справок только из исследования #498 от 15.12.2026 (клиентские страницы справки, не API и не сторонние источники). */
 const ALLOWED = new Set([
@@ -83,6 +83,27 @@ describe("Таблица провайдеров домена (#498)", () => {
     const t = PROVIDERS.cloudflare.variants[0].steps.join(" ");
     expect(t).toContain("Records");
     expect(t).toContain("только DNS");
+  });
+
+  it("шаги не содержат слов про таблицу и возврат в кабинет: их добавляет экран", () => {
+    for (const id of PROVIDER_IDS) for (const v of PROVIDERS[id].variants) for (const s of v.steps) expect(s).not.toMatch(/таблиц|вернитесь|в кабинет Echo/i);
+  });
+
+  it("режимы шагов: полный отсылает к таблице, обзорный нет", () => {
+    for (const id of PROVIDER_IDS) {
+      for (const v of PROVIDERS[id].variants) {
+        for (const s of v.steps) {
+          expect(resolveStep(s, "preview")).not.toMatch(/таблиц|вернитесь|\{v\}/i);
+          expect(resolveStep(s, "full")).not.toContain("{v}");
+        }
+      }
+    }
+    expect(resolveStep("Значения {v}.", "full")).toContain("таблицы с записями для блога");
+    expect(resolveStep("Значения {v}.", "preview")).toContain("покажет кабинет Echo AI на шаге блога");
+  });
+
+  it("шаги есть у шести провайдеров; у REG.RU хостинга и RU-CENTER нет", () => {
+    expect(PROVIDER_IDS.filter(providerHasSteps).sort()).toEqual(["beget", "cloudflare", "regru", "selectel", "timeweb", "yandex360"]);
   });
 
   it("ссылки справок только из исследования, https", () => {

@@ -503,7 +503,6 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .found-toggle { white-space: normal; height: auto; min-height: 32px; padding-top: 6px; padding-bottom: 6px; text-align: left; max-width: 100%; }
 .copy-btn { margin-left: 6px; }
 @media (max-width: 640px) {
-  .found-row { grid-template-columns: minmax(0, 1fr) auto; }
   .found-row .found-text { grid-column: 1 / -1; }
   .found-row .found-warn { grid-column: 1 / -1; }
   .found-row { grid-template-columns: minmax(0, 1fr) auto; }

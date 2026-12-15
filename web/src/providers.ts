@@ -23,7 +23,7 @@ export interface HelpLink {
 export interface ProviderVariant {
   id: string;
   label: string;
-  /** Короткие шаги. Пусто: путь не подтвержден (см. unconfirmed). Значения полей клиент берет из таблицы записей. */
+  /** Короткие шаги. Пусто: путь не подтвержден (см. unconfirmed). Значения полей задает {v}, см. resolveStep. */
   steps: string[];
   help: HelpLink[];
 }
@@ -41,7 +41,20 @@ export interface ProviderInfo {
   unconfirmed?: string;
 }
 
-const GENERIC_ADD = "Добавьте запись: тип, имя и значение возьмите из таблицы с записями для блога.";
+/**
+ * Шаги пишутся один раз; место, где называются значения записи, помечено {v}. В полном режиме (карточка блога, таблица записей
+ * уже есть) это «берите из таблицы», в обзорном (карточка «Что мы нашли», таблицы еще нет) это «покажет кабинет на шаге блога».
+ * Шагов «вернитесь в кабинет» в данных нет: их добавляет экран, где есть куда возвращаться.
+ */
+export const VALUES_PLACEHOLDER = "{v}";
+export const VALUES_FULL = "берите из таблицы с записями для блога";
+export const VALUES_PREVIEW = "покажет кабинет Echo AI на шаге блога";
+export const resolveStep = (step: string, mode: "full" | "preview") => step.replace(VALUES_PLACEHOLDER, mode === "full" ? VALUES_FULL : VALUES_PREVIEW);
+
+const GENERIC_ADD = "Добавьте запись и заполните ее поля. Значения {v}.";
+
+/** Есть ли у провайдера хотя бы один вариант с шагами (у RU-CENTER и REG.RU хостинга пути не подтверждены). */
+export const providerHasSteps = (id: ProviderId) => PROVIDERS[id].variants.some((v) => v.steps.length > 0);
 
 export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
   beget: {
@@ -53,9 +66,9 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         label: "Beget",
         steps: [
           "В панели Beget откройте раздел «DNS» и выберите ваш домен.",
-          "Если нужного поддомена для блога в списке нет, добавьте его (имя возьмите из таблицы с записями).",
+          "Если поддомена для блога в списке нет, добавьте его.",
           "Откройте этот поддомен для редактирования. " + GENERIC_ADD,
-          "Примените изменения и вернитесь в кабинет Echo AI.",
+          "Примените изменения.",
         ],
         help: [{ title: "Справка Beget: управление записями домена", url: "https://beget.com/ru/kb/manual/dns" }],
       },
@@ -73,7 +86,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         steps: [
           "В кабинете откройте «Домены и SSL», затем «Мои домены» и нужный домен.",
           "Откройте «Редактор DNS» и выберите нужный поддомен.",
-          "Нажмите «Добавить запись» и заполните поля: тип, имя и значение возьмите из таблицы с записями для блога.",
+          "Нажмите «Добавить запись» и заполните поля. Значения {v}.",
           "Нажмите «Сохранить».",
         ],
         help: [
@@ -87,7 +100,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         steps: [
           "В кабинете откройте «Домены и SSL» и выберите нужный домен.",
           "Откройте раздел «DNS». " + GENERIC_ADD,
-          "Сохраните запись и вернитесь в кабинет Echo AI.",
+          "Сохраните запись.",
         ],
         help: [{ title: "Справка Timeweb Cloud: управление записями", url: "https://timeweb.cloud/docs/domains/dns-records-management" }],
       },
@@ -104,8 +117,8 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         steps: [
           "В личном кабинете REG.RU откройте ваш домен и выберите «Управление зоной».",
           "Нажмите «Добавить запись».",
-          "Укажите тип, имя поддомена (например blog) и значение из таблицы с записями для блога.",
-          "Нажмите «Готово» и вернитесь в кабинет Echo AI.",
+          "Заполните поля: имя поддомена (например blog), тип и значение. Значения {v}.",
+          "Нажмите «Готово».",
         ],
         help: [
           {
@@ -147,8 +160,8 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         steps: [
           "В панели Selectel откройте «Продукты», затем «DNS-хостинг» и «Доменные зоны».",
           "Выберите нужную зону (ваш домен) и нажмите «Добавить».",
-          "Имя поддомена (первая часть адреса), тип и значение возьмите из таблицы с записями. Время жизни оставьте по умолчанию.",
-          "Нажмите «Добавить» и вернитесь в кабинет Echo AI.",
+          "Заполните поля: имя поддомена (первая часть адреса), тип и значение. Значения {v}. Время жизни оставьте по умолчанию.",
+          "Нажмите «Добавить».",
         ],
         help: [{ title: "Справка Selectel: добавление записи", url: "https://docs.selectel.ru/dns-hosting/records/add-record/" }],
       },
@@ -180,14 +193,14 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         steps: [
           "В кабинете организации Яндекс 360 откройте «Общие настройки», затем «Домены».",
           "Выберите ваш домен и нажмите «Управлять DNS-записями».",
-          "Добавьте запись: тип, имя и значение возьмите из таблицы с записями для блога.",
-          "Сохраните и вернитесь в кабинет Echo AI.",
+          "Добавьте запись и заполните ее поля. Значения {v}.",
+          "Сохраните запись.",
         ],
         help: [{ title: "Справка Яндекс 360: записи домена", url: "https://www.yandex.ru/support/yandex-360/business/admin/ru/domains/dns/" }],
       },
     ],
     cautions: ["Записи почты и сайта, которые уже есть, не меняйте и не удаляйте."],
-    unconfirmed: "Как выглядит форма добавления записи, открытая справка не показывает: ориентируйтесь на названия полей из таблицы.",
+    unconfirmed: "Как выглядит форма добавления записи, открытая справка не показывает: ориентируйтесь на названия полей записи.",
   },
   cloudflare: {
     id: "cloudflare",
@@ -199,9 +212,9 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         steps: [
           "В панели Cloudflare выберите ваш домен и откройте «DNS», затем «Records».",
           "Нажмите «Add record».",
-          "В полях Type, Name и Target (или Content) укажите тип, имя и значение из таблицы с записями для блога.",
+          "Заполните поля Type, Name и Target (или Content). Значения {v}.",
           "Режим прокси выключите: оставьте «только DNS» (серое облако, DNS only).",
-          "Нажмите «Save» и вернитесь в кабинет Echo AI.",
+          "Нажмите «Save».",
         ],
         help: [{ title: "Справка Cloudflare: добавление записи", url: "https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/" }],
       },

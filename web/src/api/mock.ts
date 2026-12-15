@@ -843,6 +843,8 @@ function foundDemo(host: string): Pick<SiteProbe, "domain" | "blog"> | null {
       return { domain: d("cloudflare", "cloudflare.example"), blog: { status: "found", url: "https://cloudflare.example/blog/", via: "link" } };
     case "timeweb.example":
       return { domain: d("timeweb", "timeweb.example"), blog: none };
+    case "reghosting.example":
+      return { domain: d("regru_hosting", "reghosting.example"), blog: none };
     case "selectel.example":
       return { domain: d("selectel", "selectel.example", { legacy: true }), blog: none };
     case "dnsunknown.example":

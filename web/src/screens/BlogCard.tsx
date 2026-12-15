@@ -36,10 +36,10 @@ function RecordRow({ rec }: { rec: { type: string; name: string; value: string }
     <tr>
       <td className="mono small">{rec.type}</td>
       <td className="mono small" style={{ overflowWrap: "anywhere" }}>
-        <span>{rec.name}</span> <CopyButton value={rec.name} what="имя записи" />
+        <span>{rec.name}</span> <CopyButton value={rec.name} what={`имя записи ${rec.type}`} />
       </td>
       <td className="mono small" style={{ overflowWrap: "anywhere" }}>
-        <span>{rec.value}</span> <CopyButton value={rec.value} what="значение записи" />
+        <span>{rec.value}</span> <CopyButton value={rec.value} what={`значение записи ${rec.type}`} />
       </td>
     </tr>
   );
@@ -129,7 +129,10 @@ export function BlogCard() {
           ))}
           {!owner && <p className="small muted">Настройки блога меняет только владелец клиента.</p>}
 
-          {view.configured && view.enabled && view.records && (
+          {/* Сайт на адресе платформы: своего домена нет, записи добавить негде, поэтому шагов и таблицы нет. */}
+          {access.kind === "platform" && <ProviderGuide access={access} />}
+
+          {view.configured && view.enabled && view.records && access.kind !== "platform" && (
             <div className="stack">
               <b>{access.kind === "provider" ? "Что сделать" : "Что сделать, три шага"}</b>
               <ProviderGuide
@@ -204,7 +207,7 @@ export function BlogCard() {
 
           {view.state === "disabled" && <Banner kind="info">Блог выключен: имя поддомена освобождено, подтверждение домена снято. Чтобы подключить блог снова, сохраните настройки и подтвердите домен заново.</Banner>}
 
-          {owner && view.site_url && (
+          {owner && view.site_url && (access.kind !== "platform" || view.configured) && (
             <div className="stack">
               <b>{view.configured && view.enabled ? "Настройки блога" : "Подключить блог"}</b>
               <div className="field">

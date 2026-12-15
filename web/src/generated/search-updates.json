@@ -1,0 +1,738 @@
+[
+ {
+  "id": "yandex-2016-11-02-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс внедрил алгоритм Палех",
+  "from": "2016-11-02",
+  "to": "2016-11-02",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2017-08-23-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс представил алгоритм Королев",
+  "from": "2017-08-23",
+  "to": "2017-08-23",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2018-11-19-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс представил поиск Андромеда",
+  "from": "2018-11-19",
+  "to": "2018-11-19",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2019-12-17-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс запустил поиск Вега",
+  "from": "2019-12-17",
+  "to": "2019-12-17",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2021-06-10-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс представил поиск Y1",
+  "from": "2021-06-10",
+  "to": "2021-06-10",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-02-22-page_experience",
+  "platform": "google",
+  "title": "Обновление оценки удобства страниц на компьютерах Google — 22 февраля 2022",
+  "from": "2022-02-22",
+  "to": "2022-03-03",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-03-23-reviews",
+  "platform": "google",
+  "title": "Обновление системы оценки обзоров Google — 23 марта 2022",
+  "from": "2022-03-23",
+  "to": "2022-04-06",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-05-25-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 25 мая 2022",
+  "from": "2022-05-25",
+  "to": "2022-06-09",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-07-27-reviews",
+  "platform": "google",
+  "title": "Обновление системы оценки обзоров Google — 27 июля 2022",
+  "from": "2022-07-27",
+  "to": "2022-08-02",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-08-25-helpful_content",
+  "platform": "google",
+  "title": "Обновление системы полезного контента Google — 25 августа 2022",
+  "from": "2022-08-25",
+  "to": "2022-09-09",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-09-12-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 12 сентября 2022",
+  "from": "2022-09-12",
+  "to": "2022-09-26",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-09-20-reviews",
+  "platform": "google",
+  "title": "Обновление системы оценки обзоров Google — 20 сентября 2022",
+  "from": "2022-09-20",
+  "to": "2022-09-26",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2022-09-20-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс обновил поиск для разработчиков с CS YATI",
+  "from": "2022-09-20",
+  "to": "2022-09-20",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-10-19-spam",
+  "platform": "google",
+  "title": "Обновление антиспам-систем Google — 19 октября 2022",
+  "from": "2022-10-19",
+  "to": "2022-10-21",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2022-11-28-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс выпустил поиск Y2",
+  "from": "2022-11-28",
+  "to": "2022-11-28",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-12-05-helpful_content",
+  "platform": "google",
+  "title": "Обновление системы полезного контента Google — 5 декабря 2022",
+  "from": "2022-12-05",
+  "to": "2023-01-12",
+  "importance": "major"
+ },
+ {
+  "id": "google-2022-12-14-link_spam",
+  "platform": "google",
+  "title": "Обновление защиты от ссылочного спама Google — 14 декабря 2022",
+  "from": "2022-12-14",
+  "to": "2023-01-12",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-02-21-reviews",
+  "platform": "google",
+  "title": "Обновление системы оценки обзоров Google — 21 февраля 2023",
+  "from": "2023-02-21",
+  "to": "2023-03-07",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-03-15-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 15 марта 2023",
+  "from": "2023-03-15",
+  "to": "2023-03-28",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-04-12-reviews",
+  "platform": "google",
+  "title": "Обновление системы оценки обзоров Google — 12 апреля 2023",
+  "from": "2023-04-12",
+  "to": "2023-04-25",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-08-22-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 22 августа 2023",
+  "from": "2023-08-22",
+  "to": "2023-09-07",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2023-08-29-spam-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс усилил выявление неоригинального контента",
+  "from": "2023-08-29",
+  "to": "2023-08-29",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-09-14-helpful_content",
+  "platform": "google",
+  "title": "Обновление системы полезного контента Google — 14 сентября 2023",
+  "from": "2023-09-14",
+  "to": "2023-09-28",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2023-09-14-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс открыл тестирование ответов YandexGPT в поиске",
+  "from": "2023-09-14",
+  "to": "2023-09-14",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-10-04-spam",
+  "platform": "google",
+  "title": "Обновление антиспам-систем Google — 4 октября 2023",
+  "from": "2023-10-04",
+  "to": "2023-10-20",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-10-05-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 5 октября 2023",
+  "from": "2023-10-05",
+  "to": "2023-10-19",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-10-05-incident",
+  "platform": "google",
+  "title": "Сбой применения основного обновления Google к Discover",
+  "from": "2023-10-05",
+  "to": "2023-10-31",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-11-02-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 2 ноября 2023",
+  "from": "2023-11-02",
+  "to": "2023-11-28",
+  "importance": "major"
+ },
+ {
+  "id": "google-2023-11-08-reviews",
+  "platform": "google",
+  "title": "Обновление системы оценки обзоров Google — 8 ноября 2023",
+  "from": "2023-11-08",
+  "to": "2023-12-07",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2024-02-06-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс расширил тест быстрых ответов YandexGPT",
+  "from": "2024-02-06",
+  "to": "2024-02-06",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-03-05-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 5 марта 2024",
+  "from": "2024-03-05",
+  "to": "2024-04-19",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-03-05-policy-announcement-1",
+  "platform": "google",
+  "title": "Google объявил новые правила против поискового спама",
+  "from": "2024-03-05",
+  "to": "2024-03-05",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-03-05-spam",
+  "platform": "google",
+  "title": "Обновление антиспам-систем Google — 5 марта 2024",
+  "from": "2024-03-05",
+  "to": "2024-03-20",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2024-03-22-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс обновил классификатор качества контента в Проксиме",
+  "from": "2024-03-22",
+  "to": "2024-03-22",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2024-04-16-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс запустил Нейро",
+  "from": "2024-04-16",
+  "to": "2024-04-16",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-05-14-ai_search-announcement-1",
+  "platform": "google",
+  "title": "Google запустил AI Overviews",
+  "from": "2024-05-14",
+  "to": "2024-05-14",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-06-20-spam",
+  "platform": "google",
+  "title": "Обновление антиспам-систем Google — 20 июня 2024",
+  "from": "2024-06-20",
+  "to": "2024-06-27",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2024-07-05-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс улучшил точность Нейро и добавил голосовой ввод",
+  "from": "2024-07-05",
+  "to": "2024-07-05",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-08-15-ai_search-announcement-1",
+  "platform": "google",
+  "title": "Google расширил способы перехода из AI Overviews",
+  "from": "2024-08-15",
+  "to": "2024-08-15",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-08-15-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 15 августа 2024",
+  "from": "2024-08-15",
+  "to": "2024-09-03",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-08-15-incident",
+  "platform": "google",
+  "title": "Сбой ранжирования Google — 15 августа 2024",
+  "from": "2024-08-15",
+  "to": "2024-08-20",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2024-08-23-analytics-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс Товары расширил аналитику интернет-магазинов",
+  "from": "2024-08-23",
+  "to": "2024-08-23",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2024-10-03-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс представил Поиск с Нейро",
+  "from": "2024-10-03",
+  "to": "2024-10-03",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2024-10-07-core-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс обновил алгоритмы для товарных запросов",
+  "from": "2024-10-07",
+  "to": "2024-10-07",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-11-11-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 11 ноября 2024",
+  "from": "2024-11-11",
+  "to": "2024-12-05",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-11-19-policy-announcement-1",
+  "platform": "google",
+  "title": "Google уточнил правила использования репутации сайта",
+  "from": "2024-11-19",
+  "to": "2024-11-19",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-12-12-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 12 декабря 2024",
+  "from": "2024-12-12",
+  "to": "2024-12-18",
+  "importance": "major"
+ },
+ {
+  "id": "google-2024-12-19-spam",
+  "platform": "google",
+  "title": "Обновление антиспам-систем Google — 19 декабря 2024",
+  "from": "2024-12-19",
+  "to": "2024-12-26",
+  "importance": "major"
+ },
+ {
+  "id": "google-2025-03-13-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 13 марта 2025",
+  "from": "2025-03-13",
+  "to": "2025-03-27",
+  "importance": "major"
+ },
+ {
+  "id": "google-2025-04-07-ai_search-announcement-1",
+  "platform": "google",
+  "title": "Google добавил мультимодальный поиск в AI Mode",
+  "from": "2025-04-07",
+  "to": "2025-04-07",
+  "importance": "major"
+ },
+ {
+  "id": "google-2025-05-20-ai_search-announcement-1",
+  "platform": "google",
+  "title": "Google расширил доступ к AI Mode",
+  "from": "2025-05-20",
+  "to": "2025-05-20",
+  "importance": "major"
+ },
+ {
+  "id": "google-2025-05-20-ai_search-announcement-2",
+  "platform": "google",
+  "title": "AI Overviews расширили географию и языки",
+  "from": "2025-05-20",
+  "to": "2025-05-20",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2025-05-22-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс добавил рассуждения и генерацию в поиск",
+  "from": "2025-05-22",
+  "to": "2025-05-22",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2025-05-22-search_interface-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс запустил вертикали поиска",
+  "from": "2025-05-22",
+  "to": "2025-05-22",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2025-05-30-analytics-announcement-1",
+  "platform": "yandex",
+  "title": "Вебмастер ввел грейды для сравнения показов",
+  "from": "2025-05-30",
+  "to": "2025-05-30",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2025-06-30-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 30 июня 2025",
+  "from": "2025-06-30",
+  "to": "2025-07-17",
+  "importance": "major"
+ },
+ {
+  "id": "google-2025-08-26-spam",
+  "platform": "google",
+  "title": "Обновление антиспам-систем Google — 26 августа 2025",
+  "from": "2025-08-26",
+  "to": "2025-09-22",
+  "importance": "major"
+ },
+ {
+  "id": "google-2025-10-07-ai_search-announcement-1",
+  "platform": "google",
+  "title": "Google расширил географию AI Mode",
+  "from": "2025-10-07",
+  "to": "2025-10-07",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2025-10-09-analytics-announcement-1",
+  "platform": "yandex",
+  "title": "Вебмастер запустил расширенную аналитику запросов по URL",
+  "from": "2025-10-09",
+  "to": "2025-10-09",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2025-10-28-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Яндекс представил Алису AI",
+  "from": "2025-10-28",
+  "to": "2025-10-28",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2025-11-18-analytics-announcement-1",
+  "platform": "yandex",
+  "title": "Вебмастер расширил подбор поисковых запросов",
+  "from": "2025-11-18",
+  "to": "2025-11-18",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2025-12-11-core",
+  "platform": "google",
+  "title": "Обновление основного алгоритма Google — 11 декабря 2025",
+  "from": "2025-12-11",
+  "to": "2025-12-29",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2025-12-11-indexing-announcement-1",
+  "platform": "yandex",
+  "title": "Вебмастер добавил настройку GET-параметров",
+  "from": "2025-12-11",
+  "to": "2025-12-11",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2025-12-25-ai_search-announcement-1",
+  "platform": "yandex",
+  "title": "Алиса AI появилась в поиске мобильного приложения",
+  "from": "2025-12-25",
+  "to": "2025-12-25",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-02-discover",
+  "platform": "google",
+  "title": "Google обновил рекомендации Discover",
+  "from": "2026-02-05",
+  "to": "2026-02-27",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-02-iks",
+  "platform": "yandex",
+  "title": "Яндекс изменил расчет индекса качества сайта",
+  "from": "2026-02-27",
+  "to": "2026-02-27",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2026-03-spam",
+  "platform": "google",
+  "title": "Мартовское антиспам-обновление Google",
+  "from": "2026-03-24",
+  "to": "2026-03-25",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-03-core",
+  "platform": "google",
+  "title": "Мартовское ключевое обновление Google",
+  "from": "2026-03-27",
+  "to": "2026-04-08",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-04-ai-blender",
+  "platform": "yandex",
+  "title": "Яндекс изменил подбор блоков поисковой выдачи",
+  "from": "2026-04-07",
+  "to": "2026-04-07",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-04-alice-dialog",
+  "platform": "yandex",
+  "title": "Яндекс добавил переключение между поиском и диалогом с Алисой",
+  "from": "2026-04-07",
+  "to": "2026-04-07",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-04-alice-visibility",
+  "platform": "yandex",
+  "title": "Вебмастер открыл отчет о видимости в ответах Алисы",
+  "from": "2026-04-07",
+  "to": "2026-04-07",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-05-core",
+  "platform": "google",
+  "title": "Майское ключевое обновление Google",
+  "from": "2026-05-21",
+  "to": "2026-06-02",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-06-spam",
+  "platform": "google",
+  "title": "Июньское обновление борьбы со спамом Google",
+  "from": "2026-06-24",
+  "to": "2026-06-26",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-06-hourly",
+  "platform": "yandex",
+  "title": "Вебмастер добавил почасовые данные по запросам",
+  "from": "2026-06-25",
+  "to": "2026-06-25",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2026-08-spam",
+  "platform": "google",
+  "title": "Августовское антиспам-обновление Google",
+  "from": "2026-08-18",
+  "to": "2026-08-21",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-08-wordstat",
+  "platform": "yandex",
+  "title": "Яндекс обновил интерфейс Вордстата",
+  "from": "2026-08-24",
+  "to": "2026-08-24",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2026-09-alice-model",
+  "platform": "yandex",
+  "title": "Яндекс рассказал о модели быстрых ответов Алисы",
+  "from": "2026-09-11",
+  "to": "2026-09-11",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-09-spam",
+  "platform": "google",
+  "title": "Осеннее обновление антиспам-систем Google",
+  "from": "2026-09-24",
+  "to": "2026-10-08",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-10-ai-content",
+  "platform": "google",
+  "title": "Google актуализировал рекомендации по контенту с ИИ",
+  "from": "2026-10-01",
+  "to": "2026-10-01",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-10-outage",
+  "platform": "yandex",
+  "title": "Яндекс сообщил о временной недоступности Вебмастера",
+  "from": "2026-10-11",
+  "to": "2026-10-11",
+  "importance": "major"
+ },
+ {
+  "id": "yandex-2026-10-recovery",
+  "platform": "yandex",
+  "title": "Яндекс сообщил о постепенном восстановлении Вебмастера",
+  "from": "2026-10-16",
+  "to": "2026-10-16",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2026-10-api",
+  "platform": "yandex",
+  "title": "Вебмастер частично восстановил внешний API",
+  "from": "2026-10-29",
+  "to": "2026-10-29",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-11-core",
+  "platform": "google",
+  "title": "Ноябрьское обновление основного алгоритма Google",
+  "from": "2026-11-10",
+  "to": "2026-11-24",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-11-referrer",
+  "platform": "google",
+  "title": "Google описал идентификацию поискового трафика",
+  "from": "2026-11-12",
+  "to": "2026-11-12",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2026-11-back-button",
+  "platform": "google",
+  "title": "Google уточнил правила о блокировании возврата в браузере",
+  "from": "2026-11-23",
+  "to": "2026-11-23",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2026-11-webmaster",
+  "platform": "yandex",
+  "title": "Яндекс восстановил часть аналитики Вебмастера",
+  "from": "2026-11-23",
+  "to": "2026-11-23",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-11-ranking-docs",
+  "platform": "google",
+  "title": "Google выделил отдельный раздел документации о ранжировании",
+  "from": "2026-11-24",
+  "to": "2026-11-24",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2026-12-core",
+  "platform": "google",
+  "title": "Google анонсировал декабрьское обновление ранжирования",
+  "from": "2026-11-24",
+  "to": "2026-11-24",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-12-ai-reports",
+  "platform": "google",
+  "title": "Google уточнил работу с отчетами о генеративном ИИ",
+  "from": "2026-12-01",
+  "to": "2026-12-01",
+  "importance": "major"
+ },
+ {
+  "id": "google-2026-12-ai-docs",
+  "platform": "google",
+  "title": "Google объединил руководства по поиску с ИИ",
+  "from": "2026-12-02",
+  "to": "2026-12-02",
+  "importance": "minor"
+ },
+ {
+  "id": "yandex-2026-12-sitemap",
+  "platform": "yandex",
+  "title": "Яндекс уточнил ограничение инструмента Sitemap",
+  "from": "2026-12-02",
+  "to": "2026-12-02",
+  "importance": "minor"
+ },
+ {
+  "id": "google-2026-12-spam",
+  "platform": "google",
+  "title": "Google завершил декабрьское обновление защиты от спама",
+  "from": "2026-12-08",
+  "to": "2026-12-09",
+  "importance": "major"
+ }
+]

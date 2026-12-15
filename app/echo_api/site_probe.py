@@ -12,6 +12,11 @@ status «no_data» и причина. Счетчик через тег-мене�
 Собственный адрес сервера закрыт, кроме имен сайтов, которые сервер сам отдает как статику (echo-ai.tech, www и
 подтвержденные блоги клиентов): решение 102, Issue #438, own_site_name.
 Тела ответов и заголовки в журнал не пишутся. Секретов модуль не читает и не хранит.
+
+Обнаружение для кабинета (Issue #496, discover=True; открытая проба с лендинга его не включает): поле domain (держатель
+серверов имен и запись Domain Connect, только DNS, см. domain_info) и поле blog (есть ли блог). Блог ищется без
+открытия адресов из чужих страниц: ссылка с главной и адрес из карты сайта только записываются (и только на этом же
+домене), а новый запрос к сайту один: /wp-json/wp/v2/posts у WordPress, через ту же защиту от SSRF.
 """
 import datetime as dt
 import html.parser
@@ -23,7 +28,10 @@ import socket
 import ssl
 import threading
 import time
+import unicodedata
 import urllib.parse
+
+from echo_api import domain_info
 
 USER_AGENT = 'EchoAI-SiteProbe/1.0 (+https://echo-ai.tech/)'
 ALLOWED_PORTS = {'http': 80, 'https': 443}
@@ -32,13 +40,18 @@ MAX_REDIRECTS = 5
 PUBLIC_MAX_REDIRECTS = 3  # открытая проба (аудит с лендинга): меньше переходов на каждый запрос
 MAX_ADDRESSES = 4  # сколько адресов из DNS пробуем при соединении
 CONNECT_TIMEOUT = 5.0
-TOTAL_TIMEOUT = 25.0  # весь запуск probe
+TOTAL_TIMEOUT = 25.0  # все запросы к сайту одной пробы; DNS обнаружения (domain_info.DNS_BUDGET, 8 с) сверху, вместе 33 с, окно running 45 с
 DNS_TIMEOUT = 5.0
 LIMIT_PAGE = 1024 * 1024
 LIMIT_ROBOTS = 256 * 1024
 LIMIT_SITEMAP = 2 * 1024 * 1024
 LIMIT_JSON = 256 * 1024
 MAX_SITEMAPS = 3
+BLOG_SEGMENTS = ('blog', 'news', 'stati', 'articles')  # первая часть пути, по которой узнаем раздел блога
+BLOG_LINK_TEXTS = ('блог', 'blog')
+# первые части пути, при которых ссылка с текстом «Блог» считается блогом (к четырем выше по пути; /careers с текстом «Блог» нет)
+BLOG_TEXT_SEGMENTS = BLOG_SEGMENTS + ('blogs', 'novosti', 'journal', 'zhurnal')
+MAX_LINKS = 2000  # ссылок главной и адресов карты сайта, которые разбираем при поиске блога
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 
 
@@ -155,6 +168,11 @@ def parse_url(url):
     host = (parts.hostname or '').rstrip('.').lower()
     if not host:
         raise ProbeError('bad_url', 'В адресе нет имени сайта')
+    folded = unicodedata.normalize('NFKC', host)  # nameprep кодека idna разворачивает «ﷺ» в 18 знаков: длины считаем и после него
+    if any(len(name) > 253 or any(len(label) > 63 for label in name.split('.')) for name in (host, folded)):
+        # до кодирования: кодек idna считает punycode за время, квадратичное по числу разных символов метки (метка из 2000
+        # знаков стоит около 0,6 с); метка длиннее 63 знаков недопустима и после кодирования (приемка 7bfddd6)
+        raise ProbeError('bad_url', 'Недопустимое имя сайта')
     try:
         host = host.encode('idna').decode('ascii')
     except UnicodeError:
@@ -687,25 +705,32 @@ def _origin(url):
 
 
 def probe(url, resolver=resolve, connector=connect, context=None, clock=time.monotonic, now=None,
-          same_site_only=False):
+          same_site_only=False, discover=False, dns_resolver=None):
     """Проба сайта. Не бросает исключений на недоступный сайт: возвращает «нет данных» с причиной.
     Неверный адрес (ProbeError до сети) тоже возвращается как status 'rejected'.
     same_site_only: открытая проба без входа (аудит с лендинга): запросы и редиректы только на введенный сайт
     (с www и без), до PUBLIC_MAX_REDIRECTS переходов, sitemap только с этого же сайта. Иначе проба стала бы
-    усилителем запросов на чужие сайты."""
+    усилителем запросов на чужие сайты.
+    discover: проба кабинета (Issue #496) добавляет поля domain и blog; dns_resolver: клиент DNS (echo_api.blog_dns.Resolver,
+    в тестах подмена), по умолчанию открытые резолверы. В открытой пробе (same_site_only) обнаружение выключено."""
     checked_at = (now or dt.datetime.now(dt.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')
     result = {'checked_at': checked_at, 'url': url[:MAX_URL] if isinstance(url, str) else None}
     try:
         _scheme, first_host, _port, _path = parse_url(url)
     except ProbeError as error:
         return dict(result, status='rejected', reason_code=error.code, reason=error.message)
+    discovery = None
+    if discover and not same_site_only:
+        # домен не зависит от сайта: держатель NS виден и тогда, когда сайт недоступен
+        discovery = _discovery(first_host, dns_resolver, clock)
+        result['domain'] = discovery.domain if discovery else None
     try:
         if same_site_only:
             fetcher = Fetcher(resolver, connector, context, clock,
                               allowed_hosts=site_hosts(first_host), max_redirects=PUBLIC_MAX_REDIRECTS)
         else:
             fetcher = Fetcher(resolver, connector, context, clock)
-        return _probe(url, result, fetcher)
+        return _probe(url, result, fetcher, discovery)
     except ProbeError as error:
         code, message = error.code, error.message
     except Exception:  # noqa: BLE001 - последняя страховка: проба не бросает исключений
@@ -716,7 +741,14 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
                 robots=reason, sitemap=reason, noindex=reason)
 
 
-def _probe(url, result, fetcher):
+def _discovery(host, dns_resolver, clock=time.monotonic):
+    try:
+        return domain_info.Discovery(host, dns_resolver or domain_info.default_resolver(), clock)
+    except Exception:  # noqa: BLE001 - обнаружение не должно ронять пробу: поле domain останется «нет данных»
+        return None
+
+
+def _probe(url, result, fetcher, discovery=None):
     page = fetcher.get(url, LIMIT_PAGE)
 
     result['status'] = 'ok'
@@ -736,13 +768,16 @@ def _probe(url, result, fetcher):
         result['engine'] = dict(reason, value=None)
         result['metrika'] = reason
         result['noindex'] = reason
+        blog_reason = reason['reason']
     elif is_bot_wall(text) and not find_counters(text)['ids']:
         reason = _no_data('Сайт закрыт проверкой от ботов: страницу сайта проба не увидела')
         result['status'] = 'bot_check'
         result['engine'] = dict(reason, value=None)
         result['metrika'] = reason
         result['noindex'] = reason
+        blog_reason = reason['reason']
     else:
+        blog_reason = None
         wp_json = None
         if detect_engine(text, page.headers, meta)['value'] in ('unknown', 'wordpress'):
             wp_json = _wp_json(fetcher, origin)
@@ -755,7 +790,18 @@ def _probe(url, result, fetcher):
     result['https'] = _https(fetcher, page)
     robots = _robots(fetcher, origin)
     result['robots'] = robots
-    result['sitemap'] = _sitemap(fetcher, origin, robots)
+    hints = {}
+    result['sitemap'] = _sitemap(fetcher, origin, robots, hints)
+    if discovery is not None:
+        if blog_reason:
+            result['blog'] = {'status': 'no_data', 'url': None, 'reason': blog_reason}
+        else:
+            try:
+                hosts = {domain_info.strip_www(parse_url(u)[1]) for u in (url, page.url)}
+                result['blog'] = _blog(fetcher, page, text, result['engine']['value'], result['sitemap'], hints,
+                                       discovery, hosts)
+            except Exception:  # noqa: BLE001 - поиск блога не должен ронять пробу: остальные поля целы, блог «нет данных»
+                result['blog'] = {'status': 'no_data', 'url': None, 'via': None, 'reason': 'блог не удалось проверить'}
     return result
 
 
@@ -803,7 +849,7 @@ def _robots(fetcher, origin):
                 truncated=response.truncated)
 
 
-def _sitemap(fetcher, origin, robots):
+def _sitemap(fetcher, origin, robots, hints=None):
     candidates = []
     for value in (robots.get('sitemaps') or [])[:MAX_SITEMAPS]:
         address = urllib.parse.urljoin(origin + '/', value)
@@ -844,6 +890,214 @@ def _sitemap(fetcher, origin, robots):
         if kind is None:
             last = {'status': 'no_data', 'url': address, 'reason': 'ответ 200, но не похож на sitemap'}
             continue
+        if hints is not None:
+            hints['kind'] = kind
+            hints['truncated'] = response.truncated
+            hints['text'] = text if kind == 'urlset' else ''  # адреса страниц, из которых ищем раздел блога
         return {'status': 'ok', 'exists': True, 'url': address, 'kind': kind, 'entries': count,
                 'truncated': response.truncated, 'from_robots': from_robots}
     return last or _no_data('sitemap не проверялся')
+
+
+# ---------------------------------------------------------------- блог (Issue #496)
+
+class _Anchors(html.parser.HTMLParser):
+    """Ссылки главной: (адрес, текст). Только разбор строки, в сеть не ходит."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+        self.overflow = False  # ссылок больше MAX_LINKS: часть страницы не просмотрена
+        self._href = None
+        self._text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'a' and len(self.links) >= MAX_LINKS:
+            self.overflow = True
+        elif tag == 'a':
+            self._href = dict((k.lower(), v or '') for k, v in attrs).get('href')
+            self._text = []
+
+    def handle_data(self, data):
+        if self._href is not None and sum(map(len, self._text)) < 100:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self._href is not None:
+            self.links.append((self._href, _short(''.join(self._text), 60)))
+            self._href = None
+
+
+def _blog_url(address, base, hosts, by_text=False):
+    """Адрес раздела блога из адреса со страницы сайта. Только запись строки: по нему мы НЕ ходим. Условия: адрес
+    разбирается parse_url (http или https, обычные порты, доменное имя, не IP), имя входит в домен сайта (сам домен или
+    его поддомен по границе точки), первая часть пути из BLOG_SEGMENTS. Чужой домен, внутренний адрес и IP отбрасываются.
+    by_text: ссылка с текстом «Блог» принимается, если первая часть пути из BLOG_TEXT_SEGMENTS или это поддомен blog.;
+    иначе слабый признак, и адрес не берется (текст «Блог» на ссылке /careers блогом не делает)."""
+    try:  # адрес из чужой страницы: любой сбой разбора (скобки IPv6, мусор) значит «пропустить ссылку», а не сбой пробы
+        scheme, host, _port, path = parse_url(urllib.parse.urljoin(base, address.strip()))
+    except (ProbeError, ValueError):
+        return None
+    if not any(host == h or host.endswith('.' + h) for h in hosts):
+        return None
+    segments = [part for part in path.split('?', 1)[0].split('/') if part]
+    if segments and segments[0].lower() in BLOG_SEGMENTS:
+        return '%s://%s/%s/' % (scheme, host, segments[0].lower())
+    if by_text and segments and segments[0].lower() in BLOG_TEXT_SEGMENTS:
+        return '%s://%s/%s/' % (scheme, host, segments[0].lower())
+    if by_text and host.startswith('blog.') and domain_info.strip_www(host) not in hosts:
+        return ('%s://%s%s' % (scheme, host, path.split('?', 1)[0]))[:300]
+    return None
+
+
+def find_blog_link(text, base, hosts):
+    """Ссылка на блог на главной: сначала по пути (/blog/, /news/, /stati/, /articles/), потом по тексту «Блог».
+    -> (адрес или None, просмотрено ли все): ссылок больше MAX_LINKS, непросмотренная часть не позволяет сказать «нет»."""
+    parser = _Anchors()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (ValueError, AssertionError):
+        pass
+    by_text = []
+    for href, label in parser.links:
+        found = _blog_url(href, base, hosts)
+        if found:
+            return found, True
+        if label.lower() in BLOG_LINK_TEXTS:
+            by_text.append(href)
+    for href in by_text:
+        found = _blog_url(href, base, hosts, by_text=True)
+        if found:
+            return found, True
+    return None, not parser.overflow
+
+
+MAX_LOC = 4096  # символов от конца открывающего тега <loc> до конца значения: длиннее адреса и пробелы вокруг не разбираем
+MAX_LOC_TAG = 256  # символов от «loc» до «>» открывающего тега (пробелы и атрибуты: <loc >, <loc xml:lang="ru">)
+MAX_LOC_PREFIX = 64  # символов префикса в <префикс:loc>
+
+
+def _loc_values(low):
+    """Значения <loc> (и <префикс:loc>) из карты сайта в нижнем регистре. Линейный разбор через str.find без регулярных
+    выражений: на враждебной карте (мегабайты пробелов, `<loc` без `>`) регулярка с вложенными квантификаторами держала бы
+    поток и GIL часами. Тег читается не дальше MAX_LOC_TAG, значение не дальше MAX_LOC символов; закрывающие теги и мусор
+    стоят O(1). None: открывающий тег найден, а значение прочитать не удалось (тег или значение длиннее предела, тег или
+    значение не закрыты): это не «пустой адрес», про такую запись ничего не известно."""
+    pos = 0
+    while True:
+        hit = low.find('loc', pos)
+        if hit < 0:
+            return
+        pos = hit + 3
+        after = low[pos:pos + 1]
+        if after != '>' and not after.isspace():
+            continue  # «location», «loc» в тексте и подобное
+        before = low[hit - 1] if hit else ''
+        if before == ':':  # <префикс:loc>: префикс из букв, цифр, «_», «-» и точки не длиннее MAX_LOC_PREFIX знаков
+            j = hit - 2
+            while j >= 0 and hit - j <= MAX_LOC_PREFIX + 1 and (low[j].isalnum() or low[j] in '_-.'):
+                j -= 1
+            if j < 0 or low[j] != '<' or hit - j < 3:
+                continue
+        elif before != '<':
+            continue  # закрывающий тег </loc> или текст
+        if after == '>':
+            start = pos + 1
+        else:
+            gt = low.find('>', pos, pos + MAX_LOC_TAG)
+            if gt < 0 or low.find('<', pos, gt) >= 0:  # тег не закрыт или внутри него открылся другой: следующий разбираем сам
+                yield None
+                continue
+            start = gt + 1
+        chunk = low[start:start + MAX_LOC].lstrip()
+        if chunk.startswith('<![cdata['):
+            chunk = chunk[9:]
+            end = chunk.find(']]>')
+        else:
+            end = chunk.find('<')
+        if end < 0:
+            yield None  # длиннее предела или значение не закрыто
+            continue
+        value = chunk[:end].split(None, 1)
+        yield value[0] if value else ''  # каждый открывающий тег считается вызывающим: предел MAX_LINKS ограничивает и работу
+
+
+def find_blog_in_sitemap(text, base, hosts):
+    """Раздел блога среди адресов страниц карты сайта (urlset): первый адрес с путем /blog/, /news/ и так далее.
+    -> (адрес или None, просмотрено ли все): адресов больше MAX_LINKS или запись, которую не удалось прочитать,
+    не позволяют сказать «нет»."""
+    complete = True
+    for count, value in enumerate(_loc_values(text.lower())):
+        if count >= MAX_LINKS:
+            return None, False
+        if value is None:
+            complete = False
+            continue
+        found = _blog_url(value, base, hosts)
+        if found:
+            return found, True
+    return None, complete
+
+
+def _wp_posts(fetcher, origin):
+    """Единственный новый запрос к сайту при поиске блога: /wp-json/wp/v2/posts?per_page=1 (через ту же защиту).
+    True: ответ JSON-список с записями (пустой список не доказательство: интерфейс есть у любого WordPress); False: ответ
+    получен, записей нет (404, 410, пустой список); None: не удалось проверить (сбой запроса, 401 и 403: интерфейс закрыт
+    плагином, ответ 5xx, 200 не JSON или JSON не список: про блог это ничего не говорит)."""
+    try:
+        # без переходов по редиректам: новый запрос к сайту ровно один (редирект на главную это не ответ интерфейса)
+        response = fetcher.get(origin + '/wp-json/wp/v2/posts?per_page=1', LIMIT_JSON, follow=False)
+    except ProbeError:
+        return None
+    if response.status in (404, 410):
+        return False
+    if response.status != 200:
+        return None
+    body = response.text.lstrip()
+    try:
+        data = json.loads(body)
+        if not isinstance(data, list):
+            return None  # 200 и JSON не список ({"code": ...}, null): плагин закрыл интерфейс, про записи ничего не известно
+        return len(data) > 0
+    except (ValueError, RecursionError):
+        # ответ обрезан по лимиту, но начинается как непустой список (одна запись может быть большой)
+        if response.truncated and body.startswith('[') and body[1:].lstrip()[:1] not in ('', ']'):
+            return True
+        return None  # 200 не JSON (страница сайта, редирект на главную, закрытый интерфейс): про блог ничего не известно
+
+
+def _blog(fetcher, page, text, engine, sitemap, hints, discovery, hosts):
+    """Есть ли у сайта блог. status: found (via: link, sitemap, wp_json), subdomain_found (поддомен blog.<домен>
+    разрешается в адрес; сайт по нему не открывался), none (проверено и признаков нет), no_data (часть проверок не
+    удалась и ничего не найдено: нет данных, а не «нет»). url: адрес раздела блога или None (у WordPress без ссылки)."""
+    complete = not page.truncated
+    reason = 'главная прочитана не полностью' if page.truncated else None
+    url, seen_all = find_blog_link(text, page.url, hosts)
+    if url:
+        return {'status': 'found', 'url': url, 'via': 'link'}
+    if not seen_all:
+        complete, reason = False, reason or 'на главной слишком много ссылок: часть не просмотрена'
+    sitemap_text = hints.get('text')
+    if sitemap_text:
+        url, seen_all = find_blog_in_sitemap(sitemap_text, page.url, hosts)
+        if url:
+            return {'status': 'found', 'url': url, 'via': 'sitemap'}
+        if not seen_all:
+            complete, reason = False, reason or 'в карте сайта слишком много адресов: часть не просмотрена'
+    if sitemap.get('status') != 'ok' or hints.get('truncated') or hints.get('kind') == 'index':
+        complete, reason = False, reason or 'карта сайта прочитана не полностью'
+    if engine == 'wordpress':
+        posts = _wp_posts(fetcher, _origin(page.url))
+        if posts:
+            return {'status': 'found', 'url': None, 'via': 'wp_json'}
+        if posts is None:
+            complete, reason = False, reason or 'список записей WordPress не удалось проверить'
+    state, url = discovery.blog_subdomain()
+    if state == 'found':
+        return {'status': 'subdomain_found', 'url': url, 'via': 'subdomain'}
+    if state == 'no_data':
+        complete, reason = False, reason or 'поддомен blog не удалось проверить'
+    if complete:
+        return {'status': 'none', 'url': None, 'via': None}
+    return {'status': 'no_data', 'url': None, 'via': None, 'reason': reason}

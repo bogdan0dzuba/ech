@@ -8,16 +8,20 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import site_probe
+from echo_api import blog, blog_dns, domain_info, site_probe
 from echo_api.models import SiteProbe
 
 PROBE_INTERVAL = 30  # секунд: один запуск на клиента и один на домен (проба делает до ~48 запросов к сайту)
+# Окно «проба идет»: верхняя граница пробы (HTTP до site_probe.TOTAL_TIMEOUT 25 с, DNS не больше
+# domain_info.DNS_BUDGET 8 с, вместе 33 с) плюс запас. Короче нельзя: после окна claim выдал бы слот второй раз
+# и пустил параллельную пробу домена.
+RUNNING_WINDOW = 45
 LOCK_KEY = 110_001  # первый ключ advisory-блокировки: не пересекается с блокировками других модулей
-PROBE_CONCURRENCY = 6  # одновременных проб на процесс: проба держит поток сервера до ~25 секунд
+PROBE_CONCURRENCY = 6  # одновременных проб на процесс: проба держит поток сервера до ~33 секунд (HTTP 25 и DNS до 8)
 _slots = threading.BoundedSemaphore(PROBE_CONCURRENCY)
 ENGINES = ("wordpress", "tilda", "bitrix", "unknown")
 MAX_COUNTERS = 5
@@ -29,7 +33,9 @@ Prober = Callable[[str], dict]
 
 def run_probe(url: str) -> dict:
     """Боевой вызов пробы. В тестах подменяется зависимостью get_prober."""
-    return site_probe.probe(url)
+    # discover: поля domain и blog (Issue #496); клиент DNS берет резолверы из ECHO_DNS_RESOLVERS, как проверка блога
+    dns = blog_dns.Resolver(blog.resolvers(), timeout=domain_info.DNS_TIMEOUT)
+    return site_probe.probe(url, discover=True, dns_resolver=dns)
 
 
 def get_prober() -> Prober:
@@ -45,10 +51,12 @@ def release() -> None:
     _slots.release()
 
 
-def _no_data(url: str, checked_at, reason: str) -> dict:
+def _no_data(url: str, checked_at, reason: str, result: dict | None = None) -> dict:
+    """Домен от сайта не зависит (только DNS): при недоступном сайте поле domain остается, если проба его успела."""
     return {"url": url, "checked_at": checked_at, "status": "no_data", "reason": reason[:200], "engine": None,
             "counters": {"status": "no_data", "ids": []}, "ga4": {"status": "no_data", "ids": []},
-            "verification": None}
+            "verification": None, "domain": domain_info.clean_view((result or {}).get("domain")),
+            "blog": {"status": "no_data", "url": None, "via": None}}
 
 
 def view_of(result: dict, url: str) -> dict:
@@ -61,7 +69,7 @@ def view_of(result: dict, url: str) -> dict:
         nested = (result.get("metrika") or {}).get("reason") if isinstance(result.get("metrika"), dict) else None
         found = (result.get("reason"), nested)
         reason = next((r for r in found if isinstance(r, str) and r), "Сайт не удалось проверить")
-        return _no_data(url, checked_at, reason)
+        return _no_data(url, checked_at, reason, result)
     engine = (result.get("engine") or {}).get("value")
     counters = result.get("metrika") or {}
     status = counters.get("status")
@@ -81,6 +89,8 @@ def view_of(result: dict, url: str) -> dict:
         "counters": counters_view,
         "ga4": _ga4_view(result.get("ga4")),
         "verification": _verification_view(result.get("verification")),
+        "domain": domain_info.clean_view(result.get("domain")),
+        "blog": _blog_view(result.get("blog")),
     }
 
 
@@ -105,6 +115,27 @@ def _verification_view(found):
             for key in ("google", "yandex")}
 
 
+BLOG_STATUSES = ("found", "subdomain_found", "none", "no_data")
+BLOG_VIA = ("link", "sitemap", "wp_json", "subdomain")
+
+
+def _blog_view(found) -> dict:
+    """Блог: {status, url, via}. Нет поля (проба старой версии или обнаружение выключено) или оно битое: no_data.
+    Адрес из чужой страницы показываем только http и https, без управляющих символов; по нему сервер не ходит."""
+    found = found if isinstance(found, dict) else {}
+    status = found.get("status")
+    if status not in BLOG_STATUSES:
+        return {"status": "no_data", "url": None, "via": None}
+    url = found.get("url")
+    if status in ("found", "subdomain_found") and isinstance(url, str) and len(url) <= 300 and url.isprintable():
+        scheme = url.split(":", 1)[0].lower()
+        url = url if scheme in ("http", "https") and "://" in url and "<" not in url and ">" not in url else None
+    else:
+        url = None
+    via = found.get("via") if status in ("found", "subdomain_found") and found.get("via") in BLOG_VIA else None
+    return {"status": status, "url": url, "via": via}
+
+
 class Claim:
     """Итог попытки занять запуск. kind: run (идти на сайт, slot нужен для store), cached (свежий результат
     другого клиента по тому же домену, сайт не трогаем, view готов), limited (рано: лимит частоты или проба
@@ -120,7 +151,8 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
 
     Свежий результат другого клиента по тому же домену (младше интервала) отдается без нового обхода сайта:
     чужие запуски не закрывают клиенту проверку собственного сайта, а сайт не получает лишней нагрузки. Если
-    чужая проба этого домена идет прямо сейчас, ответ limited. Слот занимается до запроса к сайту."""
+    чужая проба этого домена идет прямо сейчас (не дольше RUNNING_WINDOW), ответ limited. Слот занимается до запроса
+    к сайту."""
     interval = text("interval '%d seconds'" % PROBE_INTERVAL)
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(host))))
     others = (SiteProbe.host == host, SiteProbe.client_id != client_id)
@@ -137,8 +169,9 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
         .order_by(SiteProbe.result_at.desc())
         .limit(1)
     ).first()
+    window = text("interval '%d seconds'" % RUNNING_WINDOW)
     running = select(SiteProbe.client_id).where(
-        *others, SiteProbe.running.is_(True), SiteProbe.probed_at > func.now() - interval
+        *others, SiteProbe.running.is_(True), SiteProbe.probed_at > func.now() - window
     )
     if shared is None and db.scalar(running):
         db.rollback()
@@ -154,7 +187,13 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
         insert(SiteProbe)
         .values(**values)
         .on_conflict_do_update(
-            index_elements=[SiteProbe.client_id], set_=update_set, where=SiteProbe.probed_at < func.now() - interval
+            index_elements=[SiteProbe.client_id],
+            set_=update_set,
+            # свой слот снова не раньше интервала, а пока проба идет (running), не раньше конца окна RUNNING_WINDOW
+            where=and_(
+                SiteProbe.probed_at < func.now() - interval,
+                or_(SiteProbe.running.is_(False), SiteProbe.probed_at < func.now() - window),
+            ),
         )
         .returning(SiteProbe.probed_at)
     )

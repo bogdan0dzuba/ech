@@ -263,6 +263,36 @@ export interface SiteProbe {
   ga4?: { status: ProbeCounters["status"]; ids: string[] };
   /** Метатеги подтверждения прав на главной. null: нет данных. Метатег не доказывает подтверждение у аккаунта. */
   verification?: { google: boolean | null; yandex: boolean | null } | null;
+  /** Домен клиента по DNS (Issue #496). Нет поля: проба до #496. */
+  domain?: ProbeDomain;
+  /** Есть ли у сайта блог (Issue #496). Нет поля: проба до #496. */
+  blog?: ProbeBlog;
+}
+
+/**
+ * provider: держатель серверов имен зоны домена; unknown: не определили (не ошибка), no_data: DNS не ответил или зона
+ * не найдена (reason). ns: имена серверов; legacy: старые серверы Selectel (по документации Selectel отключены с 01.12.2026, на их работу не рассчитывать).
+ * domain_connect: запись _domainconnect у зоны; value: узел API провайдера, по нему мы не ходим.
+ */
+export interface ProbeDomain {
+  provider:
+    | "beget" | "timeweb" | "regru" | "regru_hosting" | "selectel" | "nic_ru" | "yandex360" | "cloudflare"
+    | "unknown" | "no_data";
+  ns: string[];
+  zone: string | null;
+  legacy: boolean;
+  reason: "dns_unavailable" | "zone_not_found" | "zone_step_limit" | "compound_zone" | "too_many_ns" | null;
+  domain_connect: { status: "found" | "not_found" | "no_data"; value: string | null };
+}
+
+/**
+ * found: блог найден (via: link, sitemap, wp_json; url может быть null у WordPress без ссылки). subdomain_found:
+ * blog.<домен> разрешается в адрес (сайт по нему не открывался). none: проверено, признаков нет. no_data: не удалось проверить.
+ */
+export interface ProbeBlog {
+  status: "found" | "subdomain_found" | "none" | "no_data";
+  url: string | null;
+  via: "link" | "sitemap" | "wp_json" | "subdomain" | null;
 }
 
 /** Поля брифа по docs/ARCHITECTURE.md, «Бриф клиента». Сохранение частями. */
@@ -537,6 +567,42 @@ export interface PublishedItem {
 export interface PublishedList {
   site_host: string | null;
   items: PublishedItem[];
+}
+
+/** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
+export type ResultSpan = "before7" | "after7" | "before28" | "after28";
+export interface ResultWindow {
+  /** ok: числа есть; no_rows: источник ответил без строк (нет данных, не ноль); pending: отрезок еще не закончился или
+   * не прочитан; error: последняя попытка не удалась; unavailable: нет подключения или сайта (см. reason);
+   * too_early: прошло меньше min_age_days со дня выхода; support_hidden: режим поддержки, числа Google скрыты. */
+  status: "ok" | "no_rows" | "pending" | "error" | "unavailable" | "too_early" | "support_hidden";
+  from: string;
+  to: string;
+  impressions: number | null;
+  clicks: number | null;
+  /** Доля кликов от показов, проценты. */
+  ctr: number | null;
+  position: number | null;
+  fetched_at: string | null;
+  source: string;
+  ready_on?: string | null;
+  reason?: string;
+}
+export interface PublishedResultItem {
+  publication_id: string;
+  article_id: string;
+  url: string;
+  /** День выхода (UTC), отсюда считаются отрезки. */
+  published_on: string;
+  age_days: number;
+  too_early: boolean;
+  indexing: { source: string; state: "in_search" | "not_in_search" | null; checked_at: string | null };
+  windows: Record<ResultSpan, ResultWindow>;
+}
+export interface PublishedResults {
+  google: "ok" | "not_connected" | "action_required" | "no_permission" | "no_site";
+  min_age_days: number;
+  items: PublishedResultItem[];
 }
 
 export interface ApiError {
@@ -1636,6 +1702,8 @@ export interface Api {
   markManualPublished(articleId: string, channel: string, url: string): Promise<void>;
   /** GET /api/published: вышедшие материалы клиента. */
   listPublished(): Promise<PublishedList>;
+  /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
+  listPublishedResults(): Promise<PublishedResults>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */

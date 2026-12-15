@@ -17,7 +17,7 @@ TABLES = (
     "consent, membership, "
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
     "strategy_topic_veto, strategy, strategy_topic_set, "
-    "site_edit_event, site_edit, site_edit_setting, "
+    "site_edit_event, site_edit, site_edit_setting, article_result, "
     "site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, client"
 )
 

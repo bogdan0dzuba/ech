@@ -23,6 +23,8 @@ npm run dev:mock &    # затем:
 BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots   # desktop 1360×900 и iPhone 13, нужен Playwright
 ```
 
+Экран «Что мы нашли» (шаг «Сайт» мастера подключения) в демо: адреса `beget.example`, `cloudflare.example`, `timeweb.example`, `selectel.example` (старые серверы), `dnsunknown.example` (провайдер не определен), `dnsnodata.example` (не удалось проверить), `client.tilda.ws` (адрес платформы). Остальные демо-адреса отвечают пробой без полей домена и блога («не проверялось»).
+
 Демо-сценарии выбираются параметром `?mock=`: `fresh` (по умолчанию), `connected`, `failing`, `empty`, `admin`;
 `?mock_login=1` входит, `?mock_login=0` выходит.
 

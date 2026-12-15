@@ -11,6 +11,9 @@ on:
       - 'content/**'
       - 'ech.sha'
       - '.github/workflows/content-ci.yml'
+  # PR генерации (content-generate.yml) создает токен работы, а такой PR pull_request-проверки не запускает:
+  # генерация запускает эту проверку явно по ветке PR, результат ложится на тот же коммит под тем же именем.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -47,5 +50,5 @@ jobs:
         run: python -m pip install --require-hashes -r ech/scripts/requirements-articles.txt
       - name: Проверить статьи, измененные в PR
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
         run: python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base "origin/${BASE_REF}"

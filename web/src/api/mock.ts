@@ -282,7 +282,7 @@ function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1, path: "content/demo/brief-public.md" };
 }
 
 function articles(): ArticleDetail[] {

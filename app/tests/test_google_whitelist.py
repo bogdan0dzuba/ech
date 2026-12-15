@@ -43,7 +43,8 @@ ALLOWED_REQUESTS = {  # (метод, имя константы с адресом
     ("GET", "GSC_SITES"), ("GET", "GA_ACCOUNTS"), ("GET", "GA_STREAMS"),
     ("POST", "GSC_QUERY"), ("POST", "GA_REPORT"),
 }
-ALLOWED_PUBLIC_METHODS = {"gsc_sites", "ga4_properties", "ga4_streams", "gsc_totals", "ga4_totals"}
+# check: проверка живости токена (#334, token_health)
+ALLOWED_PUBLIC_METHODS = {"gsc_sites", "ga4_properties", "ga4_streams", "gsc_totals", "ga4_totals", "check"}
 FORBIDDEN_METHODS = {"DELETE", "PUT", "PATCH"}
 # Запрещено всегда (решение 44): удаление, изменение владельцев и пользователей; сюда же ступень 2 пока не добавлена
 # Границы слова: site_address, website_added, sites_added_at не совпадают (приемка «сломай» PR 434, F7)
@@ -238,6 +239,7 @@ def test_runtime_calls_stay_inside_the_whitelist():
     api.ga4_streams("t", "1")
     api.gsc_totals("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")
     api.ga4_totals("t", "1", "2026-01-01", "2026-01-07")
+    api.check("t", " ".join((ga.go.GSC_SCOPE, ga.go.GA4_SCOPE)))  # живость токена (#334): те же GET чтения
     assert calls
     allowed = {
         ("GET", ga.GSC_SITES), ("GET", ga.GA_ACCOUNTS), ("GET", ga.GA_STREAMS % "1"),

@@ -5,6 +5,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead,
 import BriefPublicPanel from "./BriefPublic";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { DeletionRequests } from "./DeletionRequests";
+import { SlugCell } from "./SlugCell";
 import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { TotpReauth } from "./Totp";
 
@@ -63,7 +64,7 @@ export default function Clients() {
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
     return <div className="stack-lg">{head}<ErrorState title="Не удалось загрузить клиентов" hint={aiKeyErrorText(q.error)} onRetry={q.retry} /></div>;
   }
-  const { total, with_site, yandex_connected, items } = q.data;
+  const { total, with_site, yandex_connected, can_rename_slug, items } = q.data;
   return (
     <div className="stack-lg">
       {head}
@@ -81,6 +82,7 @@ export default function Clients() {
             <thead>
               <tr>
                 <th>Клиент</th>
+                <th>Slug (папка статей)</th>
                 <th>Сайт</th>
                 <th>Создан</th>
                 <th>Последний вход</th>
@@ -96,6 +98,7 @@ export default function Clients() {
                 return (
                   <tr key={c.id}>
                     <td>{c.name}</td>
+                    <td><SlugCell client={c} canRename={can_rename_slug} onRenamed={q.retry} /></td>
                     <td>{c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "не указан"}</td>
                     <td className="nowrap">{fmtDate(c.created_at)}</td>
                     <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>

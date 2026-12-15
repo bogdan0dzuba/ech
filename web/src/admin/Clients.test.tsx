@@ -5,7 +5,7 @@ import { normalizeAdminClients } from "../api/client";
 import { ApiRequestError, type Api } from "../api/types";
 import Clients from "./Clients";
 
-const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, ...over });
+const item = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-0000000${id}`, slug_locked: null, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, ...over });
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
   listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
@@ -115,5 +115,77 @@ describe("Клиенты (админка)", () => {
     expect(r.total).toBe(0);
     expect(r.items[0].yandex).toBeNull();
     expect("email" in r.items[0]).toBe(false);
+  });
+
+  it("разбор ответа: slug, причина запрета и право переименования", () => {
+    const r = normalizeAdminClients({ total: 1, can_rename_slug: true, items: [item("1", { slug: "lida", slug_locked: "slug_has_articles" })] });
+    expect(r.can_rename_slug).toBe(true);
+    expect(r.items[0].slug).toBe("lida");
+    expect(r.items[0].slug_locked).toBe("slug_has_articles");
+    const bare = normalizeAdminClients({ total: 1, can_rename_slug: "yes", items: [item("1")] });
+    expect(bare.can_rename_slug).toBe(false); // только настоящее true
+    expect(bare.items[0].slug_locked).toBeNull();
+  });
+
+  const withSlug = (listClients: ReturnType<typeof vi.fn>, rename?: ReturnType<typeof vi.fn>) =>
+    render(
+      <ApiProvider api={{ ...noDeletions, listClients, renameClientSlug: rename } as unknown as Api}>
+        <Clients />
+      </ApiProvider>,
+    );
+  const page = (items: unknown[], can = true) => ({ total: items.length, with_site: 0, yandex_connected: 0, can_rename_slug: can, items });
+
+  it("slug виден всем, у кого открыт раздел; кнопки переименования у обычного админа нет", async () => {
+    withSlug(vi.fn().mockResolvedValue(page([item("1", { slug: "lida" })], false)));
+    expect(await screen.findByText("lida")).toBeTruthy();
+    expect(screen.queryByText("Переименовать")).toBeNull();
+  });
+
+  it("суперадмин переименовывает: проверка формы, отправка, обновление списка", async () => {
+    const rename = vi.fn().mockResolvedValue({ slug: "lida", previous: "c-00000001" });
+    const list = vi.fn().mockResolvedValue(page([item("1")]));
+    withSlug(list, rename);
+    fireEvent.click(await screen.findByText("Переименовать"));
+    const save = screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "Лида" } });
+    expect(save.disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toMatch(/От 3 до 32 знаков/);
+    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "c-00000001" } });
+    expect(save.disabled).toBe(true); // то же имя
+    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "lida" } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledWith("1", "lida"));
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it("привязанный клиент: вместо кнопки причина словами, запрос не уходит", async () => {
+    const rename = vi.fn();
+    withSlug(vi.fn().mockResolvedValue(page([item("1", { slug_locked: "slug_has_articles" }), item("2", { slug: "echo-ai", slug_locked: "slug_locked_own" })])), rename);
+    expect(await screen.findByText(/уже есть статьи/)).toBeTruthy();
+    expect(screen.getByText(/Это наш сайт Echo AI/)).toBeTruthy();
+    expect(screen.queryByText("Переименовать")).toBeNull();
+    expect(rename).not.toHaveBeenCalled();
+  });
+
+  it("отказ сервера показан словами, поле остается; отмена возвращает slug", async () => {
+    const rename = vi.fn().mockRejectedValue(new ApiRequestError("slug_taken", 409));
+    withSlug(vi.fn().mockResolvedValue(page([item("1")])), rename);
+    fireEvent.click(await screen.findByText("Переименовать"));
+    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "lida" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByText("Такое имя уже занято другим клиентом.")).toBeTruthy();
+    expect((screen.getByLabelText("Новый slug") as HTMLInputElement).value).toBe("lida");
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.getByText("c-00000001")).toBeTruthy();
+  });
+
+  it("нужен свежий вход: вместо ошибки поле кода", async () => {
+    const rename = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    withSlug(vi.fn().mockResolvedValue(page([item("1")])), rename);
+    fireEvent.click(await screen.findByText("Переименовать"));
+    fireEvent.change(screen.getByLabelText("Новый slug"), { target: { value: "lida" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByLabelText("Код из приложения")).toBeTruthy();
   });
 });

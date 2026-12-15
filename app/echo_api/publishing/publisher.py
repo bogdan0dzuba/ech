@@ -117,6 +117,16 @@ def _reason(exc: BaseException) -> str:
     return ("%s: %s" % (type(exc).__name__, msg) if msg else type(exc).__name__)[:300]
 
 
+def _run_lock_held(conn) -> bool:
+    """Блокировка запуска (pg_try_advisory_lock) еще принадлежит этому соединению. Сбой проверки: считаем, что потеряна."""
+    try:
+        return bool(conn.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = :a AND objid = :b "
+            "AND objsubid = 2 AND pid = pg_backend_pid() AND granted)"), {"a": RUN_LOCK[0], "b": RUN_LOCK[1]}).scalar())
+    except Exception:
+        return False
+
+
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
@@ -138,11 +148,14 @@ class Publisher:
         if max_clients_per_run < 1:
             raise ValueError("max_clients_per_run: не меньше 1")
         self._max_clients = max_clients_per_run
+        self._lock_lost = False
+        self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
 
     # ---------- запуск ----------
     def run_once(self) -> RunReport:
         """Один запуск. Второй одновременный запуск выходит сразу (блокировка сессии PostgreSQL)."""
         report = RunReport()
+        self._lock_lost = False
         if not self._single_run:
             return self._run(report)
         with self._sessions() as lock_db:
@@ -156,9 +169,11 @@ class Publisher:
                 self.recover_stale(report)
                 self.send_alerts(report)
                 return report
+            self._lock_held = lambda: _run_lock_held(conn)
             try:
                 return self._run(report)
             finally:
+                self._lock_held = None
                 try:
                     conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
                 except Exception as e:  # соединение оборвалось: блокировка снята вместе с ним, исходную ошибку не прячем
@@ -169,15 +184,19 @@ class Publisher:
         self.recover_stale(report)
         work = self._clients_with_work(held, report)
         for client_id, channels in work:
+            if not self._lock_ok(report):  # блокировка потеряна: весь проход по клиентам кончается (оповещения ниже уходят)
+                break
             adapters = {}
             try:
                 adapters = self._adapters(client_id, channels, report)
-                if adapters:
+                if adapters and self._lock_ok(report):
                     self.reconcile_restored(client_id, adapters, report)
                     self.reconcile_client(client_id, adapters, report)
                     if held:  # запрет после восстановления: только сверка, ни одной отправки
                         continue
                     for _ in range(self._max_claims):
+                        if not self._lock_ok(report):
+                            break
                         ready = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
                         claimed = self.claim(client_id, ready, report) if ready else None
                         if claimed is None:
@@ -191,6 +210,16 @@ class Publisher:
                 self._close_all(adapters)
         self.send_alerts(report)
         return report
+
+    def _lock_ok(self, report: RunReport) -> bool:
+        """Блокировка запуска еще за нами. Нет (соединение оборвалось, ее мог взять второй запуск): запросов на площадки
+        этот запуск больше не делает ни для сверки, ни для публикации; счетчик run_lock_lost растет один раз за запуск."""
+        if self._lock_held is None or self._lock_held():
+            return True
+        if not self._lock_lost:
+            self._lock_lost = True
+            report.add("run_lock_lost")
+        return False
 
     @staticmethod
     def _close_all(adapters) -> None:
@@ -313,8 +342,12 @@ class Publisher:
             ).all()
         for pub, slug, title in rows:
             adapter = adapters[pub.channel]
-            if not adapter.auto_reconcile:
-                continue  # unknown решает человек; оповещение уже ушло при переходе в unknown
+            if not self._lock_ok(report):  # блокировка пропала посреди сверки: к сайту больше ни одного запроса
+                return
+            if not adapter.auto_reconcile:  # unknown решает человек; оповещение уже ушло при переходе в unknown
+                if self._set(pub, now, needs_human=True):  # иначе выборка решения 89 брала бы клиента каждый запуск
+                    report.add("unknown_to_human")
+                continue
             if pub.attempt_started_at is None or now < pub.attempt_started_at + RECONCILE_DELAY:
                 self._set(pub, now, reconcile_after=(pub.attempt_started_at or now) + RECONCILE_DELAY)
                 report.add("reconcile_wait")
@@ -331,7 +364,14 @@ class Publisher:
                 report.add("reconcile_too_early")
                 continue
             except Exception as e:  # ReconcileError и все неожиданное: состояние не меняем, «не найдено» не делаем
-                self._set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, last_reason=_reason(e))
+                errors = (pub.reconcile_errors or 0) + 1
+                if errors >= MAX_RECONCILE_ERRORS:  # сверка не выходит (права упали, сайт закрыт): человек, а не вечный опрос
+                    self._set(pub, now, reconcile_errors=errors, needs_human=True, alert_pending=True,
+                              last_reason=("reconcile_failing: " + _reason(e))[:300])
+                    report.add("needs_human")
+                else:
+                    self._set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, reconcile_errors=errors,
+                              last_reason=_reason(e))
                 report.add("reconcile_error" if isinstance(e, ReconcileError) else "reconcile_crash")
                 continue
             self._apply_reconcile(pub, result, now, report)
@@ -354,6 +394,8 @@ class Publisher:
             ).all()
         since = window or now - restore_guard.FALLBACK_WINDOW
         for pub, slug, title in rows:
+            if not self._lock_ok(report):  # блокировка пропала: к сайту больше ни одного запроса (как в reconcile_client)
+                return
             adapter = adapters[pub.channel]
             if not adapter.auto_reconcile:
                 self._restore_to_human(pub, now, since, "restore_window: сверку делает человек", report)
@@ -424,7 +466,7 @@ class Publisher:
 
     def _apply_reconcile(self, pub, result, now, report) -> None:
         if result.outcome == FOUND and result.post is not None:
-            ok = self._set(pub, now, status="published", external_id=result.post.external_id[:255],
+            ok = self._set(pub, now, reconcile_errors=0, status="published", external_id=result.post.external_id[:255],
                            url=result.post.url[:1000], published_sha256=pub.attempt_sha256, published_at=now,
                            needs_human=False, last_reason="reconciled_found")  # оповещение об unknown не снимаем
             report.add("reconciled_found" if ok else "reconcile_stale_row")
@@ -434,7 +476,7 @@ class Publisher:
             if pub.auto_retries_from_unknown >= MAX_AUTO_FROM_UNKNOWN:
                 self._unknown_needs_human(pub, now, "not_found_again_after_auto_retry", report)
                 return
-            ok = self._set(pub, now, status="pending", attempt_id=None, attempts=0, not_before=None,
+            ok = self._set(pub, now, reconcile_errors=0, status="pending", attempt_id=None, attempts=0, not_before=None,
                            auto_retries_from_unknown=Publication.auto_retries_from_unknown + 1,
                            alert_pending=True, maybe_posted=False, last_reason="reconciled_not_found")  # человек узнает об автоповторе
             report.add("reconciled_not_found" if ok else "reconcile_stale_row")

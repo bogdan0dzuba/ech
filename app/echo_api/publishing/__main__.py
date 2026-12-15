@@ -4,10 +4,9 @@
 импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
 2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен): нужен человек.
 
-Площадки к боевому запуску пока не подключены (LiveSource ничего не отдает): нет хранилища пароля приложения
-WordPress, условия этапа 3 Тильды не закрыты, у Telegram нет мастера канала (#110) (токен бота один, в кабинете, решение 54),
-адрес блога клиента не хранится в базе.
-Поэтому `run` сейчас только переводит зависшие попытки в unknown и шлет оповещения; живых публикаций нет.
+Боевые адаптеры отдает LiveSource (live.py): сейчас только канал `site` на WordPress (доступ клиента из кабинета, решение 76).
+Тильда (условия этапа 3 не закрыты), Telegram (нет мастера канала, #110) и блог на поддомене к нему не подключены: у них `no_adapter`.
+Таймер echo-publisher включает только владелец (решение 74); пока он выключен, живых публикаций нет.
 Без ECHO_MARKER_SECRET публикатор не стартует.
 
 `restore-hold --since ВРЕМЯ`: вручную включить запрет отправки после восстановления базы (Issue #373, решение 86) и
@@ -27,16 +26,9 @@ from echo_api.database import session_factory
 from echo_api.models import Publication
 
 from . import restore_guard
+from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, stderr_notifier, utcnow
-
-
-class LiveSource:
-    """Боевые адаптеры по подключениям клиента. Подключение площадки к этому классу: отдельный PR с двумя
-    независимыми проверками (решение 38)."""
-
-    def get(self, db, client_id, channel):
-        return None
 
 
 def status() -> int:
@@ -83,7 +75,7 @@ def run() -> int:
     except MarkerSecretMissing as e:
         print(str(e), file=sys.stderr)
         return 2
-    report = Publisher(session_factory(), LiveSource(), stderr_notifier, secret=secret).run_once()
+    report = Publisher(session_factory(), LiveSource(secret), stderr_notifier, secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     return 0

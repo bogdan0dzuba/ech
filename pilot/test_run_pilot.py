@@ -115,5 +115,36 @@ class Scenario(unittest.TestCase):
         self.assertIsNone(res["cost"])  # попытка без usage: фактическая цена неизвестна
 
 
+class Interrupted(unittest.TestCase):
+    """Прерванный запуск не теряет журнал: брак и обрывы тоже стоят денег."""
+
+    def run_entry(self, responses, max_requests="20"):
+        import runpy
+        models = {"data": [{"id": "google/gemini-3-flash", "pricing": {"prompt": 1.0, "completion": 2.0}}]}
+        it = iter([Resp(json.dumps(models).encode())] + responses)
+        out = tempfile.mkdtemp()
+        env = {"PILOT_OUT": out, "MAX_REQUESTS": max_requests, "AI_KEY": "k", "JUDGE_MODEL": "", "ONLY_FAMILY": "gemini-flash"}
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", lambda *a, **k: next(it)), \
+             mock.patch("time.sleep"), mock.patch("builtins.print"):
+            try:
+                runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_pilot.py"), run_name="__main__")
+            except BaseException as e:
+                self.exc = e
+        with open(f"{out}/attempts.json", encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_request_limit_keeps_journal(self):
+        text = "# " + TITLE + "\n\nТекст."
+        att = self.run_entry([resp(text), resp(text)], max_requests="2")
+        self.assertIsInstance(self.exc, SystemExit)
+        self.assertEqual(len(att), 2)
+        self.assertTrue(all(a["usage"] for a in att))
+
+    def test_response_without_choices_keeps_journal(self):
+        att = self.run_entry([resp("ok"), Resp(b'{"usage": {"prompt_tokens": 5, "completion_tokens": 5}}')])
+        self.assertIsInstance(self.exc, KeyError)
+        self.assertEqual(len(att), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

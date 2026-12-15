@@ -92,7 +92,8 @@ def flush_attempts():
     """Журнал попыток пишется и при аварийном выходе: брак и обрывы тоже стоят денег."""
     try:
         os.makedirs(OUT, exist_ok=True)
-        json.dump(ATTEMPTS, open(f"{OUT}/attempts.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        with open(f"{OUT}/attempts.json", "w", encoding="utf-8") as f:
+            json.dump(ATTEMPTS, f, ensure_ascii=False, indent=1)
     except OSError:
         pass
 
@@ -238,4 +239,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        flush_attempts()  # журнал пишется при любом выходе: лимит запросов, ответ без choices, Ctrl+C

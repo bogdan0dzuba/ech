@@ -108,8 +108,10 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Ga4Property,
+  type GoogleCapabilities,
   type GoogleDiscoverResponse,
   type GoogleSiteInput,
+  type GoogleService,
   type GoogleSource,
   type GscSite,
   type Site,
@@ -169,6 +171,10 @@ export function normalizeMe(raw: unknown): Me {
     site: (r.site ?? null) as Me["site"],
     // Только явное true: нет поля или иное значение = кнопку Google не показываем.
     google_available: r.google_available === true,
+    // Нет поля или не список: оставляем undefined, экран считает «предлагаются оба» (старый сервер). Незнакомые названия отбрасываем.
+    google_offered: Array.isArray(r.google_offered) ? r.google_offered.filter((x: unknown): x is GoogleService => x === "gsc" || x === "ga4") : undefined,
+    // Нет объекта: undefined (это «нет данных», а не «ничего не выдано»). Поле есть: только явное true считаем правом.
+    google_capabilities: normalizeGoogleCapabilities(r.google_capabilities),
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
@@ -177,10 +183,17 @@ export function normalizeMe(raw: unknown): Me {
   };
 }
 
+function normalizeGoogleCapabilities(raw: unknown): GoogleCapabilities | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  return { gsc_read: r.gsc_read === true, ga4_read: r.ga4_read === true, gsc_write: r.gsc_write === true, site_verify: r.site_verify === true, ga4_edit: r.ga4_edit === true };
+}
+
 /** Один сервис в ответе Google: неизвестный статус или не список = сбой ответа (код bad_response), а не «нет данных». */
 function normalizeGoogleSource<T>(raw: unknown, item: (x: unknown) => T | null): GoogleSource<T> {
   const r: Record<string, unknown> = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   if (r.status === "not_granted") return { status: "not_granted", items: [] };
+  if (r.status === "not_offered") return { status: "not_offered", items: [] };
   if (r.status === "error") return { status: "error", error: typeof r.error === "string" && r.error !== "" ? r.error : "unavailable", items: [] };
   if ((r.status === "ok" || r.status === "none") && Array.isArray(r.items)) {
     const items = r.items.map(item).filter((x): x is T => x !== null);

@@ -95,6 +95,20 @@ describe("шаги запуска: Google и «по желанию»", () => {
     expect(get(me, "ga4").note).toContain("не выдан");
     expect(get(me, "search_console").note).not.toContain("не выдан");
   });
+  it("сервер предлагает только Search Console: шаг GA4 «пока недоступно», без «не выдан» и без «отметьте это право»", () => {
+    const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })], site };
+    const ga4 = get(me, "ga4");
+    expect(ga4.state).toBe("not_offered");
+    expect(ga4.note).toContain("Пока подключаем только Search Console");
+    expect(ga4.note).not.toMatch(/не выдан|отметьте|заново/);
+    expect(get(me, "search_console").state).toBe("todo");
+    // до подключения и при отсутствии прав то же: GA4 не предлагается
+    expect(get({ ...base, google_available: true, google_offered: ["gsc"], site }, "ga4").state).toBe("not_offered");
+    // не предлагается, но право уже выдано раньше: шаг работает как обычно
+    expect(get({ ...me, connections: [g()] }, "ga4").state).toBe("todo");
+    // нет поля: старый сервер, прежнее поведение
+    expect(get({ ...me, google_offered: undefined }, "ga4").state).toBe("todo");
+  });
   it("«нужно действие» у Google не зависит от Яндекса и наоборот", () => {
     const me: Me = { ...base, google_available: true, connections: [base.connections[0], g({ status: "action_required", reason: "refresh_rejected" })], site };
     expect(get(me, "search_console").state).toBe("attention");

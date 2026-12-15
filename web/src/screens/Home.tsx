@@ -6,7 +6,7 @@ import { briefFilled } from "../brief-fields";
 import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type SetupStep } from "../setup";
 import { serviceViews, STATE_LABEL as CONN_LABEL, summary, useSkipped } from "../connections";
 import { connectErrorText } from "../errors";
-import { googleConnectErrorText, googleReturnNotice } from "../google";
+import { googleConnectErrorText, googleOffers, googleReturnNotice } from "../google";
 import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
@@ -15,6 +15,8 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   attention: { label: "Нужно действие", tone: "warn" },
   unknown: { label: "Нет данных" },
   skipped: { label: "Пропущено" },
+  // Сервер этот сервис пока не предлагает: не «не сделано» и не «нет данных».
+  not_offered: { label: "Пока недоступно" },
 };
 
 const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
@@ -39,7 +41,7 @@ export default function Home() {
     const fromGoogle = params.get("provider") === "google";
     if (params.get("connected") === "1") setNotice({ ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения»." });
     else if (params.get("connected") === "google") setNotice(googleReturnNotice(me));
-    else if (err) setNotice({ ok: false, text: (fromGoogle ? googleConnectErrorText(err) : connectErrorText(err)) ?? "" });
+    else if (err) setNotice({ ok: false, text: (fromGoogle ? googleConnectErrorText(err, googleOffers(me)) : connectErrorText(err)) ?? "" });
     else return;
     const rest = new URLSearchParams(params);
     rest.delete("connected");
@@ -63,7 +65,8 @@ export default function Home() {
   const unknown = required.filter((s) => s.state === "unknown").length;
   const optionalOpen = steps.filter((s) => s.optional && (s.state === "todo" || s.state === "attention")).length;
   const optionalNote = optionalOpen > 0 ? ` Подключений по желанию осталось: ${optionalOpen}, для начала работы они не нужны.` : "";
-  const skippedSteps = steps.filter((s) => s.state === "skipped").length;
+  // Пропуск Google один на два шага (Search Console и GA4), считаем его один раз, как блок «Подключения» ниже.
+  const skippedSteps = new Set(steps.filter((s) => s.state === "skipped").map((s) => (s.id === "search_console" || s.id === "ga4" ? "google" : s.id))).size;
   return (
     <>
       <PageHead

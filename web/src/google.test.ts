@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
-import { GA4_SCOPE, GSC_SCOPE, googleConnectErrorText, googleGrants, googlePartialText, googleReasonText, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
+import { GA4_SCOPE, GSC_SCOPE, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -12,6 +12,8 @@ const base: Me = {
   site: null,
 };
 const conn = (c: Partial<Connection>): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null, ...c });
+const GSC_ONLY = { gsc: true, ga4: false };
+const GA4_ONLY = { gsc: false, ga4: true };
 const withG = (c: Partial<Connection>, over: Partial<Me> = {}): Me => ({ ...base, google_available: true, connections: [conn(c)], ...over });
 
 describe("Google в кабинете: видимость", () => {
@@ -91,7 +93,7 @@ describe("тексты Google", () => {
     expect(googleSourceErrorText("zzz")).toContain("zzz");
   });
   it("ни в одном тексте нет буквы «ё» и слова CMS", () => {
-    const all = [...["denied", "scopes_missing", "session_expired", "storage", "oauth_failed"].map((c) => googleConnectErrorText(c)), ...["token_rejected", "scope_missing", "app_unavailable", "forbidden", "rate_limited", "unavailable"].map(googleSourceErrorText), ...["scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"].map(googleReasonText)];
+    const all = [...["denied", "scopes_missing", "session_expired", "storage", "oauth_failed"].map((c) => googleConnectErrorText(c)), ...["token_rejected", "scope_missing", "app_unavailable", "forbidden", "rate_limited", "unavailable"].map(googleSourceErrorText), ...["scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"].flatMap((r) => [googleReasonText(r), googleReasonText(r, GSC_ONLY), googleReasonText(r, GA4_ONLY)]), googleNotOfferedText("ga4"), googleNotOfferedText("gsc"), googleConnectErrorText("scopes_missing", GSC_ONLY) ?? ""];
     for (const t of all) {
       expect(t).not.toMatch(/[ёЁ]/);
       expect(t).not.toMatch(/CMS/i);
@@ -101,5 +103,54 @@ describe("тексты Google", () => {
     expect(gscLabel("sc-domain:ventprom.example").title).toBe("ventprom.example");
     expect(gscLabel("https://ventprom.example/").title).toBe("ventprom.example/");
     expect(gscLabel("sc-domain:a.ru").kind).toContain("все поддомены");
+  });
+});
+
+describe("набор прав сервера (google_offered)", () => {
+  it("нет поля или пустой список: считаем, что предлагаются оба (ничего не утверждаем без данных)", () => {
+    expect(googleOffers({})).toEqual({ gsc: true, ga4: true });
+    expect(googleOffers({ google_offered: [] })).toEqual({ gsc: true, ga4: true });
+    expect(googleOffers({ google_offered: ["gsc"] })).toEqual({ gsc: true, ga4: false });
+    expect(googleOffers({ google_offered: ["ga4"] })).toEqual({ gsc: false, ga4: true });
+    expect(googleOffers({ google_offered: ["gsc", "ga4"] })).toEqual({ gsc: true, ga4: true });
+  });
+  it("выдан только Search Console: совет «подключите заново» только если GA4 предлагается", () => {
+    const c = conn({ scopes: [GSC_SCOPE] });
+    expect(googlePartialText(c)).toContain("подключите Google заново и отметьте оба права");
+    expect(googlePartialText(c, { gsc: true, ga4: true })).toContain("отметьте оба права");
+    expect(googlePartialText(c, GSC_ONLY)).toBeNull();
+    // выдан только GA4, а сервер предлагает только Search Console: совет «отметьте оба права» неверен, говорим про одно право
+    expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }), GA4_ONLY)).toBeNull();
+    expect(googlePartialText(conn({ scopes: [GA4_SCOPE] }), { gsc: true, ga4: false })).toContain("отметьте это право");
+  });
+  it("нейтральный текст про сервис, которого нет: без призыва переподключиться и без «оба права»", () => {
+    const t = googleNotOfferedText("ga4");
+    expect(t).toContain("Пока подключаем только Search Console");
+    expect(t).toContain("GA4 появится позже");
+    expect(t).not.toMatch(/отметьте|подключите Google заново/i);
+    expect(googleNotOfferedText("gsc")).toContain("только GA4");
+  });
+  it("причина «нужно действие» при одном сервисе не просит оба права", () => {
+    expect(googleReasonText("scopes_missing", GSC_ONLY)).not.toMatch(/оба|GA4/);
+    expect(googleReasonText("scopes_missing", GSC_ONLY)).toContain("Search Console");
+    expect(googleReasonText("api_rejected", GSC_ONLY)).not.toContain("GA4");
+    expect(googleReasonText("scopes_missing", GA4_ONLY)).toContain("GA4");
+    expect(googleReasonText("scopes_missing")).toContain("хотя бы одно из двух");
+    expect(googleConnectErrorText("scopes_missing", GSC_ONLY)).not.toContain("GA4");
+  });
+  it("возврат из Google при предлагаемом только Search Console: подключен полностью, без «частично»", () => {
+    const me = withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"] });
+    const n = googleReturnNotice(me);
+    expect(n.ok).toBe(true);
+    expect(n.text).not.toContain("частично");
+    expect(n.text).not.toContain("GA4");
+    // тот же состав прав, но сервер предлагает оба: честно «частично»
+    expect(googleReturnNotice(withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] })).text).toContain("частично");
+  });
+  it("«нужно действие» при выключенном Google на сервере: прямо говорим, что подключить заново нельзя, отключить можно в настройках", () => {
+    const n = googleReconnectNotice(withG({ status: "action_required", reason: "refresh_rejected" }, { google_available: false }));
+    expect(n?.canReconnect).toBe(false);
+    expect(n?.text).toContain("недоступно");
+    expect(n?.text).toContain("Отключить Google можно в настройках");
   });
 });

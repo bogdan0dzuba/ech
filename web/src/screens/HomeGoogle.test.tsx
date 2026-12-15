@@ -95,4 +95,19 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(screen.queryByText(/Google/)).toBeNull();
     expect(screen.getAllByText("По желанию").length).toBe(2);
   });
+
+  it("пропуск Google один: в шапке «Пропущено: 1», как и в блоке «Подключения»", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c", '["google"]');
+    await show({ ...base, google_available: true });
+    expect(screen.getByText(/Пропущено: 1, подключить можно позже/)).toBeTruthy();
+    expect(screen.getByText(/пропущено: 1\./)).toBeTruthy();
+    window.localStorage.clear();
+  });
+
+  it("сервер предлагает только Search Console: шаг GA4 «Пока недоступно», в «осталось по желанию» не входит", async () => {
+    await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google({ scopes: [GSC_SCOPE] })] });
+    expect(screen.getByText("Пока недоступно")).toBeTruthy();
+    expect(screen.getByText(/Пока подключаем только Search Console, GA4 появится позже/)).toBeTruthy();
+    expect(screen.queryByText(/отметьте оба права/)).toBeNull();
+  });
 });

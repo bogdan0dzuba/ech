@@ -32,6 +32,7 @@
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
+| Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |
 | SEO-интеграции (Яндекс, Google, IndexNow) | [SEO-INTEGRATIONS.md](SEO-INTEGRATIONS.md) | справка |
 | Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
 | Бесплатный аудит: видимость в нейросетях (каркас, платный режим выключен) | [AUDIT-AI.md](AUDIT-AI.md) | проект решения |

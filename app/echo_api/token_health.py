@@ -266,7 +266,8 @@ def _run(factory, gateway, api, notify) -> Counter:
     counts = Counter()
     with factory() as db:
         # давно не проверенные первыми: если прогон упрется в срок, остальные будут первыми в следующий раз
-        query = (select(Connection.id).where(Connection.status != "revoked")
+        # только Яндекс: проверка Google (свой API и свои отказы) отдельной задачей (Issue #332, docs/oauth-google.md)
+        query = (select(Connection.id).where(Connection.status != "revoked", Connection.provider == conns.PROVIDER)
                  .order_by(Connection.checked_at.asc().nulls_first(), Connection.created_at))
         ids = db.scalars(query).all()
     items = []  # (строка или "" для тихой отметки, (id, прежний, новый))

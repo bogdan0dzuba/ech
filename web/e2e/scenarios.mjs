@@ -130,10 +130,10 @@ export const scenarios = {
     await page.getByRole("radio", { name: /Сайт ВентПром/ }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
-    await page.getByText("Права не подтверждены").waitFor();
+    await page.getByText("Сайт еще не подтвержден в Вебмастере").waitFor();
     check(await page.getByRole("radio", { name: /old-ventprom/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
     await shot("7-connect-webmaster");
-    check(await page.getByText(/уже добавлен в Вебмастере, права подтверждены/).isVisible(), "статус Вебмастера: подтвержден");
+    check(await page.getByText(/уже добавлен в Вебмастере и подтвержден/).isVisible(), "статус Вебмастера: подтвержден");
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Дальше" }).click();
     // Google настроен в демо по умолчанию: между Вебмастером и доступом стоит необязательный шаг Google
@@ -175,7 +175,7 @@ export const scenarios = {
     check((await page.getByRole("link", { name: /Как создать и поставить счетчик/ }).count()) === 0, "при сбое Метрики инструкция «создать счетчик» не навязывается");
     check(await page.getByRole("button", { name: "Повторить поиск" }).isVisible(), "есть повтор поиска");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText("Права не подтверждены").waitFor();
+    await page.getByText("Сайт еще не подтвержден в Вебмастере").waitFor();
     check(true, "сбой Метрики не прячет Вебмастер");
     await page.getByRole("radio", { name: /^ventprom\.example/ }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
@@ -226,7 +226,7 @@ export const scenarios = {
     await page.goBack();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
-    check(await page.getByRole("link", { name: "Как добавить сайт и подтвердить права" }).isVisible(), "Вебмастер: нужная инструкция");
+    check(await page.getByRole("link", { name: "Как добавить сайт и подтвердить его" }).isVisible(), "Вебмастер: нужная инструкция");
   },
 
   async connectNoData({ page, check, go, noOverflow, shot, start }) {
@@ -262,8 +262,8 @@ export const scenarios = {
     await page.getByRole("radio", { name: "Битрикс" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/права на него не подтверждены/).waitFor();
-    await page.getByRole("link", { name: "Как подтвердить права" }).click();
+    await page.getByText(/но он еще не подтвержден/).waitFor();
+    await page.getByRole("link", { name: "Как подтвердить сайт" }).click();
     await page.getByRole("heading", { name: /Вебмастер/ }).first().waitFor();
     await page.getByText("https://old-ventprom.example").first().waitFor();
     await page.getByText(/Для вашего сайта на Битриксе проще всего/).waitFor();
@@ -1146,26 +1146,28 @@ export const scenarios = {
     await shot("g2-home-google");
     await go("/connect?step=google&guided=1");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
-    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
-    check(await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
+    check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
     check(await page.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "подходящий ресурс GA4 выбран заранее");
     check(await page.getByRole("radio", { name: /unverified\.example/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
-    check(await page.getByText(/Адреса веб-потоков не читали/).isVisible(), "потоки «не читали» названы честно");
+    check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» названы честно");
     await noOverflow("шаг Google");
     await noYo("шаг Google");
     await shot("g3-step-google");
     // один из двух: ресурс GA4 снимаем
-    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).check();
+    const ga4None = page.getByRole("group", { name: "Ресурс в GA4" }).getByText("Не выбирать", { exact: true });
+    await ga4None.evaluate((el) => el.scrollIntoView({ block: "center" })); // на телефоне нижняя панель может перекрыть строку у края
+    await ga4None.click();
     await page.getByRole("button", { name: "Сохранить и дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
     // Повторный вход в шаг внутри мастера не повторяет поиск (сервер пускает один в 15 секунд): список на месте, ошибки нет
     await page.getByRole("button", { name: "Назад" }).first().click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
-    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторный вход в шаг без ошибки поиска");
     await go("/connect?step=google");
-    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
-    check(await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).isChecked(), "выбор Search Console сохранен");
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
+    check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "выбор Search Console сохранен");
     check(await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).isChecked(), "ресурс GA4 не выбран");
     await go("/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
@@ -1185,7 +1187,7 @@ export const scenarios = {
     check((await page.getByText(/отметьте оба права|Выдан доступ только/).count()) === 0, "нет призыва отметить оба права");
     await noOverflow("настройки, Google только Search Console");
     await go("/connect?step=google");
-    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check(await page.getByText(/Пока подключаем только Search Console, GA4 появится позже/).first().isVisible(), "GA4: нейтральный текст");
     check((await page.getByText(/bad_response|Не удалось получить данные/).count()) === 0, "GA4 не ошибка");
     check((await page.getByRole("button", { name: "Повторить поиск" }).count()) === 0, "нет «Повторить поиск»");
@@ -1197,7 +1199,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Сохранить" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     await page.locator('[data-service="google"] a.btn.primary').click();
-    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторное открытие шага сразу после сохранения без сбоя");
   },
   // Решение 103, п. 2: клиент, ранее выдавший GA4, после переключения сервера на `gsc` продолжает работать (демо: connected, затем gsc).
@@ -1210,7 +1212,7 @@ export const scenarios = {
     check((await page.getByText(/Пока подключаем только|пока не подключаем/).count()) === 0, "нет «GA4 появится позже» и «пока не подключаем»");
     await noOverflow("настройки, gsc, GA4 выдан раньше");
     await go("/connect?step=google");
-    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
+    await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
     check((await page.getByText(/Пока подключаем только Search Console/).count()) === 0, "в мастере GA4 читается и выбирается");
   },
@@ -1237,7 +1239,7 @@ export const scenarios = {
     await page.getByText(/Google подключен частично\. Выдан доступ только к Search Console/).waitFor();
     await go("/connect?step=google");
     await page.getByText(/Доступ к GA4 вы не выдали/).waitFor();
-    check(await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).isVisible(), "список Search Console есть");
+    check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isVisible(), "список Search Console есть");
     await noOverflow("частичное согласие");
     await noYo("частичное согласие");
     await shot("g4-partial");

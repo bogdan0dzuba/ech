@@ -37,6 +37,7 @@ from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
+from echo_api.collect_budget import CLIENT_LIMIT, Budget
 from echo_api.models import Connection, Site, SiteMetric, now
 
 log = logging.getLogger("echo_api.google_metrics")
@@ -106,8 +107,10 @@ def _record_failure(db: Session, client_id, source: str, subject: str, code: str
     sh.record_error(db, client_id, source, subject, code, started_at=started)
 
 
-def collect_one(factory, client_id, gateway, api, today: date | None = None) -> Counter:
-    """Один клиент: оба источника. Возвращает счетчики исходов (ok, no_rows, error, skipped), без данных клиента."""
+def collect_one(factory, client_id, gateway, api, today: date | None = None, budget: Budget | None = None) -> Counter:
+    """Один клиент: оба источника. Возвращает счетчики исходов (ok, no_rows, error, skipped, client_timeout), без
+    данных клиента. budget: время клиента (Issue #523, collect_budget); вышло до следующего источника: остальные не
+    начинаются, у каждого из них остается прежняя строка (клиент считается один раз в client_timeout)."""
     counts = Counter()
     today = today or now().date()
     with factory() as db:
@@ -138,6 +141,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
         return state["token"]
 
     for source, subject in todo.items():
+        if budget is not None and budget.expired():
+            counts["client_timeout"] += 1
+            break
         started = now()
         start, end = _period(source, today)
         with factory() as db:
@@ -221,10 +227,12 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
     return counts
 
 
-def run(factory, gateway, api, deadline: float | None = None) -> Counter:
+def run(factory, gateway, api, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
     """Один сбор по всем клиентам с подключением Google. Возвращает счетчики (без данных клиентов).
 
-    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (остальные в следующий прогон)."""
+    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (остальные в следующий прогон).
+    hard_stop: момент time.monotonic(), позже которого клиент не начинает следующий источник; у каждого клиента свой
+    предел CLIENT_LIMIT, ограниченный сверху hard_stop (Issue #523, collect_budget)."""
     engine = factory.kw["bind"]
     counts = Counter()
     if not go.configured():
@@ -251,7 +259,7 @@ def run(factory, gateway, api, deadline: float | None = None) -> Counter:
                     counts["not_collected"] = len(ids) - n
                     break
                 try:
-                    counts.update(collect_one(factory, client_id, gateway, api))
+                    counts.update(collect_one(factory, client_id, gateway, api, budget=Budget(CLIENT_LIMIT, hard_stop)))
                 except crypto.KeyUnavailable:
                     counts["key_unavailable"] += 1
                     break

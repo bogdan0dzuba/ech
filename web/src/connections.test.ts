@@ -31,6 +31,14 @@ describe("состояния сервисов на экране «Подключ
     expect(v.site.skippable).toBe(false);
   });
 
+  it("карточка Вебмастера показывает адрес выбранного сайта, а не «Сайт выбран» (Issue #507)", () => {
+    expect(by(me({ connections: [ya()], site: site({ webmaster_host_id: "https:lida-ai.ru:443" }) })).webmaster.note).toBe("lida-ai.ru");
+    expect(by(me({ connections: [ya()], site: site({ webmaster_host_id: "http:old.example.ru:80" }) })).webmaster.note).toBe("http://old.example.ru");
+    expect(by(me({ connections: [ya()], site: site({ webmaster_host_id: "https:example.ru:8443" }) })).webmaster.note).toBe("example.ru:8443");
+    // нечитаемый идентификатор: адрес не выдумываем
+    expect(by(me({ connections: [ya()], site: site({ webmaster_host_id: "h1" }) })).webmaster.note).toBe("Сайт выбран");
+  });
+
   it("порядок любой: Вебмастер подключен раньше Метрики и не зависит от нее", () => {
     const v = by(me({ connections: [ya()], site: site({ webmaster_host_id: "h1" }) }));
     expect(v.webmaster.state).toBe("connected");

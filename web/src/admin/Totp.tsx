@@ -26,7 +26,7 @@ import {
 // перед опасными действиями и экран «Защита входа» (подключить, заменить, отключить). Решение всегда у сервера.
 
 /** Поле кода и кнопка. Код из приложения (6 цифр) или код восстановления (10 символов). */
-export function CodeForm({ submit, label = "Код из приложения", button = "Подтвердить", autoFocus = true }: { submit: (code: string) => Promise<void>; label?: string; button?: string; autoFocus?: boolean }) {
+export function CodeForm({ submit, label = "Код из приложения", button = "Подтвердить", autoFocus = true, context = "setup" }: { submit: (code: string) => Promise<void>; label?: string; button?: string; autoFocus?: boolean; context?: "setup" | "change" }) {
   const id = useId();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,7 +47,7 @@ export function CodeForm({ submit, label = "Код из приложения", b
       await submit(value);
       if (alive.current) setCode("");
     } catch (err) {
-      if (alive.current) setError(totpErrorText(err));
+      if (alive.current) setError(totpErrorText(err, context));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -392,6 +392,7 @@ export function Security() {
               <CodeForm
                 label="Код из приложения или код восстановления"
                 button="Отключить приложение"
+                context="change"
                 submit={async (code) => {
                   await api.totpDisable(code);
                   setDisabling(false);

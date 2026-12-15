@@ -9,7 +9,7 @@
   app.echo-ai.tech    статика кабинета (React, сборка в Actions)
   api.echo-ai.tech -> 127.0.0.1:8000 echo-api (Python, FastAPI)   systemd
   blog.<сайт клиента> статические блоги клиентов без API (Тильда и т.п.)
-Таймеры systemd (ops/systemd, ставит root-apply.sh): echo-backup (копии), echo-notify (сводки Telegram, включен), echo-audit-retention (срок хранения заявок аудита), echo-token-health (раз в сутки, решение 45; включает координатор, решение 100), echo-publisher (каждые 5 минут, решение 74; включает координатор, решение 100). Мониторинга каждые 5 минут пока нет (#7): есть ежедневный внешний контроль копий backup-watch.yml и проверки после выката.
+Таймеры systemd (ops/systemd, ставит root-apply.sh): echo-backup (копии), echo-notify (сводки Telegram, включен), echo-audit-retention (срок хранения заявок аудита), echo-token-health (раз в сутки, решение 45; включает координатор, решение 98), echo-publisher (каждые 5 минут, решение 74; включает координатор, решение 98). Мониторинга каждые 5 минут пока нет (#7): есть ежедневный внешний контроль копий backup-watch.yml и проверки после выката.
 PostgreSQL только 127.0.0.1
 /var/lib/echo/clients/<slug>/  файлы клиента (позже: SQLite ядра «Контур»)
 ```

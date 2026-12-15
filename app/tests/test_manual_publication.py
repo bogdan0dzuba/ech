@@ -26,7 +26,7 @@ from test_publisher import (
 )
 
 from echo_api.main import app
-from echo_api.models import Article, ArticleVariant, AuditLog, Publication, Site
+from echo_api.models import Article, ArticleVariant, AuditLog, Site
 from echo_api.publishing import content as c
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
@@ -376,7 +376,8 @@ def test_cabinet_channel_rows_are_listed_with_reason(owner, db):
     rows = web.get(f"{URL}/{aid}/manual").json()["rows"]
     assert [r["channel"] for r in rows] == ["site", "dzen"]  # tg автоматический, в ручной части его нет
     dz = rows[1]
-    assert dz["mode"] == "manual" and dz["ready"] is False and dz["reason"] in ("variant_not_approved", "site_not_published")
+    assert dz["mode"] == "manual" and dz["ready"] is False
+    assert dz["reason"] in ("variant_not_approved", "site_not_published")
     assert post(web, aid, "text", channel="dzen").status_code == 409
 
 

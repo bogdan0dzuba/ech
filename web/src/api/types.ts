@@ -366,6 +366,51 @@ export type ArticleDecisionBody =
   | { decision: "reject"; comment: string };
 export type ArticleDecision = ArticleDecisionBody & { content_sha256: string };
 
+/** Ручная публикация (Issue #317). GET /api/articles/{id}/manual: строки сайта и ручных каналов (MAX, ВКонтакте, Одноклассники, Дзен). */
+export interface ManualRow {
+  channel: string;
+  /** auto: публикует сервер по расписанию; manual: публикует человек. */
+  mode: "auto" | "manual";
+  status: string;
+  url: string | null;
+  published_at: string | null;
+  /** Текст можно выдать прямо сейчас (проверено на сервере). */
+  ready: boolean;
+  /** Строку сайта можно взять на ручную публикацию. */
+  can_take: boolean;
+  /** Строку сайта можно вернуть автоматике: текст еще не выдавался. */
+  can_release: boolean;
+  /** Код причины, по которой действие сейчас недоступно (paused, not_approved, withdrawn, site_not_published…). */
+  reason: string | null;
+}
+export interface ManualState {
+  paused: boolean;
+  rows: ManualRow[];
+}
+/** POST /api/articles/{id}/manual/{channel}/text: что вставить на сайт или в канал. Выдача пишется в журнал. */
+export interface ManualText {
+  channel: string;
+  title: string;
+  meta_description: string;
+  body: string;
+  format: "html" | "text";
+}
+/** GET /api/published. Позиций, трафика и показателей здесь нет. */
+export interface PublishedItem {
+  article_id: string;
+  title: string;
+  channel: string;
+  manual: boolean;
+  published_at: string | null;
+  url: string | null;
+  host: string | null;
+  withdrawn: boolean;
+}
+export interface PublishedList {
+  site_host: string | null;
+  items: PublishedItem[];
+}
+
 export interface ApiError {
   error: string;
 }
@@ -1210,6 +1255,18 @@ export interface Api {
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
+  getManualState(articleId: string): Promise<ManualState>;
+  /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */
+  takeManual(articleId: string, channel: string): Promise<void>;
+  /** POST .../manual/site/release (только владелец): вернуть автоматике, пока текст не выдавался. */
+  releaseManual(articleId: string, channel: string): Promise<void>;
+  /** POST .../manual/{channel}/text (только владелец): выдать текст; при паузе клиента сервер отказывает (409 paused). */
+  getManualText(articleId: string, channel: string): Promise<ManualText>;
+  /** POST .../manual/{channel}/published (только владелец): адрес вышедшего материала; сервер проверяет паузу и адрес. */
+  markManualPublished(articleId: string, channel: string, url: string): Promise<void>;
+  /** GET /api/published: вышедшие материалы клиента. */
+  listPublished(): Promise<PublishedList>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */

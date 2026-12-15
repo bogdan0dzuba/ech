@@ -74,6 +74,9 @@ import {
   type AiKeyPatch,
   type ArticleDetail,
   type ArticleSummary,
+  type ManualState,
+  type ManualText,
+  type PublishedList,
   type AuditClaim,
   type AuditClaimCheck,
   type AuditReportDetail,
@@ -988,6 +991,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
+    takeManual: async (articleId: string, channel: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/take`);
+    },
+    releaseManual: async (articleId: string, channel: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/release`);
+    },
+    getManualText: (articleId: string, channel: string) =>
+      must<ManualText>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/text`),
+    markManualPublished: async (articleId: string, channel: string, url: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/published`, { url });
+    },
+    listPublished: () => must<PublishedList>("GET", "/api/published"),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),

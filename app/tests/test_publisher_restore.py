@@ -515,6 +515,10 @@ def test_a4_downgrade_refused_while_hold_or_marks(db):
     if not os.path.exists(alembic[0]):
         alembic = [sys.executable, "-m", "alembic"]
     try:
+        # Более поздние миграции (0034 и далее) откатываются отдельным шагом: alembic выполняет откат одной
+        # транзакцией, и отказ на 0033 вернул бы и их.
+        r = subprocess.run([*alembic, "downgrade", "0033"], cwd=app_dir, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
         r = subprocess.run([*alembic, "downgrade", "0032"], cwd=app_dir, capture_output=True, text=True)
         assert r.returncode != 0 and "0033" in (r.stderr + r.stdout)
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0033"

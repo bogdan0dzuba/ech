@@ -8,9 +8,10 @@ import { ApiRequestError, type AdminMfa, type Api, type Me, type TotpState } fro
 import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
 import Layout from "../screens/Layout";
 import AdminApp from "./AdminApp";
-import { Security } from "./Totp";
+import { Security, TotpReauth } from "./Totp";
 
-// Второй фактор админа (Issue #64): экран подключения, ввод кода, «Защита входа». Решение всегда у сервера.
+// Второй фактор админа (Issue #64, решение 93): добровольный. Ввод кода у подключивших, подключение и отключение в
+// «Защите входа». Решение всегда у сервера.
 
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
 const SECRET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -38,11 +39,11 @@ const state = (over: Partial<TotpState> = {}): TotpState => ({
   ...over,
 });
 
-function openAdmin(api: Record<string, unknown>) {
+function openAdmin(api: Record<string, unknown>, path = "/admin/ai-keys") {
   render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
-        <MemoryRouter initialEntries={["/admin/ai-keys"]}>
+        <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route element={<RequireAuth />}>
               <Route path="admin/*" element={<RequireAdmin />}>
@@ -136,14 +137,24 @@ describe("кабинет админа целиком", () => {
   });
 });
 
-describe("подключение приложения", () => {
-  it("QR и ключ, код из приложения, коды восстановления один раз, затем админка", async () => {
-    const meFn = vi.fn().mockResolvedValueOnce(me("setup")).mockResolvedValue(me("ok"));
+describe("второй фактор добровольный (решение 93)", () => {
+  it("admin_mfa off: админка открыта сразу, без экрана подключения и без кода", async () => {
+    const listAiKeys = vi.fn().mockResolvedValue({ items: [], fresh_until: FUTURE() });
+    const totpState = vi.fn();
+    openAdmin({ me: vi.fn().mockResolvedValue(me("off")), listAiKeys, getNotifyBot: vi.fn().mockResolvedValue({ configured: false }), totpState });
+    await waitFor(() => expect(listAiKeys).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Подключите приложение для кодов" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Введите код из приложения" })).toBeNull();
+    expect(totpState).not.toHaveBeenCalled();
+  });
+
+  it("подключение в «Защите входа»: QR и ключ, код из приложения, коды восстановления один раз", async () => {
+    const meFn = vi.fn().mockResolvedValueOnce(me("off")).mockResolvedValue(me("ok"));
+    const totpState = vi.fn().mockResolvedValueOnce(state()).mockResolvedValue(state({ enrolled: true, session_verified: true, recovery_left: 10, fresh_until: FUTURE(), setup_allowed: true }));
     const totpSetup = vi.fn().mockResolvedValue({ secret: SECRET, otpauth_uri: `otpauth://totp/Echo%20AI%3Aadm?secret=${SECRET}`, qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', expires_in: 900 });
     const totpConfirm = vi.fn().mockResolvedValue(["abcde-fghjk", "mnpqr-stuvw"]);
-    const listAiKeys = vi.fn().mockResolvedValue({ items: [], fresh_until: FUTURE() });
-    openAdmin({ me: meFn, totpState: vi.fn().mockResolvedValue(state()), totpSetup, totpConfirm, listAiKeys, getNotifyBot: vi.fn() });
-    await screen.findByRole("heading", { name: "Подключите приложение для кодов" });
+    openAdmin({ me: meFn, totpState, totpSetup, totpConfirm }, "/admin/security");
+    await screen.findByText(/Не подключено. Вход без кода/);
     await userEvent.click(screen.getByRole("button", { name: "Начать подключение" }));
     const img = await screen.findByAltText("QR-код для приложения с кодами");
     expect(img.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
@@ -152,14 +163,14 @@ describe("подключение приложения", () => {
     await userEvent.click(screen.getByRole("button", { name: "Подключить" }));
     await waitFor(() => expect(totpConfirm).toHaveBeenCalledWith("654321"));
     expect(await screen.findByText("abcde-fghjk")).toBeTruthy();
-    expect(listAiKeys).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Коды сохранены" }));
-    await waitFor(() => expect(listAiKeys).toHaveBeenCalled());
+    expect(await screen.findByText(/Подключено\./)).toBeTruthy();
+    await waitFor(() => expect(meFn).toHaveBeenCalledTimes(2));
   });
 
   it("окно после входа прошло: подключить нельзя, кнопка входа ведет в Яндекс", async () => {
     const totpSetup = vi.fn();
-    openAdmin({ me: vi.fn().mockResolvedValue(me("setup")), totpState: vi.fn().mockResolvedValue(state({ setup_allowed: false })), totpSetup, startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1") });
+    openAdmin({ me: vi.fn().mockResolvedValue(me("off")), totpState: vi.fn().mockResolvedValue(state({ setup_allowed: false })), totpSetup, startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1") }, "/admin/security");
     await screen.findByText(/только в первые 10 минут после входа/);
     expect(screen.queryByRole("button", { name: "Начать подключение" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
@@ -170,11 +181,45 @@ describe("подключение приложения", () => {
   it("время подключения вышло: снова кнопка начала", async () => {
     const totpSetup = vi.fn().mockResolvedValue({ secret: SECRET, otpauth_uri: `otpauth://totp/x?secret=${SECRET}`, qr_svg: "", expires_in: 900 });
     const totpConfirm = vi.fn().mockRejectedValue(new ApiRequestError("setup_expired", 409));
-    openAdmin({ me: vi.fn().mockResolvedValue(me("setup")), totpState: vi.fn().mockResolvedValue(state()), totpSetup, totpConfirm });
+    openAdmin({ me: vi.fn().mockResolvedValue(me("off")), totpState: vi.fn().mockResolvedValue(state()), totpSetup, totpConfirm }, "/admin/security");
     await userEvent.click(await screen.findByRole("button", { name: "Начать подключение" }));
     await userEvent.type(await screen.findByLabelText("Код из нового приложения"), "654321");
     await userEvent.click(screen.getByRole("button", { name: "Подключить" }));
     expect(await screen.findByRole("button", { name: "Начать подключение" })).toBeTruthy();
+  });
+
+  it("отключение только кодом: неверный код не снимает приложение, верный снимает", async () => {
+    const meFn = vi.fn().mockResolvedValueOnce(me("ok")).mockResolvedValue(me("off"));
+    const enrolledState = state({ enrolled: true, session_verified: true, recovery_left: 10, fresh_until: FUTURE() });
+    const totpState = vi.fn().mockResolvedValueOnce(enrolledState).mockResolvedValue(state());
+    const totpDisable = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_code", 400, { attempts_left: 4 })).mockResolvedValue(undefined);
+    openAdmin({ me: meFn, totpState, totpDisable }, "/admin/security");
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить" }));
+    const field = screen.getByLabelText("Код из приложения или код восстановления");
+    await userEvent.type(field, "000000");
+    await userEvent.click(screen.getByRole("button", { name: "Отключить приложение" }));
+    expect(await screen.findByText(/Код не подошел/)).toBeTruthy();
+    expect(screen.queryByText(/Не подключено/)).toBeNull();
+    await userEvent.clear(field);
+    await userEvent.type(field, "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Отключить приложение" }));
+    await waitFor(() => expect(totpDisable).toHaveBeenLastCalledWith("123456"));
+    expect(await screen.findByText(/Не подключено. Вход без кода/)).toBeTruthy();
+  });
+
+  it("плашка подтверждения у админа без приложения: новый вход вместо поля кода", async () => {
+    const totpVerify = vi.fn();
+    render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me("off")), startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?y=1"), totpVerify } as unknown as Api}>
+        <SessionProvider>
+          <TotpReauth onDone={() => {}} />
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Войти заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?y=1"));
+    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
+    expect(totpVerify).not.toHaveBeenCalled();
   });
 });
 
@@ -210,7 +255,9 @@ describe("разбор ответов сервера", () => {
   it("admin_mfa: незнакомое значение не превращается в ok", () => {
     const base = { user: { id: "u", display_name: "И" }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin" };
     expect(normalizeMe({ ...base, admin_mfa: "ok" }).admin_mfa).toBe("ok");
+    expect(normalizeMe({ ...base, admin_mfa: "off" }).admin_mfa).toBe("off");
     expect(normalizeMe({ ...base, admin_mfa: "weird" }).admin_mfa).toBe("verify");
+    expect(normalizeMe({ ...base, admin_mfa: "setup" }).admin_mfa).toBe("verify"); // старое значение: спросим код, не откроем
     expect(normalizeMe({ ...base }).admin_mfa).toBeNull();
   });
 

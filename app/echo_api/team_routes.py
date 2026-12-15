@@ -6,8 +6,8 @@
 - раздел «Команда» не выдается: admin не управляет доступами; снятие роли удаляет все его разделы;
 - снятие прав удаляет все сессии человека: он выходит сразу везде;
 - изменения только в первые 12 часов после входа или ввода кода TOTP в этой сессии (reauth_required, Issue #64,
-  решение 109, поручение владельца 15.12.2026); опасные действия (сброс TOTP, разделы сверх умолчания, регистрация
-  open) по-прежнему только в первые 10 минут;
+  решение 110, поручение владельца 15.12.2026); опасные действия (сброс TOTP, разделы сверх умолчания, включение
+  входа такого админа, регистрация open) по-прежнему только в первые 10 минут;
 - каждое изменение пишется в platform_audit_log без логинов и адресов.
 """
 import uuid
@@ -53,9 +53,10 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
-# Что в «Команде» остается на окне 10 минут, require_strict (решение 109): сброс приложения TOTP админа (снимает его
+# Что в «Команде» остается на окне 10 минут, require_strict (решение 110): сброс приложения TOTP админа (снимает его
 # второй фактор), выдача admin раздела сверх умолчания (access.SENSITIVE_SECTIONS: деньги, ключи, интеграции,
-# журнал) и режим регистрации «open» (допуск всем). Выдачи роли super_admin в этом API нет вообще: только на
+# журнал), включение входа админа, у которого такой раздел уже выдан (отключение хранит разделы), и режим
+# регистрации «open» (допуск всем). Выдачи роли super_admin в этом API нет вообще: только на
 # сервере (решения 52, 82).
 
 
@@ -236,6 +237,8 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
         return _error(response, "not_admin", 409)
     if off == (user.disabled_at is not None):
         return _error(response, "already_disabled" if off else "not_disabled", 409)
+    if not off and set(access.sections_of(db, user)) & access.SENSITIVE_SECTIONS:
+        require_strict(admin)  # вход возвращает уже выданные деньги и ключи: окно 10 минут (решение 110)
     user.disabled_at = now() if off else None
     if off:
         support_mod.end_open(db, uid)
@@ -303,7 +306,7 @@ def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admi
         return _error(response, "not_admin", 409)
     gained = set(body.sections) - set(access.sections_of(db, user))
     if gained & access.SENSITIVE_SECTIONS:
-        require_strict(admin)  # деньги, ключи, интеграции: окно 10 минут (решение 109)
+        require_strict(admin)  # деньги, ключи, интеграции: окно 10 минут (решение 110)
     added, removed = access.set_sections(db, user, body.sections, admin.user)
     if added or removed:
         access.audit(db, admin.user, "admin.sections", uid, added=added, removed=removed)
@@ -345,7 +348,7 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
     if body.mode not in access.MODES:
         return _error(response, "invalid_mode", 400)
     if body.mode == "open":
-        require_strict(admin)  # допуск всем: окно 10 минут (решение 109)
+        require_strict(admin)  # допуск всем: окно 10 минут (решение 110)
     before, source = access.signup_mode(db, settings)
     stmt = insert(PlatformSetting).values(key=access.SIGNUP_MODE, value=body.mode, updated_by=admin.user.id,
                                           updated_at=now())

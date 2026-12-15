@@ -578,9 +578,9 @@ describe("отключение входа админа", () => {
 });
 
 
-// Приемка PR 482 и решение 109: окно «Команды» 12 часов, опасное 10 минут, текст у кнопки слышит программа чтения,
+// Приемка PR 482 и решение 110: окно «Команды» 12 часов, опасное 10 минут, текст у кнопки слышит программа чтения,
 // к плашке прокручивает на каждый отказ, повторный вход возвращает на страницу с введенным логином.
-describe("отказ по повторному входу (решение 109)", () => {
+describe("отказ по повторному входу (решение 110)", () => {
   const scroll = vi.fn();
   beforeEach(() => {
     scroll.mockReset();
@@ -690,5 +690,17 @@ describe("отказ по повторному входу (решение 109)",
       </ApiProvider>,
     );
     expect((await screen.findByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe(""); // второй раз не подставляется
+  });
+
+  it("включить вход админу с разделом сверх умолчаний: текст про 10 минут; без таких разделов про 12 часов", async () => {
+    const denied = new ApiRequestError("reauth_required", 403);
+    const off1 = { ...anna, disabled: true, sections: ["clients", "finance"] };
+    const off2 = { ...maksim, disabled: true, sections: ["clients"] };
+    const api = makeApi({ setAdminDisabled: vi.fn().mockRejectedValue(denied), listAdmins: vi.fn().mockResolvedValue({ items: [boss, off1, off2], invites: [], catalog, fresh_until: FUTURE() }) });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: /Включить вход.*anna.sidorova/ }));
+    await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
+    await userEvent.click(screen.getByRole("button", { name: /Включить вход.*maksim.kuznetsov/ }));
+    await screen.findByText(/прошло больше 12 часов/);
   });
 });

@@ -16,6 +16,7 @@ import {
   INVITED_TEXT,
   INVITE_CABINET_URL,
   inviteMailText,
+  isStrictEnable,
   isStrictMode,
   isStrictSection,
   isSuperOnly,
@@ -40,7 +41,7 @@ type Notice = { kind: "info" | "warn" | "crit"; text: string };
 
 /** Поле логина с кнопкой. Логин только обрезается по краям: нормализует сервер. */
 function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit, hint, draftKey }: { label: string; button: string; busyLabel: string; busy: boolean; error: string | null; onSubmit: (login: string) => Promise<boolean>; onEdit: () => void; hint?: string; draftKey: string }) {
-  // Введенное не теряется при повторном входе через Яндекс: поле читают перед уходом, подставляют после возврата (решение 109).
+  // Введенное не теряется при повторном входе через Яндекс: поле читают перед уходом, подставляют после возврата (решение 110).
   const [value, setValue] = useState(() => takeDraft(draftKey));
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -219,7 +220,7 @@ export default function Team() {
       toast(next.disabled ? "Вход отключен, сессии закрыты" : "Вход включен");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e);
+      const text = failure(e, isStrictEnable(catalog, u.sections, u.disabled));
       if (text) setAdminNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setDisablingId(null);

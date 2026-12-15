@@ -57,7 +57,7 @@ def actions(db):
     return [a for (a,) in db.execute(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id))]
 
 
-OLD = 12 * 60 + 5  # старше окна «Команды» (решение 109)
+OLD = 12 * 60 + 5  # старше окна «Команды» (решение 110)
 
 
 def age(db, minutes=OLD):
@@ -233,7 +233,7 @@ def test_owner_variable_change_does_not_hand_over_super_admin(boss, db, gw, monk
 
 
 def test_changes_need_fresh_login(boss, db):
-    """Окно «Команды» 12 часов (решение 109): старше него любое изменение закрыто."""
+    """Окно «Команды» 12 часов (решение 110): старше него любое изменение закрыто."""
     age(db)
     assert boss.get("/api/admin/admins").json()["fresh_until"] is None
     assert boss.get("/api/admin/signup").json()["fresh_until"] is None
@@ -798,7 +798,7 @@ def test_disable_needs_fresh_login_and_audit_has_no_login(boss, db, gw, monkeypa
     assert "olga" not in json.dumps([r.detail for r in db.scalars(select(PlatformAuditLog))])
 
 
-# ---- окно «Команды» 12 часов, опасное на 10 минутах (решение 109, поручение владельца 15.12.2026) -----------------
+# ---- окно «Команды» 12 часов, опасное на 10 минутах (решение 110, поручение владельца 15.12.2026) -----------------
 
 def test_team_window_is_twelve_hours_not_ten_minutes(boss, db):
     for minutes, allowed in ((11, True), (6 * 60, True), (12 * 60 - 2, True), (12 * 60 + 2, False)):
@@ -912,3 +912,24 @@ def test_other_sections_keep_ten_minutes(boss, db):
         "name": "Роутер", "base_url": "https://routerai.ru/api/v1", "model": "m", "key": "k" * 40, "is_primary": True})
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert boss.get("/api/admin/ai-keys").json()["fresh_until"] is None
+
+
+def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, monkeypatch):
+    """Отключение хранит роль и разделы: включение такому админу возвращало бы деньги и ключи, поэтому окно 10 минут
+    (решение 110). Без разделов сверх умолчаний включение идет в окне «Команды»; отключить можно в любом окне."""
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
+                    headers=H).status_code == 200
+    age(db, 11)
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200  # отключить можно всегда
+    r = boss.post(f"/api/admin/admins/{oid}/enable", headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert user(db, "olga").disabled_at is not None and "admin.enable" not in actions(db)
+    age(db, 3)
+    assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200
+    # только умолчания: включение в окне «Команды»
+    assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "articles"]},
+                    headers=H).status_code == 200
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200
+    age(db, 11)
+    assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200

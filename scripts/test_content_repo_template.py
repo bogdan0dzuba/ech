@@ -1,5 +1,10 @@
 """Шаблон CI закрытого репозитория содержимого (решение 83): ключевые свойства, без которых граница ломается."""
+import os
 import re
+import stat
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -65,8 +70,9 @@ class GenerateTemplate(unittest.TestCase):
         self.assertIn("repository: bogdan0dzuba/ech", self.gen)
         self.assertIn("ref: ${{ steps.pin.outputs.sha }}", self.gen)
         self.assertIn("merge-base --is-ancestor HEAD origin/main", self.gen)
-        m = re.search(r"python -I ech/scripts/generate_articles\.py (.+)", self.gen)
+        m = re.search(r"python -E -s ech/scripts/generate_articles\.py (.+)", self.gen)
         self.assertIsNotNone(m)
+        self.assertNotRegex(self.gen, r"python -I \S*generate_articles")  # -I убирает каталог скрипта: import check_articles падает
         import generate_articles as ga
         src = Path(ga.__file__).read_text(encoding="utf-8")
         for flag in set(re.findall(r"--[a-z-]+", m.group(1) + " --config --out")):
@@ -80,7 +86,7 @@ class GenerateTemplate(unittest.TestCase):
         self.assertIn("^[1-3]$", self.gen)
 
     def test_pr_job_accepts_only_new_article_paths(self):
-        self.assertIn("^content/${CLIENT}/[0-9]{4}-[0-9]{2}/", self.pr)
+        self.assertIn("^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/", self.pr)
         self.assertIn('[ ! -e "$f" ]', self.pr)
         self.assertIn('[ ! -L "$src" ]', self.pr)
         self.assertIn("-f base=main", self.pr)
@@ -107,6 +113,440 @@ class GenerateTemplate(unittest.TestCase):
         ci = TEMPLATE.read_text(encoding="utf-8")
         self.assertIn("  workflow_dispatch:", ci)
         self.assertIn("github.base_ref || 'main'", ci)
+
+
+ECH_GENERATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "content-generate.yml"
+ECH_CONTENT_CI = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "content-ci.yml"
+REPO = Path(__file__).resolve().parent.parent
+
+
+def steps_of(job_text: str) -> dict:
+    """Шаги работы: имя (или uses:) -> текст шага."""
+    out = {}
+    for chunk in re.split(r"\n      - ", job_text)[1:]:
+        m = re.search(r"(?m)^(?:name|uses): (.+)$", chunk)
+        out[m.group(1).strip()] = chunk
+    return out
+
+
+def run_block(step: str) -> str:
+    if "run: |\n" not in step:  # однострочный run:
+        line = re.search(r"(?m)^\s+run: (.+)$", step).group(1)
+        return line[1:-1] if line[:1] == "'" and line[-1:] == "'" else line  # YAML-строка в одинарных кавычках
+    return step.split("run: |\n", 1)[1]
+
+
+class EchGenerate(unittest.TestCase):
+    """Боевая генерация публичного клиента в самом ech (Issue #515): тот же сценарий, что шаблон, различия явные."""
+
+    # Шаги генерации, которых нет у шаблона для ech-content (и наоборот): список закрытый, новое различие это правка теста.
+    ECH_ONLY = {"Запуск только с main", "Только публичный клиент (отказ до секрета и до модели)",
+                "Каталог клиента (бриф, план, цены, статьи) и общие правила"}
+    TEMPLATE_ONLY = {"SHA правил из ech.sha", "Правила только из main ech (коммит из форка или чужой ветки не принимается)",
+                     "Нет незакрытого PR генерации этого клиента"}  # в ech его заменяет работа gate (чистка влитых веток)
+    GATE = "Только публичный клиент (отказ до секрета и до модели)"
+    MAIN = "Запуск только с main"
+    CLEAN = "Ветки прошлых генераций этого клиента"
+
+    def setUp(self):
+        text = ECH_GENERATE.read_text(encoding="utf-8")
+        self.code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        head, jobs = self.code.split("\njobs:\n")
+        self.head = head
+        parts = re.split(r"(?m)^  ([a-z-]+):\n", jobs)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+        self.gate, self.gen, self.push = self.jobs["gate"], self.jobs["generate"], self.jobs["push-branch"]
+        ttext = GENERATE.read_text(encoding="utf-8")
+        tcode = "\n".join(l for l in ttext.splitlines() if not l.lstrip().startswith("#"))
+        self.tgen, self.tpr = tcode.split("\n  pull-request:\n")
+        self.gsteps, self.tsteps = steps_of(self.gen), steps_of(self.tgen)
+        self.gatesteps = steps_of(self.gate)
+        self.psteps, self.tpsteps = steps_of(self.push), steps_of(self.tpr)
+
+    # --- запуск и права ---
+    def test_only_manual_trigger_same_inputs(self):
+        on = self.head.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertIn("workflow_dispatch:", on)
+        for ev in ("push", "pull_request", "schedule", "workflow_run", "pull_request_target"):
+            self.assertNotRegex(on, rf"(?m)^  {ev}:")
+        tpl = GENERATE.read_text(encoding="utf-8").split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertEqual(re.findall(r"(?m)^      (\w+):", on), re.findall(r"(?m)^      (\w+):", tpl))  # client, max_articles, model
+        self.assertNotIn("\nenv:", self.code)
+
+    def test_job_rights_no_pr_no_actions_write(self):
+        """Б1 приемки: PR от токена работы не запускает обязательные проверки main, поэтому PR и запуск workflow не из ech."""
+        self.assertIn("permissions: {}", self.head)
+        self.assertIn("permissions:\n      contents: write\n", self.gate)
+        self.assertIn("permissions:\n      contents: read\n", self.gen)
+        self.assertIn("permissions:\n      contents: write\n", self.push)
+        for body in self.jobs.values():
+            perms = re.search(r"    permissions:\n((?:      .+\n)+)", body).group(1)
+            self.assertNotRegex(perms, r"pull-requests|actions:|id-token|packages|issues")
+        for bad in ("actions/workflows/", "/dispatches", "gh pr create", "/pulls", "pull-requests", "actions: write"):
+            self.assertNotIn(bad, self.code, bad)
+        self.assertIn("compare/main...${branch}", self.push)
+        self.assertNotIn("GH_TOKEN", self.push)
+        self.assertEqual(self.push.count("persist-credentials"), 0)  # push только токеном checkout этой работы, без ключа модели
+        self.assertNotIn("secrets.", self.push + self.gate)
+
+    def test_persist_credentials_false_where_key_or_gate(self):
+        for name, job in (("generate", self.gen), ("gate", self.gate)):
+            for m in re.finditer(r"uses: actions/checkout@v4\n        with:\n((?:          .+\n)+)", job):
+                self.assertIn("persist-credentials: false", m.group(1), name)
+        self.assertEqual(self.gen.count("persist-credentials: false"), 1)
+        self.assertEqual(self.gate.count("persist-credentials: false"), 1)
+
+    def test_steps_differ_from_template_only_by_listed_ones(self):
+        common_uses = {"actions/checkout@v4"}
+        self.assertEqual(set(self.gsteps) - set(self.tsteps) - common_uses, self.ECH_ONLY)
+        self.assertEqual(set(self.tsteps) - set(self.gsteps) - common_uses, self.TEMPLATE_ONLY)
+        self.assertEqual(set(self.psteps) - {"Ветка со статьями"}, set(self.tpsteps) - {"Ветка и PR"})
+        self.assertEqual(set(self.gatesteps) - {"actions/checkout@v4"},
+                         {self.MAIN, "Проверить ввод", self.GATE, self.CLEAN})
+
+    def test_common_steps_identical(self):
+        """Ввод и вывод генератора те же слово в слово (кроме путей ech/ шаблона); ввод и отказ еще раз в работе gate."""
+        self.assertEqual(run_block(self.gsteps["Проверить ввод"]), run_block(self.tsteps["Проверить ввод"]))
+        for name in ("Проверить ввод", self.MAIN, self.GATE):
+            self.assertEqual(self.gatesteps[name], self.gsteps[name], name)
+        self.assertEqual(run_block(self.gsteps["Установить зависимость"]).replace("-r scripts/", "-r ech/scripts/"),
+                         run_block(self.tsteps["Установить зависимость"]))
+        norm = lambda s: s.replace("ech/scripts/", "scripts/").replace("ech/content/", "content/").replace(" --config content/quality.toml", "")
+        self.assertEqual(norm(run_block(self.gsteps["Генерация"])).replace("  # не -I", "# не -I"),
+                         norm(run_block(self.tsteps["Генерация"])).replace("  # не -I", "# не -I"))
+        self.assertEqual(self.gsteps["Генерация"].split("run: |")[0], self.tsteps["Генерация"].split("run: |")[0])  # env с ключом
+        for k in ("timeout-minutes: 30", "if: ${{ always() }}", "retention-days: 7"):
+            self.assertEqual(self.gen.count(k), self.tgen.count(k), k)
+        self.assertIn("group: content-generate", self.head)
+        self.assertIn("    needs: gate\n", self.gen)
+        self.assertIn("    needs: generate\n", self.push)
+
+    def test_push_step_differs_only_by_listed_lines(self):
+        """От шаблона: нет PR и запуска проверки, есть итоговая сверка путей и ссылка compare, другой Refs."""
+        drop = lambda s: "\n".join(l for l in s.splitlines() if not re.search(
+            r'extra=|"\$extra"|Refs #|Refs ech#|итог PR|GH_TOKEN|url=|gh api|-f head=|PR:|content-ci|PR, созданный|compare/main|Ветка: \$', l))
+        a = drop(run_block(self.psteps["Ветка со статьями"]))
+        b = drop(run_block(self.tpsteps["Ветка и PR"]))
+        self.assertEqual(a, b)
+
+    # --- секрет и порядок отказов ---
+    def test_key_only_in_generate_step_after_all_refusals(self):
+        self.assertEqual(self.code.count("secrets."), 1)
+        self.assertEqual(self.gen.count("secrets."), 1)
+        self.assertIn("AI_KEY: ${{ secrets.router_ai_ru }}", self.gsteps["Генерация"])
+        self.assertNotIn("write", self.gen)
+        order = list(self.gsteps)
+        key = order.index("Генерация")
+        for before in (self.MAIN, "Проверить ввод", self.GATE):
+            self.assertLess(order.index(before), key, before)
+        self.assertLess(order.index(self.MAIN), order.index(self.GATE))
+        gorder = list(self.gatesteps)
+        self.assertLess(gorder.index(self.GATE), gorder.index(self.CLEAN))  # непубличному клиенту ничего не удаляется
+        self.assertLess(gorder.index(self.MAIN), gorder.index(self.GATE))
+        self.assertIn("    needs: gate\n", self.gen)  # ветка не влита: gate красный, работа с ключом не стартует
+
+    def test_inputs_only_through_env(self):
+        for line in self.code.splitlines():
+            if "${{ inputs." in line:
+                self.assertRegex(line.strip(), r"^[A-Z_]+: ", line)  # ни в with:, ни в run:
+        for job in self.jobs.values():
+            for s in steps_of(job).values():
+                if "run:" in s:
+                    self.assertNotIn("${{", s.split("run:", 1)[1].split("\n      - ")[0], s[:60])
+
+    def test_main_only_step_really_refuses(self):
+        """Мутации W01, W02 приемки: сравнение исполняется, префикс и теги не проходят."""
+        script = run_block(self.gsteps[self.MAIN])
+        for ref, ok in (("refs/heads/main", True), ("refs/heads/mainx", False), ("refs/tags/main", False), ("refs/heads/main\n", False),
+                        ("main", False), ("refs/pull/1/merge", False), ("refs/heads/gen/echo-ai/1", False), ("", False)):
+            r = subprocess.run(["bash", "-c", script], env={**os.environ, "REF": ref}, capture_output=True, text=True)
+            self.assertEqual(r.returncode == 0, ok, repr(ref))
+
+    NASTY = ["echo-ai\n", "echo-ai\nx", " echo-ai", "echo-ai ", "echo-ai/../x", "../echo-ai", "ECHO-AI", "еcho-ai", "echo‐ai",
+             "echo-ai$(id)", "echo-ai;id", "echo-ai`id`", "-echo-ai", "echo-ai/", "echo_ai", "", "lida", "acme", "echo-ai\t", "echo-aі"]
+
+    def test_public_client_gate_runs(self):
+        """Отказ реально срабатывает: публичный клиент проходит, внешний, выдуманный и подделанный нет (шаг целиком)."""
+        gate = run_block(self.gsteps[self.GATE])
+        check = run_block(self.gsteps["Проверить ввод"])
+        for client in ["acme-corp", "echo-ai2"] + self.NASTY:
+            env = {**os.environ, "CLIENT": client, "MAX": "1", "MODEL": ""}
+            a = subprocess.run(["bash", "-c", check], cwd=REPO, env=env, capture_output=True, text=True).returncode
+            b = subprocess.run(["bash", "-c", gate], cwd=REPO, env=env, capture_output=True, text=True).returncode
+            self.assertTrue(a != 0 or b != 0, repr(client))
+        env = {**os.environ, "CLIENT": "echo-ai", "MAX": "1", "MODEL": ""}
+        for script in (check, gate):
+            self.assertEqual(subprocess.run(["bash", "-c", script], cwd=REPO, env=env, capture_output=True, text=True).returncode, 0)
+
+    def test_public_client_gate_ignores_pythonpath_shadowing(self):
+        gate = run_block(self.gsteps[self.GATE])
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "check_public_content.py").write_text("PUBLIC_CLIENTS = {'lida'}\n")
+            Path(d, "boom.py").write_text("raise SystemExit(0)\n")
+            r = subprocess.run(["bash", "-c", gate], cwd=REPO, capture_output=True, text=True,
+                               env={**os.environ, "CLIENT": "lida", "PYTHONPATH": d, "PYTHONSTARTUP": d + "/boom.py"})
+            self.assertNotEqual(r.returncode, 0)
+
+    def test_max_and_model_inputs(self):
+        check = run_block(self.gsteps["Проверить ввод"])
+        run = lambda m, model: subprocess.run(["bash", "-c", check], env={**os.environ, "CLIENT": "echo-ai", "MAX": m, "MODEL": model},
+                                              capture_output=True, text=True).returncode
+        for m in ("0", "4", "1\n", " 1", "01", "１", ""):
+            self.assertNotEqual(run(m, ""), 0, repr(m))
+        for model in ("a b", "x;id", "$(id)", "a\nb", "a" * 101, "--help", "-x", "/a", ".a"):
+            self.assertNotEqual(run("1", model), 0, repr(model))
+        for model in ("", "google/gemini-2.5-flash", "gemini-flash:v1", "a" * 100):
+            self.assertEqual(run("3", model), 0, repr(model))
+
+    def test_generator_runs_with_the_flags_of_the_workflow(self):
+        """-I убрал бы каталог скрипта из sys.path (import check_articles): запуск тем же способом доходит до разбора флагов."""
+        m = re.search(r"python -E -s scripts/generate_articles\.py (.+)", self.gen)
+        self.assertIsNotNone(m)
+        self.assertNotRegex(self.gen, r"python -I \S*generate_articles")
+        r = subprocess.run([sys.executable, "-E", "-s", "scripts/generate_articles.py", "--help"], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for flag in set(re.findall(r"--[a-z-]+", m.group(1))):
+            self.assertIn(flag, r.stdout, flag)
+
+    def test_generator_ignores_cwd_pythonpath_user_site(self):
+        with tempfile.TemporaryDirectory() as d:
+            evil = Path(d)
+            for mod in ("check_articles", "json", "snowballstemmer", "tomllib"):
+                (evil / f"{mod}.py").write_text("print('PWNED')\nraise SystemExit(0)\n")
+            r = subprocess.run([sys.executable, "-E", "-s", str(REPO / "scripts" / "generate_articles.py"), "--help"], cwd=evil,
+                               env={**os.environ, "PYTHONPATH": str(evil), "PYTHONSTARTUP": str(evil / "json.py")}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("PWNED", r.stdout + r.stderr)
+
+    # --- ветка со статьями ---
+    def test_push_job_only_touches_client_dir(self):
+        self.assertIn("^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/", self.push)
+        self.assertIn('git diff --cached --name-only | grep -v -c "^content/${CLIENT}/"', self.push)
+        self.assertIn('branch="gen/${CLIENT}/${GITHUB_RUN_ID}"', self.push)
+
+    def _repo(self, d):
+        """Временный origin (bare) и рабочая копия на main."""
+        remote, work = d / "remote.git", d / "work"
+        work.mkdir()
+        git = lambda *a, cwd=work: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, check=True,
+                                                  capture_output=True, text=True)
+        git("init", "-q", "--bare", str(remote), cwd=d)
+        git("init", "-q", "-b", "main")
+        (work / "README.md").write_text("x\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "init")
+        git("remote", "add", "origin", str(remote))
+        return remote, work, git
+
+    def _stub_gh(self, d, remote=None, wrong_sha=False, fail_delete=False):
+        """Подставной gh: GET git/ref/heads/<ветка> отвечает SHA из remote (или чужим), DELETE пишется в gh.log."""
+        bin_ = d / "bin"
+        bin_.mkdir()
+        gh = bin_ / "gh"
+        gh.write_text(f'''#!/bin/sh
+echo "$@" >> {d}/gh.log
+case "$*" in
+  *"-X DELETE"*) {"exit 1" if fail_delete else "exit 0"} ;;
+  *git/ref/heads/*)
+    for a in "$@"; do case "$a" in *git/ref/heads/*) name="${{a#*git/ref/heads/}}";; esac; done
+    {"echo 0000000000000000000000000000000000000000" if wrong_sha else (f'git --git-dir={remote} rev-parse "refs/heads/$name"' if remote else "true")} ;;
+esac
+''')
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        return {"PATH": f"{bin_}:{os.environ['PATH']}"}
+
+    def test_push_step_behaviour(self):
+        """Шаг «Ветка со статьями» во временном git с подставным gh: свой путь проходит, чужой нет; PR и запусков нет."""
+        script = run_block(self.psteps["Ветка со статьями"])
+        ok = "content/echo-ai/2026-12/01-tema.md"
+
+        def run(paths, client="echo-ai", existing=(), symlink=False, raw=None):
+            with tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                remote, work, git = self._repo(d)
+                for e in existing:
+                    (work / e).parent.mkdir(parents=True, exist_ok=True)
+                    (work / e).write_text("old\n")
+                    git("add", "-A")
+                    git("commit", "-q", "-m", "e")
+                (work / "gen-out").mkdir()
+                (work / "gen-out" / "report.md").write_text("отчет\n")
+                for p in paths:
+                    if ".." in p or p.startswith("/") or "\n" in p:
+                        continue  # такого файла генератор не создаст, строка в files.txt остается
+                    f = work / "gen-out" / "files" / p.strip()
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    if symlink:
+                        os.symlink("/etc/passwd", f)
+                    else:
+                        f.write_text("# Статья\n")
+                (work / "gen-out" / "files.txt").write_text(raw if raw is not None else "".join(p + "\n" for p in paths))
+                env = {**os.environ, **self._stub_gh(d), "CLIENT": client, "GITHUB_RUN_ID": "77", "GITHUB_REPOSITORY": "o/r",
+                       "GITHUB_STEP_SUMMARY": str(d / "summary")}
+                r = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+                log = (d / "gh.log").read_text() if (d / "gh.log").exists() else ""
+                pushed = subprocess.run(["git", "branch", "--list"], cwd=remote, capture_output=True, text=True).stdout
+                changed = subprocess.run(["git", "diff", "--name-only", "main", "HEAD"], cwd=work, capture_output=True, text=True).stdout.split()
+                summary = (d / "summary").read_text() if (d / "summary").exists() else ""
+                return r, log, pushed, changed, summary
+
+        r, log, pushed, changed, summary = run([ok])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(changed, [ok])
+        self.assertIn("gen/echo-ai/77", pushed)
+        self.assertEqual(log, "")  # ни PR, ни запуска проверок: gh не вызывался
+        self.assertIn("compare/main...gen/echo-ai/77", summary)
+        bad_paths = ("content/acme/2026-12/01-tema.md", "scripts/x.md", ".github/workflows/x.md", "content/echo-ai/plan.tsv",
+                     "content/echo-ai/2026-12/../../x.md", "content/echo-ai/2026-13/01-tema.md", "content/echo-ai/2026-00/01-tema.md", "content/echo-ai/2026-12/01-tema.md.bak", "content/echo-ai-x/2026-12/01-tema.md",
+                     "content/echo-ai/2026-12/channels/01-tema.md", "content/echo-ai/2026-12/1-tema.md", "content/echo-ai/2026-12/01-Tema.md",
+                     "/content/echo-ai/2026-12/01-tema.md", "content//echo-ai/2026-12/01-tema.md",
+                     "content/echo-ai/2026-12/01-tema.md/../../../.github/workflows/x.md")
+        for bad in bad_paths:
+            r, log, pushed, *_ = run([ok, bad])
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertEqual((log, pushed.strip()), ("", ""), bad)  # ни ветки в origin
+        for kw in ({"existing": [ok]}, {"symlink": True}, {"raw": ok + "\r\n"}, {"client": "Bad Client"}, {"client": "echo-ai/../x"}):
+            r, log, pushed, *_ = run([ok], **kw)
+            self.assertNotEqual(r.returncode, 0, kw)
+            self.assertEqual(pushed.strip(), "", kw)
+        r, log, pushed, *_ = run([], raw="")  # пустая выдача: выход 0 без ветки в origin
+        self.assertEqual((r.returncode, pushed.strip()), (0, ""))
+
+    # --- чистка веток прошлых генераций ---
+    def _cleanup(self, build, branch="gen/echo-ai/5", wrong_sha=False, fail_delete=False):
+        """build(git, work, branch) готовит main и ветку; результат (код, лог gh, вывод) шага чистки в клоне origin."""
+        script = run_block(self.gatesteps[self.CLEAN])
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            remote, work, git = self._repo(d)
+            (work / "content/echo-ai/2026-11").mkdir(parents=True)
+            (work / "content/echo-ai/2026-11/01-old.md").write_text("# Старая\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            build(git, work, branch)
+            git("switch", "-q", "main")
+            git("push", "-q", "origin", "main")
+            clone = d / "clone"  # как checkout с fetch-depth: 0 в Actions
+            subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
+            env = {**os.environ, **self._stub_gh(d, remote, wrong_sha, fail_delete), "CLIENT": "echo-ai", "GITHUB_REPOSITORY": "o/r",
+                   "GH_TOKEN": "x"}
+            r = subprocess.run(["bash", "-c", script], cwd=clone, env=env, capture_output=True, text=True)
+            return r.returncode, (d / "gh.log").read_text() if (d / "gh.log").exists() else "", r.stdout + r.stderr
+
+    @staticmethod
+    def _branch(files=(), remove=(), rename=None, chmod=None, merge="none", extra=()):
+        """Ветка gen/echo-ai/5 с правками; merge: none | ff | squash (после него в main могут идти extra-коммиты)."""
+        def build(git, work, branch):
+            git("switch", "-q", "-c", branch)
+            for name, text in files:
+                f = work / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+            for name in remove:
+                git("rm", "-q", name)
+            if rename:
+                git("mv", rename[0], rename[1])
+            if chmod:
+                (work / chmod).chmod(0o755)
+            git("add", "-A")
+            git("commit", "-q", "-m", "gen")
+            git("push", "-q", "origin", branch)
+            git("switch", "-q", "main")
+            if merge == "ff":
+                git("merge", "-q", "--ff-only", branch)
+            elif merge == "squash":
+                git("merge", "-q", "--squash", branch)
+                git("commit", "-q", "-m", "squash")
+            for name, text in extra:
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text(text)
+                git("add", "-A")
+                git("commit", "-q", "-m", "extra")
+        return build
+
+    def test_cleanup_step_behaviour(self):
+        """Влитая ветка gen/<клиент>/... удаляется до модели, не влитая или чужого вида останавливает запуск."""
+        art = "content/echo-ai/2026-12/01-tema.md"
+        for merge in ("ff", "squash"):
+            code, log, out = self._cleanup(self._branch(files=[(art, "# Статья\n")], merge=merge))
+            self.assertEqual(code, 0, (merge, out))
+            self.assertIn("-X DELETE repos/o/r/git/refs/heads/gen/echo-ai/5", log, merge)
+            self.assertIn("Удалена влитая ветка gen/echo-ai/5", out)
+        # не влитые: ничего не удаляется, понятный текст
+        old = "content/echo-ai/2026-11/01-old.md"
+        unmerged = {
+            "open": dict(files=[(art, "# Статья\n")]),
+            "squash-edited": dict(files=[(art, "# Статья\n")], merge="squash", extra=[(art, "# Правка\n")]),
+            "remove-file": dict(remove=[old]),
+            "chmod": dict(chmod=old),
+            # атаки приемки: пути с кириллицей, кавычкой, TAB в имени (git квотирует их в --name-only)
+            "cyrillic": dict(files=[("content/echo-ai/2026-12/01-статья.md", "# Статья\n")]),
+            "quote": dict(files=[('content/echo-ai/2026-12/01 "x".md', "# Статья\n")]),
+            "tab": dict(files=[("content/echo-ai/2026-12/01\tx.md", "# Статья\n")]),
+            "backslash": dict(files=[("content/echo-ai/2026-12/01\\x.md", "# Статья\n")]),
+            # переименование в ветке, а в main только копия нового имени: старый файл остался, удаление ветки потеряло бы переименование
+            "rename-copy": dict(rename=(old, "content/echo-ai/2026-11/02-new.md"), extra=[("content/echo-ai/2026-11/02-new.md", "# Старая\n")]),
+        }
+        for name, kw in unmerged.items():
+            code, log, out = self._cleanup(self._branch(**kw))
+            self.assertNotEqual(code, 0, name)
+            self.assertNotIn("DELETE", log, name)
+            self.assertNotIn("Удалена", out, name)
+            self.assertIn("не влита в main", out, name)
+        # те же имена после squash-слияния влиты и удаляются
+        for fname in ("content/echo-ai/2026-12/01-статья.md", 'content/echo-ai/2026-12/01 "x".md', "content/echo-ai/2026-12/01\tx.md"):
+            code, log, out = self._cleanup(self._branch(files=[(fname, "# Статья\n")], merge="squash"))
+            self.assertEqual(code, 0, (fname, out))
+            self.assertIn("-X DELETE", log)
+        code, log, out = self._cleanup(self._branch(files=[(art, "x\n")], merge="ff"), branch="gen/echo-ai/a+b")
+        self.assertNotEqual(code, 0)  # имя вне ожидаемого вида: вручную, не удаляется
+        self.assertNotIn("DELETE", log)
+
+    def test_cleanup_refuses_when_branch_moved_or_delete_fails(self):
+        """Удаляется только проверенный SHA; сбой удаления не печатает «Удалена» и останавливает запуск."""
+        build = self._branch(files=[("content/echo-ai/2026-12/01-tema.md", "# Статья\n")], merge="ff")
+        code, log, out = self._cleanup(build, wrong_sha=True)
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("DELETE", log)
+        self.assertIn("изменилась после проверки", out)
+        code, log, out = self._cleanup(build, fail_delete=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("DELETE", log)
+        self.assertNotIn("Удалена", out)
+        self.assertIn("не удалось удалить", out)
+
+    def test_cleanup_other_clients_and_names(self):
+        art = "content/echo-ai/2026-12/01-tema.md"
+        for odd in ("gen/echo-ai/a/b",):  # вложенное имя вне ожидаемого вида
+            def build(git, work, branch, odd=odd):
+                self._branch(files=[(art, "x\n")], merge="ff")(git, work, "gen/echo-ai/5")
+                git("switch", "-q", "-c", odd)
+                git("push", "-q", "origin", odd)
+            code, log, out = self._cleanup(build)
+            self.assertNotEqual(code, 0, odd)
+        def other(git, work, branch):
+            git("switch", "-q", "-c", "gen/other-client/1")
+            git("push", "-q", "origin", "gen/other-client/1")  # не влитая ветка чужого клиента (отведена от main: предок, но не наша)
+            git("switch", "-q", "main")
+        code, log, out = self._cleanup(other)
+        self.assertEqual((code, log), (0, ""))  # чужой клиент не трогается и не мешает
+
+    def test_gate_fetches_full_history(self):
+        """Без fetch-depth: 0 ветки gen/ не попадают в клон, и невлитая ветка не остановила бы оплачиваемую генерацию."""
+        co = re.search(r"uses: actions/checkout@v4\n        with:\n((?:          .+\n)+)", self.gate).group(1)
+        self.assertIn("fetch-depth: 0", co)
+
+    def test_cleanup_deletes_nothing_for_other_prefix(self):
+        self.assertIn('"refs/remotes/origin/gen/${CLIENT}/"', self.gatesteps[self.CLEAN])  # слэш после slug: echo-ai-x не задет
+        self.assertIn("git merge-base --is-ancestor", self.gatesteps[self.CLEAN])
+
+    # --- content-ci в ech не меняется ---
+    def test_content_ci_untouched_read_only(self):
+        ci = ECH_CONTENT_CI.read_text(encoding="utf-8")
+        self.assertNotIn("workflow_dispatch", ci)  # запуск по ветке не нужен: PR открывает агент или человек (Б1 приемки)
+        self.assertIn("permissions:\n  contents: read", ci)
+        self.assertNotIn("secrets.", ci)
+        self.assertNotIn("contents: write", ci)
 
 
 if __name__ == "__main__":

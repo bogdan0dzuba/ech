@@ -52,6 +52,7 @@ def env(monkeypatch):
     monkeypatch.setenv("ECHO_COOKIE_SECURE", "0")  # TestClient ходит по http
     monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
     monkeypatch.delenv("ECHO_SIGNUP_ALLOWLIST", raising=False)
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 

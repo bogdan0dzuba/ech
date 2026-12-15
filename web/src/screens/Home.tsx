@@ -8,6 +8,7 @@ import { serviceViews, STATE_LABEL as CONN_LABEL, summary, useSkipped } from "..
 import { connectErrorText } from "../errors";
 import { googleConnectErrorText, googleOffers, googleReturnNotice } from "../google";
 import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
+import FirstDiagnostics from "./FirstDiagnostics";
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
   done: { label: "Готово", tone: "ok" },
@@ -110,6 +111,7 @@ export default function Home() {
           })}
         </ol>
       </section>
+      <FirstDiagnostics me={me} />
       <section className="card stack" aria-labelledby="art-h">
         <div className="panel-title">
           <h2 id="art-h">Статьи</h2>

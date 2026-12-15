@@ -55,6 +55,7 @@ from .base import (
     Unknown,
     fit_target,
 )
+from .channels import blog_target
 from .content import audit, lock_client
 from .marker import VariantError, render_variant, sha256_text
 
@@ -893,14 +894,22 @@ class Publisher:
         report.add("alert_sent")
 
 
-def blog_export_map(db: Session, client_id) -> dict[str, str]:
+def blog_export_map(db: Session, client_id, host: str) -> dict[str, str]:
     """Карта slug -> sha256 файла для генератора блога на поддомене (#105): только вышедшие через публикатор статьи.
     Генератор публикует статью, только если sha256 файла совпал (правка после согласования не уходит). Импорт не меняет
-    хеш вышедшей статьи, поэтому content_sha256 здесь и есть вышедшая версия."""
+    хеш вышедшей статьи, поэтому content_sha256 здесь и есть вышедшая версия.
+
+    `host` обязателен (решение 117): в карту попадают только строки, которые публикатор записал в ЭТОТ блог клиента
+    (`target` равен `fit_target(blog_target(host))`, режим `auto`). Статьи, вышедшие через WordPress (`wordpress:...`), отмеченные
+    человеком вручную (режим `manual`, назначения нет), записанные в блог под другим именем (смена имени) и чужие клиенты
+    в карту не попадают: дублей страниц на поддомене нет. Нет данных о хосте: пустая карта."""
+    if not host or not host.strip():
+        return {}
     rows = db.execute(
         select(Article.slug, Article.content_sha256)
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
+               Publication.mode == "auto", Publication.target == fit_target(blog_target(host)),
                Publication.status == "published", Article.approved_sha256 == Article.content_sha256)
     ).all()
     return {slug: sha for slug, sha in rows}

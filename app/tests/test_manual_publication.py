@@ -339,7 +339,8 @@ def test_manual_cabinet_flow_and_published_list(owner, db):
     it = lst["items"][0]
     assert it["url"] == ART_URL and it["channel"] == "site" and it["manual"] is True and it["host"] == "kuhni.ru"
     assert it["title"] == "Как выбрать кухню" and it["published_at"] and it["withdrawn"] is False
-    assert set(it) == {"article_id", "title", "channel", "manual", "published_at", "url", "host", "withdrawn"}
+    assert set(it) == {"article_id", "title", "channel", "manual", "published_at", "url", "host", "withdrawn", "blog"}
+    assert it["blog"] is False  # вручную отмеченная строка не блог: у нее нет назначения (решение 117)
     assert actions(db, cl.id)[-3:] == ["manual_taken", "manual_text_shown", "manual_published"]
     # статья со статусом «вышла» в карточке
     assert web.get(f"{URL}/{aid}").json()["status"] == "published"
@@ -578,3 +579,22 @@ def test_site_row_taken_then_site_address_changed_needs_new_baseline(db):
             fn()
         assert e.value.code in ("baseline_missing", "baseline_unsealed")
         db.rollback()
+
+
+def test_published_list_marks_blog_rows(owner, db):
+    """Решение 117: строка, записанная в блог на поддомене, помечена `blog`: кабинет не обещает открытый адрес сразу."""
+    from test_publisher import SECRET, FakeClock, publisher
+
+    from echo_api.models import ClientBlog, Site, now
+    from echo_api.publishing.live import LiveSource
+
+    web, cl = owner
+    db.scalar(select(Site).where(Site.client_id == cl.id)).engine = "tilda"
+    db.add(ClientBlog(client_id=cl.id, host="blog.kuhni.ru", verify_token="a" * 32, verified_at=now(), description="",
+                      metrika_id=None))
+    db.commit()
+    api_article(db, cl)
+    publisher(LiveSource(SECRET), FakeClock(now())).run_once()
+    items = web.get("/api/published").json()["items"]
+    assert len(items) == 1 and items[0]["blog"] is True and items[0]["manual"] is False
+    assert items[0]["url"] == "https://blog.kuhni.ru/kak-vybrat/" and items[0]["host"] == "blog.kuhni.ru"

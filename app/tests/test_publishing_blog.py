@@ -1,0 +1,407 @@
+"""Блог на поддомене на пути публикатора (Issue #513, решения 43, 90, 117): выбор адаптера `LiveSource`, фильтр карты
+`blog_export_map` по назначению строки, смена площадки без молчаливой переотправки, изоляция клиентов, повторный запуск.
+
+База настоящая (PostgreSQL), WordPress и площадки поддельные, сети нет, настоящие адреса клиентов не используются."""
+import httpx
+import pytest
+from sqlalchemy import func, select
+from test_publisher import (
+    SECRET,
+    T0,
+    Alerts,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    make_client,
+    make_user,
+    new_article,
+    pub,
+    publisher,
+)
+from test_publishing_live import connect, wp_fake
+from test_publishing_wordpress import resolve_public
+
+from echo_api import blog as b
+from echo_api import wp_credentials as wpc
+from echo_api.models import Article, ClientBlog, Publication, Site, WpCredential, now
+from echo_api.publishing import content as c
+from echo_api.publishing.channels import BlogChannel, WordPressChannel, blog_target
+from echo_api.publishing.live import LiveSource
+from echo_api.publishing.publisher import blog_export_map
+from echo_api.publishing.wordpress import WordPressAdapter
+
+HOST = "blog.kuhni.ru"
+SITE = "https://kuhni.ru"
+
+
+def blog_client(db, slug="kuhni", site=SITE, host=HOST, engine="tilda", verified=True, enabled=True):
+    """Клиент с блогом (по умолчанию движок сайта без записи по API) и запечатанным исходным срезом (Issue #377)."""
+    cid = make_client(db, slug=slug, site=site)
+    row = db.scalar(select(Site).where(Site.client_id == cid))
+    row.engine = engine
+    db.add(ClientBlog(client_id=cid, host=host, verify_token="a" * 32, verified_at=now() if verified else None,
+                      enabled=enabled, description="", metrika_id=None))
+    db.commit()
+    return cid
+
+
+def wp_source(**kw):
+    def factory(creds):
+        return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(wp_fake()),
+                                resolver=resolve_public)
+    return LiveSource(SECRET, adapter_factory=kw.get("adapter_factory", factory))
+
+
+def live():
+    return LiveSource(SECRET)
+
+
+# ---------- выбор адаптера ----------
+
+def test_blog_only_gives_blog_channel(db):
+    cid = blog_client(db)
+    ch = live().get(db, cid, "site")
+    assert isinstance(ch, BlogChannel)
+    assert ch.platform == "blog" and ch.channel == "site" and ch.auto_reconcile is True and ch.ready() == ""
+    assert ch.target() == "blog:" + HOST == blog_target(HOST)
+
+
+def test_wordpress_only_gives_wordpress_channel(db):
+    cid = make_client(db, slug="wp", site="https://client.example")
+    connect(db, cid, site_url="https://client.example")
+    ch = wp_source().get(db, cid, "site")
+    assert isinstance(ch, WordPressChannel) and ch.target() == "wordpress:client.example"
+
+
+def test_both_wordpress_wins(db):
+    cid = blog_client(db, slug="both", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    ch = wp_source().get(db, cid, "site")
+    assert isinstance(ch, WordPressChannel) and ch.target() == "wordpress:client.example"
+
+
+def test_neither_gives_nothing(db):
+    tilda = make_client(db, slug="t", site="https://t.example")
+    db.scalar(select(Site).where(Site.client_id == tilda)).engine = "tilda"
+    wp_no_access = make_client(db, slug="w", site="https://w.example")  # движок wordpress, подключения нет
+    db.commit()
+    assert live().get(db, tilda, "site") is None
+    assert live().get(db, wp_no_access, "site") is None
+
+
+def test_wordpress_engine_without_connection_falls_back_to_blog(db):
+    cid = blog_client(db, engine="wordpress")  # движок wordpress, доступа нет: блог единственный путь
+    assert isinstance(live().get(db, cid, "site"), BlogChannel)
+
+
+def test_revoked_wordpress_hands_over_to_blog(db):
+    cid = blog_client(db, slug="rev", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    assert isinstance(wp_source().get(db, cid, "site"), WordPressChannel)
+    wpc.revoke(db, cid, None)
+    db.commit()
+    assert isinstance(wp_source().get(db, cid, "site"), BlogChannel)
+
+
+def test_needs_action_wordpress_is_not_replaced_by_blog(db):
+    """Подключение WordPress с непрошедшей проверкой (возможно временно): строки ждут, в блог молча не уходят."""
+    cid = blog_client(db, slug="na", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    row = db.scalar(select(WpCredential).where(WpCredential.client_id == cid))
+    row.status, row.reason = "needs_action", "network"
+    db.commit()
+    assert wp_source().get(db, cid, "site") is None
+    aid = new_article(db, cid)
+    rep = publisher(wp_source(), FakeClock(now())).run_once()
+    assert pub(db, aid).status == "pending" and pub(db, aid).target is None
+    assert rep.counts.get("no_adapter", 0) == 1
+
+
+def test_wordpress_bad_address_does_not_fall_to_blog(db):
+    cid = blog_client(db, slug="bad", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+
+    def boom(creds):
+        raise ValueError("адрес не годится")
+
+    assert wp_source(adapter_factory=boom).get(db, cid, "site") is None
+
+
+@pytest.mark.parametrize("kw", [{"verified": False}, {"enabled": False}])
+def test_blog_not_verified_or_disabled_gives_nothing(db, kw):
+    cid = blog_client(db, **kw)
+    assert live().get(db, cid, "site") is None
+
+
+def test_blog_with_site_mismatch_gives_nothing(db):
+    cid = blog_client(db)
+    db.scalar(select(Site).where(Site.client_id == cid)).url = "https://other.example"
+    db.commit()
+    assert live().get(db, cid, "site") is None
+
+
+def test_other_channels_get_nothing_with_blog(db):
+    cid = blog_client(db)
+    for channel in ("tg", "vk", "max", "dzen", "ok"):
+        assert live().get(db, cid, channel) is None
+
+
+def test_blog_of_other_client_is_never_given(db):
+    a = blog_client(db, slug="a", site="https://a.example", host="blog.a.example")
+    other = make_client(db, slug="other", site="https://o.example")
+    db.scalar(select(Site).where(Site.client_id == other)).engine = "tilda"
+    db.commit()
+    assert live().get(db, other, "site") is None
+    assert live().get(db, a, "site").target() == "blog:blog.a.example"
+
+
+def test_blog_name_does_not_reach_publisher_log(db, capsys):
+    """Решение 83: журнал службы без адресов клиентов (имени блога и клиента в выводе нет)."""
+    cid = blog_client(db)
+    new_article(db, cid)
+    publisher(live(), FakeClock(now())).run_once()
+    out = capsys.readouterr()
+    assert HOST not in out.out + out.err and "kuhni" not in out.out + out.err
+
+
+# ---------- публикация и карта ----------
+
+def run(db, cid, source=None, clock=None):
+    publisher(source or live(), clock or FakeClock(now())).run_once()
+
+
+def test_run_publishes_to_blog_and_map_has_it(db):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    p = pub(db, aid)
+    assert p.status == "published" and p.target == "blog:" + HOST and p.mode == "auto"
+    assert p.url == "https://%s/kak-vybrat/" % HOST and p.external_id == "kak-vybrat"
+    sha = db.get(Article, aid).content_sha256
+    assert blog_export_map(db, cid, HOST) == {"kak-vybrat": sha}
+    data, code = b.export(db, "kuhni")
+    assert code == 0 and data["approved"] == {"kak-vybrat": sha}
+
+
+def test_second_run_is_idempotent(db):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    first = pub(db, aid)
+    snap = (first.status, first.target, first.url, first.published_at, first.attempt_id, first.attempts, first.updated_at)
+    before = blog_export_map(db, cid, HOST)
+    run(db, cid)
+    run(db, cid)
+    second = pub(db, aid)
+    assert (second.status, second.target, second.url, second.published_at, second.attempt_id, second.attempts,
+            second.updated_at) == snap
+    assert blog_export_map(db, cid, HOST) == before
+    assert db.scalar(select(func.count()).select_from(Publication).where(Publication.article_id == aid)) == 1
+
+
+def test_map_has_only_the_blog_rows_not_wordpress_or_manual(db):
+    """Три статьи одного клиента: через WordPress, вручную (на поддомене), через блог. В карте только третья."""
+    cid = blog_client(db, engine="wordpress", site="https://client.example", host="blog.client.example")
+    user = make_user(db)
+    # 1) вышла через WordPress: строка с назначением wordpress:
+    wp_art = new_article(db, cid, slug="cherez-wp")
+    publisher(Source(site=FakeChannel(Platform(), target="wordpress:client.example")), FakeClock(now())).run_once()
+    assert pub(db, wp_art).status == "published" and pub(db, wp_art).target == "wordpress:client.example"
+    # 2) вручную: человек взял строку и отметил «вышло» с адресом на поддомене сайта
+    manual_art = new_article(db, cid, slug="vruchnuyu")
+    assert c.take_manual(db, cid, pub(db, manual_art).id, user_id=user, role="admin", now=T0)
+    db.commit()
+    assert c.mark_manual_published(db, cid, pub(db, manual_art).id, url="https://blog.client.example/vruchnuyu/",
+                                   user_id=user, role="admin", now=T0)
+    db.commit()
+    manual_row = pub(db, manual_art)
+    assert manual_row.status == "published" and manual_row.mode == "manual" and manual_row.target is None
+    # 3) блог: подключения WordPress нет, публикатор берет третью строку и пишет blog:
+    blog_art = new_article(db, cid, slug="cherez-blog")
+    publisher(live(), FakeClock(now())).run_once()
+    assert pub(db, blog_art).status == "published" and pub(db, blog_art).target == "blog:blog.client.example"
+    assert pub(db, manual_art).mode == "manual" and pub(db, wp_art).target == "wordpress:client.example"
+    assert blog_export_map(db, cid, "blog.client.example") == {"cherez-blog": db.get(Article, blog_art).content_sha256}
+    data, _ = b.export(db, "kuhni")
+    assert set(data["approved"]) == {"cherez-blog"}
+
+
+def test_map_ignores_hand_marked_row_even_with_blog_target(db):
+    """Защита в глубину: строка `manual` не попадает в карту, даже если у нее оказалось назначение блога."""
+    cid = blog_client(db)
+    user = make_user(db)
+    aid = new_article(db, cid)
+    assert c.take_manual(db, cid, pub(db, aid).id, user_id=user, role="admin", now=T0)
+    db.commit()
+    assert c.mark_manual_published(db, cid, pub(db, aid).id, url="https://%s/kak-vybrat/" % HOST, user_id=user,
+                                   role="admin", now=T0)
+    p = pub(db, aid)
+    p.target = blog_target(HOST)
+    db.commit()
+    assert blog_export_map(db, cid, HOST) == {}
+
+
+def test_map_filters_by_host_and_unpublished_and_unapproved(db):
+    cid = blog_client(db)
+    a1 = new_article(db, cid, slug="eta")
+    run(db, cid)
+    assert blog_export_map(db, cid, HOST) == {"eta": db.get(Article, a1).content_sha256}
+    assert blog_export_map(db, cid, "blog2.kuhni.ru") == {}          # другое имя
+    assert blog_export_map(db, cid, HOST.upper()) == blog_export_map(db, cid, HOST)  # регистр имени не важен
+    assert blog_export_map(db, cid, "") == {} and blog_export_map(db, cid, "  ") == {}
+    art = db.get(Article, a1)
+    art.approved_sha256 = None  # согласование снято: в карте нет
+    db.commit()
+    assert blog_export_map(db, cid, HOST) == {}
+
+
+def test_map_row_without_target_is_not_in_map(db):
+    """Строки, записанные до этого решения (назначения нет), в блог не попадают."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    p = pub(db, aid)
+    p.target = None
+    db.commit()
+    assert blog_export_map(db, cid, HOST) == {}
+
+
+def test_client_isolation_in_runs_and_maps(db):
+    a = blog_client(db, slug="a", site="https://a.example", host="blog.a.example")
+    bb = blog_client(db, slug="b", site="https://b.example", host="blog.b.example")
+    aa = new_article(db, a, slug="statya-a")
+    ab = new_article(db, bb, slug="statya-b")
+    run(db, a)
+    assert pub(db, aa).target == "blog:blog.a.example" and pub(db, ab).target == "blog:blog.b.example"
+    assert blog_export_map(db, a, "blog.a.example") == {"statya-a": db.get(Article, aa).content_sha256}
+    assert blog_export_map(db, bb, "blog.b.example") == {"statya-b": db.get(Article, ab).content_sha256}
+    # чужое имя на своем клиенте: пусто (клиент A не видит блог клиента B и наоборот)
+    assert blog_export_map(db, a, "blog.b.example") == {} and blog_export_map(db, bb, "blog.a.example") == {}
+    da, _ = b.export(db, "a")
+    db_, _ = b.export(db, "b")
+    assert set(da["approved"]) == {"statya-a"} and set(db_["approved"]) == {"statya-b"}
+
+
+def test_same_slug_in_two_clients_stays_separate(db):
+    a = blog_client(db, slug="a", site="https://a.example", host="blog.a.example")
+    bb = blog_client(db, slug="b", site="https://b.example", host="blog.b.example")
+    aa = new_article(db, a, slug="odinakovyj", body="A")
+    ab = new_article(db, bb, slug="odinakovyj", body="B")
+    run(db, a)
+    assert blog_export_map(db, a, "blog.a.example") == {"odinakovyj": db.get(Article, aa).content_sha256}
+    assert blog_export_map(db, bb, "blog.b.example") == {"odinakovyj": db.get(Article, ab).content_sha256}
+    assert db.get(Article, aa).content_sha256 != db.get(Article, ab).content_sha256
+
+
+# ---------- смена площадки и имени ----------
+
+def _unknown_on(db, cid, aid, target, clock):
+    """Строка с попыткой, исход которой неизвестен, у площадки `target` (поддельная площадка, ответ потерян)."""
+    plat = Platform(["timeout_after_accept"])
+    publisher(Source(site=FakeChannel(plat, target=target)), clock, Alerts()).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.target == target
+    return p
+
+
+def test_blog_rename_does_not_resend_unknown_row(db):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    clock, alerts = FakeClock(now()), Alerts()
+    _unknown_on(db, cid, aid, blog_target(HOST), clock)
+    row = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    row.host = "news.kuhni.ru"  # переименовали и подтвердили владение новым именем
+    db.commit()
+    clock.advance(minutes=11)
+    publisher(live(), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and p.last_reason == "target_changed_since_attempt"
+    assert blog_export_map(db, cid, "news.kuhni.ru") == {} and blog_export_map(db, cid, HOST) == {}
+    assert len(alerts) == 1
+
+
+def test_blog_rename_fails_pending_row_with_attempt(db):
+    cid = blog_client(db)
+    user = make_user(db)
+    aid = new_article(db, cid)
+    clock = FakeClock(now())
+    plat = Platform(["notsent"])
+    publisher(Source(site=FakeChannel(plat, target=blog_target(HOST))), clock).run_once()
+    assert pub(db, aid).status == "pending" and pub(db, aid).target == blog_target(HOST)
+    db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).host = "news.kuhni.ru"
+    db.commit()
+    clock.advance(hours=1)
+    publisher(live(), clock).run_once()
+    p = pub(db, aid)
+    assert p.status == "failed" and "target_changed" in p.last_reason and p.needs_human
+    assert blog_export_map(db, cid, "news.kuhni.ru") == {}
+    # повтор вручную подтверждает новое имя: тогда строка выходит в новый блог
+    c.retry_failed(db, cid, p.id, user_id=user, role="admin", now=clock())
+    db.commit()
+    publisher(live(), clock).run_once()
+    assert pub(db, aid).status == "published" and pub(db, aid).target == "blog:news.kuhni.ru"
+    assert blog_export_map(db, cid, "news.kuhni.ru") == {"kak-vybrat": db.get(Article, aid).content_sha256}
+
+
+def test_published_rows_do_not_follow_a_rename(db):
+    """Вышедшая под старым именем статья в новый блог молча не переезжает: решение человека (решение 117)."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    assert blog_export_map(db, cid, HOST) != {}
+    db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).host = "news.kuhni.ru"
+    db.commit()
+    run(db, cid)
+    assert pub(db, aid).target == "blog:" + HOST and pub(db, aid).status == "published"
+    assert blog_export_map(db, cid, "news.kuhni.ru") == {}
+
+
+def test_wordpress_to_blog_does_not_resend_unknown_row(db):
+    cid = blog_client(db, engine="tilda")  # клиент ушел с WordPress: движок сменили, остался блог
+    aid = new_article(db, cid)
+    clock, alerts = FakeClock(now()), Alerts()
+    _unknown_on(db, cid, aid, "wordpress:kuhni.ru", clock)
+    clock.advance(minutes=11)
+    publisher(live(), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and p.last_reason == "target_changed_since_attempt"
+    assert blog_export_map(db, cid, HOST) == {}
+
+
+def test_blog_to_wordpress_does_not_resend_unknown_row(db):
+    cid = blog_client(db, slug="wp", site="https://client.example", host="blog.client.example", engine="wordpress")
+    aid = new_article(db, cid)
+    clock, alerts = FakeClock(now()), Alerts()
+    _unknown_on(db, cid, aid, blog_target("blog.client.example"), clock)
+    connect(db, cid, site_url="https://client.example")  # клиент подключил WordPress: побеждает он
+    fake = wp_fake()
+
+    def factory(creds):
+        return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(fake), resolver=resolve_public)
+
+    clock.advance(minutes=11)
+    publisher(LiveSource(SECRET, adapter_factory=factory), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and p.last_reason == "target_changed_since_attempt"
+    assert fake.posts == [] and fake.requests == []  # в WordPress ничего не ушло, сверки там тоже не было
+
+
+def test_plain_host_target_is_not_blog_target():
+    """Назначение блога не совпадает ни с голым хостом (прежний вид), ни с WordPress того же адреса."""
+    assert blog_target("Blog.Kuhni.ru ") == "blog:blog.kuhni.ru"
+    assert blog_target(HOST) != HOST and blog_target(HOST) != "wordpress:" + HOST
+
+
+def test_longest_blog_host_fits_the_target_field_without_hash(db):
+    """Имя блога не длиннее 240 знаков (blog.normalize_host), `blog:` плюс имя не больше 245: в поле (255) влезает без
+    хеша; и публикатор, и карта идут через fit_target, расхождения нет."""
+    host = ("a" * 60 + ".") * 3 + "c" * 45 + ".kuhni.ru"
+    assert len(host) <= 240
+    cid = blog_client(db, host=host)
+    aid = new_article(db, cid)
+    run(db, cid)
+    p = pub(db, aid)
+    assert p.status == "published" and p.target == "blog:" + host and len(p.target) <= 255
+    assert blog_export_map(db, cid, host) == {"kak-vybrat": db.get(Article, aid).content_sha256}
+    assert blog_export_map(db, cid, host[:-1] + "x") == {}

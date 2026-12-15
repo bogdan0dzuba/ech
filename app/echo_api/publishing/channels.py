@@ -9,7 +9,8 @@
   (таблица publication вместо PublicationStore), текст варианта с подставленной ссылкой собирает публикатор,
   прослойка проверяет пределы и ссылку статьи с токеном и шлет ровно этот текст. unknown решает человек.
 - BlogChannel: блог на поддомене (#105, решение 43) раздает Echo AI сам. «Опубликовать» значит включить согласованную
-  версию в выгрузку блога (blog_export_map в publisher.py); запись файлов и проверку адреса делает доставка.
+  версию в выгрузку блога (blog_export_map в publisher.py); запись файлов и проверку адреса делает доставка. Строка
+  получает назначение `blog:хост` (blog_target), по нему выгрузка отличает блог от WordPress и ручных отметок (решение 117).
 """
 import re
 import sys
@@ -36,6 +37,13 @@ def wordpress_target(site_url: str) -> str:
     завершающего слеша. Единственное место формулы: ее же применяет безопасная правка сайта (решение 109)."""
     parts = urlsplit(site_url)
     return "wordpress:" + (parts.hostname or "").lower() + parts.path.rstrip("/")
+
+
+def blog_target(host: str) -> str:
+    """`blog:хост` блога на поддомене (решение 117): платформа входит в идентичность, как у `wordpress:` (решение 92), поэтому
+    голое имя хоста не совпадет ни с чьей другой площадкой. Единственное место формулы: ее же применяет выгрузка блога
+    (`blog_export_map`), чтобы в карту попали только строки этого блога. Хост в нижнем регистре, без схемы и пути."""
+    return "blog:" + host.strip().lower()
 
 
 class WordPressChannel:
@@ -312,7 +320,8 @@ class BlogChannel:
         self._host = host
 
     def target(self) -> str:
-        return self._host
+        """`blog:хост` (решение 117): смена имени блога у строки с попыткой дает `target_changed...`, а не молчаливую отправку."""
+        return blog_target(self._host)
 
     def ready(self) -> str:
         return ""

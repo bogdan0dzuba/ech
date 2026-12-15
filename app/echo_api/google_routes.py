@@ -111,7 +111,9 @@ def _part(fn, token, convert):
 def _skipped(service):
     """Права на сервис нет. not_offered: настройка сервера его не предлагает (ECHO_GOOGLE_SCOPES), кабинет не зовет
     переподключаться; not_granted: предлагали, клиент не дал (Issue #354)."""
-    return {"status": "not_granted" if service in (g.offered() or ()) else "not_offered", "items": []}
+    offered = g.offered()
+    # настройка недопустима (ошибка оператора): «не предлагается» не утверждаем, остается прежнее not_granted
+    return {"status": "not_offered" if offered is not None and service not in offered else "not_granted", "items": []}
 
 
 def _rejected(*parts):

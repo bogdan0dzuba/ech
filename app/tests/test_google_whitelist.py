@@ -104,6 +104,12 @@ def test_no_write_http_methods_in_google_code():
             if node.value.upper() in FORBIDDEN_METHODS:
                 bad.append((path.name, node.lineno, node.value))
         for node in ast.walk(tree):
+            for kw in (node.keywords if isinstance(node, ast.Call) else []):
+                # method=method в _http пропускаем: значения приходят из вызовов request, их литералы проверены отдельно
+                literal = isinstance(kw.value, ast.Constant) and kw.value.value in {"GET", "POST"}
+                if kw.arg == "method" and not (literal or (isinstance(kw.value, ast.Name) and kw.value.id == "method")):
+                    bad.append((path.name, node.lineno, "method= не литерал GET или POST"))
+        for node in ast.walk(tree):
             is_name = isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
             if is_name and node.attr in {"delete", "put", "patch"} and node.value.id in {"requests", "httpx", "client"}:
                 bad.append((path.name, node.lineno, node.attr))

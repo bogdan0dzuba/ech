@@ -75,7 +75,10 @@ export interface Me {
    * которого здесь нет.
    */
   google_offered?: GoogleService[];
-  /** Возможности по фактически выданным правам подключения Google (не по настройке сервера). Нет подключения: все false. */
+  /**
+   * Возможности по фактически выданным правам подключения Google (не по настройке сервера). Это «право выдано», а не
+   * «работает»: работоспособность подключения показывает его status в connections. Нет подключения: все false.
+   */
   google_capabilities?: GoogleCapabilities;
 }
 export type GoogleService = "gsc" | "ga4";

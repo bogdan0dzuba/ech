@@ -238,6 +238,15 @@ def test_discover_ga4_not_granted_when_offered_but_declined(genv, web, db, gw, g
     assert body["analytics"] == {"status": "not_granted", "items": []}
 
 
+def test_discover_invalid_setting_keeps_not_granted(genv, web, db, gw, ggw, gapi, monkeypatch):
+    sign_in(web)
+    ggw.scope = g.GSC_SCOPE
+    connect(web)
+    monkeypatch.setenv(ENV, "gsc;ga4")  # ошибка оператора после подключения: не говорим «не предлагается»
+    body = web.post("/api/connections/google/discover", headers=H).json()
+    assert body["analytics"] == {"status": "not_granted", "items": []}
+
+
 def test_discover_not_offered_both_when_setting_changes_from_ga4_only(genv, web, db, gw, ggw, gapi, monkeypatch):
     monkeypatch.setenv(ENV, "ga4")
     sign_in(web)

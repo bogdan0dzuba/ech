@@ -39,6 +39,18 @@ describe("вышедшие материалы", () => {
     expect(document.body.textContent).not.toMatch(/позици(я|и) [0-9]|трафик: [0-9]|клик/i);
   });
 
+  it("блог на поддомене: честная подпись про выкладку, у обычной строки ее нет", async () => {
+    show({
+      site_host: "v.example",
+      items: [
+        { article_id: "b1", title: "Статья в блоге", channel: "site", manual: false, published_at: "2026-12-10T09:00:00Z", url: "https://blog.v.example/stat/", host: "blog.v.example", withdrawn: false, blog: true },
+        { article_id: "b2", title: "Статья на сайте", channel: "site", manual: false, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/stat/", host: "v.example", withdrawn: false },
+      ],
+    });
+    expect(await screen.findByText("Статья в блоге")).toBeTruthy();
+    expect(screen.getAllByText(/Страница откроется после ближайшего обновления блога, обычно в течение часа/)).toHaveLength(1);
+  });
+
   it("ошибка загрузки показана, список не выдуман", async () => {
     show(new Error("boom"));
     expect(await screen.findByText("Не удалось загрузить список")).toBeTruthy();

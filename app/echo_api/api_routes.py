@@ -377,11 +377,13 @@ def put_site(
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
     stored = _site(db, cur.client.id)
+    snapshot = None if stored is None else (stored.url, stored.metrika_counter_id)  # по нему считается сверка
     counter_changed = counter is not None and (stored is None or stored.metrika_counter_id != counter)
     # смена домена сайта с тем же сохраненным счетчиком: счетчик относился к прежнему сайту (кабинет шлет сохраненный
-    # счетчик при каждом сохранении), поэтому он сверяется заново; «в другом проекте» проверяется только у нового номера
+    # счетчик при каждом сохранении), поэтому он сверяется заново, как новый
     site_moved = stored is not None and host_of(stored.url) != host_of(url)
-    if counter_changed or (counter is not None and site_moved):
+    verified = counter is not None and (counter_changed or site_moved)
+    if verified:
         _verify_counter(db, cur, gateway, api, counter, url)  # до блокировок: вызов Яндекса не держит строки в базе
     # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
@@ -389,13 +391,21 @@ def put_site(
     if projects.site_taken(db, cur.user, url, cur.client.id):
         db.rollback()
         raise HTTPException(409, "project_exists")
-    if counter_changed and str(counter) in resource_match.other_projects(db, cur.user, cur.client.id)["metrika"]:
-        db.rollback()
-        raise HTTPException(409, "resource_in_other_project")  # под блокировкой человека: два проекта не обгонят
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )
+    # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
+    # если за время ожидания блокировки его изменили (адрес или счетчик); явная смена или снятие счетчика пишет как есть
+    keeps = counter is not None and snapshot is not None and counter == snapshot[1]  # без счетчика беречь нечего
+    if (verified or keeps) and snapshot != (None if site is None else (site.url, site.metrika_counter_id)):
+        db.rollback()
+        raise HTTPException(409, "site_changed")  # сверка и снимок устарели (как в put_site_google)
+    if verified:
+        # под блокировкой человека: два проекта не обгонят друг друга
+        if str(counter) in resource_match.other_projects(db, cur.user, cur.client.id)["metrika"]:
+            db.rollback()
+            raise HTTPException(409, "resource_in_other_project")
     if site is None:
         site = Site(client_id=cur.client.id, url=url)
         db.add(site)

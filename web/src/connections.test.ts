@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
 import { firstOpenService, parseSkipped, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
-import { GA4_SCOPE, GSC_SCOPE } from "./google";
+import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
 const ya = (status: Connection["status"] = "connected"): Connection => ({ provider: "yandex", status, scopes: [], updated_at: null });
@@ -133,12 +133,12 @@ describe("состояния сервисов на экране «Подключ
     expect(gv(me({ site: site(), connections: [g({ status: "error" })] })).state).toBe("error");
     // подключенный раньше Google виден и без google_available: его надо уметь отключить
     expect(gv(me({ site: site(), google_available: false, connections: [g()] })).state).toBe("in_progress");
-    // карточка говорит, где числа видны, и не обещает позиции и трафик
+    // строка короткая; обещания про «Здоровье сайта» и позиции живут внутри шага Google (GOOGLE_NOW)
     const about = serviceViews(me({ site: site(), google_available: true }), none).find((v) => v.id === "google")!.about;
-    expect(about).toContain("выводятся в «Здоровье сайта»");
-    expect(about).toContain("не обещаем");
-    expect(about).not.toContain("пока не выводятся");
     expect(about).toContain("раз в сутки");
+    expect(about).not.toMatch(/позици|трафик.*обещ|гарант/i);
+    expect(GOOGLE_NOW).toContain("выводятся в «Здоровье сайта»");
+    expect(GOOGLE_NOW).toContain("не обещаем");
     // выбран только Search Console, GA4 выдан и предлагается: подключено, но видно, что ресурс не выбран
     const gscNoGa = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g()] }));
     expect(gscNoGa.state).toBe("connected");

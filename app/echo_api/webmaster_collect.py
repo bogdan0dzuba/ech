@@ -18,7 +18,7 @@
   общий для клиента сбой (429, отвергнутый токен) останавливает остальные вызовы клиента, прежние числа остаются;
 - нет данных = нет записи: пустой ответ Яндекса ничего не пишет, ноль вместо «нет данных» не ставится;
 - ответ 429: срок из Retry-After или тела хранится в wm_sync.retry_after_at, до него клиента не трогаем;
-- у клиента свой предел времени (collect_budget, Issue #523, решение 120): новое чтение карты, страница выборки
+- у клиента свой предел времени (collect_budget, Issue #523, решение 124): новое чтение карты, страница выборки
   адресов и следующий источник не начинаются после срока; источник записывает сбой `timeout` (прежние числа остаются);
 - токены только из connection этого клиента (connections.access), в журналы и базу не попадают; журнал клиента
   (audit_log, роль system) получает запись об отправке карты и о появлении статей не в поиске.
@@ -90,7 +90,7 @@ class ClientRun:
 
     def __init__(self, factory, gateway, api, fetch, client_id, host_id, site_url, clock, counts, force, budget=None):
         self.factory, self.gateway, self.api, self.fetch = factory, gateway, api, fetch
-        self.budget = budget or Budget(CLIENT_LIMIT)  # предел времени клиента (Issue #523, решение 120)
+        self.budget = budget or Budget(CLIENT_LIMIT)  # предел времени клиента (Issue #523, решение 124)
         self.client_id, self.host_id, self.site_url = client_id, host_id, site_url
         self.clock, self.counts, self.force = clock, counts, force
         self.subject = sh.norm_subject(host_id)

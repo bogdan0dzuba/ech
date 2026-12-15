@@ -27,7 +27,7 @@ from echo_api.audit_crawl import iter_locs
 from echo_api.models import WmSync, now
 from echo_api.site_probe import ProbeError
 
-# одна попытка отправки на клиента не чаще раза в 22 часа (решение 120): суточный запуск идет с разбросом
+# одна попытка отправки на клиента не чаще раза в 22 часа (решение 124): суточный запуск идет с разбросом
 # RandomizedDelaySec 15 минут, и предел в 24 часа переносил бы отправку на следующие сутки, если запуск пришел раньше
 SUBMIT_INTERVAL = timedelta(hours=22)
 MAX_CHILDREN = 10  # вложенных карт индекса за чтение

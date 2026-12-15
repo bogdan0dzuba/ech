@@ -1,6 +1,6 @@
 """Суточный запуск сборщиков Яндекса из token_health (Issue #35, #36, решение 118): Метрика и Вебмастер после
 проверки токенов и сбора Google, каждый под своим try, в общем сроке METRICS_DEADLINE (срок делится между сборщиками
-поровну, порядок сдвигается по дням: решение 120). Яндекс не вызывается."""
+поровну, порядок сдвигается по дням: решение 124). Яндекс не вызывается."""
 import contextlib
 import types
 from collections import Counter
@@ -140,7 +140,7 @@ def test_webmaster_run_stops_taking_clients_after_deadline(monkeypatch):
     assert seen == ["c1", "c2"] and counts["clients"] == 2 and not webmaster_collect.failed(counts)
 
 
-# ---- Issue #523: оповещения о пределе времени и обрыве службы (решение 120) ----------------------------------------
+# ---- Issue #523: оповещения о пределе времени и обрыве службы (решение 124) ----------------------------------------
 
 
 def test_client_timeouts_are_reported_by_number_without_client_names(monkeypatch):

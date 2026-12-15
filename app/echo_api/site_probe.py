@@ -566,6 +566,51 @@ def find_counters(text, truncated=False):
     return result
 
 
+# GA4 (Issue #338): идентификатор потока G-... в коде gtag. Старые UA- не ищем: Universal Analytics закрыт.
+_GA4_PATTERNS = (
+    re.compile(r'(?i:googletagmanager\.com/gtag/js\?id(?:=|&#61;|&#x3d;))(G-[A-Z0-9]{4,20})\b'),
+    re.compile(r'\bgtag\s*\(\s*["\']config["\']\s*,\s*["\'](G-[A-Z0-9]{4,20})["\']'),
+)
+# общий тег Google (GT-...), тег Рекламы (AW-...) или любой gtag.js без G-: поток GA4 может быть настроен внутри
+_GOOGLE_TAG = re.compile(r'(?i:googletagmanager\.com/gtag/js)|\bgtag\s*\(\s*["\']config["\']\s*,\s*["\'](?:GT|AW|DC)-')
+MAX_GA4 = 5
+
+
+def find_ga4(text, truncated=False):
+    """Потоки GA4 в коде главной. status как у find_counters: found, not_determined (тег-менеджер или страница
+    прочитана не полностью), not_found_in_html (в коде главной нет, внешние скрипты не проверялись)."""
+    ids = []
+    for pattern in _GA4_PATTERNS:
+        for match in pattern.finditer(text):
+            if match.group(1) not in ids and len(ids) < MAX_GA4:
+                ids.append(match.group(1))
+    if ids:
+        return {'status': 'found', 'ids': ids}
+    low = text.lower()
+    if any(needle in low for needle, label in _TAG_MANAGERS if label == 'Google Tag Manager'):
+        return {'status': 'not_determined', 'ids': [], 'reason': 'Поток может быть внутри Google Tag Manager'}
+    if _GOOGLE_TAG.search(text):
+        return {'status': 'not_determined', 'ids': [], 'reason': 'Поток может быть настроен внутри тега Google'}
+    if truncated:
+        return {'status': 'not_determined', 'ids': [], 'reason': 'Страница прочитана не полностью'}
+    return {'status': 'not_found_in_html', 'ids': [],
+            'reason': 'В коде главной не найден; загрузка из внешних скриптов не проверялась'}
+
+
+def find_verification(meta, truncated=False):
+    """Есть ли на главной метатеги подтверждения прав Google и Яндекса. Только факт наличия: код подтверждения
+    не сохраняем (он публичный, но нам не нужен). Метатег не доказывает, что права подтверждены у этого аккаунта.
+    Страница прочитана не полностью: None (нет данных), отсутствие тега не утверждаем."""
+    names = {name for name, _ in meta.metas}
+    found = {'google': 'google-site-verification' in names, 'yandex': 'yandex-verification' in names}
+    if truncated:
+        # ненайденный тег на обрезанной странице: нет данных (None), а не «нет»
+        found = {key: (True if value else None) for key, value in found.items()}
+        if not any(found.values()):
+            return None
+    return found
+
+
 def _is_noindex(value):
     tokens = re.split(r'[\s,:]+', value.lower())
     return 'noindex' in tokens or 'none' in tokens
@@ -703,6 +748,8 @@ def _probe(url, result, fetcher):
             wp_json = _wp_json(fetcher, origin)
         result['engine'] = detect_engine(text, page.headers, meta, wp_json)
         result['metrika'] = find_counters(text, page.truncated)
+        result['ga4'] = find_ga4(text, page.truncated)
+        result['verification'] = find_verification(meta, page.truncated)
         reasons = find_noindex(page.headers, meta)
         result['noindex'] = {'status': 'ok', 'noindex': bool(reasons), 'reasons': reasons}
     result['https'] = _https(fetcher, page)

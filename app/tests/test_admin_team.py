@@ -930,7 +930,7 @@ def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, mo
     assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
                     headers=H).status_code == 200
     age(db, 11)
-    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200  # отключить можно в окне 12 часов
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200  # отключение в окне 12 часов
     r = boss.post(f"/api/admin/admins/{oid}/enable", headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert user(db, "olga").disabled_at is not None and "admin.enable" not in actions(db)

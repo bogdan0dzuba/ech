@@ -824,7 +824,36 @@ function probeFor(url: string): SiteProbe {
   if (host === "nocounter.example") return ok("tilda", { status: "not_in_html", ids: [] }); // на сайте счетчика нет
   if (host === "unknown.example") return ok("unknown", { status: "not_in_html", ids: [] }); // движок не определился
   if (host === "tagmanager.example") return ok("bitrix", { status: "not_determined", ids: [] }); // счетчик может быть в тег-менеджере
+  // «Что мы нашли» (#496, #498): домен и блог в пробе. Хосты ниже показывают случаи экрана; у остальных демо-хостов этих полей нет (старая проба).
+  const dns = foundDemo(host);
+  if (dns) return { ...ok("tilda", { status: "found", ids: ["10000001"] }), ga4: { status: "not_in_html", ids: [] }, verification: { google: false, yandex: true }, ...dns };
   return { ...base, status: "no_data", reason: "Сайт не отвечает или закрыт проверкой от ботов", engine: null, counters: { status: "no_data", ids: [] } };
+}
+
+/** Демо домена и блога для экрана «Что мы нашли». Боевой сервер отвечает такой же формой (ProbeDomain, ProbeBlog). */
+function foundDemo(host: string): Pick<SiteProbe, "domain" | "blog"> | null {
+  const d = (provider: NonNullable<SiteProbe["domain"]>["provider"], zone: string | null, extra: Partial<NonNullable<SiteProbe["domain"]>> = {}): NonNullable<SiteProbe["domain"]> => ({
+    provider, ns: [], zone, legacy: false, reason: null, domain_connect: { status: "not_found", value: null }, ...extra,
+  });
+  const none = { status: "none", url: null, via: null } as const;
+  switch (host) {
+    case "beget.example":
+      return { domain: d("beget", "beget.example"), blog: none };
+    case "cloudflare.example":
+      return { domain: d("cloudflare", "cloudflare.example"), blog: { status: "found", url: "https://cloudflare.example/blog/", via: "link" } };
+    case "timeweb.example":
+      return { domain: d("timeweb", "timeweb.example"), blog: none };
+    case "selectel.example":
+      return { domain: d("selectel", "selectel.example", { legacy: true }), blog: none };
+    case "dnsunknown.example":
+      return { domain: d("unknown", "dnsunknown.example", { ns: ["ns1.neizvestno.example"] }), blog: none };
+    case "dnsnodata.example":
+      return { domain: d("no_data", null, { reason: "dns_unavailable" }), blog: { status: "no_data", url: null, via: null } };
+    case "client.tilda.ws":
+      return { domain: d("cloudflare", "tilda.ws"), blog: none };
+    default:
+      return null;
+  }
 }
 
 const DEMO_TODAY = "2026-12-11";

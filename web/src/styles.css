@@ -490,3 +490,22 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 /* Другие ресурсы аккаунта (Issue #494): показаны только по ссылке, не выбираются. */
 .pick-static { padding: 12px 16px; border: 1.5px dashed var(--line); border-radius: var(--r); color: var(--muted); overflow-wrap: anywhere; }
 .pick-static b { color: var(--fg); }
+
+/* «Что мы нашли» (Issue #496, #498): строки с меткой статуса словами; на узком экране метка над текстом */
+.found { border: 1px solid var(--line); border-radius: var(--r); padding: 16px; background: var(--surface); display: grid; gap: 12px; }
+.found-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.found-row { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr) 150px; gap: 4px 16px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
+.found-row:first-child { border-top: 0; }
+.found-row .found-title { font-weight: 600; font-size: 14px; }
+.found-row .found-text { font-size: 13px; overflow-wrap: anywhere; }
+.found-row .found-warn { grid-column: 2 / -1; font-size: 13px; color: var(--warn); font-weight: 600; }
+.found-row .badge { justify-self: end; }
+.found-toggle { white-space: normal; height: auto; min-height: 32px; padding-top: 6px; padding-bottom: 6px; text-align: left; max-width: 100%; }
+.copy-btn { margin-left: 6px; }
+@media (max-width: 640px) {
+  .found-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .found-row .found-text { grid-column: 1 / -1; }
+  .found-row .found-warn { grid-column: 1 / -1; }
+  .found-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .found-row .badge { grid-row: 1; grid-column: 2; }
+}

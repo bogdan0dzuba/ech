@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.models import Connection, Site, SiteMetric, now
+from echo_api.models import ArticleResult, Connection, Site, SiteMetric, now
 
 PROVIDER = "yandex"
 GOOGLE = "google"
@@ -274,6 +274,9 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(
         delete(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source.in_(GOOGLE_METRIC_SOURCES))
     )
+    # числа Google по вышедшим статьям (Issue #453): тоже данные Google клиента, строки Яндекса (индексация) остаются
+    db.execute(delete(ArticleResult).where(ArticleResult.client_id == client_id,
+                                           ArticleResult.source == "google_search"))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
 
 

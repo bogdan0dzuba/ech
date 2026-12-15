@@ -14,6 +14,7 @@ from echo_api import (
     admin_routes,
     admin_strategy_routes,
     api_routes,
+    article_results_routes,
     articles_routes,
     audit_cabinet_routes,
     audit_routes,
@@ -117,6 +118,7 @@ app.include_router(google_routes.router)  # Search Console и GA4 клиента
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(manual_routes.router)  # ручная публикация и вышедшие материалы (Issue #317)
+app.include_router(article_results_routes.router)  # результаты по вышедшим статьям (Issue #453)
 app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)

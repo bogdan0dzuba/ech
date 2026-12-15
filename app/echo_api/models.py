@@ -1,13 +1,15 @@
 """Таблицы входа и клиентов (миграция 0002). Клиентские таблицы обязаны иметь client_id NOT NULL."""
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -1230,3 +1232,47 @@ class AuditHit(Base):
     kind: Mapped[str] = mapped_column(String(12))
     subject: Mapped[str] = mapped_column(String(64))
     at: Mapped[datetime] = _ts(default=now)
+
+
+class ArticleResult(Base):
+    """Результаты по вышедшей статье (Issue #453, решение 123, миграция 0045): строка на публикацию, источник, отрезок.
+
+    source google_search: показы, клики, CTR (доля), средняя позиция страницы из Search Console за отрезок
+    after7/after28 (первые 7 и 28 дней с даты выхода) или before7/before28 (такие же отрезки до выхода); отрезок
+    записывается один раз, когда он весь закончился и данные окончательные (3 дня задержки), и больше не меняется.
+    source yandex_index: отрезок index, состояние страницы в поиске Яндекса (state) на дату проверки; строка
+    обновляется каждым прогоном Вебмастера. status no_rows: источник ответил без строк (нет данных, не ноль).
+    Пишет только сборщик (echo_api.article_results); токенов и ответов поставщиков здесь нет."""
+
+    __tablename__ = "article_result"
+    __table_args__ = (
+        CheckConstraint("source IN ('google_search', 'yandex_index')", name="ck_article_result_source"),
+        CheckConstraint("span IN ('after7', 'after28', 'before7', 'before28', 'index')", name="ck_article_result_span"),
+        CheckConstraint("status IN ('ok', 'no_rows', 'error')", name="ck_article_result_status"),
+        CheckConstraint("(status = 'error') = (error IS NOT NULL)", name="ck_article_result_error"),
+        CheckConstraint("(source = 'yandex_index') = (span = 'index')", name="ck_article_result_span_source"),
+        CheckConstraint("status <> 'ok' OR source <> 'google_search' OR (impressions IS NOT NULL"
+                        " AND clicks IS NOT NULL)", name="ck_article_result_google_ok"),
+        CheckConstraint("status <> 'ok' OR source <> 'yandex_index' OR state IN ('in_search', 'not_in_search')",
+                        name="ck_article_result_index_ok"),
+        CheckConstraint("status = 'ok' OR (impressions IS NULL AND clicks IS NULL AND ctr IS NULL"
+                        " AND position IS NULL AND state IS NULL)", name="ck_article_result_empty"),
+        Index("ix_article_result_client", "client_id"),
+    )
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    span: Mapped[str] = mapped_column(String(8), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    subject: Mapped[str] = mapped_column(String(300))  # сайт Search Console или Вебмастера, откуда числа
+    status: Mapped[str] = mapped_column(String(8))
+    impressions: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    ctr: Mapped[float | None] = mapped_column(Float, nullable=True)  # доля 0..1, как отдает Search Console
+    position: Mapped[float | None] = mapped_column(Float, nullable=True)
+    state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    fetched_at: Mapped[datetime] = _ts(default=now)
+    attempted_at: Mapped[datetime] = _ts(default=now)
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)

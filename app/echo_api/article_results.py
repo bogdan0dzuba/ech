@@ -1,0 +1,398 @@
+"""Результаты по вышедшей статье: индексация, показы и клики до и после выхода (Issue #453, решение 123, B5.25).
+
+Что собирается и откуда:
+- Google Search Console (по выбранному клиентом сайту): показы, клики, CTR и средняя позиция страницы статьи за отрезки
+  after7 и after28 (первые 7 и 28 дней, считая день выхода) и before7 и before28 (такие же отрезки до выхода). Каждый
+  отрезок читается один раз, когда он весь закончился и данные окончательные (конец отрезка не позже «сегодня минус 3
+  дня», как у суммарных чисел сайта), и больше не меняется. Нет строк = «нет данных», ноль не пишется. Страница, которой
+  до выхода не было, до выхода строк не имеет: это «нет данных», а не ноль показов.
+- Яндекс Вебмастер: состояние страницы в поиске (в поиске или не найдена) на дату проверки. Яндекс не отдает показы по
+  странице через разрешенные нам методы: показов и кликов Яндекса по статье здесь нет, и экран так и говорит.
+- В поиске ли страница в Google, мы не проверяем отдельным вызовом: есть показы страницы = она в поиске; нет показов не
+  значит «нет в поиске».
+
+Правила (AGENTS.md «Отчеты клиентам», «Честность»):
+- у каждого числа источник, отрезок дат и дата получения; нет подключения, нет данных или прошло меньше 14 дней со дня
+  выхода: «нет данных» или «рано судить», не ноль и не вывод (build_view отдает экрану это решение, не числа);
+- эффект статье не приписывается: контрольной группы нет, это наблюдение; в ответе нет слов «причина» и «эффект»;
+- Яндекс и Google не складываются: отдельные источники и отдельные строки;
+- токены берутся тем же путем, что у сборщика чисел сайта (connections.access и refresh), числа Google пишутся под
+  блокировкой строки подключения (google_metrics.guard): после «Отключить Google» (Issue #502) они не появляются, а
+  уже собранные стираются (connections.erase_google_data); сбой одной страницы не отменяет остальные, прежние числа
+  остаются; в базу идут только числа и закрытые коды сбоя, без текстов ответов и токенов;
+- клиенты изолированы по client_id в каждом запросе; чужая публикация не читается и не пишется.
+Запускается из token_health.main после сбора чисел сайта (тот же суточный таймер) и отдельно: `python -m
+echo_api.article_results`. Выбор данных Яндекса делает сборщик Вебмастера (record_index)."""
+import logging
+import sys
+import time
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from echo_api import connections as conns
+from echo_api import crypto
+from echo_api import google_api as ga
+from echo_api import google_metrics as gm
+from echo_api import google_oauth as go
+from echo_api import yandex_oauth as y
+from echo_api.models import Article, ArticleResult, Connection, Publication, Site, now
+
+log = logging.getLogger("echo_api.article_results")
+
+LOCK_KEY = 453_000_453  # pg_advisory_lock: один сбор за раз
+RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальные клиенты в следующий суточный прогон
+LAG_DAYS = 3  # данные Search Console окончательные не сразу (как у суммарных чисел сайта, google_metrics)
+MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
+MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
+MAX_PAGES = 100  # статей клиента за прогон (новые первыми)
+MAX_CALLS = 40  # вызовов Search Console на клиента за прогон
+SOURCE_GOOGLE = "google_search"
+SOURCE_INDEX = "yandex_index"
+SPAN_ORDER = ("after7", "before7", "after28", "before28")
+# сбой, общий для клиента: остальные страницы клиента в этот прогон не читаем
+CLIENT_WIDE = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing", "app_unavailable",
+                         "unavailable"})
+ORIGIN = {SOURCE_GOOGLE: "Google Search Console", SOURCE_INDEX: "Яндекс Вебмастер"}
+
+
+def spans(published: date) -> dict[str, tuple[date, date]]:
+    """Отрезки дат статьи (оба края включены): after7, after28 с дня выхода, before7, before28 до дня выхода."""
+    day = timedelta(days=1)
+    return {
+        "after7": (published, published + 6 * day),
+        "after28": (published, published + 27 * day),
+        "before7": (published - 7 * day, published - day),
+        "before28": (published - 28 * day, published - day),
+    }
+
+
+def ready_on(end: date) -> date:
+    """С какого дня отрезок можно читать: все его дни прошли, и данные окончательные."""
+    return end + timedelta(days=LAG_DAYS + 1)
+
+
+def _published_day(value: datetime) -> date:
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(UTC).date()
+
+
+def site_pages(db: Session, client_id, limit: int = MAX_PAGES):
+    """Вышедшие на сайт клиента статьи с адресом и датой выхода, не снятые: [(id публикации, адрес, дата выхода)].
+    Новые первыми. Только этот клиент."""
+    rows = db.execute(
+        select(Publication.id, Publication.url, Publication.published_at)
+        .join(Article, Article.id == Publication.article_id)
+        .where(Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published",
+               Publication.url.is_not(None), Publication.published_at.is_not(None), Article.withdrawn_at.is_(None))
+        .order_by(Publication.published_at.desc(), Publication.id).limit(limit)
+    ).all()
+    return [(pid, url, _published_day(at)) for pid, url, at in rows]
+
+
+# ---------- Яндекс: состояние страницы в поиске (вызывает сборщик Вебмастера) ----------
+
+def record_index(db: Session, client_id, subject: str, host: str, present: set, key_of, attempted_at: datetime) -> int:
+    """Записать состояние статей клиента в поиске Яндекса по полной выборке Вебмастера. present: ключи адресов в
+    поиске (key_of(url) того же вида), host: имя сайта Вебмастера (статьи другого имени не относятся). Вызывать только
+    при полной выборке: неполная отсутствие адреса не доказывает. Фиксирует транзакцию. Возвращает число строк."""
+    written = 0
+    for pid, url, _day in site_pages(db, client_id):
+        if not host or ga.host_of(url) != host:
+            continue
+        state = "in_search" if key_of(url) in present else "not_in_search"
+        row = db.get(ArticleResult, (pid, SOURCE_INDEX, "index"))
+        if row is None:
+            row = ArticleResult(publication_id=pid, source=SOURCE_INDEX, span="index", client_id=client_id)
+            db.add(row)
+        if row.attempted_at is not None and row.attempted_at > attempted_at:
+            continue  # в базе прогон новее (два сборщика не должны возвращать старое состояние)
+        row.subject, row.status, row.state, row.error = subject[:300], "ok", state, None
+        row.fetched_at = row.attempted_at = attempted_at
+        written += 1
+    db.commit()
+    return written
+
+
+# ---------- Google: числа страницы по отрезкам ----------
+
+def _plan(db: Session, client_id):
+    """(id подключения, сайт Search Console, [(публикация, адрес, дата выхода)], уже собранное) или None."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    conn = conns.get(db, client_id, provider=conns.GOOGLE)
+    if site is None or conn is None or conn.status != "active" or not site.gsc_site_url:
+        return None
+    if go.GSC_SCOPE not in go.granted_set(conn.scopes):
+        return None
+    pages = [p for p in site_pages(db, client_id) if ga.gsc_matches(site.gsc_site_url, p[1])]
+    if not pages:
+        return None
+    done = {(r.publication_id, r.span): (r.subject, r.status, r.attempted_at)
+            for r in db.scalars(select(ArticleResult).where(ArticleResult.client_id == client_id,
+                                                            ArticleResult.source == SOURCE_GOOGLE))}
+    return conn.id, site.gsc_site_url, pages, done
+
+
+def _todo(pages, done, subject: str, today: date, at: datetime) -> list:
+    """Отрезки, которые пора читать: закончились, окончательны и еще не собраны для этого сайта Search Console."""
+    out = []
+    for pid, url, day in pages:
+        win = spans(day)
+        for span in SPAN_ORDER:
+            start, end = win[span]
+            if ready_on(end) > today:
+                continue
+            prev = done.get((pid, span))
+            if prev is not None and prev[0] == subject:
+                if prev[1] in ("ok", "no_rows"):
+                    continue  # отрезок собран и не меняется
+                if at - prev[2] < MIN_GAP:
+                    continue  # недавний сбой: не бьем в тот же отказ
+            out.append((pid, url, span, start, end))
+    return out
+
+
+def _put(db: Session, client_id, pid, span, subject, status, started, data=None, error=None, period=None):
+    row = db.get(ArticleResult, (pid, SOURCE_GOOGLE, span))
+    if row is None:
+        row = ArticleResult(publication_id=pid, source=SOURCE_GOOGLE, span=span, client_id=client_id)
+        db.add(row)
+    row.subject, row.status, row.error = subject[:300], status, error
+    data = data or {}
+    row.impressions, row.clicks = data.get("impressions"), data.get("clicks")
+    row.ctr, row.position, row.state = data.get("ctr"), data.get("avg_position"), None
+    row.period_from, row.period_to = period if period else (None, None)
+    row.fetched_at, row.attempted_at = now(), started
+
+
+def collect_one(factory, client_id, gateway, api, today: date | None = None) -> Counter:
+    """Один клиент: недостающие отрезки его статей. Счетчики исходов без данных клиента."""
+    counts = Counter()
+    today = today or now().date()
+    with factory() as db:
+        plan = _plan(db, client_id)
+        db.rollback()
+    if plan is None:
+        counts["skipped"] += 1
+        return counts
+    conn_id, subject, pages, done = plan
+    todo = _todo(pages, done, subject, today, now())[:MAX_CALLS]
+    if not todo:
+        counts["nothing_to_do"] += 1
+        return counts
+    state = {}
+
+    def token_for(db: Session) -> str:
+        conn = db.get(Connection, conn_id, populate_existing=True)
+        if conn is None or conn.status != "active":
+            raise y.OAuthError("подключение не активно")
+        state["token"], state["blob"] = conns.access(db, conn, gateway)
+        db.rollback()  # между запросами к Google строка не держится
+        return state["token"]
+
+    def reload(db: Session) -> str:
+        conn = db.get(Connection, conn_id, populate_existing=True)
+        if conn is None or conn.status != "active":
+            raise y.OAuthError("подключение не активно")
+        rejected = state["blob"]
+        state["token"], state["blob"] = conns.refresh(db, conn, gateway, lambda c: c.access_token_enc == rejected)
+        db.rollback()
+        return state["token"]
+
+    for pid, url, span, start, end in todo:
+        started = now()
+        with factory() as db:
+            try:
+                try:
+                    token = state.get("token") or token_for(db)
+                    try:
+                        got = api.gsc_page_totals(token, subject, url, start.isoformat(), end.isoformat())
+                    except ga.ApiError as e:
+                        if e.code != "token_rejected":
+                            raise
+                        token = reload(db)
+                        got = api.gsc_page_totals(token, subject, url, start.isoformat(), end.isoformat())
+                except ga.ApiError as e:
+                    db.rollback()
+                    code = e.code if e.code in CLIENT_WIDE or e.code in ("token_rejected", "bad_id") else "error"
+                    if gm.guard(db, client_id, SOURCE_GOOGLE, subject):
+                        _put(db, client_id, pid, span, subject, "error", started, error=_code(code))
+                        db.commit()
+                    counts["error"] += 1
+                    if code in CLIENT_WIDE or code == "token_rejected":
+                        break  # общий сбой клиента: остальные страницы не читаем, прежнее остается
+                    continue
+                except conns.TemporaryError:
+                    db.rollback()
+                    counts["error"] += 1
+                    break
+                except crypto.KeyUnavailable:
+                    db.rollback()
+                    raise
+                except (crypto.CryptoError, y.OAuthError):
+                    db.rollback()
+                    counts["skipped"] += 1
+                    break  # отказ по существу статус «нужно действие» уже поставил: числа не пишем
+                if not gm.guard(db, client_id, SOURCE_GOOGLE, subject):
+                    counts["skipped"] += 1
+                    break  # отключено или сменен сайт, пока шел запрос: ничего не записываем
+                if got is None:
+                    _put(db, client_id, pid, span, subject, "no_rows", started, period=(start, end))
+                    counts["no_rows"] += 1
+                else:
+                    _put(db, client_id, pid, span, subject, "ok", started, data=got, period=(start, end))
+                    counts["ok"] += 1
+                db.commit()
+            except crypto.KeyUnavailable:
+                raise
+            except Exception as e:  # noqa: BLE001 - одна страница не отменяет остальные; значения в журнал не пишем
+                db.rollback()
+                log.error("Результаты статей: сбор страницы упал (%s)", type(e).__name__)
+                counts["error"] += 1
+    return counts
+
+
+def _code(code: str) -> str:
+    return code if code in ("rate_limited", "quota_exceeded", "forbidden", "scope_missing", "app_unavailable",
+                            "unavailable", "token_rejected", "bad_id") else "error"
+
+
+def run(factory, gateway, api, deadline: float | None = None) -> Counter:
+    """Один сбор по всем клиентам с подключением Google и вышедшими статьями. Счетчики без данных клиентов."""
+    engine = factory.kw["bind"]
+    counts = Counter()
+    if not go.configured():
+        counts["not_configured"] = 1
+        return counts
+    deadline = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
+    with engine.connect() as lock:
+        if not lock.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK_KEY}):
+            lock.commit()
+            return Counter(busy=1)
+        lock.commit()
+        try:
+            with factory() as db:
+                ids = list(db.scalars(
+                    select(Connection.client_id).where(Connection.provider == conns.GOOGLE,
+                                                       Connection.status == "active")
+                    .order_by(Connection.created_at)))
+            for n, client_id in enumerate(ids):
+                if time.monotonic() > deadline:
+                    counts["not_collected"] = len(ids) - n
+                    break
+                try:
+                    counts.update(collect_one(factory, client_id, gateway, api))
+                except crypto.KeyUnavailable:
+                    counts["key_unavailable"] += 1
+                    break
+                except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
+                    log.error("Результаты статей: сбор клиента упал (%s)", type(e).__name__)
+                    counts["client_failed"] += 1
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
+            lock.commit()
+    return counts
+
+
+def failed(counts: Counter) -> bool:
+    return bool(counts["key_unavailable"] or counts["client_failed"])
+
+
+# ---------- ответ кабинета ----------
+
+def _pct(value):
+    return None if value is None else round(value * 100, 2)
+
+
+def _window(row: ArticleResult | None, subject: str | None, span_days: tuple[date, date], today: date,
+            reason: str | None) -> dict:
+    """Один отрезок для экрана. Статусы: ok, no_rows (Google ответил без строк), pending (отрезок не закончился или
+    еще не прочитан), error (последняя попытка не удалась, прежних чисел нет), unavailable (нет подключения или сайта
+    Search Console; reason говорит, чего именно)."""
+    start, end = span_days
+    base = {"from": start.isoformat(), "to": end.isoformat(), "impressions": None, "clicks": None, "ctr": None,
+            "position": None, "fetched_at": None, "source": ORIGIN[SOURCE_GOOGLE]}
+    if reason is not None:
+        return base | {"status": "unavailable", "reason": reason}
+    if row is not None and row.subject == subject and row.status in ("ok", "no_rows"):
+        out = base | {"status": row.status, "fetched_at": row.fetched_at.isoformat()}
+        if row.status == "ok":
+            out |= {"impressions": row.impressions, "clicks": row.clicks, "ctr": _pct(row.ctr),
+                    "position": None if row.position is None else round(row.position, 2)}
+        return out
+    if ready_on(end) > today:
+        return base | {"status": "pending", "ready_on": ready_on(end).isoformat()}
+    if row is not None and row.subject == subject and row.status == "error":
+        return base | {"status": "error", "error": row.error, "attempted_at": row.attempted_at.isoformat()}
+    return base | {"status": "pending", "ready_on": None}
+
+
+def build_view(db: Session, client_id, today: date | None = None, hide_google: bool = False) -> dict:
+    """Ответ GET /api/published/results: по каждой вышедшей на сайт статье индексация и четыре отрезка Google.
+
+    hide_google: режим «поддержка», числа Google админу не показываются (решение 110): остаются статус и причина."""
+    today = today or now().date()
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    gconn = conns.get(db, client_id, provider=conns.GOOGLE)
+    subject = site.gsc_site_url if site is not None else None
+    if gconn is None or gconn.status == "revoked":
+        google = "not_connected"
+    elif gconn.status != "active":
+        google = "action_required"
+    elif go.GSC_SCOPE not in go.granted_set(gconn.scopes):
+        google = "no_permission"
+    elif not subject:
+        google = "no_site"
+    else:
+        google = "ok"
+    pages = site_pages(db, client_id, limit=200)
+    article_of = dict(db.execute(select(Publication.id, Publication.article_id)
+                                 .where(Publication.client_id == client_id, Publication.id.in_([p[0] for p in pages]))))
+    rows = {(r.publication_id, r.source, r.span): r
+            for r in db.scalars(select(ArticleResult).where(ArticleResult.client_id == client_id))}
+    items = []
+    for pid, url, day in pages:
+        age = (today - day).days
+        early = age < MIN_AGE_DAYS
+        reason = None if google == "ok" else google
+        if reason is None and not ga.gsc_matches(subject, url):
+            reason = "other_site"  # адрес статьи не принадлежит выбранному сайту Search Console
+        idx = rows.get((pid, SOURCE_INDEX, "index"))
+        index = {"source": ORIGIN[SOURCE_INDEX], "state": idx.state if idx is not None and idx.status == "ok" else None,
+                 "checked_at": idx.fetched_at.isoformat() if idx is not None and idx.status == "ok" else None}
+        win = spans(day)
+        windows = {}
+        for span in SPAN_ORDER:
+            if early:
+                w = {"status": "too_early", "from": win[span][0].isoformat(), "to": win[span][1].isoformat(),
+                     "impressions": None, "clicks": None, "ctr": None, "position": None, "fetched_at": None,
+                     "source": ORIGIN[SOURCE_GOOGLE]}
+            else:
+                w = _window(rows.get((pid, SOURCE_GOOGLE, span)), subject, win[span], today, reason)
+            if hide_google:
+                w = {"status": "support_hidden" if w["status"] in ("ok", "no_rows") else w["status"],
+                     "from": w["from"], "to": w["to"], "impressions": None, "clicks": None, "ctr": None,
+                     "position": None, "fetched_at": None, "source": w["source"]}
+            windows[span] = w
+        items.append({"publication_id": str(pid), "article_id": str(article_of[pid]), "url": url,
+                      "published_on": day.isoformat(), "age_days": age, "too_early": early, "indexing": index,
+                      "windows": windows})
+    return {"google": google, "min_age_days": MIN_AGE_DAYS, "items": items}
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    from echo_api.database import session_factory
+
+    try:
+        counts = run(session_factory(), go.GoogleGateway(), ga.GoogleApi())
+    except Exception as e:  # noqa: BLE001 - база недоступна и т. п.
+        log.error("Результаты статей: сбор упал: %s", type(e).__name__)
+        return 1
+    print("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нет работы"))
+    return 1 if failed(counts) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

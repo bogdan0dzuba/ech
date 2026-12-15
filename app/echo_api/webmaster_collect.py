@@ -33,6 +33,7 @@ from urllib.parse import unquote, urlsplit
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from echo_api import article_results as ar
 from echo_api import connections as conns
 from echo_api import crypto
 from echo_api import site_health as sh
@@ -249,6 +250,7 @@ class ClientRun:
                 listing = {"urls": [], "total": None, "complete": False}
             if listing["complete"]:  # неполная выборка отсутствие адреса не доказывает: «нет данных»
                 present = {url_key(u) for u in listing["urls"]}
+                self._article_index(present, host, started)
                 in_search = sum(1 for k in mine if k in present)
                 limit = timedelta(days=sh.LATE_DAYS)
                 late = sum(1 for k, at in mine.items() if k not in present and at is not None
@@ -261,6 +263,16 @@ class ClientRun:
         if late and (prev_late is None or late > prev_late):
             self._after = lambda: self._journal("webmaster.not_in_search", {"articles": late, "days": sh.LATE_DAYS})
         return data, (None, None)
+
+    def _article_index(self, present: set, host: str, started: datetime) -> None:
+        """Состояние каждой вышедшей статьи в поиске Яндекса для экрана «Вышедшие» (Issue #453). Только при полной
+        выборке. Сбой записи не отнимает у источника остальные числа."""
+        try:
+            with self.factory() as db:
+                ar.record_index(db, self.client_id, self.subject, host, present, url_key, started)
+        except Exception as e:  # noqa: BLE001 - числа сайта важнее; значения в журнал не пишем
+            log.error("Вебмастер, индексация статей: запись состояния упала (%s)", type(e).__name__)
+            self.counts["indexing_articles_error"] += 1
 
     def _journal(self, action: str, detail: dict, object_id: str = "") -> None:
         """Журнал клиента (роль system): без токенов, адресов и текстов."""

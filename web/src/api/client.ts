@@ -95,6 +95,7 @@ import {
   type ManualState,
   type ManualText,
   type PublishedList,
+  type PublishedResults,
   type AuditClaim,
   type AuditClaimCheck,
   type AuditReportDetail,
@@ -1445,6 +1446,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/published`, { url });
     },
     listPublished: () => must<PublishedList>("GET", "/api/published"),
+    listPublishedResults: () => must<PublishedResults>("GET", "/api/published/results"),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),

@@ -504,7 +504,31 @@ def main() -> int:
     # Яндекса не читаются: не запускаем. Статус подключения сборщики не решают (это проверка выше).
     if not counts["key_unavailable"]:
         failed = _collect_yandex_numbers(session_factory, started) or failed
+    # Результаты по вышедшим статьям (Issue #453): после чисел сайта, под своим try, тот же срок
+    if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
+        failed = _collect_article_results(session_factory, started) or failed
     return 1 if failed else 0
+
+
+def _collect_article_results(session_factory, started: float) -> bool:
+    """Числа Search Console по страницам вышедших статей. True = сбой сбора (код возврата службы 1)."""
+    from echo_api import article_results
+    from echo_api.google_api import GoogleApi
+
+    try:
+        mcounts = article_results.run(session_factory(), g.GoogleGateway(), GoogleApi(),
+                                      deadline=started + METRICS_DEADLINE)
+    except Exception as e:  # noqa: BLE001 - сбор не должен ронять проверку подключений
+        log.error("Сбор результатов статей упал: %s", type(e).__name__)
+        alerts.send("Echo AI, сбор результатов по вышедшим статьям упал (%s): смотрите журнал echo-token-health. "
+                    "Прежние числа клиентам остаются с их датой." % type(e).__name__)
+        return True
+    print("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "нет работы"))
+    if article_results.failed(mcounts):
+        alerts.send("Echo AI, сбор результатов по вышедшим статьям: ключ шифрования недоступен или сбор упал у "
+                    "клиентов, смотрите журнал echo-token-health.")
+        return True
+    return False
 
 
 def _collect_yandex_numbers(session_factory, started: float) -> bool:

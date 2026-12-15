@@ -153,6 +153,22 @@ def gsc_matches(site_url, client_url):
     return host_of(site_url) == host_of(host)
 
 
+_PAGE_URL = re.compile(r"https?://[^\s<>\"'#?]{1,400}")
+
+
+def page_pattern(page_url):
+    """Регулярное выражение (RE2) для фильтра страницы Search Console: адрес целиком, без запроса и якоря, косая
+    черта на конце необязательна. None: адрес не подходит (не http(s), пробелы, запрос, слишком длинный)."""
+    if not isinstance(page_url, str) or _PAGE_URL.fullmatch(page_url.strip()) is None:
+        return None
+    base = page_url.strip().rstrip("/")
+    try:
+        base.encode("ascii")
+    except UnicodeEncodeError:
+        base = urllib.parse.quote(base, safe=":/%@!$&'()*+,;=-._~")  # Google отдает адреса с %-кодами
+    return "^" + re.escape(base) + "/?$"
+
+
 def valid_site_url(value):
     return isinstance(value, str) and len(value) <= 300 and GSC_SITE_RE.fullmatch(value) is not None
 
@@ -280,6 +296,31 @@ class GoogleApi:
             raise ApiError("bad_id")
         url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
         data = self.request("POST", url, self._auth(token), {"startDate": start, "endDate": end, "dataState": "final"})
+        rows = data.get("rows")
+        if not rows:
+            return None
+        try:
+            r = rows[0]
+            return {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]),
+                    "ctr": float(r["ctr"]), "avg_position": float(r["position"])}
+        except (KeyError, TypeError, ValueError, IndexError):
+            raise ApiError("unavailable") from None
+
+    def gsc_page_totals(self, token, site_url, page_url, start, end):
+        """Показы, клики, CTR и средняя позиция одной страницы за даты start..end (YYYY-MM-DD): тот же метод чтения
+        searchAnalytics.query с фильтром по странице (Issue #453, результаты по вышедшей статье). Страница задается
+        регулярным выражением «этот адрес, с косой чертой на конце или без», запросов и других страниц в ответе нет.
+        Нет строк = None («нет данных»), в ноль не превращается."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        pattern = page_pattern(page_url)
+        if pattern is None:
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        body = {"startDate": start, "endDate": end, "dataState": "final",
+                "dimensionFilterGroups": [{"groupType": "and", "filters": [
+                    {"dimension": "page", "operator": "includingRegex", "expression": pattern}]}]}
+        data = self.request("POST", url, self._auth(token), body)
         rows = data.get("rows")
         if not rows:
             return None

@@ -834,8 +834,13 @@ export const scenarios = {
     await page.getByText("Как проверить вентиляцию склада самостоятельно").waitFor();
     check(await page.getByText(/· вручную/).isVisible(), "в списке отмечено, что вышла вручную");
     check(await page.getByText("Шум вентиляции").isVisible(), "ранее вышедшая статья в списке");
-    check((await page.locator("ul[aria-label=\"Вышедшие материалы\"] a").count()) === 2, "у каждой строки ссылка");
-    check(!/позици|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет позиций и трафика");
+    check((await page.locator("ul[aria-label=\"Вышедшие материалы\"] a[href^=\"https://ventprom.example\"]").count()) === 2, "у каждой строки ссылка на статью");
+    check(!/позици[яи] [0-9]|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет обещаний позиций и трафика");
+    // Результаты по статье (Issue #453): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
+    await page.getByText("Результаты", { exact: true }).first().waitFor();
+    check(await page.getByText(/Источник чисел: Google Search Console/).first().isVisible(), "у результатов назван источник");
+    check(await page.getByText(/Это наблюдение, а не вывод о причине/).first().isVisible(), "результаты поданы как наблюдение");
+    check(await page.getByText(/Яндекс:.*в поиске/).first().isVisible(), "состояние страницы в поиске Яндекса показано");
     await noOverflow("вышедшие материалы");
     await noYo("вышедшие материалы");
     await shot("20-published");

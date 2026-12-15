@@ -46,6 +46,10 @@ import {
   type ManualState,
   type ManualText,
   type PublishedList,
+  type PublishedResultItem,
+  type PublishedResults,
+  type ResultSpan,
+  type ResultWindow,
   type AuditCheck,
   type AuditReportDetail,
   type AuditReportSummary,
@@ -1754,6 +1758,43 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       }
       items.sort((x, y) => (y.published_at ?? "").localeCompare(x.published_at ?? ""));
       return { site_host: "ventprom.example", items };
+    },
+    async listPublishedResults(): Promise<PublishedResults> {
+      need();
+      await delay(150);
+      const DAY = 86_400_000;
+      const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+      const today = Date.parse(iso(Date.now()));
+      const items: PublishedResultItem[] = [];
+      for (const a of state.articles) {
+        if (a.status !== "published") continue;
+        const m = state.manual[a.id];
+        const at = m?.at ?? a.publish_at;
+        if (!at) continue;
+        const day = Date.parse(at.slice(0, 10));
+        const age = Math.round((today - day) / DAY);
+        const early = age < 14;
+        const range: Record<ResultSpan, [number, number]> = {
+          after7: [day, day + 6 * DAY], after28: [day, day + 27 * DAY],
+          before7: [day - 7 * DAY, day - DAY], before28: [day - 28 * DAY, day - DAY],
+        };
+        const windows = {} as Record<ResultSpan, ResultWindow>;
+        for (const span of ["before7", "after7", "before28", "after28"] as ResultSpan[]) {
+          const [from, to] = range[span];
+          const base = { from: iso(from), to: iso(to), impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console" };
+          const readyOn = to + 4 * DAY;
+          if (early) windows[span] = { ...base, status: "too_early" };
+          else if (readyOn > today) windows[span] = { ...base, status: "pending", ready_on: iso(readyOn) };
+          else if (span.startsWith("before")) windows[span] = { ...base, status: "no_rows", fetched_at: new Date(readyOn).toISOString() }; // страницы до выхода не было
+          else windows[span] = { ...base, status: "ok", impressions: 420, clicks: 18, ctr: 4.29, position: 12.4, fetched_at: new Date(readyOn).toISOString() };
+        }
+        items.push({
+          publication_id: `p-${a.id}`, article_id: a.id, url: m?.url ?? `https://ventprom.example/${a.slug}/`, published_on: iso(day), age_days: age, too_early: early,
+          indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: new Date(today).toISOString() },
+          windows,
+        });
+      }
+      return { google: "ok", min_age_days: 14, items };
     },
     async listAuditReports() {
       need();

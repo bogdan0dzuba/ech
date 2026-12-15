@@ -451,14 +451,17 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None):
                 else:
                     complete = False
             continue
+        cut = set()
         for loc in locs:
-            n = normalize(address, loc, hosts, home_host)
+            n = normalize(address, loc, hosts, home_host, cut=cut)
             if n and n not in have:
                 have.add(n)
                 urls.append(n)
             if len(urls) >= MAX_SITEMAP_URLS:
                 complete = False
                 break
+        if cut:
+            complete = False  # свои адреса карты глубже 7 уровней или с 3+ параметрами: не проверены (N10)
     if queue:
         complete = False  # карты остались непрочитанными (предел числа карт или адресов)
     if info is not None:

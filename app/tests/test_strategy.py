@@ -570,3 +570,34 @@ def test_anchors_and_repeats_do_not_spend_link_limit():
     links = ["/a", "/b"] + ["#m%d" % i for i in range(310)] + ["/a"] * 310 + ["javascript:void(0)"] * 5
     plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME))}))
     assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта 3220810 (N10)
+
+def test_sitemap_skipped_own_addresses_make_it_partial():
+    """N10: адрес карты сайта глубже 7 уровней или с тремя и более параметрами не проверяется: карта неполная."""
+    from test_site_plan import HOME, sitemap
+    for loc in ("https://shop.ru/a/b/c/d/e/f/g/kotly", "https://shop.ru/index.php?route=product/product&path=20&product_id=42"):
+        plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (200, sitemap(HOME, "https://shop.ru/a", "https://shop.ru/b", loc),
+                                                                       "application/xml")}))
+        assert plan["crawl"]["sitemap"] == "partial", loc
+        assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_javascript_links_do_not_spend_link_limit():
+    """M85: 300 и больше разных javascript: ссылок не расходуют предел ссылок страницы."""
+    from test_site_plan import HOME, ORG, html
+    links = ["javascript:open(%d)" % i for i in range(310)] + ["/a", "/b"]
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME))}))
+    assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")
+
+
+def test_first_base_href_wins():
+    """M86: действует первый <base href>, как в HTML."""
+    from test_site_plan import HOME, ORG, html
+    page = html(links=["kotly"], ld=ORG, canonical=HOME).replace(
+        "<head>", "<head><base href='https://shop.ru/catalog/'><base href='https://shop.ru/other/'>")
+    plan, _ = plan_of(good_site(**{HOME: (200, page),
+                                   "https://shop.ru/catalog/kotly": (200, "<html><head><title>Ремонт газового котла</title></head></html>")}))
+    urls = [p["url"] for p in plan["pages"]]
+    assert "https://shop.ru/catalog/kotly" in urls and "https://shop.ru/other/kotly" not in urls

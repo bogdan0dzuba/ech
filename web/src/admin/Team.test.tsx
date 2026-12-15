@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -671,6 +671,7 @@ describe("отказ по повторному входу (решение 109)",
     await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(takeReturn()).toBe("/admin/team");
+    cleanup(); // прежняя страница закрыта (браузер ушел на вход)
     // после возврата поле открывается с тем, что было введено, один раз
     const { unmount } = render(
       <ApiProvider api={makeApi()}>
@@ -679,7 +680,15 @@ describe("отказ по повторному входу (решение 109)",
         </MemoryRouter>
       </ApiProvider>,
     );
-    await waitFor(() => expect((screen.getAllByLabelText("Логин Яндекса или e-mail")[0] as HTMLInputElement).value).toBe("new.person@example.com"));
+    await waitFor(() => expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe("new.person@example.com"));
     unmount();
+    render(
+      <ApiProvider api={makeApi()}>
+        <MemoryRouter>
+          <Team />
+        </MemoryRouter>
+      </ApiProvider>,
+    );
+    expect((await screen.findByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe(""); // второй раз не подставляется
   });
 });

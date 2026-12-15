@@ -60,7 +60,10 @@ describe("возврат после повторного входа (решен�
   it("успешный выход забывает возврат", async () => {
     clearReturn();
     setup({ me: vi.fn().mockResolvedValue(me), logout: vi.fn().mockResolvedValue(undefined) });
-    await userEvent.click(await screen.findByText("выйти"));
+    const exit = await screen.findByText("выйти");
+    rememberReturn("/admin/team"); // запись появилась уже после загрузки: ее заберет только выход
+    expect(sessionStorage.getItem("echo.returnTo")).not.toBeNull();
+    await userEvent.click(exit);
     await screen.findByText("экран входа");
     expect(sessionStorage.getItem("echo.returnTo")).toBeNull();
   });

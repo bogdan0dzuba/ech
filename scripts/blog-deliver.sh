@@ -74,10 +74,10 @@ for n, it in enumerate(data["items"], 1):
     if not isinstance(ixk, str) or (ixk and not key_re.fullmatch(ixk)):
         sys.exit(1)
     json.dump({k: it[k] for k in keys if k in it}, open("%s/cfg-%d.json" % (work, n), "w", encoding="utf-8"), ensure_ascii=False)
-    rows.append((n, slug, host, ip))
+    rows.append((n, slug, host, ip, len(it["approved"])))
 with open(work + "/ready.tsv", "w", encoding="utf-8") as f:
     for r in rows:
-        f.write("%d\t%s\t%s\t%s\n" % r)
+        f.write("%d\t%s\t%s\t%s\t%d\n" % r)
 print(len(data["items"]), counts["ready"], counts["disabled"], counts["not_ready"])
 PY
 read -r N_TOTAL N_READY N_DISABLED N_NOT_READY < "$WORK/parse.out"
@@ -189,7 +189,7 @@ REMOTE_EOF
 run_remote() { local rc=0; remote bash -s -- "$BLOGS" "$@" <<<"$REMOTE" >"$WORK/remote.out" 2>/dev/null || rc=$?; return "$rc"; }
 remote_word() { tail -n 1 "$WORK/remote.out" 2>/dev/null || true; }
 
-EMPTIES=() A_EMPTY_HELD=0
+EMPTIES=() A_EMPTY_HELD=0 A_MISMATCH=0
 A_DELIVERED=0 A_SAME=0 A_NOTHING=0 A_DNS_BAD=0 A_DNS_NODATA=0 A_NO_CONTENT=0 A_TAKEN=0 A_ERRORS=0
 fin() { echo "клиент $1: $2"; }
 
@@ -229,8 +229,8 @@ rc=0; run_remote reconcile "${BLOG_RECONCILE_FORCE:-0}" "${pairs[@]}" || rc=$?
 if [[ $rc -eq 0 ]]; then echo "Сервер: $(remote_word)"
 else A_ERRORS=$((A_ERRORS+1)); echo "Сервер: снятие лишнего не выполнено (код $rc)"; fi
 
-while IFS=$'\t' read -r idx slug host ip; do
-  [[ "$idx" =~ ^[0-9]+$ && "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$host" =~ ^[a-z0-9.-]+$ && "$ip" =~ ^[0-9.]+$ ]] || die "разбор выгрузки вернул неожиданное значение"
+while IFS=$'\t' read -r idx slug host ip n_approved; do
+  [[ "$idx" =~ ^[0-9]+$ && "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$host" =~ ^[a-z0-9.-]+$ && "$ip" =~ ^[0-9.]+$ && "$n_approved" =~ ^[0-9]+$ ]] || die "разбор выгрузки вернул неожиданное значение"
   # 1. DNS: имя ведет на наш адрес, без AAAA, CNAME и запрещающего CAA. Нет данных = не привязываем (прежняя привязка остается).
   dns_rc=0
   # shellcheck disable=SC2086  # команда проверки может быть из нескольких слов
@@ -265,14 +265,18 @@ while IFS=$'\t' read -r idx slug host ip; do
   articles=0
   if [[ "$(<"$WORK/gen.out")" =~ статей\ ([0-9]+) ]]; then articles=${BASH_REMATCH[1]}; fi
   skipped=$(grep -c '^пропущена ' "$WORK/gen.out" || true)
-  # Статей не осталось (все сняты или не согласованы). Блог, который доставка еще не выкладывала, не выкладывается: нечего
-  # показывать. Уже выложенный не остается со страницами снятых статей (решение 84): на его место встает пустой блог (список
-  # без статей, sitemap только с главной), имя и сертификат остаются, следующая доставка с новой статьей вернет блог как обычно.
-  # Выкладка пустых отложена до конца прохода: предохранитель, как у снятия лишнего (решение 128).
+  # Статей не осталось. Блог, который доставка еще не выкладывала, не выкладывается: нечего показывать. У уже выложенного
+  # пустая страница вместо старых встает ТОЛЬКО когда карта согласованных статей в выгрузке пуста (все сняты или не
+  # согласованы, решение 128). Карта не пуста, а генератор статей не нашел (хеш на сервере расходится, файла нет в снимке):
+  # это несход базы и сервера, страницы остаются как были (ничего не затираем), в итог идет счетчик. Выкладка пустых отложена
+  # до конца прохода: предохранитель, как у снятия лишнего.
   if [[ "$articles" == 0 ]]; then
     was_rc=0; run_remote was "$slug" || was_rc=$?
     if [[ $was_rc -ne 0 || "$(remote_word)" != "было" ]]; then
       A_NOTHING=$((A_NOTHING+1)); fin "$idx" "вышедших и согласованных статей нет (пропущено статей: $skipped), не выкладываю"; continue
+    fi
+    if [[ "$n_approved" != 0 ]]; then
+      A_MISMATCH=$((A_MISMATCH+1)); fin "$idx" "статей не нашлось, а согласованные есть (пропущено статей: $skipped): страницы не трогаю, нужна проверка"; continue
     fi
   fi
   DIR="$out/sites/$slug"
@@ -300,5 +304,5 @@ if (( ${#EMPTIES[@]} > 0 )); then
   fi
 fi
 
-echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, нет статей на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, имя занято $A_TAKEN, ошибок $A_ERRORS"
+echo "Итого: выложено $A_DELIVERED, без изменений $A_SAME, без новых статей $A_NOTHING, DNS не готов $A_DNS_BAD, нет данных DNS $A_DNS_NODATA, нет статей на сервере $A_NO_CONTENT, отложено пустых $A_EMPTY_HELD, карта не сошлась со статьями $A_MISMATCH, имя занято $A_TAKEN, ошибок $A_ERRORS"
 [[ $((A_TAKEN + A_ERRORS)) -eq 0 ]] || exit 1

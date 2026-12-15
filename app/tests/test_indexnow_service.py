@@ -397,6 +397,81 @@ def test_failure_does_not_touch_publication_and_does_not_raise(db):
     assert db.scalar(select(Publication.status).where(Publication.article_id == aid).execution_options(populate_existing=True)) == before
 
 
+class Tick:
+    """Поддельные монотонные часы: каждый запрос к блогу «длится» step секунд."""
+
+    def __init__(self, step):
+        self.t, self.step = 0.0, step
+
+    def __call__(self):
+        return self.t
+
+    def wrap(self, site):
+        def factory(host):
+            fetch = site(host)
+
+            def slow(url, limit):
+                self.t += self.step
+                return fetch(url, limit)
+            return slow
+        return factory
+
+
+def test_total_budget_stops_probing_and_leaves_rest_for_next_pass(db):
+    cid, _ = published(db)
+    db.execute(Client.__table__.update().values(site_daily_limit=2))
+    for i, day in enumerate(range(1, 3)):
+        new_article(db, cid, slug="b%02d" % i)
+        publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
+    site = Site_(pages={URL: Resp(), "https://%s/b00/" % HOST: Resp(), "https://%s/b01/" % HOST: Resp()})
+    tick = Tick(step=40.0)  # ключ 40 с, первая страница 80 с, вторая 120 с: срок 100 с истек
+    counts = ix.run_once(session_factory(), fetcher=tick.wrap(site), send=(sender := Sender()), budget=100.0, monotonic=tick)
+    assert counts["budget"] == 1 and len(site.calls) == 3  # ключ и две страницы, третья уже за сроком
+    assert len(sender.sent) == 1 and len(sender.sent[0]["urlList"]) == 2  # что успели проверить, то ушло
+
+
+def test_budget_spent_before_start_makes_no_requests_and_counts_blogs_left(db):
+    published(db)
+    site = Site_()
+    counts = ix.run_once(session_factory(), fetcher=site, send=(sender := Sender()), budget=0.0)
+    assert counts["budget_blogs_left"] == 1 and site.calls == [] and sender.sent == []
+
+
+def test_slow_blogs_cannot_stretch_the_pass(db):
+    published(db)
+    for n in range(4):  # еще четыре медленных блога
+        cid = make_client(db, slug="s%d" % n, site="https://s%d.ru" % n)
+        db.add(ClientBlog(client_id=cid, host="blog.s%d.ru" % n, verify_token="b" * 32, verified_at=now(), indexnow_key=KEY))
+    db.commit()
+    tick = Tick(step=1000.0)
+
+    def slow_blog(host):
+        def fetch(url, limit):
+            tick.t += tick.step
+            raise ProbeError("timeout", "t")
+        return fetch
+
+    calls = []
+    ix_counts = ix.run_once(session_factory(), fetcher=lambda h: (calls.append(h), slow_blog(h))[1], send=Sender(),
+                            budget=500.0, monotonic=tick)
+    # у блогов без статей запросов нет; единственный блог со статьей один раз упирается в срок, остальное не опрашивается
+    assert len(calls) <= 1 and sum(ix_counts.values()) >= 1
+
+
+def test_name_pause_blocks_probes_and_dns_problem_blocks_blog(db):
+    cid, _ = published(db)
+    t0 = now()
+    ledger(cid, FakeClock(t0)).reserve(SiteKey(HOST, KEY), (Change("https://%s/zzz/" % HOST, "1" * 64),))
+    site = Site_()
+    counts = ix.run_once(session_factory(), fetcher=site, send=Sender(), clock=FakeClock(t0 + timedelta(minutes=2)))
+    assert counts["held"] == 1 and site.calls == []  # пауза имени: страницы не опрашиваются
+    blog = db.scalar(select(ClientBlog))
+    blog.dns_status = "problem"
+    db.commit()
+    counts = ix.run_once(session_factory(), fetcher=site, send=Sender(), clock=FakeClock(t0 + timedelta(hours=1)))
+    assert counts["dns_problem"] == 1 and site.calls == []
+
+
 def test_one_broken_blog_does_not_stop_others(db):
     published(db)
     cid2 = make_client(db, slug="vtoroj", site="https://vtoroj.ru")

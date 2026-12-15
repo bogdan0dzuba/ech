@@ -118,6 +118,21 @@ no_leaks
 grep -q 'vtoraya' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml"
 rm "$(art)/02-vtoraya.md"
 
+# 2а0. Карта не пуста, а статей генератор не нашел: страницы НЕ затираются (хеш на сервере расходится или файла нет в снимке)
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой несхода карты"
+other_sha2=$(printf y | sha256sum | cut -d' ' -f1)
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$other_sha2\"}")"; deliver
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" && -L "$B/hosts/blog.kuhni.ru" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" && ! grep -q 'выложена пустая страница' "$T/out" || { cat "$T/out"; fail "расхождение хеша затерло живой блог"; }
+no_leaks
+mv "$(art)/01-primer-stati.md" "$T/hold.md"; mkexport "$EXPORT" "$(ready)"; deliver
+mv "$T/hold.md" "$(art)/01-primer-stati.md"
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" || { cat "$T/out"; fail "пропавший файл статьи затер живой блог"; }
+no_leaks
+# 2а1. Новый блог с непустой картой без статей на сервере: как раньше, не выкладывается
+reset_blogs; mv "$(art)/01-primer-stati.md" "$T/hold.md"; mkexport "$EXPORT" "$(ready)"; deliver
+mv "$T/hold.md" "$(art)/01-primer-stati.md"
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'не выкладываю' "$T/out" || { cat "$T/out"; fail "новый блог без статей на сервере выложен"; }
+
 # 2а. Блог, который доставка еще не выкладывала, с пустой картой не выкладывается совсем
 reset_blogs; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
 [[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -e "$B/hosts/blog.kuhni.ru" ]] && grep -q 'вышедших и согласованных статей нет' "$T/out" || { cat "$T/out"; fail "новый блог без статей выложен"; }

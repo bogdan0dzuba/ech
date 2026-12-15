@@ -20,8 +20,10 @@
 и не печатает ни адресов, ни ключей, ни исключений сети (только коды и числа).
 """
 import os
+import random
 import secrets
 import sys
+import time
 from collections import Counter
 from datetime import timedelta
 
@@ -41,6 +43,7 @@ MAX_LIVE = 20  # страниц блога, которые уходят за о�
 MAX_PROBES = 100  # страниц, которые проверяются на открытие за проход: закрытые страницы не занимают очередь у открытых
 PAGE_LIMIT = 1024 * 1024
 KEY_LIMIT = 1024
+RUN_BUDGET = 120.0  # секунд на весь проход по всем блогам: проход идет внутри службы публикатора (TimeoutStartSec 10 минут)
 
 
 def enabled() -> bool:
@@ -156,7 +159,9 @@ def _candidates(db, client_id, host: str, approved: dict, t) -> list[Change]:
     return out
 
 
-def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetcher, send=post_indexnow, clock=now) -> None:
+def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetcher, send=post_indexnow, clock=now,
+                over=lambda: False) -> None:
+    """over(): общий срок прохода истек; проверяется перед каждым запросом к блогу, остаток уходит на следующий проход."""
     t = clock()
     with session_factory() as db:
         blog = db.get(ClientBlog, blog_id)
@@ -169,6 +174,9 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
             return
         if blog_mod.issues(blog, db.scalar(select(Site).where(Site.client_id == client.id))):
             counts["blocked"] += 1
+            return
+        if blog.dns_status == "problem":
+            counts["dns_problem"] += 1  # имя ведет не к нам: к нему не ходим, пока проверка DNS не скажет «порядок»
             return
         if not blog.indexnow_key:
             # блог создан до IndexNow: ключ выдается условной записью (параллельная смена имени ключ не затирает), файл
@@ -183,8 +191,13 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         from echo_api.publishing.publisher import blog_export_map
 
         pending = _candidates(db, client_id, host, blog_export_map(db, client_id, host), t)
+        last = db.scalar(select(func.max(IndexnowSubmission.reserved_at)).where(
+            IndexnowSubmission.client_id == client_id, IndexnowSubmission.host == host))
     if not pending:
         counts["nothing_new"] += 1
+        return
+    if last is not None and t - last < HOST_PAUSE:
+        counts["held"] += 1  # пауза имени: страницы не опрашиваются, пока отправка все равно невозможна
         return
     try:
         site = SiteKey(host, key)
@@ -192,12 +205,18 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         counts["bad_key"] += 1
         return
     fetch = fetcher(host)
+    if over():
+        counts["budget"] += 1
+        return
     if not key_file_ok(fetch, host, key):
         counts["key_file_missing"] += 1  # блог еще не выложен с ключом: повторится на следующем проходе
         return
     live = []
     for probes, change in enumerate(pending):
         if len(live) >= MAX_LIVE or probes >= MAX_PROBES:
+            break
+        if over():
+            counts["budget"] += 1
             break
         try:
             plan_changes(site, [change])
@@ -217,8 +236,15 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         counts["sent_%s" % receipt.outcome] += receipt.count
 
 
-def run_once(session_factory, *, fetcher=make_fetcher, send=post_indexnow, clock=now) -> Counter:
-    """Один проход по всем блогам. Выключено (ECHO_INDEXNOW не 1): пустой итог. Исключения наружу не выходят."""
+def run_once(session_factory, *, fetcher=make_fetcher, send=post_indexnow, clock=now, budget=RUN_BUDGET,
+             monotonic=time.monotonic) -> Counter:
+    """Один проход по всем блогам. Выключено (ECHO_INDEXNOW не 1): пустой итог. Исключения наружу не выходят.
+
+    Общий срок budget секунд: проверяется перед каждым блогом и перед каждым запросом к блогу, один запрос не дольше
+    срока Fetcher (25 секунд), отправка не дольше 15 секунд; остаток блогов и страниц идет на следующий проход. Блоги
+    берутся в случайном порядке, чтобы медленный блог не закрывал очередь остальным."""
+    deadline = monotonic() + budget
+    over = lambda: monotonic() >= deadline  # noqa: E731
     counts: Counter = Counter()
     if not enabled():
         counts["disabled"] += 1
@@ -231,9 +257,13 @@ def run_once(session_factory, *, fetcher=make_fetcher, send=post_indexnow, clock
     except Exception:  # noqa: BLE001 - уведомление независимо от публикации
         counts["error_list"] += 1
         return counts
-    for blog_id in ids:
+    random.shuffle(ids)
+    for n, blog_id in enumerate(ids):
+        if over():
+            counts["budget_blogs_left"] += len(ids) - n
+            break
         try:
-            notify_blog(session_factory, blog_id, counts, fetcher=fetcher, send=send, clock=clock)
+            notify_blog(session_factory, blog_id, counts, fetcher=fetcher, send=send, clock=clock, over=over)
         except Exception:  # noqa: BLE001 - исключение может содержать адреса и ключ: считаем, не печатаем
             counts["error_blog"] += 1
     return counts

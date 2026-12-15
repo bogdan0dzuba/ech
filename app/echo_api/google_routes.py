@@ -3,7 +3,8 @@
 state подписан, привязан к сессии и одноразовый, менять подключение может только владелец клиента.
 
 Без GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET подключение выключено: /start отвечает 503 not_configured, а /api/me
-сообщает google_available = false (кабинет не показывает кнопку как работающую). Подробности: docs/oauth-google.md.
+сообщает google_available = false (кабинет не показывает кнопку как работающую). То же при недопустимой настройке
+ECHO_GOOGLE_SCOPES (google_oauth.offered). Подробности: docs/oauth-google.md.
 """
 from typing import Annotated
 from urllib.parse import urlencode
@@ -36,7 +37,7 @@ PROVIDER = connections.GOOGLE
 
 @router.post("/api/connections/google/start")
 def start(cur: Current = Depends(owner)):
-    """Ссылка на согласие Google (права только на чтение Search Console и GA4). Ответ: {url}."""
+    """Ссылка на согласие Google (права только на чтение, набор по настройке ECHO_GOOGLE_SCOPES). Ответ: {url}."""
     if not g.configured():
         return JSONResponse({"error": "not_configured"}, status_code=503)
     try:
@@ -107,8 +108,12 @@ def _part(fn, token, convert):
     return {"status": "ok" if items else "none", "items": items}
 
 
-def _skipped():
-    return {"status": "not_granted", "items": []}
+def _skipped(service):
+    """Права на сервис нет. not_offered: настройка сервера его не предлагает (ECHO_GOOGLE_SCOPES), кабинет не зовет
+    переподключаться; not_granted: предлагали, клиент не дал (Issue #354)."""
+    offered = g.offered()
+    # настройка недопустима (ошибка оператора): «не предлагается» не утверждаем, остается прежнее not_granted
+    return {"status": "not_offered" if offered is not None and service not in offered else "not_granted", "items": []}
 
 
 def _rejected(*parts):
@@ -116,8 +121,8 @@ def _rejected(*parts):
 
 
 def _search(api, token, granted):
-    gsc = _part(api.gsc_sites, token, dict) if g.GSC_SCOPE in granted else _skipped()
-    ga4 = _part(api.ga4_properties, token, dict) if g.GA4_SCOPE in granted else _skipped()
+    gsc = _part(api.gsc_sites, token, dict) if g.GSC_SCOPE in granted else _skipped("gsc")
+    ga4 = _part(api.ga4_properties, token, dict) if g.GA4_SCOPE in granted else _skipped("ga4")
     return gsc, ga4
 
 
@@ -129,7 +134,8 @@ def discover(
     api: GoogleApi = Depends(get_google_api),
 ):
     """Сайты Search Console и ресурсы GA4 на доступе клиента, с отметкой подходящих к сайту клиента.
-    Сбой одного сервиса не прячет другой; право, которое клиент не дал, отмечается not_granted."""
+    Сбой одного сервиса не прячет другой; право, которое клиент не дал, отмечается not_granted, а сервис, который
+    настройка сервера не предлагает, not_offered."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
     if conn is None or conn.status == "revoked":
         return JSONResponse({"error": "not_connected"}, status_code=409)

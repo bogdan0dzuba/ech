@@ -28,6 +28,11 @@ import {
   type HealthSource,
   type HealthStatus,
   type SiteHealth,
+  type SiteEditField,
+  type SiteEditItem,
+  type SiteEditProposal,
+  type SiteEditState,
+  type SiteEditStatus,
   type SitePlanState,
   type OptimizationPlan,
   type PlanItem,
@@ -927,6 +932,49 @@ export function normalizeSiteHealth(raw: unknown): SiteHealth {
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
 }
 
+const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back", "rejected", "expired"];
+
+/** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
+export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
+  const o = asObj(raw);
+  return {
+    id: str(o.id),
+    publication_id: str(o.publication_id),
+    post_url: str(o.post_url),
+    field: o.field === "excerpt" ? ("excerpt" as SiteEditField) : "title",
+    before: str(o.before),
+    after: str(o.after),
+    basis: str(o.basis),
+    status: SITE_EDIT_STATUSES.includes(o.status as SiteEditStatus) ? (o.status as SiteEditStatus) : "unknown",
+    status_text: str(o.status_text),
+    error: strOrNull(o.error),
+    before_sha: str(o.before_sha),
+    created_at: strOrNull(o.created_at),
+    expires_at: strOrNull(o.expires_at),
+    verified_at: strOrNull(o.verified_at),
+    can_approve: o.can_approve === true,
+    can_reject: o.can_reject === true,
+    can_rollback: o.can_rollback === true,
+    can_check: o.can_check === true,
+  };
+}
+
+export function normalizeSiteEdit(raw: unknown): SiteEditState {
+  const r = asObj(raw);
+  const lim = r.limits && typeof r.limits === "object" && !Array.isArray(r.limits) ? (r.limits as Record<string, unknown>) : {};
+  const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+  return {
+    available: r.available === true,
+    reason: strOrNull(r.reason),
+    enabled: r.enabled === true,
+    note: str(r.note),
+    limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
+    posts: list(r.posts).map((o) => ({ publication_id: str(o.publication_id), post_id: count(o.post_id), url: str(o.url), article_title: str(o.article_title) })),
+    edits: list(r.edits).map(normalizeSiteEditItem),
+    journal: list(r.journal).map((o) => ({ at: strOrNull(o.at), edit_id: strOrNull(o.edit_id), actor: str(o.actor), action: str(o.action), outcome: str(o.outcome) })),
+  };
+}
+
 const PLAN_PRIORITIES: PlanPriority[] = ["high", "medium", "low"];
 const PLAN_ROLES: PlanRole[] = ["client", "developer", "hosting"];
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -1057,10 +1105,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
+        if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
       } catch {
         /* тело не JSON: остается код по статусу */
       }
@@ -1190,6 +1239,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
+    getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),
+    setSiteEditEnabled: async (enabled: boolean) =>
+      normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled })),
+    proposeSiteEdit: async (input: SiteEditProposal) =>
+      normalizeSiteEditItem(await must<unknown>("POST", "/api/site/edit/proposals", { publication_id: input.publication_id, field: input.field, value: input.value })),
+    approveSiteEdit: async (id: string, beforeSha: string) =>
+      normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/approve`, { before_sha: beforeSha })),
+    rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
+    rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
+    checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

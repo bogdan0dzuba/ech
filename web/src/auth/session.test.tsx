@@ -50,6 +50,30 @@ describe("возврат после повторного входа (решен�
     clearReturn();
   });
 
+  it("запись возврата не срабатывает на других страницах, только после входа на «/»", async () => {
+    clearReturn();
+    rememberReturn("/admin/team");
+    render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me) } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/settings"]}>
+            <Routes>
+              <Route element={<RequireAuth />}>
+                <Route path="settings" element={<p>настройки</p>} />
+                <Route path="admin/team" element={<p>экран команды</p>} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText("настройки")).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("экран команды")).toBeNull();
+    expect(sessionStorage.getItem("echo.returnTo")).not.toBeNull(); // запись ждет входа на «/»
+    clearReturn();
+  });
+
   it("без записи остается на «/»", async () => {
     clearReturn();
     setup({ me: vi.fn().mockResolvedValue(me) });

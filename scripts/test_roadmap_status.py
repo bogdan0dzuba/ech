@@ -331,6 +331,16 @@ class Connect(unittest.TestCase):
         self.assertTrue(R.validate(data(item("B1.1", connect="да"))))
         self.assertTrue(any("next_stage" in e for e in R.validate(data(item("B1.1", gate="commercial", connect=True, next_stage=True)))))
 
+    def test_dependency_on_later_gate_is_error(self):
+        d = data(item("B1.1", gate="commercial"), item("B1.2", gate="first", depends=["B1.1"]))
+        self.assertTrue(any("B1.1" in e and "более позднему рубежу" in e for e in R.validate(d)))
+        d = data(item("B1.1", gate="first"), item("B1.2", gate="commercial", depends=["B1.1"]), item("B1.3", gate="full", depends=["B1.2"]))
+        self.assertEqual(R.validate(d), [])
+
+    def test_repository_has_no_dependency_on_later_gate(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertFalse([e for e in R.validate(d) if "более позднему рубежу" in e])
+
     def test_next_stage_not_allowed_in_gate_first(self):
         self.assertTrue(R.validate(data(item("B1.1", gate="first", next_stage=True))))
         self.assertEqual(R.validate(data(item("B1.1", gate="commercial", next_stage=True))), [])
@@ -354,7 +364,7 @@ class Connect(unittest.TestCase):
         by = {it["id"]: it for it in R.all_items(d)}
         # #36 и #35 перенесены в первый клиент (Issue 366)
         self.assertEqual((by["B5.5"]["gate"], by["B5.6"]["gate"]), ("first", "first"))
-        for iid in ("B3.1", "B4.1", "B4.12", "B4.13", "B5.5", "B5.6", "B5.11", "B7.4", "B7.5", "B12.3", "B12.8"):
+        for iid in ("B1.11", "B3.1", "B4.1", "B4.12", "B4.13", "B5.2", "B5.5", "B5.6", "B5.11", "B7.4", "B7.5", "B12.3", "B12.8"):
             self.assertTrue(by[iid].get("connect"), iid)
         # следующий этап не тянет ресурсы критического пути рубежа
         for iid in ("B4.9", "B7.11", "B7.12", "B7.13", "B11.2", "B11.3"):

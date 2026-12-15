@@ -126,6 +126,9 @@ def validate(data: dict) -> list[str]:
             if d not in ids:
                 errors.append(f"{it['id']}: зависимость {d} не найдена")
                 continue
+            gd, gi = by_id_all[d].get("gate"), it.get("gate")
+            if gd in GATES and gi in GATES and GATES.index(gd) > GATES.index(gi):
+                errors.append(f"{it['id']}: зависимость {d} относится к более позднему рубежу ({GATE_RU[gd]}), чем сам пункт ({GATE_RU[gi]}): рубеж пункта считается неполным; перенесите {d} на рубеж не позже или уберите зависимость")
             sd, si_ = by_id_all[d].get("scenario"), it.get("scenario")
             if sd is not None and sd != si_:
                 errors.append(f"{it['id']}: зависимость {d} из сценария {sd} недопустима: общий пункт или другая ветка не могут зависеть от ветки сценария")

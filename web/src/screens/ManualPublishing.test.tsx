@@ -90,6 +90,12 @@ describe("ручная публикация статьи", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Скопировать текст" }) as HTMLButtonElement).disabled).toBe(true));
   });
 
+  it("нет исходного среза или идет проверка после восстановления: причина показана, кнопка выключена", async () => {
+    show("owner", { getManualState: vi.fn().mockResolvedValue(st([row({ can_take: false, reason: "baseline_missing" })])) });
+    expect(await screen.findByText(/еще не сняли исходные показатели/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Опубликовать вручную" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("участник видит состояние, но не кнопки действий", async () => {
     show("member", { getManualState: vi.fn().mockResolvedValue(st([row()])) });
     expect(await screen.findByText(/Статья выйдет на сайт автоматически/)).toBeTruthy();

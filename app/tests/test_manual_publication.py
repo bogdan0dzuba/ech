@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import sign_in
+from helpers import seal_baseline, sign_in
 from notify_support import HEADERS, client_of
 from sqlalchemy import select, text
 from test_publisher import (
@@ -28,6 +28,7 @@ from test_publisher import (
 from echo_api.main import app
 from echo_api.models import Article, ArticleVariant, AuditLog, Site
 from echo_api.publishing import content as c
+from echo_api.publishing import restore_guard
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 SITE_URL = "https://kuhni.ru"
@@ -262,11 +263,19 @@ URL = "/api/articles"
 
 
 @pytest.fixture
-def owner(web, gw, db):
+def unsealed(web, gw, db):
+    """Клиент браузера с сайтом, но без исходного среза показателей."""
     sign_in(web)
     cl = client_of(db, "ivan")
     db.add(Site(client_id=cl.id, url=SITE_URL, engine="other"))
     db.commit()
+    return web, cl
+
+
+@pytest.fixture
+def owner(unsealed, db):
+    web, cl = unsealed
+    seal_baseline(db, cl.id)  # без запечатанного исходного среза строку сайта не взять (решение 85)
     return web, cl
 
 
@@ -398,6 +407,7 @@ def test_support_mode_reads_state_but_cannot_take_copy_or_mark(web, db, gw, monk
     cl = client_of(db, "petr")
     db.add(Site(client_id=cl.id, url=SITE_URL, engine="other"))
     db.commit()
+    seal_baseline(db, cl.id)
     aid = api_article(db, cl)
     admin.post("/api/support/start", json=go(cid), headers=HEADERS)
     assert admin.get(f"{URL}/{aid}/manual").status_code == 200  # поддержка видит состояние, не текст
@@ -407,3 +417,127 @@ def test_support_mode_reads_state_but_cannot_take_copy_or_mark(web, db, gw, monk
     assert admin.get("/api/published").json() == {"error": "support_forbidden"}
     assert pub(db, aid).mode == "auto"
     assert "manual_text_shown" not in actions(db, cl.id)
+
+
+# ---------- приемка «документы» PR 419: срез, запрет после восстановления, хеш, площадка ----------
+
+def test_site_take_and_text_need_sealed_baseline_like_publisher(db):
+    cid = make_client(db, baseline=False)
+    aid = new_article(db, cid)
+    rid = pub(db, aid).id
+    with pytest.raises(c.ManualError) as e:
+        c.take_manual(db, cid, rid, user_id=None, role="client", now=T0)
+    assert e.value.code == "baseline_missing"
+    db.rollback()
+    seal_baseline(db, cid)
+    take(db, cid, aid)
+    assert pub(db, aid).mode == "manual"
+
+
+def test_cabinet_shows_baseline_reason_and_refuses_take(unsealed, db):
+    web, cl = unsealed
+    aid = api_article(db, cl)
+    row = web.get(f"{URL}/{aid}/manual").json()["rows"][0]
+    assert row["can_take"] is False and row["reason"] == "baseline_missing"
+    assert post(web, aid, "take").json() == {"error": "baseline_missing"}
+    assert pub(db, aid).mode == "auto"
+
+
+def test_restore_hold_stops_take_text_and_mark_for_site_and_channels(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("dzen")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "dzen", var.content_sha256, user_id=None, role="client", now=T0)
+    take(db, cid, aid)
+    row = pub(db, aid)
+    row.status, row.url, row.attempt_started_at = "published", ART_URL, T0
+    db.commit()
+    dz = pub(db, aid, "dzen").id
+    aid2 = new_article(db, cid, slug="vtoraya")
+    restore_guard.hold(db, T0 + timedelta(hours=1), window_from=T0)
+    db.commit()
+    for fn in (lambda: c.take_manual(db, cid, pub(db, aid2).id, user_id=None, role="client", now=T0),
+               lambda: c.manual_text(db, cid, dz, secret=SECRET),
+               lambda: c.mark_manual_published(db, cid, dz, url="https://dzen.ru/a/xyz", user_id=None, role="client",
+                                               now=T0, secret=SECRET)):
+        with pytest.raises(c.ManualError) as e:
+            fn()
+        assert e.value.code == "restore_hold"
+        db.rollback()
+    assert pub(db, aid2).mode == "auto" and pub(db, aid, "dzen").status == "pending"
+    restore_guard.release(db, T0 + timedelta(hours=2), user_id=None, note="проверка по BACKUP.md выполнена",
+                          confirmed=True)
+    db.commit()
+    assert c.manual_text(db, cid, dz, secret=SECRET)
+
+
+def test_take_checks_text_hash(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE article SET html = '<p>подмена</p>' WHERE id = :a"), {"a": aid})
+    db.commit()
+    with pytest.raises(c.ManualError) as e:
+        c.take_manual(db, cid, pub(db, aid).id, user_id=None, role="client", now=T0)
+    assert e.value.code == "text_changed"
+    db.rollback()
+    assert pub(db, aid).mode == "auto"
+
+
+def test_channel_post_url_must_be_on_channel_platform(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("dzen")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "dzen", var.content_sha256, user_id=None, role="client", now=T0)
+    row = pub(db, aid)
+    row.status, row.url, row.attempt_started_at = "published", ART_URL, T0
+    db.commit()
+    dz = pub(db, aid, "dzen").id
+    for url in ("https://evil.example/a/xyz", "https://vk.com/wall1", "https://notdzen.ru/a", "https://dzen.ru.evil.example/a"):
+        with pytest.raises(c.ManualError) as e:
+            c.mark_manual_published(db, cid, dz, url=url, user_id=None, role="client", now=T0, secret=SECRET)
+        assert e.value.code == "foreign_host", url
+        db.rollback()
+    assert c.mark_manual_published(db, cid, dz, url="https://m.dzen.ru/a/xyz", user_id=None, role="client", now=T0,
+                                   secret=SECRET)
+
+
+# ---------- приемка «сломай» PR 419: адреса и дата ----------
+
+def test_site_url_rejects_backslash_fragment_utm_long_and_non_ascii_host(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    take(db, cid, aid)
+    rid = pub(db, aid).id
+    bad = ("https://evil.example\\.kuhni.ru/kak-vybrat/", "https://kuhni.ru/kak-vybrat/#utm", "https://kuhni.ru/a?utm_source=x",
+           "https://kuhni.ru/" + "a" * 400, "https://кухни.ru/x/", "https://kuhni.ru/a\\b")
+    for url in bad:
+        with pytest.raises(c.ManualError) as e:
+            c.mark_manual_published(db, cid, rid, url=url, user_id=None, role="client", now=T0)
+        assert e.value.code in ("invalid_url", "foreign_host"), url
+        db.rollback()
+    assert pub(db, aid).status == "pending"
+    assert c.mark_manual_published(db, cid, rid, url="https://kuhni.ru/?p=123", user_id=None, role="client", now=T0)
+    # опубликованный адрес годится для анонсов каналов
+    from echo_api.publishing.marker import article_link
+    assert article_link(pub(db, aid).url, "tg", "0" * 24).startswith("https://kuhni.ru/?p=123&utm_source=tg")
+
+
+def test_marker_rejects_backslash_in_article_url():
+    from echo_api.publishing.marker import VariantError, article_link
+
+    with pytest.raises(VariantError):
+        article_link("https://evil.example\\.kuhni.ru/x/", "tg", "0" * 24)
+
+
+def test_manual_path_waits_for_publish_after(db):
+    cid = make_client(db)
+    aid = new_article(db, cid, publish_after=datetime(2099, 1, 1, tzinfo=UTC))
+    rid = pub(db, aid).id
+    with pytest.raises(c.ManualError) as e:
+        c.take_manual(db, cid, rid, user_id=None, role="client", now=T0)
+    assert e.value.code == "not_due"
+    db.rollback()
+    db.execute(text("UPDATE article SET publish_after = :t WHERE id = :a"),
+               {"t": datetime(2020, 1, 1, tzinfo=UTC), "a": aid})
+    db.commit()
+    assert c.take_manual(db, cid, rid, user_id=None, role="client", now=T0)

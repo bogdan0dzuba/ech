@@ -15,10 +15,11 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.models import now as utcnow
 
 from . import restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
-from .marker import ARTICLE_URL_MARK, channel_key, host_belongs, render_variant, sha256_text
+from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, render_variant, sha256_text
 
 LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -428,16 +429,21 @@ class ManualMaterial:
 
 
 MANUAL_ROW_CHANNELS = ("site",) + MANUAL_CHANNELS
+# адрес вышедшего поста ручного канала должен быть на площадке этого канала (хост или его поддомен): ссылка из кабинета
+# не должна вести на чужой сайт; полный список площадок расширяется решением, не вводом человека
+CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",), "dzen": ("dzen.ru", "zen.yandex.ru")}
 MAX_MANUAL_URL = 990
 
 
 def clean_manual_url(url) -> str:
     """Адрес вышедшего материала: только https, имя хоста, без логина и пароля, без пробелов и управляющих знаков.
     Ссылка потом показывается клиенту как гиперссылка, поэтому схема javascript: и подобное отсекаются здесь."""
-    if not isinstance(url, str) or not (4 <= len(url) <= MAX_MANUAL_URL) or re.search(r"[\s\x00-\x1f\x7f]", url):
-        raise ManualError("invalid_url", "нужен https-адрес поста")
+    if not isinstance(url, str) or not (4 <= len(url) <= MAX_MANUAL_URL) or re.search(r"[\s\x00-\x1f\x7f\\]", url):
+        raise ManualError("invalid_url", "нужен https-адрес поста без пробелов и обратной косой черты")
     try:
         parts = urlsplit(url)
+        if not parts.netloc.isascii():  # хост только в виде punycode: иначе проверка домена и браузер читают его по-разному
+            raise ManualError("invalid_url", "хост адреса должен быть в ASCII")
         host = parts.hostname or ""
         _ = parts.port  # неверный порт поднимает ValueError
     except ValueError:
@@ -472,6 +478,23 @@ def article_ready(art: Article) -> None:
         raise ManualError("withdrawn", "статья снята")
     if art.status != "approved" or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256:
         raise ManualError("not_approved", "статья не согласована")
+    if art.publish_after is not None and art.publish_after > utcnow():
+        raise ManualError("not_due", "дата выхода статьи по календарю еще не наступила")
+
+
+def site_ready(db: Session, client_id, art: Article) -> None:
+    """Условия строки сайта, общие для `take` и выдачи текста: тот же стоп исходного среза, что у публикатора
+    (решение 85, `site_baseline.publish_gate`), и запрет отправки после восстановления базы (решение 86): пока он
+    действует, публикатор ничего не шлет, и человек тоже не должен. Хеш текста сверяется с импортом."""
+    from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
+
+    if restore_guard.is_held(db):
+        raise ManualError("restore_hold", "после восстановления базы действует запрет публикации")
+    gate = site_baseline.publish_gate(db, client_id)
+    if gate is not None:
+        raise ManualError(gate, "нет запечатанного исходного среза показателей сайта")
+    if sha256_text(art.html) != art.html_sha256:
+        raise ManualError("text_changed", "текст статьи изменен мимо импорта")
 
 
 def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None) -> ManualMaterial:
@@ -499,6 +522,8 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
         raise ManualError("text_changed", "текст варианта изменен мимо импорта")
     if site is None or site.status != "published" or not site.url:
         raise ManualError("site_not_published", "статья на сайте еще не вышла")
+    if restore_guard.is_held(db):
+        raise ManualError("restore_hold", "после восстановления базы действует запрет публикации")
     if secret is None:
         raise ManualError("secret_missing", "у кабинета нет ECHO_MARKER_SECRET")
     try:
@@ -540,6 +565,7 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
     if pub.mode == "manual":
         return False
     article_ready(art)
+    site_ready(db, client_id, art)
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.channel == "site", Publication.mode == "auto",
@@ -591,6 +617,12 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if not host_belongs(url, site_url):
             raise ManualError("foreign_host", "адрес статьи не на сайте клиента")
+        try:  # адрес станет ссылкой в анонсах каналов: те же правила, что у article_link (до 400 знаков, без # и utm_)
+            article_link(url, "site", "0" * 24)
+        except ValueError:
+            raise ManualError("invalid_url", "адрес для анонсов: до 400 знаков, без # и utm_") from None
+    elif not any(host_belongs(url, "https://" + h) for h in CHANNEL_HOSTS[material.channel]):
+        raise ManualError("foreign_host", "адрес поста не на площадке этого канала")
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.mode == "manual", Publication.status == "pending")

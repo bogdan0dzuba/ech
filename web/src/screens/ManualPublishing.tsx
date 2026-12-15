@@ -145,7 +145,7 @@ function Row({ articleId, row, paused, owner, reload }: { articleId: string; row
         </>
       )}
       {paused && <p className="small muted">Публикации на паузе: текст не выдается и отметка не принимается, пока пауза не снята.</p>}
-      {!paused && row.reason && row.reason !== "paused" && !row.ready && row.mode === "manual" && (
+      {!paused && row.reason && row.reason !== "paused" && !row.ready && !row.can_take && (
         <p className="small muted">{manualReasonText(row.reason)}</p>
       )}
     </li>

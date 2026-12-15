@@ -147,7 +147,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и на чем он сделан. От него зависят остальные подключения.",
+    about: "Адрес сайта и движок. От него зависят остальные подключения.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
     needsSite: false,
@@ -160,7 +160,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "metrika",
     title: "Яндекс Метрика",
-    about: "Посещаемость и заявки. Доступ только на чтение.",
+    about: "Посещаемость и заявки. Только чтение.",
     ...mk,
     needsSite: !site,
     skippable: true,
@@ -172,7 +172,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "webmaster",
     title: "Яндекс Вебмастер",
-    about: "Индексация и ошибки сайта. Доступ только на чтение.",
+    about: "Индексация и ошибки сайта. Только чтение.",
     ...wk,
     needsSite: !site,
     skippable: true,
@@ -183,7 +183,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Показатели поиска и посещаемости из Google: числа Search Console и GA4 собираются раз в сутки и выводятся в «Здоровье сайта» после подключения Google и выбора сайта и ресурса; позиции и трафик мы не обещаем. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
+      about: "Поиск и посещаемость из Google, числа раз в сутки. По желанию, только чтение.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,
@@ -194,7 +194,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "access",
     title: "Доступ к сайту для публикации",
-    about: "Чтобы публиковать утвержденные вами статьи, нам нужен ограниченный доступ к блогу сайта.",
+    about: "Ограниченный доступ к блогу сайта, чтобы публиковать утвержденные вами статьи.",
     ...withSkip("access", accessState(me, extras.wordpress), skipped),
     needsSite: !site,
     skippable: true,
@@ -206,7 +206,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "blog",
       title: "Блог на поддомене",
-      about: "Для сайтов на Тильде, Битриксе и других: блог на отдельном имени вашего домена.",
+      about: "Для сайтов на Тильде, Битриксе и других: блог на имени вашего домена.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,
       skippable: true,

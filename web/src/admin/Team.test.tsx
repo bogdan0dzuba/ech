@@ -104,6 +104,18 @@ describe("экран «Команда»: админы", () => {
     expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe("");
   });
 
+  it("reauth_required при добавлении админа: рядом с полем есть текст, вверху плашка, письма и записи нет (Issue 469)", async () => {
+    const api = makeApi();
+    api.grantAdmin.mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    await screen.findByText(/Ничего не изменено: с последнего входа прошло больше 10 минут/);
+    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
+    expect(screen.queryByLabelText(/Отменить приглашение «new.person@example.com»/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/reauth_required/);
+  });
+
   it("логина нет в системе: «Приглашение на 7 дней», приглашение появляется в списке", async () => {
     const api = makeApi();
     const inv: AdminInvite = { id: "i9", login: "new.person", created_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-16T10:00:00Z" };

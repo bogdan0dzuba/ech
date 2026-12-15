@@ -22,6 +22,7 @@ import {
   serverAllowlistText,
   SERVER_SOURCE_TEXT,
   SIGNUP_MODES,
+  TEAM_REAUTH_NEAR_TEXT,
   TEAM_REAUTH_TEXT,
   teamErrorText,
   toggleSection,
@@ -105,6 +106,11 @@ export default function Team() {
   const [busyAllow, setBusyAllow] = useState<string | null>(null);
   const [savingMode, setSavingMode] = useState(false);
   const alive = useRef(true);
+  const reauthRef = useRef<HTMLDivElement>(null);
+  // Плашка повторного входа стоит вверху страницы: после отказа действия показываем ее, а не оставляем без отклика.
+  useEffect(() => {
+    if (reauth) reauthRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [reauth]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -136,7 +142,7 @@ export default function Team() {
   const failure = (e: unknown): string | null => {
     if (isReauth(e)) {
       setReauth(true);
-      return null;
+      return TEAM_REAUTH_NEAR_TEXT;
     }
     if (isStale(e)) void fetchAll().catch(() => {});
     return teamErrorText(e);
@@ -359,7 +365,11 @@ export default function Team() {
   return (
     <div className="stack-lg">
       {head}
-      {reauth && <TotpReauth text={TEAM_REAUTH_TEXT} onDone={() => setReauth(false)} />}
+      {reauth && (
+        <div ref={reauthRef}>
+          <TotpReauth text={TEAM_REAUTH_TEXT} onDone={() => setReauth(false)} />
+        </div>
+      )}
 
       <section className="card stack" aria-labelledby="t-admins-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>

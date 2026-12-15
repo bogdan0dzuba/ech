@@ -2,6 +2,8 @@
 import { ApiRequestError, type AdminInviteMailStatus, type SignupMode } from "../api/types";
 
 export const TEAM_REAUTH_TEXT = "Чтобы менять, подтвердите вход кодом из приложения.";
+/** Короткая подсказка рядом с кнопкой действия: плашка повторного входа стоит вверху страницы и может быть вне экрана. */
+export const TEAM_REAUTH_NEAR_TEXT = "Ничего не изменено: с последнего входа прошло больше 10 минут. Подтвердите вход в плашке вверху страницы и повторите.";
 export const TEAM_REAUTH_HINT = "Для безопасности изменения доступны 10 минут после ввода кода.";
 
 export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или e-mail.";

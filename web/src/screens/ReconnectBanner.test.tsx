@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import type { Api, Connection, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { reconnectNotice } from "../setup";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import { ReconnectBanner } from "./Layout";
 
 const base: Me = {
@@ -38,7 +39,11 @@ function Ready() {
 }
 
 async function show(me: Me) {
-  const api = { me: vi.fn().mockResolvedValue(me), startConnect: () => Promise.resolve("https://oauth.yandex.ru/authorize?c=1") } as unknown as Api;
+  const api = {
+    me: vi.fn().mockResolvedValue(me),
+    startConnect: () => Promise.resolve("https://oauth.yandex.ru/authorize?c=1"),
+    startGoogleConnect: () => Promise.resolve("https://accounts.google.com/o/oauth2/v2/auth?c=1"),
+  } as unknown as Api;
   render(
     <ApiProvider api={api}>
       <SessionProvider>
@@ -84,5 +89,44 @@ describe("плашка «Подключить заново» (Issue #111)", () =
   it("при работающем подключении на экране плашки нет", async () => {
     await show(withYa({ status: "connected" }));
     expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
+  });
+});
+
+describe("плашка «нужно действие» для Google отдельно от Яндекса", () => {
+  const google = (c: Partial<Connection> = {}): Connection => ({ provider: "google", status: "action_required", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null, reason: "refresh_rejected", ...c });
+  const both = (ya: Partial<Connection>, g: Partial<Connection>): Me => ({
+    ...base,
+    google_available: true,
+    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null, ...ya }, google(g)],
+  });
+  beforeEach(() => {
+    assign.mockReset();
+    Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+  });
+
+  it("действие нужно только Google: одна плашка про Google, Яндекс молчит", async () => {
+    await show(both({}, {}));
+    expect(screen.getByText(/Доступ к Google перестал работать/)).toBeTruthy();
+    expect(screen.queryByText(/Доступ к Яндексу/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
+  });
+
+  it("нужно и Яндексу, и Google: две плашки, у каждой своя кнопка", async () => {
+    await show(both({ status: "action_required", reason: "refresh_rejected" }, {}));
+    expect(screen.getByText(/Доступ к Яндексу перестал работать/)).toBeTruthy();
+    expect(screen.getByText(/Доступ к Google перестал работать/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить заново" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+  });
+
+  it("кнопка Google уводит на адрес Google, не Яндекса", async () => {
+    await show(both({}, {}));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?c=1"));
+  });
+
+  it("Google работает: плашки нет", async () => {
+    await show(both({}, { status: "connected", reason: null }));
+    expect(screen.queryByText(/Google/)).toBeNull();
   });
 });

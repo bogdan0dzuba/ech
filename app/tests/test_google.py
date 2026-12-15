@@ -279,7 +279,7 @@ def test_ga4_property_reads_one_resource_with_the_same_parser_and_maps_404():
         with pytest.raises(ApiError) as e:
             api.ga4_property("T", pid)
         assert e.value.code == code, pid
-    for bad in ("../1", "1 2", "properties/1", "0424242", "0", "-1", "1" * 21):  # ведущие нули: тот же ресурс под другой записью
+    for bad in ("../1", "1 2", "properties/1", "0424242", "0", "-1", "1" * 21):  # в том числе ведущие нули
         with pytest.raises(ApiError) as e:
             api.ga4_property("T", bad)
         assert e.value.code == "bad_id"

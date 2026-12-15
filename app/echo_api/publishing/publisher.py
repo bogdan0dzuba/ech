@@ -69,6 +69,7 @@ MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки no
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
 # (человек мог решить «ошибка», а пост вышел); NotSent и явный отказ площадки предел не тратят
 COUNTED = ("publishing", "unknown", "published")  # плюс pending и failed с maybe_posted (см. _used)
+ALERT_LOCK = (96, 1)  # pg_try_advisory_lock на рассылку оповещений: два запуска не шлют одно и то же (приемка PR 420, С1)
 RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: один публикатор за раз (класс 96, не 95 у клиентов)
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
 HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (вызов до 2 минут)
@@ -108,8 +109,9 @@ def raise_alert(attempt_id=None, *, now: datetime) -> dict:
         alert_pending=True,
         alert_since=case((was, func.coalesce(Publication.alert_since, now)), else_=now),
         alert_tries=case((was, Publication.alert_tries), else_=0),
-        alert_attempt_id=(attempt_id if attempt_id is not None
-                          else case((was, Publication.alert_attempt_id), else_=Publication.attempt_id)),
+        # попытка первого неподтвержденного события, как и его возраст и счетчик (приемка PR 420, С4)
+        alert_attempt_id=case((was, func.coalesce(Publication.alert_attempt_id, attempt_id)), else_=attempt_id)
+        if attempt_id is not None else case((was, Publication.alert_attempt_id), else_=Publication.attempt_id),
     )
 
 
@@ -783,7 +785,24 @@ class Publisher:
         """Отправляет оповещения строк с alert_pending. Флаг снимается только после подтвержденной доставки; в одном запуске
         не больше MAX_ALERTS_PER_RUN отправок и остановка после MAX_ALERT_FAILS_IN_ROW сбоев подряд (Telegram недоступен:
         не держим блокировку запуска на таймаутах). Каждая неудача считается в строке (alert_tries) и идет в журнал службы
-        отдельной строкой ALERT_UNDELIVERED с попыткой, числом неудач и возрастом."""
+        отдельной строкой ALERT_UNDELIVERED с попыткой, числом неудач и возрастом. Рассылку ведет один запуск за раз
+        (блокировка ALERT_LOCK): запуск, не получивший блокировку запуска (busy), и запуск после ее потери не шлют
+        то же сообщение вторым."""
+        with self._sessions() as lock_db:
+            conn = lock_db.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
+            args = {"a": ALERT_LOCK[0], "b": ALERT_LOCK[1]}
+            if not conn.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), args).scalar():
+                report.add("alert_busy")  # рассылку ведет другой запуск, неотправленное уйдет в следующем
+                return
+            try:
+                self._send_alerts_locked(report)
+            finally:
+                try:
+                    conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
+                except Exception as e:  # соединение оборвалось: блокировка снята вместе с ним
+                    print("alert lock unlock: %s" % type(e).__name__, file=sys.stderr, flush=True)
+
+    def _send_alerts_locked(self, report: RunReport) -> None:
         self._send_guard_alert(report)
         with self._sessions() as db:
             rows = db.execute(

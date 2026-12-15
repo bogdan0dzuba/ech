@@ -43,7 +43,7 @@ def status() -> int:
             Publication.status == "unknown", Publication.attempt_started_at < utcnow() - timedelta(hours=24)))
         st = restore_guard.state(db)
         cnt = restore_guard.counts(db)
-        n, since, tries = db.execute(select(func.count(), func.min(Publication.alert_since),
+        n, since, tries = db.execute(select(func.count(), func.min(func.coalesce(Publication.alert_since, Publication.updated_at)),
                                             func.coalesce(func.max(Publication.alert_tries), 0))
                                      .where(Publication.alert_pending.is_(True))).one()
         alerts = (n, "нет данных" if since is None else max(0, int((utcnow() - since).total_seconds())), tries)

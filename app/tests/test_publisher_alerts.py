@@ -4,6 +4,8 @@
 неудача: флаг строки остается, счетчик доставок не растет, строка помнит попытку, возраст и число неудач. Площадка и
 Telegram поддельные; база настоящий PostgreSQL (test_publisher).
 """
+from datetime import timedelta
+
 import pytest
 from sqlalchemy import func, select
 from test_publisher import (
@@ -222,3 +224,87 @@ def test_alert_text_has_no_html_or_personal_data(db):
     alerts = Alerts()
     cid, aid, clock = failed_row(db, alerts)
     assert len(alerts) == 1 and "<p>" not in alerts[0] and "kuhni/kak-vybrat" in alerts[0]
+
+
+# ---------- замечания приемки «сломай» (PR 420, С1, С3, С4) ----------
+
+def test_second_sender_does_not_duplicate_alert(db):
+    """С1: пока другой запуск ведет рассылку (блокировка), этот не шлет то же сообщение; после снятия шлет один раз."""
+    from sqlalchemy import text
+
+    from echo_api.database import get_engine
+    from echo_api.publishing.publisher import ALERT_LOCK
+
+    alerts = Alerts()
+    alerts.refuse = True
+    cid, aid, clock = failed_row(db, alerts)
+    alerts.refuse = False
+    alerts.calls = 0
+    with get_engine().connect() as other:
+        other.execute(text("SELECT pg_advisory_lock(:a, :b)"), {"a": ALERT_LOCK[0], "b": ALERT_LOCK[1]})
+        report = publisher(Source(site=FakeChannel(Platform())), clock, alerts).run_once()
+        assert alerts.calls == 0 and report.counts["alert_busy"] == 1 and pub(db, aid).alert_pending
+        other.execute(text("SELECT pg_advisory_unlock(:a, :b)"), {"a": ALERT_LOCK[0], "b": ALERT_LOCK[1]})
+        other.rollback()
+    publisher(Source(site=FakeChannel(Platform())), clock, alerts).run_once()
+    assert len(alerts) == 1 and not pub(db, aid).alert_pending
+
+
+def test_busy_run_also_respects_alert_lock(db):
+    """Запуск, не получивший блокировку запуска (busy), шлет оповещения под той же блокировкой рассылки."""
+    from sqlalchemy import text
+
+    from echo_api.database import get_engine
+    from echo_api.publishing.publisher import RUN_LOCK
+
+    alerts = Alerts()
+    alerts.refuse = True
+    cid, aid, clock = failed_row(db, alerts)
+    alerts.refuse = False
+    with get_engine().connect() as holder:
+        holder.execute(text("SELECT pg_advisory_lock(:a, :b)"), {"a": RUN_LOCK[0], "b": RUN_LOCK[1]})
+        report = publisher(Source(site=FakeChannel(Platform())), clock, alerts).run_once()
+        assert report.counts["busy"] == 1 and report.counts["alert_sent"] == 1 and len(alerts) == 1
+        holder.execute(text("SELECT pg_advisory_unlock(:a, :b)"), {"a": RUN_LOCK[0], "b": RUN_LOCK[1]})
+        holder.rollback()
+
+
+def test_status_age_for_rows_without_alert_since(db, capsys):
+    """С3: флаг поставил старый код (после отката релиза): возраст берется от updated_at, а не «нет данных»."""
+    from sqlalchemy import update
+
+    alerts = Alerts()
+    alerts.refuse = True
+    cid, aid, clock = failed_row(db, alerts)
+    with session_factory()() as s, s.begin():
+        s.execute(update(Publication).values(alert_since=None, updated_at=func.now() - timedelta(hours=2)))
+    assert pmain.status() == 0
+    line = [x for x in capsys.readouterr().out.splitlines() if x.startswith("alerts_pending")][0]
+    assert line.startswith("alerts_pending 1 oldest_age_s ") and "нет данных" not in line
+    assert int(line.split()[3]) >= 2 * 3600
+
+
+def test_unconfirmed_event_keeps_first_attempt_id(db):
+    """С4: unknown не оповестили, строка ушла в другую попытку (restore): попытка и возраст от первого события."""
+    from echo_api.publishing.publisher import raise_alert
+
+    alerts = Alerts()
+    alerts.refuse = True
+    clock = FakeClock()
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    publisher(Source(site=FakeChannel(Platform(["timeout_after_accept"]))), clock, alerts).run_once()
+    first = pub(db, aid)
+    attempt, since = first.alert_attempt_id, first.alert_since
+    from sqlalchemy import update
+
+    with session_factory()() as s, s.begin():
+        s.execute(update(Publication).where(Publication.id == first.id)
+                  .values(**raise_alert(uuid_new(), now=clock() + timedelta(hours=1))))
+    p = pub(db, aid)
+    assert p.alert_attempt_id == attempt and p.alert_since == since
+
+
+def uuid_new():
+    import uuid
+    return uuid.uuid4()

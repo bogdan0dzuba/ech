@@ -21,6 +21,7 @@
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
 | Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |
 | Готовность к первому клиенту: блокеры, решения владельца, критерии запуска | [FIRST-CLIENT.md](FIRST-CLIENT.md) | чек-лист |
+| Подключение Лиды (lida-ai.ru): путь клиента с одним сайтом, что готово, перенос аккаунта | [CONNECT-LIDA.md](CONNECT-LIDA.md) | инструкция |
 | Координация сессий, проверки по SHA (решение 58) | [COORDINATION.md](COORDINATION.md) | правила |
 | Руководство координатора | [COORDINATOR.md](COORDINATOR.md) | процедура |
 | Файлы старого окружения: что потеряно | [MISSING-FILES.md](MISSING-FILES.md) | справка |

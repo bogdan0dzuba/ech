@@ -76,7 +76,7 @@ SC_INV='../../etc'; JOURNAL='итог: ok=1'; run >/dev/null
 grep -q '^journalctl' "$T/calls" && fail "журнал читается при неверном InvocationID"
 SC_INV=0123456789abcdef0123456789abcdef; JOURNAL=''
 
-# 5. таймаут ожидания (код 124 и 137 у timeout): код 2, службу не останавливаем
+# 5. таймаут ожидания (код 124 и 137 у timeout): функция возвращает 2, службу не останавливаем (выход команды 0, см. п. 8)
 timeout() { shift 2; "$@" || return "${FAKE_TIMEOUT_RC:-0}"; }
 SC_START_RC=1 FAKE_TIMEOUT_RC=124
 [[ "$(run)" == 2 ]] || fail "таймаут 124: код не 2"
@@ -97,6 +97,17 @@ grep -q 'systemctl start' "$T/calls" && fail "start без unit-файла"; mv 
 SC_COND=no; [[ "$(run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
 grep -q 'условие службы не выполнено' "$T/log" || fail "нет объяснения про условие"
 SC_COND=yes; [[ "$(run)" == 0 ]] || fail "после возврата условий код не 0"
+
+# 7a. выход команды: «еще идет» (2 у функции) это 0 (не красный запуск Actions), прочие коды сохраняются
+BR=$(sed '1d; $ s/ ;;$//' <<< "$CASE")
+die() { echo "die: $*" >&2; exit 1; }
+for pair in 0:0 1:1 2:0 3:3; do
+  fr=${pair%%:*} want=${pair##*:}
+  got=0; ( set -- token-health-run; token_health_run() { return "$fr"; }; eval "$BR" ) >/dev/null 2>&1 || got=$?
+  [[ "$got" == "$want" ]] || fail "выход команды при коде функции $fr: $got, нужен $want"
+done
+got=0; ( set -- token-health-run extra; token_health_run() { return 0; }; eval "$BR" ) >/dev/null 2>&1 || got=$?
+[[ "$got" == 1 ]] || fail "лишний аргумент принят"
 
 # 7. лишние аргументы
 grep -q 'лишние аргументы' <<< "$CASE" && grep -q '\[\[ \$# -eq 1 \]\]' <<< "$CASE" || fail "ветка не проверяет отсутствие аргументов"

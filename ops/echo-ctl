@@ -14,7 +14,7 @@
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off)
-#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus и строку «итог:» со счетчиками (Issue #511); коды 0, 1, 2 (еще идет), 3 (запуск невозможен)
+#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus и строку «итог:» со счетчиками (Issue #511); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -416,7 +416,7 @@ token_health_run() {  # token_health_run: разовый запуск служб
   # Блокирующий запуск: итог относится именно к этому запуску, а не к прошлому (с --no-block Result показывал бы прежний прогон).
   # Предел ожидания обрывает только сам systemctl; служба в systemd продолжает работу и по таймауту.
   timeout --kill-after=10 "$TH_WAIT" systemctl start "$TH_UNIT" >/dev/null 2>&1 || rc=$?
-  if (( rc == 124 || rc == 137 )); then log "token-health-run: проверка еще идет (ждали ${TH_WAIT} с); итог смотрите в «server-verify» (таймеры) или повторите команду позже"; return 2; fi
+  if (( rc == 124 || rc == 137 )); then log "token-health-run: проверка еще идет (ждали ${TH_WAIT} с); это не ошибка: итог смотрите в «server-verify» (таймеры) или повторите команду позже"; return 2; fi
   cond=$(systemctl show -p ConditionResult --value "$TH_UNIT" 2>/dev/null || true)
   res=$(systemctl show -p Result --value "$TH_UNIT" 2>/dev/null || true)
   st=$(systemctl show -p ExecMainStatus --value "$TH_UNIT" 2>/dev/null || true)
@@ -621,7 +621,9 @@ case "$cmd" in
     [[ $# -eq 1 ]] || die "лишние аргументы"
     trap '' PIPE   # обрыв SSH не должен убить команду до итога
     rc=0; token_health_run || rc=$?
-    log "token-health-run: код выхода $rc (0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен)"
+    log "token-health-run: код выхода $rc (0 успех, 1 служба завершилась с ошибкой, 2 еще идет: выход 0, это не ошибка, 3 запуск невозможен)"
+    # Служба идет дольше ожидания (до 30 минут при сборщиках чисел): запуск не провален, итог смотреть позже; красный запуск Actions был бы ложной тревогой
+    (( rc != 2 )) || rc=0
     exit "$rc" ;;
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"

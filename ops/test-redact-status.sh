@@ -43,4 +43,15 @@ grep -qxF 'root:echo 640 api-public.env: ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST (им
 grep -qxF 'root:root 600 backup.env: BACKUP_S3_KEY_ID BACKUP_AGE_RECIPIENT ' <<< "$out4" || fail "окружение: имена backup.env"
 grep -qxF 'нет token.env' <<< "$out4" || fail "окружение: строка «нет token.env» потеряна"
 grep -qxF "нет publisher.env" <<< "$(printf "== окружение (только имена)\nнет publisher.env\n== копии\n" | ops/redact-status.sh)" || fail "окружение: строка «нет publisher.env» скрыта"
+# ECHO_GOOGLE_SCOPES (не секрет): gsc и gsc,ga4 проходят как есть в обоих видах строки; любое другое значение -> «задан»
+in5=$'== несекретные настройки (значения)\nECHO_GOOGLE_SCOPES=gsc,ga4\n== несекретные настройки (режим)\nECHO_GOOGLE_SCOPES: gsc\n'
+out5=$("$here/redact-status.sh" <<< "$in5")
+grep -qxF 'ECHO_GOOGLE_SCOPES: gsc,ga4' <<< "$out5" || fail "ECHO_GOOGLE_SCOPES=gsc,ga4 (сырая строка) потерян"
+grep -qxF 'ECHO_GOOGLE_SCOPES: gsc' <<< "$out5" || fail "ECHO_GOOGLE_SCOPES: gsc (строка echo-ctl) потерян"
+in6=$'== несекретные настройки (значения)\n ECHO_GOOGLE_SCOPES = "gsc"\nECHO_GOOGLE_SCOPES=gsc,fakescope12\n== несекретные настройки (режим)\nECHO_GOOGLE_SCOPES: gsc,fakescope13\nECHO_GOOGLE_SCOPES: не задан\nECHO_GOOGLE_SCOPES: gsc,ga4 fakescope14\n'
+out6=$("$here/redact-status.sh" <<< "$in6")
+grep -q 'fakescope' <<< "$out6" && fail "ECHO_GOOGLE_SCOPES: постороннее значение прошло"
+grep -qxF 'ECHO_GOOGLE_SCOPES: gsc' <<< "$out6" || fail "ECHO_GOOGLE_SCOPES с пробелами и кавычками потерян"
+grep -qxF 'ECHO_GOOGLE_SCOPES: не задан' <<< "$out6" || fail "ECHO_GOOGLE_SCOPES: «не задан» потерян"
+[[ $(grep -cxF 'ECHO_GOOGLE_SCOPES: задан' <<< "$out6") -eq 3 ]] || fail "ECHO_GOOGLE_SCOPES: ожидалось 3 строки «задан»"
 echo "redact-status: все проверки прошли"

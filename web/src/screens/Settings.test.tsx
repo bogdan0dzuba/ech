@@ -70,6 +70,12 @@ describe("настройки: способы входа", () => {
     expect(screen.getByText(/войдите в Яндекс ID на следующем шаге/)).toBeTruthy();
   });
 
+  it("аккаунт: идентификатор папки статей (slug клиента) показан (Issue #457)", async () => {
+    await show(emailUser);
+    expect(screen.getByText("Идентификатор для папки статей")).toBeTruthy();
+    expect(screen.getByText(emailUser.client.slug, { selector: "code" })).toBeTruthy();
+  });
+
   it("привязка Яндекс ID: просит адрес у сервера и переходит по нему", async () => {
     const api = await show(emailUser);
     await userEvent.click(screen.getByRole("button", { name: "Привязать Яндекс ID" }));

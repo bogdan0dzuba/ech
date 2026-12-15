@@ -182,7 +182,7 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         state = _probe(api, provider, token, scopes)
         if state in REJECTED:
             if provider == conns.GOOGLE and used != before:
-                pass  # токен выдан в этом прогоне (нами или другим процессом): обновлять еще раз не нужно, повторяем запрос
+                pass  # токен выдан в этом прогоне (кем угодно): обновлять еще раз не нужно, повторим запрос
             else:
                 # один раз обновить: если другой процесс уже сменил токен, refresh не тратится, берется его токен
                 token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected)

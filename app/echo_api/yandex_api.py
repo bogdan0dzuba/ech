@@ -22,6 +22,7 @@ METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1
 METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
 METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
+METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
@@ -378,9 +379,10 @@ class YandexApi:
             raise ApiError("bad_response")
         clean = []
         for v in values:
-            # целое любого размера конечно (math.isfinite у 10**400 дал бы OverflowError), границы проверяет record
+            # числа вне разумных границ (10**400 и т. п.) это непонятный ответ: так сумма целей не переполнит float, а
+            # math.isfinite не получит целое, которое не помещается в float; тонкие границы проверяет record
             if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
-                                  or (isinstance(v, float) and not math.isfinite(v))):
+                                  or (isinstance(v, float) and not math.isfinite(v)) or abs(v) > METRIKA_MAX_VALUE):
                 raise ApiError("bad_response")
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}

@@ -39,21 +39,23 @@ def _advisory(conn):
 # ---- подделка ответа Метрики ------------------------------------------------------------------------------------
 
 
-def test_huge_integer_in_totals_does_not_raise_overflow():
-    """Было (низкая): целое больше float (10**400) роняло math.isfinite с OverflowError. Теперь API отдает число,
-    границы проверяет record (out_of_range)."""
-    got = _api((200, {"totals": [10**400], "sampled": False})).metrika_totals(
-        "T", 1, ["ym:s:visits"], date(2026, 12, 1), date(2026, 12, 7))
-    assert got["values"] == [10**400]
+def test_huge_numbers_in_totals_are_bad_response_not_overflow():
+    """Было (низкая): целое больше float (10**400) роняло math.isfinite с OverflowError, а сумма целей с таким целым
+    и float (10**400 + 5.0) тоже. Теперь число вне разумных границ это ApiError('bad_response')."""
+    for bad in (10**400, -(10**400), 10**16, 1e300):
+        with pytest.raises(ApiError) as e:
+            _api((200, {"totals": [bad], "sampled": False})).metrika_totals(
+                "T", 1, ["ym:s:visits"], date(2026, 12, 1), date(2026, 12, 7))
+        assert e.value.code == "bad_response"
 
 
-def test_huge_integer_is_bad_response_not_our_error(db, gw, world):
+def test_huge_integer_with_float_goal_is_bad_response_not_our_error(db, gw, world):
     """Было: код 'error' (наша ошибка) и код выхода 1. Теперь непонятный ответ Метрики: bad_response, числа не
     пишутся, прежних нет."""
     a = make_client(db, 1, "TOKEN-A", 111)
-    world.add(111, "TOKEN-A", goals=[1], visits=10**400)
+    world.add(111, "TOKEN-A", goals=[1, 2], visits=10, reaches={1: 10**400, 2: 5.0})
     counts = mc.run(session_factory(), gw, world.api())
-    assert counts == Counter(bad_numbers=1) and not mc.failed(counts)
+    assert counts == Counter(bad_response=1) and not mc.failed(counts)
     assert row(db, a).status == "error" and row(db, a).error == "bad_response" and not row(db, a).data
 
 
@@ -240,6 +242,24 @@ def test_lock_backend_killed_mid_run_is_released_and_next_run_works(db, gw, worl
     assert result["r"] == "ok"  # запись чисел идет через сессию, обрыв соединения блокировки ее не трогает
     assert "не снята явно" in caplog.text
     assert collect(gw, world, a) == "ok"
+
+
+def test_unlock_returning_false_closes_the_connection(db, gw, world, monkeypatch, caplog):
+    """Блокировка не была удержана (unlock дал false): соединение закрывается, в журнале предупреждение."""
+    a = make_client(db)
+    world.add(111, "TOKEN-A", goals=[1])
+    real = mc.text
+
+    def other_key(sql):
+        return real("SELECT pg_advisory_unlock(1, 2)") if "unlock" in sql else real(sql)  # чужой ключ: false
+
+    monkeypatch.setattr(mc, "text", other_key)
+    assert collect(gw, world, a) == "ok"
+    assert "не была удержана" in caplog.text
+    engine = session_factory().kw["bind"]
+    assert engine.pool.checkedout() == 0
+    with engine.connect() as probe:
+        assert _advisory(probe) == []  # закрытое соединение блокировку отдало
 
 
 def test_failed_unlock_on_live_connection_does_not_leak_lock_into_pool(db, gw, world, monkeypatch):

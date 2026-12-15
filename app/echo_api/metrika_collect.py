@@ -80,8 +80,11 @@ def source_lock(engine, client_id, source):
         finally:
             if got:
                 try:
-                    lock.execute(text("SELECT pg_advisory_unlock(:a, :b)"), keys)
+                    released = lock.scalar(text("SELECT pg_advisory_unlock(:a, :b)"), keys)
                     lock.commit()
+                    if released is not True:  # блокировки здесь не было: соединение закрываем
+                        log.warning("блокировка клиента %s не была удержана до конца прогона", client_id)
+                        lock.invalidate()
                 except Exception as e:  # noqa: BLE001 - исключение тела не затираем
                     log.warning("блокировка клиента %s не снята явно (%s)", client_id, type(e).__name__)
                     try:

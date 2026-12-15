@@ -320,7 +320,7 @@ describe("шаг мастера «Google»", () => {
     const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items: [{ property_id: "222", name: "Другой", account: "", streams: null, fits: null, in_other_project: null, selected: false }] } });
     const api = await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
     await screen.findByText(/В аккаунте нет ресурса GA4 для этого сайта/);
-    expect(screen.getByText(/В Search Console на этом аккаунте нет сайта для вашего сайта/)).toBeTruthy();
+    expect(screen.getByText(/В Search Console на этом аккаунте нет сайта этого домена/)).toBeTruthy();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.getAllByRole("button", { name: /Показать другие ресурсы этого аккаунта \(1\)/ })).toHaveLength(2);
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));

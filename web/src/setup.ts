@@ -1,8 +1,8 @@
 import type { Connection, Me } from "./api/types";
-import { google, googleGrants, googleVisible, gscLabel } from "./google";
+import { google, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 
 /** unknown: сервер этого не сообщает. Такой шаг не считается ни сделанным, ни оставшимся. */
-export type StepState = "done" | "todo" | "attention" | "unknown" | "skipped";
+export type StepState = "done" | "todo" | "attention" | "unknown" | "skipped" | "not_offered";
 export interface SetupStep {
   id: "login" | "site" | "metrika" | "webmaster" | "search_console" | "ga4" | "access" | "brief";
   title: string;
@@ -49,9 +49,12 @@ function googleSteps(me: Me): SetupStep[] {
   if (!googleVisible(me)) return [];
   const g = google(me);
   const grants = googleGrants(g);
+  const offers = googleOffers(me);
   const site = me.site;
-  const make = (id: "search_console" | "ga4", title: string, right: boolean | null, chosen: string | null | undefined, chosenNote: string): SetupStep => {
+  const make = (id: "search_console" | "ga4", title: string, right: boolean | null, offered: boolean, chosen: string | null | undefined, chosenNote: string): SetupStep => {
     const base = { id, title, optional: true as const };
+    // Не предлагается и не выдано: действия по сервису нет, даже если у подключения «нужно действие».
+    if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "По желанию: подключите Google" };
     if (right === false) return { ...base, state: "todo", note: "Доступ к этому сервису не выдан: подключите Google заново и отметьте это право" };
@@ -60,8 +63,8 @@ function googleSteps(me: Me): SetupStep[] {
     return chosen ? { ...base, state: "done", note: chosenNote } : { ...base, state: "todo", note: "Выберите в мастере подключения" };
   };
   return [
-    make("search_console", "Google Search Console", grants.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`),
-    make("ga4", "Google Analytics 4 (GA4)", grants.ga4, site?.ga4_property_id, `Ресурс ${site?.ga4_property_id ?? ""}`),
+    make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`),
+    make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс ${site?.ga4_property_id ?? ""}`),
   ];
 }
 

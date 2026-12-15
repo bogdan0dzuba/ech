@@ -125,6 +125,21 @@ describe("состояния сервисов на экране «Подключ
     expect(gv(me({ site: site(), connections: [g({ status: "error" })] })).state).toBe("error");
     // подключенный раньше Google виден и без google_available: его надо уметь отключить
     expect(gv(me({ site: site(), google_available: false, connections: [g()] })).state).toBe("in_progress");
+    // карточка не обещает показателей, которых в кабинете нет
+    expect(serviceViews(me({ site: site(), google_available: true }), none).find((v) => v.id === "google")!.about).toContain("в кабинете они пока не выводятся");
+    // сервер предлагает только Search Console: осталось выбрать только сайт, GA4 не упоминаем и «отметьте оба права» не говорим
+    const gscOnly = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
+    expect(gscOnly.state).toBe("in_progress");
+    expect(gscOnly.note).toContain("осталось выбрать сайт Search Console");
+    expect(gscOnly.note).not.toMatch(/GA4|оба права|заново/);
+    // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, выбирать можно и сайт, и ресурс, «только Search Console» не пишем
+    const gscKeptGa4 = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g()] }));
+    expect(gscKeptGa4.state).toBe("in_progress");
+    expect(gscKeptGa4.note).toContain("осталось выбрать сайт и ресурс");
+    expect(gscKeptGa4.note).not.toMatch(/только Search Console|оба права/);
+    // Google выключен на сервере, у клиента «нужно действие»: честно, что подключить нельзя
+    expect(gv(me({ site: site(), google_available: false, connections: [g({ status: "action_required" })] })).note).toContain("отключить Google можно в настройках");
+    expect(gv(me({ site: site(), google_available: true, connections: [g({ status: "action_required" })] })).note).toContain("подключите Google заново");
     // пропуск скрывает только неподключенное
     expect(gv(me({ site: site(), google_available: true }), new Set<ServiceId>(["google"])).state).toBe("skipped");
     expect(gv(me({ site: site(), connections: [g({ status: "action_required" })] }), new Set<ServiceId>(["google"])).state).toBe("action_required");

@@ -355,4 +355,39 @@ describe("Google: клиент API", () => {
     expect(normalizeMe({ ...raw, google_available: "yes" }).google_available).toBe(false);
     expect(normalizeMe({ ...raw, google_available: true }).google_available).toBe(true);
   });
+
+  it("/api/me: google_offered и google_capabilities принимаются по контракту, при отсутствии безопасные значения", () => {
+    const raw = { user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, connections: [], site: null };
+    const old = normalizeMe(raw);
+    expect(old.google_offered).toBeUndefined(); // старый сервер: экран считает «предлагаются оба»
+    expect(old.google_capabilities).toBeUndefined(); // нет данных, а не «ничего не выдано»
+    expect(normalizeMe({ ...raw, google_offered: ["gsc"] }).google_offered).toEqual(["gsc"]);
+    expect(normalizeMe({ ...raw, google_offered: ["gsc", "ga4"] }).google_offered).toEqual(["gsc", "ga4"]);
+    expect(normalizeMe({ ...raw, google_offered: [] }).google_offered).toEqual([]);
+    expect(normalizeMe({ ...raw, google_offered: ["gsc", "bing", 5] }).google_offered).toEqual(["gsc"]);
+    expect(normalizeMe({ ...raw, google_offered: "gsc" }).google_offered).toBeUndefined();
+    expect(normalizeMe({ ...raw, google_capabilities: { gsc_read: true, ga4_read: false, gsc_write: false, site_verify: false, ga4_edit: false } }).google_capabilities).toEqual({
+      gsc_read: true,
+      ga4_read: false,
+      gsc_write: false,
+      site_verify: false,
+      ga4_edit: false,
+    });
+    // неполный объект: только явное true считается выданным правом
+    expect(normalizeMe({ ...raw, google_capabilities: { gsc_read: "yes", ga4_read: true } }).google_capabilities).toEqual({ gsc_read: false, ga4_read: true, gsc_write: false, site_verify: false, ga4_edit: false });
+    expect(normalizeMe({ ...raw, google_capabilities: "x" }).google_capabilities).toBeUndefined();
+    expect(normalizeMe({ ...raw, google_capabilities: [true] }).google_capabilities).toBeUndefined();
+  });
+
+  it("discover Google: not_offered это не сбой ответа и не not_granted", () => {
+    expect(normalizeGoogleDiscover({ search_console: { status: "ok", items: [] }, analytics: { status: "not_offered", items: [] } })).toEqual({
+      search_console: { status: "none", items: [] },
+      analytics: { status: "not_offered", items: [] },
+    });
+    // items у not_offered не нужны
+    expect(normalizeGoogleDiscover({ search_console: { status: "not_offered" }, analytics: { status: "not_granted" } })).toEqual({
+      search_console: { status: "not_offered", items: [] },
+      analytics: { status: "not_granted", items: [] },
+    });
+  });
 });

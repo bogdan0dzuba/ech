@@ -287,6 +287,39 @@ class Site(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class ClientBlog(Base):
+    """Блог клиента на его поддомене (Issue #323, решение 90, docs/CLIENT-BLOG.md). Одна строка на клиента.
+
+    host вводит клиент в кабинете, но имя работает, только когда клиент подтвердил владение доменом TXT-записью
+    с токеном verify_token (verified_at). Без ПДн: имя поддомена, описание блога и номер счетчика Метрики публичны.
+    dns_status NULL = «нет данных» (проверки не было или резолверы не ответили), а не «все в порядке».
+    """
+
+    __tablename__ = "client_blog"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_client_blog_client"),
+        CheckConstraint("host = lower(host)", name="ck_client_blog_host_lower"),
+        CheckConstraint("dns_status IS NULL OR dns_status IN ('ok', 'problem')", name="ck_client_blog_dns_status"),
+        # одно подтвержденное имя = один клиент; неподтвержденные заявки на одно имя не мешают друг другу и владельцу
+        Index("ux_client_blog_verified_host", "host", unique=True, postgresql_where=text("verified_at IS NOT NULL")),
+        Index("ix_client_blog_host", "host"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    description: Mapped[str] = mapped_column(String(160), default="", server_default="")
+    metrika_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    indexable: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    verify_token: Mapped[str] = mapped_column(String(32))
+    verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
@@ -522,6 +555,7 @@ class Article(Base):
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел

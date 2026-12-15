@@ -682,6 +682,36 @@ export interface WebmasterStatus {
   instructions: WebmasterInstructions | null;
 }
 
+/** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
+export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks";
+export interface BlogRecord {
+  type: string;
+  name: string;
+  value: string;
+}
+export interface BlogView {
+  configured: boolean;
+  state: BlogState;
+  site_url: string | null;
+  suggested_host: string | null;
+  enabled: boolean;
+  host: string | null;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+  records: { a: BlogRecord; txt: BlogRecord } | null;
+  ownership: { verified: boolean; verified_at: string | null };
+  dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
+  issues: string[];
+}
+export interface BlogInput {
+  host: string;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -1222,6 +1252,14 @@ export interface Api {
   webmasterCheck(): Promise<WebmasterStatus>;
   /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
   webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
+  /** GET /api/blog: настройки блога на поддомене, записи DNS и что уже подтверждено (сеть не вызывается). */
+  getBlog(): Promise<BlogView>;
+  /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
+  saveBlog(input: BlogInput): Promise<BlogView>;
+  /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
+  checkBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
+  disableBlog(): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */

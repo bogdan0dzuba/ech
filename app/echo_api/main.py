@@ -17,6 +17,7 @@ from echo_api import (
     audit_cabinet_routes,
     audit_routes,
     auth_routes,
+    blog_routes,
     clients_routes,
     crypto,
     deletion_routes,
@@ -105,6 +106,7 @@ app.include_router(wp_routes.router)  # доступ к сайту на WordPres
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(webmaster_routes.router)
+app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется

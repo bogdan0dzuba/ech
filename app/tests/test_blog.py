@@ -1,0 +1,546 @@
+"""Блог клиента на поддомене в кабинете (Issue #323, решение 90): настройки, подтверждение владения, выгрузка.
+DNS подменен: сети нет. Живую проверку у резолверов делает отдельный запуск (docs/CLIENT-BLOG.md)."""
+import json
+import uuid
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select, text
+
+from echo_api import blog as b
+from echo_api import blog_dns as d
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import AuditLog, Client, ClientBlog, Site, now
+
+H = {"Origin": ORIGIN}
+IP = b.SERVER_IP
+HOST = "blog.example.ru"
+
+
+class FakeResolver:
+    """lookup(имя, тип) -> {"fake": Answer или DnsError}. По умолчанию все записи на месте."""
+
+    def __init__(self, a=(IP,), aaaa=(), cname=False, txt=None, caa=(), down=False):
+        self.a, self.aaaa, self.cname, self.txt, self.caa, self.down = list(a), list(aaaa), cname, txt, list(caa), down
+        self.asked = []
+
+    def lookup(self, name, rtype):
+        self.asked.append((name, rtype))
+        if self.down:
+            return {"fake": d.DnsError("network")}
+        recs = []
+        if rtype == "A":
+            recs = ([d.Record("CNAME", "target.example.org")] if self.cname else []) + [d.Record("A", x) for x in self.a]
+        elif rtype == "AAAA":
+            recs = [d.Record("AAAA", x) for x in self.aaaa]
+        elif rtype == "TXT" and name.startswith(d.OWNERSHIP_PREFIX):
+            recs = [d.Record("TXT", x) for x in (self.txt or [])]
+        elif rtype == "CAA" and name == HOST:
+            recs = [d.Record("CAA", (0, "issue", x)) for x in self.caa]
+        return {"fake": d.Answer(0, tuple(recs))}
+
+
+@pytest.fixture
+def dns():
+    r = FakeResolver()
+    app.dependency_overrides[b.get_resolver] = lambda: r
+    yield r
+    app.dependency_overrides.pop(b.get_resolver, None)
+
+
+def ready(web, url="example.ru"):
+    sign_in(web)
+    assert web.put("/api/site", json={"url": url, "engine": "tilda"}, headers=H).status_code == 200
+
+
+def reset_limit(db):
+    db.execute(text("UPDATE client_blog SET dns_checked_at = NULL"))
+    db.commit()
+
+
+def row(db) -> ClientBlog:
+    return db.scalar(select(ClientBlog).execution_options(populate_existing=True))
+
+
+def put(web, host="blog", **kw):
+    return web.put("/api/blog", json={"host": host, **kw}, headers=H)
+
+
+def txt_of(web):
+    return web.get("/api/blog").json()["records"]["txt"]["value"]
+
+
+def second_client(gw, db, url="other.ru", login="petr"):
+    gw.info = y.YandexUser("2002", login, "Петр")
+    gw.scope = "login:info"
+    other = TestClient(app, follow_redirects=False)
+    sign_in(other)
+    assert other.put("/api/site", json={"url": url, "engine": "tilda"}, headers=H).status_code == 200
+    return other
+
+
+# ---- настройки ----
+
+
+def test_requires_login(web):
+    assert web.get("/api/blog").status_code == 401
+    assert web.put("/api/blog", json={"host": "blog"}, headers=H).status_code == 401
+    assert web.post("/api/blog/check", headers=H).status_code == 401
+
+
+def test_no_blog_yet_and_no_site(web, db, gw, dns):
+    sign_in(web)
+    assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "site_url": None, "suggested_host": None}
+    r = put(web)
+    assert (r.status_code, r.json()) == (409, {"error": "no_site"})
+    assert web.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
+    ready(web)
+    assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "site_url": "https://example.ru",
+                                           "suggested_host": "blog.example.ru"}
+
+
+def test_save_label_builds_host_and_shows_records(web, db, gw, dns):
+    ready(web)
+    r = put(web, description="Статьи о вентиляции", metrika_id=12345678, indexable=True)
+    assert r.status_code == 200, r.text
+    v = r.json()
+    assert v["state"] == "unverified" and v["host"] == HOST and v["enabled"] is True
+    assert v["records"]["a"] == {"type": "A", "name": HOST, "value": IP}
+    assert v["records"]["txt"]["name"] == "_echo-blog." + HOST and v["records"]["txt"]["value"].startswith("echo-blog-verify=")
+    assert len(v["records"]["txt"]["value"]) == len("echo-blog-verify=") + 32
+    assert v["ownership"] == {"verified": False, "verified_at": None}
+    assert v["dns"] == {"status": None, "problems": [], "checked_at": None}  # проверок не было: «нет данных»
+    assert v["metrika_id"] == "12345678" and v["description"] == "Статьи о вентиляции" and v["issues"] == []
+    assert web.get("/api/blog").json() == v
+    log = db.scalars(select(AuditLog).where(AuditLog.action == "blog_created")).all()
+    assert len(log) == 1 and log[0].detail == {"host": HOST} and log[0].actor_role == "client"
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("blog", HOST),
+    ("BLOG.Example.RU", HOST),
+    ("blog.example.ru.", HOST),
+    ("a.b.example.ru", "a.b.example.ru"),
+    ("Блог", "xn--90aexm.example.ru"),
+])
+def test_host_normalized(web, db, gw, dns, raw, expected):
+    ready(web)
+    assert put(web, raw).json()["host"] == expected
+
+
+@pytest.mark.parametrize("raw,code", [
+    ("", "bad_host"),
+    ("example.ru", "bad_host"),                 # корень сайта: две метки
+    ("www.example.ru", "bad_host"),
+    ("www", "bad_host"),
+    ("blog.other.ru", "host_not_subdomain"),
+    ("blog.example.ru.evil.com", "host_not_subdomain"),
+    ("blog.notexample.ru", "host_not_subdomain"),
+    ("1.2.3.4", "bad_host"),
+    ("blog.echo-ai.tech", "host_reserved"),
+    ("echo-ai.tech", "host_reserved"),
+    ("blog/x.example.ru", "bad_host"),
+    ("blog.example.ru:443", "bad_host"),
+    ("https://blog.example.ru", "bad_host"),
+    ("bl og.example.ru", "bad_host"),
+    ("-blog.example.ru", "bad_host"),
+    ("blog_.example.ru", "bad_host"),
+    ("x" * 64 + ".example.ru", "bad_host"),
+    (".".join(["a" * 60] * 4) + ".example.ru", "bad_host"),  # имя длиннее 240 знаков: запрос TXT не уместился бы в DNS
+    ("blog@example.ru", "bad_host"),
+])
+def test_host_rejected(web, db, gw, dns, raw, code):
+    ready(web)
+    r = put(web, raw)
+    assert (r.status_code, r.json()) == (422, {"error": code})
+    assert db.scalar(select(ClientBlog)) is None
+
+
+def test_site_with_www_accepts_subdomain(web, db, gw, dns):
+    ready(web, "www.example.ru")
+    assert put(web, "blog").json()["host"] == HOST
+
+
+def test_other_fields_validated(web, db, gw, dns):
+    ready(web)
+    assert put(web, description="x" * 161).json() == {"error": "bad_description"}
+    assert put(web, description="a<b").json() == {"error": "bad_description"}
+    assert put(web, description="a\x00b").json() == {"error": "bad_description"}
+    assert put(web, metrika_id="12").json() == {"error": "bad_counter"}
+    assert put(web, metrika_id="abc").json() == {"error": "bad_counter"}
+    assert put(web, metrika_id=True).status_code == 422
+    assert put(web, indexable="yes").status_code == 422
+    assert web.put("/api/blog", json={}, headers=H).status_code == 422
+    assert db.scalar(select(ClientBlog)) is None
+    ok = put(web, metrika_id="", description="", indexable=False).json()
+    assert ok["metrika_id"] is None and ok["indexable"] is False
+
+
+def test_owner_only_writes_but_member_reads(web, db, gw, dns):
+    ready(web)
+    put(web)
+    db.execute(text("UPDATE membership SET role = 'member'"))
+    db.commit()
+    assert web.get("/api/blog").status_code == 200
+    for r in (put(web), web.delete("/api/blog", headers=H), web.post("/api/blog/check", headers=H)):
+        assert r.status_code == 403 and r.json() == {"error": "owner_only"}
+
+
+def test_foreign_origin_write_refused(web, db, gw, dns):
+    ready(web)
+    assert web.put("/api/blog", json={"host": "blog"}, headers={"Origin": "https://evil.example"}).status_code in (403, 400)
+    assert db.scalar(select(ClientBlog)) is None
+
+
+def test_clients_do_not_see_each_other(web, db, gw, dns):
+    ready(web)
+    put(web)
+    other = second_client(gw, db)
+    assert other.get("/api/blog").json()["configured"] is False
+    assert other.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
+    assert other.delete("/api/blog", headers=H).json()["configured"] is False
+    assert db.scalar(select(ClientBlog).where(ClientBlog.host == HOST)).enabled is True
+
+
+# ---- проверка DNS и подтверждение владения ----
+
+
+def test_check_without_token_not_verified(web, db, gw, dns):
+    ready(web)
+    put(web)
+    r = web.post("/api/blog/check", headers=H)
+    assert r.status_code == 200
+    v = r.json()
+    assert v["state"] == "unverified" and v["ownership"]["verified"] is False
+    assert v["dns"]["status"] == "ok" and v["dns"]["checked_at"]  # адрес верный, а владение не доказано
+    assert ("_echo-blog." + HOST, "TXT") in dns.asked
+
+
+def test_check_with_token_verifies_once(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = [txt_of(web)]
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["state"] == "ready" and v["ownership"]["verified"] and v["ownership"]["verified_at"]
+    first = row(db).verified_at
+    reset_limit(db)
+    web.post("/api/blog/check", headers=H)
+    assert row(db).verified_at == first
+    assert len(db.scalars(select(AuditLog).where(AuditLog.action == "blog_verified")).all()) == 1
+
+
+def test_wrong_token_does_not_verify(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = ["echo-blog-verify=" + "0" * 32, "v=spf1 -all"]
+    assert web.post("/api/blog/check", headers=H).json()["ownership"]["verified"] is False
+
+
+def test_dns_problems_reported_without_blocking_ownership(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt, dns.a, dns.aaaa, dns.caa = [txt_of(web)], ["10.1.1.1"], ["2001:db8::1"], ["digicert.com"]
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["ownership"]["verified"] is True
+    assert v["dns"] == {"status": "problem", "problems": ["a_wrong", "aaaa_present", "caa_blocks"], "checked_at": v["dns"]["checked_at"]}
+
+
+def test_resolvers_down_is_no_data_not_ok(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.down = True
+    v = web.post("/api/blog/check", headers=H).json()
+    assert v["dns"]["status"] is None and v["dns"]["problems"] == [] and v["ownership"]["verified"] is False
+    assert v["dns"]["checked_at"]
+    dns.down = False
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["dns"]["status"] == "ok"
+    dns.down = True
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["dns"]["status"] is None  # прошлый «ok» не залипает
+
+
+def test_check_rate_limited(web, db, gw, dns):
+    ready(web)
+    put(web)
+    assert web.post("/api/blog/check", headers=H).status_code == 200
+    r = web.post("/api/blog/check", headers=H)
+    assert r.status_code == 429 and r.json() == {"error": "rate_limited"} and r.headers["retry-after"] == "10"
+    assert len([x for x in dns.asked if x[1] == "A"]) == 1  # лимит срабатывает до обращения к резолверам
+    db.execute(text("UPDATE client_blog SET dns_checked_at = now() - interval '11 seconds'"))
+    db.commit()
+    assert web.post("/api/blog/check", headers=H).status_code == 200
+
+
+def test_busy_when_slots_taken(web, db, gw, dns, monkeypatch):
+    from echo_api import blog_routes
+
+    ready(web)
+    put(web)
+    sem = blog_routes._slots
+    for _ in range(4):
+        sem.acquire()
+    try:
+        r = web.post("/api/blog/check", headers=H)
+        assert r.status_code == 503 and r.json() == {"error": "busy"}
+        assert row(db).dns_checked_at is None  # лимит клиента не потрачен
+    finally:
+        for _ in range(4):
+            sem.release()
+
+
+def test_check_error_does_not_leak_into_other_clients(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = [txt_of(web)]
+    other = second_client(gw, db)
+    other.put("/api/blog", json={"host": "blog"}, headers=H)
+    assert other.get("/api/blog").json()["ownership"]["verified"] is False  # токен чужого клиента не подходит
+
+
+def test_changing_host_resets_verification_and_token(web, db, gw, dns):
+    ready(web)
+    put(web)
+    old = txt_of(web)
+    dns.txt = [old]
+    web.post("/api/blog/check", headers=H)
+    assert row(db).verified_at is not None
+    v = put(web, "news").json()
+    assert v["host"] == "news.example.ru" and v["state"] == "unverified" and v["dns"]["status"] is None
+    assert v["records"]["txt"]["value"] != old  # старый токен к новому имени не относится
+    reset_limit(db)
+    assert web.post("/api/blog/check", headers=H).json()["ownership"]["verified"] is False
+    # то же имя повторно: подтверждение и токен сохраняются
+    dns.txt = [txt_of(web)]
+    reset_limit(db)
+    web.post("/api/blog/check", headers=H)
+    token = txt_of(web)
+    assert put(web, "news", description="новое описание").json()["ownership"]["verified"] is True
+    assert txt_of(web) == token
+
+
+def test_verified_host_taken_by_other_client(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = [txt_of(web)]
+    web.post("/api/blog/check", headers=H)
+    # чужой клиент того же имени получить не может ни настройкой, ни проверкой
+    other = second_client(gw, db, url="example.ru")  # тот же сайт: имя подходит, но занято подтвержденным
+    r = other.put("/api/blog", json={"host": HOST}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "host_taken"})
+    assert db.scalar(select(ClientBlog).where(ClientBlog.verified_at.is_(None))) is None
+
+
+def test_race_unverified_claim_then_other_verified(web, db, gw, dns):
+    """Заявка без подтверждения имя не занимает: настоящий владелец домена может подтвердить его позже."""
+    ready(web)
+    other = second_client(gw, db, url="example.ru")
+    assert other.put("/api/blog", json={"host": HOST}, headers=H).status_code == 200  # занял имя без доказательств
+    assert put(web).status_code == 200  # и это не мешает владельцу
+    dns.txt = [txt_of(web)]
+    assert web.post("/api/blog/check", headers=H).json()["state"] == "ready"
+    # чужая заявка уже не подтвердится: имя занято подтвержденным
+    dns.txt = [other.get("/api/blog").json()["records"]["txt"]["value"]]
+    r = other.post("/api/blog/check", headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "host_taken"})
+    assert [x.verified_at is not None for x in db.scalars(select(ClientBlog).order_by(ClientBlog.created_at))] == [False, True]
+
+
+def test_unique_index_blocks_two_verified(db):
+    from sqlalchemy.exc import IntegrityError
+
+    ids = []
+    for i in range(2):
+        c = Client(id=uuid.uuid4(), name="c%d" % i, slug="c%d" % i)
+        db.add(c)
+        ids.append(c.id)
+    db.flush()
+    for cid in ids:
+        db.add(ClientBlog(client_id=cid, host=HOST, verify_token="a" * 32, verified_at=now()))
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+def test_host_must_be_lowercase_in_db(db):
+    from sqlalchemy.exc import IntegrityError
+
+    c = Client(id=uuid.uuid4(), name="c", slug="c")
+    db.add(c)
+    db.flush()
+    db.add(ClientBlog(client_id=c.id, host="Blog.Example.ru", verify_token="a" * 32))
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+# ---- выключение и смена сайта ----
+
+
+def test_disable_frees_name_and_reenable_needs_proof(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = [txt_of(web)]
+    web.post("/api/blog/check", headers=H)
+    v = web.delete("/api/blog", headers=H).json()
+    assert v["state"] == "disabled" and v["enabled"] is False and v["ownership"]["verified"] is False
+    assert db.scalar(select(AuditLog.id).where(AuditLog.action == "blog_disabled")) is not None
+    assert web.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
+    assert web.delete("/api/blog", headers=H).json()["state"] == "disabled"  # повтор безопасен
+    # имя свободно для другого клиента
+    other = second_client(gw, db, url="example.ru")
+    dns.txt = []
+    assert other.put("/api/blog", json={"host": HOST}, headers=H).status_code == 200
+    # включение обратно: владение нужно подтвердить заново
+    again = put(web).json()
+    assert again["state"] == "unverified" and again["enabled"] is True
+
+
+def test_site_change_blocks_blog(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.txt = [txt_of(web)]
+    web.post("/api/blog/check", headers=H)
+    assert web.get("/api/blog").json()["state"] == "ready"
+    assert web.put("/api/site", json={"url": "new-site.ru", "engine": "tilda"}, headers=H).status_code == 200
+    v = web.get("/api/blog").json()
+    assert v["state"] == "blocked" and v["issues"] == ["site_mismatch"]
+
+
+# ---- выгрузка для доставки ----
+
+
+def make_ready_blog(db, slug="kuhni", site="https://kuhni.ru", host="blog.kuhni.ru", **kw):
+    cl = Client(id=uuid.uuid4(), name="Кухни «Север»", slug=slug)
+    db.add(cl)
+    db.flush()
+    db.add(Site(client_id=cl.id, url=site, engine="tilda"))
+    db.add(ClientBlog(client_id=cl.id, host=host, verify_token="a" * 32, verified_at=now(), description="О кухнях",
+                      metrika_id=12345678, **kw))
+    db.commit()
+    return cl.id
+
+
+def test_export_ready_has_only_public_fields(db):
+    from helpers import seal_baseline
+    from test_publisher import FakeClock, Source, new_article, publisher
+
+    from echo_api.publishing.channels import BlogChannel
+
+    cid = make_ready_blog(db)
+    seal_baseline(db, cid)  # без исходного среза публикатор не берет первую публикацию на сайт (Issue #377)
+    aid = new_article(db, cid, publish_after=now() - timedelta(days=1))
+    new_article(db, cid, slug="drugaya", body="x", publish_after=now() + timedelta(days=5))  # не вышла
+    publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock(now())).run_once()
+    data, code = b.export(db, "kuhni")
+    assert code == 0
+    from echo_api.models import Article
+    assert data == {
+        "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
+        "site_url": "https://kuhni.ru", "description": "О кухнях", "metrika_id": "12345678", "indexable": True,
+        "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
+    }
+    text_ = json.dumps(data, ensure_ascii=False)
+    assert "verify_token" not in text_ and "a" * 32 not in text_ and "@" not in text_
+
+
+@pytest.mark.parametrize("slug,reason", [("net-takogo", "no_blog"), ("Bad_Slug", "bad_slug"), ("../x", "bad_slug"), ("", "bad_slug")])
+def test_export_unknown_client(db, slug, reason):
+    assert b.export(db, slug) == ({"state": "not_ready", "reason": reason}, 3)
+
+
+def test_export_requires_verified_enabled_and_matching_site(db):
+    cid = make_ready_blog(db)
+    blog = db.scalar(select(ClientBlog))
+    blog.verified_at = None
+    db.commit()
+    assert b.export(db, "kuhni")[0]["reason"] == "not_verified" and b.export(db, "kuhni")[1] == 3
+    blog.verified_at = now()
+    db.get(Site, db.scalar(select(Site.id).where(Site.client_id == cid))).url = "https://other.ru"
+    db.commit()
+    assert b.export(db, "kuhni")[0]["reason"] == "site_mismatch"
+    db.execute(text("UPDATE client_blog SET enabled = false"))
+    db.commit()
+    db.expire_all()
+    data, code = b.export(db, "kuhni")
+    assert code == 0 and data == {"schema": 1, "state": "disabled", "client_id": "kuhni", "host": "blog.kuhni.ru"}
+
+
+def test_export_title_follows_generator_limits(db):
+    cid = make_ready_blog(db)
+    db.get(Client, cid).name = "<b>" + "я" * 100
+    db.commit()
+    title = b.export(db, "kuhni")[0]["name"]
+    assert "<" not in title and ">" not in title and 1 <= len(title) <= 80
+    db.get(Client, cid).name = "<>"
+    db.commit()
+    assert b.export(db, "kuhni")[0]["name"] == "kuhni"
+
+
+def test_export_cli(db, capsys):
+    make_ready_blog(db)
+    assert b.main(["export", "kuhni"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and json.loads(out)["host"] == "blog.kuhni.ru"
+    assert b.main(["export", "net-takogo"]) == 3
+    assert json.loads(capsys.readouterr().out) == {"reason": "no_blog", "state": "not_ready"}
+    assert b.main(["export"]) == 2 and b.main(["import", "kuhni"]) == 2
+
+
+def test_export_all_lists_every_blog_sorted(db):
+    make_ready_blog(db, slug="yaroslav", site="https://yar.ru", host="blog.yar.ru")
+    make_ready_blog(db, slug="kuhni", enabled=False)
+    cl = Client(id=uuid.uuid4(), name="Без блога", slug="bez-bloga")
+    db.add(cl)
+    db.commit()
+    data = b.export_all(db)
+    assert data["schema"] == 2 and [i["client_id"] for i in data["items"]] == ["kuhni", "yaroslav"]
+    assert [i["state"] for i in data["items"]] == ["disabled", "ready"]
+    assert b.export_all(db) == data  # детерминированно
+
+
+def test_export_all_skips_client_deleted_between_queries(db, monkeypatch):
+    make_ready_blog(db, slug="yaroslav", site="https://yar.ru", host="blog.yar.ru")
+    make_ready_blog(db)
+    real = b.export
+
+    def racing(db_, slug):  # клиента удалили между списком и выгрузкой: export отвечает no_blog без client_id
+        return ({"state": "not_ready", "reason": "no_blog"}, 3) if slug == "kuhni" else real(db_, slug)
+
+    monkeypatch.setattr(b, "export", racing)
+    assert [i["client_id"] for i in b.export_all(db)["items"]] == ["yaroslav"]
+
+
+def test_export_all_cli(db, capsys):
+    assert b.main(["export-all"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"items": [], "schema": 2}
+    make_ready_blog(db)
+    assert b.main(["export-all"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and json.loads(out)["items"][0]["host"] == "blog.kuhni.ru"
+    assert b.main(["export-all", "x"]) == 2
+
+
+def test_blog_channel_only_for_verified(db):
+    cid = make_ready_blog(db)
+    ch = b.blog_channel_for(db, cid)
+    assert ch is not None and ch.target() == "blog.kuhni.ru"
+    db.execute(text("UPDATE client_blog SET verified_at = NULL"))
+    db.commit()
+    assert b.blog_channel_for(db, cid) is None
+    assert b.blog_channel_for(db, uuid.uuid4()) is None
+
+
+def test_server_ip_override_only_valid_ipv4(monkeypatch):
+    monkeypatch.setenv("ECHO_BLOG_IP", "203.0.113.5")
+    assert b.server_ip() == "203.0.113.5"
+    for bad in ("999.1.1.1", "2001:db8::1", "evil.example", " "):
+        monkeypatch.setenv("ECHO_BLOG_IP", bad)
+        assert b.server_ip() == b.SERVER_IP
+    monkeypatch.setenv("ECHO_DNS_RESOLVERS", "9.9.9.9, bad, 1.0.0.1")
+    assert b.resolvers() == ("9.9.9.9", "1.0.0.1")
+    monkeypatch.setenv("ECHO_DNS_RESOLVERS", "nonsense")
+    assert b.resolvers() == d.DEFAULT_RESOLVERS

@@ -15,7 +15,7 @@ TABLES = (
     "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
     "wp_credential, publication, article_variant, article, audit_log, deletion_request, brief_export, "
     "consent, membership, "
-    "user_totp, user_session, oauth_nonce, connection, "
+    "user_totp, user_session, oauth_nonce, connection, client_blog, "
     "site, site_probe, site_metric, site_baseline_item, site_baseline, brief, app_user, client"
 )
 

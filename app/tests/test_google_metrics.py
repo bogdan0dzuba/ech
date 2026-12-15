@@ -618,3 +618,62 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter())
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_key_unavailable=1))
     assert token_health.main() == 1 and ran == []  # без ключа шифрования сбор не запускается
+
+
+# ---- Issue #502: «Отключить Google» стирает числа, сборщик с токеном в руках не пишет их заново -------------
+
+class DisconnectingApi(FakeApi):
+    """Между чтением Google и записью клиент нажимает «Отключить»: ответ приходит уже после стирания."""
+
+    def __init__(self, on_call):
+        super().__init__()
+        self.on_call = on_call
+
+    def gsc_totals(self, token, site_url, start, end):
+        out = super().gsc_totals(token, site_url, start, end)
+        self.on_call()
+        return out
+
+    def ga4_totals(self, token, property_id, start, end):
+        out = super().ga4_totals(token, property_id, start, end)
+        self.on_call()
+        return out
+
+
+def _google_rows(db):
+    return db.scalars(select(SiteMetric.source).where(SiteMetric.source.in_(sh.GOOGLE_KEYS))
+                      .execution_options(populate_existing=True)).all()
+
+
+def test_collector_in_flight_does_not_write_after_disconnect(genv, web, db, gw, ggw):
+    cid = world(web, db, ggw)
+
+    def disconnect():
+        with session_factory()() as other:
+            conns.revoke(other, cid, provider=conns.GOOGLE)
+
+    api = DisconnectingApi(disconnect)
+    counts = collect(cid, ggw, api)
+    assert counts["ok"] == 0 and counts["not_written"] == 0
+    db.expire_all()
+    assert _google_rows(db) == []  # числа, полученные до отключения, после него не записываются
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert site.gsc_site_url is None and site.ga4_property_id is None
+
+
+def test_collector_in_flight_does_not_write_no_rows_mark_after_disconnect(genv, web, db, gw, ggw):
+    cid = world(web, db, ggw)
+
+    def disconnect():
+        with session_factory()() as other:
+            conns.revoke(other, cid, provider=conns.GOOGLE)
+
+    api = DisconnectingApi(disconnect)
+    api.gsc = api.ga4 = None  # нет строк: отметка no_rows тоже данные Google
+    collect(cid, ggw, api)
+    db.expire_all()
+    assert _google_rows(db) == []
+
+
+def test_wipe_list_matches_google_sources_of_the_catalog():
+    assert conns.GOOGLE_METRIC_SOURCES == sh.GOOGLE_KEYS

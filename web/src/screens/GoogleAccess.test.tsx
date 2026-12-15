@@ -108,7 +108,7 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByText("Подключено")).toBeTruthy();
     expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
     expect(screen.getByText("GA4: доступ выдан")).toBeTruthy();
-    expect(screen.getByText(/Сайт Search Console: ventprom\.example\. Ресурс GA4: 111/)).toBeTruthy();
+    expect(screen.getByText(/Сайт Search Console: ventprom\.example\. Ресурс GA4: №111/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Подключить Google" })).toBeNull();
     expect(screen.getByRole("link", { name: "Выбрать сайт и ресурс" }).getAttribute("href")).toBe("/connect?step=google");
   });
@@ -131,6 +131,10 @@ describe("карточка Google в настройках", () => {
     const api = await show(<GoogleCard />, withConn());
     await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
     expect(api.revokeGoogle).not.toHaveBeenCalled();
+    // Issue #502: экран подтверждения говорит, что удалится
+    expect(screen.getByText(/выбор сайта Search Console и ресурса GA4 и собранные числа Google/)).toBeTruthy();
+    expect(screen.getByText(/сайт и ресурс нужно будет выбрать заново, числа соберутся после выбора/)).toBeTruthy();
+    expect(screen.getByText(/Данные Яндекса и других сайтов в вашем аккаунте не изменятся/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
     await waitFor(() => expect(api.revokeGoogle).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/Google не подтвердил/)).toBeNull();
@@ -265,10 +269,10 @@ describe("шаг мастера «Google»", () => {
   it("подходящие сайт и ресурс выбраны заранее; неподтвержденный сайт выбрать нельзя; потоки «не читали» не выдаются за «нет»", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    expect((screen.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole("radio", { name: /unverified\.example/ }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByText(/Адреса веб-потоков не читали/)).toBeTruthy();
+    expect(screen.getByText(/Адрес сайта в этом ресурсе не смотрели/)).toBeTruthy();
     expect(screen.getAllByRole("radio", { name: "Не выбирать" })).toHaveLength(2);
   });
 
@@ -324,7 +328,7 @@ describe("шаг мастера «Google»", () => {
     });
     await screen.findByText(/Доступ к GA4 вы не выдали/);
     expect(screen.getByText(/Выдан доступ только к Search Console/)).toBeTruthy();
-    expect(screen.getByText("999")).toBeTruthy();
+    expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("radio", { name: /^ventprom\.example/ }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
@@ -351,7 +355,7 @@ describe("шаг мастера «Google»", () => {
     const me = withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"], site: { ...site, ga4_property_id: "999" } });
     const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_offered", items: [] } })) });
     await screen.findByText(/Пока подключаем только Search Console/);
-    expect(screen.getByText("999")).toBeTruthy();
+    expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Снять выбор" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ ga4_property_id: null }));
   });

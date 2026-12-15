@@ -4,7 +4,7 @@
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
-import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googlePartialText, gscLabel } from "./google";
+import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, gscLabel } from "./google";
 import { yandex } from "./setup";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
@@ -182,7 +182,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Показатели поиска и посещаемости из Google; в кабинете они пока не выводятся, сейчас сохраняем доступ и ваш выбор сайта и ресурса. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
+      about: "Показатели поиска и посещаемости из Google: числа Search Console и GA4 собираются раз в сутки и выводятся в «Здоровье сайта» после подключения Google и выбора сайта и ресурса; позиции и трафик мы не обещаем. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,
@@ -224,18 +224,51 @@ function googleState(me: Me): { state: ConnState; note: string } {
   if (st === "error") return { state: "error", note: "Ошибка подключения Google: попробуйте подключить заново" };
   if (st !== "connected") return { state: "not_connected", note: me.google_available ? "Google не подключен" : "Подключение Google сейчас недоступно" };
   const site = me.site;
-  const chosen: string[] = [];
-  if (site?.gsc_site_url) chosen.push(`Search Console: сайт ${gscLabel(site.gsc_site_url).title}`);
-  if (site?.ga4_property_id) chosen.push(`GA4: ресурс ${site.ga4_property_id}`);
   // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
   const offers = googleAvailable(me);
   const partial = googlePartialText(g, googleOffers(me));
-  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), partial].filter(Boolean).join(". ") };
   const { gsc, ga4 } = googleGrants(g);
+  // Выбор считается, только если право не снято: после переподключения с меньшим набором прав прежний выбор остается в базе, но данные по нему не собираются.
+  const chosen: string[] = [];
+  const stale: string[] = [];
+  // Сервис без права, но с сохраненным выбором: переподключиться просим только если сервер его предлагает, иначе как «Обзор» (setup.ts).
+  const asked = googleOffers(me);
+  let reconnect = 0;
+  const addStale = (text: string, service: "gsc" | "ga4") => {
+    if (asked[service]) {
+      reconnect += 1;
+      stale.push(`${text} выбран, но доступ не выдан`);
+    } else {
+      stale.push(`${text} выбран, но доступ не выдан. ${googleNotOfferedText(service).replace(/\.$/, "")}`);
+    }
+  };
+  if (site?.gsc_site_url) {
+    const text = `Search Console: сайт ${gscLabel(site.gsc_site_url).title}`;
+    if (gsc === false) addStale(text, "gsc");
+    else chosen.push(text);
+  }
+  if (site?.ga4_property_id) {
+    const text = `GA4: ресурс №${site.ga4_property_id}`;
+    if (ga4 === false) addStale(text, "ga4");
+    else chosen.push(text);
+  }
+  // Выбрана только половина, а право на вторую выдано (offers уже включает выданное, решение 103, п. 2): второй сервис по желанию, но действие видно.
+  // Призыв только владельцу и без имени кнопки: заметка видна и на главной, где кнопок карточки нет.
+  const owner = me.membership_role === "owner";
+  const hint = (what: string) => (owner ? `${what}, выбрать можно в «Подключениях», шаг Google` : what);
+  const missing: string[] = [];
+  if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push(hint("GA4: ресурс не выбран"));
+  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push(hint("Search Console: сайт не выбран"));
+  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), ...missing, ...stale, partial].filter(Boolean).join(". ") };
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
   const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
-  return { state: "in_progress", note: `Google подключен, осталось выбрать ${what}${partial ? `. ${partial}` : ""}` };
+  // Есть выбор без права: просить «выбрать» нечего, нужен повторный вход с нужным правом (если сервер его предлагает).
+  if (stale.length > 0) {
+    const again = reconnect > 0 ? `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}` : "";
+    return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
+  }
+  return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
 }
 
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state: ConnState; note: string } {
@@ -265,9 +298,9 @@ function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnS
     case "ready":
       return { state: "connected", note: v.host ? `Домен ${v.host} подтвержден` : "Домен подтвержден" };
     case "unverified":
-      return { state: "in_progress", note: "Ждем подтверждения домена: добавьте записи DNS и нажмите «Проверить»" };
+      return { state: "in_progress", note: "Ждем подтверждения домена: добавьте две записи у компании, где управляется ваш домен, и нажмите «Проверить запись»" };
     case "blocked":
-      return { state: "error", note: "Блог не запускается: нужно исправить DNS или адрес сайта" };
+      return { state: "error", note: "Блог не запускается: нужно исправить записи домена или адрес сайта" };
     case "disabled":
       return { state: "not_connected", note: "Блог выключен" };
     default:

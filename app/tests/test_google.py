@@ -686,6 +686,7 @@ def test_reconnect_without_refresh_drops_previous_refresh(genv, web, db, gw):
     c = gconn(db)
     assert crypto.decrypt(c.access_token_enc, c.client_id, "google", "access") == "acc-B"
     assert c.refresh_token_enc is None  # чужой refresh не остался; через час доступ кончится, клиент подключит заново
+    assert (c.status, c.reason) == ("needs_action", "no_refresh_token")  # «подключено» было бы неправдой
 
 
 def test_yandex_reconnect_without_refresh_keeps_refresh_for_same_account(env, db):

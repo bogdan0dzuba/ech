@@ -30,6 +30,8 @@ def complete(provider: str, scope: str | None) -> bool:
 
 def _requested(provider: str):
     return g.SCOPES if provider == GOOGLE else y.SCOPES
+
+
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем
 
 
@@ -74,8 +76,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
         # подключит заново
         conn.refresh_token_enc = None
     conn.expires_at = _dt(tokens.expires_at)
-    conn.status = "active" if full else "needs_action"
-    conn.reason = None if full else "scopes_missing"
+    # Google без refresh-токена: доступ кончится через час, «подключено» было бы неправдой (ревью, high)
+    no_refresh = provider == GOOGLE and conn.refresh_token_enc is None
+    conn.status = "active" if full and not no_refresh else "needs_action"
+    conn.reason = None if full and not no_refresh else ("scopes_missing" if not full else "no_refresh_token")
     conn.revoked_at = None
     conn.updated_at = conn.refreshed_at = now()
     # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)

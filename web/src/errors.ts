@@ -38,6 +38,22 @@ const WP_REASONS: Record<string, string> = {
   busy: "Сейчас идет много проверок. Повторите через 10 секунд.",
 };
 
+/** Проекты (решение 98): свои коды сервера, остальное как в errorText. */
+const PROJECT_ERRORS: Record<string, string> = {
+  project_limit: "Достигнут предел проектов в одном аккаунте (10 проектов, где вы владелец).",
+  project_exists: "Проект с этим сайтом у вас уже есть.",
+  bad_name: "Название проекта: от 1 до 200 знаков без служебных символов.",
+  bad_url: "Адрес сайта не подходит: нужен домен, например example.ru (без IP-адреса и внутренних имен).",
+  project_not_found: "Этот проект вам недоступен. Выберите другой.",
+  owner_only: "Название проекта меняет только его владелец.",
+  support_forbidden: "В режиме поддержки проекты не переключаются.",
+};
+
+export function projectErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(PROJECT_ERRORS, e.code)) return PROJECT_ERRORS[e.code];
+  return errorText(e);
+}
+
 /** Текст причины (поле reason) доступа к WordPress. Незнакомый код показываем как есть, без догадок. */
 export function wordpressReasonText(code: string | null): string | null {
   if (!code) return null;

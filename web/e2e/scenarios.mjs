@@ -640,6 +640,44 @@ export const scenarios = {
     await page.getByText("Такой статьи нет").waitFor();
   },
 
+  async projects({ page, check, go, noOverflow, noYo, shot, start }) {
+    // Несколько проектов в одном аккаунте (решение 98): создать, переключиться и вернуться
+    await start("connected", "/");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    const isMobile = await page.locator(".burger").isVisible();
+    // на телефоне переключатель в меню: каждая смена проекта его закрывает
+    const open = async () => {
+      if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+      const scope = isMobile ? page.getByRole("dialog") : page.locator(".side");
+      await scope.getByRole("button", { name: /Сменить проект/ }).click();
+      return scope;
+    };
+    let scope = await open();
+    check((await scope.getByRole("button", { name: /Сменить проект/ }).innerText()).includes("ВентПром"), "текущий проект в карточке");
+    await page.getByRole("menuitem", { name: "Новый проект" }).click();
+    await page.getByLabel("Название проекта").fill("Лида");
+    await page.getByLabel(/Адрес сайта/).fill("lida-ai.ru");
+    await noOverflow("форма нового проекта");
+    await shot("14-new-project");
+    await page.getByRole("button", { name: "Создать" }).click();
+    if (isMobile) await page.getByRole("dialog").waitFor({ state: "detached" });
+    else await page.locator(".side").getByRole("button", { name: /Проект: Лида/ }).waitFor(); // форма закрылась, проект выбран
+    scope = await open();
+    check((await scope.getByRole("button", { name: /Проект: Лида/ }).innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
+    check((await page.getByRole("menuitemradio").count()) === 2, "в списке два проекта");
+    await noOverflow("список проектов");
+    await shot("15-project-switcher");
+    await page.getByRole("menuitemradio", { name: /ВентПром/ }).click();
+    if (isMobile) {
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Открыть меню" }).click();
+    }
+    scope = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await scope.getByRole("button", { name: /Проект: ВентПром/ }).waitFor();
+    await noOverflow("после переключения");
+    await noYo("переключатель проектов");
+  },
+
   async manualPublish({ page, check, go, noOverflow, noYo, shot, start }) {
     // Ручная публикация и вышедшие материалы (Issue #317): статья a6 согласована, автоматика на демо-сайте не подключена
     await start("connected", "/articles/a6");

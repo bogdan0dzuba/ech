@@ -17,6 +17,7 @@
 | Реестр согласованных требований (трассировка в Issue и PR) | [REQUIREMENTS.md](REQUIREMENTS.md) | справка |
 | Архитектура, схема сервера, публикация | [ARCHITECTURE.md](ARCHITECTURE.md) | спецификация |
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
+| Несколько проектов в одном аккаунте: выбор проекта, изоляция, маршруты (решение 98) | [PROJECTS.md](PROJECTS.md) | спецификация |
 | Админка (роли, финансы, журнал) | [ADMIN.md](ADMIN.md) | спецификация |
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
 | Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |

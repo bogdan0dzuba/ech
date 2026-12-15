@@ -105,7 +105,7 @@ if (( fs )) && [[ -f /etc/systemd/system/echo-audit-retention.timer ]] && ! syst
 # поэтому `pending=<коммит>` считается подтвержденной, только если этот коммит записан как примененный (/var/lib/echo-sysupdate/applied
 # пишет echo-sysupdate лишь после успешной проверки); иначе запуск откачен или не завершен, и таймер включается заново.
 th_mark=/var/lib/echo-sysupdate/token-health-enabled
-th_auto=0 th_promote=0 th_note=''
+th_auto=0 th_promote=0 th_drop=0 th_note=''
 th_mark_write() {  # th_mark_write done|pending=КОММИТ: запись целиком через временный файл (каталог только root), любая ошибка останавливает запуск
   install -d -m 0700 -o root -g root /var/lib/echo-sysupdate || return 1
   ( umask 077; printf '%s\n' "$1" > "$th_mark.tmp" ) && mv -fT "$th_mark.tmp" "$th_mark" || { rm -f -- "$th_mark.tmp"; return 1; }
@@ -128,6 +128,10 @@ elif [[ -f $th_mark && ! -L $th_mark ]]; then
       th_promote=1; th_note="echo-token-health.timer уже включался автоматикой (запуск подтвержден): не трогаю"
     elif (( fs )); then
       th_auto=1  # запуск с отметкой откачен или не завершен: таймер вернулся в прежнее состояние
+    else
+      # Ручной запуск продвигает applied (ниже), и неподтвержденная отметка после этого сошлась бы с applied и стала «подтвержденной»
+      # (приемка «сломай» PR 519, А1): откат автообновления плюс ручная установка того же коммита оставили бы таймер выключенным навсегда.
+      th_drop=1; th_note="отметка $th_mark (pending не подтвержден применением) удаляется: следующее автообновление включит таймер"
     fi
   else
     th_note="отметка $th_mark повреждена: echo-token-health.timer не трогаю (нужен агент)"
@@ -352,6 +356,7 @@ else
 fi
 # Подтвержденная отметка pending заменяется на done до всего остального: следующие запуски (в том числе откаченные) ее уже не пересматривают.
 if (( th_promote )); then th_mark_write "done" || fail "не удалось записать отметку $th_mark"; fi
+if (( th_drop && !th )); then rm -f -- "$th_mark" || fail "не удалось удалить отметку $th_mark"; log "$th_note"; fi
 if (( th )); then
   systemctl enable --now echo-token-health.timer || fail "не удалось включить echo-token-health.timer"
   check_timer echo-token-health.timer

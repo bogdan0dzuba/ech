@@ -486,7 +486,25 @@ rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && ! th_on' "ручной запуск подтверждает pending примененного коммита, таймер не трогает"
 printf 'pending=%s\n' "$(cc 5)" > "$mark"
 rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
-chk '[[ $rc == 0 && "$(cat $mark)" == "pending=$(cc 5)" ]] && ! th_on' "ручной запуск чужую pending не подтверждает и не включает"
+chk '[[ $rc == 0 && ! -e $mark ]] && ! th_on' "ручной запуск чужую pending не подтверждает, удаляет и не включает"
+# А1 (приемка «сломай» PR 519): откат автообновления коммита 1, затем ручная установка того же коммита 1 продвигает applied до 1;
+# неподтвержденная pending не должна сойтись с applied и «подтвердиться»: ручной запуск удаляет ее, следующее автообновление включает таймер
+th_off; rm -f "$mark"
+bundle thrb2 1 $((NOW+310)) "sed -i 's/^log \"Готово\\./exit 9; log \"Готово./' ops/root-apply.sh"
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(cat $mark)" == "pending=$(cc 1)" && "$(last_applied)" != "$(cc 1)" ]] && ! th_on' "откат автообновления коммита 1: pending=1 осталась, applied не 1, таймер выключен"
+printf 'commit=%s\ncommit_time=%s\n' "$(cc 1)" $((NOW+310)) > "$man/ops/BUILD"
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && ! -e $mark && "$(last_applied)" == "$(cc 1)" ]] && ! th_on && grep -q "отметка .* удаляется" "$ST/out"' "ручная установка того же коммита удалила неподтвержденную pending до продвижения applied"
+bundle thrb3 2 $((NOW+311)) 'echo "# th10" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 ]] && th_on && [[ "$(cat $mark)" == "pending=$(cc 2)" ]]' "следующее автообновление включает таймер (не «подтверждено» ложно)"
+# ручной запуск с --enable-token-health не удаляет, а пишет done; check (dry-run) ручного запуска ничего не удаляет
+th_off; printf 'pending=%s\n' "$(cc 3)" > "$mark"
+rc=0; bash "$man/ops/root-apply.sh" --dry-run > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(cat $mark)" == "pending=$(cc 3)" ]]' "ручной --dry-run чужую pending не удаляет"
+rc=0; bash "$man/ops/root-apply.sh" --enable-token-health > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on' "ручной --enable-token-health поверх неподтвержденной pending: done и таймер включен"
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

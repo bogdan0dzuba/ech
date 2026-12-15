@@ -106,7 +106,7 @@ jobs:
             install-api)   ssh $SSH_OPTS echo "$ctl api-install $REL" ;;
             sync-env)      ssh $SSH_OPTS echo "$ctl sync-env" ;;
             publisher-init) ssh $SSH_OPTS echo "$ctl publisher-init" ;;
-            # разовый запуск проверки токенов и сбора чисел (Issue 511): ждет итог до 10 минут; в журнал идут Result, ExecMainStatus и строка «итог:» проверки токенов со счетчиками (итоги сборщиков чисел не показываются)
+            # разовый запуск проверки токенов и сбора чисел (Issue 511): ждет итог до 10 минут; в журнал идут Result, ExecMainStatus и строка «итог:» проверки токенов со счетчиками (итоги сборщиков чисел не показываются); повторяет оповещения о сбоях и тратит суточные лимиты сборщиков: не по расписанию
             token-health-run) ssh $SSH_OPTS echo "$ctl token-health-run" ;;
             set-public)
               # Список допуска (логины) через workflow не задается: значение входа workflow_dispatch и env шагов видны в публичном журнале (Issue 180); только консоль root

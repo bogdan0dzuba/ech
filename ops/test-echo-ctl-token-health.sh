@@ -25,7 +25,7 @@ SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0
 systemctl() {
   echo "systemctl $*" >> "$T/calls"
   case "$1" in
-    start) return "$SC_START_RC" ;;
+    start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; return "$SC_START_RC" ;;
     show) case "$3" in
         ConditionResult) echo "$SC_COND" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
       esac ;;
@@ -58,13 +58,20 @@ JOURNAL=$'итог: ok=1\nитог: ok=2'; run >/dev/null; grep -qxF 'token-heal
 JOURNAL=''
 
 # 3. служба упала: код 1, значения Result и статус показаны
-SC_RESULT=exit-code SC_STATUS=1 SC_START_RC=1
+SC_RESULT=exit-code SC_STATUS=1 SC_START_RC=1 SC_NEWINV=fedcba9876543210fedcba9876543210
 [[ "$(run)" == 1 ]] || fail "сбой службы: код не 1"
 grep -qxF 'token-health-run: Result=exit-code ExecMainStatus=1' "$T/log" || fail "сбой: нет Result: $(cat "$T/log")"
-SC_RESULT=success SC_STATUS=0 SC_START_RC=0
+SC_RESULT=success SC_STATUS=0 SC_START_RC=0 SC_NEWINV=
 SC_RESULT=timeout SC_STATUS=0; [[ "$(run)" == 1 ]] || fail "Result не success при статусе 0: код не 1"
 SC_RESULT=success SC_STATUS=3; [[ "$(run)" == 1 ]] || fail "статус не 0 при Result=success: код не 1"
 SC_RESULT=success SC_STATUS=0
+
+# 3a. запуск отвергнут (unit замаскирован, задание отменено): новой записи запуска нет, прошлый Result и итог не показываются, код 1
+SC_RESULT=success SC_STATUS=0 SC_START_RC=1 SC_NEWINV=; JOURNAL='итог: ok=3'
+[[ "$(run)" == 1 ]] || fail "отвергнутый запуск: код не 1 (показан итог прошлого прогона)"
+grep -q 'запуск не удался' "$T/log" || fail "нет сообщения «запуск не удался»: $(cat "$T/log")"
+grep -q 'итог: ok=3\|Result=' "$T/log" && fail "показан итог прошлого прогона при отвергнутом запуске"
+SC_START_RC=0; JOURNAL=''
 
 # 4. значения от systemd проходят только по формату (в журнал нельзя пронести произвольный текст)
 SC_RESULT='success; echo secret' SC_STATUS='0 secret'

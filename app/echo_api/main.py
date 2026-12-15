@@ -26,6 +26,7 @@ from echo_api import (
     manual_routes,
     mfa_routes,
     notify_routes,
+    own_sites,
     publisher_guard_routes,
     publishing_routes,
     site_health_routes,
@@ -129,6 +130,10 @@ app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
+
+# проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
+# (решение 100, Issue #438): список блогов берется из базы
+own_sites.install()
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

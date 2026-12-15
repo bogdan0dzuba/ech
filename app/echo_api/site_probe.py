@@ -9,6 +9,8 @@ status «no_data» и причина. Счетчик через тег-мене�
 Защита от SSRF: только http и https, порты 80 и 443, адреса только публичные (проверка после разрешения имени и на
 каждом редиректе; соединение идет на проверенный адрес, а не на имя, поэтому подмена DNS между проверкой и
 соединением не работает), лимит редиректов, таймауты, лимит размера ответа, сжатие отключено, свой User-Agent.
+Собственный адрес сервера закрыт, кроме имен сайтов, которые сервер сам отдает как статику (echo-ai.tech, www и
+подтвержденные блоги клиентов): решение 100, Issue #438, own_site_name.
 Тела ответов и заголовки в журнал не пишутся. Секретов модуль не читает и не хранит.
 """
 import datetime as dt
@@ -54,8 +56,58 @@ class ProbeError(Exception):
 _SIX_TO_FOUR = ipaddress.ip_network('2002::/16')
 _TEREDO = ipaddress.ip_network('2001::/32')
 _GLOBAL_V6 = ipaddress.ip_network('2000::/3')  # из IPv6 разрешен только глобальный unicast
-# Собственный адрес сервера Echo AI (docs/STATUS.md): проба не ходит на наш же сервер.
+# Собственный адрес сервера Echo AI (docs/STATUS.md). Сам по себе он внутренний: на нем же api.echo-ai.tech
+# (echo-api за Caddy) и кабинет. Исключение только по имени сайта (решение 100, Issue #438): см. own_site_name.
 OWN_ADDRESSES = frozenset({'159.194.252.11'})
+# Наша зона: в ней к собственному адресу пускаются только имена статического сайта ниже, остальные (api., app. и любые
+# будущие) запрещены всегда, даже если попадут в список блогов.
+OWN_ZONE = 'echo-ai.tech'
+# Сайты, которые Caddy на нашем сервере отдает как статику (ops/Caddyfile, блоки echo-ai.tech и www.echo-ai.tech).
+# Сверку со словарем Caddyfile держит тест test_site_probe.CaddyfileGuardTests: имя с reverse_proxy сюда не попадет.
+OWN_STATIC_SITES = frozenset({'echo-ai.tech', 'www.echo-ai.tech'})
+
+
+def _no_extra_hosts():
+    return frozenset()
+
+
+# Источник остальных имен, которые наш сервер отдает как статику: подтвержденные и включенные блоги клиентов
+# (решение 90). Модуль не ходит в базу сам: источник ставит приложение (echo_api.own_sites.install).
+_own_hosts_source = _no_extra_hosts
+
+
+def set_own_hosts_source(source):
+    """source() -> множество имен. Возвращает прежний источник (для тестов)."""
+    global _own_hosts_source
+    previous, _own_hosts_source = _own_hosts_source, source
+    return previous
+
+
+def own_hosts():
+    """Имена, с которыми можно соединяться с собственным адресом: статический сайт и имена из источника.
+    Сбой источника не открывает ничего лишнего: остается только статический сайт."""
+    try:
+        extra = frozenset(_own_hosts_source())
+    except Exception:  # noqa: BLE001 - источник ходит в базу; проба не должна падать
+        extra = frozenset()
+    return OWN_STATIC_SITES | extra
+
+
+def own_site_name(host, allowed):
+    """Можно ли с этим именем соединиться с собственным адресом. Caddy выбирает сайт по имени (Host и SNI), а имя
+    уходит то же, что проверено, поэтому с разрешенным именем запрос попадает только в статический сайт или блог."""
+    if host not in allowed:
+        return False
+    if host == OWN_ZONE or host.endswith('.' + OWN_ZONE):
+        return host in OWN_STATIC_SITES
+    return True
+
+
+def is_own_ip(value):
+    """True для собственного адреса сервера в обычной записи IPv4. Другие записи того же адреса (::ffff:, 6to4)
+    исключения не получают и остаются запрещенными в is_public_ip."""
+    ip = ipaddress.ip_address(value)
+    return ip.version == 4 and str(ip) in OWN_ADDRESSES
 
 
 def is_public_ip(value):
@@ -235,8 +287,10 @@ class Fetcher:
     """Один запуск пробы: общий срок и проверка адресов на каждом переходе."""
 
     def __init__(self, resolver=resolve, connector=connect, context=None, clock=time.monotonic,
-                 allowed_hosts=None, max_redirects=MAX_REDIRECTS):
-        """allowed_hosts: только эти имена (запрос и каждый редирект); None: любые публичные (закрытая проба кабинета)."""
+                 allowed_hosts=None, max_redirects=MAX_REDIRECTS, own_hosts=None):
+        """allowed_hosts: только эти имена (запрос и каждый редирект); None: любые публичные (закрытая проба кабинета).
+        own_hosts: имена, с которыми можно к собственному адресу сервера; None: общий список (own_hosts()), читается
+        только когда DNS вернул собственный адрес; frozenset(): собственный адрес запрещен целиком."""
         self.resolver = resolver
         self.connector = connector
         self.context = context or ssl.create_default_context()
@@ -244,6 +298,7 @@ class Fetcher:
         self.deadline = clock() + TOTAL_TIMEOUT
         self.allowed_hosts = allowed_hosts
         self.max_redirects = max_redirects
+        self.own_hosts = None if own_hosts is None else frozenset(own_hosts)
 
     def left(self):
         remaining = self.deadline - self.clock()
@@ -265,8 +320,14 @@ class Fetcher:
             raise ProbeError('dns', 'Имя сайта не разрешается') from None
         if not ips:
             raise ProbeError('dns', 'Имя сайта не разрешается')
+        own_ok = None
         for ip in ips:
             try:
+                if is_own_ip(ip):
+                    if own_ok is None:
+                        own_ok = self.own_allowed(host)
+                    if own_ok:
+                        continue  # наш сервер, имя статического сайта или блога: проверка разрешена
                 public = is_public_ip(ip)
             except ValueError:
                 public = False
@@ -274,6 +335,15 @@ class Fetcher:
                 # хотя бы один внутренний адрес в ответе DNS: отказ целиком, без выбора «хорошего»
                 raise ProbeError('blocked_address', 'Адрес сайта внутренний или служебный: проверка запрещена')
         return ips
+
+    def own_allowed(self, host):
+        """Собственный адрес только с именем из списка и только при проверке сертификата (TLS подтверждает, что
+        отвечает сайт с этим именем). Порт уже проверен parse_url: 80 или 443."""
+        context = self.context
+        if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+            return False
+        allowed = own_hosts() if self.own_hosts is None else self.own_hosts
+        return own_site_name(host, allowed)
 
     def get(self, url, limit, follow=True, request_headers=None):
         """request_headers: дополнительные заголовки запроса (например Authorization). С ними follow должен быть

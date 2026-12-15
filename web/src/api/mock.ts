@@ -270,17 +270,19 @@ const DEMO_RECIPIENTS: BriefExports["recipients"] = [
 ];
 let demoExports: BriefExportItem[] = [];
 function demoExportsView(): BriefExports {
-  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+  return { can_mark: true, schema_version: 2, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
 }
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
+  const chans = (data.channels ?? "").split(/[\s,;]+/).filter((c) => ["tg", "max", "vk", "ok", "dzen"].includes(c));
+  if (chans.length) text += `channels: site, ${["tg", "max", "vk", "ok", "dzen"].filter((c) => chans.includes(c)).join(", ")}\n\n`;
   for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
   let h = 0;
   for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1, path: "content/demo/brief-public.md" };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 2, path: "content/demo/brief-public.md" };
 }
 
 function articles(): ArticleDetail[] {
@@ -1740,7 +1742,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
       const at = new Date().toISOString();
       demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
-      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 2, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
     async getClientBriefExports(): Promise<BriefExports> {

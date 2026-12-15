@@ -241,10 +241,11 @@ def _own_pages(plan_row: dict | None, articles: list):
     index = plan.get("pages") if isinstance(plan, dict) and plan.get("status") == "ok" else None
     if isinstance(index, list) and index:
         crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
-        # страница, не отдавшая HTML не по 404/410 (403, 429, 5xx, таймаут), могла быть «своей»: обход не полный (B2);
-        # поля unreadable нет (план до этой правки): тоже не полный
+        # своя страница, которая не ответила (403, 429, 5xx, таймаут), могла быть «своей»: обход не полный (B2);
+        # поля unreadable нет (план до этой правки): тоже не полный. Ссылки на другой сайт (offsite) найдены, но не
+        # проверяются: это не свои страницы (B4)
         full = (not crawl.get("partial") and crawl.get("stop") is None and crawl.get("unreadable") == 0
-                and int(crawl.get("found") or 0) <= int(crawl.get("checked") or 0))
+                and int(crawl.get("found") or 0) <= int(crawl.get("checked") or 0) + int(crawl.get("offsite") or 0))
         status = "ok" if full else "partial"
         for p in index:
             if not isinstance(p, dict) or not isinstance(p.get("url"), str):
@@ -288,7 +289,11 @@ def _level(score: float) -> str:
 RANK = {"high": 0, "medium": 1, "low": 2}
 
 
-def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_checked: int) -> None:
+def _unanswered(n) -> str:
+    return ", не ответили %d" % n if isinstance(n, int) and n > 0 else ""
+
+
+def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_checked: int, unreadable=None) -> None:
     match = next((p for p in pages if _similar(stems, p["key"])), None)
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
@@ -307,8 +312,8 @@ def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_c
         card["decision"], card["decision_reason"] = "check", "нет списка страниц сайта: дубли со своими страницами проверить нельзя"
     elif page_status == "partial":
         card["decision"] = "check"
-        card["decision_reason"] = ("обход сайта неполный (проверено %d страниц): своей страницы среди них нет, но она может "
-                                   "быть среди непроверенных" % pages_checked)
+        card["decision_reason"] = ("обход сайта неполный (проверено %d страниц%s): своей страницы среди них нет, но она "
+                                   "может быть среди непроверенных" % (pages_checked, _unanswered(unreadable)))
     else:
         card["decision"], card["decision_reason"] = "new", "своей страницы под этот запрос не нашли"
 
@@ -325,6 +330,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     brief = brief if isinstance(brief, dict) else {}
     services = stemset(brief.get("services"))
     pages, page_status, pages_checked = _own_pages(plan_row, articles)
+    crawl = ((plan_row or {}).get("plan") or {}).get("crawl") if isinstance((plan_row or {}).get("plan"), dict) else None
+    unreadable = crawl.get("unreadable") if isinstance(crawl, dict) else None
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
     kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
@@ -357,7 +364,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 card["decision"] = "check"
                 card["decision_reason"] = "похожа на тему «%s» (сходство запросов): решает человек, одна это статья или две" % similar["query"]
             else:
-                _decide(card, stems, pages, page_status, pages_checked)
+                _decide(card, stems, pages, page_status, pages_checked, unreadable)
             kept.append((card, stems))
         veto = vetoes.get(key) if key else None
         if veto is not None:
@@ -387,7 +394,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         plan = {"status": "no_data", "reason": "набор тем сделан по прежней версии анкеты: нужен новый набор",
                 "month_articles": month_articles, "topics": []}
     elif month_articles is None:
-        plan = {"status": "no_data", "reason": "число статей в месяц не задано в карточке клиента", "month_articles": None,
+        plan = {"status": "no_data", "reason": "потолок статей в месяц еще не задан (задает Echo AI по договору)", "month_articles": None,
                 "topics": []}
     elif not admitted:
         plan = {"status": "no_data", "reason": "нет допущенных тем", "month_articles": month_articles, "topics": []}

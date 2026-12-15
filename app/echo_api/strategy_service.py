@@ -166,7 +166,8 @@ def build(db: Session, client_id, user_id) -> Strategy:
     except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
         log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
         db.rollback()
-    site = _site_required(db, client_id)  # заново: сайт мог смениться, пока собиралось здоровье
+    db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
+    site = _site_required(db, client_id)
     _lock(db, site)
     if _today_count(db, Strategy, Strategy.built_at, client_id, site.id) >= BUILDS_PER_DAY:
         raise StrategyError("rate_limited", 429)

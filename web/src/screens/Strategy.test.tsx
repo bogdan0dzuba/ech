@@ -51,7 +51,7 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
       topics,
       month_plan: planKeys.length
         ? { status: "ok", reason: null, month_articles: 4, topics: planKeys }
-        : { status: "no_data", reason: "число статей в месяц не задано в карточке клиента", month_articles: null, topics: [] },
+        : { status: "no_data", reason: "потолок статей в месяц еще не задан (задает Echo AI по договору)", month_articles: null, topics: [] },
       topic_set: { source: "manual", generator: null, imported_at: "2026-12-15T09:00:00Z", count: topics.length, brief_match: true },
       note: "Стратегия не обещает ни позиций, ни трафика.",
     },
@@ -145,7 +145,7 @@ describe("Стратегия продвижения", () => {
 
   it("план пуст: причина словами, согласовывать нечего", async () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [topic()], [])) });
-    expect(await screen.findByText(/Плана нет: число статей в месяц не задано/)).toBeTruthy();
+    expect(await screen.findByText(/Плана нет: потолок статей в месяц еще не задан/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 

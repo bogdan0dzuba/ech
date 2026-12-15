@@ -224,7 +224,7 @@ def test_priority_reasons_and_plan_cap():
     assert "_score" not in hi and all("_score" not in c for c in r["clusters"])  # балл клиенту не отдается
     assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
     assert r["month_plan"]["topics"][0] == hi["key"]
-    assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("число статей")
+    assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("потолок статей")
 
 
 def test_vetoed_topic_leaves_plan():
@@ -335,3 +335,33 @@ def test_topic_set_size_limit(monkeypatch):
     with pytest.raises(st.TopicSetError) as err:
         st.validate_topic_set(body, today=date(2026, 12, 15))
     assert err.value.code == "too_large"
+
+
+@pytest.mark.parametrize("err", ["foreign_host", "blocked_redirect", "too_many_redirects"])
+def test_offsite_redirect_link_keeps_index_complete(err):
+    """B4: ссылка на другой сайт (/tg с переадресацией на чужой домен) не делает индекс неполным навсегда."""
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api.site_probe import ProbeError
+    plan, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/tg"], ld=ORG, canonical=HOME)),
+                                   "https://shop.ru/tg": ProbeError(err, "x")}))
+    assert plan["crawl"]["unreadable"] == 0
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    assert res["pages"]["status"] == "ok" and card["decision"] == "new"
+
+
+@pytest.mark.parametrize("over, unreadable", [(("timeout", None), 1), (("connection", None), 1), ((400, None), 0),
+                                              ((451, None), 0), ((408, None), 1), ((502, None), 1)])
+def test_unreadable_counts_only_own_pages_that_did_not_answer(over, unreadable):
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api.site_probe import ProbeError
+    code = over[0]
+    page = ProbeError(code, "x") if isinstance(code, str) else (code, "")
+    plan, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/c"], ld=ORG, canonical=HOME)),
+                                   "https://shop.ru/c": page}))
+    assert plan["crawl"]["unreadable"] == unreadable
+    card, _res = _one("ремонт газового котла", plan, intent="обучение")
+    assert card["decision"] == ("check" if unreadable else "new")
+    if unreadable:
+        assert "не ответили 1" in card["decision_reason"]

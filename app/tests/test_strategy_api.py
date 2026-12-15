@@ -431,3 +431,45 @@ def test_support_reads_strategy_only(web, db, gw, monkeypatch):
     assert r.status_code == 200, r.text
     assert b.get("/api/strategy").status_code == 200
     assert b.post("/api/strategy", headers=H).status_code == 403
+
+
+def test_health_of_previous_address_is_dropped(web, db, gw, monkeypatch):
+    """M40: здоровье, собранное по прежнему адресу (адрес сменился во время сборки), в стратегию не идет."""
+    from echo_api import site_health
+    sign_in(web)
+    cid = setup_site(web, db)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    monkeypatch.setattr(site_health, "build", lambda s, client_id: {"generated_at": "2026-12-15T10:00:00Z",
+                                                                    "site": "https://old.ru", "sources": []})
+    row = svc.build(db, cid, uid)
+    assert {x["name"]: x["status"] for x in row.inputs}["health"] == "no_data"
+    db.rollback()
+    site_url = db.scalar(select(Site.url).where(Site.client_id == cid))
+    monkeypatch.setattr(site_health, "build", lambda s, client_id: {"generated_at": "2026-12-15T10:00:00Z",
+                                                                    "site": site_url, "sources": []})
+    row = svc.build(db, cid, uid)
+    assert {x["name"]: x["status"] for x in row.inputs}["health"] == "ok"
+
+
+def test_site_reread_after_health(web, db, gw, monkeypatch):
+    """Адрес сменился, пока собиралось здоровье: версия пишется с новым адресом, здоровье прежнего адреса отброшено."""
+    from echo_api import site_health
+    from echo_api.database import session_factory
+    sign_in(web)
+    cid = setup_site(web, db)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+
+    def change_site(s, client_id):
+        old = s.scalar(select(Site.url).where(Site.client_id == client_id))
+        with session_factory()() as other:
+            other.scalar(select(Site).where(Site.client_id == client_id)).url = "https://new-shop.ru"
+            other.commit()
+        return {"generated_at": "2026-12-15T10:00:00Z", "site": old, "sources": []}
+
+    monkeypatch.setattr(site_health, "build", change_site)
+    with session_factory()() as s:
+        held = s.scalar(select(Site).where(Site.client_id == cid))  # сайт уже в карте сессии (ссылка держится)
+        row = svc.build(s, cid, uid)
+        assert row.site_url == "https://new-shop.ru" and held.url == "https://new-shop.ru"
+        assert {x["name"]: x["status"] for x in row.inputs}["health"] == "no_data"
+        s.rollback()

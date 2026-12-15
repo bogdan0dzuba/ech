@@ -4,10 +4,11 @@
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
+import { google, googleGrants, googleVisible, googlePartialText, gscLabel } from "./google";
 import { yandex } from "./setup";
 
-/** Сервисы экрана. Google добавляет сюда PR подключения Google (Issue #333) после rebase на этот экран, когда сервер сообщит google_available. */
-export type ServiceId = "site" | "metrika" | "webmaster" | "access" | "blog";
+/** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
+export type ServiceId = "site" | "metrika" | "webmaster" | "google" | "access" | "blog";
 
 /**
  * connected: подключено. in_progress: начато, не закончено (Яндекс подключен, счетчик не выбран; домен блога ждет проверки).
@@ -28,7 +29,7 @@ export const STATE_LABEL: Record<ConnState, { label: string; tone?: "ok" | "warn
 };
 
 /** Сайт нужен всем остальным, поэтому сам он не пропускается. */
-export const SKIPPABLE: readonly ServiceId[] = ["metrika", "webmaster", "access", "blog"];
+export const SKIPPABLE: readonly ServiceId[] = ["metrika", "webmaster", "google", "access", "blog"];
 
 // ---- пометка «пропущено»: в браузере, на клиента ----
 
@@ -177,6 +178,18 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     canDisconnect: Boolean(site?.webmaster_host_id),
   });
 
+  if (googleVisible(me)) {
+    out.push({
+      id: "google",
+      title: "Google: Search Console и GA4",
+      about: "Показатели поиска и посещаемости из Google. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
+      ...withSkip("google", googleState(me), skipped),
+      needsSite: !site,
+      skippable: true,
+      canDisconnect: false, // отключение Google в «Настройках», карточка Google
+    });
+  }
+
   out.push({
     id: "access",
     title: "Доступ к сайту для публикации",
@@ -200,6 +213,24 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     });
   }
   return out;
+}
+
+/** Google по ответу сервера: подключение (`me.connections`) и выбранные сайт Search Console и ресурс GA4 (`me.site`). */
+function googleState(me: Me): { state: ConnState; note: string } {
+  const g = google(me);
+  const st = g?.status;
+  if (st === "action_required") return { state: "action_required", note: "Доступ к Google перестал работать: подключите Google заново" };
+  if (st === "error") return { state: "error", note: "Ошибка подключения Google: попробуйте подключить заново" };
+  if (st !== "connected") return { state: "not_connected", note: me.google_available ? "Google не подключен" : "Подключение Google сейчас недоступно" };
+  const site = me.site;
+  const chosen: string[] = [];
+  if (site?.gsc_site_url) chosen.push(`Search Console: сайт ${gscLabel(site.gsc_site_url).title}`);
+  if (site?.ga4_property_id) chosen.push(`GA4: ресурс ${site.ga4_property_id}`);
+  const partial = googlePartialText(g);
+  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), partial].filter(Boolean).join(". ") };
+  const { gsc, ga4 } = googleGrants(g);
+  if (gsc === null && ga4 === null) return { state: "in_progress", note: "Google подключен, осталось выбрать сайт и ресурс (список выданных прав не получен)" };
+  return { state: "in_progress", note: `Google подключен, осталось выбрать сайт и ресурс${partial ? `. ${partial}` : ""}` };
 }
 
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state: ConnState; note: string } {
@@ -245,11 +276,11 @@ export function summary(views: ServiceView[]): { connected: number; skipped: num
 }
 
 /**
- * С какого шага начать «Пройти по шагам»: первый из сайта, Метрики и Вебмастера, который не подключен и не пропущен.
- * null = эти три пройдены или отложены (дальше шаг «Доступ»). Доступ и блог зависят от ответов, которых в /api/me нет.
+ * С какого шага начать «Пройти по шагам»: первый из сайта, Метрики, Вебмастера и Google (если он есть), который не подключен и не пропущен.
+ * null = эти пройдены или отложены (дальше шаг «Доступ»). Доступ и блог зависят от ответов, которых в /api/me нет.
  */
 export function firstOpenService(views: ServiceView[]): ServiceId | null {
-  const order: ServiceId[] = ["site", "metrika", "webmaster"];
+  const order: ServiceId[] = ["site", "metrika", "webmaster", "google"];
   for (const id of order) {
     const v = views.find((x) => x.id === id);
     if (v && v.state !== "connected" && v.state !== "skipped" && v.state !== "no_data" && v.state !== "loading") return id;

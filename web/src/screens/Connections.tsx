@@ -39,6 +39,7 @@ const TARGET: Record<ServiceId, string> = {
   site: "/connect?step=site",
   metrika: "/connect?step=metrika",
   webmaster: "/connect?step=webmaster",
+  google: "/connect?step=google",
   access: "/connect?step=access",
   blog: "/settings",
 };

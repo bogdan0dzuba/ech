@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
 import { firstOpenService, parseSkipped, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { GA4_SCOPE, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
 const ya = (status: Connection["status"] = "connected"): Connection => ({ provider: "yandex", status, scopes: [], updated_at: null });
@@ -105,8 +106,29 @@ describe("состояния сервисов на экране «Подключ
     expect(ready.note).toMatch(/blog\.ventprom\.example/);
   });
 
-  it("Google в этой модели нет: ни карточки, ни «скоро»", () => {
+  it("Google: без настройки на сервере и без подключения нет ни карточки, ни «скоро»", () => {
     expect(serviceViews(me({ site: site() }), none).map((v) => v.id)).not.toContain("google");
+    expect(serviceViews(me({ site: site(), google_available: false }), none).map((v) => v.id)).not.toContain("google");
+  });
+
+  it("Google: карточка рядом с Вебмастером, состояние из ответа сервера, сайт и ресурс выбираются раздельно", () => {
+    const g = (c: Partial<Connection> = {}): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null, ...c });
+    const ids = serviceViews(me({ site: site(), google_available: true }), none).map((v) => v.id);
+    expect(ids.slice(0, 4)).toEqual(["site", "metrika", "webmaster", "google"]);
+    const gv = (m: Me, sk = none) => serviceViews(m, sk).find((v) => v.id === "google")!;
+    expect(gv(me({ site: site(), google_available: true })).state).toBe("not_connected");
+    expect(gv(me({ site: site(), google_available: true, connections: [g()] })).state).toBe("in_progress");
+    const chosen = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "123" }), connections: [g()] }));
+    expect(chosen.state).toBe("connected");
+    expect(chosen.note).toMatch(/Search Console: сайт a\.ru; GA4: ресурс 123/);
+    expect(gv(me({ site: site(), connections: [g({ status: "action_required", reason: "refresh_rejected" })] })).state).toBe("action_required");
+    expect(gv(me({ site: site(), connections: [g({ status: "error" })] })).state).toBe("error");
+    // подключенный раньше Google виден и без google_available: его надо уметь отключить
+    expect(gv(me({ site: site(), google_available: false, connections: [g()] })).state).toBe("in_progress");
+    // пропуск скрывает только неподключенное
+    expect(gv(me({ site: site(), google_available: true }), new Set<ServiceId>(["google"])).state).toBe("skipped");
+    expect(gv(me({ site: site(), connections: [g({ status: "action_required" })] }), new Set<ServiceId>(["google"])).state).toBe("action_required");
+    expect(gv(me({ google_available: true })).needsSite).toBe(true);
   });
 
   it("сводка: считает подключенные и пропущенные, загружающиеся и «нет данных» не считает", () => {
@@ -139,7 +161,7 @@ describe("пометка «пропущено» в браузере", () => {
   it("мусор в хранилище и неизвестные сервисы отбрасываются", () => {
     expect(parseSkipped("не json").size).toBe(0);
     expect(parseSkipped('{"a":1}').size).toBe(0);
-    expect([...parseSkipped('["metrika","site","google",5]')]).toEqual(["metrika"]);
+    expect([...parseSkipped('["metrika","site","google",5]')]).toEqual(["metrika", "google"]);
   });
 
   it("сайт пропустить нельзя", () => {

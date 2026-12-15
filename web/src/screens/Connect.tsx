@@ -15,7 +15,7 @@ import { isOwner } from "../roles";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { google, googleVisible, gscLabel } from "../google";
-import { GoogleStep } from "./GoogleAccess";
+import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 
 const ALL_STEPS = [
@@ -178,6 +178,7 @@ function ConnectWizard() {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const { state: disc, retry } = useDiscover(yaOk && (step === "metrika" || step === "webmaster"));
+  const googleDiscover = useGoogleDiscover(showGoogle && step === "google" && google(me)?.status === "connected");
 
   const [url, setUrl] = useState(me.site?.url ?? "");
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine ?? null);
@@ -500,7 +501,7 @@ function ConnectWizard() {
           </section>
         )}
 
-        {step === "google" && showGoogle && <GoogleStep onNext={() => go("access")} onBack={() => go("webmaster")} />}
+        {step === "google" && showGoogle && <GoogleStep discover={googleDiscover} onNext={() => go("access")} onBack={() => go("webmaster")} />}
 
         {step === "access" && <AccessStep engine={me.site?.engine ?? null} onNext={() => go("done")} onBack={() => go(afterWebmaster === "google" ? "google" : "webmaster")} />}
 

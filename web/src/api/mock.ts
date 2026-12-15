@@ -700,6 +700,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
   let state: State;
+  // Как на сервере (allow_discover): один поиск Google в 15 секунд.
+  let lastGoogleDiscover = 0;
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -1143,6 +1145,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!state.google || state.google.status === "revoked") throw new ApiRequestError("not_connected", 409);
       if (state.google.status !== "connected") throw new ApiRequestError("reconnect_needed", 409);
+      const now = Date.now();
+      if (lastGoogleDiscover && now - lastGoogleDiscover < 15_000) throw new ApiRequestError("rate_limited", 429);
+      lastGoogleDiscover = now;
       await delay(500);
       return googleDiscoverFor(state.google, state.googleMode, state.site);
     },

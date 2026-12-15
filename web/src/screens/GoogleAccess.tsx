@@ -76,9 +76,16 @@ export function GoogleCard() {
       setConfirm(false);
       setUnconfirmed(!r.google_revoked);
       if (r.google_revoked) toast(GOOGLE_REVOKE_OK);
-      await refresh();
     } catch (e) {
       setError(googleErrorText(e));
+      setBusy(false);
+      return;
+    }
+    // Отключено: сбой перечитывания состояния не должен выглядеть как сбой отключения.
+    try {
+      await refresh();
+    } catch {
+      toast("Google отключен. Обновите страницу, чтобы увидеть новое состояние.");
     } finally {
       setBusy(false);
     }
@@ -112,6 +119,7 @@ export function GoogleCard() {
       )}
       {active && <p className="xs faint">Пока Google подключен, он может помешать объединить этот аккаунт с другим: если сервис откажет в объединении, сначала отключите Google.</p>}
       {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
+      {owner && !me.google_available && g?.status === "action_required" && <Banner kind="info">Подключение Google сейчас недоступно: заново подключить пока нельзя.</Banner>}
       {!owner && <Banner kind="info">Google подключает и отключает только владелец клиента.</Banner>}
       {owner && !confirm && (
         <div className="row">
@@ -149,18 +157,31 @@ export function GoogleCard() {
   );
 }
 
-type DiscoverState = { status: "idle" } | { status: "loading" } | { status: "failed"; message: string; code: string } | { status: "ready"; data: GoogleDiscoverResponse };
+type DiscoverState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "failed"; message: string; code: string }
+  | { status: "ready"; data: GoogleDiscoverResponse; /** Повтор не удался (например 429), показан прежний список. */ staleNote: string | null };
 
-/** Поиск сайтов Search Console и ресурсов GA4: один раз на открытие шага, повтор по кнопке. */
-function useGoogleDiscover(enabled: boolean) {
+export type GoogleDiscover = { state: DiscoverState; retry: () => void };
+
+/**
+ * Поиск сайтов Search Console и ресурсов GA4: один раз на мастер (хук живет в мастере, а не в шаге), повтор по кнопке.
+ * Последний удачный ответ не теряется: сервер пускает один поиск в 15 секунд (429), тогда остается прежний список с подсказкой.
+ */
+export function useGoogleDiscover(enabled: boolean): GoogleDiscover {
   const api = useApi();
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
   const run = useCallback(() => {
-    setState({ status: "loading" });
+    setState((s) => (s.status === "ready" ? s : { status: "loading" }));
     api.discoverGoogle().then(
-      (data) => setState({ status: "ready", data }),
-      (e) => setState({ status: "failed", message: googleErrorText(e), code: e instanceof ApiRequestError ? e.code : "" }),
+      (data) => setState({ status: "ready", data, staleNote: null }),
+      (e) => {
+        const message = googleErrorText(e);
+        const code = e instanceof ApiRequestError ? e.code : "";
+        setState((s) => (s.status === "ready" ? { ...s, staleNote: message } : { status: "failed", message, code }));
+      },
     );
   }, [api]);
   useEffect(() => {
@@ -195,6 +216,7 @@ function PickBlock<T>({
   disabledFor,
   render,
   saved,
+  savedLabel,
   onClear,
   clearing,
 }: {
@@ -211,12 +233,13 @@ function PickBlock<T>({
   render: (x: T) => React.ReactNode;
   /** Выбор, уже сохраненный в кабинете. */
   saved: string | null;
+  savedLabel?: (v: string) => string;
   onClear: () => void;
   clearing: boolean;
 }) {
   const savedRow = saved && result.status !== "ok" && (
     <div className="row-between">
-      <span className="small">Сейчас выбрано: <b>{saved}</b></span>
+      <span className="small">Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b></span>
       <button type="button" className="btn sm ghost" disabled={clearing} onClick={onClear}>
         {clearing ? "Снимаем…" : "Снять выбор"}
       </button>
@@ -280,6 +303,7 @@ function GscRow({ s }: { s: GscSite }) {
       <b>{label.title}</b> {s.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>} {s.suggested && sameDomain}
       <div className="sub">{label.kind}</div>
       {!s.verified && <div className="sub">Выбрать нельзя, пока в Search Console не подтверждены права на сайт.</div>}
+      {s.verified && !s.suggested && <div className="sub">Другой домен, к вашему сайту не относится: выбрать нельзя.</div>}
     </>
   );
 }
@@ -298,14 +322,14 @@ function Ga4Row({ p }: { p: Ga4Property }) {
 }
 
 /** Шаг мастера «Google»: подключение и выбор сайта Search Console и ресурса GA4 раздельно. Необязательный. */
-export function GoogleStep({ onNext, onBack }: { onNext: () => void; onBack: () => void }) {
+export function GoogleStep({ onNext, onBack, discover }: { onNext: () => void; onBack: () => void; discover: GoogleDiscover }) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
   const g = google(me);
   const connected = g?.status === "connected";
   const connect = useGoogleConnect();
-  const { state, retry } = useGoogleDiscover(connected);
+  const { state, retry } = discover;
   const [gscPick, setGscPick] = useState<string | null | undefined>(undefined);
   const [gaPick, setGaPick] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -397,6 +421,7 @@ export function GoogleStep({ onNext, onBack }: { onNext: () => void; onBack: () 
       )}
       {connected && data && (
         <>
+          {state.status === "ready" && state.staleNote && <Banner kind="info">{state.staleNote}</Banner>}
           <PickBlock<GscSite>
             result={data.search_console}
             legend="Сайт в Search Console"
@@ -407,9 +432,10 @@ export function GoogleStep({ onNext, onBack }: { onNext: () => void; onBack: () 
             id={(x) => x.site_url}
             value={gscValue}
             onPick={setGscPick}
-            disabledFor={(x) => !x.verified}
+            disabledFor={(x) => !x.verified || !x.suggested}
             render={(x) => <GscRow s={x} />}
             saved={savedGsc}
+            savedLabel={(v) => gscLabel(v).title}
             onClear={() => void clearSaved("gsc")}
             clearing={clearing === "gsc"}
           />

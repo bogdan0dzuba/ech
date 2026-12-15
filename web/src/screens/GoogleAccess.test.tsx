@@ -1,12 +1,13 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Connection, type GoogleDiscoverResponse, type Me } from "../api/types";
-import { SessionProvider, useSession } from "../auth/session";
+import { SessionProvider, useMe, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
-import { GoogleCard, GoogleStep, initialPick } from "./GoogleAccess";
+import { GoogleCard, GoogleStep, initialPick, useGoogleDiscover } from "./GoogleAccess";
 
 const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null as string | null, ga4_property_id: null as string | null };
 const base: Me = {
@@ -184,7 +185,19 @@ describe("шаг мастера «Google»", () => {
     next.mockReset();
     back.mockReset();
   });
-  const step = () => <GoogleStep onNext={next} onBack={back} />;
+  // Поиск живет в мастере, а не в шаге (как в ConnectWizard): здесь тот же порядок.
+  function Wizard({ g }: { g: boolean }) {
+    const me = useMe();
+    const discover = useGoogleDiscover(me.connections.some((c) => c.provider === "google" && c.status === "connected"));
+    const [on, setOn] = useState(true);
+    return (
+      <>
+        <button onClick={() => setOn((v) => !v)}>переключить шаг</button>
+        {on && g && <GoogleStep discover={discover} onNext={next} onBack={back} />}
+      </>
+    );
+  }
+  const step = () => <Wizard g />;
 
   it("не подключен: объяснение, что шаг необязательный, и кнопка подключения; поиска нет", async () => {
     const api = await show(step(), base);
@@ -299,6 +312,37 @@ describe("шаг мастера «Google»", () => {
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("не совпадает с адресом вашего сайта"));
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it("повторный вход в шаг не повторяет поиск: список остается, сервер лимит не трогаем", async () => {
+    const api = await show(step(), withConn());
+    await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+    await userEvent.click(screen.getByRole("button", { name: "переключить шаг" }));
+    await userEvent.click(screen.getByRole("button", { name: "переключить шаг" }));
+    await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+    expect(api.discoverGoogle).toHaveBeenCalledTimes(1);
+  });
+
+  it("429 при повторе поиска: прежний список остается, текст «подождите несколько секунд и повторите»", async () => {
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(discover({ search_console: { status: "error", error: "unavailable", items: [] } })).mockRejectedValueOnce(new ApiRequestError("rate_limited", 429));
+    await show(step(), withConn(), { discoverGoogle });
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить поиск" }));
+    await screen.findByText(/Подождите несколько секунд и повторите/);
+    expect(screen.queryByText("Не удалось найти сайты и ресурсы")).toBeNull();
+    expect(screen.getByRole("radio", { name: /ВентПром, сайт/ })).toBeTruthy();
+    expect(discoverGoogle).toHaveBeenCalledTimes(2);
+  });
+
+  it("429 на первом поиске: понятный текст, а не «не удалось найти» без пояснения", async () => {
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
+    await screen.findByText(/Подождите несколько секунд и повторите/);
+  });
+
+  it("сайт Search Console другого домена показан, но выбрать его нельзя (иначе host_mismatch)", async () => {
+    await show(step(), withConn());
+    const r = await screen.findByRole("radio", { name: /old\.example/ });
+    expect((r as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(/Другой домен, к вашему сайту не относится/)).toBeTruthy();
   });
 
   it("409 reconnect_needed при поиске: предлагаем подключить заново", async () => {

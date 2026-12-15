@@ -14,7 +14,7 @@ const keyScreen = [
   "Только у суперадмина, не выдается",
 ];
 const adminMarkers = ["Раздел администратора", "audit_log", ...keyScreen];
-const banned = ["echo-mock-state", "ventprom.example", "mock_login", "mock_reauth", "llm.gateway.example", "Демо-режим"];
+const banned = ["echo-mock-state", "mock_google", "ventprom.example", "mock_login", "mock_reauth", "llm.gateway.example", "Демо-режим"];
 import { existsSync } from "node:fs";
 if (!existsSync(dir)) {
   console.error("Нет dist/assets: сначала выполните npm run build");

@@ -227,6 +227,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .list > .list-item:first-child { border-top: 0; }
 .list-item:hover { background: var(--surface-2); }
 .list-item .title { font-weight: 500; }
+@media (max-width: 520px) { .list-item { flex-wrap: wrap; } .list-item > .grow { flex: 1 1 calc(100% - 40px); min-width: 0; } }
 
 /* Drawer */
 .drawer-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 40; }

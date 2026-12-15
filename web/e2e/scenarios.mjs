@@ -1021,6 +1021,11 @@ export const scenarios = {
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).check();
     await page.getByRole("button", { name: "Сохранить и дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
+    // Повторный вход в шаг внутри мастера не повторяет поиск (сервер пускает один в 15 секунд): список на месте, ошибки нет
+    await page.getByRole("button", { name: "Назад" }).first().click();
+    await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
+    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
+    check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторный вход в шаг без ошибки поиска");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
     check(await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).isChecked(), "выбор Search Console сохранен");
@@ -1091,5 +1096,16 @@ export const scenarios = {
     await noOverflow("плашка Google");
     await noYo("плашка Google");
     await shot("g7-google-banner");
+    // Обзор: названия шагов запуска не сжимаются и не перекрываются плашкой «Нужно действие» (на 390 раньше было 18 px при тексте 92 px)
+    await go("/");
+    await page.getByRole("heading", { name: "Запуск" }).first().waitFor();
+    const narrow = await page.evaluate(() =>
+      [...document.querySelectorAll(".list-item .title")]
+        .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.clientWidth < 60)
+        .map((el) => `${el.textContent} ${el.clientWidth}/${el.scrollWidth}`),
+    );
+    check(narrow.length === 0, `названия шагов запуска не сжаты: ${narrow.join("; ")}`);
+    await noOverflow("обзор, шаги запуска");
+    await shot("g8-home-steps");
   },
 };

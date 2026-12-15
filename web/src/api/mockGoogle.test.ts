@@ -42,6 +42,12 @@ describe("демо-API Google", () => {
     expect((await d.me())?.connections.some((c) => c.provider === "google")).toBe(false);
   });
 
+  it("поиск Google не чаще раза в 15 секунд: второй сразу дает 429 rate_limited, как на сервере", async () => {
+    const { api } = await open("&mock_google=connected");
+    await api.discoverGoogle();
+    await expect(api.discoverGoogle()).rejects.toMatchObject({ code: "rate_limited", status: 429 });
+  });
+
   it("поиск без подключения: 409 not_connected; у участника 403 owner_only", async () => {
     await expect((await open()).api.discoverGoogle()).rejects.toMatchObject({ code: "not_connected", status: 409 });
     const m = createMockApi(memoryStorage(), "?mock=member&mock_login=1&mock_google=connected");

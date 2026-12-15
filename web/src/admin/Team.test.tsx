@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AdminInvite, type AdminSection, type AdminUser, type Api, type Me, type SignupSettings } from "../api/types";
+import { takeReturn, clearReturn } from "../auth/returnTo";
 import { SessionProvider, useSession } from "../auth/session";
 import AdminApp from "./AdminApp";
 import Team from "./Team";
@@ -110,7 +111,7 @@ describe("экран «Команда»: админы", () => {
     await show(api);
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
-    await screen.findByText(/Ничего не изменено: с последнего входа прошло больше 10 минут/);
+    await screen.findByText(/Ничего не изменено: с последнего входа или ввода кода прошло больше 12 часов/);
     expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(screen.queryByLabelText(/Отменить приглашение «new.person@example.com»/)).toBeNull();
     expect(document.body.textContent).not.toMatch(/reauth_required/);
@@ -447,7 +448,7 @@ describe("свежий вход", () => {
     const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: FUTURE(), recovery_left: 10 });
     await show(makeApi({ totpVerify }, null));
     expect(screen.getByText("Чтобы менять, подтвердите вход кодом из приложения.")).toBeTruthy();
-    expect(screen.getByText(/доступны 10 минут после ввода кода/)).toBeTruthy();
+    expect(screen.getByText(/доступны 12 часов после входа или ввода кода/)).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Код из приложения"), "123456");
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
     await waitFor(() => expect(screen.queryByText("Чтобы менять, подтвердите вход кодом из приложения.")).toBeNull());
@@ -573,5 +574,112 @@ describe("отключение входа админа", () => {
   it("у себя и у суперадмина кнопки нет", async () => {
     await show(makeApi());
     expect(screen.queryByRole("button", { name: /вход у «ivan.petrov»/ })).toBeNull();
+  });
+});
+
+
+// Приемка PR 482 и решение 109: окно «Команды» 12 часов, опасное 10 минут, текст у кнопки слышит программа чтения,
+// к плашке прокручивает на каждый отказ, повторный вход возвращает на страницу с введенным логином.
+describe("отказ по повторному входу (решение 109)", () => {
+  const scroll = vi.fn();
+  beforeEach(() => {
+    scroll.mockReset();
+    Element.prototype.scrollIntoView = scroll;
+    clearReturn();
+    sessionStorage.clear();
+  });
+
+  it("плашка стоит с загрузки (fresh_until пуст): отказ все равно прокручивает к плашке", async () => {
+    const api = makeApi({}, null);
+    api.grantAdmin.mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    await show(api);
+    expect(scroll).not.toHaveBeenCalled(); // сама загрузка страницы не прокручивает
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    await screen.findByText(/Ничего не изменено/);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2)); // и на каждый следующий отказ
+  });
+
+  it("текст у кнопок «Добавить админа», «Добавить в список» и у доступов объявляется программой чтения", async () => {
+    const api = makeApi();
+    const denied = new ApiRequestError("reauth_required", 403);
+    api.grantAdmin.mockRejectedValue(denied);
+    api.addSignupLogin.mockRejectedValue(denied);
+    api.setAdminSections.mockRejectedValue(denied);
+    await show(api);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "a@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
+    const field = screen.getByLabelText("Логин Яндекса или e-mail");
+    const alert1 = await screen.findByRole("alert");
+    expect(alert1.textContent).toMatch(/Ничего не изменено/);
+    expect(field.getAttribute("aria-describedby")).toContain(alert1.id);
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail для списка"), "b@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Добавить в список" }));
+    await waitFor(() => expect(api.addSignupLogin).toHaveBeenCalled());
+    // сообщение одно: прежнее у «Добавить админа» снято
+    await waitFor(() => expect(screen.getAllByRole("alert").filter((e) => /Ничего не изменено/.test(e.textContent ?? ""))).toHaveLength(1));
+    const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
+    await userEvent.click(row.getByRole("checkbox", { name: "Клиенты" }));
+    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalled());
+    await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/Ничего не изменено/));
+  });
+
+  it("опасное действие: текст про 10 минут, обычное: про 12 часов", async () => {
+    const api = makeApi();
+    const denied = new ApiRequestError("reauth_required", 403);
+    api.setSignupMode.mockRejectedValue(denied);
+    api.setAdminSections.mockRejectedValue(denied);
+    await show(api);
+    await userEvent.click(screen.getByRole("radio", { name: "Открыта всем" }));
+    await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
+    await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
+    await screen.findByText(/прошло больше 12 часов/);
+    const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
+    await userEvent.click(row.getByRole("checkbox", { name: "ДДС и финансы" }));
+    await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/не старше 10 минут/));
+    await userEvent.click(row.getByRole("checkbox", { name: "Статьи" }));
+    await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/больше 12 часов/));
+  });
+
+  it("сброс приложения админа при отказе: текст про 10 минут", async () => {
+    const api = makeApi({ resetAdminTotp: vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403)) });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить приложение для кодов у «anna.sidorova»" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, сбросить" }));
+    await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
+  });
+
+  it("админ без приложения: «Войти заново» запоминает страницу и введенный логин, после входа возврат", async () => {
+    const me = { platform_role: "super_admin", admin_mfa: "off", client: { id: "c1" } };
+    const api = makeApi({ me: vi.fn().mockResolvedValue(me) }, null);
+    window.history.pushState({}, "", "/admin/team");
+    Object.defineProperty(window, "location", { value: { ...window.location, assign, pathname: "/admin/team" }, writable: true });
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <MemoryRouter>
+            <Team />
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByRole("heading", { name: "Команда" });
+    await userEvent.type(await screen.findByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
+    expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).toMatch(/не старше 12 часов/);
+    await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(takeReturn()).toBe("/admin/team");
+    // после возврата поле открывается с тем, что было введено, один раз
+    const { unmount } = render(
+      <ApiProvider api={makeApi()}>
+        <MemoryRouter>
+          <Team />
+        </MemoryRouter>
+      </ApiProvider>,
+    );
+    await waitFor(() => expect((screen.getAllByLabelText("Логин Яндекса или e-mail")[0] as HTMLInputElement).value).toBe("new.person@example.com"));
+    unmount();
   });
 });

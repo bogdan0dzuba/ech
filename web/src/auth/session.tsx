@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Navigate, Outlet } from "react-router-dom";
+import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { onProjectLost, onUnauthorized } from "../api/events";
 import { setActiveProject } from "../api/project";
 import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { errorText } from "../errors";
+import { clearReturn, takeReturn } from "./returnTo";
 
 type SessionState =
   | { status: "loading" }
@@ -67,6 +68,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Выход считается выполненным, только когда сервер закрыл сессию. Иначе cookie жива, а экран врет.
   const logout = useCallback(async () => {
     await api.logout();
+    clearReturn();
     setActiveProject(null);
     setState({ status: "anon" });
   }, [api]);
@@ -139,6 +141,15 @@ export function isAdmin(role: PlatformRole): boolean {
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const ready = state.status === "ready";
+  // Повторный вход из админки (решение 109): после возврата на «/» открываем ту страницу, откуда человек ушел.
+  useEffect(() => {
+    if (!ready || location.pathname !== "/") return;
+    const back = takeReturn();
+    if (back) navigate(back, { replace: true });
+  }, [ready, location.pathname, navigate]);
   if (state.status === "loading") {
     return (
       <div className="login">

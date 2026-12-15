@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 
 import { useApi } from "../api/context";
 import { ApiRequestError, type TotpSetup, type TotpState } from "../api/types";
 import { beginLogin } from "../auth/login";
+import { clearReturn, rememberReturn } from "../auth/returnTo";
 import { useSessionOptional } from "../auth/session";
 import { Banner, ErrorState, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
 import {
@@ -94,13 +95,13 @@ export function ActionError({ error, onReauthDone }: { error: string | null; onR
 
 /** Плашка «подтвердите кодом» вместо «Войти заново»: ввод кода открывает окно изменений на 10 минут. У админа без
  * приложения (admin_mfa off) кода нет: окно изменений открывает новый вход. */
-export function TotpReauth({ onDone, text = REAUTH_TEXT }: { onDone: () => void; text?: string }) {
+export function TotpReauth({ onDone, text = REAUTH_TEXT, hint = REAUTH_HINT, offText = OFF_REAUTH }: { onDone: () => void; text?: string; hint?: string; offText?: string }) {
   const api = useApi();
   const session = useSessionOptional();
-  if (session?.state.status === "ready" && session.state.me.admin_mfa === "off") return <ReloginBanner text={OFF_REAUTH} />;
+  if (session?.state.status === "ready" && session.state.me.admin_mfa === "off") return <ReloginBanner text={offText} />;
   return (
     <Banner kind="admin">
-      <b>{text}</b> {REAUTH_HINT}
+      <b>{text}</b> {hint}
       <div style={{ marginTop: 10, maxWidth: 320 }}>
         <CodeForm
           autoFocus={false}
@@ -127,7 +128,12 @@ function ReloginBanner({ text }: { text: string }) {
           type="button"
           onClick={() => {
             setError(null);
-            beginLogin(api).catch((e: unknown) => setError(totpErrorText(e)));
+            // вернуться после входа на эту же страницу, введенное сохраняется (решение 109)
+            rememberReturn(window.location.pathname);
+            beginLogin(api).catch((e: unknown) => {
+              clearReturn();
+              setError(totpErrorText(e));
+            });
           }}
         >
           Войти заново

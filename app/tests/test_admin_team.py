@@ -57,7 +57,10 @@ def actions(db):
     return [a for (a,) in db.execute(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id))]
 
 
-def age(db, minutes=11):
+OLD = 12 * 60 + 5  # старше окна «Команды» (решение 109)
+
+
+def age(db, minutes=OLD):
     db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => :m)"), {"m": minutes})
     db.commit()
 
@@ -230,6 +233,7 @@ def test_owner_variable_change_does_not_hand_over_super_admin(boss, db, gw, monk
 
 
 def test_changes_need_fresh_login(boss, db):
+    """Окно «Команды» 12 часов (решение 109): старше него любое изменение закрыто."""
     age(db)
     assert boss.get("/api/admin/admins").json()["fresh_until"] is None
     assert boss.get("/api/admin/signup").json()["fresh_until"] is None
@@ -792,3 +796,119 @@ def test_disable_needs_fresh_login_and_audit_has_no_login(boss, db, gw, monkeypa
     age(db)
     assert boss.post(f"/api/admin/admins/{uid}/disable", headers=H).json() == {"error": "reauth_required"}
     assert "olga" not in json.dumps([r.detail for r in db.scalars(select(PlatformAuditLog))])
+
+
+# ---- окно «Команды» 12 часов, опасное на 10 минутах (решение 109, поручение владельца 15.12.2026) -----------------
+
+def test_team_window_is_twelve_hours_not_ten_minutes(boss, db):
+    for minutes, allowed in ((11, True), (6 * 60, True), (12 * 60 - 2, True), (12 * 60 + 2, False)):
+        db.execute(text("DELETE FROM access_grant"))
+        db.commit()
+        age(db, minutes)
+        t = boss.get("/api/admin/admins").json()
+        assert (t["fresh_until"] is not None) is allowed
+        r = boss.post("/api/admin/admins", json={"login": "new.person@example.test"}, headers=H)
+        assert (r.status_code == 201) is allowed, (minutes, r.status_code, r.text)
+        if not allowed:
+            assert r.json() == {"error": "reauth_required"}
+
+
+def test_team_info_reports_both_windows(boss, db):
+    t = boss.get("/api/admin/admins").json()
+    assert t["fresh_until"] and t["strict_fresh_until"]
+    assert t["fresh_until"] > t["strict_fresh_until"]
+    s = boss.get("/api/admin/signup").json()
+    assert s["fresh_until"] and s["strict_fresh_until"]
+    age(db, 11)
+    for body in (boss.get("/api/admin/admins").json(), boss.get("/api/admin/signup").json()):
+        assert body["fresh_until"] is not None and body["strict_fresh_until"] is None
+
+
+def test_ordinary_team_actions_work_after_ten_minutes(boss, db, gw, monkeypatch):
+    open_signup(db, monkeypatch)
+    login_as(gw, "3003", "olga")
+    age(db, 11)
+    r = boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert (r.status_code, r.json()["result"]) == (200, "granted")
+    oid = user(db, "olga").id
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients"]}, headers=H)  # из умолчаний
+    assert r.status_code == 200 and r.json()["sections"] == ["clients"]
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200
+    assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200
+    assert boss.post("/api/admin/signup/allowlist", json={"login": "petr"}, headers=H).status_code == 201
+    gid = boss.get("/api/admin/signup").json()["allowlist"][0]["id"]
+    assert boss.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H).status_code == 200
+    assert boss.delete(f"/api/admin/signup/allowlist/{gid}", headers=H).status_code == 204
+    r = boss.post("/api/admin/admins", json={"login": "new.person@example.test"}, headers=H)
+    assert r.status_code == 201
+    iid = r.json()["invite"]["id"]
+    assert boss.delete(f"/api/admin/admin-invites/{iid}", headers=H).status_code == 204
+    assert boss.delete(f"/api/admin/admins/{oid}", headers=H).status_code == 204
+    assert {"admin.grant", "admin.sections", "admin.disable", "admin.enable", "signup.allow_add", "signup.mode",
+            "signup.allow_remove", "admin.invite", "admin.invite_cancel", "admin.revoke"} <= set(actions(db))
+
+
+def test_dangerous_team_actions_stay_on_ten_minutes(boss, db, gw, monkeypatch):
+    """Опасное остается на окне 10 минут: сброс приложения админа, разделы сверх умолчания (деньги, ключи,
+    интеграции, журнал, заявки, настройки), режим регистрации «open»."""
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    age(db, 11)
+    strict = []
+    for key in sorted(access.SENSITIVE_SECTIONS):
+        strict.append(boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", key]}, headers=H))
+    strict.append(boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "articles", "finance"]},
+                           headers=H))
+    strict.append(boss.put("/api/admin/signup", json={"mode": "open"}, headers=H))
+    strict.append(boss.post(f"/api/admin/admins/{oid}/totp/reset", headers=H))
+    for r in strict:
+        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"}), r.text
+    assert user(db, "olga") and [i["sections"] for i in boss.get("/api/admin/admins").json()["items"]
+                                  if i["id"] == str(oid)] == [["clients", "articles"]]
+    assert boss.get("/api/admin/signup").json()["mode_source"] == "server"  # из кабинета режим не менялся
+    assert not {"admin.sections", "signup.mode", "admin.totp_reset"} & set(actions(db))
+    # свежий вход (до 10 минут) открывает и опасное
+    age(db, 3)
+    assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
+                    headers=H).status_code == 200
+    assert boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
+
+
+def test_removing_sensitive_section_and_keeping_it_are_not_dangerous(boss, db, gw, monkeypatch):
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
+                    headers=H).status_code == 200
+    age(db, 11)
+    # финансы уже были выданы: оставить их или забрать можно в окне «Команды», добавить новые нельзя
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance", "articles"]}, headers=H)
+    assert r.status_code == 200
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["articles"]}, headers=H)
+    assert r.status_code == 200
+    r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["articles", "finance"]}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+
+
+def test_super_admin_cannot_be_granted_or_changed_at_any_age(boss, db, gw, monkeypatch):
+    """Выдачи super_admin в этом API нет: ни по логину, ни разделом «Команда», ни при свежем входе."""
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    sid = user(db, "ivan").id
+    for minutes in (1, 11):
+        age(db, minutes)
+        for r in (boss.post("/api/admin/admins", json={"login": "ivan"}, headers=H),
+                  boss.delete(f"/api/admin/admins/{sid}", headers=H),
+                  boss.post(f"/api/admin/admins/{sid}/disable", headers=H),
+                  boss.put(f"/api/admin/admins/{sid}/sections", json={"sections": ["clients"]}, headers=H)):
+            assert r.status_code in (403, 409), r.text
+            assert r.json() != {"result": "granted"}
+        r = boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["team"]}, headers=H)
+        assert (r.status_code, r.json()) == (400, {"error": "unknown_section"})
+    assert user(db, "ivan").platform_role == "super_admin" and user(db, "olga").platform_role == "admin"
+    assert [u.platform_role for u in db.scalars(select(AppUser)) if u.platform_role == "super_admin"] == ["super_admin"]
+
+
+def test_other_sections_keep_ten_minutes(boss, db):
+    """Окно в 12 часов только у «Команды»: ключи ИИ остаются на 10 минутах."""
+    age(db, 11)
+    r = boss.post("/api/admin/ai-keys", headers=H, json={
+        "name": "Роутер", "base_url": "https://routerai.ru/api/v1", "model": "m", "key": "k" * 40, "is_primary": True})
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert boss.get("/api/admin/ai-keys").json()["fresh_until"] is None

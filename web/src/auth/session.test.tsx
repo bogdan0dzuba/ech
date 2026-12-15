@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { emitUnauthorized } from "../api/events";
 import type { Api, Me } from "../api/types";
+import { clearReturn, rememberReturn } from "./returnTo";
 import { RequireAuth, SessionProvider, useSession } from "./session";
 
 const me: Me = {
@@ -31,6 +32,7 @@ function setup(api: Partial<Api>) {
             <Route path="/login" element={<p>экран входа</p>} />
             <Route element={<RequireAuth />}>
               <Route index element={<Out />} />
+              <Route path="admin/team" element={<p>экран команды</p>} />
             </Route>
           </Routes>
         </MemoryRouter>
@@ -38,6 +40,31 @@ function setup(api: Partial<Api>) {
     </ApiProvider>,
   );
 }
+
+describe("возврат после повторного входа (решение 109)", () => {
+  it("после входа на «/» открывается страница админки, с которой человек ушел, один раз", async () => {
+    clearReturn();
+    rememberReturn("/admin/team");
+    setup({ me: vi.fn().mockResolvedValue(me) });
+    expect(await screen.findByText("экран команды")).toBeTruthy();
+    clearReturn();
+  });
+
+  it("без записи остается на «/»", async () => {
+    clearReturn();
+    setup({ me: vi.fn().mockResolvedValue(me) });
+    expect(await screen.findByText("выйти")).toBeTruthy();
+    expect(screen.queryByText("экран команды")).toBeNull();
+  });
+
+  it("успешный выход забывает возврат", async () => {
+    clearReturn();
+    setup({ me: vi.fn().mockResolvedValue(me), logout: vi.fn().mockResolvedValue(undefined) });
+    await userEvent.click(await screen.findByText("выйти"));
+    await screen.findByText("экран входа");
+    expect(sessionStorage.getItem("echo.returnTo")).toBeNull();
+  });
+});
 
 describe("сессия", () => {
   it("аноним попадает на экран входа", async () => {

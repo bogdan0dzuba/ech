@@ -678,13 +678,15 @@ export interface AdminInvite {
   /** Прием почтовым сервисом, не подтверждение доставки; старый API может не вернуть поле. */
   mail_status?: AdminInviteMailStatus;
 }
-/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа; null = нужен повторный вход. */
+/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (12 часов, решение 109);
+ * null = нужен повторный вход. strict_fresh_until: то же для опасных действий (10 минут). */
 export interface AdminTeam {
   items: AdminUser[];
   invites: AdminInvite[];
   /** Каталог разделов в порядке показа. */
   catalog: AdminSection[];
   fresh_until: string | null;
+  strict_fresh_until?: string | null;
 }
 /** POST /api/admin/admins: 200 granted (пользователь уже есть) или 201 invited (пользователя еще нет). */
 export type AdminGrantResult = { result: "granted"; item: AdminUser } | { result: "invited"; invite: AdminInvite };
@@ -706,6 +708,7 @@ export interface SignupSettings {
   server_allowlist_count: number;
   allowlist: SignupAllowItem[];
   fresh_until: string | null;
+  strict_fresh_until?: string | null;
 }
 
 /** Журнал действий админки (GET /api/admin/audit, раздел audit). detail: только короткие значения, секретов и логинов нет. */

@@ -186,20 +186,20 @@
 ## 10. Снимок сводки (собран скриптом)
 
 <!-- roadmap:auto:start -->
-Срез: 2026-12-15 09:24 UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).
+Срез: 2026-12-15 09:34 UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).
 
 ### Что сейчас на сервере
 
 | Что | Значение |
 |---|---|
-| Вершина main | `2990b11` |
-| Релиз на сервере | `eeca6aa` (задано при запуске (--deployed-sha)); main впереди на 2 коммитов |
+| Вершина main | `65ca8ae` |
+| Релиз на сервере | `eeca6aa` (задано при запуске (--deployed-sha)); main впереди на 4 коммитов |
 | Выкат | [49499442411](https://github.com/bogdan0dzuba/ech/actions/runs/49499442411) 2026-12-15 08:39 UTC, успех, eeca6aa |
 | Живые проверки без входа | [49499815974](https://github.com/bogdan0dzuba/ech/actions/runs/49499815974) 2026-12-15 08:41 UTC, успех, eeca6aa |
 | Независимая проверка сервера | [49499803507](https://github.com/bogdan0dzuba/ech/actions/runs/49499803507) 2026-12-15 08:41 UTC, успех, eeca6aa |
 | Контроль копий | [49410692882](https://github.com/bogdan0dzuba/ech/actions/runs/49410692882) 2026-12-14 22:37 UTC, успех, e979a86 |
 | Системные обновления | [49505568922](https://github.com/bogdan0dzuba/ech/actions/runs/49505568922) 2026-12-15 09:14 UTC, успех, 70679b9 |
-| Открытых PR / Issue | 21 / 163 |
+| Открытых PR / Issue | 22 / 163 |
 
 ### Готовность по рубежам
 
@@ -308,7 +308,7 @@ B4.7 Облачный бриф без ПДн: белый список, авто�
 
 PR с кодом (не только docs/ и .md в корне), влитые в main после самой ранней проверки в эксплуатации и не привязанные ни к одному пункту. Они могли изменить проверенное: координатор привязывает их к пунктам (items.json или строка «Карта:»).
 
-- [#435](https://github.com/bogdan0dzuba/ech/pull/435), влит 2026-12-15: .github/
+- нет
 
 ### Все пункты
 
@@ -321,7 +321,7 @@ PR с кодом (не только docs/ и .md в корне), влитые в
 | B1.3 Root-части сервера обновляются сами (подпись GitHub OIDC, снимок, откат) | 1 | проверено в эксплуатации |  | [#168](https://github.com/bogdan0dzuba/ech/pull/168), [#223](https://github.com/bogdan0dzuba/ech/pull/223), [#247](https://github.com/bogdan0dzuba/ech/pull/247), [#297](https://github.com/bogdan0dzuba/ech/pull/297), [#300](https://github.com/bogdan0dzuba/ech/pull/300) | sysupdate 49254250970 (14.12.2026, apply по push, шаг применения успешен, 5398368); подключение |
 | B1.4 Копии базы и файлов: ежедневно, шифрование, внешний контроль | 1 | проверено в эксплуатации | [#18](https://github.com/bogdan0dzuba/ech/issues/18) | [#132](https://github.com/bogdan0dzuba/ech/pull/132), [#269](https://github.com/bogdan0dzuba/ech/pull/269), [#283](https://github.com/bogdan0dzuba/ech/pull/283), [#291](https://github.com/bogdan0dzuba/ech/pull/291) | backup-watch 49156256883 (13.12.2026, зеленый, релиз a462c74); подключение |
 | B1.5 Копии: защита от удаления ключом сервера и второй поставщик | 1 | запланировано | [#303](https://github.com/bogdan0dzuba/ech/issues/303) |  | ждет: владелец: выбор поставщика и расходы (Issue #303) |
-| B1.6 Копии: проверка восстановления боевой копии на сервере | 1 | принято |  | [#305](https://github.com/bogdan0dzuba/ech/pull/305) | не выше «принято»: таймер проверки восстановления на сервере выключен до включения координатором (решения 75 и 98, Issue #303) |
+| B1.6 Копии: проверка восстановления боевой копии на сервере | 1 | принято |  | [#305](https://github.com/bogdan0dzuba/ech/pull/305), [#435](https://github.com/bogdan0dzuba/ech/pull/435) |  |
 | B1.7 Unit-файлы systemd и окно hold: исправления по приемкам | 1 | выложено и включено | [#298](https://github.com/bogdan0dzuba/ech/issues/298), [#301](https://github.com/bogdan0dzuba/ech/issues/301), [#285](https://github.com/bogdan0dzuba/ech/issues/285) | [#304](https://github.com/bogdan0dzuba/ech/pull/304) |  |
 | B1.8 Мониторинг сервера каждые 5 минут с оповещением | 2 | запланировано | [#7](https://github.com/bogdan0dzuba/ech/issues/7) |  |  |
 | B1.9 CI: тесты, e2e, проверка bootstrap, одна версия Node, проверка документов | 1 | выложено и включено | [#218](https://github.com/bogdan0dzuba/ech/issues/218) | [#12](https://github.com/bogdan0dzuba/ech/pull/12), [#213](https://github.com/bogdan0dzuba/ech/pull/213), [#215](https://github.com/bogdan0dzuba/ech/pull/215), [#219](https://github.com/bogdan0dzuba/ech/pull/219), [#233](https://github.com/bogdan0dzuba/ech/pull/233), [#262](https://github.com/bogdan0dzuba/ech/pull/262), [#275](https://github.com/bogdan0dzuba/ech/pull/275), [#326](https://github.com/bogdan0dzuba/ech/pull/326) |  |

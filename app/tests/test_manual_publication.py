@@ -389,3 +389,21 @@ def test_withdrawn_flag_in_published_list(owner, db):
     db.execute(text("UPDATE article SET withdrawn_at = :t WHERE id = :a"), {"t": T0 + timedelta(days=1), "a": aid})
     db.commit()
     assert web.get("/api/published").json()["items"][0]["withdrawn"] is True
+
+
+def test_support_mode_reads_state_but_cannot_take_copy_or_mark(web, db, gw, monkeypatch):
+    from test_support_mode import go, setup_two
+
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    cl = client_of(db, "petr")
+    db.add(Site(client_id=cl.id, url=SITE_URL, engine="other"))
+    db.commit()
+    aid = api_article(db, cl)
+    admin.post("/api/support/start", json=go(cid), headers=HEADERS)
+    assert admin.get(f"{URL}/{aid}/manual").status_code == 200  # поддержка видит состояние, не текст
+    for step in ("take", "text", "published", "release"):
+        r = post(admin, aid, step, url=ART_URL)
+        assert (r.status_code, r.json()) == (403, {"error": "support_read_only"}), step
+    assert admin.get("/api/published").json() == {"error": "support_forbidden"}
+    assert pub(db, aid).mode == "auto"
+    assert "manual_text_shown" not in actions(db, cl.id)

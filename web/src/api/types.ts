@@ -1343,7 +1343,7 @@ export interface SitePlanState {
   retry_after: number;
 }
 
-/** Безопасная правка сайта (Issue #365, решение 108): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
+/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
 export type SiteEditField = "title" | "excerpt";
 export interface SiteEditItem {

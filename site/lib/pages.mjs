@@ -65,26 +65,26 @@ export function casePage() {
 export function cabinetPage() {
   const body = html`
 <section class="hero hero-small"><div class="wrap">
-<p class="chip chip-warn">Скоро</p>
 <h1>Личный кабинет клиента</h1>
-<p class="lead">Кабинет находится в разработке. Вход для клиентов откроется на отдельном адресе, пока войти нельзя.</p>
-<p class="actions"><button class="btn" type="button" disabled aria-disabled="true">Войти (скоро)</button><a class="btn btn-ghost" href="/demo/">Посмотреть демо на вымышленной компании</a></p>
+<p class="lead">В кабинете вы заполняете бриф, подключаете площадки и аналитику, согласуете статьи и смотрите отчет. Кабинет открывается на отдельном адресе.</p>
+<p class="actions"><a class="btn" href="${SITE.appUrl}">Войти в кабинет</a><a class="btn btn-ghost" href="/demo/">Посмотреть демо на вымышленной компании</a></p>
 </div></section>
 <section class="sec"><div class="wrap prose">
-<h2>Что будет в кабинете</h2>
-<p>Это планы, а не готовые функции:</p>
+<h2>Что есть в кабинете</h2>
 <ul class="check">
 <li>бриф: контакты, сайт и каналы, правила бренда, факты и ограничения;</li>
 <li>подключение площадок для автоматической публикации, с возможностью отозвать доступ;</li>
+<li>подключение Google Search Console и Google Analytics 4 (только чтение, по желанию) и отключение одной кнопкой;</li>
 <li>согласование статей и календарь публикаций;</li>
 <li>отчет с четырьмя слоями метрик, источником и датой у каждого числа.</li>
 </ul>
-<p class="muted">Хотите попасть в первые клиенты: <a href="/kontakty/">напишите нам</a>.</p>
+<p>Как мы работаем с данными Google: <a href="/politika-konfidencialnosti/">политика конфиденциальности</a>.</p>
+<p class="muted">Нужна помощь со входом или хотите стать клиентом: <a href="/kontakty/">напишите нам</a>.</p>
 </div></section>`;
   return {
     path: '/kabinet/',
-    title: 'Личный кабинет Echo AI: вход откроется скоро | Echo AI',
-    description: 'Личный кабинет клиента Echo AI находится в разработке: бриф, подключение площадок, согласование статей и отчеты. Пока доступно демо на вымышленной компании.',
+    title: 'Личный кабинет Echo AI: вход для клиентов | Echo AI',
+    description: 'Личный кабинет клиента Echo AI: бриф, подключение площадок и Google Search Console с GA4 (только чтение), согласование статей и отчеты.',
     body,
     nav: '',
     noindex: true,

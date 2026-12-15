@@ -1,4 +1,4 @@
-"""Безопасная правка в кабинете (Issue #365, решение 108): /api/site/edit. Сайт поддельный, настоящих запросов нет."""
+"""Безопасная правка в кабинете (Issue #365, решение 109): /api/site/edit. Сайт поддельный, настоящих запросов нет."""
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -199,7 +199,7 @@ def test_changing_the_site_turns_the_edit_permission_off(web, db, gw, wp):
     cid, pid, post = connect_owner(web, db, wp)
     r = web.put("/api/site/edit/permission", json={"enabled": True, "confirm": True}, headers=H)
     assert r.status_code == 200 and r.json()["enabled"] is True
-    # владелец меняет сайт на другой домен: доступ стирается (решение 76), разрешение на правку тоже (решение 108)
+    # владелец меняет сайт на другой домен: доступ стирается (решение 76), разрешение на правку тоже (решение 109)
     assert web.put("/api/site", json={"url": "other.example", "engine": "wordpress"}, headers=H).status_code == 200
     from echo_api import wp_credentials as wpc
     db.expire_all()

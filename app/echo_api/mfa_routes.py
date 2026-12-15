@@ -1,7 +1,8 @@
 """Второй фактор админа для самого человека (Issue #64): /api/account/totp/*. Логика в echo_api/mfa.py.
 
-Маршруты вне /api/admin: в админку без кода не попасть, а подключить приложение и ввести код нужно именно до
-нее. Доступны только админу и super_admin (клиент получает 403 admin_only), в том числе в режиме поддержки: это
+Маршруты вне /api/admin: кто подключил приложение, без кода в админку не попадет, а ввести код нужно именно до
+нее. Второй фактор добровольный (решение 93): подключить и отключить его человек может сам. Доступны только
+админу и super_admin (клиент получает 403 admin_only), в том числе в режиме поддержки: это
 действия над собственным аккаунтом, данные клиента они не трогают.
 """
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
@@ -76,6 +77,12 @@ def confirm(body: CodeIn, tasks: BackgroundTasks, me: Me = Depends(signed_in), d
 def verify(body: CodeIn, tasks: BackgroundTasks, me: Me = Depends(signed_in), db: Session = Depends(get_db)):
     """Код из приложения или код восстановления: открывает админку в этой сессии и окно опасных действий."""
     return _call(mfa.verify, db, me.user, me.session, body.code, _alerter(tasks))
+
+
+@router.post("/disable")
+def disable(body: CodeIn, tasks: BackgroundTasks, me: Me = Depends(signed_in), db: Session = Depends(get_db)):
+    """Отключить свое приложение: только верным кодом из приложения или кодом восстановления в этом запросе."""
+    return _call(mfa.disable, db, me.user, me.session, body.code, _alerter(tasks))
 
 
 @router.post("/recovery")

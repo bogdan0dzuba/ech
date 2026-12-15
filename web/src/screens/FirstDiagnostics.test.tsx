@@ -108,10 +108,22 @@ describe("блок «Первая диагностика»", () => {
     await screen.findByText(/Автоматически запустить не получилось/);
   });
 
+  it("запрос автозапуска упал: не «Запускаем», а «запустите вручную» без повторов", async () => {
+    const autoSitePlan = vi.fn().mockRejectedValue(new Error("network"));
+    show("owner", { getSitePlan: vi.fn().mockResolvedValue(state({ waiting: true })), autoSitePlan });
+    await screen.findByText(/Автоматически запустить не получилось/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+    });
+    expect(autoSitePlan).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Запускаем\./)).toBeNull();
+    expect(screen.getByRole("link", { name: "План оптимизации" }).getAttribute("href")).toBe("/plan");
+  });
+
   it("участник не запускает: видит, что запускает владелец", async () => {
     const autoSitePlan = vi.fn();
     show("member", { getSitePlan: vi.fn().mockResolvedValue(state({ waiting: true })), autoSitePlan });
-    await screen.findByText(/запустится после действия владельца клиента или сама/);
+    await screen.findByText(/ее запустит владелец клиента/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60000);
     });

@@ -18,10 +18,10 @@ export type DiagView =
   | { kind: "no_data"; reason: string };
 
 /** Что показывает блок «Первая диагностика» по состоянию сервера. Нет данных = «нет данных» с причиной, не ноль и не «в порядке». */
-export function diagView(s: SitePlanState, owner: boolean, tries: number): DiagView {
+export function diagView(s: SitePlanState, owner: boolean, tries: number, failed = false): DiagView {
   if (s.site === null) return { kind: "no_site" };
   if (s.running) return { kind: "running" };
-  if (s.waiting) return { kind: "waiting", minutes: Math.max(1, Math.ceil(s.retry_after / 60)), owner, gaveUp: tries >= MAX_AUTO_TRIES };
+  if (s.waiting) return { kind: "waiting", minutes: Math.max(1, Math.ceil(s.retry_after / 60)), owner, gaveUp: failed || tries >= MAX_AUTO_TRIES };
   if (!s.plan) return { kind: "no_data", reason: "проверка еще не запускалась" };
   if (s.plan.status !== "ok") return { kind: "no_data", reason: s.plan.reason ?? "причина неизвестна" };
   return { kind: "ready", items: s.plan.totals.items, high: s.plan.totals.high, checked: s.plan.crawl.checked };
@@ -37,7 +37,8 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
   const [view, setView] = useState<Load>({ status: "loading" });
   const tries = useRef(0);
   const polls = useRef(0);
-  const [, bump] = useState(0);
+  // Запрос автозапуска упал: честно «запустите вручную», а не вечное «Запускаем».
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(() => {
     return api.getSitePlan().then(
@@ -64,21 +65,21 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
 
   // Запуск отложен: владелец просит сервер поставить его (когда пройдет лимит), сервер сам проверяет, что запускать нечего или рано.
   useEffect(() => {
-    if (!data || !owner || data.running || !data.waiting || tries.current >= MAX_AUTO_TRIES) return;
+    if (!data || !owner || failed || data.running || !data.waiting || tries.current >= MAX_AUTO_TRIES) return;
     const t = setTimeout(
       () => {
         tries.current += 1;
         api.autoSitePlan().then(
           (d) => setView({ status: "ready", data: d }),
-          () => bump((n) => n + 1),
+          () => setFailed(true),
         );
       },
       Math.min(data.retry_after, 600) * 1000,
     );
     return () => clearTimeout(t);
-  }, [view, data, owner, api]);
+  }, [view, data, owner, failed, api]);
 
-  const v: DiagView | null = data ? diagView(data, owner, tries.current) : null;
+  const v: DiagView | null = data ? diagView(data, owner, tries.current, failed) : null;
   return (
     <section className="card stack" aria-labelledby="diag-h" data-testid="first-diagnostics">
       <div className="panel-title">
@@ -114,9 +115,9 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
           <p className="small muted">
             <Badge>Ждет запуска</Badge>{" "}
             {!v.owner
-              ? "Диагностика этого адреса еще не запускалась: она запустится после действия владельца клиента или сама."
+              ? "Диагностика этого адреса еще не запускалась: ее запустит владелец клиента."
               : v.gaveUp
-                ? "Автоматически запустить не получилось (сервер занят или не прошел интервал между проверками). Запустите вручную."
+                ? "Автоматически запустить не получилось (сервер занят, не прошел интервал между проверками или запрос не дошел). Запустите вручную."
                 : v.minutes > 0 && data && data.retry_after > 0
                   ? `Запустится сама примерно через ${v.minutes} мин: между проверками одного клиента есть интервал.`
                   : "Запускаем."}

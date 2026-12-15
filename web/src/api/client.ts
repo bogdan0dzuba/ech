@@ -513,11 +513,14 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
     total: countOr0(r.total),
     with_site: countOr0(r.with_site),
     yandex_connected: countOr0(r.yandex_connected),
+    can_rename_slug: r.can_rename_slug === true,
     items: r.items.map((x): AdminClient => {
       const o = asObj(x);
       return {
         id: reqId(o.id),
         name: str(o.name),
+        slug: str(o.slug),
+        slug_locked: strOrNull(o.slug_locked),
         site_url: strOrNull(o.site_url),
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
@@ -1166,6 +1169,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });
+    },
+    renameClientSlug: async (clientId: string, slug: string) => {
+      const r = asObj(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/slug`, { slug }));
+      return { slug: str(r.slug), previous: str(r.previous) };
     },
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);

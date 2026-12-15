@@ -788,6 +788,10 @@ export interface BlogInput {
 export interface AdminClient {
   id: string;
   name: string;
+  /** Имя папки статей content/<slug>/ (Issue #457). */
+  slug: string;
+  /** null: slug можно переименовать; иначе код причины с сервера (статьи, блог, выгрузка брифа, наш сайт). */
+  slug_locked: string | null;
   site_url: string | null;
   created_at: string;
   last_login_at: string | null;
@@ -850,6 +854,8 @@ export interface AdminClientList {
   total: number;
   with_site: number;
   yandex_connected: number;
+  /** Кнопка «Переименовать slug» только у super_admin; решение всегда у сервера. */
+  can_rename_slug: boolean;
   items: AdminClient[];
 }
 
@@ -1440,6 +1446,8 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
+  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_locked_own. */
+  renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
   /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */

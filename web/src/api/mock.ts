@@ -84,6 +84,7 @@ import {
   type AuditLeadPage,
   type AuditPage,
   type AuditQuery,
+  type AdminClient,
   type AdminClientList,
   type PublishingState,
   type TotpSetup,
@@ -713,6 +714,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     need();
     if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
   };
+  // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
+  const demoClients: AdminClient[] = [
+    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_locked_own", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
+  ];
   const needSuper = () => {
     need();
     if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
@@ -1567,6 +1573,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
     },
+    async renameClientSlug(clientId: string, slug: string) {
+      needFresh();
+      await delay(120);
+      const c = demoClients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      if (c.slug_locked) throw new ApiRequestError(c.slug_locked, 409);
+      if (demoClients.some((x) => x.slug === slug)) throw new ApiRequestError("slug_taken", 409);
+      const previous = c.slug;
+      c.slug = slug;
+      return { slug, previous };
+    },
     // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
     async getClientBriefPublic(): Promise<BriefPublic> {
       needSuper();
@@ -1610,15 +1627,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);
-      return {
-        total: 2,
-        with_site: 2,
-        yandex_connected: 1,
-        items: [
-          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
-          { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
-        ],
-      };
+      return { total: demoClients.length, with_site: 2, yandex_connected: 1, can_rename_slug: state.scenario === "admin", items: demoClients.map((c) => ({ ...c })) };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
     async listPaymentClients(): Promise<FinClientList> {

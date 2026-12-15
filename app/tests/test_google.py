@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from helpers import ORIGIN, count, sign_in, state_of
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from echo_api import backup_check, connections, crypto, token_health
 from echo_api import google_api as ga
@@ -901,9 +901,10 @@ def test_google_api_probe_urls_follow_granted_scopes():
     (["app_unavailable", "ok"], "app_unavailable"),
     (["token_rejected", "app_unavailable"], "token_rejected"),
     (["scope_missing", "ok"], "ok"),  # права в строке устарели, второй сервис жив
-    (["scope_missing", "scope_missing"], "token_rejected"),  # доступ пуст: одно обновление и повтор
-    (["rate_limited", "ok"], "unavailable"),
-    (["forbidden", "ok"], "unavailable"),
+    (["scope_missing", "scope_missing"], "scope_missing"),  # доступ пуст: одно обновление и повтор
+    (["rate_limited", "ok"], "ok"),  # токен жив: отказ второго сервиса не про живость токена
+    (["forbidden", "ok"], "ok"),
+    (["rate_limited", "forbidden"], "unavailable"),
     (["unavailable", "scope_missing"], "unavailable"),
 ])
 def test_google_probe_classification(answers, expected):
@@ -1042,7 +1043,7 @@ def test_google_mass_api_rejection_does_not_touch_clients(genv, web, db, gw, ggw
     notes = Notes()
     counts = hrun(gw, ggw, gcheck, notes)
     assert counts["google_api_rejected_held"] == 4 and counts["google_needs_action"] == 0
-    assert db.scalar(select(__import__("sqlalchemy").func.count()).select_from(Connection).where(
+    assert db.scalar(select(func.count()).select_from(Connection).where(
         Connection.provider == "google", Connection.status == "active")) == 4
     assert "у 4 из 4" in notes.sent[0] and "Google Cloud" in notes.sent[0]
 
@@ -1057,20 +1058,43 @@ def test_google_single_api_rejection_among_many_is_marked(genv, web, db, gw, ggw
     assert counts["google_needs_action"] == 1 and counts["google_ok"] == 3
 
 
-def test_google_mass_invalid_grant_is_the_clients_not_held(genv, web, db, gw, ggw, gcheck):
-    """Предохранитель массового отказа только для отказа API (как у Яндекса); invalid_grant при обновлении это
-    решение Google по клиенту (отозван доступ, Testing 7 дней), его не скрываем."""
+def test_google_mass_invalid_grant_is_held_as_our_failure(genv, web, db, gw, ggw, gcheck):
+    """Много отказов в обновлении сразу (сменили приложение, а не клиенты отозвали доступ): статусы не меняем,
+    нам одна строка, как при массовом отказе API."""
     sign_in(web)
     connect(web)
     _extra_google(db, 3)
-    set_g(db, expires_at=__import__("echo_api.models", fromlist=["now"]).now())
+    expire(db)
 
     def revoked(token):
         raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
 
     ggw.refresh = revoked
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["google_api_rejected_held"] == 4 and counts["google_needs_action"] == 0
+    assert gcheck.seen == [] and "у 4 из 4" in notes.sent[-1] and "обновление" in notes.sent[-1]
+    assert db.scalar(select(func.count()).select_from(Connection).where(
+        Connection.provider == "google", Connection.status == "active")) == 4
+
+
+def test_google_single_invalid_grant_among_many_is_the_clients(genv, web, db, gw, ggw, gcheck):
+    """Один отказ среди живых: клиент отозвал доступ или кончился refresh-токен режима Testing (7 дней)."""
+    sign_in(web)
+    connect(web)
+    _extra_google(db, 3)
+    expire(db)
+
+    def refresh(token):
+        if token == G_REFRESH:
+            raise y.OAuthRejected("Google OAuth HTTP 400 invalid_grant")
+        return y.Tokens("ya29.N", None, 9999999999, BOTH)
+
+    ggw.refresh = refresh
     counts = hrun(gw, ggw, gcheck)
-    assert counts["google_needs_action"] == 4
+    assert counts["google_needs_action"] == 1 and counts["google_ok"] == 3
+    assert db.scalar(select(Connection.reason).where(Connection.provider == "google",
+                                                     Connection.status == "needs_action")) == "refresh_rejected"
 
 
 def test_google_temporary_failure_alerts_after_three_runs(genv, web, db, gw, ggw, gcheck):
@@ -1191,3 +1215,31 @@ def test_main_exit_code_counts_google_failures(monkeypatch):
     assert token_health.main() == 1
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_not_configured=1, ok=2, busy=1))
     assert token_health.main() == 0
+
+
+def test_google_empty_grant_after_refresh_is_scopes_missing(genv, web, db, gw, ggw, gcheck):
+    """Все выданные сервисы отвечают «недостаточно прав» и после обновления: причина scopes_missing, не api_rejected."""
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "scope_missing"
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    c = gconn(db)
+    assert counts["google_needs_action"] == 1 and ggw.refreshed == 1
+    assert (c.status, c.reason) == ("needs_action", "scopes_missing") and "выданы не все права" in notes.sent[0]
+
+
+def test_google_app_failure_breaks_the_unavailable_streak(genv, web, db, gw, ggw, gcheck):
+    sign_in(web)
+    connect(web)
+    gcheck.answer = lambda token, scopes: "unavailable"
+    notes = Notes()
+    for _ in range(2):
+        hrun(gw, ggw, gcheck, notes)
+    assert gconn(db).check_failures == 2
+    gcheck.answer = lambda token, scopes: "app_unavailable"
+    hrun(gw, ggw, gcheck, notes)
+    assert gconn(db).check_failures == 0
+    gcheck.answer = lambda token, scopes: "unavailable"
+    hrun(gw, ggw, gcheck, notes)  # одна сетевая неудача после сбоя у нас не третья подряд
+    assert gconn(db).check_failures == 1 and not any("недоступен" in m for m in notes.sent)

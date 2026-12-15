@@ -174,10 +174,10 @@ class GoogleApi:
         список сайтов Search Console при webmasters.readonly, accountSummaries?pageSize=1 при analytics.readonly.
         Невыданный сервис (not_granted) не проверяется и ошибкой не считается. Ответы не разбираются и не отдаются.
 
-        Возвращает "ok", "token_rejected" (401; или все выданные сервисы отвечают «недостаточно прав»: доступ пуст,
-        одно обновление и повтор покажут, так ли это), "app_unavailable" (403: API выключен в нашем проекте),
-        "unavailable" (сеть, 5xx, 429, прочий 403, нет выданных прав на данные). Один выданный сервис «недостаточно
-        прав» при живом втором это «ok»: список прав в строке устарел, следующее обновление его исправит."""
+        Возвращает "ok" (хотя бы один выданный сервис ответил: токен жив, отказ второго сервиса не про токен: права
+        в строке устарели, политика аккаунта, квота), "token_rejected" (401), "scope_missing" (все выданные сервисы
+        отвечают «недостаточно прав»: доступ пуст; одно обновление и повтор покажут, так ли это), "app_unavailable"
+        (403: API выключен в нашем проекте), "unavailable" (сеть, 5xx, 429, прочий 403, нет выданных прав на данные)."""
         granted = go.granted_set(scopes)
         urls = [url for scope, url in ((go.GSC_SCOPE, GSC_SITES), (go.GA4_SCOPE, GA_PING)) if scope in granted]
         if not urls:
@@ -192,9 +192,9 @@ class GoogleApi:
         for worst in ("token_rejected", "app_unavailable"):
             if worst in codes:
                 return worst
-        if any(c not in ("ok", "scope_missing") for c in codes):
-            return "unavailable"
-        return "ok" if "ok" in codes else "token_rejected"
+        if "ok" in codes:
+            return "ok"  # токен жив: отказ второго сервиса (права, политика аккаунта, квота) не про живость токена
+        return "scope_missing" if all(c == "scope_missing" for c in codes) else "unavailable"
 
     def gsc_sites(self, token):
         """[{site_url, permission, verified}]: verified False у siteUnverifiedUser (права на сайт не подтверждены)."""

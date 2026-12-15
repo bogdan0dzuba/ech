@@ -551,7 +551,7 @@ export function GoogleStep({
             legend="Сайт в Search Console"
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет. Search Console по желанию: можно подключить позже.</>}
-            noFit={<>В Search Console на этом аккаунте нет сайта для вашего сайта: добавьте и подтвердите его там (<Link to={guideUrl("google-search-console-verify")}>как это сделать</Link>) или подключите позже. Search Console по желанию, остальные шаги от нее не зависят.</>}
+            noFit={<>В Search Console на этом аккаунте нет сайта этого домена: добавьте и подтвердите его там (<Link to={guideUrl("google-search-console-verify")}>как это сделать</Link>) или подключите позже. Search Console по желанию, остальные шаги от нее не зависят.</>}
             notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}

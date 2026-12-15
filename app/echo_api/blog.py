@@ -313,7 +313,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
         "indexable": blog.indexable,
-        "approved": blog_export_map(db, client.id),
+        "approved": blog_export_map(db, client.id, blog.host),
         "ip": server_ip(),
     }, 0
 
@@ -332,7 +332,7 @@ def export_all(db: Session) -> dict:
 def blog_channel_for(db: Session, client_id):
     """Канал публикации «блог» для клиента с подтвержденным и согласованным именем, иначе None.
 
-    Подключение к LiveSource публикатора отдельным шагом после PR 312 (там тот же класс), здесь только решение."""
+    Подключено к LiveSource публикатора (Issue #513, решение 120): WordPress с живым подключением блог не заменяет."""
     from echo_api.publishing.channels import BlogChannel
 
     blog = get(db, client_id)

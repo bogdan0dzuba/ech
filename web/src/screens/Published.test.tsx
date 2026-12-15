@@ -97,7 +97,8 @@ describe("вышедшие материалы", () => {
       const w = (from: string, to: string) => win("too_early", from, to);
       show(list, { google: "ok", min_age_days: 14, items: [item({ age_days: 5, too_early: true, windows: {
         before7: w("2026-12-03", "2026-12-09"), after7: w("2026-12-10", "2026-12-16"), before28: w("2026-11-12", "2026-12-09"), after28: w("2026-12-10", "2026-12-27") } })] });
-      expect(await screen.findByText(/Рано судить: с выхода прошло 5 дней/)).toBeTruthy();
+      expect(await screen.findByText(/Рано судить: с выхода прошло 5 дней\. Числа покажем через 14 дней после выхода, с 04\.12\.2026/)).toBeTruthy();
+      expect(screen.queryByText(/первые дни это обычно/)).toBeNull(); // индексации нет данных: оговорка только у «не найдена»
       expect(screen.queryByLabelText("Показы и клики по периодам")).toBeNull();
     });
 
@@ -130,6 +131,21 @@ describe("вышедшие материалы", () => {
       ] }, NONE);
       expect(await screen.findAllByText("Расчет воздухообмена")).toHaveLength(2);
       expect(screen.queryByText("Результаты")).toBeNull();
+    });
+
+    it("оговорка про первые дни только у новой страницы; в поддержке Google «скрыто», а не «нет данных»", async () => {
+      const gone = { source: "Яндекс Вебмастер", state: "not_in_search" as const, checked_at: "2026-12-15T06:00:00Z" };
+      show(list, { google: "ok", min_age_days: 14, items: [item({ indexing: gone })] });
+      expect(await screen.findByText(/в поиске не найдена \(проверено 15\.12\.2026\)$/)).toBeTruthy(); // 25 дней: без оговорки
+      expect(screen.queryByText(/первые дни это обычно/)).toBeNull();
+    });
+
+    it("режим поддержки: числа скрыты и так названы", async () => {
+      const hid = (from: string, to: string) => win("support_hidden", from, to);
+      show(list, { google: "ok", min_age_days: 14, items: [item({ windows: {
+        before7: hid("2026-11-13", "2026-11-19"), after7: hid("2026-11-20", "2026-11-26"), before28: hid("2026-10-23", "2026-11-19"), after28: hid("2026-11-20", "2026-12-17") } })] });
+      expect(await screen.findByText("скрыто в режиме поддержки")).toBeTruthy();
+      expect(screen.queryByText(/показов по странице пока нет данных/)).toBeNull();
     });
   });
 });

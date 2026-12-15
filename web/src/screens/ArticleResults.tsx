@@ -7,13 +7,18 @@ import { googleHadImpressions, latestFetch, SPAN_LABEL, SPAN_ORDER, updatesDurin
 const PLATFORM = { google: "Google", yandex: "Яндекс" } as const;
 const range = (from: string, to: string) => (from === to ? fmtDate(from) : `${fmtDate(from)} – ${fmtDate(to)}`);
 
+const DAY = 86_400_000;
+/** День, с которого числа показываются: день выхода плюс минимальный срок. */
+const shownFrom = (publishedOn: string, minAge: number) => new Date(Date.parse(publishedOn) + minAge * DAY).toISOString();
+
 function IndexLine({ item, google }: { item: PublishedResultItem; google: PublishedResults["google"] }) {
   const y = item.indexing;
   const yandex =
     y.state === "in_search" ? `в поиске (проверено ${fmtDate(y.checked_at)})`
-    : y.state === "not_in_search" ? `в поиске не найдена (проверено ${fmtDate(y.checked_at)}); у новой страницы первые дни это обычно`
+    : y.state === "not_in_search" ? `в поиске не найдена (проверено ${fmtDate(y.checked_at)})${item.too_early ? "; у новой страницы первые дни это обычно" : ""}`
     : "нет данных о странице в поиске";
-  const g = googleHadImpressions(item) ? "страница получала показы" : google === "ok" ? "показов по странице пока нет данных" : "нет данных";
+  const hidden = Object.values(item.windows).some((w) => w.status === "support_hidden");
+  const g = hidden ? "скрыто в режиме поддержки" : googleHadImpressions(item) ? "страница получала показы" : google === "ok" ? "показов по странице пока нет данных" : "нет данных";
   return (
     <div className="small" style={{ display: "grid", gap: 2 }}>
       <div><strong>Яндекс:</strong> {yandex}</div>
@@ -33,7 +38,7 @@ export default function ArticleResults({ item, google, minAge }: { item: Publish
       <IndexLine item={item} google={google} />
       {item.too_early ? (
         <div className="small">
-          Рано судить: с выхода прошло {plural(item.age_days, "день", "дня", "дней")}, числа покажем не раньше чем через {plural(minAge, "день", "дня", "дней")}.
+          Рано судить: с выхода прошло {plural(item.age_days, "день", "дня", "дней")}. Числа покажем через {plural(minAge, "день", "дня", "дней")} после выхода, с {fmtDate(shownFrom(item.published_on, minAge))}.
         </div>
       ) : (
         <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }} aria-label="Показы и клики по периодам">

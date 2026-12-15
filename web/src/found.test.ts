@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProbeBlog, ProbeDomain, SiteProbe } from "./api/types";
+import type { ProbeBlog, ProbeCounters, ProbeDomain, SiteProbe } from "./api/types";
 import { foundRows, hostInZone, LABEL, platformOf, providerAccess, type FoundRow } from "./found";
 import { PROVIDER_IDS } from "./providers";
 
@@ -32,6 +32,9 @@ describe("Зона и хост сайта", () => {
 });
 
 describe("Платформы", () => {
+  it.each(["a.myinsales.ru", "shop.nethouse.ru", "x.ukit.me"])("%s: российский конструктор", (h) => {
+    expect(platformOf(h)).not.toBeNull();
+  });
   it.each(["client.tilda.ws", "a.wixsite.com", "me.github.io", "x.pages.dev", "x.vercel.app", "x.netlify.app", "x.webflow.io", "www.client.tilda.ws"])("%s: адрес платформы", (h) => {
     expect(platformOf(h)).not.toBeNull();
   });
@@ -67,6 +70,17 @@ describe("Инструкция провайдера: когда показыва
     expect(providerAccess(probe({ domain: domain("selectel", "example.ru", { legacy: true }) }))).toMatchObject({ kind: "provider", legacy: true });
     expect(providerAccess(probe({ domain: domain("beget", "example.ru", { legacy: true }) }))).toMatchObject({ kind: "provider", legacy: false });
   });
+  it("unknown: не отправляем к месту покупки домена, спрашиваем, кто управляет настройками", () => {
+    const r = row(probe({ domain: domain("unknown") }), "domain");
+    expect(r.text).not.toMatch(/покупал|купил.*там|там, где вы/);
+    expect(r.text).toContain("не тот, у кого домен куплен");
+  });
+  it("неизвестная причина no_data домена: без «undefined»", () => {
+    const r = row(probe({ domain: domain("no_data", null, { reason: "weird" as ProbeDomain["reason"] }) }), "domain");
+    expect(r.status).toBe("unknown");
+    expect(r.text).not.toMatch(/undefined|null/);
+    expect(r.text).toContain("Не удалось проверить");
+  });
   it("unknown, no_data, нет поля", () => {
     expect(providerAccess(probe({ domain: domain("unknown", "example.ru") })).kind).toBe("unknown");
     expect(providerAccess(probe({ domain: domain("no_data", null, { reason: "dns_unavailable" }) }))).toEqual({ kind: "no_data", reason: "dns_unavailable" });
@@ -87,7 +101,7 @@ describe("Строка «Домен»", () => {
     const r = row(probe({ domain: domain("selectel", "example.ru", { legacy: true }) }), "domain");
     expect(r.status).toBe("unknown");
     expect(r.label).not.toBe(LABEL.found);
-    expect(r.warning).toBe("Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(r.warning).toBe("По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
     expect(r.text).not.toContain("добавляется запись");
     expect(r.text).toContain("старые серверы");
   });
@@ -139,9 +153,18 @@ describe("Строка «Блог»", () => {
   });
   it("subdomain_found: поддомен у хоста сайта, сайт не открывали", () => {
     const r = blog({ status: "subdomain_found", url: null, via: "subdomain" }, "https://www.example.ru");
-    expect(r.status).toBe("found");
-    expect(r.text).toContain("blog.example.ru");
-    expect(r.text).toContain("не открывали");
+    expect(r.status).toBe("unknown");
+    expect(r.label).toBe("Адрес существует");
+    expect(r.label).not.toBe(LABEL.found);
+    expect(r.text).toContain("Адрес blog.example.ru существует, сайт по нему не проверяли");
+  });
+  it("неизвестные blog.via и blog.status: без «undefined» и не «Не нашли»", () => {
+    const via = blog({ status: "found", url: null, via: "weird" as ProbeBlog["via"] });
+    expect(via.status).toBe("found");
+    expect(via.text).not.toMatch(/undefined|null/);
+    const st = blog({ status: "weird" as ProbeBlog["status"], url: null, via: null });
+    expect(st.status).toBe("unknown");
+    expect(st.label).not.toBe(LABEL.not_found);
   });
   it("none: поддомен считается у хоста сайта, не у платформы", () => {
     const r = blog({ status: "none", url: null, via: null }, "https://client.tilda.ws");
@@ -177,6 +200,18 @@ describe("Движок, Метрика, Google, подтверждения", () 
     expect(none.text).toContain("тег-менеджер");
     expect(row(probe({ counters: { status: "not_determined", ids: [] } }), "metrika").status).toBe("unknown");
     expect(row(probe({ counters: { status: "no_data", ids: [] } }), "metrika")).toMatchObject({ status: "unknown", label: "Не удалось проверить" });
+  });
+  it("неизвестный статус счетчика: «Не удалось определить», не «Не нашли»", () => {
+    const m = row(probe({ counters: { status: "weird" as ProbeCounters["status"], ids: [] } }), "metrika");
+    expect(m.status).toBe("unknown");
+    expect(m.text).toContain("Не удалось определить");
+  });
+  it("сайт не открылся, а счетчик «найден» (старая или неполная проба): «Не удалось проверить»", () => {
+    const p = probe({ status: "no_data", reason: "Сайт не отвечает", counters: { status: "found", ids: ["123"] }, ga4: { status: "found", ids: ["G-1"] } });
+    for (const id of ["metrika", "ga4"] as const) {
+      expect(row(p, id)).toMatchObject({ status: "unknown", label: "Не удалось проверить" });
+      expect(row(p, id).text).toContain("Сайт не отвечает");
+    }
   });
   it("найдено, но номеров нет: «Не удалось определить», не «не нашли»", () => {
     const m = row(probe({ counters: { status: "found", ids: [] } }), "metrika");

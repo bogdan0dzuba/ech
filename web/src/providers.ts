@@ -49,7 +49,21 @@ export interface ProviderInfo {
 export const VALUES_PLACEHOLDER = "{v}";
 export const VALUES_FULL = "берите из таблицы с записями для блога";
 export const VALUES_PREVIEW = "покажет кабинет Echo AI на шаге блога";
-export const resolveStep = (step: string, mode: "full" | "preview") => step.replace(VALUES_PLACEHOLDER, mode === "full" ? VALUES_FULL : VALUES_PREVIEW);
+/** Метка {each}: «каждая запись»; схема записей может смениться (две записи A и TXT сейчас, одна в #497), поэтому шаги говорят про каждую запись. */
+export const EACH_PLACEHOLDER = "{each}";
+export const EACH_FULL = "каждой записи из таблицы (имена у них разные)";
+export const EACH_PREVIEW = "каждой записи, которую покажет кабинет";
+export const resolveStep = (step: string, mode: "full" | "preview") =>
+  step
+    .replace(VALUES_PLACEHOLDER, mode === "full" ? VALUES_FULL : VALUES_PREVIEW)
+    .replace(EACH_PLACEHOLDER, mode === "full" ? EACH_FULL : EACH_PREVIEW);
+
+/** Вступление полного режима: сколько записей в таблице кабинета. count неизвестен: без числа, через «каждую запись». */
+export function recordsIntro(count: number | undefined): string {
+  if (count === 2) return "Добавьте две записи (имена у них разные), значения берите из таблицы. Шаги ниже повторите для каждой записи из таблицы.";
+  if (count === 1) return "Добавьте запись, значения берите из таблицы.";
+  return "Добавьте каждую запись из таблицы: значения берите из нее, имена у записей могут быть разные.";
+}
 
 const GENERIC_ADD = "Добавьте запись и заполните ее поля. Значения {v}.";
 
@@ -66,8 +80,9 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         label: "Beget",
         steps: [
           "В панели Beget откройте раздел «DNS» и выберите ваш домен.",
-          "Если поддомена для блога в списке нет, добавьте его.",
-          "Откройте этот поддомен для редактирования. " + GENERIC_ADD,
+          "Для имени записи нужна своя подзона. Если ее в списке нет, добавьте ее.",
+          "Откройте эту подзону для редактирования. " + GENERIC_ADD,
+          "Повторите два предыдущих шага для {each}.",
           "Примените изменения.",
         ],
         help: [{ title: "Справка Beget: управление записями домена", url: "https://beget.com/ru/kb/manual/dns" }],
@@ -85,9 +100,9 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         label: "Хостинг Timeweb",
         steps: [
           "В кабинете откройте «Домены и SSL», затем «Мои домены» и нужный домен.",
-          "Откройте «Редактор DNS» и выберите нужный поддомен.",
+          "Откройте «Редактор DNS» и выберите поддомен из имени записи.",
           "Нажмите «Добавить запись» и заполните поля. Значения {v}.",
-          "Нажмите «Сохранить».",
+          "Нажмите «Сохранить» и повторите для {each}.",
         ],
         help: [
           { title: "Справка Timeweb: запись-псевдоним", url: "https://timeweb.com/ru/docs/domeny/resursnye-zapisi-domena-dns-zapisi/nastrojka-dns-zapisej/cname/" },
@@ -148,7 +163,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     ],
     cautions: ["Не смешивайте с личным кабинетом домена REG.RU: у хостинга своя панель."],
     unconfirmed:
-      "Серверы имен вашего домена принадлежат хостингу REG.RU, поэтому записи добавляются в панели хостинга, а не в личном кабинете домена. Короткий путь в этой панели мы не подтвердили: откройте справку REG.RU по ссылке ниже или напишите нам.",
+      "Серверы имен вашего домена принадлежат хостингу REG.RU, поэтому записи добавляются в панели хостинга, а не в личном кабинете домена. Короткий путь в этой панели нам неизвестен: откройте справку REG.RU по ссылке ниже или напишите нам.",
   },
   selectel: {
     id: "selectel",
@@ -166,7 +181,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
         help: [{ title: "Справка Selectel: добавление записи", url: "https://docs.selectel.ru/dns-hosting/records/add-record/" }],
       },
     ],
-    cautions: ["Если запись такого же типа и с таким же именем уже есть, добавьте значение к ней, а не заменяйте."],
+    cautions: ["Если у имени текстовой записи уже есть значения, добавьте новое значение к ним, а не заменяйте."],
   },
   nic_ru: {
     id: "nic_ru",
@@ -181,7 +196,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     ],
     cautions: [],
     unconfirmed:
-      "Путь не подтвержден. Если у вас VDS-хостинг, справка RU-CENTER описывает такой путь: «Управление DNS», ваш домен, «Управлять DNS записями», «Создать запись». Для DNS-хостинга RU-CENTER подтвержденного пути у нас нет: откройте справку или напишите нам, подскажем.",
+      "Если у вас VDS-хостинг, справка RU-CENTER описывает такой путь: «Управление DNS», ваш домен, «Управлять DNS записями», «Создать запись». Для DNS-хостинга RU-CENTER пути у нас нет: откройте справку или напишите нам, подскажем.",
   },
   yandex360: {
     id: "yandex360",
@@ -223,11 +238,13 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
   },
 };
 
-/** Предупреждение для старых серверов имен Selectel (по документации Selectel отключены с 01.12.2026). */
-export const SELECTEL_LEGACY_WARNING = "Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.";
+/** Предупреждение для старых серверов имен Selectel. Дата из документации Selectel (исследование #498, 15.12.2026), мы ее не проверяли. */
+export const SELECTEL_LEGACY_WARNING = "По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.";
 /** Справка Selectel о переходе на новые серверы имен: единственная ссылка при legacy. */
 export const SELECTEL_LEGACY_HELP: HelpLink = { title: "Справка Selectel: серверы имен и переход", url: "https://docs.selectel.ru/dns-hosting/about-dns/" };
 
 export const UNKNOWN_PROVIDER_TITLE = "Не определили, у кого настроен ваш домен";
-export const UNKNOWN_PROVIDER_QUESTION = "Где вы покупали домен?";
+/** Не отправляем к месту покупки: серверы имен часто принадлежат хостингу, а не продавцу домена (исследование #498). */
+export const UNKNOWN_PROVIDER_QUESTION = "Кто управляет настройками домена?";
+export const UNKNOWN_PROVIDER_HINT = "Это может быть не тот, у кого домен куплен: например, хостинг сайта или студия, которая его делала.";
 export const NO_DATA_PROVIDER_TITLE = "Не удалось проверить";

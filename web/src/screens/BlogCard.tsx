@@ -5,7 +5,7 @@ import { blogErrorText } from "../errors";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
-import { providerAccess } from "../found";
+import { platformOf, providerAccess, type ProviderAccess } from "../found";
 import { probeIsFor } from "../wizard";
 import { CopyButton, ProviderGuide } from "./ProviderGuide";
 
@@ -106,7 +106,9 @@ export function BlogCard() {
     }
   }
 
-  const access = view?.site_url && probeIsFor(probe, view.site_url) ? providerAccess(probe) : providerAccess(null);
+  // Адрес платформы видно по адресу сайта и без пробы (у client.tilda.ws блог на поддомене невозможен); остальное только по пробе этого сайта.
+  const platform = view?.site_url ? platformOf(view.site_url) : null;
+  const access: ProviderAccess = platform ? { kind: "platform", platform } : view?.site_url && probeIsFor(probe, view.site_url) ? providerAccess(probe) : providerAccess(null);
 
   const save = () => run("save", () => api.saveBlog({ host, description, metrika_id: counter.trim() || null, indexable }), "Настройки блога сохранены");
 
@@ -137,6 +139,7 @@ export function BlogCard() {
               <b>{access.kind === "provider" ? "Что сделать" : "Что сделать, три шага"}</b>
               <ProviderGuide
                 access={access}
+                recordCount={Object.keys(view.records).length}
                 fallback={
                   <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
                     <li>Откройте управление вашим доменом там, где вы его оформили или продлеваете.</li>

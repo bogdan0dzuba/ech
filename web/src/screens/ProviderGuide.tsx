@@ -4,9 +4,11 @@ import {
   CHECKED_ON,
   NO_DATA_PROVIDER_TITLE,
   PROVIDERS,
+  recordsIntro,
   resolveStep,
   SELECTEL_LEGACY_HELP,
   SELECTEL_LEGACY_WARNING,
+  UNKNOWN_PROVIDER_HINT,
   UNKNOWN_PROVIDER_QUESTION,
   UNKNOWN_PROVIDER_TITLE,
   type HelpLink,
@@ -20,7 +22,7 @@ export function CopyButton({ value, what }: { value: string; what: string }) {
       await navigator.clipboard.writeText(value);
       toast("Скопировано");
     } catch {
-      toast("Не удалось скопировать: выделите значение вручную");
+      toast("Не удалось скопировать, выделите значение вручную");
     }
   }
   return (
@@ -66,7 +68,7 @@ function Providerless({ title, children, fallback }: { title: string; children?:
  * mode "full": есть таблица записей (карточка блога), шаги отсылают к ней. mode "preview": таблицы еще нет (карточка «Что мы нашли»),
  * шаги только показывают, где у провайдера добавляются записи для блога; значения кабинет покажет на шаге блога.
  */
-export function ProviderGuide({ access, fallback, mode = "full" }: { access: ProviderAccess; fallback?: ReactNode; mode?: "full" | "preview" }) {
+export function ProviderGuide({ access, fallback, mode = "full", recordCount }: { access: ProviderAccess; fallback?: ReactNode; mode?: "full" | "preview"; recordCount?: number }) {
   const [variantId, setVariantId] = useState<string | null>(null);
 
   switch (access.kind) {
@@ -81,14 +83,14 @@ export function ProviderGuide({ access, fallback, mode = "full" }: { access: Pro
       return (
         <Providerless title={`${UNKNOWN_PROVIDER_TITLE}.`} fallback={fallback}>
           {" "}
-          {UNKNOWN_PROVIDER_QUESTION} Запись обычно добавляют там, где домен оформлен или продлевается. Если не уверены, напишите нам.
+          {UNKNOWN_PROVIDER_QUESTION} {UNKNOWN_PROVIDER_HINT} Если не уверены, напишите нам.
         </Providerless>
       );
     case "no_data":
       return (
         <Providerless title={`${NO_DATA_PROVIDER_TITLE}, у кого настроен ваш домен.`} fallback={fallback}>
           {" "}
-          Это не значит, что настройки нет. Откройте управление доменом там, где вы его оформили или продлеваете.
+          Это не значит, что настройки нет. Откройте управление доменом там, где вы им управляете: это не всегда тот, у кого домен куплен.
         </Providerless>
       );
     case "mismatch":
@@ -138,6 +140,7 @@ export function ProviderGuide({ access, fallback, mode = "full" }: { access: Pro
       )}
       {variant && (
         <>
+          {variant.steps.length > 0 && mode === "full" && <p className="small" style={{ margin: 0 }}><b>{recordsIntro(recordCount)}</b></p>}
           {variant.steps.length > 0 && (
             <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               {variant.steps.map((s) => (
@@ -152,9 +155,11 @@ export function ProviderGuide({ access, fallback, mode = "full" }: { access: Pro
             </p>
           ))}
           <Help links={variant.help} />
-          <p className="small muted" style={{ margin: 0 }}>
-            Шаги составлены по справке провайдера (сверено {CHECKED_ON}), кабинет мы не открывали: названия пунктов у вас могут отличаться. Изменения доходят от нескольких минут до суток.
-          </p>
+          {variant.steps.length > 0 && (
+            <p className="small muted" style={{ margin: 0 }}>
+              Шаги составлены по справке провайдера (сверено {CHECKED_ON}), кабинет мы не открывали: названия пунктов у вас могут отличаться. Изменения доходят от нескольких минут до суток.
+            </p>
+          )}
         </>
       )}
     </div>

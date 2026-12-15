@@ -8,6 +8,7 @@ import type { Api, BlogView, Me, ProbeBlog, ProbeDomain, SiteProbe } from "../ap
 import { SessionProvider, useSession } from "../auth/session";
 import { BlogCard } from "./BlogCard";
 import Connect from "./Connect";
+import { ToastHost } from "../ui/kit";
 import { Found } from "./Found";
 
 const domain = (provider: ProbeDomain["provider"], extra: Partial<ProbeDomain> = {}): ProbeDomain => ({
@@ -35,7 +36,7 @@ describe("Found: строки и статусы словами", () => {
   it("блог: найден, на поддомене, нет, не удалось проверить", () => {
     const cases: [ProbeBlog, string, RegExp][] = [
       [{ status: "found", url: "https://a.ru/blog/", via: "link" }, "Найдено", /https:\/\/a\.ru\/blog\//],
-      [{ status: "subdomain_found", url: null, via: "subdomain" }, "Найдено", /blog\.a\.ru уже существует/],
+      [{ status: "subdomain_found", url: null, via: "subdomain" }, "Адрес существует", /blog\.a\.ru существует, сайт по нему не проверяли/],
       [{ status: "none", url: null, via: null }, "Не нашли", /не нашли/],
       [{ status: "no_data", url: null, via: null }, "Не удалось проверить", /Это не значит, что блога нет/],
     ];
@@ -62,10 +63,12 @@ describe("Found: строки и статусы словами", () => {
     expect(screen.queryByRole("button", { name: /как добавить запись/ })).toBeNull();
   });
 
-  it("нет провайдера: вопрос «Где вы покупали домен?» и нет кнопки инструкции", () => {
+  it("нет провайдера: вопрос «Кто управляет настройками домена?», не отправляем к месту покупки, нет кнопки инструкции", () => {
     render(<Found probe={probe({ domain: domain("unknown") })} />);
     expect(screen.getByText(/Не определили, у кого настроен ваш домен/)).toBeTruthy();
-    expect(screen.getByText(/Где вы покупали домен\?/)).toBeTruthy();
+    expect(screen.getByText(/Кто управляет настройками домена\?/)).toBeTruthy();
+    expect(screen.getAllByText(/не тот, у кого домен куплен/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Где вы покупали/)).toBeNull();
     expect(screen.queryByRole("button", { name: /как добавить запись/ })).toBeNull();
   });
 
@@ -85,7 +88,7 @@ describe("Found: строки и статусы словами", () => {
   it("Selectel legacy: не «Найдено», предупреждение в строке, кнопки и шагов нет", () => {
     render(<Found probe={probe({ domain: domain("selectel", { legacy: true }) })} />);
     const r = rowOf("Домен");
-    expect(within(r).getByRole("note").textContent).toBe("Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(within(r).getByRole("note").textContent).toBe("По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
     expect(within(r).queryByText("Найдено")).toBeNull();
     expect(within(r).getByText("Не удалось проверить")).toBeTruthy();
     expect(within(r).queryByText(/там добавляется запись/)).toBeNull();
@@ -98,8 +101,9 @@ describe("Found: строки и статусы словами", () => {
       const { unmount } = render(<Found probe={probe({ domain: domain(id) })} />);
       expect(screen.queryByRole("button", { name: /как добавить запись/ })).toBeNull();
       await userEvent.click(screen.getByRole("button", { name: "Показать справку провайдера" }));
-      expect(screen.getByText(/Не подтверждено/)).toBeTruthy();
+      expect(screen.getAllByText(/Не подтверждено/)).toHaveLength(1);
       expect(screen.getAllByRole("link").length).toBeGreaterThan(0);
+      expect(screen.queryByText(/Шаги составлены/)).toBeNull();
       unmount();
     }
   });
@@ -115,6 +119,13 @@ describe("Found: строки и статусы словами", () => {
       expect(guide.querySelectorAll("ol li").length).toBeGreaterThanOrEqual(3);
       unmount();
     }
+  });
+
+  it("фраза «Шаги составлены по справке» есть, когда шаги есть", async () => {
+    render(<Found probe={probe({ domain: domain("beget") })} />);
+    await userEvent.click(screen.getByRole("button", { name: /как добавить запись/ }));
+    expect(screen.getByText(/Шаги составлены по справке провайдера/)).toBeTruthy();
+    expect(screen.queryByText(/Добавьте две записи/)).toBeNull();
   });
 
   it("контейнер инструкции всегда в DOM и скрыт, пока закрыт; aria-controls указывает на него", async () => {
@@ -179,7 +190,8 @@ describe("Found: инструкция провайдера раскрывает�
     unmount();
     render(<Found probe={probe({ domain: domain("nic_ru") })} />);
     await userEvent.click(screen.getByRole("button", { name: "Показать справку провайдера" }));
-    expect(screen.getByText(/Путь не подтвержден/)).toBeTruthy();
+    expect(screen.getAllByText(/Не подтверждено/)).toHaveLength(1);
+    expect(screen.getByText(/Если у вас VDS-хостинг/)).toBeTruthy();
   });
 
   it("зона чужая: кнопки инструкции нет", () => {
@@ -312,6 +324,60 @@ describe("BlogCard: инструкция под провайдера вмест�
     expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
   });
 
+  it("полный режим: явно две записи с разными именами, шаги Beget повторяются для каждой записи из таблицы", async () => {
+    await open(probe({ domain: domain("beget") }));
+    expect(await screen.findByText("Добавьте две записи (имена у них разные), значения берите из таблицы. Шаги ниже повторите для каждой записи из таблицы.")).toBeTruthy();
+    expect(screen.getByText(/Повторите два предыдущих шага для каждой записи из таблицы \(имена у них разные\)/)).toBeTruthy();
+    expect(screen.getByText(/Для имени записи нужна своя подзона/)).toBeTruthy();
+  });
+
+  it("полный режим у Timeweb (хостинг): поддомен из имени записи и повтор для каждой записи", async () => {
+    await open(probe({ domain: domain("timeweb") }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Хостинг Timeweb" }));
+    expect(screen.getByText("Добавьте две записи (имена у них разные), значения берите из таблицы. Шаги ниже повторите для каждой записи из таблицы.")).toBeTruthy();
+    expect(screen.getByText(/выберите поддомен из имени записи/)).toBeTruthy();
+    expect(screen.getByText(/Нажмите «Сохранить» и повторите для каждой записи из таблицы/)).toBeTruthy();
+  });
+
+  it("сайт на адресе платформы без пробы: баннер и нет формы, платформу видно по адресу сайта", async () => {
+    const platformView: BlogView = { ...view, configured: false, state: "not_configured", enabled: false, host: null, records: null, site_url: "https://www.client.tilda.ws/", suggested_host: "blog.client.tilda.ws" };
+    for (const getProbe of [vi.fn().mockResolvedValue(null), vi.fn().mockRejectedValue(new Error("нет")), undefined]) {
+      const api: Record<string, unknown> = { me: vi.fn().mockResolvedValue(me()), getBlog: vi.fn().mockResolvedValue(platformView) };
+      if (getProbe) api.getProbe = getProbe;
+      const { unmount } = render(
+        <ApiProvider api={api as unknown as Api}>
+          <SessionProvider>
+            <MemoryRouter>
+              <Ready><BlogCard /></Ready>
+            </MemoryRouter>
+          </SessionProvider>
+        </ApiProvider>,
+      );
+      expect(await screen.findByText(/Сайт открывается на адресе платформы, своего домена нет/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Подключить блог" })).toBeNull();
+      expect(screen.queryByText(generic)).toBeNull();
+      unmount();
+    }
+  });
+
+  it("буфер обмена отказал: «Не удалось скопировать, выделите значение вручную»", async () => {
+    const api = { me: vi.fn().mockResolvedValue(me()), getBlog: vi.fn().mockResolvedValue(view), getProbe: vi.fn().mockResolvedValue(null) };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter>
+            <ToastHost />
+            <Ready><BlogCard /></Ready>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByText("159.194.252.11");
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
+    fireEvent.click(screen.getByRole("button", { name: "Копировать значение записи A" }));
+    expect(await screen.findByText("Не удалось скопировать, выделите значение вручную")).toBeTruthy();
+  });
+
   it("unknown и no_data: общий текст остается запасным, провайдера не называем", async () => {
     await open(probe({ domain: domain("unknown") }));
     expect(await screen.findByText(generic)).toBeTruthy();
@@ -337,7 +403,7 @@ describe("BlogCard: инструкция под провайдера вмест�
   });
   it("Selectel legacy: предупреждение вместо шагов", async () => {
     await open(probe({ domain: domain("selectel", { legacy: true }) }));
-    expect(await screen.findByText(/Старые серверы Selectel отключены с 01\.12\.2026/)).toBeTruthy();
+    expect(await screen.findByText(/По документации Selectel старые серверы должны прекратить работу с 01\.12\.2026/)).toBeTruthy();
     expect(screen.queryByText(/Доменные зоны/)).toBeNull();
   });
   it("Timeweb: выбор хостинг или облако", async () => {

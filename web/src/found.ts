@@ -3,7 +3,7 @@
 // Нет данных = «нет данных», не ноль.
 import type { ProbeBlog, ProbeCounters, ProbeDomain, SiteProbe } from "./api/types";
 import { ENGINE_LABEL } from "./guides";
-import { isProviderId, providerHasSteps, PROVIDERS, SELECTEL_LEGACY_WARNING, UNKNOWN_PROVIDER_TITLE, type ProviderId } from "./providers";
+import { isProviderId, providerHasSteps, PROVIDERS, SELECTEL_LEGACY_WARNING, UNKNOWN_PROVIDER_HINT, UNKNOWN_PROVIDER_TITLE, type ProviderId } from "./providers";
 import { engineFromProbe, hostOf } from "./wizard";
 
 export type FoundStatus = "found" | "not_found" | "unknown";
@@ -25,6 +25,8 @@ export const LABEL = {
   not_found: "Не нашли",
   unknown: "Не удалось проверить",
   not_checked: "Не проверялось",
+  /** Адрес блога разрешается, но сайт по нему не открывали: не «найдено», но и не «нет». */
+  exists: "Адрес существует",
 } as const;
 
 /**
@@ -53,6 +55,9 @@ export const PLATFORM_SUFFIXES: readonly string[] = [
   "carrd.co",
   "framer.website",
   "bitrix24.site",
+  "myinsales.ru",
+  "nethouse.ru",
+  "ukit.me",
 ];
 
 const under = (host: string, zone: string) => host === zone || host.endsWith(`.${zone}`);
@@ -119,9 +124,9 @@ function domainRow(probe: SiteProbe): FoundRow {
   const acc = providerAccess(probe);
   switch (acc.kind) {
     case "no_data":
-      return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: `Не удалось проверить, у кого настроен ваш домен${acc.reason ? `: ${DOMAIN_REASON[acc.reason]}` : ""}. Это не значит, что настройки нет.` };
+      return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: `Не удалось проверить, у кого настроен ваш домен${acc.reason && DOMAIN_REASON[acc.reason] ? `: ${DOMAIN_REASON[acc.reason]}` : ""}. Это не значит, что настройки нет.` };
     case "unknown":
-      return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: `${UNKNOWN_PROVIDER_TITLE}. Скорее всего, домен можно найти там, где вы его покупали или продлеваете.` };
+      return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: `${UNKNOWN_PROVIDER_TITLE}. ${UNKNOWN_PROVIDER_HINT}` };
     case "mismatch":
       return { id: "domain", title, status: "unknown", label: LABEL.unknown, text: "Не удалось сопоставить найденные настройки домена с адресом вашего сайта, поэтому инструкцию провайдера не показываем." };
     case "provider": {
@@ -153,9 +158,9 @@ function blogRow(probe: SiteProbe): FoundRow {
   const subdomain = `blog.${hostOf(probe.url)}`;
   switch (b.status) {
     case "found":
-      return { id: "blog", title, status: "found", label: LABEL.found, text: `Блог на сайте есть${b.url ? `: ${b.url}` : ""}${b.via ? ` (нашли ${BLOG_VIA[b.via]})` : ""}.` };
+      return { id: "blog", title, status: "found", label: LABEL.found, text: `Блог на сайте есть${b.url ? `: ${b.url}` : ""}${b.via && BLOG_VIA[b.via] ? ` (нашли ${BLOG_VIA[b.via]})` : ""}.` };
     case "subdomain_found":
-      return { id: "blog", title, status: "found", label: LABEL.found, text: `Адрес ${subdomain} уже существует. Сайт по нему мы не открывали: если блог не ваш, выберите для нашего блога другое имя.` };
+      return { id: "blog", title, status: "unknown", label: LABEL.exists, text: `Адрес ${subdomain} существует, сайт по нему не проверяли. Если там чужой блог, выберите для нашего блога другое имя.` };
     case "none":
       if (platformOf(probe.url)) return { id: "blog", title, status: "not_found", label: LABEL.not_found, text: `Блога на сайте и на адресе ${subdomain} не нашли. Блог на отдельном адресе возможен только со своим доменом.` };
       return { id: "blog", title, status: "not_found", label: LABEL.not_found, text: `Блога на сайте и на адресе ${subdomain} не нашли. Можем вести блог на отдельном адресе.` };
@@ -176,6 +181,10 @@ function codeRow(id: FoundRowId, title: string, what: string, c: ProbeCounters |
   if (c.status === "found") return { id, title, status: "found", label: LABEL.found, text: idsText(c.ids) };
   if (c.status === "not_determined") {
     return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось определить: ${what} может быть подключен через тег-менеджер или страница прочитана не полностью.` };
+  }
+  // Неизвестное значение статуса не превращаем в «не нашли»: честно «не удалось определить».
+  if (c.status !== "not_in_html") {
+    return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось определить: ${what} по коду главной страницы сказать нельзя.` };
   }
   return { id, title, status: "not_found", label: LABEL.not_found, text: `В коде главной страницы ${what} не нашли. Если он подключен через тег-менеджер или подгружается скриптом, так мы его не увидим.` };
 }

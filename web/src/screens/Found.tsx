@@ -1,13 +1,13 @@
 import { useState } from "react";
 import type { SiteProbe } from "../api/types";
 import { foundRows, LABEL, providerAccess, type FoundRow } from "../found";
-import { providerHasSteps, UNKNOWN_PROVIDER_QUESTION } from "../providers";
+import { providerHasSteps, UNKNOWN_PROVIDER_HINT, UNKNOWN_PROVIDER_QUESTION } from "../providers";
 import { Badge, fmtDate } from "../ui/kit";
 import { ProviderGuide } from "./ProviderGuide";
 
 /** Статус показан словом (метка) и цветом: цвет не единственный признак. */
 function StatusBadge({ row }: { row: FoundRow }) {
-  const tone = row.status === "found" ? "ok" : row.status === "unknown" && row.label !== LABEL.not_checked ? "warn" : undefined;
+  const tone = row.status === "found" ? "ok" : row.label === LABEL.unknown ? "warn" : undefined;
   return <Badge tone={tone}>{row.label}</Badge>;
 }
 
@@ -48,7 +48,7 @@ export function Found({ probe }: { probe: SiteProbe }) {
       </ul>
       {access.kind === "unknown" && (
         <p className="hint" style={{ margin: 0 }}>
-          {UNKNOWN_PROVIDER_QUESTION} Запись для блога добавляется там, где управляется домен. Если не уверены, напишите нам.
+          {UNKNOWN_PROVIDER_QUESTION} {UNKNOWN_PROVIDER_HINT} Если не уверены, напишите нам.
         </p>
       )}
       {canGuide && (

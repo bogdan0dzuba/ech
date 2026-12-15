@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, providerHasSteps, resolveStep, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
+import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, providerHasSteps, recordsIntro, resolveStep, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
 
 /** Ссылки справок только из исследования #498 от 15.12.2026 (клиентские страницы справки, не API и не сторонние источники). */
 const ALLOWED = new Set([
@@ -46,7 +46,8 @@ describe("Таблица провайдеров домена (#498)", () => {
   it("Beget: DNS, поддомен, запись; не восстанавливать записи по умолчанию", () => {
     const t = PROVIDERS.beget.variants[0].steps.join(" ");
     expect(t).toContain("«DNS»");
-    expect(t).toContain("поддомен");
+    expect(t).toContain("подзон");
+    expect(t).toContain("{each}");
     expect(PROVIDERS.beget.cautions.join(" ")).toContain("восстановление записей по умолчанию");
   });
 
@@ -67,13 +68,16 @@ describe("Таблица провайдеров домена (#498)", () => {
 
   it("Selectel: DNS-хостинг, доменные зоны, не заменять значения", () => {
     expect(PROVIDERS.selectel.variants[0].steps.join(" ")).toContain("«Доменные зоны»");
+    expect(PROVIDERS.selectel.cautions.join(" ")).toContain("текстовой записи");
     expect(PROVIDERS.selectel.cautions.join(" ")).toContain("не заменяйте");
-    expect(SELECTEL_LEGACY_WARNING).toBe("Старые серверы Selectel отключены с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(SELECTEL_LEGACY_WARNING).toBe("По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
     expect(ALLOWED.has(SELECTEL_LEGACY_HELP.url)).toBe(true);
   });
 
   it("RU-CENTER и Яндекс 360: непроверенное помечено", () => {
-    expect(PROVIDERS.nic_ru.unconfirmed).toContain("Путь не подтвержден");
+    expect(PROVIDERS.nic_ru.unconfirmed).toContain("VDS");
+    // пометка «Не подтверждено» ставится один раз экраном, в самом тексте ее нет
+    for (const id of PROVIDER_IDS) expect(PROVIDERS[id].unconfirmed ?? "").not.toMatch(/не подтвержд/i);
     expect(PROVIDERS.nic_ru.variants[0].steps).toEqual([]);
     expect(PROVIDERS.yandex360.unconfirmed).toBeTruthy();
     expect(PROVIDERS.yandex360.variants[0].steps.join(" ")).toContain("«Домены»");
@@ -93,13 +97,26 @@ describe("Таблица провайдеров домена (#498)", () => {
     for (const id of PROVIDER_IDS) {
       for (const v of PROVIDERS[id].variants) {
         for (const s of v.steps) {
-          expect(resolveStep(s, "preview")).not.toMatch(/таблиц|вернитесь|\{v\}/i);
-          expect(resolveStep(s, "full")).not.toContain("{v}");
+          expect(resolveStep(s, "preview")).not.toMatch(/таблиц|вернитесь|\{v\}|\{each\}/i);
+          expect(resolveStep(s, "full")).not.toMatch(/\{v\}|\{each\}/);
         }
       }
     }
     expect(resolveStep("Значения {v}.", "full")).toContain("таблицы с записями для блога");
     expect(resolveStep("Значения {v}.", "preview")).toContain("покажет кабинет Echo AI на шаге блога");
+  });
+
+  it("вступление полного режима: две записи с разными именами, одна запись, число неизвестно", () => {
+    expect(recordsIntro(2)).toContain("Добавьте две записи (имена у них разные), значения берите из таблицы");
+    expect(recordsIntro(1)).toBe("Добавьте запись, значения берите из таблицы.");
+    expect(recordsIntro(undefined)).toContain("каждую запись из таблицы");
+    expect(recordsIntro(1)).not.toContain("две");
+  });
+
+  it("метка {each}: каждая запись из таблицы или каждая запись, которую покажет кабинет", () => {
+    expect(resolveStep("Повторите для {each}.", "full")).toContain("каждой записи из таблицы");
+    expect(resolveStep("Повторите для {each}.", "preview")).toContain("каждой записи, которую покажет кабинет");
+    expect(resolveStep("Повторите для {each}.", "preview")).not.toContain("{each}");
   });
 
   it("шаги есть у шести провайдеров; у REG.RU хостинга и RU-CENTER нет", () => {

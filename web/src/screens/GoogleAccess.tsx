@@ -340,7 +340,21 @@ function Ga4Row({ p }: { p: Ga4Property }) {
 }
 
 /** Шаг мастера «Google»: подключение и выбор сайта Search Console и ресурса GA4 раздельно. Необязательный. */
-export function GoogleStep({ onNext, onBack, discover }: { onNext: () => void; onBack: () => void; discover: GoogleDiscover }) {
+export function GoogleStep({
+  onNext,
+  onBack,
+  onSkip,
+  discover,
+  guided = true,
+}: {
+  onNext: () => void;
+  onBack: () => void;
+  /** Пропуск с пометкой «пропущено» (экран «Подключения»). Без него «Пропустить» просто идет дальше. */
+  onSkip?: () => void;
+  discover: GoogleDiscover;
+  /** Помощник по шагам ведет дальше; открытый напрямую шаг сохраняет и возвращает на экран «Подключения». */
+  guided?: boolean;
+}) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
@@ -486,13 +500,13 @@ export function GoogleStep({ onNext, onBack, discover }: { onNext: () => void; o
       {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
       <div className="row">
         <button className="btn primary" disabled={busy} onClick={() => void saveAndNext()}>
-          {busy ? "Сохраняем…" : changed ? "Сохранить и дальше" : "Дальше"}
+          {busy ? "Сохраняем…" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
         </button>
-        <button className="btn ghost" disabled={busy} onClick={onNext}>
+        <button className="btn ghost" disabled={busy} onClick={onSkip ?? onNext}>
           Пропустить, подключу позже
         </button>
         <button className="btn ghost" disabled={busy} onClick={onBack}>
-          Назад
+          {guided ? "Назад" : "К подключениям"}
         </button>
       </div>
     </section>

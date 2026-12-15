@@ -56,7 +56,7 @@ export interface NavItem {
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
   { to: "/articles", label: "Статьи", icon: ICONS.blog },
-  { to: "/connect", label: "Интеграции", icon: ICONS.plug },
+  { to: "/connect", label: "Подключения", icon: ICONS.plug },
   { to: "/published", label: "Вышедшие", icon: ICONS.log },
   { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
   { to: "/plan", label: "План оптимизации", icon: ICONS.log },

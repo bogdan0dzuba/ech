@@ -9,9 +9,10 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StrictStr
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, client_slug
 from echo_api import brief as brief_svc
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
@@ -34,7 +35,7 @@ def clients_list(
     total = db.scalar(select(func.count()).select_from(Client))
     rows = db.execute(
         select(
-            Client.id, Client.name, Client.created_at, Site.url, Connection.status,
+            Client.id, Client.name, Client.created_at, Site.url, Connection.status, Client.slug,
             Client.publishing_paused_at, Client.publishing_paused_reason, Client.publishing_paused_role,
             select(func.max(AppUser.last_login_at))
             .join(Membership, Membership.user_id == AppUser.id)
@@ -47,6 +48,7 @@ def clients_list(
         .limit(limit)
         .offset(offset)
     ).all()
+    blocked = client_slug.blocked_ids(db, [r[0] for r in rows])
     summary = db.execute(
         select(
             func.count(Site.id),
@@ -60,10 +62,14 @@ def clients_list(
         "total": total,
         "with_site": summary[0],
         "yandex_connected": summary[1],
+        "can_rename_slug": admin.user.platform_role == "super_admin",  # кнопка; решение всегда у сервера
         "items": [
             {
                 "id": str(cid),
                 "name": name,
+                "slug": slug,  # имя папки статей content/<slug>/ (Issue #457)
+                # null: переименовать можно; иначе код причины (статьи, блог, выгрузка брифа, наш сайт)
+                "slug_locked": "slug_locked_own" if slug == client_slug.OWN_SLUG else blocked.get(cid),
                 "site_url": url,
                 "created_at": created.isoformat(),
                 "last_login_at": login.isoformat() if login else None,  # нет входов: null, не «давно»
@@ -71,7 +77,7 @@ def clients_list(
                 "publishing_paused": None if paused_at is None else {
                     "at": paused_at.isoformat(), "reason": paused_reason or "", "by": paused_role},
             }
-            for cid, name, created, url, status, paused_at, paused_reason, paused_role, login in rows
+            for cid, name, created, url, status, slug, paused_at, paused_reason, paused_role, login in rows
         ],
     }
 
@@ -230,3 +236,27 @@ def brief_export_copy_deleted(export_id: str, admin: Admin = Depends(require_sup
     access.audit(db, admin.user, "brief.copy_deleted", ref, count=len(rows), recipient=rows[0].recipient)
     db.commit()
     return _exports_view(db, ref, admin)
+
+
+class SlugIn(BaseModel):
+    slug: StrictStr
+
+
+@router.post("/clients/{client_id}/slug")
+def rename_slug(client_id: str, body: SlugIn, admin: Admin = Depends(require_super_fresh),
+                db: Session = Depends(get_db)):
+    """Переименовать slug клиента (Issue #457): только super_admin со свежим входом, только пока к slug ничего не
+    привязано (client_slug). Журнал: платформы (старый и новый slug) и клиента. Тексты ошибок: {"error": код}."""
+    client = _client(db, client_id)
+    try:
+        old, new = client_slug.rename(db, client.id, body.slug)
+        access.audit(db, admin.user, "client.slug", client.id, old=old, new=new)
+        content.audit(db, client.id, "slug_renamed", role="admin", user_id=admin.user.id, now=now(), old=old, new=new)
+        db.commit()
+    except client_slug.SlugError as e:
+        db.rollback()
+        raise HTTPException(e.status, e.code) from None
+    except IntegrityError:  # гонка с другим переименованием или созданием клиента на тот же slug
+        db.rollback()
+        raise HTTPException(409, "slug_taken") from None
+    return {"slug": new, "previous": old}

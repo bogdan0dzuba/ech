@@ -3,22 +3,28 @@
 Только чтение (право metrika:read; metrika:write не запрашивается, создание счетчика и целей за клиента отложено).
 Для каждого клиента с активным подключением Яндекса и выбранным счетчиком:
 1. токен берется только из подключения этого клиента (connections.access, обновление под блокировкой строки);
-2. читается счетчик (проверка доступа), его цели и итоги за последние PERIOD_DAYS полных дней: визиты и сумма
-   достижений всех целей (запросы отчета по 20 показателей);
+2. читается счетчик (проверка доступа), его цели и итоги за окно PERIOD_DAYS суток, закончившееся PERIOD_GAP_DAYS
+   суток назад (docs/SEO-INTEGRATIONS.md, раздел 7): визиты и сумма достижений всех целей (запросы отчета по 20
+   показателей);
 3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error.
 
-Правила (решения 6, 78, 83; Issue #35, комментарий 14.12.2026; AGENTS.md «Честность»):
+Правила (решения 6, 78 и 96; Issue #35, комментарий 14.12.2026, где требования решения 78 названы решением 83 по
+номеру до слияния PR 308; AGENTS.md «Честность»):
 - два прогона одного клиента и источника не идут одновременно: advisory-блокировка PostgreSQL на пару клиент плюс
   источник (source_lock); сбор другого клиента ее не касается;
 - начало прогона (attempted_at) берется после захвата блокировки и передается в record и record_error; после записи
   сессия фиксируется (record, record_error) и закрывается, между запросами к Яндексу транзакция не держится;
-- период обязателен с обоими краями: последние PERIOD_DAYS суток до вчерашнего дня включительно по московскому
-  времени (текущий день неполный); даты Метрика считает по часовому поясу счетчика (не проверено);
+- период обязателен с обоими краями: PERIOD_DAYS суток по московскому времени, последние из них за PERIOD_GAP_DAYS
+  суток до сегодняшнего дня (последние дни неполные, отступ как в движке); даты Метрика считает по часовому поясу
+  счетчика (не проверено), отступ в трое суток делает разницу поясов и час запуска несущественными;
 - нет данных = None, не ноль: нет целей, цели не поместились в лимит, Метрика не дала число: goal_reaches = None;
   выборка (sampled) или непонятный ответ: запись числами не делается, статус error с прежними числами и датой;
 - сбой клиента (Яндекс недоступен, 429, токен отвергнут, наша ошибка) не останавливает остальных клиентов; 429 и
   Retry-After: ждать внутри прогона не пытаемся, клиент пропускается до следующего прогона (раз в сутки), причина
-  rate_limited; статус подключения здесь не меняется (это делает token_health);
+  rate_limited; отказ API Метрики (401, 403) статус подключения не меняет (это делает token_health), а обновление
+  просроченного токена через connections.access меняет его, как везде: invalid_grant или нет refresh-токена это
+  needs_action, урезанные права это needs_action с причиной scopes_missing; после этого прогон такого клиента
+  пропускается (needs_action) или идет со свежим токеном;
 - токены, тела ответов Яндекса и адреса сайтов в журнал не пишутся: только id клиента и код исхода.
 
 Расписание (таймер systemd) этим модулем не включается: unit-файлы в ops/ отдельным PR (root-код, две приемки).
@@ -45,7 +51,8 @@ from echo_api.yandex_api import METRIKA_MAX_METRICS, ApiError
 log = logging.getLogger("echo_api.metrika_collect")
 
 SOURCE = "goals"  # ключ источника в site_metric и ck_site_metric_source (миграция 0022): новой миграции не нужно
-PERIOD_DAYS = 7  # окно чисел: последние полные сутки, конец периода вчера
+PERIOD_DAYS = 28  # длина окна чисел в сутках (SEO-INTEGRATIONS, раздел 7)
+PERIOD_GAP_DAYS = 3  # сколько последних суток до сегодняшнего не берем: данные неполные
 MAX_GOALS = 100  # больше целей: сумму достижений не считаем (None), чтобы не показать неполное число
 RUN_DEADLINE = 20 * 60  # секунд на прогон; остальные клиенты первыми в следующем
 LOCK_NS = 35_001  # первый ключ advisory-блокировки (пространство «сборщик Метрики»); второй: клиент и источник
@@ -75,14 +82,18 @@ def source_lock(engine, client_id, source):
                 try:
                     lock.execute(text("SELECT pg_advisory_unlock(:a, :b)"), keys)
                     lock.commit()
-                except Exception as e:  # noqa: BLE001 - обрыв соединения снимает блокировку сам; исключение тела не затираем
+                except Exception as e:  # noqa: BLE001 - исключение тела не затираем
                     log.warning("блокировка клиента %s не снята явно (%s)", client_id, type(e).__name__)
+                    try:
+                        lock.invalidate()  # соединение закрывается, сервер снимает блокировку, в пул она не вернется
+                    except Exception:  # noqa: BLE001 - закрыть не удалось: больше сделать нечего
+                        pass
 
 
 def period(moment: datetime | None = None) -> tuple[datetime, datetime]:
-    """(начало, конец) окна чисел: PERIOD_DAYS полных суток по Москве, последние сутки вчерашние."""
+    """(начало, конец) окна чисел: PERIOD_DAYS суток по Москве, последние из них за PERIOD_GAP_DAYS суток до сегодня."""
     today = (moment or now()).astimezone(MSK).date()
-    last = today - timedelta(days=1)
+    last = today - timedelta(days=PERIOD_GAP_DAYS)
     first = last - timedelta(days=PERIOD_DAYS - 1)
     return (datetime.combine(first, dtime.min, MSK), datetime.combine(last, dtime(23, 59, 59), MSK))
 
@@ -179,7 +190,8 @@ def _collect_locked(factory, gateway, api, client_id) -> str:
 def collect_client(factory, gateway, api, client_id) -> str:
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
-    Яндекса (rate_limited, token_rejected, not_found, bad_response)."""
+    Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period:
+    это наша ошибка, в базе пишется как error)."""
     with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
         if not got:
             return "busy"
@@ -222,6 +234,15 @@ def run(factory, gateway, api) -> Counter:
     return counts
 
 
+# исходы, которые поднимают код выхода 1: сбой у нас или прогон не дошел до всех клиентов. Предохранитель по доле
+# (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен PR таймера и оповещений.
+FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period")
+
+
+def failed(counts: Counter) -> bool:
+    return any(counts[k] for k in FAIL_OUTCOMES)
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     from echo_api.database import session_factory
@@ -235,8 +256,7 @@ def main() -> int:
         return 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "клиентов нет"))
     # сбой Яндекса, 429 и «нужно действие» не наши ошибки: на следующий прогон придут новые числа или клиент подключится
-    return 1 if (counts["key_unavailable"] or counts["error"] or counts["unreadable"]
-                 or counts["not_collected"]) else 0
+    return 1 if failed(counts) else 0
 
 
 if __name__ == "__main__":

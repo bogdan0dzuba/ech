@@ -378,7 +378,9 @@ class YandexApi:
             raise ApiError("bad_response")
         clean = []
         for v in values:
-            if v is not None and (isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v)):
+            # целое любого размера конечно (math.isfinite у 10**400 дал бы OverflowError), границы проверяет record
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                                  or (isinstance(v, float) and not math.isfinite(v))):
                 raise ApiError("bad_response")
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}

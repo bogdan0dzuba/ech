@@ -22,6 +22,7 @@ import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
+import { Found } from "./Found";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },
@@ -443,6 +444,7 @@ function ConnectWizard() {
               <Banner kind="info">Сайт проверить не удалось: {probeForUrl.reason ?? "нет данных"}. Выберите, на чем он сделан, сами.</Banner>
             )}
             {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
+            {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} />}
             {showEngines && !probeBusy && (
               <>
                 <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>

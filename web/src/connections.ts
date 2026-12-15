@@ -6,6 +6,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
 import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, gscLabel } from "./google";
 import { yandex } from "./setup";
+import { webmasterHostName } from "./domain/url";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
 export type ServiceId = "site" | "metrika" | "webmaster" | "google" | "access" | "blog";
@@ -167,7 +168,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   });
 
   const webmaster = viaYandex(me, Boolean(site?.webmaster_host_id));
-  const wk = withSkip("webmaster", { state: webmaster.state, note: webmaster.note || "Сайт выбран" }, skipped);
+  const wk = withSkip("webmaster", { state: webmaster.state, note: webmaster.note || webmasterHostName(site?.webmaster_host_id) || "Сайт выбран" }, skipped);
   out.push({
     id: "webmaster",
     title: "Яндекс Вебмастер",

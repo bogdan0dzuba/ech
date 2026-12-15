@@ -62,3 +62,17 @@ export function checkSiteUrl(input: string): UrlCheck {
   }
   return { ok: true, url: `${u.protocol}//${host}${u.pathname === '/' ? '' : u.pathname}`, host };
 }
+
+/** Адрес сайта Вебмастера из идентификатора вида `https:example.ru:443` для показа клиенту: `example.ru`,
+ *  с `http://` для сайта без шифрования и с портом, если он не стандартный. Нечитаемый идентификатор: null
+ *  (экран тогда пишет «сайт выбран», выдумывать адрес нельзя). */
+export function webmasterHostName(hostId: string | null | undefined): string | null {
+  const m = /^(https?):([^:/\s]+):(\d{1,5})$/i.exec((hostId ?? '').trim());
+  if (!m) return null;
+  const scheme = m[1].toLowerCase();
+  const host = m[2].toLowerCase();
+  const port = Number(m[3]);
+  const standard = scheme === 'https' ? 443 : 80;
+  const shown = port === standard ? host : `${host}:${port}`;
+  return scheme === 'http' ? `http://${shown}` : shown;
+}

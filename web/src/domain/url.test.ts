@@ -37,3 +37,19 @@ describe('checkSiteUrl', () => {
     if (!r.ok) expect(r.reason).toBe(reason);
   });
 });
+
+import { webmasterHostName } from './url';
+
+describe('webmasterHostName: адрес сайта Вебмастера для клиента', () => {
+  it('читает идентификатор Яндекса', () => {
+    expect(webmasterHostName('https:lida-ai.ru:443')).toBe('lida-ai.ru');
+    expect(webmasterHostName('https:WWW.Example.ru:443')).toBe('www.example.ru');
+    expect(webmasterHostName('http:example.ru:80')).toBe('http://example.ru');
+    expect(webmasterHostName('https:example.ru:8443')).toBe('example.ru:8443');
+  });
+  it('нечитаемое или пустое не выдумывает', () => {
+    for (const bad of [null, undefined, '', 'example.ru', 'ftp:example.ru:21', 'https:example.ru', 'https::443']) {
+      expect(webmasterHostName(bad as string | null | undefined)).toBeNull();
+    }
+  });
+});

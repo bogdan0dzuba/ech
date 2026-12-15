@@ -1,4 +1,4 @@
-"""Числа Google в «Здоровье сайта» (Issue #335, решение 107): сборщик google_metrics и ответ GET /api/site/health.
+"""Числа Google в «Здоровье сайта» (Issue #335, решение 109): сборщик google_metrics и ответ GET /api/site/health.
 Google не вызывается: gateway и API подменены. Яндекс-источники записываются синтетическими числами."""
 import logging
 from datetime import timedelta

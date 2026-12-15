@@ -1,4 +1,4 @@
-"""Здоровье сайта: источники Google в site_metric (Issue #335, решение 107).
+"""Здоровье сайта: источники Google в site_metric (Issue #335, решение 109).
 
 Только расширяющая. Меняется один список допустимых значений: в проверку ck_site_metric_source добавляются источники
 google_search (Search Console: показы, клики, CTR, средняя позиция) и google_traffic (GA4: сеансы, пользователи).
@@ -29,7 +29,7 @@ NEW = "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'goog
 
 def upgrade() -> None:
     # destructive-ok: только расширение списка допустимых источников в ck_site_metric_source (google_search,
-    # google_traffic); существующие строки остаются допустимыми, старый код продолжает работать (решение 107).
+    # google_traffic); существующие строки остаются допустимыми, старый код продолжает работать (решение 109).
     op.drop_constraint('ck_site_metric_source', 'site_metric', type_='check')
     op.create_check_constraint('ck_site_metric_source', 'site_metric', NEW)
 

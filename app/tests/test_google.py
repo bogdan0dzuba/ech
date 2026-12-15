@@ -2,10 +2,12 @@
 import io
 import json
 import urllib.error
+import uuid
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from helpers import ORIGIN, count, sign_in, state_of
+from notify_support import web_user
 from sqlalchemy import func, select
 
 from echo_api import backup_check, connections, crypto, token_health
@@ -16,7 +18,7 @@ from echo_api.database import session_factory
 from echo_api.google_api import ApiError, GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import Connection, Site
+from echo_api.models import AppUser, Client, Connection, Membership, Site
 
 H = {"Origin": ORIGIN}
 G_ACCESS, G_REFRESH = "ya29.G-ACCESS-SECRET", "1//G-REFRESH-SECRET"
@@ -799,6 +801,85 @@ def test_merge_waits_for_reconnect_and_keeps_client_with_working_google(genv, db
     db.expire_all()
     assert db.get(Client, cid) is not None
     assert gconn(db).status == "active"
+
+
+# ---- несколько сайтов в одном аккаунте (Issue #436): Google подключается к выбранному сайту ------------
+
+def _google_conns(db):
+    query = select(Connection).where(Connection.provider == "google")
+    return {str(c.client_id): c for c in db.scalars(query.execution_options(populate_existing=True))}
+
+
+def _new_project(web, name="Лида", site_url="lida-ai.ru"):
+    r = web.post("/api/projects", json={"name": name, "site_url": site_url}, headers=H)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _start_at(web, project_id):
+    r = web.post("/api/connections/google/start", headers={**H, "X-Echo-Project": project_id})
+    assert r.status_code == 200, r.text
+    return r.json()["url"]
+
+
+def test_google_connects_to_the_selected_site_not_the_oldest_one(genv, web, db, gw, ggw):
+    sign_in(web)
+    first = web.get("/api/me").json()["client"]["id"]
+    second = _new_project(web)
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state_of(_start_at(web, second))})
+    assert query_of(r) == {"connected": ["google"]}
+    got = _google_conns(db)
+    assert set(got) == {second} and got[second].status == "active"
+    assert crypto.decrypt(got[second].access_token_enc, got[second].client_id, "google", "access") == G_ACCESS
+    # подключение под первым сайтом не трогает второй
+    ggw.scope = g.GA4_SCOPE
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state_of(_start_at(web, first))})
+    assert query_of(r) == {"connected": ["google"]}
+    got = _google_conns(db)
+    assert set(got) == {first, second}
+    assert got[first].scopes == g.GA4_SCOPE and got[second].scopes == " ".join(sorted(BOTH.split()))
+    # состояние подключения видно в сайте, из которого смотрят
+    me_second = web.get("/api/me", headers={"X-Echo-Project": second}).json()
+    me_first = web.get("/api/me", headers={"X-Echo-Project": first}).json()
+    assert [c["provider"] for c in me_second["connections"]] == ["google"]
+    assert [c["provider"] for c in me_first["connections"]] == ["yandex", "google"]
+
+
+def test_google_state_of_a_foreign_or_forged_site_is_refused(genv, web, db, gw, ggw):
+    sign_in(web)
+    first = web.get("/api/me").json()["client"]["id"]
+    second = _new_project(web)
+    state = state_of(_start_at(web, second))
+    payload, sig = state.split(".", 1)
+    data = json.loads(y._unb64(payload))
+    assert data["c"] == g.client_ref(second)
+    data["c"] = g.client_ref(first)  # подмена сайта в подписанных данных: подпись не сходится
+    forged = y._b64(json.dumps(data).encode()) + "." + sig
+    r = web.get("/auth/google/callback", params={"code": "c", "state": forged})
+    assert query_of(r)["connect_error"] == ["oauth_failed"] and not _google_conns(db)
+    # чужой сайт, в котором человека нет, и несуществующий: одинаковый отказ, ничего не записано
+    petr = web_user(gw, "2002", "petr")
+    foreign = petr.get("/api/me").json()["client"]["id"]
+    for ref in (foreign, "00000000-0000-0000-0000-000000000000", "not-a-uuid"):
+        data["c"] = g.client_ref(ref)
+        bad = y._b64(json.dumps(data).encode()) + "." + sig
+        r = web.get("/auth/google/callback", params={"code": "c", "state": bad})
+        assert query_of(r)["connect_error"] == ["oauth_failed"], ref
+    assert not _google_conns(db)
+    assert count(db, Client) == 3 and count(db, AppUser) == 2  # ничего не создано
+
+
+def test_google_start_for_a_site_where_the_person_is_only_a_member_is_refused(genv, web, db, gw, ggw):
+    sign_in(web)
+    own = web.get("/api/me").json()["client"]["id"]
+    petr = web_user(gw, "2002", "petr")
+    shared = petr.get("/api/me").json()["client"]["id"]
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    db.add(Membership(user_id=uid, client_id=uuid.UUID(shared), role="member"))
+    db.commit()
+    r = web.post("/api/connections/google/start", headers={**H, "X-Echo-Project": shared})
+    assert r.status_code == 403 and r.json() == {"error": "owner_only"}
+    assert web.post("/api/connections/google/start", headers={**H, "X-Echo-Project": own}).status_code == 200
 
 
 # ---- живость токенов Google (Issue #334) ---------------------------------------------------------------

@@ -10,6 +10,7 @@ import { errorText, googleErrorText } from "../errors";
 import { reconnectNotice } from "../setup";
 import { googleReconnectNotice } from "../google";
 import { AuditPendingClaim } from "./Audit";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
 
 const I = (d: string) => (
@@ -262,16 +263,6 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
   );
 }
 
-function SiteCard() {
-  const me = useMe();
-  return (
-    <div className="site-card">
-      <b>{me.client.name}</b>
-      <span>{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</span>
-    </div>
-  );
-}
-
 function SupportBanner() {
   const me = useMe();
   const api = useApi();
@@ -316,7 +307,7 @@ export default function Layout() {
   useEffect(() => {
     window.scrollTo(0, 0);
     setMenu(false);
-  }, [loc.pathname]);
+  }, [loc.pathname, me.client.id]); // и смена проекта закрывает меню телефона
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
@@ -325,7 +316,7 @@ export default function Layout() {
     <div className="app">
       <aside className="side">
         <Logo to="/" />
-        <SiteCard />
+        <ProjectSwitcher />
         <Nav />
         <div className="side-foot">
           {IS_MOCK && <DemoTag label="Демо-режим" />}
@@ -356,7 +347,8 @@ export default function Layout() {
               <SupportBanner />
               <ReconnectBanner />
               <AuditPendingClaim />
-              <Outlet />
+              {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}
+              <Outlet key={me.client.id} />
             </>
           )}
         </div>
@@ -388,7 +380,7 @@ export default function Layout() {
               Закрыть
             </button>
           </div>
-          <SiteCard />
+          <ProjectSwitcher />
           <Nav onNavigate={() => setMenu(false)} />
           <div className="side-foot">
             <AccountMenu onNavigate={() => setMenu(false)} onSignOut={() => void signOut()} />

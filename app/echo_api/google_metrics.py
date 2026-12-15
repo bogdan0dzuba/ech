@@ -1,4 +1,4 @@
-"""Сборщик чисел Google для «Здоровья сайта» (Issue #335, решение 107): `python -m echo_api.google_metrics`.
+"""Сборщик чисел Google для «Здоровья сайта» (Issue #335, решение 109): `python -m echo_api.google_metrics`.
 
 Что собирается (раз в сутки, отдельно от сборщиков Яндекса; в site_metric два источника):
 - google_search: показы, клики, CTR (в процентах), средняя позиция из Search Console по `site.gsc_site_url`;

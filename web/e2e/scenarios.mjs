@@ -100,9 +100,9 @@ export const scenarios = {
   },
 
   async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {
-    await start("fresh", "/connect");
+    await start("fresh", "/connect?step=site&guided=1");
     await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
-    check(await page.getByRole("link", { name: "Интеграции" }).first().isVisible(), "в меню есть «Интеграции»");
+    check(await page.getByRole("link", { name: "Подключения" }).first().isVisible(), "в меню есть «Подключения»");
     await noOverflow("шаг сайт");
     await noYo("шаг сайт");
     await shot("5-connect-site");
@@ -160,7 +160,7 @@ export const scenarios = {
   },
 
   async connectFailing({ page, check, go, start }) {
-    await start("failing", "/connect?step=site");
+    await start("failing", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("unknown.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/По коду сайта движок определить не удалось/).waitFor();
@@ -179,7 +179,7 @@ export const scenarios = {
   },
 
   async connectEmpty({ page, check, go, start }) {
-    await start("empty", "/connect");
+    await start("empty", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("https://nocounter.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
@@ -199,7 +199,7 @@ export const scenarios = {
   },
 
   async connectForeign({ page, check, go, noOverflow, noYo, shot, start }) {
-    await start("fresh", "/connect");
+    await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("foreign.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
@@ -223,7 +223,7 @@ export const scenarios = {
   },
 
   async connectNoData({ page, check, go, noOverflow, shot, start }) {
-    await start("fresh", "/connect");
+    await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("closed.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Сайт проверить не удалось: Сайт не отвечает или закрыт/).waitFor();
@@ -236,7 +236,7 @@ export const scenarios = {
     check((await page.getByRole("link", { name: /Что делать|Как создать/ }).count()) === 0, "нет данных: инструкция не навязывается");
     check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "без выбора счетчика дальше нельзя");
     await noOverflow("нет данных");
-    await go("/connect?step=site");
+    await go("/connect?step=site&guided=1");
     await page.locator("#site-url").fill("ratelimited.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/раз в полминуты/).waitFor();
@@ -248,7 +248,7 @@ export const scenarios = {
   },
 
   async connectUnverified({ page, check, go, noYo, start }) {
-    await start("fresh", "/connect");
+    await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("old-ventprom.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Сайт проверить не удалось/).waitFor();
@@ -267,7 +267,7 @@ export const scenarios = {
 
   async connectReopen({ page, check, go, start }) {
     // Проверка сайта не повторяется при каждом заходе в мастер: последний результат берется с сервера.
-    await start("fresh", "/connect");
+    await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("foreign.example");
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
@@ -276,6 +276,87 @@ export const scenarios = {
     await page.reload();
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
     check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "после перезагрузки результат проверки на месте");
+  },
+
+  async connectHub({ page, check, go, noOverflow, noYo, shot, start }) {
+    // Issue #437: экран «Подключения»: любой порядок, пропуск и возврат, мастер не обязателен.
+    await start("fresh", "/connect");
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    const card = (id) => page.locator(`[data-service="${id}"]`);
+    check((await page.getByRole("heading", { name: "Ваш сайт" }).count()) === 0, "первым открывается экран подключений, а не мастер");
+    check(await page.getByRole("link", { name: "Подключения" }).first().isVisible(), "в меню есть «Подключения»");
+    check(await card("metrika").getByText(/нужен адрес сайта/).isVisible(), "Метрика без сайта: объяснение и форма на месте");
+    check((await card("google").count()) === 0, "карточек Google нет, пока сервер не сообщит google_available");
+    await noOverflow("экран подключений");
+    await noYo("экран подключений");
+    await shot("20-hub-empty");
+    // 1. сайт вводится прямо в карточке Метрики
+    await card("metrika").getByLabel("Адрес сайта").fill("ventprom.example");
+    await card("metrika").getByRole("button", { name: "Сохранить сайт" }).click();
+    await card("site").getByText("Подключено", { exact: true }).waitFor();
+    check(true, "сайт сохранен из карточки Метрики");
+    // 2. Вебмастер раньше Метрики
+    await card("webmaster").getByRole("link", { name: "Продолжить" }).click();
+    await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
+    check((await page.getByRole("list", { name: "Шаги подключения" }).count()) === 0, "прямое открытие: полосы шагов нет, порядок не навязан");
+    await page.getByText(/уже добавлен в Вебмастере/).waitFor();
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    await card("webmaster").getByText("Подключено", { exact: true }).waitFor();
+    check(await card("metrika").getByText("В процессе", { exact: true }).isVisible(), "Метрика ждет, Вебмастер подключен раньше нее");
+    await shot("21-hub-webmaster-first");
+    // 3. пропуск Метрики: не ошибка, переживает перезагрузку
+    await card("metrika").getByRole("button", { name: "Пропустить" }).click();
+    await card("metrika").getByText("Пропущено", { exact: true }).waitFor();
+    check((await page.locator('[role="alert"]').count()) === 0, "пропуск не показан как ошибка");
+    await page.reload();
+    await card("metrika").getByText("Пропущено", { exact: true }).waitFor();
+    check(await card("metrika").getByText(/можно подключить позже/).isVisible(), "после перезагрузки пропуск на месте");
+    await shot("22-hub-skipped");
+    await go("/");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
+    check(await page.locator("#conn-h").isVisible(), "на обзоре блок подключений");
+    await noOverflow("обзор с пропуском");
+    await noYo("обзор с пропуском");
+    // 4. возврат: пропущенное подключается напрямую
+    await go("/connect");
+    await card("metrika").getByRole("link", { name: "Подключить" }).click();
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    await card("metrika").getByText("Подключено", { exact: true }).waitFor();
+    check(true, "пропущенная Метрика подключена после возврата");
+    // 5. отключение с подтверждением
+    await card("metrika").getByRole("button", { name: "Отключить" }).click();
+    await card("metrika").getByText(/Доступ к Яндексу остается/).waitFor();
+    await card("metrika").getByRole("button", { name: "Да, отключить" }).click();
+    await card("metrika").getByText("В процессе", { exact: true }).waitFor();
+    check(await card("webmaster").getByText("Подключено", { exact: true }).isVisible(), "отключение Метрики не трогает Вебмастер");
+    await shot("23-hub-disconnected");
+  },
+
+  async connectGuided({ page, check, start, noOverflow, shot }) {
+    // «Пройти по шагам» остается помощником: шаги кликаются в любом порядке, ничего не блокируется.
+    await start("fresh", "/connect");
+    await page.getByRole("link", { name: "Пройти по шагам" }).click();
+    await page.getByRole("heading", { name: "Ваш сайт" }).waitFor();
+    const bar = page.getByRole("list", { name: "Шаги подключения" });
+    await bar.getByRole("button", { name: /Вебмастер/ }).click();
+    await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
+    check(await page.getByLabel("Адрес сайта").isVisible(), "без сайта шаг не заблокирован: адрес вводится на месте");
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
+    await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
+    check(page.url().includes("guided=1"), "в помощнике «Пропустить» ведет к следующему шагу");
+    check(await bar.getByRole("button", { name: "Вебмастер, пропущено" }).isVisible(), "пропущенный шаг помечен в полосе");
+    await noOverflow("помощник");
+    await shot("24-guided-skipped");
+    await bar.getByRole("button", { name: /Метрика/ }).click();
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.getByRole("link", { name: "Все подключения" }).click();
+    await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
+    await page.locator('[data-service="webmaster"]').getByText("Пропущено", { exact: true }).waitFor({ timeout: 5000 });
+    check(true, "экран подключений видит пропуск, сделанный в помощнике");
   },
 
   async brief({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -337,7 +418,7 @@ export const scenarios = {
     await go("/?connect_error=strannyj");
     await page.getByText(/код: strannyj/).waitFor();
     await go("/?connected=1");
-    await page.getByText(/Яндекс подключен/).waitFor();
+    await page.getByText(/Яндекс подключен\. Теперь/).waitFor();
   },
 
   async adminKeys({ page, check, go, noOverflow, noYo, shot }) {
@@ -948,7 +1029,7 @@ export const scenarios = {
     const probe = page.getByRole("article", { name: "Проверка сайта" });
     await probe.waitFor();
     check(await probe.getByText(/Адрес сайта не указан/).isVisible(), "без сайта причина названа");
-    check(await probe.getByRole("link", { name: /Интеграции/ }).isVisible(), "ссылка на интеграции");
+    check(await probe.getByRole("link", { name: /Подключения/ }).isVisible(), "ссылка на подключения");
     check((await page.getByRole("article", { name: "Подключение Яндекса" }).getByText("Нет данных").first().isVisible()), "подключение показано независимо от сайта");
     await noOverflow("здоровье без сайта");
     await noYo("здоровье без сайта");
@@ -967,7 +1048,7 @@ export const scenarios = {
       await card.waitFor();
       check(await card.getByText("Яндекс не подключен").first().isVisible(), `${name}: статус «Яндекс не подключен»`);
       check((await card.getByText(/1[\s\u00a0]200|480/).count()) === 0, `${name}: чисел нет`);
-      check(await card.getByRole("link", { name: /Интеграции/ }).first().isVisible(), `${name}: ссылка на интеграции`);
+      check(await card.getByRole("link", { name: /Подключения/ }).first().isVisible(), `${name}: ссылка на подключения`);
     }
     const speed = page.getByRole("article", { name: "Скорость главной страницы" });
     check((await speed.getByText("Яндекс не подключен").count()) === 0, "скорость от Яндекса не зависит");

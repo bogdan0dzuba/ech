@@ -356,7 +356,7 @@ def approved_plan(db: Session, client_id) -> dict:
     plan = row.result.get("month_plan") or {}
     keys = [k for k in plan.get("topics") or [] if k in by_key]
     return {"status": "ok", "version": row.version, "approved_at": _iso(row.approved_at), "plan_sha": row.plan_sha,
-            "month_articles": plan.get("month_articles"), "excluded": [k for k in keys if k in vetoes],
+            "brief_sha": row.result.get("brief_sha"), "month_articles": plan.get("month_articles"), "excluded": [k for k in keys if k in vetoes],
             "topics": [by_key[k] for k in keys if k not in vetoes]}
 
 

@@ -20,6 +20,8 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { google, googleGrants, googleVisible, gscLabel } from "../google";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { resourceKind, splitResources, type ResourceFlags } from "../resources";
+import { OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },
@@ -119,37 +121,74 @@ function NeedSite({ title, id, onSkip, onBack, skippable }: { title: string; id:
   );
 }
 
-function SourceBlock<T extends { id: string }>({
+/**
+ * Список счетчиков или сайтов с выбором (Issue #494): по умолчанию только подходящие к сайту клиента. Единственный подходящий
+ * выбран заранее (клиент нажимает «Все верно»), остальное за ссылкой и не выбирается. Решение о привязке принимает сервер.
+ */
+function ResourceBlock<T extends ResourceFlags & { id: string }>({
   result,
   title,
   none,
+  noFit,
   render,
   value,
   onPick,
-  disabledFor,
+  canPick,
+  savedId,
+  staleWhat,
+  staleNone,
+  replaceLabel,
 }: {
   result: SourceResult<T>;
   title: string;
+  /** Список на аккаунте пуст. */
   none: React.ReactNode;
+  /** На аккаунте есть ресурсы, но ни один не подходит. */
+  noFit: React.ReactNode;
   render: (x: T) => React.ReactNode;
   value: string | null;
   onPick: (id: string) => void;
-  disabledFor?: (x: T) => boolean;
+  /** Дополнительное условие выбора (сайт Вебмастера подтвержден). */
+  canPick?: (x: T) => boolean;
+  /** Что уже сохранено в проекте. */
+  savedId: string | null;
+  staleWhat: (x: T) => React.ReactNode;
+  staleNone: React.ReactNode;
+  replaceLabel: (x: T) => React.ReactNode;
 }) {
   if (result.status === "error") return <Banner kind="crit">{sourceErrorText(result.error)}</Banner>;
   if (result.status === "none") return <Banner kind="info">{none}</Banner>;
+  const split = splitResources(result.items, (x) => x.id === savedId, canPick);
+  const auto = split.sole !== null && savedId === null && value === split.sole.id;
   return (
-    <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
-      <legend className="label" style={{ marginBottom: 8 }}>
-        {title}
-      </legend>
-      {result.items.map((x) => (
-        <label key={x.id}>
-          <input type="radio" name={title} checked={value === x.id} disabled={disabledFor?.(x)} onChange={() => onPick(x.id)} />
-          <span className="grow">{render(x)}</span>
-        </label>
+    <div className="stack">
+      {split.stale.map((x) => (
+        <StaleChoice key={x.id} what={staleWhat(x)} replacement={split.sole ? { label: replaceLabel(split.sole), onReplace: () => onPick(split.sole!.id) } : null} none={staleNone} />
       ))}
-    </fieldset>
+      {split.list.length === 0 ? (
+        <Banner kind="info">{noFit}</Banner>
+      ) : (
+        <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="label" style={{ marginBottom: 8 }}>
+            {title}
+          </legend>
+          {auto && <p className="hint">Нашли подходящий для вашего сайта. Если это он, нажмите «Все верно».</p>}
+          {split.list.map((x) => {
+            const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
+            return (
+              <label key={x.id}>
+                <input type="radio" name={title} checked={value === x.id} disabled={!pickable} onChange={() => onPick(x.id)} />
+                <span className="grow">
+                  {render(x)}
+                  <ResourceNote x={x} />
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+      <OthersToggle items={split.hidden} idOf={(x) => x.id} render={render} />
+    </div>
   );
 }
 
@@ -333,9 +372,21 @@ function ConnectWizard() {
   const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
   const mv = metrikaVerdict(siteProbe, metrikaRes, siteHost);
   const wv = webmasterVerdict(disc.status === "ready" ? disc.data.webmaster : null, siteHost);
-  // Найденное и подтвержденное выбирается заранее; клиент может выбрать другое.
-  const counterValue = counter ?? (mv.kind === "match" ? mv.counterId : null);
-  const hostValue = host ?? (wv.kind === "verified" ? wv.hostId : null);
+  // Выбирается заранее только единственный подходящий и ничем не занятый (Issue #494); сохранение только по кнопке «Все верно».
+  const savedCounter = me.site?.metrika_counter_id ?? null;
+  const savedHost = me.site?.webmaster_host_id ?? null;
+  const counterSplit = metrikaRes?.status === "ok" ? splitResources(metrikaRes.items, (x) => x.id === savedCounter) : null;
+  const webmasterRes = disc.status === "ready" ? disc.data.webmaster : null;
+  const hostSplit = webmasterRes?.status === "ok" ? splitResources(webmasterRes.items, (x) => x.id === savedHost, (x) => x.verified) : null;
+  // Из нескольких подходящих заранее берем тот, что нашли в коде сайта.
+  const foundInCode = mv.kind === "match" ? counterSplit?.pickable.find((x) => x.id === mv.counterId)?.id : undefined;
+  const counterValue = counter ?? counterSplit?.sole?.id ?? foundInCode ?? null;
+  const hostValue = host ?? hostSplit?.sole?.id ?? null;
+  // Сохраненный раньше выбор, не относящийся к сайту, повторно не сохраняем: сначала замена.
+  const counterStale = counterValue !== null && Boolean(counterSplit?.stale.some((x) => x.id === counterValue));
+  const hostStale = hostValue !== null && Boolean(hostSplit?.stale.some((x) => x.id === hostValue));
+  const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
+  const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
 
   return (
     <>
@@ -442,27 +493,36 @@ function ConnectWizard() {
             {disc.status === "ready" && (
               <>
                 <MetrikaVerdictBanner verdict={mv} probe={siteProbe} />
-                <SourceBlock
+                <ResourceBlock
                   result={disc.data.metrika}
                   title="Счетчики на вашем аккаунте"
                   none={
                     metrikaGuide(mv) ? (
                       // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
-                      <>Счетчиков на этом Яндекс-аккаунте нет.</>
+                      <>Счетчиков на этом Яндекс-аккаунте нет. Метрика по желанию: можно подключить без нее и вернуться позже.</>
                     ) : (
                       <>
                         Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
-                        <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                        <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>. Метрика по желанию: можно подключить без нее и вернуться позже.
                       </>
                     )
                   }
+                  noFit={
+                    <>
+                      В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже. Метрика по желанию, остальные шаги от нее не зависят.
+                    </>
+                  }
                   value={counterValue}
                   onPick={setCounter}
+                  savedId={savedCounter}
+                  staleWhat={(c) => <>Выбранный счетчик «{c.name}» № {c.id}</>}
+                  staleNone={<>Подходящего счетчика на аккаунте нет: добавьте счетчик этого сайта на аккаунт Яндекса или подключите Метрику позже.</>}
+                  replaceLabel={(c) => <>«{c.name}» № {c.id}</>}
                   render={(c) => (
                     <>
                       <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
                       <div className="sub">{c.site}</div>
-                      {(c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+                      {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                     </>
                   )}
                 />
@@ -477,8 +537,8 @@ function ConnectWizard() {
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !counterValue} onClick={() => void save({ counter: counterValue }, "webmaster")}>
-                {busy ? "Сохраняем…" : guided ? "Дальше" : "Сохранить"}
+              <button className="btn primary" disabled={busy || !counterValue || counterStale} onClick={() => void save({ counter: counterValue }, "webmaster")}>
+                {busy ? "Сохраняем…" : counterAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
               </button>
               <button className="btn ghost" onClick={() => skip("metrika", "webmaster")}>
                 Пропустить, подключу позже
@@ -502,7 +562,7 @@ function ConnectWizard() {
             {disc.status === "ready" && (
               <>
                 <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />
-                <SourceBlock
+                <ResourceBlock
                   result={disc.data.webmaster}
                   title="Сайты в Вебмастере"
                   none={
@@ -510,15 +570,29 @@ function ConnectWizard() {
                       В Вебмастере на этом аккаунте сайтов нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
                     </>
                   }
+                  noFit={
+                    wv.kind === "absent" ? (
+                      // Что сайта нет и как его добавить, уже сказано в плашке выше: второй раз не повторяем.
+                      <>Вебмастер по желанию: можно подключить позже, остальные шаги от него не зависят.</>
+                    ) : (
+                      <>
+                        Вашего сайта в Вебмастере на этом аккаунте нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>. Вебмастер по желанию: можно подключить позже.
+                      </>
+                    )
+                  }
                   value={hostValue}
                   onPick={setHost}
-                  disabledFor={(h) => !h.verified}
+                  savedId={savedHost}
+                  canPick={(h) => h.verified}
+                  staleWhat={(h) => <>Выбранный сайт {h.url.replace(/^https?:\/\//, "")}</>}
+                  staleNone={<>Подходящего сайта в Вебмастере нет: добавьте сайт клиента в Вебмастер и подтвердите его, или подключите Вебмастер позже.</>}
+                  replaceLabel={(h) => <>{h.url.replace(/^https?:\/\//, "")}</>}
                   render={(h) => (
                     <>
                       <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
                       {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
-                      {(h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                      {!h.verified && (
+                      {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+                      {!h.verified && resourceKind(h) !== "foreign" && (
                         <div className="sub">
                           Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
                         </div>
@@ -545,8 +619,8 @@ function ConnectWizard() {
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !hostValue} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
-                {busy ? "Сохраняем…" : guided ? "Дальше" : "Сохранить"}
+              <button className="btn primary" disabled={busy || !hostValue || hostStale} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
+                {busy ? "Сохраняем…" : hostAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
               </button>
               <button className="btn ghost" onClick={() => skip("webmaster", afterWebmaster)}>
                 Пропустить, подключу позже
@@ -641,7 +715,7 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
     case "found_unchecked":
       return (
         <Banner kind="info">
-          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на вашем аккаунте, проверить не удалось: нет данных. Выберите счетчик из списка ниже или повторите поиск.{ago(probe)}
+          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на вашем аккаунте, проверить не удалось: нет данных. Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск.{ago(probe)}
         </Banner>
       );
     case "not_found":
@@ -655,7 +729,7 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
         </Banner>
       );
     default:
-      return <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому выберите счетчик из списка ниже.</Banner>;
+      return <Banner kind="info">Сайт проверить не удалось: {verdict.reason} Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта.</Banner>;
   }
 }
 

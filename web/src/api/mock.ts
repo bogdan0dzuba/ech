@@ -81,6 +81,7 @@ import {
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type GenerationInputPreview,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -730,22 +731,26 @@ function initial(scenario: MockScenario): State {
   };
 }
 
-function discoverFor(s: MockScenario): DiscoverResponse {
+function discoverFor(s: MockScenario, site: Site | null): DiscoverResponse {
   if (s === "empty") return { metrika: { status: "none", items: [] }, webmaster: { status: "none", items: [] } };
+  // fits и selected как на сервере (Issue #494): подходит ресурс, чей адрес совпадает с адресом сайта клиента.
+  const wanted = site ? googleHost(site.url) : "";
+  const fits = (url: string) => wanted !== "" && googleHost(url) === wanted;
   const hosts = [
     { id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true },
     { id: "https:old-ventprom.example:443", url: "https://old-ventprom.example", verified: false },
-  ];
+  ].map((h) => ({ ...h, fits: fits(h.url), selected: site?.webmaster_host_id === h.id }));
   if (s === "failing") {
     return { metrika: { status: "error", error: "unavailable", items: [] }, webmaster: { status: "ok", items: hosts } };
   }
+  const counters = [
+    { id: "10000001", name: "Сайт ВентПром", site: "ventprom.example" },
+    { id: "10000002", name: "Старый сайт", site: "old-ventprom.example" },
+  ];
   return {
     metrika: {
       status: "ok",
-      items: [
-        { id: "10000001", name: "Сайт ВентПром", site: "ventprom.example" },
-        { id: "10000002", name: "Старый сайт", site: "old-ventprom.example" },
-      ],
+      items: counters.map((c) => ({ ...c, fits: fits(c.site), in_other_project: null, selected: site?.metrika_counter_id === c.id })),
     },
     webmaster: { status: "ok", items: hosts },
   };
@@ -773,6 +778,7 @@ function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): 
     permission: verified ? "siteOwner" : "siteUnverifiedUser",
     verified,
     suggested: verified && wanted !== "" && (googleHost(url) === wanted || (url.startsWith("sc-domain:") && wanted.endsWith(`.${googleHost(url)}`))),
+    fits: wanted !== "" && (googleHost(url) === wanted || (url.startsWith("sc-domain:") && wanted.endsWith(`.${googleHost(url)}`))),
     selected: site?.gsc_site_url === url,
   });
   const prop = (id: string, name: string, account: string, uri: string | null): Ga4Property => ({
@@ -781,6 +787,9 @@ function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): 
     account,
     streams: uri === null ? null : uri === "" ? [] : [{ measurement_id: "G-DEMO0001", uri }],
     suggested: uri ? googleHost(uri) === wanted && wanted !== "" : false,
+    // Потоки не читали: проверить нельзя (null), а не «не подходит»; веб-поток есть, но пустой: другой сайт.
+    fits: uri === null ? null : uri ? googleHost(uri) === wanted && wanted !== "" : false,
+    in_other_project: null,
     selected: site?.ga4_property_id === id,
   });
   const search_console: GoogleDiscoverResponse["search_console"] = !has(GSC_SCOPE)
@@ -1354,7 +1363,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(500);
-      return discoverFor(state.scenario);
+      return discoverFor(state.scenario, state.site);
     },
     async startGoogleConnect() {
       need();
@@ -2056,6 +2065,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!topics || topics.length === 0) throw new ApiRequestError("no_topics", 422, { field: "topics" });
       demoAdminStrategy = { ...demoAdminStrategy, topic_set: { source: "manual", generator: null, count: topics.length, imported_at: new Date().toISOString(), brief_sha: demoAdminStrategy.brief_sha } };
       return demoAdminStrategy;
+    },
+    // Выгрузка для генерации (Issue #514): в демо один согласованный план и текстовый архив-заглушка.
+    async getClientGenerationInput(): Promise<GenerationInputPreview> {
+      needAdmin();
+      await delay(100);
+      return {
+        slug: "ventprom",
+        blocked: null,
+        topics: [{ key: "kuhonnyj-ugolok", slug: "kuhonnyy-ugolok", primary_query: "кухонный уголок", decision: "новая", closest: "нет", demand: "нет данных" }],
+        skipped: [{ key: "divany", query: "диваны с доставкой", reason: "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет" }],
+        plan_sha: "e".repeat(64),
+        ymyl_values: ["нет", "медицина", "право", "финансы", "безопасность"],
+        brief: { ready: true, approved: true },
+        pages: 3,
+      };
+    },
+    async exportClientGenerationInput(): Promise<Blob> {
+      needFresh();
+      await delay(150);
+      return new Blob(["демо: архив content/ventprom/ с plan.tsv, site-pages.tsv и brief-public.md"], { type: "application/zip" });
     },
     async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
       needAdmin();

@@ -7,16 +7,18 @@
 import json
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictInt
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import access
+from echo_api import brief as brief_mod
+from echo_api import generation_input as gen
 from echo_api import site_baseline as sb
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
-from echo_api.admin_routes import Admin, require_admin, require_section
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client
 
@@ -93,3 +95,45 @@ def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clie
         db.rollback()
         return _reply({"error": exc.code}, exc.status)
     return _reply(_view(db, cid))
+
+
+class GenerationIn(BaseModel):
+    """ymyl по ключу темы (docs/STRATEGY.md, раздел 6б): сервер его не угадывает, называет человек."""
+    model_config = ConfigDict(extra="forbid")
+    ymyl: dict[StrictStr, StrictStr] = {}
+    plan_sha: StrictStr  # из просмотра: другой согласованный план, чем видел админ, выгружать нельзя (409)
+
+
+@router.get("/{client_id}/generation-input")
+def generation_preview(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Что войдет в выгрузку для генерации (Issue #514): темы согласованного плана с slug, пропущенные с причиной,
+    состояние облачного брифа. Только чтение: журнал выгрузки не пишется."""
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    return _reply(gen.preview(db, db.get(Client, cid)))
+
+
+@router.post("/{client_id}/generation-input")
+def generation_export(client_id: str, body: GenerationIn, admin: Admin = Depends(require_super_fresh),
+                      db: Session = Depends(get_db)):
+    """Архив `content/<slug>/` для закрытого репозитория содержимого: plan.tsv, site-pages.tsv, brief-public.md.
+    Только владелец (super_admin) со свежим входом: в архиве облачный бриф, он уходит за пределы России (решение 87), и
+    выгрузка пишется в тот же журнал, что `brief-public/export`. Отказ: {"error": код, "message": причина по-русски}."""
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    client = db.get(Client, cid)
+    try:
+        data, summary = gen.export(db, client, admin.user, body.ymyl, body.plan_sha)
+        access.audit(db, admin.user, "brief.export", cid, sha=summary["brief_sha"], recipient=gen.RECIPIENT,
+                     schema=brief_mod.EXPORT_SCHEMA_VERSION)
+        access.audit(db, admin.user, "strategy.generation_export", cid, version=summary["version"],
+                     plan_sha=summary["plan_sha"], topics=summary["topics"], skipped=summary["skipped"])
+        db.commit()
+    except gen.GenerationError as exc:
+        db.rollback()
+        return _reply({"error": exc.code, "message": exc.message,
+                       **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
+    return Response(data, media_type="application/zip", headers={
+        **NO_STORE, "Content-Disposition": 'attachment; filename="content-%s.zip"' % client.slug})

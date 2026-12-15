@@ -1,4 +1,4 @@
-"""Боевые адаптеры публикатора по подключениям клиента (Issue #226, #513, решения 38, 47, 76, 91, 119).
+"""Боевые адаптеры публикатора по подключениям клиента (Issue #226, #513, решения 38, 47, 76, 91, 120).
 
 Подключен один канал `site`, у клиента ровно одна площадка за раз:
 1. WordPress (пароль приложения из кабинета, `wp_credentials.load`), если у клиента движок сайта `wordpress` и подключение
@@ -46,7 +46,7 @@ class LiveSource:
         engine = db.scalar(select(Site.engine).where(Site.client_id == client_id))
         row = wp_credentials.get(db, client_id)
         if row is not None and row.status != "revoked":
-            # подключение WordPress есть: блог его не подменяет (решение 119), даже если движок сайта при новой пробе
+            # подключение WordPress есть: блог его не подменяет (решение 120), даже если движок сайта при новой пробе
             # определился иначе (unknown, другой движок): тогда ждем, а не отправляем на поддомен
             return self._wordpress(db, client_id) if engine == "wordpress" else None
         return blog_channel_for(db, client_id)

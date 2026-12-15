@@ -340,7 +340,7 @@ def test_manual_cabinet_flow_and_published_list(owner, db):
     assert it["url"] == ART_URL and it["channel"] == "site" and it["manual"] is True and it["host"] == "kuhni.ru"
     assert it["title"] == "Как выбрать кухню" and it["published_at"] and it["withdrawn"] is False
     assert set(it) == {"article_id", "title", "channel", "manual", "published_at", "url", "host", "withdrawn", "blog"}
-    assert it["blog"] is False  # вручную отмеченная строка не блог: у нее нет назначения (решение 119)
+    assert it["blog"] is False  # вручную отмеченная строка не блог: у нее нет назначения (решение 120)
     assert actions(db, cl.id)[-3:] == ["manual_taken", "manual_text_shown", "manual_published"]
     # статья со статусом «вышла» в карточке
     assert web.get(f"{URL}/{aid}").json()["status"] == "published"
@@ -582,7 +582,7 @@ def test_site_row_taken_then_site_address_changed_needs_new_baseline(db):
 
 
 def test_published_list_marks_blog_rows(owner, db):
-    """Решение 119: строка, записанная в блог на поддомене, помечена `blog`: кабинет не обещает открытый адрес сразу."""
+    """Решение 120: строка, записанная в блог на поддомене, помечена `blog`: кабинет не обещает открытый адрес сразу."""
     from test_publisher import SECRET, FakeClock, publisher
 
     from echo_api.models import ClientBlog, Site, now

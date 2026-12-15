@@ -50,7 +50,7 @@ MAX_BODY = 1024 * 1024
 PERMISSIONS = ("siteOwner", "siteFullUser", "siteRestrictedUser", "siteUnverifiedUser")
 # идентификатор сайта Search Console: свойство домена (sc-domain:имя) или адрес-префикс (https://имя/путь/)
 GSC_SITE_RE = re.compile(r"(?:sc-domain:[a-z0-9.-]{1,253}|https?://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?/[^\s<>\"']{0,200})")
-PROPERTY_RE = re.compile(r"[0-9]{1,20}")
+PROPERTY_RE = re.compile(r"[1-9][0-9]{0,19}")  # без ведущих нулей: «0424242» и «424242» не должны считаться разными ресурсами
 MEASUREMENT_RE = re.compile(r"G-[A-Z0-9]{4,20}")
 _REASON_RE = re.compile(r"[A-Za-z_]{1,60}")
 _SCOPE_REASONS = {"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"}

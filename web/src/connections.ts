@@ -6,7 +6,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
 import { yandex } from "./setup";
 
-/** Сервисы экрана. Google добавляется сюда PR подключения Google (Issue #333), когда сервер сообщит google_available. */
+/** Сервисы экрана. Google добавляет сюда PR подключения Google (Issue #333) после rebase на этот экран, когда сервер сообщит google_available. */
 export type ServiceId = "site" | "metrika" | "webmaster" | "access" | "blog";
 
 /**

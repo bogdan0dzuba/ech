@@ -188,11 +188,13 @@ describe("шаг мастера «Google»", () => {
   // Поиск живет в мастере, а не в шаге (как в ConnectWizard): здесь тот же порядок.
   function Wizard({ g }: { g: boolean }) {
     const me = useMe();
-    const discover = useGoogleDiscover(me.connections.some((c) => c.provider === "google" && c.status === "connected"));
+    const discover = useGoogleDiscover(me.connections.some((c) => c.provider === "google" && c.status === "connected"), me.site?.url ?? null);
+    const { refresh } = useSession();
     const [on, setOn] = useState(true);
     return (
       <>
         <button onClick={() => setOn((v) => !v)}>переключить шаг</button>
+        <button onClick={() => void refresh()}>перечитать</button>
         {on && g && <GoogleStep discover={discover} onNext={next} onBack={back} />}
       </>
     );
@@ -343,6 +345,39 @@ describe("шаг мастера «Google»", () => {
     const r = await screen.findByRole("radio", { name: /old\.example/ });
     expect((r as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText(/Другой домен, к вашему сайту не относится/)).toBeTruthy();
+  });
+
+  it("смена адреса сайта сбрасывает список: старые отметки не показываем, поиск идет заново", async () => {
+    const me2 = withConn({}, { site: { ...site, url: "https://other.example" } });
+    const disc2 = discover({ analytics: { status: "none", items: [] }, search_console: { status: "ok", items: [{ site_url: "sc-domain:other.example", permission: "siteOwner", verified: true, suggested: true, selected: false }] } });
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(discover()).mockResolvedValueOnce(disc2);
+    const me = vi.fn().mockResolvedValueOnce(withConn()).mockResolvedValue(me2);
+    await show(step(), withConn(), { discoverGoogle, me });
+    await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+    await userEvent.click(screen.getByRole("button", { name: "перечитать" }));
+    const r = await screen.findByRole("radio", { name: /other\.example/ });
+    expect((r as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByRole("radio", { name: /ВентПром, сайт/ })).toBeNull();
+    expect(discoverGoogle).toHaveBeenCalledTimes(2);
+  });
+
+  it("смена адреса и 429: старый список не показываем, подсказка подождать и «Повторить поиск»", async () => {
+    const me2 = withConn({}, { site: { ...site, url: "https://other.example" } });
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(discover()).mockRejectedValueOnce(new ApiRequestError("rate_limited", 429));
+    const me = vi.fn().mockResolvedValueOnce(withConn()).mockResolvedValue(me2);
+    await show(step(), withConn(), { discoverGoogle, me });
+    await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+    await userEvent.click(screen.getByRole("button", { name: "перечитать" }));
+    await screen.findByText(/Подождите несколько секунд и повторите/);
+    expect(screen.queryByRole("radio", { name: /ВентПром, сайт/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Повторить/ })).toBeTruthy();
+  });
+
+  it("reconnect_needed на повторе поиска при показанном списке: кнопка «Подключить Google заново»", async () => {
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(discover({ analytics: { status: "error", error: "unavailable", items: [] } })).mockRejectedValueOnce(new ApiRequestError("reconnect_needed", 409));
+    await show(step(), withConn(), { discoverGoogle });
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить поиск" }));
+    await screen.findByRole("button", { name: "Подключить Google заново" });
   });
 
   it("409 reconnect_needed при поиске: предлагаем подключить заново", async () => {

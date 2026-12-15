@@ -178,7 +178,7 @@ function ConnectWizard() {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const { state: disc, retry } = useDiscover(yaOk && (step === "metrika" || step === "webmaster"));
-  const googleDiscover = useGoogleDiscover(showGoogle && step === "google" && google(me)?.status === "connected");
+  const googleDiscover = useGoogleDiscover(showGoogle && step === "google" && google(me)?.status === "connected", me.site?.url ?? null);
 
   const [url, setUrl] = useState(me.site?.url ?? "");
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine ?? null);

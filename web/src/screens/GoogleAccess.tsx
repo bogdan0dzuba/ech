@@ -169,27 +169,42 @@ export type GoogleDiscover = { state: DiscoverState; retry: () => void };
  * Поиск сайтов Search Console и ресурсов GA4: один раз на мастер (хук живет в мастере, а не в шаге), повтор по кнопке.
  * Последний удачный ответ не теряется: сервер пускает один поиск в 15 секунд (429), тогда остается прежний список с подсказкой.
  */
-export function useGoogleDiscover(enabled: boolean): GoogleDiscover {
+export function useGoogleDiscover(enabled: boolean, siteKey: string | null = null): GoogleDiscover {
   const api = useApi();
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
+  const keyRef = useRef(siteKey);
+  const seq = useRef(0);
   const run = useCallback(() => {
+    const mine = ++seq.current;
     setState((s) => (s.status === "ready" ? s : { status: "loading" }));
     api.discoverGoogle().then(
-      (data) => setState({ status: "ready", data, staleNote: null }),
+      (data) => mine === seq.current && setState({ status: "ready", data, staleNote: null }),
       (e) => {
+        if (mine !== seq.current) return;
         const message = googleErrorText(e);
         const code = e instanceof ApiRequestError ? e.code : "";
-        setState((s) => (s.status === "ready" ? { ...s, staleNote: message } : { status: "failed", message, code }));
+        // Подключение нужно выдать заново: прежний список уже недействителен, показываем состояние сбоя с кнопкой подключения.
+        const dead = code === "reconnect_needed" || code === "not_connected";
+        setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : { status: "failed", message, code }));
       },
     );
   }, [api]);
+  // Адрес сайта сменился (например, на шаге «Сайт»): список, отметки «Совпадает» и предвыбор прежнего домена не показываем, ищем заново.
+  useEffect(() => {
+    if (keyRef.current !== siteKey) {
+      keyRef.current = siteKey;
+      started.current = false;
+      seq.current++;
+      setState({ status: "idle" });
+    }
+  }, [siteKey]);
   useEffect(() => {
     if (enabled && !started.current) {
       started.current = true;
       run();
     }
-  }, [enabled, run]);
+  }, [enabled, siteKey, run]);
   return { state, retry: run };
 }
 

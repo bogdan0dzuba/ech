@@ -118,6 +118,19 @@ def test_needs_action_wordpress_is_not_replaced_by_blog(db):
     assert rep.counts.get("no_adapter", 0) == 1
 
 
+def test_active_wordpress_is_not_replaced_when_engine_probe_changes(db):
+    """Повторная проба определила другой движок, а доступ WordPress действует: блог его не подменяет, строки ждут."""
+    cid = blog_client(db, slug="eng", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    db.scalar(select(Site).where(Site.client_id == cid)).engine = "unknown"
+    db.commit()
+    assert wp_source().get(db, cid, "site") is None
+    aid = new_article(db, cid)
+    rep = publisher(wp_source(), FakeClock(now())).run_once()
+    assert pub(db, aid).status == "pending" and pub(db, aid).target is None
+    assert rep.counts.get("no_adapter", 0) == 1
+
+
 def test_wordpress_bad_address_does_not_fall_to_blog(db):
     cid = blog_client(db, slug="bad", site="https://client.example", host="blog.client.example", engine="wordpress")
     connect(db, cid, site_url="https://client.example")

@@ -204,5 +204,5 @@ def published_list(cur: Current = Depends(current), db: Session = Depends(get_db
         {"article_id": str(a.id), "title": a.title, "channel": p.channel, "manual": p.mode == "manual",
          "published_at": p.published_at.isoformat() if p.published_at else None, "url": p.url,
          "host": _host(p.url), "withdrawn": a.withdrawn_at is not None,
-         "blog": (p.target or "").startswith("blog:")}
+         "blog": p.mode == "auto" and (p.target or "").startswith("blog:")}
         for p, a in rows]}

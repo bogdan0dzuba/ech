@@ -44,10 +44,11 @@ class LiveSource:
         if channel != CHANNEL_SITE:
             return None
         engine = db.scalar(select(Site.engine).where(Site.client_id == client_id))
-        if engine == "wordpress":
-            row = wp_credentials.get(db, client_id)
-            if row is not None and row.status != "revoked":  # подключение WordPress есть: блог его не подменяет (решение 117)
-                return self._wordpress(db, client_id)
+        row = wp_credentials.get(db, client_id)
+        if row is not None and row.status != "revoked":
+            # подключение WordPress есть: блог его не подменяет (решение 117), даже если движок сайта при новой пробе
+            # определился иначе (unknown, другой движок): тогда ждем, а не отправляем на поддомен
+            return self._wordpress(db, client_id) if engine == "wordpress" else None
         return blog_channel_for(db, client_id)
 
     def _wordpress(self, db, client_id):

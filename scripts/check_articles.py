@@ -344,11 +344,13 @@ SPECIALIST_RE = re.compile(
     r"(?:\*\*|__)?[^\S\n]*:(?:\*\*|__)?[^\S\n]*(\S[^\n]*)$")
 # первое слово значения, которое говорит «роли нет»: «нет данных», «не указан», «отсутствует», «пока нет», «см. выше», «N/A»
 NO_ROLE_FIRST = {"нет", "не", "отсутствует", "отсутствуют", "пока", "неизвестно", "неизвестен", "уточняется",
-                 "см", "none", "n", "na", "tbd", "todo"}
+                 "см", "none", "n", "na", "tbd", "todo", "нету", "никто", "никого", "без", "отсутствие", "unknown", "позже",
+                 "потом", "уточним", "будет", "роль", "role"}
 
 
 def is_role(role: str) -> bool:
-    """Значение строки «Специалист:» это роль, а не отказ, прочерк или заготовка из подсказки («<роль>», «[роль]»)."""
+    """Значение строки «Специалист:» это роль, а не отказ, прочерк или заготовка из подсказки («<роль>», «[роль]»,
+    обломки без скобок: «роль без имени», «(роль)», ««роль»»)."""
     words = re.findall(r"[A-Za-zА-я]+", role.lower())
     return (bool(words) and words[0] not in NO_ROLE_FIRST and not re.search(r"[<>\[\]{}]", role)
             and re.search(r"[A-Za-zА-я]{3}", role) is not None)
@@ -452,7 +454,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             f"ymyl «{meta['ymyl']}»: в облачном брифе клиента (content/{c.name}/brief-public.md) нет роли специалиста, "
             "который проверит текст. Добавьте в бриф строку «Специалист: <роль без имени, например практикующий врач>» "
             "(раздел «Опыт компании» или «Факты и ограничения»), выгрузите бриф заново и обновите brief_sha статьи; "
-            "без роли статья заблокирована (docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
+            "без роли статья блокируется (docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
     decision = meta.get("decision", "")
     update_target = None
     if decision:
@@ -797,9 +799,14 @@ def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, c
     for f in found:
         if f.level == "error" and f.code in INPUT_CODES:
             if released.get(f.file):
+                if f.code == "ymyl-specialist":
+                    todo = ("вернуть строку «Специалист: <роль>» в бриф клиента или снять статью "
+                            "(до выхода правится в этом же PR)")
+                else:
+                    todo = "создать задачу обновления (до выхода правится в этом же PR)"
                 out.append(Finding("review", f.file, "refresh-needed",
                                    f"[{f.code}] {f.message}. Выпущенная статья устарела после смены входных данных: "
-                                   "создать задачу обновления (до выхода правится в этом же PR)"))
+                                   + todo))
             else:
                 out.append(Finding("error", f.file, f.code, f"{f.message} (после смены входных данных клиента: "
                                                           f"{', '.join(Path(x).name for x in inputs)})"))

@@ -501,6 +501,33 @@ class YmylSpecialist(Base):
             self.r.art(meta=card(ymyl="медицина"))
             self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
 
+    def test_more_stopwords_and_prompt_fragments_do_not_count(self):
+        for line in ("Специалист: нету", "Специалист: никто", "Специалист: без специалиста", "Специалист: отсутствие",
+                     "Специалист: unknown", "Специалист: позже", "Специалист: уточним позже", "Специалист: будет позже",
+                     "Специалист: роль без имени", "Специалист: (роль)", "Специалист: «роль»"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+
+    def test_real_roles_pass(self):
+        for role in ("невролог", "нейрохирург", "Nurse", "практикующий врач", "врач-терапевт (кандидат наук)"):
+            self.assertTrue(ca.is_role(role), role)
+            self.r.client("acme", BRIEF + "\nСпециалист: " + role + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), [], role)
+
+    def test_refresh_needed_text_for_released_article_without_specialist(self):
+        self.r.client("acme", self.WITH_ROLE)
+        self.r.art(meta=card(ymyl="медицина", status="published", date="2026-12-01"))
+        self.r.client("acme", BRIEF)  # строку специалиста убрали из брифа
+        brief = self.r.content / "acme" / "brief-public.md"
+        f = self.r.run(changed={str(brief)}, today=TODAY)
+        self.assertEqual(codes(f), [], ca.report(f))
+        msg = next(x.message for x in f if x.code == "refresh-needed")
+        self.assertIn("вернуть строку «Специалист: <роль>» в бриф клиента или снять статью", msg)
+        self.assertNotIn("создать задачу обновления", msg)
+        self.assertNotIn("заблокирована", msg)
+
     def test_list_and_bold_forms_count(self):
         for line in ("• Специалист: врач", "1. Специалист: врач", "2) Эксперт: юрист", "**Специалист:** врач",
                      "- **Эксперт**: юрист", "__Специалист:__ врач", "+ Специалист: врач"):
@@ -898,6 +925,50 @@ class VariantLinkSchemes(Variants):
     def test_unsafe_link_in_variant_blocks(self):
         self.variant(VARIANT_TG + "\n[клик](javascript:alert(1))\n")
         self.assertIn("link-scheme", codes(self.r.run()))
+
+
+class InputChangeEdges(Base):
+    """Края перепроверки (приемка «сломай» PR 537): мутации, которые тесты InputChange не ловили."""
+
+    PRICE_BODY = InputChange.PRICE_BODY
+    run_changed = InputChange.run_changed
+
+    def setUp(self):
+        super().setUp()
+        self.prices = self.r.write("prices-2026.md", InputChange.PRICES)
+        self.art = self.r.art(meta=card(), body=self.PRICE_BODY)
+
+    def broken_price(self):
+        self.prices.write_text("Прайс acme: аудит 10 000 руб.\n", encoding="utf-8")
+
+    def test_edited_existing_article_is_not_an_input(self):
+        other = self.r.art("02-other.md", card(primary_query="аудит сайта"), GOOD_BODY)
+        self.broken_price()  # 01 битая, но прайс в изменения не попал: PR правит только 02
+        f = self.run_changed(other)
+        self.assertNotIn("inputs-changed", codes(f, "review"))
+        self.assertNotIn("price", codes(f))
+
+    def test_article_dated_today_is_released(self):
+        self.art.write_text(article(card(status="published", date=TODAY.isoformat()), self.PRICE_BODY), encoding="utf-8")
+        self.broken_price()
+        f = self.run_changed(self.prices)
+        self.assertEqual(codes(f), [])
+        self.assertIn("refresh-needed", codes(f, "review"))
+
+    def test_brief_sha_of_untouched_article_goes_to_reviewer(self):
+        self.r.client("acme", BRIEF + "\nНовая строка брифа.\n")
+        f = self.run_changed(self.r.content / "acme" / "brief-public.md")
+        self.assertIn("brief-sha", codes(f, "review"))
+
+    def test_touched_article_is_not_reported_twice(self):
+        self.broken_price()
+        f = self.run_changed(self.prices, self.art)
+        self.assertEqual(codes(f), ["price"])
+
+    def test_non_input_names_do_not_trigger(self):
+        for rel in ("brief-old/brief.md", "brief.txt"):
+            p = self.r.write(rel, "аудит 10 000 руб.\n")
+            self.assertNotIn("inputs-changed", codes(self.run_changed(p), "review"), rel)
 
 
 if __name__ == "__main__":

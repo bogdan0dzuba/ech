@@ -6,7 +6,8 @@ import type { Ga4Property, GoogleDiscoverResponse, GoogleSiteInput, GoogleSource
 import { beginGoogleConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { googleErrorText } from "../errors";
-import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleGrants, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
+import type { GoogleOffers } from "../google";
+import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -37,13 +38,14 @@ function useGoogleConnect() {
 }
 
 /** Подсказка про выданные права: честно, что выдано, а что нет. */
-function GrantList({ conn }: { conn: ReturnType<typeof google> }) {
+function GrantList({ conn, offers }: { conn: ReturnType<typeof google>; offers: GoogleOffers }) {
   const g = googleGrants(conn);
-  const word = (v: boolean | null) => (v === null ? "нет данных" : v ? "доступ выдан" : "доступ не выдан");
+  // Сервис, который сервер не предлагает, и не выдан: это не «не выдан клиентом», а «пока не подключаем».
+  const word = (v: boolean | null, offered: boolean) => (v === null ? "нет данных" : v ? "доступ выдан" : offered ? "доступ не выдан" : "пока не подключаем");
   return (
     <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-      <li>Search Console: {word(g.gsc)}</li>
-      <li>GA4: {word(g.ga4)}</li>
+      <li>Search Console: {word(g.gsc, offers.gsc)}</li>
+      <li>GA4: {word(g.ga4, offers.ga4)}</li>
     </ul>
   );
 }
@@ -64,7 +66,10 @@ export function GoogleCard() {
   const active = googleActive(g);
   if (!me.google_available && !active && !unconfirmed) return null;
   const st = CONNECTION_STATUS[g?.status ?? "not_connected"];
-  const partial = googlePartialText(g);
+  const offers = googleOffers(me);
+  // Что доступно клиенту: предлагаемое плюс уже выданное (решение 103, п. 2). «Пока не подключаем» только для не предлагаемого и не выданного.
+  const reach = googleAvailable(me);
+  const partial = googlePartialText(g, offers);
   const site = me.site;
 
   async function revoke() {
@@ -100,14 +105,15 @@ export function GoogleCard() {
       <p className="small muted">Доступ только на чтение, по желанию: работа начинается и без него. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
       {active && (
         <>
-          <GrantList conn={g} />
+          <GrantList conn={g} offers={offers} />
           <p className="small muted">
             Сайт Search Console: {site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : "не выбран"}. Ресурс GA4: {site?.ga4_property_id ?? "не выбран"}. Обновлено: {fmtDate(g?.updated_at)}.
           </p>
         </>
       )}
-      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason)}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, me.google_available === true || me.membership_role !== "owner")}</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
+      {active && g?.status === "connected" && (!reach.gsc || !reach.ga4) && <p className="small muted">{googleNotOfferedText(reach.gsc ? "ga4" : "gsc")}</p>}
       {unconfirmed && g?.status !== "connected" && g?.status !== "action_required" && (
         <Banner kind="warn">
           {GOOGLE_REVOKE_UNCONFIRMED}{" "}
@@ -119,7 +125,7 @@ export function GoogleCard() {
       )}
       {active && <p className="xs faint">Пока Google подключен, он может помешать объединить этот аккаунт с другим: если сервис откажет в объединении, сначала отключите Google.</p>}
       {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
-      {owner && !me.google_available && g?.status === "action_required" && <Banner kind="info">Подключение Google сейчас недоступно: заново подключить пока нельзя.</Banner>}
+      {owner && !me.google_available && g?.status === "action_required" && <Banner kind="info">Подключение Google сейчас недоступно: заново подключить пока нельзя. Отключить Google можно кнопкой ниже.</Banner>}
       {!owner && <Banner kind="info">Google подключает и отключает только владелец клиента.</Banner>}
       {owner && !confirm && (
         <div className="row">
@@ -166,11 +172,25 @@ type DiscoverState =
 export type GoogleDiscover = { state: DiscoverState; retry: () => void };
 
 /**
+ * Последний удачный ответ поиска на сессию страницы: сервер пускает один поиск в 15 секунд (429), и при повторном заходе
+ * в шаг сразу после сохранения мы показываем прежний список с подсказкой, а не пустой сбой. Ключ: клиент, подключение (updated_at), сайт.
+ */
+const lastDiscover = new Map<string, GoogleDiscoverResponse>();
+/** Для тестов: забыть прежние ответы. */
+export function resetGoogleDiscoverCache() {
+  lastDiscover.clear();
+}
+
+/**
  * Поиск сайтов Search Console и ресурсов GA4: один раз на мастер (хук живет в мастере, а не в шаге), повтор по кнопке.
  * Последний удачный ответ не теряется: сервер пускает один поиск в 15 секунд (429), тогда остается прежний список с подсказкой.
  */
 export function useGoogleDiscover(enabled: boolean, siteKey: string | null = null): GoogleDiscover {
   const api = useApi();
+  const me = useMe();
+  const cacheKey = `${me.client.id}|${google(me)?.updated_at ?? ""}|${siteKey ?? ""}`;
+  const cacheRef = useRef(cacheKey);
+  cacheRef.current = cacheKey;
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
   const keyRef = useRef(siteKey);
@@ -181,6 +201,7 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
     api.discoverGoogle().then(
       (data) => {
         if (mine !== seq.current) return;
+        lastDiscover.set(cacheRef.current, data);
         setState({ status: "ready", data, staleNote: null });
       },
       (e) => {
@@ -189,7 +210,8 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
         const code = e instanceof ApiRequestError ? e.code : "";
         // Подключение нужно выдать заново: прежний список уже недействителен, показываем состояние сбоя с кнопкой подключения.
         const dead = code === "reconnect_needed" || code === "not_connected";
-        setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : { status: "failed", message, code }));
+        const cached = code === "rate_limited" ? lastDiscover.get(cacheRef.current) : undefined;
+        setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : cached ? { status: "ready", data: cached, staleNote: message } : { status: "failed", message, code }));
       },
     );
   }, [api]);
@@ -227,6 +249,7 @@ function PickBlock<T>({
   name,
   none,
   notGranted,
+  notOffered,
   items,
   id,
   value,
@@ -243,6 +266,7 @@ function PickBlock<T>({
   name: string;
   none: React.ReactNode;
   notGranted: React.ReactNode;
+  notOffered: React.ReactNode;
   items: T[];
   id: (x: T) => string;
   value: string | null;
@@ -268,6 +292,14 @@ function PickBlock<T>({
       <div className="stack">
         <b>{legend}</b>
         <Banner kind="info">{notGranted}</Banner>
+        {savedRow}
+      </div>
+    );
+  if (result.status === "not_offered")
+    return (
+      <div className="stack">
+        <b>{legend}</b>
+        <Banner kind="info">{notOffered}</Banner>
         {savedRow}
       </div>
     );
@@ -347,7 +379,8 @@ export function GoogleStep({
   discover,
   guided = true,
 }: {
-  onNext: () => void;
+  /** saved: сохранили выбор (false: сохранять было нечего). */
+  onNext: (saved: boolean) => void;
   onBack: () => void;
   /** Пропуск с пометкой «пропущено» (экран «Подключения»). Без него «Пропустить» просто идет дальше. */
   onSkip?: () => void;
@@ -392,7 +425,7 @@ export function GoogleStep({
         await api.saveGoogleSite(body);
         await refresh();
       }
-      onNext();
+      onNext(changed);
     } catch (e) {
       setError(googleErrorText(e));
     } finally {
@@ -413,7 +446,9 @@ export function GoogleStep({
     }
   }
 
-  const partial = googlePartialText(g);
+  const offers = googleOffers(me);
+  const reach = googleAvailable(me);
+  const partial = googlePartialText(g, offers);
   const needConnect = !g || g.status === "revoked" || g.status === "not_connected" || g.status === "action_required" || g.status === "error";
   const canConnect = me.google_available === true;
 
@@ -427,7 +462,7 @@ export function GoogleStep({
       </div>
       <p className="muted">Необязательный шаг: работа начинается и без Google. Доступ только на чтение. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
 
-      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason)}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
       {needConnect && canConnect && (
         <div className="row">
           <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start()}>
@@ -460,6 +495,7 @@ export function GoogleStep({
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
             notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
+            notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
             id={(x) => x.site_url}
             value={gscValue}
@@ -477,6 +513,7 @@ export function GoogleStep({
             name="Ресурс в GA4"
             none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
             notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
+            notOffered={<>{googleNotOfferedText("ga4")}</>}
             items={gaItems}
             id={(x) => x.property_id}
             value={gaValue}
@@ -502,7 +539,7 @@ export function GoogleStep({
         <button className="btn primary" disabled={busy} onClick={() => void saveAndNext()}>
           {busy ? "Сохраняем…" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
         </button>
-        <button className="btn ghost" disabled={busy} onClick={onSkip ?? onNext}>
+        <button className="btn ghost" disabled={busy} onClick={onSkip ?? (() => onNext(false))}>
           Пропустить, подключу позже
         </button>
         <button className="btn ghost" disabled={busy} onClick={onBack}>

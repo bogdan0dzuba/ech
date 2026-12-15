@@ -415,7 +415,7 @@ class WordPressAdapter:
         return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
 
 
-    # --- чтение и правка записи, опубликованной нами (Issue #365, решение 106) --------------------------------------
+    # --- чтение и правка записи, опубликованной нами (Issue #365, решение 108) --------------------------------------
 
     def read_post(self, post_id, deadline=None):
         """Один GET записи с правами автора (context=edit). Ничего не меняет. Бросает EditError."""

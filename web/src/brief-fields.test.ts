@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_FIELDS, briefFilled, piiFindings } from "./brief-fields";
+import { ALL_FIELDS, briefFilled, joinChannels, parseChannels, piiFindings } from "./brief-fields";
 import { BRIEF_FIELDS } from "./api/types";
 
 describe("поля брифа", () => {
@@ -32,5 +32,21 @@ describe("подсказка о личных данных", () => {
   });
   it.each(["Монтаж вентиляции для складов", "Гарантия 5 лет, сроки 10-14 дней", "Работаем с 2010 года, 120 объектов"])("не ругается на обычный текст: %s", (t) => {
     expect(piiFindings(t)).toEqual([]);
+  });
+});
+
+describe("каналы публикации", () => {
+  it("коды в каноническом порядке, незнакомое и «site» отбрасываются", () => {
+    expect(parseChannels("vk, tg")).toEqual(["tg", "vk"]);
+    expect(parseChannels("site, DZEN; whatsapp")).toEqual(["dzen"]);
+    expect(parseChannels(undefined)).toEqual([]);
+    expect(joinChannels(["vk", "tg", "dzen"])).toBe("tg, vk, dzen");
+    expect(joinChannels([])).toBe("");
+  });
+  it("поле каналов уходит в облако и не обязательно для запуска", () => {
+    const f = ALL_FIELDS.find((x) => x.id === "channels");
+    expect(f?.where).toBe("cloud");
+    expect(f?.required).toBeFalsy();
+    expect(briefFilled({ company: "A", services: "B", regions: "C" })).toBe(true);
   });
 });

@@ -51,6 +51,11 @@ export interface Me {
    */
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   client: { id: string; name: string; slug: string };
+  /**
+   * Проекты человека для переключателя (решение 107): у каждого своя роль, current отмечает проект этого запроса.
+   * Нет поля (старый ответ) или режим «поддержка»: один проект, переключателя нет.
+   */
+  projects?: Project[];
   platform_role: PlatformRole;
   /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
   membership_role: MembershipRole;
@@ -89,6 +94,25 @@ export interface GoogleCapabilities {
   gsc_write: boolean;
   site_verify: boolean;
   ga4_edit: boolean;
+}
+/** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+export interface Project {
+  id: string;
+  name: string;
+  slug: string;
+  role: MembershipRole;
+  site_url: string | null;
+  current: boolean;
+}
+/** GET /api/projects: проекты человека и предел проектов, где он владелец. */
+export interface ProjectList {
+  projects: Project[];
+  current: string;
+  limit: number;
+}
+export interface ProjectInput {
+  name: string;
+  site_url?: string;
 }
 export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
@@ -170,8 +194,11 @@ export interface Ga4Property {
   suggested?: boolean;
   selected?: boolean;
 }
-/** Как SourceResult, плюс not_granted: клиент не дал право на этот сервис (это не «нет данных» и не сбой). */
-export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] };
+/**
+ * Как SourceResult, плюс два статуса. not_granted: право предлагали, клиент его не дал (можно подключить заново).
+ * not_offered: сервер этот сервис сейчас не предлагает (ECHO_GOOGLE_SCOPES), переподключаться незачем. Оба не «нет данных» и не сбой.
+ */
+export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] } | { status: "not_offered"; items: [] };
 export interface GoogleDiscoverResponse {
   search_console: GoogleSource<GscSite>;
   analytics: GoogleSource<Ga4Property>;
@@ -229,11 +256,15 @@ export const BRIEF_FIELDS = [
   "banned_words",
   "facts",
   "goal",
+  "channels",
   "contact_name",
   "contact_phone",
   "contact_email",
 ] as const;
 export type BriefField = (typeof BRIEF_FIELDS)[number];
+/** Каналы публикации помимо сайта (Issue #327, решение 106): те же коды, что в app/echo_api/brief.py (CHANNELS) и scripts/check_articles.py. Сайт есть всегда. */
+export const BRIEF_CHANNELS = ["tg", "max", "vk", "ok", "dzen"] as const;
+export type BriefChannel = (typeof BRIEF_CHANNELS)[number];
 export type BriefData = Partial<Record<BriefField, string>>;
 export interface Brief {
   data: BriefData;
@@ -1312,7 +1343,7 @@ export interface SitePlanState {
   retry_after: number;
 }
 
-/** Безопасная правка сайта (Issue #365, решение 106): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
+/** Безопасная правка сайта (Issue #365, решение 108): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
 export type SiteEditField = "title" | "excerpt";
 export interface SiteEditItem {
@@ -1428,6 +1459,14 @@ export interface Api {
   /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
   linkYandex(): Promise<string>;
   me(): Promise<Me | null>;
+  /** GET /api/projects: проекты человека (переключатель в шапке). */
+  listProjects(): Promise<ProjectList>;
+  /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
+  createProject(input: ProjectInput): Promise<Project>;
+  /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */
+  selectProject(id: string): Promise<Project>;
+  /** PATCH /api/projects/{id}: новое название (только владелец проекта). */
+  renameProject(id: string, name: string): Promise<Project>;
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;

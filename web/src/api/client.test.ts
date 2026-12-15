@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, isGoogleUrl, normalizeGoogleDiscover, normalizeMe, normalizeWordPress } from "./client";
-import { onUnauthorized } from "./events";
+import { createHttpApi, isGoogleUrl, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeWordPress } from "./client";
+import { onProjectLost, onUnauthorized } from "./events";
+import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 import { ApiRequestError } from "./types";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -284,6 +285,73 @@ describe("доступ к WordPress", () => {
   });
 });
 
+describe("проекты в одном аккаунте (решение 107)", () => {
+  const headerOf = (f: ReturnType<typeof vi.fn>, i = 0) => ((f.mock.calls[i] as [string, RequestInit])[1].headers as Record<string, string>)[PROJECT_HEADER];
+
+  it("проект вкладки уходит заголовком в каждом запросе кабинета, без него заголовка нет, на /auth его нет", async () => {
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    setActiveProject(null);
+    await api.getBrief();
+    expect(headerOf(f, 0)).toBeUndefined();
+    setActiveProject("p-2");
+    await api.getBrief();
+    await api.saveBrief({} as never).catch(() => {});
+    await api.logout();
+    expect(headerOf(f, 1)).toBe("p-2");
+    expect(headerOf(f, 2)).toBe("p-2");
+    expect(headerOf(f, 3)).toBeUndefined();
+    setActiveProject(null);
+  });
+
+  it("404 project_not_found на проект вкладки: проект забывается и подается сигнал, чужой 404 ничего не трогает", async () => {
+    const cb = vi.fn();
+    const off = onProjectLost(cb);
+    const f = vi.fn().mockResolvedValueOnce(json({ error: "project_not_found" }, 404)).mockResolvedValueOnce(json({ error: "not_found" }, 404));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    setActiveProject("gone");
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "project_not_found", status: 404 });
+    expect(activeProject()).toBeNull();
+    expect(cb).toHaveBeenCalledTimes(1);
+    setActiveProject("p-2");
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "not_found" });
+    expect(activeProject()).toBe("p-2");
+    expect(cb).toHaveBeenCalledTimes(1);
+    off();
+    setActiveProject(null);
+  });
+
+  it("методы проектов: путь, метод и тело", async () => {
+    const project = { id: "p2", name: "Лида", slug: "lida", role: "owner", site_url: "https://lida-ai.ru", current: true };
+    const f = vi.fn().mockImplementation(async () => json(project));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.createProject({ name: "Лида", site_url: "lida-ai.ru" })).toEqual(project);
+    expect(await api.selectProject("p2")).toEqual(project);
+    expect(await api.renameProject("p/2", "Новое")).toEqual(project);
+    const calls = f.mock.calls as [string, RequestInit][];
+    expect([calls[0][0], calls[0][1].method, JSON.parse(calls[0][1].body as string)]).toEqual(["https://api.test/api/projects", "POST", { name: "Лида", site_url: "lida-ai.ru" }]);
+    expect([calls[1][0], calls[1][1].method, JSON.parse(calls[1][1].body as string)]).toEqual(["https://api.test/api/projects/current", "PUT", { id: "p2" }]);
+    expect([calls[2][0], calls[2][1].method]).toEqual(["https://api.test/api/projects/p%2F2", "PATCH"]);
+  });
+
+  it("ответ без проекта вместо проекта: ошибка bad_response, а не пустой проект", async () => {
+    const f = vi.fn().mockResolvedValue(json({ id: 5 }));
+    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).selectProject("x")).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("normalizeMe и normalizeProjectList: роль по умолчанию участник, мусор отбрасывается, нет списка = пусто", () => {
+    const raw = { user: {}, client: { id: "c", name: "К", slug: "k" }, connections: [] };
+    expect(normalizeMe(raw).projects).toEqual([]);
+    const me = normalizeMe({ ...raw, projects: [{ id: "c", name: "К", slug: "k", role: "owner", site_url: "https://k.ru", current: true }, { id: "d", name: "Д" }, null, "x", { name: "без id" }] });
+    expect(me.projects).toEqual([
+      { id: "c", name: "К", slug: "k", role: "owner", site_url: "https://k.ru", current: true },
+      { id: "d", name: "Д", slug: "", role: "member", site_url: null, current: false },
+    ]);
+    expect(normalizeProjectList({ projects: [], current: "c" })).toEqual({ projects: [], current: "c", limit: 10 });
+    expect(normalizeProjectList({ projects: "x", current: 5, limit: 3 })).toEqual({ projects: [], current: "", limit: 3 });
+  });
+});
+
 describe("Google: клиент API", () => {
   it("адрес согласия: только https и accounts.google.com", () => {
     expect(isGoogleUrl("https://accounts.google.com/o/oauth2/v2/auth?x=1")).toBe(true);
@@ -354,5 +422,40 @@ describe("Google: клиент API", () => {
     expect(normalizeMe(raw).google_available).toBe(false);
     expect(normalizeMe({ ...raw, google_available: "yes" }).google_available).toBe(false);
     expect(normalizeMe({ ...raw, google_available: true }).google_available).toBe(true);
+  });
+
+  it("/api/me: google_offered и google_capabilities принимаются по контракту, при отсутствии безопасные значения", () => {
+    const raw = { user: { id: "u", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" }, connections: [], site: null };
+    const old = normalizeMe(raw);
+    expect(old.google_offered).toBeUndefined(); // старый сервер: экран считает «предлагаются оба»
+    expect(old.google_capabilities).toBeUndefined(); // нет данных, а не «ничего не выдано»
+    expect(normalizeMe({ ...raw, google_offered: ["gsc"] }).google_offered).toEqual(["gsc"]);
+    expect(normalizeMe({ ...raw, google_offered: ["gsc", "ga4"] }).google_offered).toEqual(["gsc", "ga4"]);
+    expect(normalizeMe({ ...raw, google_offered: [] }).google_offered).toEqual([]);
+    expect(normalizeMe({ ...raw, google_offered: ["gsc", "bing", 5] }).google_offered).toEqual(["gsc"]);
+    expect(normalizeMe({ ...raw, google_offered: "gsc" }).google_offered).toBeUndefined();
+    expect(normalizeMe({ ...raw, google_capabilities: { gsc_read: true, ga4_read: false, gsc_write: false, site_verify: false, ga4_edit: false } }).google_capabilities).toEqual({
+      gsc_read: true,
+      ga4_read: false,
+      gsc_write: false,
+      site_verify: false,
+      ga4_edit: false,
+    });
+    // неполный объект: только явное true считается выданным правом
+    expect(normalizeMe({ ...raw, google_capabilities: { gsc_read: "yes", ga4_read: true } }).google_capabilities).toEqual({ gsc_read: false, ga4_read: true, gsc_write: false, site_verify: false, ga4_edit: false });
+    expect(normalizeMe({ ...raw, google_capabilities: "x" }).google_capabilities).toBeUndefined();
+    expect(normalizeMe({ ...raw, google_capabilities: [true] }).google_capabilities).toBeUndefined();
+  });
+
+  it("discover Google: not_offered это не сбой ответа и не not_granted", () => {
+    expect(normalizeGoogleDiscover({ search_console: { status: "ok", items: [] }, analytics: { status: "not_offered", items: [] } })).toEqual({
+      search_console: { status: "none", items: [] },
+      analytics: { status: "not_offered", items: [] },
+    });
+    // items у not_offered не нужны
+    expect(normalizeGoogleDiscover({ search_console: { status: "not_offered" }, analytics: { status: "not_granted" } })).toEqual({
+      search_console: { status: "not_offered", items: [] },
+      analytics: { status: "not_granted", items: [] },
+    });
   });
 });

@@ -79,7 +79,9 @@ def rename(db: Session, client_id, new_slug: str) -> tuple[str, str]:
     статьи берет блокировку на эту строку (внешний ключ), поэтому после ожидания проверка уже видит ее. Коммит делает
     вызывающий (вместе с журналом)."""
     check_format(new_slug)
-    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update())
+    # populate_existing: после ожидания блокировки объект в сессии мог устареть (второе переименование того же клиента)
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
+                       .execution_options(populate_existing=True))
     if client is None:
         raise SlugError("not_found", 404)
     if client.slug == new_slug:

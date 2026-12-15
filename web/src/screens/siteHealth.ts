@@ -13,7 +13,7 @@ export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }>
 };
 
 const REASON: Record<string, string> = {
-  site_missing: "Адрес сайта не указан. Добавьте его на странице «Интеграции».",
+  site_missing: "Адрес сайта не указан. Добавьте его на странице «Подключения».",
   not_checked_yet: "Эту проверку еще не запускали.",
   not_collected_yet: "Сбор этих данных еще не подключен, поэтому числа здесь пока не появятся.",
   subject_changed: "Вы сменили сайт, счетчик или сайт в Вебмастере: числа прежнего не показываются. Новых данных пока нет.",
@@ -23,11 +23,11 @@ const REASON: Record<string, string> = {
   unknown: "Причина неизвестна.",
   other_site: "Проверка относится к другому адресу. Запустите ее заново для текущего сайта.",
   site_unreachable: "Сайт не удалось проверить.",
-  host_not_selected: "Не выбран сайт в Вебмастере. Выберите его на странице «Интеграции».",
-  counter_not_selected: "Не выбран счетчик Метрики. Выберите его на странице «Интеграции».",
+  host_not_selected: "Не выбран сайт в Вебмастере. Выберите его на странице «Подключения».",
+  counter_not_selected: "Не выбран счетчик Метрики. Выберите его на странице «Подключения».",
   host_mismatch: "Выбранный сайт в Вебмастере не совпадает с адресом сайта.",
-  verification_needed: "Права на сайт в Вебмастере не подтверждены. Подтвердите их на странице «Интеграции».",
-  verification_failed: "Яндекс не смог подтвердить права на сайт. Подробности на странице «Интеграции».",
+  verification_needed: "Права на сайт в Вебмастере не подтверждены. Подтвердите их на странице «Подключения».",
+  verification_failed: "Яндекс не смог подтвердить права на сайт. Подробности на странице «Подключения».",
   verification_running: "Яндекс проверяет права на сайт. Обычно это занимает до нескольких часов.",
   yandex_error: "Яндекс ответил внутренней ошибкой. Данные появятся при следующей проверке.",
   scopes_missing: "При подключении выданы не все права. Подключите Яндекс заново.",
@@ -40,7 +40,7 @@ const REASON: Record<string, string> = {
 
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
 export function reasonText(s: Pick<HealthSource, "status" | "reason">): string | null {
-  if (s.status === "not_connected") return "Подключите Яндекс на странице «Интеграции»: без этого данные Метрики и Вебмастера недоступны.";
+  if (s.status === "not_connected") return "Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны.";
   if (s.status === "ok") return null;
   if (s.status === "stale" && !s.reason) return "Данные давно не обновлялись. Это не значит, что с сайтом что-то не так: новых чисел просто нет.";
   if (!s.reason && s.status !== "error") return null;
@@ -49,7 +49,7 @@ export function reasonText(s: Pick<HealthSource, "status" | "reason">): string |
   return null;
 }
 
-/** Нужна ли ссылка на «Интеграции» (подключить, выбрать сайт, подтвердить права). */
+/** Нужна ли ссылка на «Подключения» (подключить, выбрать сайт, подтвердить права). */
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.status === "not_connected" || s.status === "action_required") return true;
   return ["site_missing", "host_not_selected", "counter_not_selected"].includes(s.reason ?? "");

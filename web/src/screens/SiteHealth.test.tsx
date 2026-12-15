@@ -62,11 +62,11 @@ describe("Здоровье сайта", () => {
     expect(within(good).getByText("Данные свежие")).toBeTruthy();
   });
 
-  it("нет подключения: объяснение и ссылка на «Интеграции»", async () => {
+  it("нет подключения: объяснение и ссылка на «Подключения»", async () => {
     show(health([src({ status: "not_connected", items: [], observed_at: null, period: null })]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
     expect(within(card).getByText(/Подключите Яндекс/)).toBeTruthy();
-    expect(within(card).getByRole("link", { name: /Интеграции/ }).getAttribute("href")).toBe("/connect");
+    expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
     expect(within(card).getByText(/Данных пока нет/)).toBeTruthy();
   });
 
@@ -112,7 +112,7 @@ describe("Подписи здоровья сайта", () => {
     expect(HEALTH_STATUS.not_connected.tone).toBeUndefined();
     for (const key of ["pending", "stale", "error", "action_required"] as const) expect(HEALTH_STATUS[key].tone).not.toBe("ok");
   });
-  it("скоро истекающий доступ назван словами и ведет на «Интеграции», зеленым не показывается", async () => {
+  it("скоро истекающий доступ назван словами и ведет на «Подключения», зеленым не показывается", async () => {
     expect(reasonText({ status: "action_required", reason: "token_expiring" })).toMatch(/скоро истечет/);
     expect(needsConnectLink({ status: "action_required", reason: "token_expiring" })).toBe(true);
     show(health([src({ key: "connection", title: "Подключение Яндекса", origin: "Echo AI", status: "action_required", reason: "token_expiring", items: [], period: null })]));

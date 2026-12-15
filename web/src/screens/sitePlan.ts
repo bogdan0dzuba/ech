@@ -42,7 +42,7 @@ export function whereText(item: Pick<PlanItem, "where" | "count">): { shown: str
 /** Текст ошибки запуска или чтения плана. Незнакомый код показывается общим текстом, причину не придумываем. */
 export function planErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
-    if (e.code === "no_site") return "Сначала сохраните адрес сайта на странице «Интеграции».";
+    if (e.code === "no_site") return "Сначала сохраните адрес сайта на странице «Подключения».";
     if (e.code === "rate_limited") {
       const minutes = Math.max(1, Math.ceil((e.data.retry_after ?? 600) / 60));
       return `Проверять сайт можно не чаще раза в 10 минут. Повторите примерно через ${minutes} мин.`;

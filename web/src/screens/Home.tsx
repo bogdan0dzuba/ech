@@ -3,16 +3,17 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
-import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex, type SetupStep } from "../setup";
+import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type SetupStep } from "../setup";
+import { serviceViews, STATE_LABEL as CONN_LABEL, summary, useSkipped } from "../connections";
 import { connectErrorText } from "../errors";
 import { Badge, Banner, PageHead, useAsync } from "../ui/kit";
-import { CONNECTION_STATUS } from "../ui/status";
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
   done: { label: "Готово", tone: "ok" },
   todo: { label: "Не сделано" },
   attention: { label: "Нужно действие", tone: "warn" },
   unknown: { label: "Нет данных" },
+  skipped: { label: "Пропущено" },
 };
 
 const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
@@ -31,7 +32,7 @@ export default function Home() {
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     const err = params.get("connect_error");
-    if (params.get("connected") === "1") setNotice({ ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт в мастере подключения." });
+    if (params.get("connected") === "1") setNotice({ ok: true, text: "Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения»." });
     else if (err) setNotice({ ok: false, text: connectErrorText(err) ?? "" });
     else return;
     const rest = new URLSearchParams(params);
@@ -42,18 +43,21 @@ export default function Home() {
   const brief = useAsync(() => api.getBrief(), [api]);
   const articles = useAsync(() => api.listArticles(), [api]);
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
-  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null });
+  const skipped = useSkipped(me.client.id);
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped });
   const stepLinks = STEP_LINKS;
   const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
-  const ya = yandex(me);
-  const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
+  // Блок «Подключения» только из /api/me: доступ WordPress и блог требуют отдельных ответов, их состояние на экране «Подключения».
+  const conn = serviceViews(me, skipped).filter((v) => v.id === "site" || v.id === "metrika" || v.id === "webmaster");
+  const sum = summary(conn);
   const left = steps.filter((s) => s.state === "todo" || s.state === "attention").length;
   const unknown = steps.filter((s) => s.state === "unknown").length;
+  const skippedSteps = steps.filter((s) => s.state === "skipped").length;
   return (
     <>
       <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
-        sub={left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены."}
+        sub={`${left > 0 ? `Осталось шагов до запуска: ${left}. Пока данных о вашем сайте у нас нет, цифр на экране не будет.` : unknown > 0 ? `Шагов, которые мы точно знаем как невыполненные, нет. По ${unknown} шагам данных нет.` : "Все шаги запуска пройдены."}${skippedSteps > 0 ? ` Пропущено: ${skippedSteps}, подключить можно позже.` : ""}`}
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <section className="card stack" aria-labelledby="steps-h">
@@ -107,13 +111,30 @@ export default function Home() {
         <div className="panel-title">
           <h2 id="conn-h">Подключения</h2>
         </div>
-        <div className="row-between">
-          <div>
-            <b>Яндекс ID (Метрика и Вебмастер)</b>
-            <p className="small muted">Доступ только на чтение. Отозвать его можно в любой момент.</p>
-            {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-          </div>
-          <Badge tone={st.tone}>{st.label}</Badge>
+        <p className="small muted">
+          Подключайте в любом порядке: пропущенное можно подключить позже. Сайт, Метрика и Вебмастер: подключено {sum.connected} из {sum.total}
+          {sum.skipped ? `, пропущено: ${sum.skipped}` : ""}.
+        </p>
+        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+        <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {conn.map((v) => {
+            const l = CONN_LABEL[v.state];
+            return (
+              <li key={v.id} className="list-item" style={{ cursor: "default" }} data-service={v.id}>
+                <div className="grow">
+                  <div className="title">{v.title}</div>
+                  {/* Проблемы и подсказки подробно на экране «Подключения»: здесь только факты, чтобы не повторять плашку «Подключить заново». */}
+                  {(v.state === "connected" || v.state === "skipped" || v.state === "no_data") && <div className="small muted">{v.note}</div>}
+                </div>
+                <Badge tone={l.tone}>{l.label}</Badge>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="row">
+          <Link className="btn" to="/connect">
+            Все подключения
+          </Link>
         </div>
       </section>
     </>

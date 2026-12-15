@@ -462,6 +462,78 @@ class Variants(Base):
         self.assertIn("yo", c)
 
 
+class YmylSpecialist(Base):
+    """Проверка 7 (CONTENT-QUALITY, раздел 4): ymyl не «нет» требует роли специалиста в brief-public.md клиента."""
+
+    WITH_ROLE = BRIEF + "\n## Опыт компании\n\n- Специалист: практикующий врач-терапевт, проверяет медицинские тексты.\n"
+
+    def test_ymyl_without_specialist_blocks_with_clear_text(self):
+        for value in ("медицина", "право", "финансы", "безопасность"):
+            self.r.art(meta=card(ymyl=value))
+            f = self.r.run()
+            self.assertEqual(codes(f), ["ymyl-specialist"], value)
+            msg = next(x.message for x in f if x.code == "ymyl-specialist")
+            self.assertIn("content/acme/brief-public.md", msg)
+            self.assertIn("Специалист:", msg)
+
+    def test_ymyl_with_specialist_passes(self):
+        self.r.client("acme", self.WITH_ROLE)
+        for line in ("Специалист: юрист", "эксперт клиента: бухгалтер с опытом 10 лет", "* Эксперт: врач"):
+            self.r.client("acme", BRIEF + "\n## Факты и ограничения\n\n" + line + "\n")
+            self.r.art(meta=card(ymyl="право"))
+            self.assertEqual(codes(self.r.run()), [], line)
+
+    def test_ymyl_net_does_not_need_specialist(self):
+        self.r.art(meta=card(ymyl="нет"))
+        self.assertEqual(codes(self.r.run()), [])
+
+    def test_empty_or_placeholder_role_does_not_count(self):
+        for line in ("Специалист:", "Специалист: нет", "Специалист: -", "Специалист: ???"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="финансы"))
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+
+    def test_refusal_or_placeholder_role_does_not_count(self):
+        for line in ("Специалист: Нет.", "Специалист: отсутствует", "Специалист: пока нет", "Специалист: не требуется",
+                     "Специалист: см. выше", "Специалист: none", "Специалист: <роль>", "Специалист: [роль]",
+                     "Специалист: <роль без имени, например практикующий врач>", "Специалист: ок"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+
+    def test_list_and_bold_forms_count(self):
+        for line in ("• Специалист: врач", "1. Специалист: врач", "2) Эксперт: юрист", "**Специалист:** врач",
+                     "- **Эксперт**: юрист", "__Специалист:__ врач", "+ Специалист: врач"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), [], line)
+
+    def test_unsupported_forms_do_not_count(self):
+        for line in ("> Специалист: врач", "## Специалист: врач", "Специалисты: врач", "Специалист： врач"):
+            self.r.client("acme", BRIEF + "\n" + line + "\n")
+            self.r.art(meta=card(ymyl="медицина"))
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+
+    def test_role_on_later_line_counts(self):
+        self.r.client("acme", BRIEF + "\nСпециалист: нет\nЭксперт: невролог\n")
+        self.r.art(meta=card(ymyl="медицина"))
+        self.assertEqual(codes(self.r.run()), [])
+
+    def test_word_in_text_without_label_does_not_count(self):
+        self.r.client("acme", BRIEF + "\nНаш специалист: проверяет тексты.\nКонсультации специалиста по запросу.\n")
+        self.r.art(meta=card(ymyl="медицина"))
+        self.assertEqual(codes(self.r.run()), ["ymyl-specialist"])
+
+    def test_price_file_is_not_the_brief(self):
+        self.r.write("prices.md", "Специалист: врач\n")
+        self.r.art(meta=card(ymyl="медицина"))
+        self.assertEqual(codes(self.r.run()), ["ymyl-specialist"])
+
+    def test_bad_ymyl_value_gives_only_format_error(self):
+        self.r.art(meta=card(ymyl="спорт"))
+        self.assertEqual(codes(self.r.run()), ["card-format"])
+
+
 class Config(Base):
     def test_custom_thresholds_from_toml(self):
         cfg = ca.load_config(Path(__file__).resolve().parent.parent / "content" / "quality.toml")
@@ -480,6 +552,9 @@ class Config(Base):
             self.assertEqual(ca.main(args), 1)
             self.r.art()
             self.assertEqual(ca.main(args), 0)
+
+
+MED_BODY = "Состав проверки.\n\n| Этап | Срок |\n|---|---|\n| Осмотр | 2 дня |\n\n" + words(7, 140) + "\n"
 
 
 class ExternalRepo(Base):
@@ -527,6 +602,41 @@ class ExternalRepo(Base):
     def test_whole_tree_without_base(self):
         self.assertEqual(self.cli()[0], 0)
         self.r.art("02-bad.md", card(asset=None))
+        self.assertEqual(self.cli()[0], 1)
+
+    def test_ymyl_specialist_in_repo_mode(self):
+        self.r.art("02-med.md", card(ymyl="медицина", primary_query="аудит сайта",
+                                     title="Аудит сайта для малого бизнеса: чек-лист и сроки 2026"),
+                   body=MED_BODY)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "med")
+        rc, out = self.cli("--base", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ymyl-specialist", out)
+        self.assertIn("content/acme/2026-12/02-med.md", out)
+        self.assertIn("content/acme/brief-public.md", out)
+        self.r.client("acme", BRIEF + "\n## Опыт компании\n\nСпециалист: практикующий врач\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "role")
+        rc, out = self.cli("--base", "main")
+        self.assertEqual(rc, 0, out)
+
+    def test_removing_specialist_alone_does_not_recheck_articles_with_base(self):
+        # ограничение до #389: --base проверяет только измененные файлы, смена одного брифа статьи не перепроверяет;
+        # полный прогон (без --base) ее ловит
+        self.r.client("acme", BRIEF + "\nСпециалист: практикующий врач\n")
+        self.r.art("02-med.md", card(ymyl="медицина", primary_query="аудит сайта",
+                                     title="Аудит сайта для малого бизнеса: чек-лист и сроки 2026"),
+                   body=MED_BODY)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "med")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "pr")
+        self.git("checkout", "-q", "-b", "pr3")
+        self.r.client("acme", BRIEF)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "no role")
+        self.assertEqual(self.cli("--base", "main")[0], 0)
         self.assertEqual(self.cli()[0], 1)
 
     def test_missing_config_is_an_error_not_defaults(self):

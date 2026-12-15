@@ -325,6 +325,40 @@ def brief_domain(brief: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+SPECIALIST_RE = re.compile(
+    r"(?im)^[^\S\n]*(?:(?:[-*•+–]|\d+[.)])[^\S\n]*)?(?:\*\*|__)?(?:специалист|эксперт)(?:[^\S\n]+клиента)?"
+    r"(?:\*\*|__)?[^\S\n]*:(?:\*\*|__)?[^\S\n]*(\S[^\n]*)$")
+# первое слово значения, которое говорит «роли нет»: «нет данных», «не указан», «отсутствует», «пока нет», «см. выше», «N/A»
+NO_ROLE_FIRST = {"нет", "не", "отсутствует", "отсутствуют", "пока", "неизвестно", "неизвестен", "уточняется",
+                 "см", "none", "n", "na", "tbd", "todo"}
+
+
+def is_role(role: str) -> bool:
+    """Значение строки «Специалист:» это роль, а не отказ, прочерк или заготовка из подсказки («<роль>», «[роль]»)."""
+    words = re.findall(r"[A-Za-zА-я]+", role.lower())
+    return (bool(words) and words[0] not in NO_ROLE_FIRST and not re.search(r"[<>\[\]{}]", role)
+            and re.search(r"[A-Za-zА-я]{3}", role) is not None)
+
+
+def specialist_in_dir(cdir: Path) -> str | None:
+    """Роль специалиста клиента из облачного брифа (brief*.md в папке клиента, не файлы цен) или None. Отдельного поля
+    брифа нет: клиент пишет строку `Специалист: <роль>` (или `Эксперт: <роль>`) в разделе «Опыт компании» или «Факты и
+    ограничения»; сервер пропускает ее текстом (brief.public_text экранирует только строки domain:, домен:, сайт:,
+    channels:, каналы:). Роль, не имя: ФИО в облачный бриф не попадает (решение 87). Общая функция для CI и генератора."""
+    for p in sorted(cdir.glob("brief*.md")):
+        if not p.is_file():
+            continue
+        for m in SPECIALIST_RE.finditer(p.read_text(encoding="utf-8")):
+            role = m.group(1).strip()
+            if is_role(role):
+                return role
+    return None
+
+
+def brief_specialist(c: "Client") -> str | None:
+    return specialist_in_dir(c.dir)
+
+
 def brief_channels(brief: str) -> set:
     m = re.search(r"(?im)^\s*[-*]?\s*(?:channels|каналы)\s*:\s*(.+)$", brief)
     if not m:
@@ -399,6 +433,12 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("card-format", f"intent «{meta['intent']}»: нужно одно из {', '.join(sorted(INTENTS))}")
     if meta.get("ymyl") and meta["ymyl"] not in YMYL:
         err("card-format", f"ymyl «{meta['ymyl']}»: нужно одно из {', '.join(sorted(YMYL))}")
+    if meta.get("ymyl") in YMYL and meta["ymyl"] != "нет" and brief_specialist(c) is None:
+        err("ymyl-specialist",
+            f"ymyl «{meta['ymyl']}»: в облачном брифе клиента (content/{c.name}/brief-public.md) нет роли специалиста, "
+            "который проверит текст. Добавьте в бриф строку «Специалист: <роль без имени, например практикующий врач>» "
+            "(раздел «Опыт компании» или «Факты и ограничения»), выгрузите бриф заново и обновите brief_sha статьи; "
+            "без роли статья заблокирована (docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
     decision = meta.get("decision", "")
     update_target = None
     if decision:

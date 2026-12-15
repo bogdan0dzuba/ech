@@ -215,7 +215,7 @@
 ## 10. Снимок сводки (собран скриптом)
 
 <!-- roadmap:auto:start -->
-Срез: 2026-12-15 10:30 UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).
+Срез: 2026-12-15 10:32 UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).
 
 ### Что сейчас на сервере
 

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Connection, type GoogleDiscoverResponse, type Me } from "../api/types";
 import { SessionProvider, useMe, useSession } from "../auth/session";
+import { LEGAL } from "../config";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import { GoogleCard, GoogleStep, initialPick, resetGoogleDiscoverCache, useGoogleDiscover } from "./GoogleAccess";
 
@@ -492,5 +493,23 @@ describe("шаг мастера «Google»", () => {
     await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
     await screen.findByText(/нужно выдать заново/);
     expect(screen.getAllByRole("button", { name: "Подключить Google заново" }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("ссылка на политику конфиденциальности у Google", () => {
+  const check = () => {
+    const a = screen.getByRole("link", { name: "Политика конфиденциальности" });
+    expect(a.getAttribute("href")).toBe(LEGAL.policyUrl);
+    expect(a.getAttribute("href")).toBe("https://echo-ai.tech/politika-konfidencialnosti/");
+    expect(a.getAttribute("target")).toBe("_blank");
+    expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+  };
+  it("в карточке Google в настройках", async () => {
+    await show(<GoogleCard />, base);
+    check();
+  });
+  it("на шаге Google в мастере подключений", async () => {
+    await show(<GoogleStep discover={{ state: { status: "idle" } } as never} onNext={vi.fn()} onBack={vi.fn()} />, base);
+    check();
   });
 });

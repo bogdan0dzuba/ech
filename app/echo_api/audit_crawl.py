@@ -650,6 +650,7 @@ def _variants(fetch, pages, hosts, home_host, rules, pause, sleep):
     if alt_hosts and isinstance(home.get("status"), int) and home["status"] < 400:
         alt_url = "%s://%s/" % (scheme, alt_hosts[0])
         sent += 1
+        sleep(pause)  # пауза и Crawl-delay действуют и перед первым запросом варианта (приемка «сломай»)
         try:
             r = fetch(alt_url, PAGE_LIMIT)
             final_host = _host_of(r.url)

@@ -490,6 +490,18 @@ def _page_seen(got):
     return seen
 
 
+def _clean(node):
+    """Из строк сайта убираем то, что не принимает JSONB: символ NUL и одиночные суррогаты (иначе запись плана падает и
+    проверка остается «идущей»). Остальной текст сайта не меняется."""
+    if isinstance(node, str):
+        return node.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    if isinstance(node, list):
+        return [_clean(x) for x in node]
+    if isinstance(node, dict):
+        return {_clean(k) if isinstance(k, str) else k: _clean(v) for k, v in node.items()}
+    return node
+
+
 def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
     """Результат пробы и обхода (режим detail) -> план. Не бросает исключений на неожиданный вид входных данных:
     сломанная проверка дает «нет данных», а не сбой плана."""
@@ -562,10 +574,10 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
               "medium": sum(1 for i in items if i["priority"] == "medium"), "low": sum(1 for i in items if i["priority"] == "low"),
               "checks": len(coverage), "ok": sum(1 for c in coverage if c["status"] == "ok"),
               "no_data": sum(1 for c in coverage if c["status"] == "no_data")}
-    return {"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
-            "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
-                                         "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0)},
-            "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE}
+    return _clean({"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
+                   "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
+                                                "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0)},
+                   "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE})
 
 
 def failed(site_url, reason, stamp=None):

@@ -7,7 +7,7 @@
 пробе (публичные адреса, проверка на каждом переходе, чужой хост не запрашивается).
 
 Нагрузка на сайт клиента и на сервер (AGENTS.md: не усилитель запросов):
-- не чаще раза в PLAN_INTERVAL секунд на клиента (от конца прошлого запуска; смена адреса сайта лимит снимает);
+- не чаще раза в PLAN_INTERVAL секунд на клиента (от конца прошлого запуска; смена адреса сайта лимит не снимает: иначе переключением адреса сайт можно проверять без перерыва);
 - один запуск на домен за раз (блокировка в базе между процессами, замок домена между потоками вместе с бесплатным аудитом);
 - не больше WORKERS обходов одновременно в процессе, очередь не длиннее MAX_PENDING (дальше 503 busy);
 - запуск, который идет дольше STALE_SECONDS, считается оборванным (служба перезапускалась) и слот освобождается.
@@ -106,7 +106,7 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
                                                       .where(SitePlan.client_id == client_id)):
         db.rollback()
         return Claim("running")
-    if own is not None and own.finished_at is not None and own.site_url == url:
+    if own is not None and own.finished_at is not None:
         left = db.scalar(select(func.extract("epoch", SitePlan.finished_at + text("interval '%d seconds'" % PLAN_INTERVAL)
                                              - func.now())).where(SitePlan.client_id == client_id))
         if left is not None and left > 0:
@@ -161,8 +161,13 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
         except Exception:  # noqa: BLE001 - причину в ответ не отдаем, в журнал только тип ошибки
             log.warning("план оптимизации не собран (%s)", type(sys.exc_info()[1]).__name__)
             plan = site_plan.failed(url, "Внутренняя ошибка проверки, повторите позже")
-        with session_factory()() as db:
-            store(db, client_id, slot, plan)
+        try:
+            with session_factory()() as db:
+                store(db, client_id, slot, plan)
+        except Exception:  # noqa: BLE001 - результат не лег в базу: пишем честное «нет данных», проверка не остается «идущей»
+            log.warning("план оптимизации: результат не записан, пишу «нет данных» (%s)", type(sys.exc_info()[1]).__name__)
+            with session_factory()() as db:
+                store(db, client_id, slot, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже"))
     except Exception:  # noqa: BLE001 - последняя страховка потока: слот освободит STALE_SECONDS
         log.warning("план оптимизации: результат не записан (%s)", type(sys.exc_info()[1]).__name__)
     finally:

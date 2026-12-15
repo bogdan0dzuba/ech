@@ -98,7 +98,7 @@ def test_only_the_saved_site_is_requested_never_a_url_from_the_request(web, db, 
     assert tools.probe_calls == [URL]
 
 
-def test_rate_limit_per_client_and_change_of_site_lifts_it(web, db, gw, tools):
+def test_rate_limit_per_client_and_change_of_site_does_not_lift_it(web, db, gw, tools):
     sign_in(web)
     save_site(web)
     assert run(web).status_code == 202
@@ -107,8 +107,13 @@ def test_rate_limit_per_client_and_change_of_site_lifts_it(web, db, gw, tools):
     assert len(tools.probe_calls) == 1
     expire(db)
     assert run(web).status_code == 202 and len(tools.probe_calls) == 2
-    save_site(web, "https://new.example.ru")
-    assert run(web).status_code == 202 and len(tools.probe_calls) == 3  # другой сайт: прошлый запуск лимита не создает
+    # смена адреса лимит не снимает: переключением www и обратно сайт проверяли бы без перерыва (приемка «сломай», B1)
+    for other in ("www.shop.ru", "shop.ru", "https://new.example.ru", "shop.ru"):
+        save_site(web, other)
+        assert run(web).status_code == 429
+    assert len(tools.probe_calls) == 2
+    expire(db)
+    assert run(web).status_code == 202 and len(tools.probe_calls) == 3
 
 
 def test_second_start_while_running_does_not_start_another(web, db, gw, tools):
@@ -211,6 +216,34 @@ def test_failure_is_stored_as_no_data_without_details(web, db, gw, tools):
     assert body["running"] is False and body["plan"]["status"] == "no_data" and body["plan"]["items"] == []
     assert "hunter2" not in web.get("/api/site/plan").text and "secret@host" not in web.get("/api/site/plan").text
     assert body["plan"]["reason"] == "Внутренняя ошибка проверки, повторите позже"
+
+
+def test_nul_in_site_markup_still_stores_the_plan(web, db, gw, tools):
+    sign_in(web)
+    save_site(web)
+    ld = '{"@type":"X\\u0000Y"}'
+    tools.site = good_site(**{"https://shop.ru/": (200, html(links=["/a", "/b"], ld=ld, canonical="https://shop.ru/"))})
+    assert run(web).status_code == 202
+    body = web.get("/api/site/plan").json()
+    assert body["running"] is False and body["plan"]["status"] == "ok"
+
+
+def test_failed_store_writes_no_data_instead_of_leaving_the_run_going(web, db, gw, tools, monkeypatch):
+    sign_in(web)
+    save_site(web)
+    real = svc.store
+    calls = []
+
+    def flaky(db_, client_id, slot, plan):
+        calls.append(plan["status"])
+        if len(calls) == 1:
+            raise RuntimeError("база отклонила запись")
+        return real(db_, client_id, slot, plan)
+
+    monkeypatch.setattr(svc, "store", flaky)
+    assert run(web).status_code == 202
+    body = web.get("/api/site/plan").json()
+    assert body["running"] is False and body["plan"]["status"] == "no_data" and "сохранить" in body["plan"]["reason"]
 
 
 def test_unavailable_or_bot_wall_site_is_no_data(web, db, gw, tools):

@@ -3,6 +3,8 @@
 У каждой проверки три случая: ошибка есть, ошибки нет, данных нет (недоступно или обход неполный). Сети нет: сайт
 подменен словарем адрес -> ответ, обход идет через настоящий audit_crawl с подставным fetch.
 """
+import json
+
 from echo_api import audit_crawl as ac
 from echo_api import site_plan as sp
 from echo_api.site_probe import ProbeError, Response
@@ -279,6 +281,16 @@ def test_lang_jsonld_and_organization_recommendation():
     assert rec["kind"] == "recommendation" and rec["priority"] == "low"
     ok, _ = plan_of(good_site())
     assert "structured_org" not in ids(ok) and cover(ok)["structured_org"]["status"] == "ok"
+
+
+def test_nul_and_lone_surrogates_from_the_site_never_reach_the_plan():
+    """JSON-LD с символом NUL (приемка «сломай», B2): JSONB такой текст отклоняет, поэтому план его не содержит."""
+    ld = '{"@type":"X\\u0000Y\\ud800Z"}'
+    site = good_site(**{HOME: (200, html(links=["/a", "/b"], ld=ld, canonical=HOME))})
+    plan, _ = plan_of(site)
+    text = json.dumps(plan, ensure_ascii=True)
+    assert "\\u0000" not in text and "\\ud800" not in text
+    assert "XYZ" in json.dumps(plan, ensure_ascii=False)
 
 
 def test_host_and_slash_duplicates():

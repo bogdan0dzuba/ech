@@ -120,7 +120,7 @@ export function GoogleCard() {
         <>
           <GrantList conn={g} offers={offers} />
           <p className="small muted">
-            Сайт Search Console: {site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : "не выбран"}. Ресурс GA4: {site?.ga4_property_id ?? "не выбран"}. Обновлено: {fmtDate(g?.updated_at)}.
+            Сайт Search Console: {site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : "не выбран"}. Ресурс GA4: {site?.ga4_property_id ? `№${site.ga4_property_id}` : "не выбран"}. Обновлено: {fmtDate(g?.updated_at)}.
           </p>
         </>
       )}
@@ -534,6 +534,7 @@ export function GoogleStep({
             onPick={setGaPick}
             render={(x) => <Ga4Row p={x} />}
             saved={savedGa}
+            savedLabel={(v) => `№${v}`}
             onClear={() => void clearSaved("ga4")}
             clearing={clearing === "ga4"}
           />

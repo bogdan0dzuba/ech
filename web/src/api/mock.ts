@@ -43,7 +43,11 @@ import {
   type Brief,
   type BriefData,
   type BriefField,
+  type BriefExportItem,
+  type BriefExports,
   type BriefPublic,
+  type BriefRecipient,
+  BRIEF_RECIPIENTS,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -87,8 +91,8 @@ let pausedAt: PublishingState["paused"] = null;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец" },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -230,6 +234,14 @@ const DEMO_SECTIONS: [BriefField, string][] = [
 let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
   approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
 };
+const DEMO_RECIPIENTS: BriefExports["recipients"] = [
+  { id: "ech-content", label: "закрытый репозиторий содержимого клиентов ech-content (GitHub)" },
+  { id: "ech", label: "публичный репозиторий ech (GitHub), только собственный клиент Echo AI" },
+];
+let demoExports: BriefExportItem[] = [];
+function demoExportsView(): BriefExports {
+  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+}
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
   for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
@@ -238,7 +250,7 @@ function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
 }
 
 function articles(): ArticleDetail[] {
@@ -1314,12 +1326,34 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
-    async exportClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+    async exportClientBriefPublic(_id: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic> {
       needSuper();
       await delay(120);
+      if (!BRIEF_RECIPIENTS.includes(recipient)) throw new ApiRequestError("bad_recipient", 422);
+      if (recipient === "ech") throw new ApiRequestError("recipient_not_allowed", 409);
       if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
-      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: new Date().toISOString() };
+      const at = new Date().toISOString();
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async getClientBriefExports(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async getBriefExportsByRef(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async markBriefCopyDeleted(exportId: string): Promise<BriefExports> {
+      needSuper();
+      await delay(80);
+      const e = demoExports.find((x) => x.id === exportId);
+      if (!e) throw new ApiRequestError("not_found", 404);
+      if (e.copy_deleted_at) throw new ApiRequestError("copy_already_deleted", 409);
+      const at = new Date().toISOString();
+      demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
+      return demoExportsView();
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

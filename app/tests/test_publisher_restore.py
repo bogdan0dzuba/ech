@@ -514,10 +514,11 @@ def test_a4_downgrade_refused_while_hold_or_marks(db):
     alembic = [os.path.join(os.path.dirname(sys.executable), "alembic")]
     if not os.path.exists(alembic[0]):
         alembic = [sys.executable, "-m", "alembic"]
+    head = db.execute(text("SELECT version_num FROM alembic_version")).scalar()  # 0033 или более поздняя голова
     try:
         r = subprocess.run([*alembic, "downgrade", "0032"], cwd=app_dir, capture_output=True, text=True)
         assert r.returncode != 0 and "0033" in (r.stderr + r.stdout)
-        assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0033"
+        assert db.execute(text("SELECT version_num FROM alembic_version")).scalar() == head  # откат целиком отменен
         assert guard(db).hold_since is not None
     finally:
         subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)

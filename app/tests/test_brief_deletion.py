@@ -5,7 +5,7 @@
 """
 from helpers import sign_in  # noqa: F401  (фикстуры web, gw, db берутся из conftest)
 from sqlalchemy import select
-from test_brief_public import FULL, H, admin_and_client, put, url
+from test_brief_public import FULL, H, admin_and_client, exp, put, url
 
 from echo_api.models import AuditLog, Brief, DeletionRequest
 
@@ -26,7 +26,7 @@ def request_id(admin):
 
 def assert_closed(admin, cid, sha):
     for action in ("/approve", "/export"):
-        r = admin.post(url(cid, action), json={"sha": sha}, headers=H)
+        r = admin.post(url(cid, action), json=exp(sha), headers=H)
         assert r.status_code == 409 and r.json() == {"error": "deletion_pending"}
 
 
@@ -36,7 +36,7 @@ def test_flag_off_without_request_and_flow_works(web, db, gw, monkeypatch):
     assert admin.get(url(cid)).json()["deletion_pending"] is False
     assert petr.get("/api/brief/public").json()["deletion_pending"] is False
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
-    assert admin.post(url(cid, "/export"), json={"sha": sha}, headers=H).status_code == 200
+    assert admin.post(url(cid, "/export"), json=exp(sha), headers=H).status_code == 200
 
 
 def test_new_request_closes_approve_and_export_but_not_reading(web, db, gw, monkeypatch):
@@ -59,7 +59,7 @@ def test_export_closed_even_if_approved_before_request(web, db, gw, monkeypatch)
     sha = ready(admin, petr, cid)
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
     assert petr.post(DEL, json={"confirm": "удалить"}, headers=H).status_code == 201
-    r = admin.post(url(cid, "/export"), json={"sha": sha}, headers=H)
+    r = admin.post(url(cid, "/export"), json=exp(sha), headers=H)
     assert r.status_code == 409 and r.json() == {"error": "deletion_pending"} and "text" not in r.json()
     assert db.get(Brief, cid).exported_at is None
     assert admin.get(url(cid)).json()["exported_at"] is None
@@ -84,7 +84,7 @@ def test_declined_request_reopens(web, db, gw, monkeypatch):
     assert r.status_code == 200
     assert admin.get(url(cid)).json()["deletion_pending"] is False
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
-    assert admin.post(url(cid, "/export"), json={"sha": sha}, headers=H).status_code == 200
+    assert admin.post(url(cid, "/export"), json=exp(sha), headers=H).status_code == 200
 
 
 def test_withdrawn_request_reopens(web, db, gw, monkeypatch):
@@ -96,7 +96,7 @@ def test_withdrawn_request_reopens(web, db, gw, monkeypatch):
     assert db.scalars(select(DeletionRequest.status)).all() == ["withdrawn"]
     assert admin.get(url(cid)).json()["deletion_pending"] is False
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
-    assert admin.post(url(cid, "/export"), json={"sha": sha}, headers=H).status_code == 200
+    assert admin.post(url(cid, "/export"), json=exp(sha), headers=H).status_code == 200
 
 
 def test_done_request_keeps_it_closed(web, db, gw, monkeypatch):
@@ -150,7 +150,7 @@ def test_request_submitted_during_export_waits_for_it(web, db, gw, monkeypatch):
 
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200
     monkeypatch.setattr(brief_svc, "_check_ready", hook)
-    r = admin.post(url(cid, "/export"), json={"sha": sha}, headers=H)
+    r = admin.post(url(cid, "/export"), json=exp(sha), headers=H)
     seen["thread"].join(10)
     assert r.status_code == 200
     assert seen["finished_during_export"] is False and seen["status"] == 201

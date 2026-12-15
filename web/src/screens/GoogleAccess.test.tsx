@@ -170,7 +170,8 @@ describe("выбор подходящего заранее", () => {
   it("сохраненный выбор, если он есть в списке; одно подходящее; иначе пусто", () => {
     const items = [{ k: "a", s: true }, { k: "b", s: true }, { k: "c", s: false }];
     expect(initialPick(items, "c", (x) => x.k, () => true, (x) => x.s)).toBe("c");
-    expect(initialPick(items, "zzz", (x) => x.k, () => true, (x) => x.s)).toBeNull(); // два подходящих: не угадываем
+    expect(initialPick(items, null, (x) => x.k, () => true, (x) => x.s)).toBeNull(); // два подходящих: не угадываем
+    expect(initialPick(items, "zzz", (x) => x.k, () => true, (x) => x.s)).toBe("zzz"); // сохраненного нет в списке: не снимаем молча
     expect(initialPick([items[0], items[2]], null, id, () => true, (x) => x.s)).toBe("a");
     expect(initialPick([items[0]], null, id, () => false, (x) => x.s)).toBeNull(); // неподтвержденный не выбираем
   });
@@ -281,6 +282,15 @@ describe("шаг мастера «Google»", () => {
     const me = withConn({}, { site: { ...site, gsc_site_url: "https://gone.example/" } });
     await show(step(), me);
     await screen.findByText(/на этом доступе Google такого нет/);
+  });
+
+  it("сохраненного сайта нет в списке: «Дальше» его не стирает, снять можно только явно", async () => {
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://gone.example/" } });
+    const api = await show(step(), me);
+    await screen.findByText(/на этом доступе Google такого нет/);
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(api.saveGoogleSite).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
   });
 
   it("422 host_mismatch при сохранении: понятный текст, дальше не идем", async () => {

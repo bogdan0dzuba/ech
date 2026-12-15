@@ -17,6 +17,12 @@ function useGoogleConnect() {
   const api = useApi();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Назад из Google браузер может вернуть страницу из кэша: кнопка не должна остаться заблокированной.
+  useEffect(() => {
+    const back = (e: PageTransitionEvent) => e.persisted && setBusy(false);
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, []);
   async function start() {
     setBusy(true);
     setError(null);
@@ -66,10 +72,11 @@ export function GoogleCard() {
     setError(null);
     try {
       const r = await api.revokeGoogle();
-      await refresh();
+      // Токены уже стерты: итог показываем сразу, даже если перечитать состояние не получится.
       setConfirm(false);
       setUnconfirmed(!r.google_revoked);
       if (r.google_revoked) toast(GOOGLE_REVOKE_OK);
+      await refresh();
     } catch (e) {
       setError(googleErrorText(e));
     } finally {
@@ -165,9 +172,12 @@ function useGoogleDiscover(enabled: boolean) {
   return { state, retry: run };
 }
 
-/** Что выбрано заранее: уже сохраненное, если оно есть в списке, иначе подходящее к сайту (одно), иначе ничего. */
+/**
+ * Что выбрано заранее: уже сохраненное (даже если его нет в списке нового доступа: молча его не снимаем, радио при этом
+ * ничем не отмечено, а снять можно явно), иначе подходящее к сайту (одно), иначе ничего.
+ */
 export function initialPick<T>(items: T[], saved: string | null, id: (x: T) => string, eligible: (x: T) => boolean, suggested: (x: T) => boolean): string | null {
-  if (saved && items.some((x) => id(x) === saved)) return saved;
+  if (saved) return saved;
   const s = items.filter((x) => eligible(x) && suggested(x));
   return s.length === 1 ? id(s[0]) : null;
 }

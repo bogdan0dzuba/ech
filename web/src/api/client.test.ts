@@ -341,6 +341,11 @@ describe("Google: клиент API", () => {
       search_console: { status: "none", items: [] },
       analytics: { status: "error", error: "bad_response", items: [] },
     });
+    // записи пришли, но не разобраны: сбой ответа, не «нет ресурсов»; номер ресурса числом принимается
+    expect(normalizeGoogleDiscover({ search_console: { status: "ok", items: [{ nope: 1 }] }, analytics: { status: "ok", items: [{ property_id: 123456789, name: "A", account: "B", streams: [] }] } })).toMatchObject({
+      search_console: { status: "error", error: "bad_response" },
+      analytics: { status: "ok", items: [{ property_id: "123456789" }] },
+    });
     expect(normalizeGoogleDiscover({ search_console: null, analytics: { status: "ok", items: "x" } }).search_console).toMatchObject({ status: "error" });
   });
 

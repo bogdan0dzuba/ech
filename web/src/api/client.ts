@@ -174,6 +174,8 @@ function normalizeGoogleSource<T>(raw: unknown, item: (x: unknown) => T | null):
   if (r.status === "error") return { status: "error", error: typeof r.error === "string" && r.error !== "" ? r.error : "unavailable", items: [] };
   if ((r.status === "ok" || r.status === "none") && Array.isArray(r.items)) {
     const items = r.items.map(item).filter((x): x is T => x !== null);
+    // Пришли записи, но ни одну не разобрали: это сбой ответа, а не «ничего нет».
+    if (items.length === 0 && r.items.length > 0) return { status: "error", error: "bad_response", items: [] };
     return items.length > 0 ? { status: "ok", items } : { status: "none", items: [] };
   }
   return { status: "error", error: "bad_response", items: [] };
@@ -186,11 +188,13 @@ function gscSite(raw: unknown): GscSite | null {
 }
 function ga4Property(raw: unknown): Ga4Property | null {
   const r = asObj(raw);
-  if (typeof r.property_id !== "string" || r.property_id === "") return null;
+  // Номер ресурса GA4 в JSON бывает и числом.
+  const pid = typeof r.property_id === "number" && Number.isSafeInteger(r.property_id) ? String(r.property_id) : r.property_id;
+  if (typeof pid !== "string" || pid === "") return null;
   const streams = Array.isArray(r.streams)
     ? r.streams.map((x) => asObj(x)).map((x) => ({ measurement_id: strOrNull(x.measurement_id), uri: typeof x.uri === "string" ? x.uri : "" }))
     : null;
-  return { property_id: r.property_id, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), selected: optBool(r.selected) };
 }
 /** POST /api/connections/google/discover к типу экрана: каждый сервис отвечает отдельно, сбой одного не прячет другой. */
 export function normalizeGoogleDiscover(raw: unknown): GoogleDiscoverResponse {

@@ -5,17 +5,17 @@ import { errorText } from "../errors";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 
 const STATE_TEXT: Record<WebmasterState, { label: string; tone?: "ok" | "warn" | "crit" }> = {
-  not_started: { label: "Права не подтверждены", tone: "warn" },
+  not_started: { label: "Сайт еще не подтвержден в Вебмастере", tone: "warn" },
   checking: { label: "Яндекс проверяет", tone: "warn" },
-  verified: { label: "Права подтверждены", tone: "ok" },
+  verified: { label: "Сайт подтвержден", tone: "ok" },
   failed: { label: "Подтвердить не удалось", tone: "crit" },
   yandex_error: { label: "Яндекс ответил ошибкой", tone: "warn" },
 };
 
 const METHODS: { id: WebmasterMethod; label: string }[] = [
-  { id: "META_TAG", label: "Метатег в head главной" },
-  { id: "HTML_FILE", label: "HTML-файл в корне сайта" },
-  { id: "DNS", label: "TXT-запись в DNS" },
+  { id: "META_TAG", label: "Код в шапке главной страницы (метатег)" },
+  { id: "HTML_FILE", label: "Файл в корне сайта (HTML-файл)" },
+  { id: "DNS", label: "Запись у компании, где управляется домен" },
 ];
 
 function Code({ children }: { children: string }) {
@@ -49,10 +49,10 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
     return (
       <div className="stack small">
         <span>
-          Добавьте у регистратора: {i.DNS.where}, тип {i.DNS.record_type}, значение:
+          Добавьте там, где управляется ваш домен: {i.DNS.where}, тип записи {i.DNS.record_type}, значение:
         </span>
         <Code>{i.DNS.value}</Code>
-        <span className="muted">DNS обновляется до суток.</span>
+        <span className="muted">Изменения доходят до суток.</span>
       </div>
     );
   return null;

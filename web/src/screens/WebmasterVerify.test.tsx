@@ -35,12 +35,12 @@ describe("Подтверждение прав в Вебмастере", () => {
   it("выбор способа и запуск проверки; подтверждено: сообщает мастеру", async () => {
     const verify = vi.fn().mockResolvedValue({ ...added, state: "verified", instructions: null });
     const done = open({ webmasterStatus: vi.fn().mockResolvedValue(added), webmasterVerify: verify });
-    fireEvent.click(await screen.findByLabelText("TXT-запись в DNS"));
+    fireEvent.click(await screen.findByLabelText("Запись у компании, где управляется домен"));
     expect(screen.getByText("yandex-verification: U1")).toBeTruthy();
     fireEvent.click(screen.getByText("Я разместил, проверить"));
     await waitFor(() => expect(done).toHaveBeenCalled());
     expect(verify).toHaveBeenCalledWith("DNS");
-    expect(await screen.findByText("Права подтверждены")).toBeTruthy();
+    expect(await screen.findByText("Сайт подтвержден")).toBeTruthy();
   });
 
   it("отказ Яндекса показан словами, ошибка запроса понятным текстом", async () => {

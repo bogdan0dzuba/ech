@@ -55,8 +55,8 @@ describe("Блог на поддомене", () => {
   it("проверка DNS без данных: «нет данных», не «в порядке» и не «не найдено»", async () => {
     const check = vi.fn().mockResolvedValue({ ...saved, dns: { status: null, problems: [], checked_at: "2026-12-14T10:00:00+00:00" } });
     await open({ getBlog: vi.fn().mockResolvedValue(saved), checkBlog: check });
-    fireEvent.click(await screen.findByText("Проверить DNS"));
-    expect(await screen.findByText(/DNS не ответил на проверку/)).toBeTruthy();
+    fireEvent.click(await screen.findByText("Проверить запись"));
+    expect(await screen.findByText(/Проверка не получила ответа/)).toBeTruthy();
     expect(screen.queryByText("в порядке")).toBeNull();
     expect(screen.getAllByText("нет данных").length).toBeGreaterThan(0);
   });
@@ -65,15 +65,27 @@ describe("Блог на поддомене", () => {
     const bad: BlogView = { ...saved, dns: { status: "problem", problems: ["aaaa_present", "caa_blocks", "zzz"], checked_at: "2026-12-14T10:00:00+00:00" } };
     const check = vi.fn().mockRejectedValueOnce(new ApiRequestError("rate_limited", 429)).mockResolvedValueOnce({ ...bad, state: "ready", ownership: { verified: true, verified_at: "2026-12-14T10:00:00+00:00" } });
     await open({ getBlog: vi.fn().mockResolvedValue(bad), checkBlog: check });
-    expect(await screen.findByText(/запись AAAA/)).toBeTruthy();
-    expect(screen.getByText(/не разрешают выпуск сертификата/)).toBeTruthy();
+    expect(await screen.findByText(/для специалиста: запись AAAA/)).toBeTruthy();
+    expect(screen.getByText(/не разрешает выпуск защищенного соединения/)).toBeTruthy();
     expect(screen.getByText(/код: zzz/)).toBeTruthy();
-    expect(screen.getByText("запись TXT не найдена")).toBeTruthy();
-    fireEvent.click(screen.getByText("Проверить DNS"));
-    expect(await screen.findByText(/Проверку DNS уже запускали/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Проверить DNS"));
+    expect(screen.getByText("нужная запись не найдена")).toBeTruthy();
+    fireEvent.click(screen.getByText("Проверить запись"));
+    expect(await screen.findByText(/Проверку уже запускали/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Проверить запись"));
     expect(await screen.findByText("Домен подтвержден")).toBeTruthy();
     expect(screen.getByText(/выкладываем мы/)).toBeTruthy();
+  });
+
+  it("основной текст без технических слов: DNS, CAA, резолвер только в блоке «Подробнее для специалиста»", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValue(saved) });
+    expect(await screen.findByText("Что сделать, три шага")).toBeTruthy();
+    const details = document.querySelector("details");
+    expect(details?.textContent).toContain("Подробнее для специалиста");
+    // Все, что видно без раскрытия: карточка без блока специалиста и без самой таблицы записей (в ней значения копируются как есть).
+    const card = document.querySelector("section")!.cloneNode(true) as HTMLElement;
+    card.querySelector("details")?.remove();
+    card.querySelector("table")?.remove();
+    expect(card.textContent).not.toMatch(/DNS|TXT|CAA|CNAME|AAAA|резолвер|регистратор/i);
   });
 
   it("ошибка имени понятным текстом, настройки не теряются", async () => {
@@ -99,7 +111,7 @@ describe("Блог на поддомене", () => {
     await open({ getBlog: vi.fn().mockResolvedValue(saved) }, "member");
     expect(await screen.findByText(/меняет только владелец/)).toBeTruthy();
     expect(screen.queryByLabelText("Имя поддомена")).toBeNull();
-    expect((screen.getByText("Проверить DNS") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText("Проверить запись") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("нет ответа сервера: сообщение, а не пустая карточка", async () => {

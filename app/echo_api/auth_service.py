@@ -291,6 +291,7 @@ MERGE_RULES = {
     # уходит каскадом, но его выдача пишет audit_log (BLOCK), поэтому на деле такой клиент остается
     "connection": DROP,
     "site_probe": DROP,
+    "site_plan": DROP,  # последний план оптимизации сайта (решение 93): строится заново кнопкой
     "notify_link_code": DROP,
 }
 

@@ -13,6 +13,7 @@ import Login from "./screens/Login";
 import Notify from "./screens/Notify";
 import Settings from "./screens/Settings";
 import SiteHealth from "./screens/SiteHealth";
+import SitePlan from "./screens/SitePlan";
 import { LoadingBlock, ToastHost } from "./ui/kit";
 
 // Админка в отдельном чанке: клиент его не скачивает (грузится только после проверки роли).
@@ -33,6 +34,7 @@ export default function App() {
             <Route path="connect" element={<Connect />} />
             <Route path="brief" element={<Brief />} />
             <Route path="health" element={<SiteHealth />} />
+            <Route path="plan" element={<SitePlan />} />
             <Route path="notifications" element={<Notify />} />
             <Route path="guides/:id" element={<Guide />} />
             <Route path="settings" element={<Settings />} />

@@ -28,6 +28,13 @@ import {
   type HealthSource,
   type HealthStatus,
   type SiteHealth,
+  type SitePlanState,
+  type OptimizationPlan,
+  type PlanItem,
+  type PlanCoverage,
+  type PlanSource,
+  type PlanPriority,
+  type PlanRole,
   type AdminUser,
   type Api,
   type ArticleDecision,
@@ -816,6 +823,82 @@ export function normalizeSiteHealth(raw: unknown): SiteHealth {
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
 }
 
+const PLAN_PRIORITIES: PlanPriority[] = ["high", "medium", "low"];
+const PLAN_ROLES: PlanRole[] = ["client", "developer", "hosting"];
+const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+function planSource(raw: unknown): PlanSource | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  return { name: str(o.name), kind: str(o.kind), checked_at: strOrNull(o.checked_at) };
+}
+
+/**
+ * Ответ плана оптимизации. Битый пункт пропускается, остальные остаются; неизвестный приоритет = низкий, неизвестный
+ * статус проверки = «нет данных» (ничего не придумываем); число не число = 0 только у счетчиков пунктов.
+ */
+export function normalizeSitePlan(raw: unknown): SitePlanState {
+  const r = asObj(raw);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  let plan: OptimizationPlan | null = null;
+  if (isObj(r.plan)) {
+    const p = r.plan;
+    const crawl = isObj(p.crawl) ? p.crawl : {};
+    const totals = isObj(p.totals) ? p.totals : {};
+    const items: PlanItem[] = (Array.isArray(p.items) ? p.items : []).filter(isObj).map((o) => {
+      const adapter = isObj(o.adapter) ? o.adapter : {};
+      return {
+        id: str(o.id),
+        group: str(o.group),
+        kind: o.kind === "recommendation" ? "recommendation" : "problem",
+        priority: PLAN_PRIORITIES.includes(o.priority as PlanPriority) ? (o.priority as PlanPriority) : "low",
+        title: str(o.title),
+        what: str(o.what),
+        where: strings(o.where),
+        count: count(o.count),
+        of: count(o.of),
+        why: str(o.why),
+        fix: str(o.fix),
+        fix_by: strings(o.fix_by).filter((x): x is PlanRole => PLAN_ROLES.includes(x as PlanRole)),
+        adapter: { fits: adapter.fits === true, available: adapter.available === true, note: strOrNull(adapter.note) },
+        source: planSource(o.source) ?? { name: "нет данных", kind: "", checked_at: null },
+      };
+    });
+    const coverage: PlanCoverage[] = (Array.isArray(p.coverage) ? p.coverage : []).filter(isObj).map((o) => ({
+      id: str(o.id),
+      title: str(o.title),
+      group: str(o.group),
+      status: o.status === "ok" || o.status === "problem" ? o.status : "no_data",
+      reason: strOrNull(o.reason),
+      source: planSource(o.source),
+    }));
+    plan = {
+      status: p.status === "ok" ? "ok" : "no_data",
+      reason: strOrNull(p.reason),
+      site_url: strOrNull(p.site_url),
+      engine: str(p.engine),
+      checked_at: strOrNull(p.checked_at),
+      built_at: strOrNull(p.built_at),
+      crawl: { checked: count(crawl.checked), found: count(crawl.found), stop: strOrNull(crawl.stop), partial: crawl.partial === true, skipped_by_robots: count(crawl.skipped_by_robots) },
+      items,
+      coverage,
+      totals: { items: count(totals.items), high: count(totals.high), medium: count(totals.medium), low: count(totals.low), checks: count(totals.checks), ok: count(totals.ok), no_data: count(totals.no_data) },
+      groups: isObj(p.groups) ? Object.fromEntries(Object.entries(p.groups).filter((e): e is [string, string] => typeof e[1] === "string")) : {},
+      note: str(p.note),
+    };
+  }
+  return {
+    site: strOrNull(r.site),
+    running: r.running === true,
+    started_at: strOrNull(r.started_at),
+    finished_at: strOrNull(r.finished_at),
+    plan,
+    outdated: r.outdated === true,
+    retry_after: count(r.retry_after),
+  };
+}
+
 export function normalizeNotifyOverview(raw: unknown): NotifyOverview {
   const r = asObj(raw);
   const kinds = Array.isArray(r.kinds)
@@ -971,6 +1054,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
+    getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
+    runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

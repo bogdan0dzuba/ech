@@ -9,6 +9,11 @@
 - ограничение со стороны сайта (403, 429 или пять ошибок подряд) останавливает обход: проверено N страниц, остальное
   «нет данных», а не «в порядке».
 Сеть берется через fetch(url, limit): в тестах подставляется поддельная, в бою это site_probe.Fetcher.
+
+Режим detail=True (план оптимизации сайта клиента, Issue 364): в результат дополнительно попадают ссылки страниц на
+свой сайт, число переадресаций, адрес до переадресации, список адресов карты сайта и проверка вариантов адреса (www, слеш).
+Пределы, пауза, robots.txt и защита адресов те же, что в обычном обходе; лишних страниц режим не запрашивает, сверх
+обхода идет не больше MAX_VARIANT_REQUESTS запросов вариантов адреса.
 """
 import html.parser
 import json
@@ -34,6 +39,8 @@ BUDGET = 90.0  # весь обход, секунд; поверх срока пр
 MAX_SITEMAP_URLS = 1000
 MAX_LINKS_PER_PAGE = 300
 MAX_ERRORS_IN_ROW = 5
+MAX_VARIANT_REQUESTS = 4  # режим detail: запрос главной с другим www и до трех страниц со слешем и без
+MAX_DETAIL_LINKS = 300
 LIMIT_SITEMAP = 1024 * 1024
 _INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
 SKIP_EXT = frozenset(
@@ -269,6 +276,19 @@ def _ld_types(raws):
     return types, contacts
 
 
+def _ld_invalid(raws):
+    """Сколько блоков JSON-LD не разбираются как JSON. Блок, обрезанный по предельной длине, не считается: он мог быть исправным."""
+    bad = 0
+    for raw in raws:
+        if len(raw) >= 65536:
+            continue
+        try:
+            json.loads(raw)
+        except (ValueError, RecursionError):
+            bad += 1
+    return bad
+
+
 def parse_page(url, response):
     """Ответ -> словарь признаков страницы (без текста страницы: хранится только то, что нужно проверкам)."""
     text = response.text
@@ -288,15 +308,17 @@ def parse_page(url, response):
         "h1": len(parser.h1), "h1_text": parser.h1[0][:120] if parser.h1 else None, "h2": parser.h2,
         "canonical": parser.canonical, "noindex": "noindex" in robots_meta or "noindex" in x_robots,
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
-        "words": parser.words, "ld_types": types, "microdata": parser.microdata,
+        "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
+        "lang": (parser.lang or "").strip()[:35] or None,
         "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
     }
 
 
 # ---------------------------------------------------------------- адреса
 
-def normalize(base, href, hosts, home_host):
-    """Ссылка -> адрес страницы того же сайта или None. Хост приводится к хосту главной (www и без это один сайт)."""
+def normalize(base, href, hosts, home_host, allow_xml=False):
+    """Ссылка -> адрес страницы того же сайта или None. Хост приводится к хосту главной (www и без это один сайт).
+    allow_xml: адрес карты сайта (вложенная карта читается, хотя .xml для страниц пропускается)."""
     href = href.strip()
     if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
         return None
@@ -312,7 +334,7 @@ def normalize(base, href, hosts, home_host):
         return None
     path = parts.path or "/"
     ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
-    if ext in SKIP_EXT or path.count("/") > 7:
+    if (ext in SKIP_EXT and not (allow_xml and ext == "xml")) or path.count("/") > 7:
         return None
     query = [p for p in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if not TRACKING.match(p[0])]
     if len(query) > 2:
@@ -377,25 +399,34 @@ def iter_locs(text, limit):
         pos = max(pos, end)
 
 
-def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
-    """Адреса страниц из sitemap (и до двух вложенных карт). XML-парсера нет (защита от «миллиарда смехов»): линейный разбор тегов loc, iter_locs."""
+def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None):
+    """Адреса страниц из sitemap (и до двух вложенных карт). XML-парсера нет (защита от «миллиарда смехов»): линейный разбор тегов loc, iter_locs.
+    info (словарь, необязательно): info["complete"] = True, только если прочитаны все карты и все адреса помещены в список;
+    иначе список неполный и вывод «страницы нет в карте» по нему делать нельзя (план оптимизации, Issue 364)."""
     urls, queue, seen, have = [], [sitemap_url], 0, set()
+    complete = True
     while queue and seen < 3 and len(urls) < MAX_SITEMAP_URLS:
         address = queue.pop(0)
         seen += 1
         try:
             response = fetch(address, LIMIT_SITEMAP)
         except ProbeError:
+            complete = False
             continue
         if response.status != 200 or response.body[:2] == b"\x1f\x8b":
+            complete = False
             continue
         text = response.text
         locs = list(iter_locs(text, MAX_SITEMAP_URLS * 3))  # линейный разбор без регулярных выражений
         if _INDEX.search(text):
+            if len(locs) > 2:
+                complete = False  # вложенных карт больше двух: остальные не читаются
             for loc in locs[:2]:
-                n = normalize(address, loc, hosts, home_host)
+                n = normalize(address, loc, hosts, home_host, allow_xml=True)
                 if n:
                     queue.append(n)
+                else:
+                    complete = False
             continue
         for loc in locs:
             n = normalize(address, loc, hosts, home_host)
@@ -403,7 +434,12 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host):
                 have.add(n)
                 urls.append(n)
             if len(urls) >= MAX_SITEMAP_URLS:
+                complete = False
                 break
+    if queue:
+        complete = False  # карты остались непрочитанными (предел числа карт или адресов)
+    if info is not None:
+        info["complete"] = complete
     return urls
 
 
@@ -420,10 +456,11 @@ def _no_data(reason, stop=None):
 
 
 def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, progress=None, budget=BUDGET,
-          max_pages=MAX_PAGES):
+          max_pages=MAX_PAGES, detail=False):
     """Обойти до max_pages страниц. Не бросает исключений. Результат:
     {status: ok|no_data, reason, pages[], found (сколько страниц известно), stop (почему остановились или None), robots}.
-    progress(checked, total) вызывается по ходу (запись прогресса для опроса)."""
+    progress(checked, total) вызывается по ходу (запись прогресса для опроса).
+    detail=True: см. docstring модуля (ссылки страниц, переадресации, карта сайта, варианты адреса)."""
     if not isinstance(probe_result, dict) or probe_result.get("status") != "ok":
         return _no_data("главная сайта не открылась, страницы не проверялись")
     response = probe_result.get("response") or {}
@@ -440,14 +477,15 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
     scheme = (probe_result.get("final_url") or "https://").split("://")[0]
     home = "%s://%s/" % (scheme, home_host)
     try:
-        return _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages)
+        return _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages,
+                      detail)
     except ProbeError as error:
         return _no_data(error.message, "error")
     except Exception:  # noqa: BLE001 - последняя страховка: обход не роняет отчет
         return _no_data("внутренняя ошибка обхода", "internal")
 
 
-def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages):
+def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False):
     robots = {"status": "no_data"}
     rules = Rules("")
     unavailable = False
@@ -475,8 +513,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
 
     sitemap = probe_result.get("sitemap") if isinstance(probe_result.get("sitemap"), dict) else {}
     known = [home]
+    sitemap_list, sitemap_info = [], {}
     if sitemap.get("status") == "ok" and sitemap.get("exists") and sitemap.get("url"):
-        for u in _sitemap_urls(fetch, sitemap["url"], hosts, home_host):
+        sitemap_list = _sitemap_urls(fetch, sitemap["url"], hosts, home_host, sitemap_info)
+        for u in sitemap_list:
             if u not in known:
                 known.append(u)
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
@@ -526,14 +566,26 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             continue
         page = parse_page(response.url, response)
         links = page.pop("links")
+        targets = []
+        if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
+            seen_targets = set()
+            for href in links:
+                n = normalize(response.url, href, hosts, home_host)
+                if n and n not in seen_targets:
+                    seen_targets.add(n)
+                    targets.append(n)
+        if detail:
+            page["links"] = targets[:MAX_DETAIL_LINKS]
+            page["redirects"] = len(response.chain)
+            if response.url != url:
+                page["requested"] = url
         pages.append(page)
         if errors_in_row >= MAX_ERRORS_IN_ROW:
             stop = "errors"
             break
         if len(known) < max(MAX_SITEMAP_URLS, max_pages) and response.status < 400:
-            for href in links:
-                n = normalize(response.url, href, hosts, home_host)
-                if n and n not in queued:
+            for n in targets:
+                if n not in queued:
                     queued.add(n)
                     known.append(n)
         if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
@@ -541,9 +593,113 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     if stop is None and i < len(known) and len(pages) >= max_pages:
         stop = "cap"
     found = max(len(known) - skipped_robots, entries, len(pages))
+    variants = None
+    if detail and pages and stop in (None, "cap") and clock() - started < budget:
+        variants = _variants(fetch, pages, hosts, home_host, rules, pause, sleep)
     if progress is not None:
         progress(len(pages), min(found, max_pages) if stop in (None, "cap") else len(pages))
-    return {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
+    result = {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
                                                   else "страницы не открылись"),
-            "pages": pages, "found": found, "stop": stop, "robots": robots,
-            "skipped_by_robots": skipped_robots}
+              "pages": pages, "found": found, "stop": stop, "robots": robots,
+              "skipped_by_robots": skipped_robots}
+    if detail:
+        result["sitemap_urls"] = sitemap_list
+        result["sitemap_complete"] = bool(sitemap_info.get("complete")) and bool(sitemap_list)
+        result["variants"] = variants
+    return result
+
+
+def _host_of(url):
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _toggle_slash(url):
+    """Тот же адрес со слешем в конце и без него. None: у адреса есть запрос или это файл, вариант не строится."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.query or parts.path in ("", "/"):
+        return None
+    last = parts.path.rsplit("/", 1)[-1]
+    if "." in last:
+        return None
+    path = parts.path[:-1] if parts.path.endswith("/") else parts.path + "/"
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _same_page(a, b):
+    """Адреса одной страницы с точностью до схемы, www и слеша в конце."""
+    def key(u):
+        parts = urllib.parse.urlsplit(u)
+        host = (parts.hostname or "").lower()
+        return (host[4:] if host.startswith("www.") else host, parts.path.rstrip("/"), parts.query)
+    return key(a) == key(b)
+
+
+def _variants(fetch, pages, hosts, home_host, rules, pause, sleep):
+    """Дубли одной страницы под разными адресами (план оптимизации, Issue 364): главная с другим www и до трех внутренних
+    страниц со слешем в конце и без. Не больше MAX_VARIANT_REQUESTS запросов через тот же fetch (тот же сайт, та же пауза,
+    robots.txt соблюдается). Сбой запроса это «нет данных» по этой проверке, а не «дубля нет»."""
+    out = {"host": {"status": "no_data", "reason": "вариант адреса не проверялся"},
+           "slash": {"status": "no_data", "reason": "страниц для проверки нет", "checked": 0, "duplicates": []}}
+    sent = 0
+    home = pages[0]
+    scheme = (home.get("url") or "https://").split("://")[0]
+    alt_hosts = sorted(h for h in hosts if h != home_host)
+    if alt_hosts and isinstance(home.get("status"), int) and home["status"] < 400:
+        alt_url = "%s://%s/" % (scheme, alt_hosts[0])
+        sent += 1
+        try:
+            r = fetch(alt_url, PAGE_LIMIT)
+            final_host = _host_of(r.url)
+            if r.status >= 500 or r.status in (403, 429):
+                out["host"] = {"status": "no_data", "reason": "вариант адреса ответил кодом %d" % r.status}
+            elif r.status >= 400:
+                out["host"] = {"status": "ok", "duplicate": False, "alt_url": alt_url}  # вариант не открывается: дубля нет
+            elif final_host == home_host:
+                out["host"] = {"status": "ok", "duplicate": False, "alt_url": alt_url}
+            else:
+                canonical = parse_page(r.url, r)["canonical"] or ""
+                to_main = bool(canonical) and _host_of(urllib.parse.urljoin(r.url, canonical)) == home_host
+                out["host"] = {"status": "ok", "duplicate": not to_main, "alt_url": alt_url, "canonical_to_main": to_main}
+        except ProbeError as error:
+            out["host"] = {"status": "no_data", "reason": "вариант адреса не открылся (%s)" % error.code}
+    else:
+        out["host"] = {"status": "no_data", "reason": "главная не открылась или варианта адреса нет"}
+    candidates = []
+    for p in pages[1:]:
+        if len(candidates) >= MAX_VARIANT_REQUESTS - 1:
+            break
+        if not isinstance(p.get("status"), int) or p["status"] != 200 or p.get("noindex") or p.get("requested"):
+            continue
+        if _host_of(p["url"]) != home_host:
+            continue
+        alt = _toggle_slash(p["url"])
+        if alt and rules.allowed(_target(alt)):
+            candidates.append((p["url"], alt))
+    checked, duplicates = 0, []
+    for url, alt in candidates:
+        if sent >= MAX_VARIANT_REQUESTS:
+            break
+        sleep(pause)
+        sent += 1
+        try:
+            r = fetch(alt, PAGE_LIMIT)
+        except ProbeError:
+            continue
+        if r.status >= 500 or r.status in (403, 429):
+            continue
+        checked += 1
+        if r.status >= 400 or r.url != alt:
+            continue  # вариант не открывается или переадресует (на основную страницу): дубля нет
+        if r.status == 200:
+            canonical = parse_page(r.url, r)["canonical"] or ""
+            if canonical and _same_page(urllib.parse.urljoin(r.url, canonical), url):
+                continue  # вариант указывает основную страницу каноническим адресом
+            duplicates.append(url)
+    if checked:
+        out["slash"] = {"status": "ok", "checked": checked, "duplicates": duplicates}
+    elif candidates:
+        out["slash"] = {"status": "no_data", "reason": "варианты адресов не открылись", "checked": 0, "duplicates": []}
+    return out

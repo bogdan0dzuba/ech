@@ -1122,6 +1122,74 @@ export interface SiteHealth {
   sources: HealthSource[];
 }
 
+/**
+ * План оптимизации сайта (GET и POST /api/site/plan, Issue #364): что исправить, где, почему, насколько срочно и кто может.
+ * Сайт только читается. Нет данных = status no_data у проверки с причиной, не «в порядке» и не ноль.
+ */
+export type PlanPriority = "high" | "medium" | "low";
+export type PlanRole = "client" | "developer" | "hosting";
+export type PlanCheckStatus = "ok" | "problem" | "no_data";
+export interface PlanSource {
+  name: string;
+  /** crawl, probe или integration (Вебмастер, PageSpeed). */
+  kind: string;
+  /** Когда получены данные (ISO). null = дата неизвестна. */
+  checked_at: string | null;
+}
+export interface PlanItem {
+  id: string;
+  group: string;
+  /** problem: найдено на сайте; recommendation: совет, не ошибка. */
+  kind: "problem" | "recommendation";
+  priority: PlanPriority;
+  title: string;
+  what: string;
+  /** Адреса или строки «откуда → куда»; не больше 20, остальное считает count. */
+  where: string[];
+  count: number;
+  of: number;
+  why: string;
+  fix: string;
+  fix_by: PlanRole[];
+  /** fits: подходит под будущую безопасную правку (#365); available: правка уже включена (пока всегда false). */
+  adapter: { fits: boolean; available: boolean; note: string | null };
+  source: PlanSource;
+}
+export interface PlanCoverage {
+  id: string;
+  title: string;
+  group: string;
+  status: PlanCheckStatus;
+  reason: string | null;
+  source: PlanSource | null;
+}
+export interface OptimizationPlan {
+  status: "ok" | "no_data";
+  reason: string | null;
+  site_url: string | null;
+  engine: string;
+  checked_at: string | null;
+  built_at: string | null;
+  crawl: { checked: number; found: number; stop: string | null; partial: boolean; skipped_by_robots: number };
+  items: PlanItem[];
+  coverage: PlanCoverage[];
+  totals: { items: number; high: number; medium: number; low: number; checks: number; ok: number; no_data: number };
+  groups: Record<string, string>;
+  note: string;
+}
+export interface SitePlanState {
+  site: string | null;
+  /** Запуск идет сейчас: экран опрашивает сервер, пока не придет результат. */
+  running: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  plan: OptimizationPlan | null;
+  /** Адрес сайта сменился после запуска: план относится к прежнему адресу. */
+  outdated: boolean;
+  /** Через сколько секунд можно запустить заново (0 = можно). */
+  retry_after: number;
+}
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -1202,6 +1270,10 @@ export interface Api {
   getProbe(): Promise<SiteProbe | null>;
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
+  /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
+  getSitePlan(): Promise<SitePlanState>;
+  /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
+  runSitePlan(): Promise<SitePlanState>;
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;

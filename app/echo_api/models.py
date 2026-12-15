@@ -426,6 +426,23 @@ class SiteProbe(Base):
     running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
+class SitePlan(Base):
+    """Последний план оптимизации сайта клиента (Issue #364, решение 93): одна строка на клиента. Служит и лимитом
+    частоты (started_at, занимается до запроса к сайту), и хранилищем готового плана. Сайт только читается. В result
+    лежит план без текста страниц и без ответов сайта: пункты, покрытие проверок, итоги. Прежний result остается, пока
+    идет новый запуск; результат относится к адресу site_url, если адрес сайта сменился, он помечается устаревшим."""
+
+    __tablename__ = "site_plan"
+    __table_args__ = (Index("ix_site_plan_host", "host"),)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес, по которому идет или шел запуск
+    started_at: Mapped[datetime] = _ts(default=now)  # слот занят
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)  # когда закончился запуск, давший result
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+
+
 class SiteMetric(Base):
     """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
 

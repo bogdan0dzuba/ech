@@ -26,6 +26,10 @@ def probe_result(**over):
     return base
 
 
+NO_DOMAIN = {"provider": "no_data", "ns": [], "zone": None, "legacy": False, "reason": None,
+             "domain_connect": {"status": "no_data", "value": None}}
+
+
 class FakeProber:
     def __init__(self):
         self.result = probe_result()
@@ -75,6 +79,8 @@ def test_owner_probe_returns_short_view_and_stores_it(web, db, gw, prober):
         "counters": {"status": "found", "ids": ["114964106", "12345678"]},
         "ga4": {"status": "no_data", "ids": []},  # проба без блока GA4: нет данных, а не «нет»
         "verification": None,
+        "domain": NO_DOMAIN,  # проба без блока domain: нет данных, а не «нет»
+        "blog": {"status": "no_data", "url": None, "via": None},
     }
     assert prober.calls == ["https://example.ru"]  # проба получает уже проверенный адрес
     assert web.get("/api/site/probe").json() == r.json()
@@ -402,3 +408,53 @@ def test_ga4_and_verification_view():
     assert site_check.view_of(result, "u")["ga4"] == {"status": "not_in_html", "ids": []}
     result["ga4"] = {"status": "found", "ids": []}
     assert site_check.view_of(result, "u")["ga4"]["status"] == "no_data"
+
+
+def test_domain_and_blog_view():
+    """Issue #496: поля domain и blog проходят через белый список; нет поля (старая проба) = «нет данных»."""
+    result = probe_result()
+    view = site_check.view_of(result, "https://example.ru")
+    assert view["domain"] == NO_DOMAIN and view["blog"] == {"status": "no_data", "url": None, "via": None}
+    domain = {"provider": "beget", "ns": ["ns1.beget.com", "ns2.beget.com"], "zone": "example.ru", "legacy": False,
+              "reason": None, "domain_connect": {"status": "not_found", "value": None}}
+    blog = {"status": "found", "url": "https://example.ru/blog/", "via": "link", "reason": "лишнее", "secret": "x"}
+    view = site_check.view_of(dict(result, domain=domain, blog=blog), "https://example.ru")
+    assert view["domain"] == domain
+    assert view["blog"] == {"status": "found", "url": "https://example.ru/blog/", "via": "link"}
+
+
+def test_domain_and_blog_view_drops_hostile_values():
+    result = probe_result(
+        domain={"provider": "<b>", "ns": ["ns1.beget.com", "<script>"], "zone": "x y", "legacy": True,
+                "domain_connect": {"status": "found", "value": "javascript:alert(1)"}},
+        blog={"status": "found", "url": "javascript:alert(1)", "via": "evil"})
+    view = site_check.view_of(result, "u")
+    assert view["domain"]["provider"] == "no_data" and view["domain"]["ns"] == ["ns1.beget.com"]
+    assert view["domain"]["zone"] is None and view["domain"]["legacy"] is False
+    assert view["domain"]["domain_connect"] == {"status": "no_data", "value": None}
+    assert view["blog"] == {"status": "found", "url": None, "via": None}
+    assert site_check.view_of(probe_result(blog={"status": "weird"}), "u")["blog"]["status"] == "no_data"
+    # нет блога и поддомена: адреса быть не может
+    assert site_check.view_of(probe_result(blog={"status": "none", "url": "https://x.ru/"}), "u")["blog"] == {
+        "status": "none", "url": None, "via": None}
+
+
+def test_domain_survives_unavailable_site_but_blog_does_not():
+    domain = {"provider": "timeweb", "ns": ["ns1.timeweb.ru"], "zone": "example.ru", "legacy": False, "reason": None,
+              "domain_connect": {"status": "no_data", "value": None}}
+    view = site_check.view_of({"checked_at": CHECKED, "status": "unavailable", "reason": "Сайт недоступен",
+                               "domain": domain, "blog": {"status": "found", "url": "https://example.ru/blog/"}}, "u")
+    assert view["status"] == "no_data" and view["domain"] == domain
+    assert view["blog"] == {"status": "no_data", "url": None, "via": None}
+    assert site_check.view_of({"status": "unavailable"}, "u")["domain"] == NO_DOMAIN
+
+
+def test_run_probe_enables_discovery(monkeypatch):
+    seen = {}
+
+    def fake(url, **kw):
+        seen.update(kw)
+        return {}
+    monkeypatch.setattr(site_check.site_probe, "probe", fake)
+    site_check.run_probe("https://example.ru")
+    assert seen["discover"] is True and seen["dns_resolver"].servers

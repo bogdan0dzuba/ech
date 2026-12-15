@@ -263,6 +263,36 @@ export interface SiteProbe {
   ga4?: { status: ProbeCounters["status"]; ids: string[] };
   /** Метатеги подтверждения прав на главной. null: нет данных. Метатег не доказывает подтверждение у аккаунта. */
   verification?: { google: boolean | null; yandex: boolean | null } | null;
+  /** Домен клиента по DNS (Issue #496). Нет поля: проба до #496. */
+  domain?: ProbeDomain;
+  /** Есть ли у сайта блог (Issue #496). Нет поля: проба до #496. */
+  blog?: ProbeBlog;
+}
+
+/**
+ * provider: держатель серверов имен зоны домена; unknown: не определили (не ошибка), no_data: DNS не ответил или зона
+ * не найдена (reason). ns: имена серверов; legacy: старые серверы Selectel (отключаются 01.12.2026).
+ * domain_connect: запись _domainconnect у зоны; value: узел API провайдера, по нему мы не ходим.
+ */
+export interface ProbeDomain {
+  provider:
+    | "beget" | "timeweb" | "regru" | "regru_hosting" | "selectel" | "nic_ru" | "yandex360" | "cloudflare"
+    | "unknown" | "no_data";
+  ns: string[];
+  zone: string | null;
+  legacy: boolean;
+  reason: "dns_unavailable" | "zone_not_found" | "compound_zone" | null;
+  domain_connect: { status: "found" | "not_found" | "no_data"; value: string | null };
+}
+
+/**
+ * found: блог найден (via: link, sitemap, wp_json; url может быть null у WordPress без ссылки). subdomain_found:
+ * blog.<домен> разрешается в адрес (сайт по нему не открывался). none: проверено, признаков нет. no_data: не удалось проверить.
+ */
+export interface ProbeBlog {
+  status: "found" | "subdomain_found" | "none" | "no_data";
+  url: string | null;
+  via: "link" | "sitemap" | "wp_json" | "subdomain" | null;
 }
 
 /** Поля брифа по docs/ARCHITECTURE.md, «Бриф клиента». Сохранение частями. */

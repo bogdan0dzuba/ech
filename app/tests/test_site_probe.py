@@ -6,6 +6,9 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from test_domain_info import FakeDns, ns_records
+
+from echo_api import blog_dns as d
 from echo_api import site_probe as sp
 
 PUBLIC = '93.184.216.34'
@@ -678,6 +681,273 @@ class SsrfTests(ProbeCase):
     def test_idn_host_resolved_as_punycode(self):
         self.run_probe('http://сайт.рф/')
         self.assertEqual(self.resolved[0], 'xn--80aswg.xn--p1ai')
+
+
+PLAIN = '<html><head><title>Сайт</title></head><body>Главная</body></html>'
+SITEMAP_URLSET = '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">%s</urlset>'
+POSTS_JSON = (200, {'Content-Type': 'application/json'}, '[{"id":1,"title":{"rendered":"Привет"}}]')
+
+
+class BlogTests(ProbeCase):
+    """Блог и домен в пробе кабинета (Issue #496): подмененные ответы сайта и DNS, живых запросов нет."""
+
+    def setUp(self):
+        super().setUp()
+        self.dns = FakeDns({('site.test', 'NS'): ns_records('ns1.beget.com', 'ns2.beget.com')})
+
+    def discover(self, **kw):
+        kw.setdefault('discover', True)
+        kw.setdefault('dns_resolver', self.dns)
+        return self.run_probe(**kw)
+
+    def paths(self):
+        return [path for _host, path, *_ in self.site.requests]
+
+    def wp_posts_requests(self):
+        return [p for p in self.paths() if p.startswith('/wp-json/wp/v2/posts')]
+
+    def test_off_by_default_and_in_public_mode(self):
+        self.home(html(WP_HOME))
+        result = self.run_probe()
+        self.assertNotIn('domain', result)
+        self.assertNotIn('blog', result)
+        self.assertEqual(self.dns.calls, [])
+        self.assertEqual(self.wp_posts_requests(), [])
+        result = self.discover(same_site_only=True)  # открытая проба с лендинга: DNS и блог не трогаем
+        self.assertNotIn('domain', result)
+        self.assertNotIn('blog', result)
+        self.assertEqual(self.dns.calls, [])
+        self.assertEqual(self.wp_posts_requests(), [])
+
+    def test_domain_in_result(self):
+        self.home(html(PLAIN))
+        domain = self.discover()['domain']
+        self.assertEqual((domain['provider'], domain['zone']), ('beget', 'site.test'))
+        self.assertEqual(domain['ns'], ['ns1.beget.com', 'ns2.beget.com'])
+        self.assertEqual(domain['domain_connect']['status'], 'not_found')
+
+    def test_domain_survives_unavailable_site(self):
+        def resolver(host, port):
+            raise OSError('нет имени')
+        result = self.discover(resolver=resolver)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(result['domain']['provider'], 'beget')
+        self.assertNotIn('blog', result)
+
+    def test_dns_down_is_no_data_site_still_checked(self):
+        self.home(html(PLAIN))
+        result = self.discover(dns_resolver=FakeDns({('site.test', 'NS'): 'timeout'}))
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['domain']['provider'], 'no_data')
+        self.assertEqual(result['blog']['status'], 'no_data')  # поддомен проверить не удалось: не «нет блога»
+
+    def test_broken_dns_client_does_not_break_probe(self):
+        class Broken:
+            def lookup(self, name, rtype):
+                raise RuntimeError('boom')
+        self.home(html(PLAIN))
+        result = self.discover(dns_resolver=Broken())
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['domain']['provider'], 'no_data')
+
+    def test_blog_by_link_path_without_new_requests(self):
+        self.home(html('<body><a href="/o-nas/">О нас</a><a href="/blog/">Статьи</a></body>'))
+        result = self.discover()
+        self.assertEqual(result['blog'], {'status': 'found', 'url': 'http://site.test/blog/', 'via': 'link'})
+        self.assertEqual(self.wp_posts_requests(), [])
+
+    def test_blog_link_other_paths_and_segments(self):
+        for href, expected in (('/news/2026/x', 'http://site.test/news/'), ('http://site.test/stati/', 'http://site.test/stati/'),
+                               ('https://www.site.test/articles', 'https://www.site.test/articles/'),
+                               ('//blog.site.test/blog/', 'http://blog.site.test/blog/')):
+            self.home(html('<a href="%s">x</a>' % href))
+            self.assertEqual(self.discover()['blog']['url'], expected, href)
+
+    def test_blog_link_by_text(self):
+        self.home(html('<a href="/company/b">Блог</a>'))
+        self.assertEqual(self.discover()['blog']['url'], 'http://site.test/company/b')
+        self.home(html('<a href="/">Blog</a><a href="/x">Каталог</a>'))  # «Blog» на саму главную: не блог
+        self.assertNotEqual(self.discover()['blog']['status'], 'found')
+        self.home(html('<a href="https://blog.site.test/">Блог</a>'))
+        self.assertEqual(self.discover()['blog']['url'], 'https://blog.site.test/')
+
+    def test_blog_link_to_other_domain_is_ignored(self):
+        self.home(html('<a href="https://evil.example/blog/">Блог</a><a href="https://site.test.evil.example/blog/">x</a>'
+                       '<a href="https://evilsite.test/news/">x</a><a href="javascript:alert(1)">Блог</a>'
+                       '<a href="mailto:a@site.test">Блог</a>'))
+        result = self.discover()
+        self.assertNotEqual(result['blog']['status'], 'found')
+        self.assertEqual({h for h, *_ in self.site.requests}, {'site.test'})  # по чужим адресам не ходили
+
+    def test_blog_link_to_internal_address_is_not_opened(self):
+        """Ссылка на внутренний адрес со страницы сайта: не записывается и не открывается (защита от SSRF)."""
+        self.home(html('<a href="http://127.0.0.1/blog/">Блог</a><a href="http://169.254.169.254/news/">Новости</a>'
+                       '<a href="http://[::1]/blog/">x</a><a href="http://localhost/blog/">Блог</a>'
+                       '<a href="http://site.test:8080/blog/">x</a><a href="http://user:pw@site.test/blog/">x</a>'
+                       '<a href="http://intra.site.test/blog/">x</a>'))
+        resolved = []
+
+        def resolver(host, port):
+            resolved.append(host)
+            return ['10.0.0.5'] if host == 'intra.site.test' else [PUBLIC]
+        result = self.discover(resolver=resolver)
+        self.assertEqual(result['blog']['url'], 'http://intra.site.test/blog/')  # домен тот же: адрес записан как текст
+        self.assertNotIn('intra.site.test', resolved)  # но имя не разрешалось и сайт не запрашивался
+        for blocked in ('127.0.0.1', '169.254.169.254', '[::1]', 'localhost'):
+            self.assertNotIn(blocked, resolved)
+        self.assertEqual({h for h, *_ in self.site.requests}, {'site.test'})
+        self.assertEqual(result['blog']['via'], 'link')
+
+    def test_blog_sitemap_address_to_other_host_or_ip_is_ignored(self):
+        self.home(html(PLAIN))
+        locs = ''.join('<url><loc>%s</loc></url>' % u for u in (
+            'http://127.0.0.1/blog/a', 'http://169.254.169.254/news/', 'https://evil.example/blog/', 'ftp://site.test/blog/'))
+        self.site.routes[('site.test', '/sitemap.xml')] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % locs)
+        result = self.discover()
+        self.assertNotEqual(result['blog']['status'], 'found')
+        self.assertEqual({h for h, *_ in self.site.requests}, {'site.test'})
+
+    def test_blog_by_sitemap(self):
+        self.home(html(PLAIN))
+        locs = '<url><loc>https://site.test/</loc></url><url><loc>https://site.test/blog/post-1</loc></url>'
+        self.site.routes[('site.test', '/sitemap.xml')] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % locs)
+        result = self.discover()
+        self.assertEqual(result['blog'], {'status': 'found', 'url': 'https://site.test/blog/', 'via': 'sitemap'})
+
+    def test_blog_by_sitemap_cdata_and_prefixed_loc(self):
+        self.home(html(PLAIN))
+        body = '<urlset><url><ns:loc><![CDATA[https://site.test/news/a]]></ns:loc></url></urlset>'
+        self.site.routes[('site.test', '/sitemap.xml')] = (200, {'Content-Type': 'application/xml'}, body)
+        self.assertEqual(self.discover()['blog']['url'], 'https://site.test/news/')
+
+    def test_blog_by_wordpress_rest(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = POSTS_JSON
+        result = self.discover()
+        self.assertEqual(result['blog'], {'status': 'found', 'url': None, 'via': 'wp_json'})
+        self.assertEqual(self.wp_posts_requests(), ['/wp-json/wp/v2/posts?per_page=1'])
+
+    def test_wordpress_empty_list_is_still_a_list(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (200, {'Content-Type': 'application/json'}, '[]')
+        self.assertEqual(self.discover()['blog']['status'], 'found')
+
+    def test_wordpress_rest_not_a_list_is_not_blog(self):
+        self.home(html(WP_HOME))
+        for response in ((200, {'Content-Type': 'text/html'}, '<html>soft 404</html>'),
+                         (200, {'Content-Type': 'application/json'}, '{"code":"rest_no_route"}'),
+                         (404, {}, 'not found')):
+            self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = response
+            self.assertEqual(self.discover()['blog']['status'], 'none', response)
+
+    def test_wordpress_rest_closed_or_failing_is_no_data_not_none(self):
+        self.home(html(WP_HOME))
+        for response in ((401, {}, '{"code":"rest_forbidden"}'), (403, {}, 'forbidden'), (503, {}, 'busy')):
+            self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = response
+            self.assertEqual(self.discover()['blog']['status'], 'no_data', response)
+
+    def test_wordpress_rest_redirect_to_internal_address_is_blocked(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (
+            302, {'Location': 'http://169.254.169.254/latest/meta-data/'}, '')
+        resolved = []
+
+        def resolver(host, port):
+            resolved.append(host)
+            return [PUBLIC]
+        result = self.discover(resolver=resolver)
+        self.assertEqual(result['blog']['status'], 'no_data')
+        self.assertNotIn('169.254.169.254', resolved)
+        self.assertEqual({h for h, *_ in self.site.requests}, {'site.test'})
+
+    def test_wordpress_rest_redirect_to_hostname_with_internal_address_is_blocked(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (
+            302, {'Location': 'http://intra.example/wp-json/wp/v2/posts'}, '')
+
+        def resolver(host, port):
+            return ['10.1.2.3'] if host == 'intra.example' else [PUBLIC]
+        self.assertEqual(self.discover(resolver=resolver)['blog']['status'], 'no_data')
+        self.assertEqual({h for h, *_ in self.site.requests}, {'site.test'})
+
+    def test_wordpress_truncated_list_is_a_list(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (
+            200, {'Content-Type': 'application/json'}, '[{"content":"' + 'a' * (sp.LIMIT_JSON + 10) + '"}]')
+        self.assertEqual(self.discover()['blog']['status'], 'found')
+
+    def test_other_engines_do_not_get_wordpress_request(self):
+        self.home(html(TILDA_HOME))
+        result = self.discover()
+        self.assertEqual(result['engine']['value'], 'tilda')
+        self.assertEqual(self.wp_posts_requests(), [])
+
+    def test_at_most_one_new_request(self):
+        self.home(html(WP_HOME))
+        self.run_probe()
+        baseline = len(self.site.requests)
+        self.site.requests.clear()
+        self.discover()
+        self.assertEqual(len(self.site.requests) - baseline, 1)  # только /wp-json/wp/v2/posts
+
+    def test_subdomain_found_by_dns(self):
+        self.home(html(PLAIN))
+        self.dns.table[('blog.site.test', 'A')] = [d.Record('A', PUBLIC)]
+        result = self.discover()
+        self.assertEqual(result['blog'], {'status': 'subdomain_found', 'url': 'https://blog.site.test/', 'via': 'subdomain'})
+        self.assertNotIn('blog.site.test', [h for h, *_ in self.site.requests])  # сайт поддомена не открывали
+
+    def test_subdomain_wildcard_proves_nothing(self):
+        class Wild(FakeDns):
+            def lookup(self, name, rtype):
+                if rtype == 'A' and name.endswith('.site.test'):
+                    return {s: d.Answer(0, (d.Record('A', PUBLIC),)) for s in self.servers}
+                return super().lookup(name, rtype)
+        self.home(html(PLAIN))
+        result = self.discover(dns_resolver=Wild(self.dns.table))
+        self.assertEqual(result['blog']['status'], 'no_data')
+
+    def test_none_when_everything_checked_and_nothing_found(self):
+        self.home(html(PLAIN))
+        self.assertEqual(self.discover()['blog'], {'status': 'none', 'url': None, 'via': None})
+
+    def test_none_with_readable_sitemap_without_blog(self):
+        self.home(html(PLAIN))
+        self.site.routes[('site.test', '/sitemap.xml')] = (
+            200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % '<url><loc>https://site.test/contacts</loc></url>')
+        self.assertEqual(self.discover()['blog']['status'], 'none')
+
+    def test_unreadable_sitemap_or_page_is_no_data_not_none(self):
+        self.home(html(PLAIN))
+        self.site.routes[('site.test', '/sitemap.xml')] = (500, {}, 'oops')
+        self.assertEqual(self.discover()['blog']['status'], 'no_data')
+        self.site.routes[('site.test', '/sitemap.xml')] = (
+            200, {'Content-Type': 'application/xml'}, '<sitemapindex><sitemap><loc>https://site.test/s1.xml</loc></sitemap></sitemapindex>')
+        self.assertEqual(self.discover()['blog']['status'], 'no_data')  # индекс: адреса страниц не видели
+        self.site.routes.pop(('site.test', '/sitemap.xml'))
+        self.home(html('<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
+        self.assertEqual(self.discover()['blog']['status'], 'no_data')  # главная прочитана не полностью
+
+    def test_blog_found_in_truncated_page_is_still_found(self):
+        self.home(html('<a href="/blog/">Блог</a>' + '<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
+        self.assertEqual(self.discover()['blog']['status'], 'found')
+
+    def test_site_error_page_gives_blog_no_data(self):
+        self.site.routes[('site.test', '/')] = (503, {}, 'down')
+        result = self.discover()
+        self.assertEqual(result['status'], 'bad_response')
+        self.assertEqual(result['blog']['status'], 'no_data')
+        self.assertEqual(result['domain']['provider'], 'beget')
+        self.assertEqual(self.wp_posts_requests(), [])
+
+    def test_www_input_asks_dns_about_site_domain(self):
+        self.home(html(PLAIN), host='www.site.test')
+        self.discover(url='http://www.site.test/')
+        self.assertEqual(self.dns.calls[0], ('site.test', 'NS'))
+
+    def test_blog_link_text_is_cut_and_result_has_no_page_text(self):
+        self.home(html('<a href="/blog/">' + 'Секрет ' * 100 + '</a>'))
+        self.assertNotIn('Секрет', repr(self.discover()))
 
 
 if __name__ == '__main__':

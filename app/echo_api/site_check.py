@@ -12,7 +12,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import site_probe
+from echo_api import blog, blog_dns, domain_info, site_probe
 from echo_api.models import SiteProbe
 
 PROBE_INTERVAL = 30  # секунд: один запуск на клиента и один на домен (проба делает до ~48 запросов к сайту)
@@ -29,7 +29,9 @@ Prober = Callable[[str], dict]
 
 def run_probe(url: str) -> dict:
     """Боевой вызов пробы. В тестах подменяется зависимостью get_prober."""
-    return site_probe.probe(url)
+    # discover: поля domain и blog (Issue #496); клиент DNS берет резолверы из ECHO_DNS_RESOLVERS, как проверка блога
+    dns = blog_dns.Resolver(blog.resolvers(), timeout=domain_info.DNS_TIMEOUT)
+    return site_probe.probe(url, discover=True, dns_resolver=dns)
 
 
 def get_prober() -> Prober:
@@ -45,10 +47,12 @@ def release() -> None:
     _slots.release()
 
 
-def _no_data(url: str, checked_at, reason: str) -> dict:
+def _no_data(url: str, checked_at, reason: str, result: dict | None = None) -> dict:
+    """Домен от сайта не зависит (только DNS): при недоступном сайте поле domain остается, если проба его успела."""
     return {"url": url, "checked_at": checked_at, "status": "no_data", "reason": reason[:200], "engine": None,
             "counters": {"status": "no_data", "ids": []}, "ga4": {"status": "no_data", "ids": []},
-            "verification": None}
+            "verification": None, "domain": domain_info.clean_view((result or {}).get("domain")),
+            "blog": {"status": "no_data", "url": None, "via": None}}
 
 
 def view_of(result: dict, url: str) -> dict:
@@ -61,7 +65,7 @@ def view_of(result: dict, url: str) -> dict:
         nested = (result.get("metrika") or {}).get("reason") if isinstance(result.get("metrika"), dict) else None
         found = (result.get("reason"), nested)
         reason = next((r for r in found if isinstance(r, str) and r), "Сайт не удалось проверить")
-        return _no_data(url, checked_at, reason)
+        return _no_data(url, checked_at, reason, result)
     engine = (result.get("engine") or {}).get("value")
     counters = result.get("metrika") or {}
     status = counters.get("status")
@@ -81,6 +85,8 @@ def view_of(result: dict, url: str) -> dict:
         "counters": counters_view,
         "ga4": _ga4_view(result.get("ga4")),
         "verification": _verification_view(result.get("verification")),
+        "domain": domain_info.clean_view(result.get("domain")),
+        "blog": _blog_view(result.get("blog")),
     }
 
 
@@ -103,6 +109,27 @@ def _verification_view(found):
     # True: метатег есть; False: нет; None: нет данных (страница прочитана не полностью)
     return {key: (True if found.get(key) is True else None if found.get(key) is None else False)
             for key in ("google", "yandex")}
+
+
+BLOG_STATUSES = ("found", "subdomain_found", "none", "no_data")
+BLOG_VIA = ("link", "sitemap", "wp_json", "subdomain")
+
+
+def _blog_view(found) -> dict:
+    """Блог: {status, url, via}. Нет поля (проба старой версии или обнаружение выключено) или оно битое: no_data.
+    Адрес из чужой страницы показываем только http и https, без управляющих символов; по нему сервер не ходит."""
+    found = found if isinstance(found, dict) else {}
+    status = found.get("status")
+    if status not in BLOG_STATUSES:
+        return {"status": "no_data", "url": None, "via": None}
+    url = found.get("url")
+    if status in ("found", "subdomain_found") and isinstance(url, str) and len(url) <= 300 and url.isprintable():
+        scheme = url.split(":", 1)[0].lower()
+        url = url if scheme in ("http", "https") and "://" in url and "<" not in url and ">" not in url else None
+    else:
+        url = None
+    via = found.get("via") if status in ("found", "subdomain_found") and found.get("via") in BLOG_VIA else None
+    return {"status": status, "url": url, "via": via}
 
 
 class Claim:

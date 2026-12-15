@@ -542,6 +542,24 @@ class ExternalRepo(Base):
         self.assertEqual(rc, 1, out.getvalue())
         self.assertIn("title", out.getvalue())
 
+    def test_input_change_in_content_repo_rechecks_untouched_article(self):
+        # смена прайса в закрытом репозитории перепроверяет неизмененную статью (решение 116): пути от корня --repo
+        self.git("checkout", "-q", "main")
+        prices = self.r.write("prices-2026.md", "Прайс acme: аудит 9 000 руб.\n")
+        self.r.art("02-price.md", card(), GOOD_BODY + "\nАудит стоит 9 000 руб.\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "price base")
+        self.git("checkout", "-q", "-b", "pr3")
+        prices.write_text("Прайс acme: аудит 10 000 руб.\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "new price")
+        rc, out = self.cli("--base", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[price]", out)
+        self.assertIn("content/acme/2026-12/02-price.md", out)
+        self.assertIn("inputs-changed", out)
+        self.assertNotIn(str(self.repo), out)
+
 
 class InputChange(Base):
     """Смена входных данных клиента перепроверяет неизмененные статьи (Issue #376, аудит A-QA-01, решение 116)."""

@@ -6,14 +6,19 @@
 Копия базы без ключа бесполезна (клиенты подключают Яндекс заново), поэтому проверка восстановления на боевых данных
 должна расшифровать реальные значения (токены Яндекса, ключи ИИ, токен бота, контакты заявок аудита,
 пароли приложений WordPress) тем же ключом, что стоит на сервере.
+С параметром `--live` (`echo-ctl connections-check`, боевая база) дополнительно печатаются счетчики подключений
+по сервису и статусу и возраст последней проверки живости (`connection.checked_at`: продвигается только если работает
+суточный таймер echo-token-health); имена, адреса и идентификаторы клиентов не печатаются. Это доказательство того, что
+подключения клиентов сохранились после выката, перезапуска и смены ключа.
 Коды выхода: 0 все прочитано и данные были; 1 есть нечитаемые поля (ключ не тот); 2 ключа нет или он неверной формы
 (проверяется до чтения базы, пустая база не скрывает неверный ключ); 3 нет данных для проверки: в базе нет зашифрованных
 значений ИЛИ сама проверка не удалась (нет подключения, схема копии не совпадает с кодом релиза): печатается только имя
 класса ошибки. Сбой проверки не выдается за «нечитаемые поля»: это разные причины и разные действия.
 """
 import sys
+from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from echo_api import ai_keys, crypto, wp_credentials
 from echo_api.connections import PROVIDER, PROVIDERS
@@ -60,12 +65,54 @@ def check(db) -> dict:
     return {k: tuple(v) for k, v in out.items()}
 
 
+def _hours(ts, now: datetime) -> float:
+    ts = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    return max(0.0, (now - ts).total_seconds() / 3600)
+
+
+def live_summary(db, now: datetime | None = None) -> list[str]:
+    """Строки сводки живых подключений (только чтение): сервис, статусы, возраст последней проверки живости."""
+    now = now or datetime.now(timezone.utc)
+    counts: dict[str, dict[str, int]] = {}
+    grouped = (select(Connection.provider, Connection.status, func.count())
+               .group_by(Connection.provider, Connection.status))
+    for provider, status, n in db.execute(grouped):
+        counts.setdefault(provider, {})[status] = n
+    if not counts:
+        return ["подключений в базе нет"]
+    lines = []
+    for provider in sorted(counts):
+        st = ", ".join(f"{k}={v}" for k, v in sorted(counts[provider].items()))
+        newest, oldest, never = db.execute(
+            select(func.max(Connection.checked_at), func.min(Connection.checked_at),
+                   func.count().filter(Connection.checked_at.is_(None))).where(
+                Connection.provider == provider, Connection.status != "revoked")).one()
+        if newest is None:
+            age = "проверка живости: нет данных (таймер еще не отработал)"
+        else:
+            # MIN пропускает NULL: непроверенные считаем отдельно, иначе отчет выглядел бы исправным
+            age = (f"проверка живости: последняя {_hours(newest, now):.1f} ч назад"
+                   f", самая давняя {_hours(oldest, now):.1f} ч назад"
+                   + (f", ни разу не проверено: {never}" if never else ""))
+        lines.append(f"подключения {provider}: {st}; {age}")
+    return lines
+
+
 def main() -> int:
+    live = "--live" in sys.argv[1:]
     try:
         crypto._key()  # ключ проверяется ДО чтения базы: неверный ключ на пустой базе это 2, а не 3
         crypto._previous_key()
         with session_factory()() as db:
             res = check(db)
+            summary = []
+            if live:  # сводка справочная: ее сбой не должен прятать итог расшифровки
+                try:
+                    summary = live_summary(db)
+                except Exception as e:  # noqa: BLE001 - только имя класса, без текста
+                    db.rollback()
+                    db.execute(text("SET TRANSACTION READ ONLY"))
+                    summary = [f"сводка подключений: нет данных ({type(e).__name__})"]
             db.rollback()
     except crypto.KeyUnavailable as e:
         print(f"ключ: {e}")
@@ -73,6 +120,8 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - подключение, схема старее кода, нет модуля: только имя класса, без текста (в нем может быть адрес и пароль)
         print(f"ИТОГ: нет данных: проверка не выполнена ({type(e).__name__}), это не значит, что токены нечитаемы")
         return 3
+    for line in summary:
+        print(line)
     total = sum(c for c, _ in res.values())
     bad = sum(b for _, b in res.values())
     for kind, (c, b) in res.items():

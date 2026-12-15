@@ -421,5 +421,28 @@ chk '[[ $rc == 0 ]] && tail -1 /opt/echo/bin/deploy-switch | grep -q "# v-run"' 
 chk '[[ -f $ST/released ]] && (( $(stat -c %Z /opt/echo/bin/deploy-switch) >= $(<"$ST/released") ))' "замена произошла после снятия блокировки идущим switch"
 chk '[[ "$(cat "$ST/marker" 2>/dev/null)" == finished-old ]]' "идущий switch дочитал прежний файл (замена через rename, не поверх)"
 
+echo "== 19 (Issue #511). echo-token-health.timer: автоматика включает один раз; выключенный владельцем не трогает; откат возвращает отметку"
+TM=/var/lib/echo-sysupdate/token-health-enabled-once
+rm -f "$TM" "$ST/enabled_echo-token-health.timer" "$ST/active_echo-token-health.timer"
+bundle th1 a $((NOW+220)) 'echo "# v-th1" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && -f $ST/enabled_echo-token-health.timer && -f $ST/active_echo-token-health.timer && -s $TM ]] && grep -q "^enabled=.* by=sysupdate$" "$TM"' "первое автообновление включило таймер и записало отметку"
+rm -f "$ST/enabled_echo-token-health.timer" "$ST/active_echo-token-health.timer"   # владелец выключил
+bundle th2 b $((NOW+230)) 'echo "# v-th2" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && ! -e $ST/enabled_echo-token-health.timer && ! -e $ST/active_echo-token-health.timer && -s $TM ]]' "повтор не включает таймер, выключенный владельцем"
+rm -f "$TM" "$ST/enabled_echo-token-health.timer" "$ST/active_echo-token-health.timer"
+bundle th3 c $((NOW+240)) 'python3 - <<"PY"
+p = "ops/root-apply.sh"; s = open(p).read(); m = "systemctl is-active --quiet caddy.service || fail \"caddy не работает\""
+assert m in s; open(p, "w").write(s.replace(m, "fail \"сбой после включения таймера\"\n" + m, 1))
+PY'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && ! -e $TM && ! -e $ST/enabled_echo-token-health.timer ]]' "сбой после включения: откат вернул таймер выключенным и убрал отметку (следующий запуск включит снова)"
+bundle th4 d $((NOW+250)) 'echo "# v-th4" >> ops/echo-ctl'
+ctl sysupdate-apply
+chk '[[ $rc == 0 && -f $ST/enabled_echo-token-health.timer && -s $TM ]]' "после отката следующее автообновление включило таймер"
+rc=0; bash "$inst/ops/root-apply.sh" --dry-run > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 ]]' "ручной --dry-run проходит"
+
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

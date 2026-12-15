@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, set-public, migrate, start-api, api-stop, verify-api, import-content]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, connections-check, token-health-run, token-health-status, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, set-public, migrate, start-api, api-stop, verify-api, import-content]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -98,6 +98,11 @@ jobs:
             backup-token-check)
               [[ "$RESTORED_DB" =~ ^[a-z][a-z0-9_]{2,40}$ && "$RESTORED_DB" != echo && "$RESTORED_DB" != postgres && "$RESTORED_DB" != template* ]] || { echo "::error::restored_db: имя восстановленной базы (не echo)"; exit 1; }
               ssh $SSH_OPTS echo "$ctl backup-token-check $RESTORED_DB" ;;
+            # подключения клиентов на БОЕВОЙ базе (только чтение; код 0 токены читаются, 1 есть нечитаемые, 2 нет ключа, 3 нет данных): счетчики, без имен и значений
+            connections-check) ssh $SSH_OPTS echo "$ctl connections-check" ;;
+            # суточный сбор (Issue #511): разовый запуск таймерной службы сейчас и ее состояние с итогами прогонов (счетчики, без имен)
+            token-health-run)    ssh $SSH_OPTS echo "$ctl token-health-run" ;;
+            token-health-status) ssh $SSH_OPTS echo "$ctl token-health-status" ;;
             # проверка восстановления боевой копии на сервере (решение 75): enable создает ключ проверки и включает второго получателя age
             # (решает координатор, решение 98), disable уничтожает ключ; drill выполняет проверку сразу (по расписанию: backup-drill.yml)
             backup-drill)         ssh $SSH_OPTS echo "$ctl backup-drill" ;;

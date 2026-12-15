@@ -84,6 +84,8 @@ managed_list() {  # пути, которые обновление может м�
   find /opt/echo/bin /opt/echo/lib -xdev \( -type f -o -type l \) -print 2>/dev/null
   units_list | sed 's#^#/etc/systemd/system/#'
   [[ -f /etc/caddy/Caddyfile ]] && echo /etc/caddy/Caddyfile
+  # отметка однократного включения echo-token-health (Issue #511): откат запуска возвращает и ее, иначе выключенный откатом таймер остался бы выключенным навсегда
+  [[ -f $STATE_DIR/token-health-enabled-once ]] && echo "$STATE_DIR/token-health-enabled-once"
   return 0
 }
 invariant_hash() {  # обновление не должно трогать доступы: sudoers, SSH, пользователей, политику доверия

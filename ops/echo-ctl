@@ -17,6 +17,8 @@
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
+#   connections-check        то же для БОЕВОЙ базы плюс счетчики подключений по сервису и статусу и возраст последней проверки живости (только чтение, без значений и имен)
+#   token-health-run | token-health-status   суточный сбор (таймер echo-token-health, Issue #511): разовый запуск службы без ожидания и состояние (таймер, служба, итоги прогонов); включает таймер один раз root-apply.sh при автообновлении
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
 set +x
 set -Eeuo pipefail
@@ -426,6 +428,19 @@ blog_export() {  # blog_export: выгрузка блогов ВСЕХ клие�
   [[ "$line" == '{'*'}' ]] || die "blog-export: вывод не JSON-объект"
   printf '%s\n' "$line"
 }
+th_units_ok() {  # unit-файлы таймера и службы на месте, обычные файлы root (кладет root-apply.sh)
+  local f
+  for f in echo-token-health.timer echo-token-health.service; do
+    [[ -f /etc/systemd/system/$f && ! -L /etc/systemd/system/$f && $(stat -c '%u' "/etc/systemd/system/$f") == 0 ]] || return 1
+  done
+}
+th_status_line() {  # одна строка: включен, активен, последний и следующий запуск (без имен)
+  local e a last next
+  e=$(systemctl is-enabled echo-token-health.timer 2>&1 || true); a=$(systemctl is-active echo-token-health.timer 2>&1 || true)
+  last=$(systemctl show -p LastTriggerUSec --value echo-token-health.timer 2>/dev/null || true); next=$(systemctl show -p NextElapseUSecRealtime --value echo-token-health.timer 2>/dev/null || true)
+  [[ -n $last && $last != n/a && $last != 0 ]] || last="нет данных"; [[ -n $next && $next != n/a && $next != 0 ]] || next="нет данных"
+  printf 'enabled=%s active=%s last=%s next=%s' "$e" "$a" "$last" "$next"
+}
 
 cmd=${1:-}
 case "$cmd" in
@@ -653,13 +668,22 @@ case "$cmd" in
     { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ' "$out" || true; } | sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#'
     log "backup-drill: код выхода $rc (0 прошло, 4 не включено, 5 занято)"
     exit "$rc" ;;
-  backup-token-check)
-    [[ $# -eq 2 ]] || die "нужно имя восстановленной базы (echo-backup restore ... ИМЯ)"
-    rdb=$2; restored_db_name "$rdb"
+  backup-token-check|connections-check)
+    live=0; live_arg=""
+    if [[ $cmd == connections-check ]]; then
+      [[ $# -eq 1 ]] || die "лишние аргументы"
+      live=1; live_arg=--live; rdb=echo
+    else
+      [[ $# -eq 2 ]] || die "нужно имя восстановленной базы (echo-backup restore ... ИМЯ)"
+      rdb=$2; restored_db_name "$rdb"
+    fi
     sha=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)"); api=$(release_api "$sha"); vid=$(lock_id "$api")
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
-    [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] || die "базы $rdb нет (сначала echo-backup restore)"
-    url=$(db_url) || exit 1; url="${url%/echo}/$rdb"
+    url=$(db_url) || exit 1
+    if (( !live )); then
+      [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='$rdb'")" ]] || die "базы $rdb нет (сначала echo-backup restore)"
+      url="${url%/echo}/$rdb"
+    fi
     load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
     # Только чтение (транзакция READ ONLY в самом модуле), значения не печатаются. Вывод в файл: обрыв SSH не должен оборвать отчет.
     out=$(mktemp); trap 'rm -f -- "$out"' EXIT
@@ -668,9 +692,25 @@ case "$cmd" in
     # Ключ и пароль только в окружении процесса (export в подоболочке), не в аргументах: список процессов читают все пользователи.
     ( export DATABASE_URL="$url" PYTHONPATH="$api" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo
       for l in "${TENV[@]}"; do export "${l?}"; done
-      exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$api" "$VENVS/$vid/bin/python" -m echo_api.backup_check ) >"$out" 2>&1 || rc=$?
+      exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$api" "$VENVS/$vid/bin/python" -m echo_api.backup_check $live_arg ) >"$out" 2>&1 || rc=$?
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
-    log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
+    log "$cmd $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  # Суточный сбор (таймер echo-token-health, Issue #511): только эта единица, имя зашито; включает таймер root-apply.sh, не эта команда.
+  token-health-run)
+    # Разовый запуск службы сейчас (не ждать 06:30 по Москве). Служба идет до 30 минут: запуск без ожидания, итог смотреть token-health-status.
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    th_units_ok || die "unit-файлы echo-token-health не установлены или не принадлежат root"
+    [[ -f $FLAG ]] || die "API не запущен (нет флага запуска): служба сбора пропустит прогон"
+    systemctl start --no-block echo-token-health.service || die "не удалось запустить echo-token-health.service"
+    log "token-health-run: служба запущена, итог: token-health-status" ;;
+  token-health-status)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    th_units_ok || die "unit-файлы echo-token-health не установлены или не принадлежат root"
+    echo "timer: $(th_status_line)"
+    echo "service: $(systemctl show -p ActiveState -p SubState -p Result -p ExecMainStatus --value echo-token-health.service 2>&1 | tr '\n' ' ')"
+    # В журнале только строки итога (счетчики, без имен клиентов): их печатает token_health.main
+    echo "== последние итоги (journald)"
+    { journalctl -u echo-token-health.service -n 400 --no-pager -o cat 2>/dev/null || true; } | { grep -E '^(итог|ИТОГ)' || true; } | tail -n 8 ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | sync-env | publisher-init | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | connections-check | token-health-run | token-health-status | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

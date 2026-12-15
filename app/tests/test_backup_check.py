@@ -126,3 +126,68 @@ def test_unknown_provider_counts_unreadable(db, conn):
         res = backup_check.check(s)
         s.rollback()
     assert res["yandex"] == (3, 1)  # неизвестный релизу сервис не выдается за прочитанный
+
+
+# --- connections-check (боевая база, --live): сводка подключений, только чтение, без имен ---
+
+def test_live_summary_counts_and_check_age(db, conn):
+    from datetime import timedelta
+
+    lines = backup_check.live_summary(db)
+    assert len(lines) == 1 and "подключения yandex: active=1" in lines[0]
+    assert "нет данных" in lines[0]  # таймер еще не отработал: возраст проверки не выдумывается
+    conn.checked_at = now() - timedelta(hours=2)
+    db.commit()
+    line = backup_check.live_summary(db)[0]
+    assert "последняя 2.0 ч назад" in line and "самая давняя 2.0 ч назад" in line
+
+
+def test_live_summary_revoked_not_counted_in_age_and_empty_db(db, conn):
+    conn.status = "revoked"
+    conn.checked_at = now()
+    db.commit()
+    line = backup_check.live_summary(db)[0]
+    assert "revoked=1" in line and "нет данных" in line  # отозванное подключение возраст проверки не продлевает
+    db.execute(text("DELETE FROM connection"))
+    db.commit()
+    assert backup_check.live_summary(db) == ["подключений в базе нет"]
+
+
+def test_live_main_prints_summary_without_secrets(db, conn, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["backup_check", "--live"])
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0, out
+    assert "подключения yandex: active=1" in out and "yandex: проверено 2, нечитаемых 0" in out
+    assert SECRET_ACCESS not in out and SECRET_REFRESH not in out and str(conn.client_id) not in out
+
+
+def test_main_without_live_has_no_summary(db, conn, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["backup_check"])
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0 and "подключения yandex" not in out
+
+
+def test_live_summary_counts_never_checked(db, conn):
+    from datetime import timedelta
+
+    from notify_support import make_client
+
+    client2, user2 = make_client(db, "Второй", "petr")
+    conn.checked_at = now() - timedelta(hours=1)
+    other = connections.save_tokens(db, client2.id, user2.id, "uid-2",
+                                    y.Tokens("a", "r", 4102444800, " ".join(y.SCOPES)))
+    db.commit()
+    assert other.checked_at is None
+    line = backup_check.live_summary(db)[0]
+    assert "active=2" in line and "ни разу не проверено: 1" in line  # MIN пропускает NULL: не проверенное не прячется
+
+
+def test_live_summary_failure_keeps_decrypt_result(db, conn, monkeypatch, capsys):
+    def boom(_db, now=None):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(backup_check, "live_summary", boom)
+    monkeypatch.setattr("sys.argv", ["backup_check", "--live"])
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0 and "yandex: проверено 2, нечитаемых 0" in out
+    assert "сводка подключений: нет данных (RuntimeError)" in out and "secret detail" not in out

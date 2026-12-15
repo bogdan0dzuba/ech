@@ -17,6 +17,8 @@ Google (прочитано 14.12.2026) и НЕ проверены на живо�
 - app_unavailable: 403 из-за нашего приложения (API не включен в проекте Google Cloud и т. п.): сбой у нас,
   клиента переподключать не просим;
 - forbidden: прочий 403 (например, нет доступа к выбранному сайту или ресурсу);
+- проверка живости токена (check, token_health.py, Issue #334): запрос чтения по каждому выданному праву, итог ok,
+  token_rejected, app_unavailable или unavailable;
 - rate_limited (429), unavailable (сеть, 5xx, неожиданный ответ), bad_id (неверный идентификатор в запросе).
 """
 import http.client
@@ -27,11 +29,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from echo_api import google_oauth as go
 from echo_api.yandex_api import host_of
 
 GSC_SITES = "https://www.googleapis.com/webmasters/v3/sites"
 GSC_QUERY = "https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query"
 GA_ACCOUNTS = "https://analyticsadmin.googleapis.com/v1beta/accountSummaries"
+GA_PING = GA_ACCOUNTS + "?pageSize=1"  # проверка живости токена (token_health): одна запись списка
 GA_STREAMS = "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams"
 GA_REPORT = "https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport"
 MAX_ITEMS = 100
@@ -164,6 +168,35 @@ class GoogleApi:
 
     def _get(self, url, token):
         return self.request("GET", url, self._auth(token))
+
+    def check(self, token, scopes):
+        """Жив ли токен: самые дешевые запросы чтения ТОЛЬКО по фактически выданным правам (connection.scopes):
+        список сайтов Search Console при webmasters.readonly, accountSummaries?pageSize=1 при analytics.readonly.
+        Невыданный сервис (not_granted) не проверяется и ошибкой не считается. Ответы не разбираются и не отдаются.
+
+        Возвращает "ok" (хотя бы один выданный сервис ответил: токен жив, отказ второго сервиса не про токен: права
+        в строке устарели, политика аккаунта, квота), "token_rejected" (401), "scope_missing" (все выданные сервисы
+        отвечают «недостаточно прав»: доступ пуст; одно обновление и повтор покажут, так ли это), "app_unavailable"
+        (403: API выключен в нашем проекте), "unavailable" (сеть, 5xx, 429, прочий 403, нет выданных прав на данные)."""
+        granted = go.granted_set(scopes)
+        urls = [url for scope, url in ((go.GSC_SCOPE, GSC_SITES), (go.GA4_SCOPE, GA_PING)) if scope in granted]
+        if not urls:
+            return "unavailable"
+        codes = []
+        for url in urls:
+            try:
+                self._get(url, token)
+                codes.append("ok")
+            except ApiError as e:
+                codes.append(e.code)
+                if e.code == "token_rejected":
+                    break  # токен недействителен для всех сервисов: второй запрос не нужен
+        for worst in ("token_rejected", "app_unavailable"):
+            if worst in codes:
+                return worst
+        if "ok" in codes:
+            return "ok"  # токен жив: отказ второго сервиса (права, политика аккаунта, квота) не про живость токена
+        return "scope_missing" if all(c == "scope_missing" for c in codes) else "unavailable"
 
     def gsc_sites(self, token):
         """[{site_url, permission, verified}]: verified False у siteUnverifiedUser (права на сайт не подтверждены)."""

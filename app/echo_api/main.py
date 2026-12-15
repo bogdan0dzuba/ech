@@ -12,6 +12,7 @@ from echo_api import (
     admin_baseline_routes,
     admin_leads_routes,
     admin_routes,
+    admin_strategy_routes,
     api_routes,
     articles_routes,
     audit_cabinet_routes,
@@ -34,6 +35,7 @@ from echo_api import (
     site_edit_routes,
     site_health_routes,
     site_plan_routes,
+    strategy_routes,
     support_routes,
     team_routes,
     webmaster_routes,
@@ -119,6 +121,7 @@ app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
+app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
@@ -136,6 +139,7 @@ app.include_router(audit_routes.router)  # /public/audit без входа: ли
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
+app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов

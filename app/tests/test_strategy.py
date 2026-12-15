@@ -1,0 +1,603 @@
+"""Стратегия продвижения: правила без базы и сети (Issue #452, docs/STRATEGY.md).
+
+Проверяется: одна нормализация запроса со скриптом проверки статей; набор тем (спрос от модели запрещен, спрос только со
+снимком); нет данных у каждого источника показывается как «нет данных»; тема со своей страницей получает «обновление»,
+«нужна проверка» или отказ, а не новую статью; нет полного списка страниц: «нужна проверка»; дубли словоформ, городов и
+«цены»; отклонение клиента и потолок месяца; план не собирается по набору тем от прежней анкеты.
+"""
+import importlib.util
+import pathlib
+import sys
+import tomllib
+from datetime import date
+
+import pytest
+from test_site_plan import good_site, plan_of
+
+from echo_api import query_norm
+from echo_api import strategy as st
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BRIEF_SHA = "a" * 64
+SNAP = "clients/kotly/wordstat/2026-12-09.json@sha256:" + "b" * 64
+TODAY = date(2026, 12, 15)
+
+
+def load_check_articles():
+    spec = importlib.util.spec_from_file_location("check_articles_for_parity", ROOT / "scripts" / "check_articles.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses скрипта ищут свой модуль в sys.modules
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return mod
+
+
+QUERIES = [
+    "ремонт газового котла", "Ремонт газовых котлов в Москве", "сколько стоит ремонт котла", "котел не греет",
+    "котёл не греет воду", "как выбрать диван-кровать", "купить матрас недорого спб", "диваны с доставкой по Москве",
+    "чек-лист проверки котла", "цена установки бойлера", "что такое конденсационный котел", "",
+]
+
+
+def test_query_norm_matches_check_articles():
+    ca = load_check_articles()
+    cfg = ca.load_config()
+    # пока quality.toml не добавляет слов, обе стороны считают одинаково; добавленные слова надо внести и в сервер
+    assert cfg["query"].get("geo_extra", []) == [] and cfg["query"].get("commercial_extra", []) == []
+    assert ca.STOP_WORDS == query_norm.STOP_WORDS
+    assert ca.COMMERCIAL_WORDS == query_norm.COMMERCIAL_WORDS and ca.GEO_WORDS == query_norm.GEO_WORDS
+    assert tomllib.loads((ROOT / "content" / "quality.toml").read_text())["query"]["similarity_review"] == query_norm.SIMILARITY
+    for q in QUERIES:
+        assert ca.query_stemset(q, cfg) == query_norm.query_stemset(q), q
+    assert ca.INTENTS == set(st.INTENTS)
+
+
+def test_key_catches_word_forms_city_and_price():
+    assert query_norm.key("ремонт газового котла") == query_norm.key("Ремонт газовых котлов в Москве")
+    assert query_norm.key("сколько стоит ремонт котла") == query_norm.key("ремонт котлов")
+    assert query_norm.key("котёл не греет") == query_norm.key("котел не греет")
+    assert query_norm.key("и в на") == ""
+
+
+# ---------------------------------------------------------------- набор тем
+
+def topic(query, cluster="Котлы", intent="обучение", asset="чек-лист проверки котла", demand=None, **over):
+    t = {"cluster": cluster, "query": query, "intent": intent, "asset": asset, "reason": "частый вопрос"}
+    if demand is not None:
+        t["demand"] = demand
+    t.update(over)
+    return t
+
+
+def demand(count=1200, **over):
+    d = {"count": count, "month": "2026-11", "region": "Москва", "checked_at": "2026-12-09", "source": "wordstat",
+         "snapshot": SNAP}
+    d.update(over)
+    return d
+
+
+def body(*topics, source="manual", **over):
+    b = {"source": source, "generator": "сотрудник", "brief_sha": BRIEF_SHA, "topics": list(topics)}
+    b.update(over)
+    return b
+
+
+def code(b):
+    with pytest.raises(st.TopicSetError) as e:
+        st.validate_topic_set(b, today=TODAY)
+    return e.value.code, e.value.field
+
+
+def test_topic_set_validation():
+    ok = st.validate_topic_set(body(topic("ремонт котла", demand=demand())), today=TODAY)
+    assert ok["topics"][0]["demand"]["count"] == 1200 and ok["brief_sha"] == BRIEF_SHA
+    # спрос от модели не принимается: модель могла его выдумать (приемка схемы, Д3)
+    assert code(body(topic("ремонт котла", demand=demand()), source="model")) == ("demand_from_model", "demand")
+    assert st.validate_topic_set(body(topic("ремонт котла"), source="model"), today=TODAY)["topics"][0]["demand"] is None
+    assert code(body(topic("x", demand=demand(snapshot=None)))) == ("bad_demand", "demand.snapshot")
+    assert code(body(topic("x", demand=demand(snapshot="../etc@sha256:" + "b" * 64)))) == ("bad_demand", "demand.snapshot")
+    assert code(body(topic("x", demand=demand(count=True)))) == ("bad_demand", "demand.count")
+    assert code(body(topic("x", demand=demand(count=-1)))) == ("bad_demand", "demand.count")
+    assert code(body(topic("x", demand=demand(checked_at="2026-12-16")))) == ("bad_demand", "demand.checked_at")
+    assert code(body(topic("x", demand=demand(month="2026-12", checked_at="2026-11-30")))) == ("bad_demand", "demand.checked_at")
+    assert code(body(topic("x", demand=demand(source="model")))) == ("bad_demand", "demand.source")
+    assert code(body(topic("x", intent="informational"))) == ("bad_intent", "intent")
+    assert code(body(topic("x", extra=1)))[0] == "bad_topic"
+    assert code(body(topic("")))[0] == "required"
+    assert code(body(topic("я" * 201)))[0] == "too_long"
+    assert code(body(topic("x"), brief_sha="abc")) == ("bad_value", "brief_sha")
+    assert code(body(topic("x"), month_articles=5))[0] == "bad_body"  # объем задает карточка клиента, не генератор
+    assert code(body())[0] == "no_topics"
+    assert code(body(*[topic("тема %d" % i) for i in range(st.MAX_TOPICS + 1)]))[0] == "too_many"
+    clean = st.validate_topic_set(body(topic("ремонт‮ котла\x00")), today=TODAY)
+    assert clean["topics"][0]["query"] == "ремонт котла"
+
+
+# ---------------------------------------------------------------- сборка
+
+def site_plan_row():
+    """План оптимизации по сайту с тремя страницами: главная, «Диваны с доставкой по Москве», «Кровати и матрасы»."""
+    plan, _ = plan_of(good_site())
+    assert plan["status"] == "ok" and plan["pages"], plan.get("reason")
+    return {"plan": plan, "reason": None, "finished_at": "2026-12-15T10:00:00Z"}
+
+
+def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=None, brief_sha=BRIEF_SHA,
+          health=None):
+    ts = st.validate_topic_set(body(*topics), today=TODAY) if topics else None
+    if ts:
+        ts["imported_at"] = "2026-12-15T09:00:00Z"
+    return st.build(brief=brief if brief is not None else {"services": "Ремонт и обслуживание газовых котлов",
+                                                           "goal": "заявки на ремонт"},
+                    site_url="https://shop.ru", health=health,
+                    plan_row=site_plan_row() if plan_row == "default" else plan_row, topic_set=ts,
+                    articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha)
+
+
+def card(result, query):
+    return next(t for t in result["topics"] if t["query"] == query)
+
+
+def test_no_data_everywhere_is_no_data_not_zero():
+    r = build(plan_row={"plan": None, "reason": "plan_missing", "finished_at": None}, brief={})
+    assert all(g["value"] is None and g["reason"] == "в анкете не заполнено" for g in r["goals"].values())
+    states = {s["key"]: s for s in r["state"]}
+    assert set(states) == {"search", "goals", "indexing", "speed", "gsc", "ga4"}
+    for s in states.values():
+        assert s["status"] in ("no_data", "not_connected") and s["items"] == []
+    assert r["site_actions"] == {"status": "no_data", "reason": "plan_missing", "built_at": None, "totals": None, "items": []}
+    assert r["month_plan"] == {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": 5, "topics": []}
+    # тема без спроса: «спрос: нет данных», а не ноль
+    r = build(topic("ремонт котла"))
+    c = card(r, "ремонт котла")
+    assert c["demand"] is None and "спрос: нет данных" in c["reasons"]
+    assert "0" not in " ".join(c["reasons"])
+
+
+def test_health_numbers_pass_through_with_source_and_date():
+    health = {"sources": [{"key": "search", "title": "Показы и клики в Яндексе", "origin": "Яндекс Вебмастер",
+                           "status": "ok", "observed_at": "2026-12-14T00:00:00Z",
+                           "period": {"from": "2026-11-10", "to": "2026-12-10"},
+                           "items": [{"key": "clicks", "label": "Клики", "value": 40, "unit": "шт."}]}]}
+    s = {x["key"]: x for x in build(health=health)["state"]}
+    assert s["search"]["status"] == "ok" and s["search"]["origin"] == "Яндекс Вебмастер"
+    assert s["search"]["items"][0]["value"] == 40 and s["search"]["observed_at"]
+    assert s["goals"]["status"] == "no_data" and s["goals"]["reason"] == "health_unavailable"
+
+
+def test_own_page_means_update_check_or_refuse_never_new():
+    r = build(topic("диваны с доставкой", intent="покупка", asset="таблица сроков доставки"),
+              topic("кровати и матрасы в наличии", intent="обучение", asset="таблица"),
+              topic("ремонт котла", intent="обучение", asset="чек-лист"),
+              articles=[{"title": "Ремонт котла: чек-лист перед вызовом мастера", "url": "https://shop.ru/blog/remont"}])
+    c = card(r, "диваны с доставкой")
+    assert c["decision"] == "update" and c["nearest"]["url"] == "https://shop.ru/a"
+    c = card(r, "кровати и матрасы в наличии")  # информационная тема против страницы: намерение может отличаться
+    assert c["decision"] == "check" and c["nearest"]["kind"] == "page"
+    c = card(r, "ремонт котла")
+    assert c["decision"] == "update" and c["nearest"]["kind"] == "article"
+    assert all(t["decision"] != "new" for t in r["topics"])
+    assert card(build(topic("кровати и матрасы", intent="покупка", asset="")), "кровати и матрасы")["decision"] == "refuse"
+
+
+def test_without_full_page_list_new_topic_needs_check():
+    t = topic("установка бойлера", intent="покупка", asset="калькулятор объема")
+    assert card(build(t, plan_row={"plan": None, "reason": "plan_missing", "finished_at": None}),
+                "установка бойлера")["decision"] == "check"
+    row = site_plan_row()
+    row["plan"]["crawl"]["partial"] = True
+    c = card(build(t, plan_row=row), "установка бойлера")
+    assert c["decision"] == "check" and c["page_check"] == "partial"
+    row = site_plan_row()
+    row["plan"]["crawl"]["links_dropped"] = 5  # ссылки сверх предела списка не проверены
+    assert card(build(t, plan_row=row), "установка бойлера")["decision"] == "check"
+    for state in ("partial", None):  # карта прочитана не вся; план до правки без поля
+        row = site_plan_row()
+        row["plan"]["crawl"]["sitemap"] = state
+        assert card(build(t, plan_row=row), "установка бойлера")["decision"] == "check"
+    r = build(t)
+    assert card(r, "установка бойлера")["decision"] == "new" and r["month_plan"]["status"] == "ok"
+
+
+def test_duplicates_word_forms_city_price_keep_bigger_demand():
+    r = build(topic("ремонт газового котла", demand=demand(100)), topic("Ремонт газовых котлов в Москве", demand=demand(900)),
+              topic("сколько стоит ремонт газового котла"))
+    kept = card(r, "Ремонт газовых котлов в Москве")
+    assert kept["decision"] == "new"
+    for q in ("ремонт газового котла", "сколько стоит ремонт газового котла"):
+        c = card(r, q)
+        assert c["decision"] == "refuse" and "дубль" in c["decision_reason"]
+    assert r["month_plan"]["topics"] == [kept["key"]]
+
+
+def test_asset_test_refuses_topic_without_asset():
+    c = card(build(topic("установка бойлера", asset="")), "установка бойлера")
+    assert c["decision"] == "refuse" and "актив" in c["decision_reason"]
+
+
+def test_priority_reasons_and_plan_cap():
+    r = build(topic("установка бойлера", intent="покупка", asset="калькулятор", demand=demand(5000)),
+              topic("замена теплообменника котла", intent="обучение", asset="таблица"),
+              topic("промывка системы отопления", intent="навигация", asset="схема"), month=2)
+    hi = card(r, "установка бойлера")
+    assert hi["priority"] == "high" and any("Вордстат" in x and "2026-11" in x for x in hi["reasons"])
+    mid = card(r, "замена теплообменника котла")  # без спроса: намерение и связь с услугами анкеты (котлы)
+    assert mid["priority"] == "low" and "связана с услугами из анкеты" in mid["reasons"]
+    assert "_score" not in hi and all("_score" not in c for c in r["clusters"])  # балл клиенту не отдается
+    assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
+    assert r["month_plan"]["topics"][0] == hi["key"]
+    assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("потолок статей")
+
+
+def test_vetoed_topic_leaves_plan():
+    t1 = topic("установка бойлера", intent="покупка", asset="калькулятор")
+    t2 = topic("замена теплообменника котла", asset="таблица")
+    key = query_norm.key("установка бойлера")
+    r = build(t1, t2, vetoes={key: {"reason": "не делаем", "rejected_at": "2026-12-15T09:00:00Z"}})
+    assert card(r, "установка бойлера")["vetoed"]["reason"] == "не делаем"
+    assert key not in r["month_plan"]["topics"] and r["month_plan"]["topics"]
+
+
+def test_topic_set_from_old_brief_gives_no_plan():
+    r = build(topic("установка бойлера", asset="к"), brief_sha="c" * 64)
+    assert r["month_plan"]["status"] == "no_data" and "прежней версии анкеты" in r["month_plan"]["reason"]
+    assert r["topic_set"]["brief_match"] is False
+
+
+def test_plan_sha_follows_cards():
+    a = build(topic("установка бойлера", asset="калькулятор"))
+    b = build(topic("установка бойлера", asset="калькулятор объема"))
+    assert st.plan_sha(a) != st.plan_sha(b)
+    assert st.plan_sha(a) == st.plan_sha(build(topic("установка бойлера", asset="калькулятор")))
+    assert st.plan_sha(a) != st.plan_sha(build(topic("установка бойлера", asset="калькулятор"), brief_sha="d" * 64))
+
+
+def test_site_plan_keeps_page_index_only_for_crawled_pages():
+    plan, _ = plan_of(good_site())
+    urls = {p["url"] for p in plan["pages"]}
+    assert "https://shop.ru/a" in urls and all(set(p) == {"url", "title", "h1"} for p in plan["pages"])
+
+
+def test_close_queries_go_to_human_like_article_ci():
+    r = build(topic("установка бойлера косвенного нагрева", asset="схема", demand=demand(500)),
+              topic("установка бойлера косвенного нагрева своими руками", asset="чек-лист"))
+    assert card(r, "установка бойлера косвенного нагрева")["decision"] == "new"
+    c = card(r, "установка бойлера косвенного нагрева своими руками")
+    assert c["decision"] == "check" and "похожа на тему" in c["decision_reason"]
+    assert len(r["month_plan"]["topics"]) == 1
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465
+
+def _one(query, plan, intent="покупка", articles=()):
+    ts = {"source": "manual", "generator": "", "brief_sha": "a" * 64, "imported_at": None,
+          "topics": [{"cluster": "К", "query": query, "intent": intent, "asset": "таблица", "reason": "", "demand": None}]}
+    res = st.build(brief={}, site_url="https://shop.ru", health=None, plan_row={"plan": plan}, topic_set=ts,
+                   articles=list(articles), vetoes={}, month_articles=3, brief_sha="a" * 64)
+    return res["topics"][0], res
+
+
+@pytest.mark.parametrize("code", [503, 429, 403])
+def test_unreadable_page_makes_index_partial(code):
+    """B2: страница, ответившая обходчику ошибкой (не 404/410), могла быть своей: не «новая», а «нужна проверка»."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/b": (code, "")}))
+    assert plan["crawl"]["unreadable"] == 1 and "https://shop.ru/b" not in [p["url"] for p in plan["pages"]]
+    card, res = _one("кровати и матрасы в наличии", plan)
+    assert res["pages"]["status"] == "partial" and card["decision"] == "check"
+
+
+def test_missing_page_keeps_index_complete():
+    """404 значит «страницы нет»: индекс полный, тема может стать новой."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/b": (404, "")}))
+    assert plan["crawl"]["unreadable"] == 0
+    card, res = _one("кровати и матрасы в наличии", plan)
+    assert res["pages"]["status"] == "ok" and card["decision"] == "new"
+
+
+def test_plan_without_unreadable_field_is_partial():
+    plan, _ = plan_of(good_site())
+    del plan["crawl"]["unreadable"]
+    card, res = _one("кухонный уголок", plan)
+    assert res["pages"]["status"] == "partial" and card["decision"] == "check"
+
+
+def test_noindex_page_not_in_index():
+    """M28: закрытая от индексации страница не попадает в индекс своих страниц."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/b": (200, "<html><head><title>Кровати и матрасы в наличии</title>"
+                                                               "<meta name=robots content=noindex></head><body>x</body></html>")}))
+    assert "https://shop.ru/b" not in [p["url"] for p in plan["pages"]]
+    assert "https://shop.ru/a" in [p["url"] for p in plan["pages"]]
+
+
+def test_index_titles_are_one_line():
+    """З6: табуляции, переводы строк и управляющие знаки title не идут в индекс (выгрузка в plan.tsv, #320)."""
+    plan, _ = plan_of(good_site(**{"https://shop.ru/a": (200, "<html><head><title>Диваны\tс\nдоставкой\x07 по Москве</title>"
+                                                               "</head><body><h1>Диваны\r\nв наличии</h1></body></html>")}))
+    page = next(p for p in plan["pages"] if p["url"] == "https://shop.ru/a")
+    assert page["title"] == "Диваны с доставкой по Москве" and page["h1"] == "Диваны в наличии"
+
+
+@pytest.mark.parametrize("variant", ["кухон­ный уголок", "кухонный уголок͏", "кухонный уголок​",
+                                     "кухонный уголок", "ку́хонный уголок"])
+def test_invisible_and_decomposed_give_same_key(variant):
+    """З1: мягкий перенос, соединитель графем, разложенная «й», ударение не дают другой ключ (обход отклонения)."""
+    assert st.topic_key(variant) == st.topic_key("кухонный уголок")
+    clean = st.validate_topic_set({"source": "manual", "generator": "", "brief_sha": "a" * 64,
+                                   "topics": [{"cluster": "К", "query": variant, "intent": "покупка", "asset": "таблица"}]},
+                                  today=date(2026, 12, 15))
+    assert clean["topics"][0]["query"] == "кухонный уголок"
+
+
+def test_topic_set_size_limit(monkeypatch):
+    """M22: предел размера проверяется в самой проверке набора, не только пределом тела запроса в маршруте."""
+    body = {"source": "manual", "generator": "", "brief_sha": "a" * 64,
+            "topics": [{"cluster": "К", "query": "тема номер %d" % i, "intent": "покупка", "asset": "таблица"} for i in range(10)]}
+    assert len(st.validate_topic_set(body, today=date(2026, 12, 15))["topics"]) == 10
+    monkeypatch.setattr(st, "MAX_BYTES", 400)
+    with pytest.raises(st.TopicSetError) as err:
+        st.validate_topic_set(body, today=date(2026, 12, 15))
+    assert err.value.code == "too_large"
+
+
+@pytest.mark.parametrize("err", ["foreign_host", "blocked_redirect", "too_many_redirects", "bad_redirect"])
+def test_offsite_redirect_link_keeps_index_complete(err):
+    """B4: ссылка на другой сайт (/tg с переадресацией на чужой домен) не делает индекс неполным навсегда."""
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api.site_probe import ProbeError
+    plan, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/tg"], ld=ORG, canonical=HOME)),
+                                   "https://shop.ru/tg": ProbeError(err, "x")}))
+    assert plan["crawl"]["unreadable"] == 0
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    assert res["pages"]["status"] == "ok" and card["decision"] == "new"
+
+
+@pytest.mark.parametrize("over, unreadable", [(("timeout", None), 1), (("connection", None), 1), ((400, None), 0), ((401, None), 1),
+                                              ((451, None), 0), ((408, None), 1), ((502, None), 1)])
+def test_unreadable_counts_only_own_pages_that_did_not_answer(over, unreadable):
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api.site_probe import ProbeError
+    code = over[0]
+    page = ProbeError(code, "x") if isinstance(code, str) else (code, "")
+    plan, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/c"], ld=ORG, canonical=HOME)),
+                                   "https://shop.ru/c": page}))
+    assert plan["crawl"]["unreadable"] == unreadable
+    card, _res = _one("ремонт газового котла", plan, intent="обучение")
+    assert card["decision"] == ("check" if unreadable else "new")
+    if unreadable:
+        assert "не ответили 1" in card["decision_reason"]
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта 1fe4374 (N1-N3)
+
+def _complete(plan):
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    assert res["pages"]["status"] == "ok", plan["crawl"]
+    assert card["decision"] == "new", card
+
+
+@pytest.mark.parametrize("kind", ["application/rss+xml", "application/pdf", "image/jpeg"])
+def test_own_file_link_keeps_index_complete(kind):
+    """N1: своя ссылка отдает файл (RSS /feed/, PDF, картинка): это не страница, индекс остается полным."""
+    from test_site_plan import HOME, ORG, html
+    plan, _ = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/feed/"], ld=ORG, canonical=HOME)),
+                                   "https://shop.ru/feed/": (200, "<rss/>", kind)}))
+    assert plan["crawl"]["files"] == 1 and plan["crawl"]["unreadable"] == 0
+    _complete(plan)
+
+
+def test_sitemap_images_and_files_keep_index_complete():
+    """N2: картинки (image:loc) и PDF в карте сайта увеличивают число адресов пробы, но это не страницы."""
+    from test_site_plan import HOME, probe, sitemap
+    body = ("<urlset>" + "".join("<url><loc>%s</loc><image:image><image:loc>https://shop.ru/i%d.jpg</image:loc>"
+                                 "</image:image></url>" % (u, n) for n, u in enumerate((HOME, "https://shop.ru/a",
+                                                                                         "https://shop.ru/b")))
+            + "</urlset>")
+    plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (200, body, "application/xml")}),
+                      probe_result=probe(entries=6))
+    assert plan["crawl"]["sitemap"] == "complete"
+    _complete(plan)
+    plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (200, sitemap(HOME, "https://shop.ru/a", "https://shop.ru/b",
+                                                                                "https://shop.ru/price.pdf"),
+                                                                   "application/xml")}), probe_result=probe(entries=4))
+    _complete(plan)
+
+
+def test_offsite_links_in_row_do_not_stop_crawl():
+    """N3: пять своих коротких ссылок подряд на соцсети (/tg, /vk, ...) не останавливают обход: это ответ, а не сбой."""
+    from test_site_plan import HOME, ORG, html, probe, sitemap
+
+    from echo_api.site_probe import ProbeError
+    links = ["/tg", "/vk", "/wa", "/yt", "/ok", "/c"]
+    over = {HOME: (200, html(links=links, ld=ORG, canonical=HOME)),
+            "https://shop.ru/sitemap.xml": (200, sitemap(HOME), "application/xml"),
+            "https://shop.ru/c": (200, html(title="Котлы и бойлеры", links=["/"], canonical="https://shop.ru/c"))}
+    for link in links[:5]:
+        over["https://shop.ru" + link] = ProbeError("foreign_host", "x")
+    plan, crawl = plan_of(good_site(**over), probe_result=probe(entries=1))
+    assert crawl["stop"] is None and plan["crawl"]["offsite"] == 5
+    assert "https://shop.ru/c" in [p["url"] for p in plan["pages"]]
+    _complete(plan)
+
+
+def test_network_errors_in_row_still_stop_crawl():
+    """Серия сбоев сети по-прежнему останавливает обход, и индекс неполный."""
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api.site_probe import ProbeError
+    links = ["/t%d" % i for i in range(6)]
+    over = {HOME: (200, html(links=links, ld=ORG, canonical=HOME))}
+    for link in links:
+        over["https://shop.ru" + link] = ProbeError("timeout", "x")
+    plan, crawl = plan_of(good_site(**over))
+    assert crawl["stop"] == "errors"
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    assert res["pages"]["status"] == "partial" and card["decision"] == "check"
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта cf844d3 (N4, N5)
+# Сквозные проверки: настоящий обход (поддельный сайт) -> план оптимизации -> стратегия.
+
+def _strategy_pages(plan):
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    return res["pages"]["status"], card["decision"]
+
+
+def test_links_over_list_limit_are_counted_end_to_end(monkeypatch):
+    """Ссылка, не взятая из-за предела списка адресов, считается ровно один раз и делает индекс неполным."""
+    from test_site_plan import HOME, ORG, html
+
+    from echo_api import audit_crawl as ac
+    monkeypatch.setattr(ac, "MAX_SITEMAP_URLS", 3)
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/c"], ld=ORG, canonical=HOME))}), max_pages=3)
+    assert crawl["stop"] is None and crawl["links_dropped"] == 1 and plan["crawl"]["links_dropped"] == 1
+    assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_many_links_on_page_are_counted_end_to_end():
+    """N4: ссылок на странице больше 300 (мега-меню): остальные не прочитаны, индекс неполный."""
+    from test_site_plan import HOME, ORG, html
+    links = ["/a", "/b"] + ["https://partner%d.ru/" % i for i in range(300)] + ["/kotly"]  # разные адреса
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME)),
+                                       "https://shop.ru/kotly": (200, html(title="Ремонт газового котла"))}))
+    assert crawl["links_dropped"] >= 1
+    assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_truncated_page_is_counted_end_to_end():
+    """N5: страница больше предела чтения (обрезана): ссылки после обреза не видны, индекс неполный."""
+    from test_site_plan import HOME
+
+    from echo_api.site_probe import Response
+
+    class Cut:
+        def __init__(self, site):
+            self.site = site
+
+        def __call__(self, url, limit):
+            r = self.site(url, limit)
+            if url == HOME:
+                return Response(r.url, r.status, r.headers, r.body, True, r.chain, r.elapsed_ms)
+            return r
+
+    plan, crawl = plan_of(Cut(good_site()))
+    assert crawl["links_dropped"] >= 1
+    assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_sitemap_state_from_real_crawl():
+    """Карта прочитана с ошибкой: partial; карты нет по ответу пробы: none (индекс полный); проба карты без данных:
+    не none (неизвестно, есть ли карта)."""
+    from test_site_plan import probe
+    plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (500, "")}))
+    assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
+    plan, _ = plan_of(good_site(), probe_result=probe(sitemap={"status": "ok", "exists": False, "url": None, "entries": 0}))
+    assert plan["crawl"]["sitemap"] == "none" and _strategy_pages(plan) == ("ok", "new")
+    plan, _ = plan_of(good_site(), probe_result=probe(sitemap={"status": "no_data"}))
+    assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
+    plan, _ = plan_of(good_site())
+    assert plan["crawl"]["sitemap"] == "complete" and _strategy_pages(plan) == ("ok", "new")
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта b961b3b (N6-N9)
+
+def test_unreachable_own_addresses_are_counted_end_to_end():
+    """N6, N7: своя ссылка с тремя и более параметрами (сайт без ЧПУ) или глубже 7 уровней не проверяется: индекс
+    неполный. Магазин с фильтрами в три параметра тоже получит «нужна проверка» (STRATEGY.md 3а)."""
+    from test_site_plan import HOME, ORG, html
+    for link in ("/index.php?route=product/product&path=20&product_id=42", "/a/b/c/d/e/f/g/kotly"):
+        plan, crawl = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", link], ld=ORG, canonical=HOME))}))
+        assert crawl["links_dropped"] == 1, link
+        assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_base_href_resolves_relative_links():
+    """N8: относительные ссылки разрешаются от <base href>, как у браузера и поисковика."""
+    from test_site_plan import HOME, ORG, html
+    page = html(links=["kotly"], ld=ORG, canonical=HOME).replace("<head>", "<head><base href='https://shop.ru/catalog/'>")
+    plan, crawl = plan_of(good_site(**{HOME: (200, page),
+                                       "https://shop.ru/catalog/kotly": (200, html(title="Ремонт газового котла"))}))
+    assert "https://shop.ru/catalog/kotly" in [p["url"] for p in plan["pages"]]
+    card, _res = _one("ремонт газового котла", plan, intent="обучение")
+    assert card["decision"] != "new"
+
+
+def test_truncated_sitemap_is_partial():
+    """N9: карта сайта, обрезанная по пределу чтения, прочитана не вся."""
+    from echo_api.site_probe import Response
+
+    class CutMap:
+        def __init__(self, site):
+            self.site = site
+
+        def __call__(self, url, limit):
+            r = self.site(url, limit)
+            if url.endswith("sitemap.xml"):
+                return Response(r.url, r.status, r.headers, r.body, True, r.chain, r.elapsed_ms)
+            return r
+
+    plan, _ = plan_of(CutMap(good_site()))
+    assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
+
+
+def test_cut_error_page_does_not_count():
+    """M76: обрезанная страница с ошибкой (404, 500) ссылок не дает, неполной ее не считаем по обрезу."""
+    from test_site_plan import HOME
+
+    from echo_api.site_probe import Response
+
+    class CutError:
+        def __init__(self, site):
+            self.site = site
+
+        def __call__(self, url, limit):
+            r = self.site(url, limit)
+            if url == "https://shop.ru/gone":
+                return Response(r.url, r.status, r.headers, r.body, True, r.chain, r.elapsed_ms)
+            return r
+
+    from test_site_plan import ORG, html
+    plan, crawl = plan_of(CutError(good_site(**{HOME: (200, html(links=["/a", "/b", "/gone"], ld=ORG, canonical=HOME))})))
+    assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")
+
+
+def test_anchors_and_repeats_do_not_spend_link_limit():
+    """Якоря, javascript: и повторы ссылок (мобильное меню) не расходуют предел 300: индекс остается полным."""
+    from test_site_plan import HOME, ORG, html
+    links = ["/a", "/b"] + ["#m%d" % i for i in range(310)] + ["/a"] * 310 + ["javascript:void(0)"] * 5
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME))}))
+    assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта 3220810 (N10)
+
+def test_sitemap_skipped_own_addresses_make_it_partial():
+    """N10: адрес карты сайта глубже 7 уровней или с тремя и более параметрами не проверяется: карта неполная."""
+    from test_site_plan import HOME, sitemap
+    for loc in ("https://shop.ru/a/b/c/d/e/f/g/kotly", "https://shop.ru/index.php?route=product/product&path=20&product_id=42"):
+        plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (200, sitemap(HOME, "https://shop.ru/a", "https://shop.ru/b", loc),
+                                                                       "application/xml")}))
+        assert plan["crawl"]["sitemap"] == "partial", loc
+        assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_javascript_links_do_not_spend_link_limit():
+    """M85: 300 и больше разных javascript: ссылок не расходуют предел ссылок страницы."""
+    from test_site_plan import HOME, ORG, html
+    links = ["javascript:open(%d)" % i for i in range(310)] + ["/a", "/b"]
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME))}))
+    assert crawl["links_dropped"] == 0 and _strategy_pages(plan) == ("ok", "new")
+
+
+def test_first_base_href_wins():
+    """M86: действует первый <base href>, как в HTML."""
+    from test_site_plan import HOME, ORG, html
+    page = html(links=["kotly"], ld=ORG, canonical=HOME).replace(
+        "<head>", "<head><base href='https://shop.ru/catalog/'><base href='https://shop.ru/other/'>")
+    plan, _ = plan_of(good_site(**{HOME: (200, page),
+                                   "https://shop.ru/catalog/kotly": (200, "<html><head><title>Ремонт газового котла</title></head></html>")}))
+    urls = [p["url"] for p in plan["pages"]]
+    assert "https://shop.ru/catalog/kotly" in urls and "https://shop.ru/other/kotly" not in urls

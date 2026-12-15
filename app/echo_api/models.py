@@ -325,7 +325,7 @@ class ClientBlog(Base):
     dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
     dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)
-    # ключ IndexNow этого имени (Issue #39, решение 123, миграция 0045): по протоколу публичный, файл {ключ}.txt лежит в
+    # ключ IndexNow этого имени (Issue #39, решение 128, миграция 0046): по протоколу публичный, файл {ключ}.txt лежит в
     # корне блога; NULL = еще не выдан (выдает запись настроек и уведомитель). Смена имени блога меняет ключ.
     indexnow_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
@@ -677,7 +677,7 @@ class WmSync(Base):
 
 
 class IndexnowSubmission(Base):
-    """Журнал уведомлений IndexNow по блогам (Issue #39, решение 123, миграция 0045): одна строка на версию страницы
+    """Журнал уведомлений IndexNow по блогам (Issue #39, решение 128, миграция 0046): одна строка на версию страницы
     (клиент, имя блога, адрес, sha256 версии статьи). Строка создается атомарно ДО запроса к поисковику (резерв),
     поэтому вторая попытка с той же версией невозможна; итог пишет только владелец резерва (ticket).
 

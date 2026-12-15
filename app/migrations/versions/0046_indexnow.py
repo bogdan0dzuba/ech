@@ -1,11 +1,12 @@
-"""IndexNow для блогов на поддомене: ключ имени и журнал уведомлений (Issue #39, решение 123).
+"""IndexNow для блогов на поддомене: ключ имени и журнал уведомлений (Issue #39, решение 128).
 
 Расширяющая: столбец client_blog.indexnow_key (NULL, прежний код его не читает и не пишет) и новая таблица
 indexnow_submission (прежний код ее не знает). Откат релиза возвращает старый код на новую схему без последствий.
-Номер 0045 следующий свободный в main на момент записи; при слиянии сверить цепочку (COORDINATION.md, раздел 6):
-голова должна быть одна, номер и down_revision уточняются по main.
+Номер 0046: 0045 занимает PR #541 (решение 126), он сливается раньше. ВНИМАНИЕ: пока #541 не в main,
+down_revision стоит 0044 (иначе цепочка в ветке обрывается); сразу после слияния #541 сменить его на 0045 и
+строку Revises ниже: голова должна быть одна (COORDINATION.md, раздел 6).
 
-Revision ID: 0045
+Revision ID: 0046
 Revises: 0044
 Create Date: 2026-12-15
 """
@@ -14,7 +15,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0045'
+revision: str = '0046'
 down_revision: Union[str, Sequence[str], None] = '0044'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

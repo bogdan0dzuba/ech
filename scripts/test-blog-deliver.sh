@@ -102,7 +102,7 @@ grep -q 'Итого: выложено 1,' "$T/out" || fail "нет итога"
 grep -q 'cat > ' "$T/log" && fail "повтор загрузил архив еще раз"
 no_leaks
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
-# статей не осталось у уже выложенного блога: старые страницы не остаются (Issue #39 хвост, решение 123), имя и каталог на месте
+# статей не осталось у уже выложенного блога: старые страницы не остаются (Issue #39 хвост, решение 128), имя и каталог на месте
 [[ $rc -eq 0 ]] && grep -q 'статей не осталось, выложена пустая страница' "$T/out" || { cat "$T/out"; fail "пустая карта: пустая страница не выложена"; }
 [[ ! -e "$B/sites/kuhni/primer-stati" && -s "$B/sites/kuhni/index.html" && -L "$B/hosts/blog.kuhni.ru" && -f "$B/.delivered/kuhni" ]] || fail "пустая карта: старые страницы остались или блог снят"
 grep -q 'primer-stati' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml после пустой карты"

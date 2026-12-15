@@ -96,7 +96,7 @@ def run() -> int:
     report = Publisher(session_factory(), LiveSource(secret), telegram_notifier, secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
-    # IndexNow (Issue #39, решение 123): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);
+    # IndexNow (Issue #39, решение 128): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);
     # любой сбой здесь не меняет результат публикации и не меняет код выхода
     from echo_api import indexnow_service
 

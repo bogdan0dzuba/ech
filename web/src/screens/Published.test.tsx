@@ -48,7 +48,7 @@ describe("вышедшие материалы", () => {
       ],
     });
     expect(await screen.findByText("Статья в блоге")).toBeTruthy();
-    expect(screen.getAllByText(/адрес заработает после ближайшей выкладки \(до часа\)/)).toHaveLength(1);
+    expect(screen.getAllByText(/Страница откроется после ближайшего обновления блога, обычно в течение часа/)).toHaveLength(1);
   });
 
   it("ошибка загрузки показана, список не выдуман", async () => {

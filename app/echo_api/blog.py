@@ -332,7 +332,7 @@ def export_all(db: Session) -> dict:
 def blog_channel_for(db: Session, client_id):
     """Канал публикации «блог» для клиента с подтвержденным и согласованным именем, иначе None.
 
-    Подключено к LiveSource публикатора (Issue #513, решение 117): WordPress с живым подключением блог не заменяет."""
+    Подключено к LiveSource публикатора (Issue #513, решение 118): WordPress с живым подключением блог не заменяет."""
     from echo_api.publishing.channels import BlogChannel
 
     blog = get(db, client_id)

@@ -27,7 +27,7 @@ export default function Published() {
                   <div className="small muted">
                     {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}
                   </div>
-                  {it.blog && <div className="small muted">Включено в выкладку блога: адрес заработает после ближайшей выкладки (до часа).</div>}
+                  {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
                   {link ? <a href={link} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{link}</a> : <span className="small muted">Ссылка не указана</span>}
                 </div>
               </li>

@@ -507,7 +507,7 @@ export interface PublishedItem {
   url: string | null;
   host: string | null;
   withdrawn: boolean;
-  /** Строка записана в блог на поддомене (решение 117): адрес открывается после выкладки блога, а не сразу. */
+  /** Строка записана в блог на поддомене (решение 118): адрес открывается после выкладки блога, а не сразу. */
   blog?: boolean;
 }
 export interface PublishedList {

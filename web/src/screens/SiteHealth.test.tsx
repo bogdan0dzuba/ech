@@ -211,7 +211,7 @@ describe("Подписи здоровья сайта", () => {
     for (const reason of ["subject_changed", "no_numbers", "data_unreadable", "last_check_failed", "not_collected_yet"]) {
       expect(reasonText({ status: "no_data", reason })).toBeTruthy();
     }
-    expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
+    expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не собирались/);
     expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).not.toMatch(/по расписанию/);
     expect(reasonText({ status: "stale", reason: null })).toMatch(/давно не обновлялись/);
   });
@@ -228,6 +228,19 @@ describe("Подписи здоровья сайта", () => {
     const card = await screen.findByRole("article", { name: "Подключение Яндекса" });
     expect(within(card).getByText("Нужно действие")).toBeTruthy();
     expect(within(card).queryByText("Данные свежие")).toBeNull();
+  });
+  it("карта сайта и коды сбоя сбора Вебмастера: простые слова, без ссылки на «Интеграции» для карты", () => {
+    for (const reason of ["sitemap_not_found", "sitemap_empty", "sitemap_unreadable", "sitemap_site_unreachable", "sitemap_permission_missing", "sitemap_not_sent_yet", "sitemap_send_unknown"]) {
+      expect(reasonText({ status: "no_data", reason })).toBeTruthy();
+    }
+    for (const reason of ["rate_limited", "yandex_unavailable", "token_rejected", "bad_response", "forbidden", "not_found", "timeout", "quota_exceeded", "error"]) {
+      const text = reasonText({ status: "error", reason });
+      expect(text).toBeTruthy();
+      expect(text).not.toContain(reason);
+    }
+    expect(reasonText({ status: "no_data", reason: "sitemap_permission_missing" })).toMatch(/отдельное разрешение/);
+    expect(needsConnectLink({ status: "action_required", reason: "sitemap_not_found" })).toBe(false);
+    expect(needsConnectLink({ status: "action_required", reason: "sitemap_empty" })).toBe(false);
   });
   it("ссылка на интеграции только там, где клиент может что-то сделать", () => {
     expect(needsConnectLink({ status: "action_required", reason: "refresh_rejected" })).toBe(true);

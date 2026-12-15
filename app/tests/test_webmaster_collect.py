@@ -941,4 +941,4 @@ def test_unknown_submit_outcome_is_pending_not_our_failure(web, db, gw):
     db.execute(text("UPDATE wm_sync SET submit_status = 'unknown'"))
     db.commit()
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
-    assert (src["status"], src["reason"]) == ("pending", "sitemap_submit_unknown")
+    assert (src["status"], src["reason"]) == ("pending", "sitemap_send_unknown")

@@ -312,6 +312,7 @@ ISOLATION = {
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
+    "wm_sync": WORKER + " (сборщик Вебмастера пишет по клиенту строки; кабинет читает через health по current)",
 }
 
 

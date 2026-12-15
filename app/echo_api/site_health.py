@@ -501,7 +501,7 @@ def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
         return _source("sitemap", title, origin, "no_data", reason="sitemap_permission_missing", observed_at=observed,
                        items=items)
     if sent == "unknown":  # попытка занята, исход не записан: идет прямо сейчас или процесс прервался
-        return _source("sitemap", title, origin, "pending", reason="sitemap_submit_unknown", observed_at=observed,
+        return _source("sitemap", title, origin, "pending", reason="sitemap_send_unknown", observed_at=observed,
                        items=items)
     if sent is None:
         return _source("sitemap", title, origin, "no_data", reason="sitemap_not_sent_yet", observed_at=observed,

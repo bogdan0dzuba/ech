@@ -230,7 +230,7 @@ describe("Подписи здоровья сайта", () => {
     expect(within(card).queryByText("Данные свежие")).toBeNull();
   });
   it("карта сайта и коды сбоя сбора Вебмастера: простые слова, без ссылки на «Интеграции» для карты", () => {
-    for (const reason of ["sitemap_not_found", "sitemap_empty", "sitemap_unreadable", "sitemap_site_unreachable", "sitemap_permission_missing", "sitemap_not_sent_yet", "sitemap_submit_unknown"]) {
+    for (const reason of ["sitemap_not_found", "sitemap_empty", "sitemap_unreadable", "sitemap_site_unreachable", "sitemap_permission_missing", "sitemap_not_sent_yet", "sitemap_send_unknown"]) {
       expect(reasonText({ status: "no_data", reason })).toBeTruthy();
     }
     for (const reason of ["rate_limited", "yandex_unavailable", "token_rejected", "bad_response", "forbidden", "not_found", "timeout", "quota_exceeded", "error"]) {

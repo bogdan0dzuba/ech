@@ -96,6 +96,7 @@ def _site(db, client_id):
 @router.get("/me")
 def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Форма ответа совпадает с типом Me в web/src/api/types.ts."""
+    google = connections.get(db, cur.client.id, provider=connections.GOOGLE)
     return {
         "user": {
             "id": str(cur.user.id),
@@ -111,10 +112,14 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "admin_mfa": mfa.status(db, cur.user, cur.session),
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
-        "connections": connections.summary(
-            connections.get(db, cur.client.id), connections.get(db, cur.client.id, provider=connections.GOOGLE)
-        ),
+        "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
+        # какие сервисы Google предлагаем сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+        "google_offered": list(google_oauth.offered() or ()),
+        # возможности по фактически выданным правам; нет подключения или оно отключено: все false
+        "google_capabilities": google_oauth.capabilities(
+            google.scopes if google is not None and google.status != "revoked" else None
+        ),
         "site": _site_view(_site(db, cur.client.id)),
     }
 

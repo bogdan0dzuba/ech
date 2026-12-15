@@ -69,6 +69,23 @@ export interface Me {
   admin_mfa?: AdminMfa | null;
   /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
   google_available?: boolean;
+  /**
+   * Какие сервисы Google сервер предлагает сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+   * (также ["ga4"]); [] при недопустимой настройке. Нет поля: считать оба. Не звать переподключаться ради сервиса,
+   * которого здесь нет.
+   */
+  google_offered?: GoogleService[];
+  /** Возможности по фактически выданным правам подключения Google (не по настройке сервера). Нет подключения: все false. */
+  google_capabilities?: GoogleCapabilities;
+}
+export type GoogleService = "gsc" | "ga4";
+/** gsc_write, site_verify, ga4_edit зарезервированы для ступени 2 (Issue #354, часть B): пока всегда false. */
+export interface GoogleCapabilities {
+  gsc_read: boolean;
+  ga4_read: boolean;
+  gsc_write: boolean;
+  site_verify: boolean;
+  ga4_edit: boolean;
 }
 export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */

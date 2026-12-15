@@ -731,7 +731,7 @@ def changed_files(base: str, repo: Path | None = None) -> set:
     """Добавленные, измененные и удаленные файлы content/ (переименование это удаление и добавление: исчезнувший
     файл цен или брифа меняет входные данные клиента). -z: имена с кириллицей не превращаются в «\\320...»."""
     res = subprocess.run(
-        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMDT", f"{base}...HEAD", "--", "content"],
+        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMDT", f"{base}...HEAD", "--", "content", "ech.sha"],
         cwd=repo or ROOT, capture_output=True, text=True, check=True)
     return {x for x in res.stdout.split("\0") if x}
 
@@ -742,7 +742,7 @@ def changed_files(base: str, repo: Path | None = None) -> set:
 # (бриф), конфликт запроса и цель обновления (план, страницы сайта, другие статьи), длина варианта (домен брифа).
 # Остальные проверки (источник старше 180 дней, ПДн, title) от входных данных не зависят и неизмененную статью не
 # трогают: старые статьи не ломают чужие PR (CONTENT-QUALITY, раздел 4, п. 5).
-INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length", "variant-missing"}
+INPUT_CODES = {"price", "channels", "query-conflict", "update-target", "variant-length", "variant-missing", "ymyl-specialist"}
 INPUT_PLAN_FILES = {"plan.tsv", "site-pages.tsv"}
 
 
@@ -759,8 +759,10 @@ def changed_inputs(cdir: Path, content: Path, changed: set, repo: Path | None = 
     # вариант канала (приемка PR 389)
     gone = sorted(x for x in changed if x.startswith(prefix) and x.endswith(".md")
                   and re.match(r"\d{4}-\d{2}/", x[len(prefix):]) and not ((repo or ROOT) / x).exists())
-    glob = rel_path(content / "quality.toml", repo)
-    return own + gone + ([glob] if glob in changed else [])
+    # общие правила: content/quality.toml в ech; в закрытом репозитории правила и пороги приходят из ech по ech.sha
+    # (решение 83, docs/CONTENT-REPO.md), их смена это PR, меняющий только ech.sha
+    shared = [x for x in (rel_path(content / "quality.toml", repo), "ech.sha") if x in changed]
+    return own + gone + shared
 
 
 def is_released(doc: Doc, today: dt.date) -> bool:

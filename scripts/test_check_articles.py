@@ -621,9 +621,8 @@ class ExternalRepo(Base):
         rc, out = self.cli("--base", "main")
         self.assertEqual(rc, 0, out)
 
-    def test_removing_specialist_alone_does_not_recheck_articles_with_base(self):
-        # ограничение до #389: --base проверяет только измененные файлы, смена одного брифа статьи не перепроверяет;
-        # полный прогон (без --base) ее ловит
+    def test_removing_specialist_rechecks_articles_with_base(self):
+        # правило 7 зависит от брифа (решение 122): удаление специалиста из брифа блокирует будущую статью и при --base
         self.r.client("acme", BRIEF + "\nСпециалист: практикующий врач\n")
         self.r.art("02-med.md", card(ymyl="медицина", primary_query="аудит сайта",
                                      title="Аудит сайта для малого бизнеса: чек-лист и сроки 2026"),
@@ -636,7 +635,9 @@ class ExternalRepo(Base):
         self.r.client("acme", BRIEF)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "no role")
-        self.assertEqual(self.cli("--base", "main")[0], 0)
+        rc, out = self.cli("--base", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[ymyl-specialist]", out)
         self.assertEqual(self.cli()[0], 1)
 
     def test_missing_config_is_an_error_not_defaults(self):
@@ -669,6 +670,29 @@ class ExternalRepo(Base):
         self.assertIn("content/acme/2026-12/02-price.md", out)
         self.assertIn("inputs-changed", out)
         self.assertNotIn(str(self.repo), out)
+
+    def test_ech_sha_change_rechecks_all_clients(self):
+        # смена правил в закрытом репозитории это PR, меняющий только ech.sha (CONTENT-REPO): перепроверка всех клиентов
+        self.git("checkout", "-q", "main")
+        (self.repo / "ech.sha").write_text("a" * 40 + "\n", encoding="utf-8")
+        self.r.art("02-kzn.md", card(primary_query="SEO продвижение сайта Казань", title="SEO продвижение сайта Казань: состав работ и сроки 2026"),
+                   "| a | b |\n|---|---|\n| 1 | 2 |\n\n" + words(11, 130))
+        self.r.art("03-smr.md", card(primary_query="SEO продвижение сайта Самара", title="SEO продвижение сайта Самара: состав работ и сроки 2026"),
+                   "| a | b |\n|---|---|\n| 1 | 2 |\n\n" + words(12, 130))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "two cities")
+        self.git("checkout", "-q", "-b", "pr4")
+        self.assertEqual(self.cli("--base", "main")[0], 0)
+        self.cfg = Path(self.r.tmp.name) / "new-quality.toml"
+        self.cfg.write_text(Path(__file__).resolve().parent.parent.joinpath("content", "quality.toml").read_text(encoding="utf-8")
+                            .replace("geo_extra = []", 'geo_extra = ["казань", "самара"]'), encoding="utf-8")
+        (self.repo / "ech.sha").write_text("b" * 40 + "\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "new rules")
+        rc, out = self.cli("--base", "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[query-conflict]", out)
+        self.assertIn("ech.sha", out)
 
 
 class InputChange(Base):

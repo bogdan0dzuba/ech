@@ -145,15 +145,19 @@ export const scenarios = {
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
     check(await page.getByText(/отдельный пароль приложения, он хранится у нас в зашифрованном виде/).isVisible(), "про пароль приложения сказано");
-    await page.getByRole("button", { name: "Проверить и сохранить" }).waitFor(); // форма грузит состояние доступа
-    check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "форма доступа WordPress на шаге");
+    await page.getByRole("button", { name: "Разрешить доступ на сайте" }).waitFor(); // блок грузит состояние доступа
+    check(await page.getByRole("button", { name: "Разрешить доступ на сайте" }).isVisible(), "главная кнопка «Разрешить доступ на сайте» на шаге");
+    check((await page.getByRole("button", { name: "Проверить и сохранить" }).count()) === 0, "ручная форма сначала скрыта");
+    await page.getByRole("button", { name: /Подключить вручную/ }).click();
+    await page.getByRole("button", { name: "Проверить и сохранить" }).waitFor();
+    check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "ручная форма доступа WordPress открывается запасной ссылкой");
     check(await page.getByText(/Движок вашего сайта:/).isVisible(), "движок виден на шаге доступа");
     await page.getByRole("link", { name: /Инструкция для WordPress/ }).click();
     await page.getByRole("heading", { name: /Доступ к сайту на WordPress/ }).waitFor();
     await page.getByText(/подставлено: ventprom\.example/).waitFor();
     check(true, "в инструкцию подставлен домен клиента");
     check(await page.getByText("https://ventprom.example/wp-json/").isVisible(), "в инструкции адрес проверки с доменом клиента");
-    check(await page.getByText(/Проверено по справке: 14\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
+    check(await page.getByText(/Проверено по справке: 15\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
     check(await page.getByText(/не на живом интерфейсе/).isVisible(), "пометка про живой интерфейс");
     await noOverflow("инструкция");
     await noYo("инструкция");

@@ -504,6 +504,7 @@ class Article(Base):
     __tablename__ = "article"
     __table_args__ = (
         UniqueConstraint("client_id", "slug", name="uq_article_client_slug"),
+        UniqueConstraint("id", "client_id", name="uq_article_id_client"),  # опора составных ключей (миграция 0035)
         CheckConstraint("status IN ('in_review', 'approved', 'revision_requested', 'rejected')",
                         name="ck_article_status"),
         CheckConstraint("source IN ('import', 'api')", name="ck_article_source"),
@@ -540,6 +541,10 @@ class ArticleVariant(Base):
     __tablename__ = "article_variant"
     __table_args__ = (
         UniqueConstraint("article_id", "channel", name="uq_article_variant_channel"),
+        # опора составного ключа публикации; вариант и статья одного клиента (миграция 0035, A-DB-02)
+        UniqueConstraint("id", "client_id", "article_id", "channel", name="uq_article_variant_scope"),
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_article_variant_article"),
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
     )
     id: Mapped[uuid.UUID] = _id()
@@ -563,6 +568,14 @@ class Publication(Base):
     __table_args__ = (
         UniqueConstraint("article_id", "channel", name="uq_publication_article_channel"),
         UniqueConstraint("idempotency_key", name="uq_publication_key"),
+        # согласованность клиента, статьи, варианта и канала держит база (миграция 0035, A-DB-02). У строки site
+        # variant_id пуст, и по MATCH SIMPLE ключ варианта для нее не проверяется: пустой variant_id у остальных
+        # каналов запрещает ck_publication_variant
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"],
+                             name="fk_publication_article"),
+        ForeignKeyConstraint(["variant_id", "client_id", "article_id", "channel"],
+                             ["article_variant.id", "article_variant.client_id", "article_variant.article_id",
+                              "article_variant.channel"], name="fk_publication_variant"),
         CheckConstraint("status IN %s" % PUB_STATUSES, name="ck_publication_status"),
         CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
         CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),

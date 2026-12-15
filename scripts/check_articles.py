@@ -325,6 +325,26 @@ def brief_domain(brief: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+SPECIALIST_RE = re.compile(
+    r"(?im)^[^\S\n]*(?:[-*][^\S\n]*)?(?:специалист|эксперт)(?:[^\S\n]+клиента)?[^\S\n]*:[^\S\n]*(\S[^\n]*)$")
+NO_ROLE = {"нет", "нет данных", "не указан", "не указано", "-", "–", "—", "?", "tbd", "todo"}
+
+
+def brief_specialist(c: "Client") -> str | None:
+    """Роль специалиста клиента из облачного брифа (brief*.md, не файлы цен) или None. Отдельного поля брифа нет:
+    клиент пишет строку `Специалист: <роль>` (или `Эксперт: <роль>`) в разделе «Опыт компании» или «Факты и
+    ограничения»; сервер пропускает ее текстом (brief.public_text не экранирует эту строку, как domain: и channels:).
+    Роль, не имя: ФИО в облачный бриф не попадает (решение 87)."""
+    for p in c.brief_files:
+        if not p.name.startswith("brief"):
+            continue
+        for m in SPECIALIST_RE.finditer(p.read_text(encoding="utf-8")):
+            role = m.group(1).strip().strip(".").strip()
+            if role.lower() not in NO_ROLE and re.search(r"[A-Za-zА-я]{3}", role):
+                return role
+    return None
+
+
 def brief_channels(brief: str) -> set:
     m = re.search(r"(?im)^\s*[-*]?\s*(?:channels|каналы)\s*:\s*(.+)$", brief)
     if not m:
@@ -399,6 +419,12 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("card-format", f"intent «{meta['intent']}»: нужно одно из {', '.join(sorted(INTENTS))}")
     if meta.get("ymyl") and meta["ymyl"] not in YMYL:
         err("card-format", f"ymyl «{meta['ymyl']}»: нужно одно из {', '.join(sorted(YMYL))}")
+    if meta.get("ymyl") in YMYL and meta["ymyl"] != "нет" and brief_specialist(c) is None:
+        err("ymyl-specialist",
+            f"ymyl «{meta['ymyl']}»: в облачном брифе клиента (content/{c.name}/brief-public.md) нет роли специалиста, "
+            "который проверит текст. Добавьте в бриф строку «Специалист: <роль без имени, например практикующий врач>» "
+            "(раздел «Опыт компании» или «Факты и ограничения»), выгрузите бриф заново и обновите brief_sha статьи; "
+            "без роли статья заблокирована (docs/CONTENT-QUALITY.md, раздел 4, пункт 7)")
     decision = meta.get("decision", "")
     update_target = None
     if decision:

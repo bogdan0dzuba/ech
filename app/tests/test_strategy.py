@@ -448,8 +448,9 @@ def _strategy_pages(plan):
 
 def test_links_over_list_limit_are_counted_end_to_end(monkeypatch):
     """Ссылка, не взятая из-за предела списка адресов, считается ровно один раз и делает индекс неполным."""
-    from echo_api import audit_crawl as ac
     from test_site_plan import HOME, ORG, html
+
+    from echo_api import audit_crawl as ac
     monkeypatch.setattr(ac, "MAX_SITEMAP_URLS", 3)
     plan, crawl = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/c"], ld=ORG, canonical=HOME))}), max_pages=3)
     assert crawl["stop"] is None and crawl["links_dropped"] == 1 and plan["crawl"]["links_dropped"] == 1

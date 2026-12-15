@@ -1,0 +1,239 @@
+"""Ежедневный сбор Яндекс Метрики клиентов (Issue #35): `python -m echo_api.metrika_collect`.
+
+Только чтение (право metrika:read; metrika:write не запрашивается, создание счетчика и целей за клиента отложено).
+Для каждого клиента с активным подключением Яндекса и выбранным счетчиком:
+1. токен берется только из подключения этого клиента (connections.access, обновление под блокировкой строки);
+2. читается счетчик (проверка доступа), его цели и итоги за последние PERIOD_DAYS полных дней: визиты и сумма
+   достижений всех целей (запросы отчета по 20 показателей);
+3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error.
+
+Правила (решения 6, 78, 83; Issue #35, комментарий 14.12.2026; AGENTS.md «Честность»):
+- два прогона одного клиента и источника не идут одновременно: advisory-блокировка PostgreSQL на пару клиент плюс
+  источник (source_lock); сбор другого клиента ее не касается;
+- начало прогона (attempted_at) берется после захвата блокировки и передается в record и record_error; после записи
+  сессия фиксируется (record, record_error) и закрывается, между запросами к Яндексу транзакция не держится;
+- период обязателен с обоими краями: последние PERIOD_DAYS суток до вчерашнего дня включительно по московскому
+  времени (текущий день неполный); даты Метрика считает по часовому поясу счетчика (не проверено);
+- нет данных = None, не ноль: нет целей, цели не поместились в лимит, Метрика не дала число: goal_reaches = None;
+  выборка (sampled) или непонятный ответ: запись числами не делается, статус error с прежними числами и датой;
+- сбой клиента (Яндекс недоступен, 429, токен отвергнут, наша ошибка) не останавливает остальных клиентов; 429 и
+  Retry-After: ждать внутри прогона не пытаемся, клиент пропускается до следующего прогона (раз в сутки), причина
+  rate_limited; статус подключения здесь не меняется (это делает token_health);
+- токены, тела ответов Яндекса и адреса сайтов в журнал не пишутся: только id клиента и код исхода.
+
+Расписание (таймер systemd) этим модулем не включается: unit-файлы в ops/ отдельным PR (root-код, две приемки).
+"""
+import hashlib
+import logging
+import sys
+import time
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
+
+from sqlalchemy import and_, select, text
+from sqlalchemy.orm import Session
+
+from echo_api import connections as conns
+from echo_api import crypto
+from echo_api import site_health as sh
+from echo_api import yandex_oauth as y
+from echo_api.models import Connection, Site, SiteMetric, now
+from echo_api.yandex_api import METRIKA_MAX_METRICS, ApiError
+
+log = logging.getLogger("echo_api.metrika_collect")
+
+SOURCE = "goals"  # ключ источника в site_metric и ck_site_metric_source (миграция 0022): новой миграции не нужно
+PERIOD_DAYS = 7  # окно чисел: последние полные сутки, конец периода вчера
+MAX_GOALS = 100  # больше целей: сумму достижений не считаем (None), чтобы не показать неполное число
+RUN_DEADLINE = 20 * 60  # секунд на прогон; остальные клиенты первыми в следующем
+LOCK_NS = 35_001  # первый ключ advisory-блокировки (пространство «сборщик Метрики»); второй: клиент и источник
+MSK = timezone(timedelta(hours=3))  # Москва без перехода на летнее время
+
+# код ошибки Яндекс-клиента -> код сбоя сбора из закрытого списка site_health.ERROR_CODES
+ERROR_MAP = {
+    "token_rejected": "token_rejected", "forbidden": "forbidden", "not_found": "not_found",
+    "rate_limited": "rate_limited", "unavailable": "yandex_unavailable", "bad_response": "bad_response",
+}
+
+
+@contextmanager
+def source_lock(engine, client_id, source):
+    """Блокировка PostgreSQL на пару клиент плюс источник (решения 78, 83): истина, если захвачена. Сессионная, на
+    своем соединении, не держит транзакцию; снимается при выходе и при обрыве соединения. Не захвачена: идет другой
+    прогон этого клиента и источника, этот пропускается."""
+    digest = hashlib.sha256(("%s:%s" % (client_id, source)).encode()).digest()
+    keys = {"a": LOCK_NS, "b": int.from_bytes(digest[:4], "big", signed=True)}
+    with engine.connect() as lock:
+        got = bool(lock.scalar(text("SELECT pg_try_advisory_lock(:a, :b)"), keys))
+        lock.commit()
+        try:
+            yield got
+        finally:
+            if got:
+                lock.execute(text("SELECT pg_advisory_unlock(:a, :b)"), keys)
+                lock.commit()
+
+
+def period(moment: datetime | None = None) -> tuple[datetime, datetime]:
+    """(начало, конец) окна чисел: PERIOD_DAYS полных суток по Москве, последние сутки вчерашние."""
+    today = (moment or now()).astimezone(MSK).date()
+    last = today - timedelta(days=1)
+    first = last - timedelta(days=PERIOD_DAYS - 1)
+    return (datetime.combine(first, dtime.min, MSK), datetime.combine(last, dtime(23, 59, 59), MSK))
+
+
+def fetch(api, token: str, counter: int, first: datetime, last: datetime) -> dict:
+    """Числа счетчика за период: {"visits", "goal_reaches"}; None = Метрика не дала число или его нельзя считать
+    полным. Любой сбой Яндекса поднимается как ApiError (код как у YandexApi)."""
+    api.metrika_counter(token, counter)  # доступ к счетчику (not_found, forbidden раньше, чем отчеты)
+    goals = api.metrika_goals(token, counter)
+    goal_ids = [g["id"] for g in goals]
+    count_goals = 0 < len(goal_ids) <= MAX_GOALS
+    metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in goal_ids] if count_goals else [])
+    values = []
+    for n in range(0, len(metrics), METRIKA_MAX_METRICS):
+        got = api.metrika_totals(token, counter, metrics[n:n + METRIKA_MAX_METRICS], first.date(), last.date())
+        if got["sampled"]:
+            raise ApiError("bad_response")  # числа по выборке не выдаем за точные
+        values.extend(got["values"])
+    reaches = values[1:]
+    total = None if not count_goals or any(v is None for v in reaches) else sum(reaches)
+    return {"visits": values[0], "goal_reaches": total}
+
+
+def _fail(db: Session, client_id, subject: str, code: str, started: datetime) -> None:
+    """Записать сбой сбора (прежние числа остаются). Сама запись не должна ронять прогон."""
+    try:
+        sh.record_error(db, client_id, SOURCE, subject, code, started_at=started)
+        db.commit()
+    except Exception as e:  # noqa: BLE001 - запись сбоя не должна ронять сбор остальных клиентов
+        db.rollback()
+        log.error("метрика клиента %s: сбой не записан (%s)", client_id, type(e).__name__)
+    else:
+        db.rollback()  # отброшенная запись оставляет сессию в транзакции
+
+
+def _collect_locked(factory, gateway, api, client_id) -> str:
+    started = now()  # начало прогона: после захвата блокировки, поэтому не раньше конца предыдущего
+    with factory() as db:
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        conn = conns.get(db, client_id)
+        if site is None or not site.metrika_counter_id:
+            db.rollback()
+            return "no_counter"
+        if conn is None or conn.status == "revoked":
+            db.rollback()
+            return "not_connected"
+        if conn.status != "active":
+            db.rollback()
+            return "needs_action"  # кабинет показывает «нужно действие»; к Яндексу не ходим (как token_health)
+        counter, subject = site.metrika_counter_id, sh.subject_of(SOURCE, site)
+        try:
+            try:
+                token, _ = conns.access(db, conn, gateway)
+            finally:
+                db.rollback()  # на время запросов к Яндексу транзакции нет
+            first, last = period(started)
+            try:
+                numbers = fetch(api, token, counter, first, last)
+            except ApiError as e:
+                _fail(db, client_id, subject, ERROR_MAP.get(e.code, "error"), started)
+                log.info("метрика клиента %s: сбой %s%s", client_id, e.code,
+                         "" if e.retry_after is None else ", повтор через %d с" % e.retry_after)
+                return "rate_limited" if e.code == "rate_limited" else e.code
+            try:
+                wrote = sh.record(db, client_id, SOURCE, subject, numbers, period_from=first, period_to=last,
+                                  fetched_at=now(), attempted_at=started)
+            except sh.MetricError as e:  # числа не прошли проверку (вне границ, нет ни одного)
+                db.rollback()
+                _fail(db, client_id, subject, "bad_response", started)
+                log.info("метрика клиента %s: числа не приняты (%s)", client_id, e)
+                return "bad_numbers"
+            db.rollback()
+            return "ok" if wrote else "superseded"
+        except crypto.KeyUnavailable:
+            db.rollback()
+            raise
+        except crypto.CryptoError:
+            _fail(db, client_id, subject, "error", started)
+            return "unreadable"
+        except conns.TemporaryError:
+            _fail(db, client_id, subject, "yandex_unavailable", started)
+            return "unavailable"
+        except y.OAuthError:  # отказ по существу (статус уже выставлен) или «Отключить» посреди прогона
+            db.rollback()
+            state = db.scalar(select(Connection.status).where(Connection.id == conn.id))
+            return "not_connected" if state == "revoked" else "needs_action"
+        except Exception as e:  # noqa: BLE001 - наша ошибка: клиент помечается сбоем, остальные собираются
+            db.rollback()
+            log.error("метрика клиента %s: ошибка %s", client_id, type(e).__name__)
+            _fail(db, client_id, subject, "error", started)
+            return "error"
+
+
+def collect_client(factory, gateway, api, client_id) -> str:
+    """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
+    прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
+    Яндекса (rate_limited, token_rejected, forbidden, not_found, bad_response)."""
+    with source_lock(factory.kw["bind"], client_id, SOURCE) as got:
+        if not got:
+            return "busy"
+        return _collect_locked(factory, gateway, api, client_id)
+
+
+def due_clients(factory) -> list:
+    """Клиенты с активным подключением и выбранным счетчиком; давно не собиравшиеся первыми."""
+    with factory() as db:
+        query = (
+            select(Site.client_id)
+            .join(Connection, and_(Connection.client_id == Site.client_id, Connection.provider == conns.PROVIDER))
+            .outerjoin(SiteMetric, and_(SiteMetric.client_id == Site.client_id, SiteMetric.source == SOURCE))
+            .where(Connection.status == "active", Site.metrika_counter_id.is_not(None))
+            .order_by(SiteMetric.attempted_at.asc().nulls_first(), Site.client_id)
+        )
+        return list(db.scalars(query).all())
+
+
+def run(factory, gateway, api) -> Counter:
+    """Один прогон по всем клиентам. Возвращает счетчики исходов (без данных клиентов). Сбой одного клиента не
+    останавливает остальных; недоступный ключ шифрования останавливает прогон (key_unavailable)."""
+    counts = Counter()
+    ids = due_clients(factory)
+    started = time.monotonic()
+    for n, client_id in enumerate(ids):
+        if time.monotonic() - started > RUN_DEADLINE:
+            counts["not_collected"] = len(ids) - n
+            break
+        try:
+            outcome = collect_client(factory, gateway, api, client_id)
+        except crypto.KeyUnavailable:
+            counts["key_unavailable"] += 1
+            log.error("ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
+            return counts
+        except Exception as e:  # noqa: BLE001 - сбой блокировки, базы: клиент пропускается, остальные собираются
+            log.error("метрика клиента %s: ошибка %s", client_id, type(e).__name__)
+            outcome = "error"
+        counts[outcome] += 1
+    return counts
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    from echo_api.database import session_factory
+    from echo_api.gateway import YandexGateway
+    from echo_api.yandex_api import YandexApi
+
+    try:
+        counts = run(session_factory(), YandexGateway(), YandexApi())
+    except Exception as e:  # noqa: BLE001 - база недоступна и т. п.: без этого прогон падал бы молча
+        log.error("сбор Метрики упал: %s", type(e).__name__)
+        return 1
+    print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "клиентов нет"))
+    # сбой Яндекса, 429 и «нужно действие» не наши ошибки: на следующий прогон придут новые числа или клиент подключится
+    return 1 if counts["key_unavailable"] or counts["error"] or counts["not_collected"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

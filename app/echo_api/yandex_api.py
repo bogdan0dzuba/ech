@@ -9,14 +9,20 @@ GET и POST /v4/user/{id}/hosts/{host-id}/verification) и НЕ проверен
 """
 import http.client
 import json
+import math
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
+METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
+METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
+METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
+METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
@@ -29,6 +35,8 @@ VERIFY_TYPES = ("AUTO", "DELEGATED", "DNS", "HTML_FILE", "META_TAG", "TXT_FILE",
 HOST_ID_RE = re.compile(r"https?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?:[0-9]{1,5}")
 # формат кода подтверждения документация не называет: допускаем безопасные для HTML, имени файла и TXT-записи символы
 UIN_RE = re.compile(r"[A-Za-z0-9_-]{6,128}")
+# показатели отчета Метрики, которые мы просим: визиты и достижения одной цели (номер цели из ее списка)
+METRIKA_METRIC_RE = re.compile(r"ym:s:(?:visits|goal[0-9]{1,18}reaches)")
 _ERROR_CODE_RE = re.compile(r"[A-Z_]{1,60}")
 _REASON_RE = re.compile(r"[A-Z_ ]{1,60}")
 
@@ -41,6 +49,19 @@ class ApiError(RuntimeError):
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
+
+
+def _positive_id(value):
+    """Номер счетчика или цели: положительное целое меньше 10**18 (строка только из цифр ASCII тоже годится)."""
+    if isinstance(value, bool):
+        raise ValueError(value)
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit() and len(value) <= 18):
+            raise ValueError(value)
+        value = int(value)
+    if not isinstance(value, int) or not 0 < value < 10**18:
+        raise ValueError(value)
+    return value
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -67,8 +88,17 @@ def _http_get(url, headers):
         raise ApiError("unavailable") from None
 
 
-def _retry_after(raw):
-    """Секунд до конца блокировки по полю exceeded_until ответа 429 (формат не проверен: ISO-время); иначе None."""
+def _retry_after(raw, header=None):
+    """Секунд до конца блокировки: заголовок Retry-After ответа 429 (целые секунды или дата HTTP), иначе поле
+    exceeded_until тела (формат не проверен: ISO-время); иначе None. Результат от 1 секунды до суток."""
+    if isinstance(header, str) and header.strip():
+        value = header.strip()
+        try:
+            seconds = int(value) if value.isascii() and value.isdigit() else int(
+                (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+            return max(1, min(86400, seconds))
+        except (ValueError, TypeError, OverflowError):
+            pass  # заголовок не разобран: пробуем тело
     try:
         until = json.loads(raw).get("exceeded_until")
         moment = datetime.fromisoformat(until.replace("Z", "+00:00"))
@@ -88,11 +118,13 @@ def _http_call(method, url, headers, body=None):
         data = json.dumps(body).encode()
         hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    retry_header = None
     try:
         with _OPENER.open(req, timeout=20) as r:
             status, raw = r.status, r.read(MAX_BODY)
     except urllib.error.HTTPError as e:
         status = e.code
+        retry_header = e.headers.get("Retry-After") if e.headers is not None else None
         try:
             raw = e.read(MAX_BODY)
         except (OSError, http.client.HTTPException):
@@ -101,7 +133,7 @@ def _http_call(method, url, headers, body=None):
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
     if status == 429:
-        raise ApiError("rate_limited", _retry_after(raw))
+        raise ApiError("rate_limited", _retry_after(raw, retry_header))
     if status >= 500:
         raise ApiError("unavailable")
     try:
@@ -265,6 +297,90 @@ class YandexApi:
             if worst in results:
                 return worst
         return "ok"
+
+    # ---- Метрика: счетчик и цели (Issue #35): только чтение, право metrika:read; метрика:write не запрашивается ----
+    # Форматы по документации Яндекса (management/v1/counter/{id}, .../goals, stat/v1/data) по памяти исполнителя и
+    # реестру интеграций; НЕ проверены на живом счетчике: из облачной среды Яндекс недоступен. Токен в адрес и в
+    # журнал не попадает, наружу отдаются только нужные поля.
+
+    def _metrika_read(self, token, url):
+        """Тело ответа 2xx или ApiError: token_rejected (401), forbidden (403: нет прав на счетчик), not_found (404),
+        rate_limited (429, retry_after из Retry-After или тела), unavailable (сеть, 5xx), bad_response (прочее)."""
+        status, data = self.request("GET", url, self._auth(token))
+        if 200 <= status < 300:
+            return data
+        raise ApiError({401: "token_rejected", 403: "forbidden", 404: "not_found"}.get(status, "bad_response"))
+
+    def metrika_counter(self, token, counter_id):
+        """GET /management/v1/counter/{id}: {"id", "name", "site"} счетчика клиента. Чужой или удаленный: not_found
+        или forbidden. Номер в ответе должен совпасть с запрошенным."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        data = self._metrika_read(token, METRIKA_COUNTER % cid)
+        try:
+            c = data["counter"]
+            if _positive_id(c["id"]) != cid:
+                raise ValueError("id")
+            site = (c.get("site2") or {}).get("site") or c.get("site") or ""
+            return {"id": cid, "name": str(c.get("name") or "")[:200], "site": str(site)[:255]}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+
+    def metrika_goals(self, token, counter_id):
+        """GET /management/v1/counter/{id}/goals: список {"id", "name", "type"}. Пустой список (целей нет) это
+        {"goals": []}; ответ без ключа goals считается непонятным (bad_response), а не «целей нет»."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        data = self._metrika_read(token, METRIKA_GOALS % cid)
+        try:
+            goals = data["goals"]
+            if not isinstance(goals, list):
+                raise TypeError("goals")
+            return [{"id": _positive_id(g["id"]), "name": str(g.get("name") or "")[:200],
+                     "type": str(g.get("type") or "")[:40]} for g in goals]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+
+    def metrika_totals(self, token, counter_id, metrics, date_from, date_to):
+        """GET /stat/v1/data без группировок: итоги за даты date_from..date_to включительно (date, день по часовому
+        поясу счетчика). metrics: ym:s:visits и ym:s:goal<номер>reaches, до METRIKA_MAX_METRICS. Возвращает
+        {"values": [число или None по каждому показателю], "sampled": bool}. None = Метрика числа не дала (нет
+        данных), ноль из этого не делается. accuracy=full просит данные без выборки."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to:
+            raise ApiError("bad_period")
+        query = urllib.parse.urlencode({"ids": cid, "metrics": ",".join(metrics), "date1": date_from.isoformat(),
+                                        "date2": date_to.isoformat(), "accuracy": "full"})
+        data = self._metrika_read(token, METRIKA_STAT + "?" + query)
+        totals, rows = data.get("totals"), data.get("data")
+        if isinstance(totals, list) and len(totals) == len(metrics):
+            values = totals
+        elif isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) and isinstance(
+                rows[0].get("metrics"), list) and len(rows[0]["metrics"]) == len(metrics):
+            values = rows[0]["metrics"]
+        elif rows == [] and "totals" not in data:
+            values = [None] * len(metrics)  # ни одной строки: Метрика числа не дала
+        else:
+            raise ApiError("bad_response")
+        clean = []
+        for v in values:
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v)):
+                raise ApiError("bad_response")
+            clean.append(v)
+        return {"values": clean, "sampled": data.get("sampled") is True}
 
 
 def _normalize_verification(data):

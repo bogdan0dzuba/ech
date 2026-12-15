@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Issue 354: echo-ctl set-public принимает ECHO_GOOGLE_SCOPES только со значениями gsc и gsc,ga4; прежние имена и запреты не меняются;
+# запись заменяет только свою строку; status показывает значение (не секрет). Ветки set-public и «несекретные настройки» status
+# выполняются как есть; подменены только install и log (root и боевой каталог не нужны).
+set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
+BLOCK=$(sed -n '/^  set-public)$/,/^    if \[\[ "\$name" == ECHO_SIGNUP_ALLOWLIST \]\]/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
+[[ -n "$BLOCK" ]] || fail "ветка set-public не найдена в echo-ctl"
+grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$ETC/api-public.env"' <<< "$BLOCK" || fail "ветка set-public изменилась: проверьте подмену install"
+STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
+grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
+# shellcheck disable=SC2034  # ETC читают выполняемые через eval ветки
+ETC=$T/etc; mkdir "$ETC"
+log() { echo "log: $*" >> "$T/log"; }
+die() { echo "die: $*" >&2; exit 1; }
+install() { command install -T -m 0640 "${@: -2:1}" "${@: -1}"; }   # без -o root -g echo
+setpub() { ( set -- set-public "$1"; eval "$BLOCK" ) 2>&1 <<< "$2"; }
+status() { ( eval "$STATUS" ) 2>&1; }
+F=$ETC/api-public.env
+
+# 1. допустимые значения: запись файла, строка в журнале со значением
+: > "$T/log"; rm -f "$F"
+setpub ECHO_GOOGLE_SCOPES gsc >/dev/null || fail "gsc отвергнуто"
+[[ "$(cat "$F")" == "ECHO_GOOGLE_SCOPES=gsc" ]] || fail "файл после gsc: $(cat "$F")"
+grep -qxF 'log: set-public: ECHO_GOOGLE_SCOPES=gsc' "$T/log" || fail "нет строки журнала для gsc: $(cat "$T/log")"
+[[ "$(stat -c %a "$F")" == 640 ]] || fail "права файла: $(stat -c %a "$F")"
+setpub ECHO_GOOGLE_SCOPES gsc,ga4 >/dev/null || fail "gsc,ga4 отвергнуто"
+[[ "$(cat "$F")" == "ECHO_GOOGLE_SCOPES=gsc,ga4" ]] || fail "повторная запись не заменила строку: $(cat "$F")"
+
+# 2. другие строки не меняются, прежнее значение заменяется, а не дублируется
+printf 'ECHO_SUPERADMIN_YANDEX_LOGIN=fakeowner\nECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=fake-a,fake-b\nECHO_GOOGLE_SCOPES=gsc,ga4\nECHO_EMAIL_LOGIN=off\n' > "$F"
+setpub ECHO_GOOGLE_SCOPES gsc >/dev/null || fail "замена значения отвергнута"
+[[ "$(cat "$F")" == $'ECHO_SUPERADMIN_YANDEX_LOGIN=fakeowner\nECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=fake-a,fake-b\nECHO_EMAIL_LOGIN=off\nECHO_GOOGLE_SCOPES=gsc' ]] || fail "изменились другие строки или есть дубль: $(cat "$F")"
+setpub ECHO_SIGNUP closed >/dev/null || fail "ECHO_SIGNUP closed отвергнуто"
+grep -qxF 'ECHO_GOOGLE_SCOPES=gsc' "$F" && grep -qxF 'ECHO_SIGNUP=closed' "$F" && [[ $(grep -c '^ECHO_SIGNUP=' "$F") -eq 1 ]] || fail "запись ECHO_SIGNUP затронула ECHO_GOOGLE_SCOPES"
+
+# 3. недопустимые значения: отказ, файл не меняется
+before=$(cat "$F")
+for bad in '' ga4 'ga4,gsc' 'gsc,' ',gsc' 'gsc,ga4,x' 'gsc, ga4' 'GSC' 'gsc;id' 'gsc ga4' 'all' '*' 'gsc,ga4,gsc' ' gsc' 'gsc ' 'ga4,gsc,ga4'; do
+  if out=$(setpub ECHO_GOOGLE_SCOPES "$bad"); then fail "принято значение «$bad»: $out"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа для «$bad»"
+done
+# значение из нескольких строк: читается только первая (как для прочих имен), поэтому вторая строка не попадает в файл
+setpub ECHO_GOOGLE_SCOPES $'gsc\nECHO_SIGNUP=open' >/dev/null || fail "первая строка gsc отвергнута"
+grep -q 'ECHO_SIGNUP=open' "$F" && fail "вторая строка ввода попала в файл"
+# без файла и с пустым: отказ не создает файл
+rm -f "$F"; if setpub ECHO_GOOGLE_SCOPES 'ga4' >/dev/null; then fail "ga4 без файла принят"; fi
+[[ ! -e "$F" ]] || fail "отказ создал файл"
+
+# 4. прежние правила: ECHO_SIGNUP, список допуска, запрет суперадмина, неизвестные имена
+setpub ECHO_SIGNUP open >/dev/null && fail "ECHO_SIGNUP=open принят"
+setpub ECHO_SIGNUP gsc >/dev/null && fail "ECHO_SIGNUP=gsc принят"
+setpub ECHO_SIGNUP_ALLOWLIST gsc >/dev/null || fail "список допуска (логин gsc, допустимый формат) отвергнут"
+setpub ECHO_SIGNUP_ALLOWLIST 'a b' >/dev/null && fail "список допуска с пробелом принят"
+out=$(setpub ECHO_SUPERADMIN_YANDEX_LOGIN fakeowner) && fail "ECHO_SUPERADMIN_YANDEX_LOGIN принят"
+grep -q 'только в консоли root' <<< "$out" || fail "нет объяснения отказа для суперадмина: $out"
+for n in ECHO_GOOGLE_SCOPES_X ECHO_GOOGLE GOOGLE_CLIENT_SECRET TOKEN_ENC_KEY ECHO_EMAIL_LOGIN echo_google_scopes; do
+  setpub "$n" gsc >/dev/null && fail "имя $n принято"
+done
+rm -f "$F"; setpub ECHO_SIGNUP_ALLOWLIST fake-login >/dev/null || fail "ECHO_SIGNUP_ALLOWLIST отвергнут"
+: > "$T/log"; setpub ECHO_SIGNUP_ALLOWLIST fake-login >/dev/null
+grep -q 'fake-login' "$T/log" && fail "логин из списка допуска попал в журнал"
+# без аргумента имени
+if ( set -- set-public; eval "$BLOCK" ) >/dev/null 2>&1 <<< gsc; then fail "set-public без имени принят"; fi
+
+# 5. status: значение ECHO_GOOGLE_SCOPES показывается, чужое значение нет, строка не попадает в «прочих строк»
+rm -f "$F"; out=$(status)
+grep -qxF 'нет' <<< "$out" || fail "status без файла: $out"
+printf 'ECHO_SIGNUP=allowlist\nECHO_GOOGLE_SCOPES=gsc,ga4\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_GOOGLE_SCOPES: gsc,ga4' <<< "$out" || fail "status: gsc,ga4 не показан: $out"
+grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_GOOGLE_SCOPES посчитан как прочая строка: $out"
+printf 'ECHO_GOOGLE_SCOPES=gsc\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_GOOGLE_SCOPES: gsc' <<< "$out" || fail "status: gsc не показан: $out"
+printf 'ECHO_GOOGLE_SCOPES=fakevalue99\nECHO_EMAIL_LOGIN=off\n' > "$F"; out=$(status)
+grep -q fakevalue99 <<< "$out" && fail "status напечатал недопустимое значение"
+grep -qxF 'ECHO_GOOGLE_SCOPES: задан' <<< "$out" || fail "status: недопустимое значение не помечено «задан»: $out"
+grep -qxF 'прочих строк: 1' <<< "$out" || fail "status: счетчик прочих строк: $out"
+printf 'ECHO_EMAIL_LOGIN=off\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_GOOGLE_SCOPES: не задан' <<< "$out" || fail "status без строки: $out"
+echo "echo-ctl set-public: все проверки прошли"

@@ -55,7 +55,7 @@ def test_returns_wordpress_channel_for_active_access(db):
     cid = client_with_wp(db)
     ch = source_for(wp_fake()).get(db, cid, "site")
     assert isinstance(ch, WordPressChannel)
-    assert ch.target() == "client.example" and ch.platform == "wordpress" and ch.channel == "site"
+    assert ch.target() == "wordpress:client.example" and ch.platform == "wordpress" and ch.channel == "site"
     assert ch.auto_reconcile is True and ch.ready() == ""
     ch.close()
 
@@ -150,7 +150,7 @@ def test_run_publishes_one_post_with_marker_and_records_url(db):
     p = pub(db, aid)
     assert p.status == "published" and rep.counts.get("no_adapter") is None
     assert len(fake.posts) == 1 and "<!-- ref:" in fake.posts[0]["content"]["raw"]
-    assert p.target == "client.example" and p.url.startswith(SITE)
+    assert p.target == "wordpress:client.example" and p.url.startswith(SITE)
     publisher(source_for(fake), clock).run_once()  # второй проход ничего не добавляет
     assert len(fake.posts) == 1
 
@@ -331,7 +331,7 @@ def test_reconnect_to_other_install_on_same_host_does_not_reconcile_there(db):
     blog.fail_post = "timeout_after_accept"
     publisher(src, clock, alerts).run_once()
     p = pub(db, aid)
-    assert p.status == "unknown" and p.target == "client.example/blog" and len(blog.posts) == 1
+    assert p.status == "unknown" and p.target == "wordpress:client.example/blog" and len(blog.posts) == 1
     connect(db, cid, site_url=SITE + "/news")  # клиент переподключил доступ на вторую установку
     clock.advance(minutes=11)
     publisher(src, clock, alerts).run_once()
@@ -343,13 +343,48 @@ def test_reconnect_to_other_install_on_same_host_does_not_reconcile_there(db):
 def test_target_includes_install_path_and_keeps_its_case():
     from echo_api.publishing.wordpress import WordPressCredentials
 
-    for url, want in [("https://Client.Example", "client.example"), ("https://client.example/", "client.example"),
-                      ("https://client.example/Blog/", "client.example/Blog"),
-                      ("https://client.example/blog", "client.example/blog")]:
+    for url, want in [("https://Client.Example", "wordpress:client.example"),
+                      ("https://client.example/", "wordpress:client.example"),
+                      ("https://client.example/Blog/", "wordpress:client.example/Blog"),
+                      ("https://client.example/blog", "wordpress:client.example/blog")]:
         ch = WordPressChannel(WordPressAdapter(WordPressCredentials(url, "u", PLAIN), marker_secret=SECRET),
                               url)
         assert ch.target() == want
         ch.close()
+
+
+def test_two_installs_on_one_host_are_different_targets_and_platform_is_part_of_it():
+    """A-WP-01 (Issue 375): /blog и /news одного хоста, хост без пути и корень с косой чертой различаются платформой и путем."""
+    from echo_api.publishing.wordpress import WordPressCredentials
+
+    def target(url):
+        ch = WordPressChannel(WordPressAdapter(WordPressCredentials(url, "u", PLAIN), marker_secret=SECRET), url)
+        try:
+            return ch.target()
+        finally:
+            ch.close()
+
+    t = {u: target(u) for u in ("https://client.example", "https://client.example/", "https://client.example/blog",
+                                "https://client.example/blog/", "https://client.example/news", "https://other.example/blog")}
+    assert t["https://client.example"] == t["https://client.example/"]
+    assert t["https://client.example/blog"] == t["https://client.example/blog/"]
+    assert len({t["https://client.example"], t["https://client.example/blog"], t["https://client.example/news"],
+                t["https://other.example/blog"]}) == 4
+    assert all(v.startswith("wordpress:") for v in t.values())
+
+
+def test_longest_valid_install_address_is_stored_without_truncation(db):
+    """A-WP-01: хост 253 знака и подкаталог 100 знаков не помещаются в поле 255: в базе хеш всей цели, повторный запуск
+    не видит «смену», а другая установка с тем же началом видна."""
+    host = ".".join(["a" * 61] * 4 + ["com"])[:253]
+    path_a, path_b = "/" + "p" * 98 + "aa", "/" + "p" * 98 + "bb"
+    from echo_api.publishing.base import TARGET_MAX, fit_target
+
+    def target(path):
+        return WordPressChannel(object(), "https://%s%s" % (host, path)).target()
+
+    assert len(target(path_a)) > TARGET_MAX and fit_target(target(path_a)) != fit_target(target(path_b))
+    assert fit_target(target(path_a)) == fit_target(target(path_a)) and len(fit_target(target(path_a))) <= TARGET_MAX
 
 
 def test_failing_reconcile_goes_to_human_after_limit_and_stops_polling(db):

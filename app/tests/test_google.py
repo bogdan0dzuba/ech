@@ -1295,3 +1295,20 @@ def test_google_without_app_keys_counts_skipped_and_warns(genv, web, db, gw, ggw
     assert counts["google_not_configured"] == 1 and counts["google_skipped_connections"] == 1
     assert notes.sent == [] and gcheck.seen == [] and "1 подключений Google не проверены" in caplog.text
     assert G_ACCESS not in caplog.text
+
+
+def test_google_crash_keeps_yandex_result_and_is_reported(genv, web, db, gw, ggw, gcheck, monkeypatch):
+    sign_in(web)
+    connect(web)
+    real = token_health._run
+
+    def run(factory, svc, *args):
+        if svc.provider == "google":
+            raise OSError("база недоступна")
+        return real(factory, svc, *args)
+
+    monkeypatch.setattr(token_health, "_run", run)
+    notes = Notes()
+    counts = hrun(gw, ggw, gcheck, notes)
+    assert counts["ok"] == 1 and counts["google_error"] == 1
+    assert "Google упала (OSError)" in notes.sent[-1]

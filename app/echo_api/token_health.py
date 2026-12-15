@@ -100,7 +100,7 @@ GOOGLE = Service(
                                  "(в режиме Testing refresh-токен живет 7 дней)",
              "api_rejected": "Search Console или Analytics отклоняют токен"},
     banner="Клиенту в сводке Telegram: «подключите Google заново в кабинете»",
-    mass_what="Google отклоняет обновление или проверку токенов (Search Console, Analytics)",
+    mass_what="Google отклоняет токены при проверке (Search Console, Analytics)",
     mass_hint="Проверьте приложение в Google Cloud (экран согласия, ключи, режим Testing или In production).",
     app_hint="проверьте GOOGLE_CLIENT_SECRET и приложение в Google Cloud.",
     refresh_mass="режим Testing (refresh-токен живет 7 дней) или смена приложения; клиентам поставлено «нужно "
@@ -118,7 +118,7 @@ class Result:
     kind: str
     days_left: int | None = None
     used: bytes | None = None
-    reason: str = "api_rejected"  # причина «нужно действие» для отказа, который решает прогон (_settle)
+    reason: str | None = None  # причина «нужно действие»: для api_rejected ее ставит прогон (_settle), иначе уже стоит
 
 
 def _since(conn: Connection) -> float:
@@ -182,7 +182,7 @@ def check_one(db: Session, conn_id, gateway, api) -> Result:
         state = _probe(api, provider, token, scopes)
         if state in REJECTED:
             if provider == conns.GOOGLE and used != before:
-                pass  # токен выдан обновлением этого же прогона: второе обновление дало бы такой же, проверяем еще раз
+                pass  # токен выдан в этом прогоне (нами или другим процессом): обновлять еще раз не нужно, повторяем запрос
             else:
                 # один раз обновить: если другой процесс уже сменил токен, refresh не тратится, берется его токен
                 token, used = conns.refresh(db, conn, gateway, lambda c, rejected=used: c.access_token_enc == rejected)
@@ -316,7 +316,7 @@ def decide(db: Session, conn_id, result: Result):
 def _settle(db: Session, conn_id, result: Result) -> Result:
     """Отказ API подтвержден и не массовый: «нужно действие», если в строке все еще отвергнутый токен."""
     conn = db.get(Connection, conn_id, populate_existing=True)
-    if conn is not None and conns.mark_needs_action(db, conn, result.reason, used=result.used):
+    if conn is not None and conns.mark_needs_action(db, conn, result.reason or "api_rejected", used=result.used):
         return Result("needs_action")
     status = _status_now(db, conn_id)
     return Result("revoked" if status == "revoked" else "skipped")  # отозвано или подключено заново
@@ -366,7 +366,14 @@ def run(factory, gateway, api, notify=alerts.send, google=None) -> Counter:
                 else:
                     # у Google свой запас времени, даже если Яндекс отвечал медленно (GOOGLE_MIN_BUDGET)
                     deadline = max(started + RUN_DEADLINE, time.monotonic() + GOOGLE_MIN_BUDGET)
-                    for key, value in _run(factory, GOOGLE, google[0], google[1], notify, deadline).items():
+                    try:
+                        google_counts = _run(factory, GOOGLE, google[0], google[1], notify, deadline)
+                    except Exception as e:  # сбой Google не отменяет итог и сообщения Яндекса, уже отправленные
+                        log.error("Проверка подключений Google упала: %s", type(e).__name__)
+                        notify("Echo AI, проверка подключений Google упала (%s): смотрите журнал echo-token-health. "
+                               "Статусы клиентов не меняли." % type(e).__name__)
+                        google_counts = Counter(error=1)
+                    for key, value in google_counts.items():
                         counts["google_" + key] = value
             return counts
         finally:
@@ -431,9 +438,10 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         head.append("- %s у %d из %d проверенных подключений: похоже на сбой у нас или у %s, "
                     "статусы клиентов не меняли. %s"
                     % (svc.mass_what, len(pending), checked + len(pending), svc.genitive, svc.mass_hint))
-    if svc.refresh_mass and counts["refresh_rejected"] >= MASS_MIN and counts["refresh_rejected"] * 2 > len(ids):
-        head.append("- %s отклонил обновление токена сразу у %d из %d подключений: %s"
-                    % (svc.nominative, counts["refresh_rejected"], len(ids), svc.refresh_mass))
+    refused = counts["refresh_rejected"]
+    if svc.refresh_mass and refused >= MASS_MIN and refused * 2 > checked + refused + len(pending):
+        head.append("- %s отклонил обновление токена сразу у %d из %d проверенных подключений: %s"
+                    % (svc.nominative, refused, checked + refused + len(pending), svc.refresh_mass))
     if counts["app_rejected"]:
         head.append("- %s отклоняет наше приложение у %d подключений (invalid_client или unauthorized_client): "
                     "%s Статусы клиентов не меняли." % (svc.nominative, counts["app_rejected"], svc.app_hint))

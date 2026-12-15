@@ -790,8 +790,12 @@ def _probe(url, result, fetcher, discovery=None):
         if blog_reason:
             result['blog'] = {'status': 'no_data', 'url': None, 'reason': blog_reason}
         else:
-            hosts = {domain_info.strip_www(parse_url(u)[1]) for u in (url, page.url)}
-            result['blog'] = _blog(fetcher, page, text, result['engine']['value'], result['sitemap'], hints, discovery, hosts)
+            try:
+                hosts = {domain_info.strip_www(parse_url(u)[1]) for u in (url, page.url)}
+                result['blog'] = _blog(fetcher, page, text, result['engine']['value'], result['sitemap'], hints,
+                                       discovery, hosts)
+            except Exception:  # noqa: BLE001 - поиск блога не должен ронять пробу: остальные поля целы, блог «нет данных»
+                result['blog'] = {'status': 'no_data', 'url': None, 'via': None, 'reason': 'блог не удалось проверить'}
     return result
 
 
@@ -924,9 +928,9 @@ def _blog_url(address, base, hosts, by_text=False):
     его поддомен по границе точки), первая часть пути из BLOG_SEGMENTS. Чужой домен, внутренний адрес и IP отбрасываются.
     by_text: ссылка с текстом «Блог» принимается, если первая часть пути из BLOG_TEXT_SEGMENTS или это поддомен blog.;
     иначе слабый признак, и адрес не берется (текст «Блог» на ссылке /careers блогом не делает)."""
-    try:
+    try:  # адрес из чужой страницы: любой сбой разбора (скобки IPv6, мусор) значит «пропустить ссылку», а не сбой пробы
         scheme, host, _port, path = parse_url(urllib.parse.urljoin(base, address.strip()))
-    except ProbeError:
+    except (ProbeError, ValueError):
         return None
     if not any(host == h or host.endswith('.' + h) for h in hosts):
         return None
@@ -966,10 +970,10 @@ def find_blog_link(text, base, hosts):
 def find_blog_in_sitemap(text, base, hosts):
     """Раздел блога среди адресов страниц карты сайта (urlset): первый адрес с путем /blog/, /news/ и так далее.
     -> (адрес или None, просмотрено ли все): адресов больше MAX_LINKS, непросмотренная часть не позволяет сказать «нет»."""
-    for count, match in enumerate(re.finditer(r'<(?:\w+:)?loc[^>]*>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)', text, re.I)):
+    for count, match in enumerate(re.finditer(r'<(?:\w+:)?loc[^>]*>\s*(?:<!\[CDATA\[)?\s*([^<\s]+)', text, re.I)):
         if count >= MAX_LINKS:
             return None, False
-        found = _blog_url(match.group(1), base, hosts)
+        found = _blog_url(match.group(1).removesuffix(']]>'), base, hosts)
         if found:
             return found, True
     return None, True
@@ -978,10 +982,11 @@ def find_blog_in_sitemap(text, base, hosts):
 def _wp_posts(fetcher, origin):
     """Единственный новый запрос к сайту при поиске блога: /wp-json/wp/v2/posts?per_page=1 (через ту же защиту).
     True: ответ JSON-список с записями (пустой список не доказательство: интерфейс есть у любого WordPress); False: ответ
-    получен, записей нет или это не WordPress (404, не список, пустой список); None: не удалось
+    получен, записей нет (404, 410, JSON не список, пустой список); None: не удалось
     проверить (сбой запроса, 401 и 403: интерфейс закрыт плагином, про блог это ничего не говорит, ответ 5xx)."""
     try:
-        response = fetcher.get(origin + '/wp-json/wp/v2/posts?per_page=1', LIMIT_JSON)
+        # без переходов по редиректам: новый запрос к сайту ровно один (редирект на главную это не ответ интерфейса)
+        response = fetcher.get(origin + '/wp-json/wp/v2/posts?per_page=1', LIMIT_JSON, follow=False)
     except ProbeError:
         return None
     if response.status in (404, 410):
@@ -994,7 +999,9 @@ def _wp_posts(fetcher, origin):
         return isinstance(data, list) and len(data) > 0
     except (ValueError, RecursionError):
         # ответ обрезан по лимиту, но начинается как непустой список (одна запись может быть большой)
-        return bool(response.truncated and re.match(r'\[\s*[^\]\s]', body))
+        if response.truncated and re.match(r'\[\s*[^\]\s]', body):
+            return True
+        return None  # 200 не JSON (страница сайта, редирект на главную, закрытый интерфейс): про блог ничего не известно
 
 
 def _blog(fetcher, page, text, engine, sitemap, hints, discovery, hosts):

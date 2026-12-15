@@ -849,15 +849,28 @@ class BlogTests(ProbeCase):
         self.home(html(WP_HOME))
         self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (
             200, {'Content-Type': 'application/json'}, '[' + ' ' * (sp.LIMIT_JSON + 10) + ']')
-        self.assertEqual(self.discover()['blog']['status'], 'none')
+        self.assertEqual(self.discover()['blog']['status'], 'no_data')  # обрезанный ответ без записи: ничего не доказано
 
     def test_wordpress_rest_not_a_list_is_not_blog(self):
         self.home(html(WP_HOME))
-        for response in ((200, {'Content-Type': 'text/html'}, '<html>soft 404</html>'),
-                         (200, {'Content-Type': 'application/json'}, '{"code":"rest_no_route"}'),
-                         (404, {}, 'not found')):
+        for response in ((200, {'Content-Type': 'application/json'}, '{"code":"rest_no_route"}'),
+                         (404, {}, 'not found'), (410, {}, 'gone')):
             self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = response
             self.assertEqual(self.discover()['blog']['status'], 'none', response)
+
+    def test_wordpress_rest_200_not_json_is_no_data_not_none(self):
+        """Интерфейс закрыт плагином и отвечает страницей сайта: про блог ничего не известно."""
+        self.home(html(WP_HOME))
+        for response in ((200, {'Content-Type': 'text/html'}, '<html>главная</html>'),
+                         (200, {'Content-Type': 'text/html'}, ''), (200, {'Content-Type': 'application/json'}, '{oops')):
+            self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = response
+            self.assertEqual(self.discover()['blog']['status'], 'no_data', response)
+
+    def test_wordpress_rest_redirect_is_not_followed(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (302, {'Location': 'http://site.test/'}, '')
+        self.assertEqual(self.discover()['blog']['status'], 'no_data')
+        self.assertEqual(self.wp_posts_requests(), ['/wp-json/wp/v2/posts?per_page=1'])  # один запрос, без перехода
 
     def test_wordpress_rest_closed_or_failing_is_no_data_not_none(self):
         self.home(html(WP_HOME))
@@ -1009,6 +1022,56 @@ class BlogTests(ProbeCase):
         self.assertLessEqual(sum(dns_spent), domain_info.DNS_BUDGET + 1e-9)  # зона, _domainconnect и поддомен вместе
         self.assertLessEqual(now[0], sp.TOTAL_TIMEOUT + domain_info.DNS_BUDGET + 3.0)  # + один шаг разрешения имени
         self.assertLess(now[0], site_check.RUNNING_WINDOW)
+
+    def test_malformed_link_does_not_break_the_probe(self):
+        """urljoin бросает ValueError на скобках в адресе: ссылка пропускается, остальные поля пробы целы."""
+        bad = ('http://[object Object]/', 'http://[::1', '//[', 'https://[2001:db8::1/blog/', 'http://[::1]:99999/blog/')
+        for href in bad:
+            self.home(html(YM_HOME + '<a href="%s">Блог</a><a href="/blog/">x</a>' % href))
+            result = self.discover()
+            self.assertEqual(result['status'], 'ok', href)
+            self.assertEqual(result['metrika']['status'], 'found', href)
+            self.assertEqual(result['blog'], {'status': 'found', 'url': 'http://site.test/blog/', 'via': 'link'}, href)
+            self.assertNotIn('reason_code', result)
+
+    def test_malformed_link_only_is_skipped_not_fatal_without_other_blog(self):
+        self.home(html(YM_HOME + '<a href="http://[object Object]/">Блог</a>'))
+        result = self.discover()
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['metrika']['status'], 'found')
+        self.assertEqual(result['blog']['status'], 'none')
+        self.assertEqual(result['sitemap']['status'], 'ok')
+
+    def test_malformed_sitemap_locs_do_not_break_the_probe(self):
+        self.home(html(YM_HOME))
+        locs = ''.join('<url><loc>%s</loc></url>' % u for u in (
+            'http://[::1]/blog/', 'http://[object Object]/', 'http://[2001:db8::1]/x', 'http://[::1',
+            '<![CDATA[http://[bad]]>', 'https://site.test/news/a'))
+        self.site.routes[('site.test', '/sitemap.xml')] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % locs)
+        result = self.discover()
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['metrika']['status'], 'found')
+        self.assertEqual(result['blog'], {'status': 'found', 'url': 'https://site.test/news/', 'via': 'sitemap'})
+        self.assertEqual({h for h, *_ in self.site.requests}, {'site.test'})
+
+    def test_blog_step_failure_gives_no_data_and_keeps_other_fields(self):
+        self.home(html(YM_HOME))
+        with mock.patch.object(sp, '_blog', side_effect=RuntimeError('boom')):
+            result = self.discover()
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['metrika']['status'], 'found')
+        self.assertEqual(result['blog']['status'], 'no_data')
+        self.assertEqual(result['domain']['provider'], 'beget')
+
+    def test_site_on_platform_subdomain_is_not_shown_the_platform_blog(self):
+        self.home(html(PLAIN), host='client.tilda.test')
+        dns = FakeDns({('tilda.test', 'NS'): ns_records('ns1.platform.example'),
+                       ('blog.tilda.test', 'A'): [d.Record('A', PUBLIC)]})
+        result = self.discover(url='http://client.tilda.test/', dns_resolver=dns)
+        self.assertEqual(result['domain']['zone'], 'tilda.test')
+        self.assertNotEqual(result['blog']['status'], 'subdomain_found')
+        self.assertNotIn(('blog.tilda.test', 'A'), dns.calls)
+        self.assertIn(('blog.client.tilda.test', 'A'), dns.calls)
 
     def test_blog_found_in_truncated_page_is_still_found(self):
         self.home(html('<a href="/blog/">Блог</a>' + '<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))

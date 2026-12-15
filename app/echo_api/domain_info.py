@@ -27,7 +27,9 @@ UNKNOWN = "unknown"
 NO_DATA = "no_data"
 
 MAX_ZONE_STEPS = 4  # сколько имен вверх от домена проверяем на NS (простое правило без публичного списка суффиксов)
-MAX_NS = 8
+MAX_NS = 8  # сколько NS показываем; классифицируются все (до MAX_ALL_NS)
+MAX_ALL_NS = 64
+INVALID_NS = "<invalid>"  # метка нечитаемого имени NS в списке до классификации (не имя узла: ни одно правило не подходит)
 DNS_BUDGET = 8.0  # секунд на все вопросы DNS одной пробы (зона, _domainconnect, поддомен блога вместе); потом «нет данных»
 DNS_RESERVE = 2.0  # из них секунд, которые берегутся для поддомена блога (зона и _domainconnect тратят не больше остального)
 DNS_TIMEOUT = 2.0  # секунд на один ответ резолвера (UDP; TCP только при обрезанном ответе)
@@ -208,17 +210,19 @@ class Lookup:
 
 
 def _ns_of(answers):
-    """NS из ответов резолверов. Ответ с CNAME это псевдоним: NS пришли бы от чужой зоны, имя зоной не считаем."""
+    """Все NS из ответов резолверов (классифицируются все, MAX_NS режет только показ). Ответ с CNAME это псевдоним: NS пришли
+    бы от чужой зоны, имя зоной не считаем. Имя, не прошедшее проверку, не выбрасывается молча: оно остается как
+    INVALID_NS, и такой набор классифицируется как unknown."""
     found = []
     for answer in answers:
         if any(r.rtype == "CNAME" for r in answer.records):
             continue
         for record in answer.records:
             if record.rtype == "NS":
-                name = normalize_ns(record.value)
-                if name and name not in found:
+                name = normalize_ns(record.value) or INVALID_NS
+                if name not in found:
                     found.append(name)
-    return found[:MAX_NS]
+    return found[:MAX_ALL_NS]
 
 
 def find_zone(host, lookup):
@@ -264,8 +268,9 @@ def discover(host, lookup):
     zone, ns, reason = find_zone(host, lookup)
     if zone is None:
         return _view(NO_DATA, reason=reason)
-    provider, legacy = classify(ns)
-    return _view(provider, ns, zone, legacy, None, domain_connect(zone, lookup))
+    provider, legacy = classify(ns)  # по всем NS, включая нечитаемые (они дают unknown)
+    shown = [name for name in ns if name != INVALID_NS][:MAX_NS]
+    return _view(provider, shown, zone, legacy, None, domain_connect(zone, lookup))
 
 
 def default_resolver():
@@ -287,12 +292,14 @@ class Discovery:
         self.domain = discover(self.host, self.lookup)
 
     def blog_subdomain(self):
-        """Есть ли поддомен blog.<домен>: ("found", "https://blog.<домен>/"), ("none", None) или ("no_data", None).
+        """Есть ли поддомен blog.<хост сайта без www>: ("found", "https://blog.<хост>/"), ("none", None) или ("no_data", None).
         Поддомен считается найденным, если имя разрешается в адрес, а случайное имя рядом нет: иначе в зоне стоит
         wildcard-запись и «blog» ничего не доказывает (тогда «нет данных»). Сайт по этому адресу не открывается."""
         if self.domain["reason"] == "dns_unavailable":
             return "no_data", None
-        base = self.domain["zone"] or self.host
+        # blog.<хост сайта>, а не blog.<зона>: сайт может жить на поддомене чужой зоны (client.tilda.ws), и blog.tilda.ws
+        # это блог платформы, не клиента. Для сайта на корне зоны (и www) хост и есть зона.
+        base = self.host
         name = "blog." + base
         answers = self.lookup.query(name, "A", reserved=True)
         if answers is None:

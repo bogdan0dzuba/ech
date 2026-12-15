@@ -468,3 +468,15 @@ def test_running_window_covers_whole_probe():
     upper = site_check.site_probe.TOTAL_TIMEOUT + domain_info.DNS_BUDGET
     assert site_check.RUNNING_WINDOW > upper
     assert site_check.RUNNING_WINDOW >= site_check.PROBE_INTERVAL
+
+
+def test_blog_view_url_scheme_check_is_independent():
+    """Адрес из чужой страницы показывается только с http или https: javascript://%0a... проходит проверку «://» и
+    отсекается именно схемой."""
+    for url in ("javascript://%0aalert(1)", "data://x", "ftp://example.ru/blog/", "file:///etc/passwd",
+                "//example.ru/blog/", "HTTP://example.ru/<b>", "https://example.ru/\n", "x" * 400):
+        view = site_check.view_of(probe_result(blog={"status": "found", "url": url, "via": "link"}), "u")
+        assert view["blog"]["url"] is None, url
+    for url in ("https://example.ru/blog/", "http://example.ru/news/", "HTTPS://example.ru/blog/"):
+        view = site_check.view_of(probe_result(blog={"status": "found", "url": url, "via": "link"}), "u")
+        assert view["blog"]["url"] == url, url

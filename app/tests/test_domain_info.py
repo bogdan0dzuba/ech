@@ -445,9 +445,30 @@ def test_blog_subdomain_skipped_when_dns_is_down():
     assert all(c[0] != "blog.example.ru" for c in dns.calls)
 
 
-def test_blog_subdomain_uses_zone_of_a_subdomain_site():
+def test_blog_subdomain_is_checked_for_the_site_host_not_for_the_zone():
+    """Сайт на поддомене чужой зоны: blog.<зона> это блог платформы, клиенту его не показываем."""
     a = [d.Record("A", "93.184.216.34")]
     discovery, dns = sub({("shop.example.ru", "NS"): [], ("blog.example.ru", "A"): a}, host="shop.example.ru")
+    assert discovery.domain["zone"] == "example.ru"
+    assert discovery.blog_subdomain() == ("none", None)  # blog.shop.example.ru нет
+    assert ("blog.example.ru", "A") not in dns.calls and ("blog.shop.example.ru", "A") in dns.calls
+    discovery, _ = sub({("shop.example.ru", "NS"): [], ("blog.shop.example.ru", "A"): a}, host="shop.example.ru")
+    assert discovery.blog_subdomain() == ("found", "https://blog.shop.example.ru/")
+
+
+def test_site_on_platform_subdomain_does_not_get_platform_blog():
+    a = [d.Record("A", "1.2.3.4")]
+    table = {("client.tilda.ws", "NS"): [], ("tilda.ws", "NS"): ns_records("ns1.platform.example"),
+             ("blog.tilda.ws", "A"): a}
+    dns = FakeDns(table)
+    discovery = di.Discovery("client.tilda.ws", dns)
+    assert discovery.blog_subdomain() == ("none", None)
+    assert ("blog.tilda.ws", "A") not in dns.calls
+
+
+def test_blog_subdomain_of_www_site_is_checked_for_the_domain():
+    a = [d.Record("A", "93.184.216.34")]
+    discovery, _ = sub({("blog.example.ru", "A"): a}, host="www.example.ru")
     assert discovery.blog_subdomain() == ("found", "https://blog.example.ru/")
 
 
@@ -472,3 +493,34 @@ def test_clean_view_keeps_known_reasons_only():
     for reason in ("dns_unavailable", "zone_not_found", "zone_step_limit", "compound_zone"):
         assert di.clean_view({"provider": "no_data", "reason": reason})["reason"] == reason
     assert di.clean_view({"provider": "no_data", "reason": "other"})["reason"] is None
+
+
+# ---- классификация NS: ничего не теряется молча ----
+
+
+def test_unreadable_ns_name_makes_zone_unknown_not_provider():
+    table = {("example.ru", "NS"): [d.Record("NS", "ns1.beget.com"), d.Record("NS", "ns_x.evil.ru"),
+                                   d.Record("NS", "ns2.beget.com")]}
+    view, _ = run(table)
+    assert view["provider"] == "unknown" and view["zone"] == "example.ru"
+    assert view["ns"] == ["ns1.beget.com", "ns2.beget.com"]  # читаемые показываем, нечитаемое не показываем
+    view, _ = run({("example.ru", "NS"): [d.Record("NS", "ns_x.evil.ru")]})
+    assert view["provider"] == "unknown" and view["ns"] == []  # все нечитаемые: зона есть, держатель не определен
+
+
+def test_ns_beyond_display_limit_still_take_part_in_classification():
+    cloudflare = ["n%d.ns.cloudflare.com" % i for i in range(8)]
+    view, _ = run({("example.ru", "NS"): ns_records(*cloudflare)})
+    assert view["provider"] == "cloudflare" and len(view["ns"]) == 8
+    view, _ = run({("example.ru", "NS"): ns_records(*cloudflare, "ns1.other.example")})
+    assert view["provider"] == "unknown"  # девятый чужой виден классификации, хотя показ режется по MAX_NS
+    assert len(view["ns"]) == di.MAX_NS
+    many = ["n%d.ns.cloudflare.com" % i for i in range(20)]
+    view, _ = run({("example.ru", "NS"): ns_records(*many)})
+    assert view["provider"] == "cloudflare" and len(view["ns"]) == di.MAX_NS
+
+
+def test_wire_nonascii_ns_name_is_not_dropped():
+    bad = (2, b"\x03ns1\x06b\xc3\xa9get\x03com\x00")
+    resolver, _ = wire({(None, "example.ru", "NS"): [rr_ns("ns1.beget.com"), bad]})
+    assert di.discover("example.ru", di.Lookup(resolver))["provider"] == "unknown"

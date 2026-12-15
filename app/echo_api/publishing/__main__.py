@@ -59,6 +59,10 @@ def status() -> int:
     with session_factory()() as db:
         for name, n in sorted(db.execute(select(IndexnowSubmission.status, func.count()).group_by(IndexnowSubmission.status)).all()):
             print("indexnow_%s %d" % (name, n))
+        # резерв без итога старше часа: процесс оборвался между резервом и записью итога; автоповтора нет, смотрит человек
+        stuck = db.scalar(select(func.count()).select_from(IndexnowSubmission).where(
+            IndexnowSubmission.status == "reserved", IndexnowSubmission.reserved_at < utcnow() - timedelta(hours=1)))
+        print("indexnow_reserved_over_1h %d" % stuck)
     return 0
 
 

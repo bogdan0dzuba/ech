@@ -37,7 +37,8 @@ from echo_api.models import Client, ClientBlog, IndexnowSubmission, Site, now
 HOST_PAUSE = timedelta(minutes=10)  # рекомендация Яндекса: не чаще раза в 10 минут; держим для всего имени блога
 RETRY_AFTER = {"rate_limited": timedelta(hours=1), "key_pending": timedelta(minutes=15)}
 MAX_ATTEMPTS = 3  # попыток на одну версию страницы (первая и не больше двух повторов после 202 или 429)
-MAX_PAGE_CHECKS = 20  # страниц блога, которые проверяются за один проход; остальное на следующем
+MAX_LIVE = 20  # страниц блога, которые уходят за один проход; остальное на следующем
+MAX_PROBES = 100  # страниц, которые проверяются на открытие за проход: закрытые страницы не занимают очередь у открытых
 PAGE_LIMIT = 1024 * 1024
 KEY_LIMIT = 1024
 
@@ -169,8 +170,12 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         if blog_mod.issues(blog, db.scalar(select(Site).where(Site.client_id == client.id))):
             counts["blocked"] += 1
             return
-        if blog_mod.ensure_indexnow_key(blog):
-            # блог создан до IndexNow: ключ выдан сейчас, файл появится после ближайшей доставки блога
+        if not blog.indexnow_key:
+            # блог создан до IndexNow: ключ выдается условной записью (параллельная смена имени ключ не затирает), файл
+            # появится после ближайшей доставки блога
+            db.execute(update(ClientBlog).where(ClientBlog.id == blog.id, ClientBlog.host == blog.host,
+                                                ClientBlog.indexnow_key.is_(None))
+                       .values(indexnow_key=blog_mod.new_indexnow_key()))
             db.commit()
             counts["key_issued"] += 1
             return
@@ -191,7 +196,9 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         counts["key_file_missing"] += 1  # блог еще не выложен с ключом: повторится на следующем проходе
         return
     live = []
-    for change in pending[:MAX_PAGE_CHECKS]:
+    for probes, change in enumerate(pending):
+        if len(live) >= MAX_LIVE or probes >= MAX_PROBES:
+            break
         try:
             plan_changes(site, [change])
         except ValueError:

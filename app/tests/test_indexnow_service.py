@@ -261,6 +261,40 @@ def test_key_pending_retries_then_succeeds(db):
     assert r.status == "received" and r.attempts == 2
 
 
+def test_closed_pages_do_not_starve_open_ones(db, monkeypatch):
+    monkeypatch.setattr(ix, "MAX_LIVE", 2)  # прежний предел «проверять только первые N» оставил бы открытую страницу без очереди
+    cid, _ = published(db)
+    pages = {}
+    for i in range(3):  # слаги раньше «kak-vybrat» по алфавиту, страницы закрыты noindex
+        slug = "a%02d" % i
+        new_article(db, cid, slug=slug)
+        pages["https://%s/%s/" % (HOST, slug)] = Resp(200, "<html></html>", {"x-robots-tag": "noindex"})
+    for day in range(1, 4):  # не больше двух статей в сутки на клиента
+        publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
+    pages[URL] = Resp()
+    counts, _, sender = run(Site_(pages=pages))
+    assert [p["urlList"] for p in sender.sent] == [[URL]] and counts["page_not_live"] == 3
+
+
+def test_ensure_key_does_not_overwrite_changed_key(db):
+    cid, _ = published(db)
+    blog = db.scalar(select(ClientBlog))
+    blog.indexnow_key = None
+    db.commit()
+
+    calls = []
+
+    def fetcher(host):  # до запросов дело не доходит: ключ выдается и проход заканчивается
+        calls.append(host)
+        return Site_()(host)
+
+    ix.run_once(session_factory(), fetcher=fetcher, send=Sender())
+    first = db.scalar(select(ClientBlog.indexnow_key).execution_options(populate_existing=True))
+    assert first and not calls
+    ix.run_once(session_factory(), fetcher=fetcher, send=Sender())
+    assert db.scalar(select(ClientBlog.indexnow_key).execution_options(populate_existing=True)) == first  # уже выданный не меняется
+
+
 def test_one_batch_stops_after_first_non_received(db):
     published(db)
     cid = db.scalar(select(Client.id))
@@ -388,6 +422,28 @@ def test_fetcher_refuses_foreign_host_and_http_without_network():
             fetch(url, 100)
 
 
+def test_real_fetcher_without_network_counts_missing_key_file_and_sends_nothing(db, monkeypatch):
+    import socket
+
+    def no_dns(*a, **k):
+        raise socket.gaierror("нет сети в тесте")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    published(db)
+    sender = Sender()
+    counts = ix.run_once(session_factory(), send=sender)  # настоящий make_fetcher
+    assert counts["key_file_missing"] == 1 and sender.sent == [] and rows(db) == []
+
+
+def test_fetcher_resolving_to_internal_address_is_refused(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))])
+    with pytest.raises(ProbeError) as e:
+        ix.make_fetcher(HOST)("https://%s/x.txt" % HOST, 100)
+    assert e.value.code == "blocked_address"
+
+
 def test_main_prints_only_counters(db, capsys, monkeypatch):
     published(db)
     monkeypatch.setattr(ix, "make_fetcher", Site_())
@@ -410,7 +466,13 @@ def test_publisher_run_includes_indexnow_counters_and_status(db, capsys, monkeyp
     monkeypatch.setenv("ECHO_INDEXNOW", "1")
     run()
     assert pm.main(["status"]) == 0
-    assert "indexnow_received 1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "indexnow_received 1" in out and "indexnow_reserved_over_1h 0" in out
+    row = db.scalar(select(IndexnowSubmission))
+    row.status, row.reserved_at = "reserved", now() - timedelta(hours=2)  # процесс оборвался до записи итога
+    db.commit()
+    assert pm.main(["status"]) == 0
+    assert "indexnow_reserved_over_1h 1" in capsys.readouterr().out
 
 
 # ---------- ключ в настройках блога ----------

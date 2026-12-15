@@ -144,14 +144,6 @@ def new_indexnow_key() -> str:
     return secrets.token_hex(16)
 
 
-def ensure_indexnow_key(blog: ClientBlog) -> bool:
-    """Блогу, созданному до IndexNow, выдать ключ. True, если выдан сейчас (вызывающий фиксирует транзакцию)."""
-    if blog.indexnow_key:
-        return False
-    blog.indexnow_key = new_indexnow_key()
-    return True
-
-
 def _log(db: Session, client_id, user_id, action: str, host: str):
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action,
                     detail={"host": host}))

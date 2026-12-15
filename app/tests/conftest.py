@@ -7,14 +7,21 @@ from sqlalchemy import text
 
 from echo_api.gateway import get_gateway
 from echo_api.main import app
+from echo_api.publishing.restore_guard import IDENTITY_SQL
 
 TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_message, notify_link_code, notify_chat, "
+    "publisher_guard, "
     "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
-    "wp_credential, publication, article_variant, article, audit_log, deletion_request, consent, membership, "
-    "user_totp, user_session, oauth_nonce, connection, "
-    "site, site_probe, site_metric, brief, app_user, client"
+    "wp_credential, publication, article_variant, article, audit_log, deletion_request, brief_export, "
+    "consent, membership, "
+    "user_totp, user_session, oauth_nonce, connection, client_blog, "
+    "site, site_probe, site_metric, site_baseline_item, site_baseline, brief, app_user, client"
 )
+
+
+GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_pending, release_note, updated_at) "
+             "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)
 
 
 def pytest_configure(config):
@@ -56,6 +63,7 @@ def db(env):
 
     with session_factory()() as s:
         s.execute(text("TRUNCATE %s CASCADE" % TABLES))
+        s.execute(text(GUARD_ROW))  # опознание базы как после миграции 0033: без строки публикатор держит запрет
         s.commit()
         yield s
         s.rollback()

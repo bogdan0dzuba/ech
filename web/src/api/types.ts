@@ -192,6 +192,34 @@ export interface BriefPublic {
   exported_at: string | null;
   /** Есть действующая или исполненная заявка клиента на удаление данных (new, approved, done): просмотр и выгрузка закрыты (решение 80). */
   deletion_pending: boolean;
+  /** Версия схемы выгрузки (состав и порядок разделов, решение 87); null: сервер не прислал. */
+  schema_version: number | null;
+}
+
+/** Получатель выгрузки облачного брифа (решение 87): только из списка сервера, значения по умолчанию нет. */
+export type BriefRecipient = "ech-content" | "ech";
+export const BRIEF_RECIPIENTS: readonly BriefRecipient[] = ["ech-content", "ech"];
+/** Строка журнала выгрузки: что ушло (хеш, версия схемы, поля без значений), кому, кто разрешил, удалена ли копия. Люди только по id. */
+export interface BriefExportItem {
+  id: string;
+  sha: string;
+  schema_version: number;
+  fields: BriefField[];
+  recipient: BriefRecipient;
+  recipient_label: string;
+  path: string;
+  approved_at: string | null;
+  exported_at: string;
+  copy_deleted_at: string | null;
+}
+export interface BriefExports {
+  /** Отметку «Копия удалена» ставит только super_admin: остальным кнопка не показывается (сервер проверит сам). */
+  can_mark: boolean;
+  schema_version: number;
+  recipients: { id: BriefRecipient; label: string }[];
+  /** Сколько выгруженных копий не отмечены удаленными у получателя. */
+  outstanding: number;
+  items: BriefExportItem[];
 }
 
 /** Статусы статьи: docs/ARCHITECTURE.md. */
@@ -203,7 +231,8 @@ export type ArticleStatus =
   | "published"
   | "revision_requested"
   | "rejected"
-  | "failed";
+  | "failed"
+  | "withdrawn"; // снята в main (решение 84): решить нельзя до нового импорта
 
 /** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
 export type AuditStatus = "queued" | "running" | "done" | "failed";
@@ -653,6 +682,36 @@ export interface WebmasterStatus {
   instructions: WebmasterInstructions | null;
 }
 
+/** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
+export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks";
+export interface BlogRecord {
+  type: string;
+  name: string;
+  value: string;
+}
+export interface BlogView {
+  configured: boolean;
+  state: BlogState;
+  site_url: string | null;
+  suggested_host: string | null;
+  enabled: boolean;
+  host: string | null;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+  records: { a: BlogRecord; txt: BlogRecord } | null;
+  ownership: { verified: boolean; verified_at: string | null };
+  dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
+  issues: string[];
+}
+export interface BlogInput {
+  host: string;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -702,6 +761,10 @@ export interface AdminDeletion {
   overdue: boolean;
   decided_at: string | null;
   note: string | null;
+  /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
+  client_ref: string | null;
+  /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */
+  brief_copies: number;
 }
 export interface AdminDeletionList {
   counts: Record<DeletionStatus, number>;
@@ -1189,6 +1252,14 @@ export interface Api {
   webmasterCheck(): Promise<WebmasterStatus>;
   /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
   webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
+  /** GET /api/blog: настройки блога на поддомене, записи DNS и что уже подтверждено (сеть не вызывается). */
+  getBlog(): Promise<BlogView>;
+  /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
+  saveBlog(input: BlogInput): Promise<BlogView>;
+  /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
+  checkBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
+  disableBlog(): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
@@ -1217,8 +1288,14 @@ export interface Api {
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
   /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
-  /** POST .../brief-public/export (только super_admin): текст для content/<клиент>/brief-public.md, дата выгрузки записывается. */
-  exportClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
+  /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
+  exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
+  getClientBriefExports(clientId: string): Promise<BriefExports>;
+  /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
+  markBriefCopyDeleted(exportId: string): Promise<BriefExports>;
+  /** GET /api/admin/brief-exports?client_ref= (раздел «Клиенты»): тот же журнал, работает и после удаления клиента. */
+  getBriefExportsByRef(clientRef: string): Promise<BriefExports>;
   /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */

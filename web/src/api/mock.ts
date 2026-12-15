@@ -43,7 +43,11 @@ import {
   type Brief,
   type BriefData,
   type BriefField,
+  type BriefExportItem,
+  type BriefExports,
   type BriefPublic,
+  type BriefRecipient,
+  BRIEF_RECIPIENTS,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -67,6 +71,8 @@ import {
   type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
+  type BlogInput,
+  type BlogView,
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
@@ -87,8 +93,8 @@ let pausedAt: PublishingState["paused"] = null;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец" },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -230,6 +236,14 @@ const DEMO_SECTIONS: [BriefField, string][] = [
 let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
   approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
 };
+const DEMO_RECIPIENTS: BriefExports["recipients"] = [
+  { id: "ech-content", label: "закрытый репозиторий содержимого клиентов ech-content (GitHub)" },
+  { id: "ech", label: "публичный репозиторий ech (GitHub), только собственный клиент Echo AI" },
+];
+let demoExports: BriefExportItem[] = [];
+function demoExportsView(): BriefExports {
+  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+}
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
   for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
@@ -238,7 +252,7 @@ function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
 }
 
 function articles(): ArticleDetail[] {
@@ -676,6 +690,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
     }
   };
+  // Демо блога на поддомене: проверка DNS «находит» записи со второго нажатия, как после обновления DNS у регистратора.
+  let blog: { host: string; description: string; metrika_id: string | null; indexable: boolean; enabled: boolean; checks: number; verified: boolean } | null = null;
+  const blogView = (): BlogView => {
+    const url = state.site?.url ?? null;
+    const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
+    if (!blog)
+      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
+    const seen = blog.checks > 0;
+    return {
+      configured: true,
+      state: !blog.enabled ? "disabled" : blog.verified ? "ready" : "unverified",
+      site_url: url,
+      suggested_host: domain ? `blog.${domain}` : null,
+      enabled: blog.enabled,
+      host: blog.host,
+      description: blog.description,
+      metrika_id: blog.metrika_id,
+      indexable: blog.indexable,
+      records: { a: { type: "A", name: blog.host, value: "159.194.252.11" }, txt: { type: "TXT", name: `_echo-blog.${blog.host}`, value: "echo-blog-verify=0123456789abcdef0123456789abcdef" } },
+      ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null },
+      dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
+      issues: [],
+    };
+  };
   const wmView = (): WebmasterStatus => {
     const site = state.site?.url ?? null;
     const uin = "demo0123456789";
@@ -842,6 +880,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return `${location.origin}/?connected=1`;
     },
+    async getBlog(): Promise<BlogView> {
+      need();
+      await delay(150);
+      return blogView();
+    },
+    async saveBlog(input: BlogInput): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+      const raw = input.host.trim().toLowerCase();
+      const host = raw.includes(".") ? raw : `${raw}.${domain}`;
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(host) || host.startsWith("www.")) throw new ApiRequestError("bad_host", 422);
+      if (!host.endsWith(`.${domain}`)) throw new ApiRequestError("host_not_subdomain", 422);
+      const same = blog?.host === host && blog.enabled;
+      blog = { host, description: input.description, metrika_id: input.metrika_id, indexable: input.indexable, enabled: true, checks: same ? blog!.checks : 0, verified: same ? blog!.verified : false };
+      return blogView();
+    },
+    async checkBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!blog || !blog.enabled) throw new ApiRequestError("no_blog", 409);
+      await delay(400);
+      blog.checks += 1;
+      if (blog.checks >= 2) blog.verified = true;
+      return blogView();
+    },
+    async disableBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      if (blog) blog = { ...blog, enabled: false, verified: false, checks: 0 };
+      return blogView();
+    },
     async webmasterStatus(): Promise<WebmasterStatus> {
       need();
       await delay(150);
@@ -996,6 +1069,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!d.content_sha256) throw new ApiRequestError("version_required", 400);
       if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
+      if (a.status === "withdrawn") throw new ApiRequestError("withdrawn", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") a.status = "approved";
       else if (d.decision === "request_revision") {
@@ -1313,12 +1387,34 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
-    async exportClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+    async exportClientBriefPublic(_id: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic> {
       needSuper();
       await delay(120);
+      if (!BRIEF_RECIPIENTS.includes(recipient)) throw new ApiRequestError("bad_recipient", 422);
+      if (recipient === "ech") throw new ApiRequestError("recipient_not_allowed", 409);
       if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
-      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: new Date().toISOString() };
+      const at = new Date().toISOString();
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async getClientBriefExports(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async getBriefExportsByRef(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async markBriefCopyDeleted(exportId: string): Promise<BriefExports> {
+      needSuper();
+      await delay(80);
+      const e = demoExports.find((x) => x.id === exportId);
+      if (!e) throw new ApiRequestError("not_found", 404);
+      if (e.copy_deleted_at) throw new ApiRequestError("copy_already_deleted", 409);
+      const at = new Date().toISOString();
+      demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
+      return demoExportsView();
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

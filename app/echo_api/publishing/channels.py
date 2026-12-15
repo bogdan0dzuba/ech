@@ -47,7 +47,7 @@ class WordPressChannel:
         self.auto_reconcile = bool(auto_reconcile)
 
     def target(self) -> str:
-        """`wordpress:хост/подкаталог` (решение 87): платформа, хост в нижнем регистре и путь установки как есть."""
+        """`wordpress:хост/подкаталог` (решения 91, 92): платформа, хост в нижнем регистре и путь установки как есть."""
         return self._target
 
     def ready(self) -> str:

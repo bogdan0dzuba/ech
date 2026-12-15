@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Локальный тестовый WordPress для проверки публикатора (Issue #367). Только localhost, без платных ресурсов и внешних аккаунтов.
 # Нужно: Ubuntu 24.04 или совместимая система с apt, root. WordPress берется из пакета Ubuntu (universe), база MariaDB.
+# Службы apache2 и mariadb системы не используются и отключаются; стенд слушает только 127.0.0.1:8088 (PHP) и 127.0.0.1:33306 (база).
 # Использование: scripts/wp-stand/setup.sh up | reseed | down | status   (каталог стенда: WP_STAND_DIR, по умолчанию /tmp/wpstand)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,10 +9,22 @@ DIR="${WP_STAND_DIR:-/tmp/wpstand}"
 export WP_STAND_WWW="$DIR/www" WP_STAND_CREDS="${WP_STAND_CREDS:-$DIR/creds.json}"
 SOCK="$DIR/run/m.sock"
 
+# сторожа: на продуктовом сервере и в чужих каталогах стенд не работает
+if [ -e /opt/echo ] || [ -e /etc/caddy ] || [ -e /etc/echo ]; then
+  echo "отказ: это похоже на продуктовый сервер (есть /opt/echo, /etc/caddy или /etc/echo)"; exit 3
+fi
+case "$(basename "$DIR")" in wpstand*) ;; *) echo "отказ: WP_STAND_DIR должен заканчиваться на wpstand"; exit 3;; esac
+case "$DIR" in /tmp/*|/var/tmp/*|"$HOME"/*) ;; *) echo "отказ: WP_STAND_DIR только в /tmp, /var/tmp или домашнем каталоге"; exit 3;; esac
+
+stop_stand() {
+  pkill -f "php -S 127.0.0.1:8088" || true
+  pkill -f "mariadbd.*--datadir=$DIR/db" || true
+  for _ in $(seq 1 20); do pgrep -f "mariadbd.*--datadir=$DIR/db" >/dev/null || break; sleep 1; done
+}
+
 case "${1:-up}" in
   down)
-    pkill -f "php -S 127.0.0.1:8088" || true
-    [ -f "$DIR/run/m.pid" ] && kill "$(cat "$DIR/run/m.pid")" 2>/dev/null || true
+    stop_stand
     echo "стенд остановлен"; exit 0;;
   status)
     curl -fsS -m 5 http://127.0.0.1:8088/wp-json/ >/dev/null && echo "WordPress отвечает" || { echo "WordPress не отвечает"; exit 1; }; exit 0;;
@@ -22,8 +35,20 @@ case "${1:-up}" in
 esac
 
 if ! command -v mariadbd >/dev/null || [ ! -d /usr/share/wordpress ]; then
+  # пакет wordpress тянет apache2 (порт 80 на всех адресах), mariadb-server сам стартует: на время установки службы не запускаем,
+  # после установки отключаем (стенду нужны только наши процессы на 127.0.0.1)
+  # свой policy-rc.d ставим и убираем только если его не было (чужой не трогаем)
+  if [ ! -e /usr/sbin/policy-rc.d ]; then
+    printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
+    trap 'rm -f /usr/sbin/policy-rc.d' EXIT; OWN_PRC=1
+  fi
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mariadb-server wordpress >/dev/null
+  if [ "${OWN_PRC:-0}" = 1 ]; then rm -f /usr/sbin/policy-rc.d; trap - EXIT; fi
 fi
+if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+  systemctl disable --now apache2 mariadb 2>/dev/null || true
+fi
+stop_stand
 rm -rf "$DIR"; mkdir -p "$DIR"/{db,run,www}
 chown mysql:mysql "$DIR/db" "$DIR/run"
 mariadb-install-db --user=mysql --datadir="$DIR/db" --skip-test-db >"$DIR/install-db.log" 2>&1
@@ -40,6 +65,7 @@ define('DB_NAME', 'wp'); define('DB_USER', 'wp'); define('DB_PASSWORD', 'wp_test
 define('DB_CHARSET', 'utf8mb4'); $table_prefix = 'wp_';
 define('WP_ENVIRONMENT_TYPE', 'local');   // пароли приложений работают по http только в локальной среде
 define('WP_HOME', 'http://127.0.0.1:8088'); define('WP_SITEURL', 'http://127.0.0.1:8088');
+define('WP_HTTP_BLOCK_EXTERNAL', true);   // стенд не ходит в сеть (oEmbed, обновления)
 define('AUTOMATIC_UPDATER_DISABLED', true); define('DISABLE_WP_CRON', true);
 if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');
 require_once ABSPATH . 'wp-settings.php';

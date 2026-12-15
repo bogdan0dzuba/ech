@@ -102,7 +102,7 @@ def main():
             a.reconcile(art.key, art.slug, attempt_started_at=old)
             check("сверка Автором отказывает", False)
         except ReconcileError as e:
-            check("сверка Автором отказывает (права ниже Редактора)", not isinstance(e, ReconcileTooEarly))
+            check("сверка Автором отказывает именно из-за прав", (not isinstance(e, ReconcileTooEarly)) and "права ниже" in str(e), str(e))
         try:
             a.reconcile(art.key, art.slug, attempt_started_at=datetime.now(timezone.utc))
             check("слишком ранняя сверка отказывает", False)
@@ -127,7 +127,12 @@ def main():
     # 5. Повторная публикация того же slug не затирает чужое: WordPress выдает slug-2
     with adapter("author_test", pw["author_test"]) as a:
         again = a.publish(ArticlePayload("echo-1-b%s" % run, "stand-foreign-%s" % run, "Второй", "<p>текст</p>"))
-        check("тот же slug дает slug-2, чужой пост цел", again.url.rstrip("/").endswith("-2"), again.url)
+        check("тот же slug дает slug-2", again.url.rstrip("/").endswith("-2"), again.url)
+        # чужой пост (создан администратором выше) после повтора не изменен и не заменен
+        fpost = httpx.get(URL + "/wp-json/wp/v2/posts", params={"slug": "stand-foreign-%s" % run, "context": "edit"},
+                          auth=("admin_test", pw["admin_test"].replace(" ", "")), timeout=20).json()
+        check("чужой пост цел: тот же текст и заголовок", len(fpost) == 1 and fpost[0]["content"]["raw"] == "чужой пост"
+              and fpost[0]["title"]["raw"] == "чужая", repr([p.get("slug") for p in fpost]))
 
     # 6. Отзыв пароля приложения (отключение в кабинете): после отзыва вход не проходит
     with adapter("author_test", pw["author_test"]) as a:

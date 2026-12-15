@@ -26,6 +26,7 @@ $admin = get_user_by('login', 'admin_test');
 [$pw] = WP_Application_Passwords::create_new_application_password($admin->ID, ['name' => 'echo-stand-' . time()]);
 $out['admin_test'] = $pw;
 $path = getenv('WP_STAND_CREDS');
+umask(0077);
 file_put_contents($path, json_encode($out));
 chmod($path, 0600);
 echo "seeded\n";

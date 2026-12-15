@@ -57,6 +57,8 @@ jobs:
           WORDSTAT_FOLDER_ID: ${{ secrets.WORDSTAT_FOLDER_ID }}
           YANDEX_CLIENT_ID: ${{ secrets.YANDEX_CLIENT_ID }}
           YANDEX_CLIENT_SECRET: ${{ secrets.YANDEX_CLIENT_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           OAUTH_STATE_KEY: ${{ secrets.OAUTH_STATE_KEY }}
           POSTBOX_KEY_ID: ${{ secrets.POSTBOX_KEY_ID }}
           POSTBOX_KEY_SECRET: ${{ secrets.POSTBOX_KEY_SECRET }}
@@ -65,7 +67,7 @@ jobs:
         run: |
           set +x
           done_count=0
-          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID; do
+          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID; do
             value=${!name}
             if [ -z "$value" ]; then echo "$name: в GitHub Secrets нет, пропущено"; continue; fi
             printf '%s' "$value" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/set_secret.py --stdin $name"

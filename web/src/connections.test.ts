@@ -120,13 +120,37 @@ describe("состояния сервисов на экране «Подключ
     expect(gv(me({ site: site(), google_available: true, connections: [g()] })).state).toBe("in_progress");
     const chosen = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru", ga4_property_id: "123" }), connections: [g()] }));
     expect(chosen.state).toBe("connected");
-    expect(chosen.note).toMatch(/Search Console: сайт a\.ru; GA4: ресурс 123/);
+    expect(chosen.note).toMatch(/Search Console: сайт a\.ru; GA4: ресурс №123/);
     expect(gv(me({ site: site(), connections: [g({ status: "action_required", reason: "refresh_rejected" })] })).state).toBe("action_required");
     expect(gv(me({ site: site(), connections: [g({ status: "error" })] })).state).toBe("error");
     // подключенный раньше Google виден и без google_available: его надо уметь отключить
     expect(gv(me({ site: site(), google_available: false, connections: [g()] })).state).toBe("in_progress");
-    // карточка не обещает показателей, которых в кабинете нет
-    expect(serviceViews(me({ site: site(), google_available: true }), none).find((v) => v.id === "google")!.about).toContain("в кабинете они пока не выводятся");
+    // карточка говорит, где числа видны, и не обещает позиции и трафик
+    const about = serviceViews(me({ site: site(), google_available: true }), none).find((v) => v.id === "google")!.about;
+    expect(about).toContain("выводятся в «Здоровье сайта»");
+    expect(about).toContain("не обещаем");
+    expect(about).not.toContain("пока не выводятся");
+    // выбран только Search Console, GA4 выдан и предлагается: подключено, но видно, что ресурс не выбран
+    const gscNoGa = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g()] }));
+    expect(gscNoGa.state).toBe("connected");
+    expect(gscNoGa.note).toContain("Search Console: сайт a.ru");
+    expect(gscNoGa.note).toContain("GA4: ресурс не выбран, выберите его кнопкой «Изменить»");
+    // симметрично: выбран только ресурс GA4
+    const gaNoGsc = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, connections: [g()] }));
+    expect(gaNoGsc.state).toBe("connected");
+    expect(gaNoGsc.note).toContain("GA4: ресурс №123456");
+    expect(gaNoGsc.note).toContain("Search Console: сайт не выбран");
+    // право GA4 не выдано: прежний текст про частичный доступ, без «ресурс не выбран»
+    const noGrant = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE] })] }));
+    expect(noGrant.state).toBe("connected");
+    expect(noGrant.note).toContain("Выдан доступ только к Search Console");
+    expect(noGrant.note).not.toContain("ресурс не выбран");
+    // GA4 не предлагается и не выдан: молчим про него
+    expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] })).note).not.toMatch(/GA4/);
+    // список прав не пришел: не гадаем
+    expect(gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g({ scopes: [] })] })).note).not.toContain("не выбран");
+    // выбраны оба: лишнего нет
+    expect(chosen.note).not.toContain("не выбран");
     // сервер предлагает только Search Console: осталось выбрать только сайт, GA4 не упоминаем и «отметьте оба права» не говорим
     const gscOnly = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(gscOnly.state).toBe("in_progress");

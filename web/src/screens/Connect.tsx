@@ -190,7 +190,7 @@ function GoogleLines({ me }: { me: Me }) {
   return (
     <>
       <li>Search Console: {on && site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : on ? "сайт не выбран" : "не подключен"}</li>
-      <li>GA4: {on && site?.ga4_property_id ? `ресурс ${site.ga4_property_id}` : on ? "ресурс не выбран" : "не подключен"}</li>
+      <li>GA4: {on && site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : on ? "ресурс не выбран" : "не подключен"}</li>
     </>
   );
 }

@@ -182,7 +182,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Показатели поиска и посещаемости из Google; в кабинете они пока не выводятся, сейчас сохраняем доступ и ваш выбор сайта и ресурса. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
+      about: "Показатели поиска и посещаемости из Google: числа Search Console и GA4 выводятся в «Здоровье сайта» после подключения Google и выбора сайта и ресурса; позиции и трафик мы не обещаем. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,
@@ -226,12 +226,18 @@ function googleState(me: Me): { state: ConnState; note: string } {
   const site = me.site;
   const chosen: string[] = [];
   if (site?.gsc_site_url) chosen.push(`Search Console: сайт ${gscLabel(site.gsc_site_url).title}`);
-  if (site?.ga4_property_id) chosen.push(`GA4: ресурс ${site.ga4_property_id}`);
+  if (site?.ga4_property_id) chosen.push(`GA4: ресурс №${site.ga4_property_id}`);
   // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
   const offers = googleAvailable(me);
   const partial = googlePartialText(g, googleOffers(me));
-  if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), partial].filter(Boolean).join(". ") };
   const { gsc, ga4 } = googleGrants(g);
+  if (chosen.length > 0) {
+    // Право выдано и сервис предлагается, но выбрана только половина: подключено остается (второй сервис по желанию), но действие видно.
+    const missing: string[] = [];
+    if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push("GA4: ресурс не выбран, выберите его кнопкой «Изменить»");
+    if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: сайт не выбран, выберите его кнопкой «Изменить»");
+    return { state: "connected", note: [chosen.join("; "), ...missing, partial].filter(Boolean).join(". ") };
+  }
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
   const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };

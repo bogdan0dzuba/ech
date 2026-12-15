@@ -10,6 +10,11 @@
 Google показывает права по отдельности (детальное согласие): клиент может дать только одно. Подключение считается
 рабочим, если выдано хотя бы одно из двух (complete()); какие именно, видно в scopes подключения.
 
+Набор запрашиваемых прав задает настройка сервера ECHO_GOOGLE_SCOPES (Issue #354, решение 103): `gsc` (только Search
+Console), `gsc,ga4` (оба, по умолчанию, когда настройка не задана) или `ga4`. Недопустимое значение: Google считается
+не настроенным (configured() = False), в журнал одна строка предупреждения. Что клиент получил, видно по выданным
+правам подключения (capabilities()), а не по настройке: клиент, раньше выдавший GA4, работает и после переключения.
+
 Документация (прочитано 14.12.2026, на живом аккаунте не проверено: приложения Google у сервиса еще нет):
 https://developers.google.com/identity/protocols/oauth2/web-server
 Адрес возврата: https://api.echo-ai.tech/auth/google/callback (регистрируется в клиенте OAuth Google Cloud).
@@ -20,6 +25,7 @@ https://developers.google.com/identity/protocols/oauth2/web-server
 живости разбирают их одинаково. Подпись state и одноразовый nonce тоже общие (yandex_oauth.make_state, check_state).
 """
 import http.client
+import logging
 import os
 import time
 import urllib.error
@@ -28,19 +34,55 @@ import urllib.request
 
 from echo_api import yandex_oauth as y
 
+log = logging.getLogger(__name__)
+
 AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
 REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/google/callback'
 GSC_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly'
 GA4_SCOPE = 'https://www.googleapis.com/auth/analytics.readonly'
-SCOPES = (GSC_SCOPE, GA4_SCOPE)  # расширять (создание ресурсов, подтверждение сайта) только отдельной ступенью согласия
+# известные права чтения; расширять (запись, подтверждение сайта) только отдельной ступенью согласия
+SCOPES = (GSC_SCOPE, GA4_SCOPE)
+# Права ступени 2 (Issue #354, часть B): здесь только имена для флагов; не запрашиваются и в SCOPES не входят
+GSC_WRITE_SCOPE = 'https://www.googleapis.com/auth/webmasters'
+SITE_VERIFY_SCOPE = 'https://www.googleapis.com/auth/siteverification.verify_only'
+GA4_EDIT_SCOPE = 'https://www.googleapis.com/auth/analytics.edit'
+SCOPES_ENV = 'ECHO_GOOGLE_SCOPES'  # несекретная настройка (/etc/echo/api-public.env): gsc | ga4 | gsc,ga4
+SERVICES = {'gsc': GSC_SCOPE, 'ga4': GA4_SCOPE}  # порядок = порядок прав в запросе
+_warned = set()  # недопустимые значения настройки, о которых уже написано в журнал (одна строка на значение)
 REF_PREFIX = 'google|'  # client_ref в state: подключение Google, не вход и не Яндекс
 LABEL = 'Google OAuth'
 
 
+def offered():
+    """Какие сервисы сейчас предлагаем клиенту: ('gsc',), ('ga4',) или ('gsc', 'ga4'); None, если настройка недопустима.
+
+    Не задана или пуста: оба (режим до настройки). Регистр и пробелы не важны, порядок и повторы нормализуются; пустой
+    элемент ('gsc,,ga4') и любое незнакомое имя недопустимы. Читается при каждом вызове, не при импорте модуля."""
+    raw = os.environ.get(SCOPES_ENV)
+    if raw is None or not raw.strip():
+        return tuple(SERVICES)
+    names = {part.strip().lower() for part in raw.split(',')}
+    if not names <= set(SERVICES):
+        if raw not in _warned:
+            _warned.add(raw)
+            # значение в журнал не пишем (мог попасть чужой текст, например слитая строка с ключом): только длина
+            log.warning('%s: недопустимое значение (длина %d; допустимы gsc и ga4 через запятую), Google выключен',
+                        SCOPES_ENV, len(raw))
+        return None
+    return tuple(name for name in SERVICES if name in names)
+
+
+def requested_scopes():
+    """Права для запроса согласия по настройке (адреса); None, если настройка недопустима."""
+    names = offered()
+    return None if names is None else tuple(SERVICES[n] for n in names)
+
+
 def configured() -> bool:
-    return bool(os.environ.get('GOOGLE_CLIENT_ID')) and bool(os.environ.get('GOOGLE_CLIENT_SECRET'))
+    return (bool(os.environ.get('GOOGLE_CLIENT_ID')) and bool(os.environ.get('GOOGLE_CLIENT_SECRET'))
+            and offered() is not None)
 
 
 def granted_set(scope):
@@ -52,6 +94,18 @@ def complete(scope) -> bool:
     return bool(granted_set(scope) & set(SCOPES))
 
 
+def capabilities(scope) -> dict:
+    """Возможности по фактически выданным правам подключения (scope: строка прав через пробел, как connection.scopes).
+
+    gsc_write, site_verify, ga4_edit зарезервированы для ступени 2 (часть B Issue #354): сейчас права записи не
+    запрашиваются, поэтому они false; считаются от прав, чтобы часть B только добавила права в запрос."""
+    granted = granted_set(scope)
+    return {
+        'gsc_read': GSC_SCOPE in granted, 'ga4_read': GA4_SCOPE in granted,
+        'gsc_write': GSC_WRITE_SCOPE in granted, 'site_verify': SITE_VERIFY_SCOPE in granted,
+        'ga4_edit': GA4_EDIT_SCOPE in granted}
+
+
 def client_ref(client_id) -> str:
     return REF_PREFIX + str(client_id)
 
@@ -60,12 +114,16 @@ def start(state_key, client_id, session_id, store, now=None, app_client_id=None)
     """Вернуть (url, nonce). nonce положить в HttpOnly cookie на путь /auth/google на время y.STATE_TTL.
 
     access_type=offline и prompt=consent: Google выдает refresh-токен (без него доступ кончится через час).
-    include_granted_scopes=false: не присоединять к доступу права, выданные приложению раньше (только эти два).
+    include_granted_scopes=false: не присоединять к доступу права, выданные приложению раньше (только настроенные).
+    Права берутся из настройки ECHO_GOOGLE_SCOPES (requested_scopes); недопустимая настройка: OAuthError.
     """
+    scopes = requested_scopes()
+    if scopes is None:
+        raise y.OAuthError('Недопустимая настройка прав Google')
     state, nonce = y.make_state(state_key, client_ref(client_id), session_id, store, now)
     query = urllib.parse.urlencode({
         'response_type': 'code', 'client_id': app_client_id or y._env('GOOGLE_CLIENT_ID'),
-        'redirect_uri': REDIRECT_URI, 'scope': ' '.join(SCOPES), 'state': state,
+        'redirect_uri': REDIRECT_URI, 'scope': ' '.join(scopes), 'state': state,
         'access_type': 'offline', 'prompt': 'consent', 'include_granted_scopes': 'false'})
     return AUTHORIZE_URL + '?' + query, nonce
 

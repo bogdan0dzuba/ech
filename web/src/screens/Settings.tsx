@@ -7,11 +7,13 @@ import { isOwner } from "../roles";
 import { useMe, useSession } from "../auth/session";
 import { emailErrorText, errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
+import { googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { BlogCard } from "./BlogCard";
 import { DeletionCard } from "./DeletionCard";
+import { GoogleCard } from "./GoogleAccess";
 import { PublishingCard } from "./PublishingCard";
 import { WordPressAccess } from "./WordPressAccess";
 
@@ -43,6 +45,8 @@ export default function Settings() {
   }, [api]);
   // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
+  // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
+  const googleHint = googleVisible(me);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     const err = params.get("link_error");
@@ -55,14 +59,14 @@ export default function Settings() {
     } else if (params.get("linked") === "yandex") {
       setNotice({ ok: true, text: "Яндекс ID привязан к аккаунту. Теперь можно входить через него." });
       void refresh();
-    } else if (err) setNotice({ ok: false, text: linkErrorText(err) ?? "" });
+    } else if (err) setNotice({ ok: false, text: linkErrorText(err, { googleHint }) ?? "" });
     else return;
     const rest = new URLSearchParams(params);
     rest.delete("linked");
     rest.delete("link_error");
     rest.delete("merged");
     setParams(rest, { replace: true });
-  }, [params, setParams, refresh]);
+  }, [params, setParams, refresh, googleHint]);
 
   async function linkYandex() {
     setLinkBusy(true);
@@ -159,6 +163,7 @@ export default function Settings() {
         {emailOpen && emailOn && (
           <EmailCodeForm
             idp="acc"
+            googleHint={googleHint}
             startLabel="Получить код"
             submitLabel="Подтвердить почту"
             onCancel={() => setEmailOpen(false)}
@@ -246,6 +251,7 @@ export default function Settings() {
           </Banner>
         )}
       </section>
+      <GoogleCard />
       {me.site?.engine === "wordpress" && <WordPressAccess compact />}
       <DeletionCard />
     </>

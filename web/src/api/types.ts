@@ -168,6 +168,48 @@ export interface DiscoverResponse {
   webmaster: SourceResult<WebmasterHost>;
 }
 
+/**
+ * Сайт Search Console (POST /api/connections/google/discover). site_url: `sc-domain:имя` (свойство домена) или адрес-префикс.
+ * verified false: права на сайт в Search Console не подтверждены, читать его мы не сможем.
+ */
+export interface GscSite {
+  site_url: string;
+  permission: string | null;
+  verified: boolean;
+  /** Сервер отметил: подходит к сайту клиента (тот же домен, свойство домена покрывает поддомены). */
+  suggested?: boolean;
+  /** Это сайт, уже выбранный клиентом. */
+  selected?: boolean;
+}
+export interface Ga4Stream {
+  measurement_id: string | null;
+  uri: string;
+}
+/** Ресурс GA4. streams null: веб-потоки не читали (это не «потоков нет»). */
+export interface Ga4Property {
+  property_id: string;
+  name: string;
+  account: string;
+  streams: Ga4Stream[] | null;
+  suggested?: boolean;
+  selected?: boolean;
+}
+/** Как SourceResult, плюс not_granted: клиент не дал право на этот сервис (это не «нет данных» и не сбой). */
+export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] };
+export interface GoogleDiscoverResponse {
+  search_console: GoogleSource<GscSite>;
+  analytics: GoogleSource<Ga4Property>;
+}
+/** PUT /api/site/google: непереданное поле не меняется, null снимает выбор. */
+export interface GoogleSiteInput {
+  gsc_site_url?: string | null;
+  ga4_property_id?: string | null;
+}
+/** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
+export interface GoogleRevokeResult {
+  google_revoked: boolean;
+}
+
 export interface SiteInput {
   url: string;
   engine: Engine;
@@ -1367,6 +1409,14 @@ export interface Api {
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(): Promise<string>;
   discover(): Promise<DiscoverResponse>;
+  /** POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено. */
+  startGoogleConnect(): Promise<string>;
+  /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
+  discoverGoogle(): Promise<GoogleDiscoverResponse>;
+  /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
+  saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
+  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
+  revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** POST /api/site/probe (только владелец): проверить сайт без его участия. Не чаще раза в 30 секунд (429 rate_limited). */
   probeSite(url: string): Promise<SiteProbe>;

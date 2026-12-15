@@ -49,6 +49,33 @@ class SetSecretTests(unittest.TestCase):
             s.set_secret(self.home.name, "CONNECTION_ENCRYPTION_KEY", "fixture")
         self.assertFalse(self.path.exists())
 
+    def test_google_app_keys_allowed_and_extra_names_refused(self):
+        s.set_secret(self.home.name, "GOOGLE_CLIENT_ID", "123-abc.apps.googleusercontent.com")
+        s.set_secret(self.home.name, "GOOGLE_CLIENT_SECRET", "GOCSPX-a_b-c")
+        self.assertEqual(
+            self.path.read_text(),
+            "GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com\nGOOGLE_CLIENT_SECRET=GOCSPX-a_b-c\n",
+        )
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        before = self.path.read_text()
+        for name in ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_SECRET_X", "GOOGLE_API_KEY", "google_client_id"]:
+            with self.assertRaises(s.SecretError):
+                s.set_secret(self.home.name, name, "fixture")
+            with mock.patch.object(os, "geteuid", return_value=1000), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(s.main(["--stdin", name]), 2)  # имя не из списка: отказ до чтения ввода
+        self.assertEqual(self.path.read_text(), before)
+        self.assertLessEqual({"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}, s.NAMES)
+
+    def test_google_stdin_mode_saves_without_output(self):
+        out = io.StringIO()
+        with mock.patch.object(os, "geteuid", return_value=os.getuid()), \
+                mock.patch.object(s.Path, "home", return_value=Path(self.home.name)), \
+                mock.patch.object(s.sys, "stdin", io.StringIO("GOCSPX-fake-private\n")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(s.main(["--stdin", "GOOGLE_CLIENT_SECRET"]), 0)
+        self.assertEqual(self.path.read_text(), "GOOGLE_CLIENT_SECRET=GOCSPX-fake-private\n")
+        self.assertNotIn("fake-private", out.getvalue())
+
     def test_unsafe_permissions_refused(self):
         s.set_secret(self.home.name, "PSI_API_KEY", "fixture")
         self.path.chmod(0o644)

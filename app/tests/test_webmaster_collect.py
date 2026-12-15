@@ -60,7 +60,9 @@ class FakeWm:
         self._hit("summary", token, host_id)
         return dict(self.summary)
 
-    def webmaster_in_search_urls(self, token, host_id):
+    def webmaster_in_search_urls(self, token, host_id, check=None):
+        if check is not None:
+            check()  # как настоящий клиент: время клиента проверяется перед страницей
         self._hit("in_search", token, host_id)
         return dict(self.listing)
 
@@ -522,11 +524,11 @@ def test_sitemap_submitted_once_then_only_on_change(web, db, gw):
         counts = collect(gw, api, fetch=site, clock=lambda d=days: now() - timedelta(days=d), force=True)
         assert counts["sitemap_unchanged"] == 1
     assert len([c for c in api.calls if c[0] == "submit"]) == 1
-    # карта изменилась, но с прошлой попытки нет суток: ждем
+    # карта изменилась, но с прошлой попытки не прошло предела SUBMIT_INTERVAL: ждем
     site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/a", "/b", "/c"))
-    soon = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=23), force=True)
+    soon = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=21), force=True)
     assert soon["sitemap_daily_limit"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 1
-    # прошли сутки: уходит ровно один раз
+    # предел прошел: уходит ровно один раз
     later = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)
     assert later["sitemap_submit_ok"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 2
     assert journal(db, cid, "webmaster.sitemap_submit")[-1].detail["reason"] == "changed"
@@ -605,8 +607,8 @@ def test_claim_is_enforced_by_database(web, db, gw):
     with session_factory()() as s:
         sm.ensure(s, cid, "https:example.ru:443")
         assert sm.claim(s, cid, t0) is True
-        assert sm.claim(s, cid, t0 + timedelta(hours=23)) is False  # второй прогон в тот же день отказан базой
-        assert sm.claim(s, cid, t0 + timedelta(hours=24)) is True
+        assert sm.claim(s, cid, t0 + timedelta(hours=21)) is False  # второй прогон в тот же день отказан базой
+        assert sm.claim(s, cid, t0 + sm.SUBMIT_INTERVAL) is True
 
 
 def test_other_sitemap_address_is_a_new_sitemap(web, db, gw):

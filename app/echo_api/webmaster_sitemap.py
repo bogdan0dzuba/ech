@@ -27,12 +27,14 @@ from echo_api.audit_crawl import iter_locs
 from echo_api.models import WmSync, now
 from echo_api.site_probe import ProbeError
 
-SUBMIT_INTERVAL = timedelta(hours=24)  # одна попытка отправки на клиента в сутки
+# одна попытка отправки на клиента не чаще раза в 22 часа (решение 124): суточный запуск идет с разбросом
+# RandomizedDelaySec 15 минут, и предел в 24 часа переносил бы отправку на следующие сутки, если запуск пришел раньше
+SUBMIT_INTERVAL = timedelta(hours=22)
 MAX_CHILDREN = 10  # вложенных карт индекса за чтение
 MAX_URLS = 50_000  # адресов за чтение (предел карты по протоколу)
 MAX_SITEMAP_CANDIDATES = 3  # адресов карт из robots.txt
 MAX_SITEMAP_URL = 500  # длина адреса карты: столбец wm_sync.sitemap_url и предел тела запроса Яндексу
-READ_FAILS = ("not_found", "empty", "unreadable", "site_unreachable")
+READ_FAILS = ("not_found", "empty", "unreadable", "site_unreachable", "timeout")
 
 
 class SitemapError(Exception):
@@ -58,6 +60,14 @@ def default_fetch(host: str):
         return site_probe.Fetcher(allowed_hosts=frozenset({host})).get(url, limit)
 
     return fetch
+
+
+def _budgeted(fetch, budget):
+    def run(url, limit):
+        budget.check()
+        return fetch(url, limit)
+
+    return run
 
 
 def _same_host(url: str, host: str) -> bool:
@@ -88,14 +98,18 @@ def _locs(text: str) -> list[str]:
     return out
 
 
-def read(origin: str, fetch=None) -> Sitemap:
+def read(origin: str, fetch=None, budget=None) -> Sitemap:
     """Прочитать карту сайта клиента. origin: https://имя (из идентификатора сайта Вебмастера, не из ввода клиента).
-    Бросает SitemapError."""
+    budget: collect_budget.Budget; перед каждым чтением (robots.txt, карта, вложенная карта) проверяется, вышедшее
+    время поднимает ClientTimeout, новое чтение не начинается (Issue #523: индекс из 10 вложенных карт на трех адресах
+    это до 45 чтений по 25 с). Бросает SitemapError."""
     try:
         host = site_probe.parse_url(origin)[1]
     except ProbeError:
         raise SitemapError("site_unreachable") from None
     fetch = fetch or default_fetch(host)
+    if budget is not None:
+        fetch = _budgeted(fetch, budget)
     candidates = []
     try:
         robots = fetch(origin + "/robots.txt", site_probe.LIMIT_ROBOTS)

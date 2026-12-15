@@ -377,3 +377,16 @@ def test_rename_started_between_client_lock_and_insert_waits_and_refuses(db, tmp
     assert out["waited"] is True and out["error"] == "slug_has_articles"
     assert slug_of(db, cid) == "kuhni"
     assert db.scalar(select(Article.id).where(Article.client_id == cid)) is not None
+
+
+def test_second_rename_sees_fresh_slug_not_stale_object(web, db, gw, monkeypatch):
+    """Клиент уже загружен в сессию (маршрут грузит его до блокировки), другая транзакция его переименовала: журнал
+    и ответ берут актуальное прежнее имя, иначе оно нигде не записано и защита slug_was_used обходится (R1 приемки)."""
+    admin, petr, cid = two(web, gw, monkeypatch)
+    loaded = db.get(Client, uuid.UUID(cid))
+    first = loaded.slug  # объект в сессии устареет после чужого переименования
+    _rename_in_other_tx(uuid.UUID(cid), "lida-x")
+    assert db.get(Client, uuid.UUID(cid)).slug == first
+    old, new = client_slug.rename(db, uuid.UUID(cid), "lida-y")
+    assert (old, new) == ("lida-x", "lida-y")
+    db.rollback()

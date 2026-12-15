@@ -154,11 +154,28 @@ describe("состояния сервисов на экране «Подключ
     const staleGsc = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(staleGsc.state).toBe("in_progress");
     expect(staleGsc.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
-    expect(staleGsc.note).toContain("Подключите Google заново и отметьте это право");
+    expect(staleGsc.note).toContain("Подключите Google заново и отметьте оба права");
     expect(staleGsc.note).not.toContain("осталось выбрать");
+    // выдан GA4, но не выбран: и переподключение ради Search Console, и невыбранный ресурс
+    expect(staleGsc.note).toContain("GA4: ресурс не выбран, выбрать можно в «Подключениях», шаг Google");
+    expect(staleGsc.note).toContain("отметьте оба права");
     const staleGa = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(staleGa.state).toBe("in_progress");
     expect(staleGa.note).toContain("GA4: ресурс №123456 выбран, но доступ не выдан");
+    // GA4 не предлагается: без призыва переподключиться, как «Обзор»; выданный Search Console не выбран
+    expect(staleGa.note).toContain("GA4 появится позже");
+    expect(staleGa.note).not.toContain("Подключите Google заново");
+    expect(staleGa.note).not.toContain("..");
+    expect(staleGa.note).toContain("Search Console: сайт не выбран");
+    // зеркально: сервер предлагает только GA4, выдан только GA4, выбран сайт Search Console без права
+    const staleGscMirror = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["ga4"], connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(staleGscMirror.state).toBe("in_progress");
+    expect(staleGscMirror.note).toContain("Search Console: сайт a.ru выбран, но доступ не выдан");
+    expect(staleGscMirror.note).toContain("Search Console появится позже");
+    expect(staleGscMirror.note).not.toContain("Подключите Google заново");
+    expect(staleGscMirror.note).toContain("GA4: ресурс не выбран");
+    // оба права сняты и оба предлагаются: «эти права»
+    expect(gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, connections: [g({ scopes: ["openid"] })] })).note).toContain("отметьте оба права");
     // у выданной половины выбор остается подключенным, у снятой оговорка
     const mixed = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, connections: [g({ scopes: [GA4_SCOPE] })] }));
     expect(mixed.state).toBe("connected");

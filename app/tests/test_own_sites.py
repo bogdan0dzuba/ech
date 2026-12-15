@@ -366,7 +366,8 @@ class CaddyfileGuardTests(unittest.TestCase):
     имени (или у общего блока блогов) появится прокси на службу, тест падает: список в site_probe надо пересмотреть."""
 
     PROXY = re.compile(r'^\s*(reverse_proxy|php_fastcgi|forward_auth|fastcgi)\b'
-                       r'|\b(remote_ip|client_ip|private_ranges)\b', re.M)
+                       r'|\b(remote_ip|client_ip|private_ranges|remote_host)\b'
+                       r'|\{(remote|http\.request\.remote)[}.]', re.M)  # правила по адресу клиента: проба идет с нашего
 
     def blocks(self):
         text = CADDYFILE.read_text(encoding='utf-8')
@@ -374,6 +375,8 @@ class CaddyfileGuardTests(unittest.TestCase):
         depth, name, body = 0, None, []
         for line in text.splitlines():
             stripped = line.split('#', 1)[0].strip()
+            # import файла вне блоков подключает сайты, которых сторож не видит
+            self.assertFalse(depth == 0 and stripped.startswith('import'), 'import вне блока: ' + stripped)
             if depth == 0 and stripped.endswith('{'):
                 name, body = stripped[:-1].strip(), []
             elif depth >= 1:

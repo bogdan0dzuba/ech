@@ -27,7 +27,7 @@
   пропускается (needs_action) или идет со свежим токеном;
 - токены, тела ответов Яндекса и адреса сайтов в журнал не пишутся: только id клиента и код исхода.
 
-Раз в сутки запускается из `token_health.main` (тот же таймер echo-token-health, решение 117, unit-файлы не менялись);
+Раз в сутки запускается из `token_health.main` (тот же таймер echo-token-health, решение 118, unit-файлы не менялись);
 собственного таймера нет.
 """
 import hashlib
@@ -257,7 +257,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
 
 # исходы, которые поднимают код выхода 1: сбой у нас или прогон не дошел до всех клиентов. Предохранитель по доле
 # (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
-# оповещение о сбое прогона шлет token_health (решение 117).
+# оповещение о сбое прогона шлет token_health (решение 118).
 FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period",
                  "client_timeout")
 

@@ -624,7 +624,7 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        # миграция 0042: источники Google (решение 110); diagnostics добавлен миграцией 0044 (Issue #36, решение 117):
+        # diagnostics добавлен миграцией 0044 (Issue #36, решение 117), google_* миграцией 0042 (решение 110):
         # список только расширяется (решение 6)
         CheckConstraint(
             "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",

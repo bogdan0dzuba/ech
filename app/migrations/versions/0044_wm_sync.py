@@ -1,12 +1,12 @@
 """Вебмастер клиента: карта сайта и источник «diagnostics» в site_metric (Issue #36, решение 117).
 
 Расширяющая: одна новая таблица wm_sync (что прочитали из карты сайта клиента, что и когда отправили в Вебмастер,
-пауза после ответа 429) и расширение списка источников в ck_site_metric_source значением `diagnostics`. Прежний код
-пишет только шесть прежних источников, поэтому более широкая проверка ему не мешает; существующие строки остаются
-допустимыми. Откат удаляет таблицу и строки `diagnostics` (их пишет только сборщик Вебмастера), затем возвращает
-прежнюю проверку: после появления данных откатывать только код. Выкат после копии базы вне сервера (Issue #18).
-Номер 0044 следующий свободный в main после 0043 (PR #465, стратегия; список источников она не меняет); при слиянии
-с другим номером сверить цепочку (COORDINATION.md, раздел 6): голова должна быть одна.
+пауза после ответа 429) и расширение списка источников в ck_site_metric_source значением `diagnostics`. Прежний
+код пишет только прежние источники (включая google_*), поэтому более широкая проверка ему не мешает; существующие
+строки остаются допустимыми. Откат удаляет таблицу и строки `diagnostics` (их пишет только сборщик Вебмастера),
+затем возвращает прежнюю проверку: после появления данных откатывать только код. Выкат после копии базы вне сервера
+(Issue #18). Номер 0044 следующий свободный в main (0043 занят); при слиянии с другим номером сверить цепочку
+(COORDINATION.md, раздел 6): голова должна быть одна.
 
 Revision ID: 0044
 Revises: 0043
@@ -22,15 +22,14 @@ down_revision: Union[str, Sequence[str], None] = '0043'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-OLD = "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic')"  # миграция 0042
-NEW = "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')"
-
 
 def upgrade() -> None:
     # destructive-ok: только расширение списка допустимых источников в ck_site_metric_source (diagnostics);
     # существующие строки остаются допустимыми, прежний код продолжает работать (решение 6, образец миграции 0012).
     op.drop_constraint('ck_site_metric_source', 'site_metric', type_='check')
-    op.create_check_constraint('ck_site_metric_source', 'site_metric', NEW)
+    op.create_check_constraint('ck_site_metric_source', 'site_metric',
+                               "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', "
+                               "'google_traffic', 'diagnostics')")
     op.create_table(
         'wm_sync',
         sa.Column('client_id', sa.Uuid(), sa.ForeignKey('client.id', ondelete='CASCADE'), primary_key=True),
@@ -53,4 +52,5 @@ def downgrade() -> None:
     op.drop_table('wm_sync')
     op.execute("DELETE FROM site_metric WHERE source = 'diagnostics'")
     op.drop_constraint('ck_site_metric_source', 'site_metric', type_='check')
-    op.create_check_constraint('ck_site_metric_source', 'site_metric', OLD)
+    op.create_check_constraint('ck_site_metric_source', 'site_metric',
+                               "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic')")

@@ -581,7 +581,7 @@ def test_migration_constraint_matches_model_and_chain_is_single_head():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     model = next(c for c in SiteMetric.__table__.constraints if getattr(c, "name", None) == "ck_site_metric_source")
-    # модель знает и более поздние источники (diagnostics, миграция 0043): список только расширяется
+    # модель знает и более поздние источники (diagnostics, миграция 0044): список только расширяется
     model_sql = str(model.sqltext).replace("\n", " ")
     assert model_sql.startswith(mod.NEW[:-1]) and model_sql.endswith(")")
     for key in sh.SOURCES:

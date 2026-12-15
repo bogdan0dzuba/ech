@@ -1,0 +1,310 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../api/context";
+import type { StrategyState, StrategyTopic } from "../api/types";
+import { useSessionOptional } from "../auth/session";
+import { errorText } from "../errors";
+import { isOwner } from "../roles";
+import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
+import { DECISION, fmtNumber, noDataText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+
+type Act = (fn: () => Promise<StrategyState>) => void;
+
+function Demand({ t }: { t: StrategyTopic }) {
+  if (!t.demand) return <span className="muted">нет данных</span>;
+  const d = t.demand;
+  return (
+    <>
+      {fmtNumber(d.count)} в месяц
+      <div className="small muted">
+        Вордстат, {d.month}
+        {d.region ? `, ${d.region}` : ""}, снято {d.checked_at}
+      </div>
+    </>
+  );
+}
+
+function TopicRow({ t, owner, act }: { t: StrategyTopic; owner: boolean; act: Act }) {
+  const api = useApi();
+  const p = PRIORITY[t.priority];
+  const d = DECISION[t.decision];
+  return (
+    <tr data-topic={t.key} data-decision={t.decision} data-vetoed={t.vetoed_now ? "1" : "0"}>
+      <td>
+        <strong>{t.query}</strong>
+        <div className="small muted">{t.intent_text}</div>
+      </td>
+      <td className="small">{t.asset ?? <span className="muted">нет</span>}</td>
+      <td className="small">
+        {t.nearest ? (
+          <>
+            {t.nearest.title ?? "без заголовка"}
+            {t.nearest.url ? (
+              <div className="muted">{t.nearest.url}</div>
+            ) : (
+              t.nearest.slug && <div className="muted">статья {t.nearest.slug}, еще не вышла</div>
+            )}
+          </>
+        ) : (
+          <span className="muted">не нашли</span>
+        )}
+      </td>
+      <td className="small">
+        <Demand t={t} />
+      </td>
+      <td>
+        <Badge tone={d.tone}>{d.label}</Badge>
+        <div className="small muted">{t.decision_reason}</div>
+      </td>
+      <td>
+        <Badge tone={p.tone}>{p.label}</Badge>
+        <ul className="small muted" style={{ margin: "4px 0 0", paddingLeft: 16 }}>
+          {t.reasons.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      </td>
+      <td>
+        {t.vetoed_now ? (
+          <>
+            <Badge tone="crit">Отклонена</Badge>
+            {t.vetoed_now.reason && <div className="small muted">{t.vetoed_now.reason}</div>}
+            {owner && (
+              <button className="btn ghost sm" onClick={() => act(() => api.restoreStrategyTopic(t.key))}>
+                Вернуть
+              </button>
+            )}
+          </>
+        ) : (
+          owner && (
+            <button className="btn ghost sm" onClick={() => act(() => api.rejectStrategyTopic(t.key, ""))}>
+              Отклонить
+            </button>
+          )
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function TopicTable({ topics, owner, act, label }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string }) {
+  return (
+    <div className="table-wrap">
+      <table className="t" aria-label={label}>
+        <thead>
+          <tr>
+            <th>Запрос и намерение</th>
+            <th>Свой актив</th>
+            <th>Ближайшая своя страница</th>
+            <th>Спрос</th>
+            <th>Решение</th>
+            <th>Приоритет и почему</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {topics.map((t) => (
+            <TopicRow key={t.key || t.query} t={t} owner={owner} act={act} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: Act }) {
+  const api = useApi();
+  const s = data.strategy;
+  if (!s) return null;
+  const r = s.result;
+  const byKey = new Map(r.topics.map((t) => [t.key, t]));
+  const planTopics = r.month_plan.topics.map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
+  const canApprove = owner && !s.approved && data.stale.length === 0 && r.month_plan.status === "ok";
+  return (
+    <div className="stack-lg">
+      {data.stale.length > 0 && (
+        <Banner kind="warn">
+          После сборки версии {s.version}: {staleText(data.stale)}. Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.
+        </Banner>
+      )}
+      <section className="card stack" data-testid="goals">
+        <h3>Цели и текущее состояние</h3>
+        <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
+          {Object.entries(r.goals).map(([k, g]) => (
+            <li key={k}>
+              {g.label}: {g.value ?? <span className="muted">нет данных ({g.reason ?? "не заполнено"})</span>}
+            </li>
+          ))}
+        </ul>
+        <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
+          {r.state.map((x) => (
+            <li key={x.key} data-source={x.key} data-status={x.status}>
+              {x.title}
+              {x.origin ? ` (${x.origin})` : ""}:{" "}
+              {x.status === "not_connected" ? (
+                <span className="muted">не подключено</span>
+              ) : x.items.length === 0 ? (
+                <span className="muted">нет данных: {noDataText(x.reason)}</span>
+              ) : (
+                <>
+                  {x.items.map((i) => `${i.label}: ${i.value === null ? i.text ?? "нет данных" : fmtNumber(i.value)}${i.unit ? " " + i.unit : ""}`).join("; ")}
+                  {x.observed_at && <span className="muted">, данные от {fmtDate(x.observed_at)}</span>}
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="card stack" data-testid="site-actions">
+        <h3>Что сделать на сайте до статей</h3>
+        {r.site_actions.status !== "ok" ? (
+          <p className="small muted">Нет данных: {noDataText(r.site_actions.reason)}.</p>
+        ) : r.site_actions.items.length === 0 ? (
+          <p className="small">Срочных замечаний план оптимизации не нашел.</p>
+        ) : (
+          <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
+            {r.site_actions.items.map((i) => (
+              <li key={i.id}>
+                {i.title} ({i.count} из {i.of})
+              </li>
+            ))}
+          </ul>
+        )}
+        <Link to="/plan" className="small">
+          Открыть «План оптимизации»
+        </Link>
+      </section>
+      <section className="stack" data-testid="month-plan">
+        <h3>План месяца</h3>
+        {r.month_plan.status !== "ok" ? (
+          <Banner kind="info">Плана нет: {r.month_plan.reason ?? "нет данных"}.</Banner>
+        ) : (
+          <>
+            <p className="small">
+              Тем в плане: {planTopics.length}
+              {r.month_plan.month_articles !== null ? ` (не больше ${r.month_plan.month_articles} в месяц; это потолок, а не цель)` : ""}.
+              {r.month_plan.reason ? ` ${r.month_plan.reason}.` : ""}
+            </p>
+            <TopicTable topics={planTopics} owner={owner} act={act} label="План месяца" />
+          </>
+        )}
+        {s.approved ? (
+          <Banner kind="info">План версии {s.version} согласован {fmtDate(s.approved_at)}. По нему готовятся статьи.</Banner>
+        ) : (
+          canApprove && (
+            <div className="row">
+              <button className="btn primary" onClick={() => act(() => api.approveStrategy(s.version, s.plan_sha))}>
+                Согласовать план месяца
+              </button>
+            </div>
+          )
+        )}
+      </section>
+      <details className="card">
+        <summary>
+          Все темы по кластерам ({r.topics.length})
+          {r.pages.status !== "ok" && <span className="muted"> · список страниц сайта {r.pages.status === "partial" ? "неполный" : "не получен"}</span>}
+        </summary>
+        <div className="stack" style={{ marginTop: 12 }}>
+          {r.clusters.map((c) => (
+            <div key={c.name} className="stack" data-cluster={c.name}>
+              <p className="small">
+                <strong>{c.name}</strong> {c.priority ? <Badge tone={PRIORITY[c.priority].tone}>{PRIORITY[c.priority].label}</Badge> : null}{" "}
+                <span className="muted">{c.reason}</span>
+              </p>
+              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} />
+            </div>
+          ))}
+        </div>
+      </details>
+      <p className="small muted">
+        Версия {s.version} от {fmtDate(s.built_at)}. Набор тем:{" "}
+        {r.topic_set ? `${r.topic_set.count}, загружен ${fmtDate(r.topic_set.imported_at)}` : "не загружен"}. {r.note}
+      </p>
+    </div>
+  );
+}
+
+export default function Strategy() {
+  const api = useApi();
+  const session = useSessionOptional();
+  const owner = !!session && session.state.status === "ready" && isOwner(session.state.me);
+  const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: StrategyState }>({ status: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    return api.getStrategy().then(
+      (data) => setView({ status: "ready", data }),
+      (e) => setView({ status: "error", error: e as Error }),
+    );
+  }, [api]);
+
+  useEffect(() => {
+    let alive = true;
+    void api.getStrategy().then(
+      (data) => alive && setView({ status: "ready", data }),
+      (e) => alive && setView({ status: "error", error: e as Error }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+
+  const act: Act = (fn) => {
+    setBusy(true);
+    setError(null);
+    fn().then(
+      (data) => setView({ status: "ready", data }),
+      (e) => setError(strategyErrorText(e)),
+    ).finally(() => setBusy(false));
+  };
+
+  const data = view.status === "ready" ? view.data : null;
+  return (
+    <>
+      <PageHead
+        title="Стратегия продвижения"
+        sub="Что продвигаем, по каким запросам, в каком порядке и какими статьями в ближайший месяц. Без обещаний позиций и трафика."
+      />
+      {view.status === "loading" && <LoadingBlock rows={4} />}
+      {view.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(view.error)} onRetry={() => void load()} />}
+      {data && (
+        <div className="stack-lg" aria-busy={busy}>
+          {error && <Banner kind="crit">{error}</Banner>}
+          {data.site === null ? (
+            <EmptyState
+              title="Адрес сайта не указан"
+              action={
+                <Link className="btn primary" to="/connect">
+                  Открыть «Подключения»
+                </Link>
+              }
+            >
+              Стратегия строится для сайта: сначала сохраните его адрес.
+            </EmptyState>
+          ) : (
+            <div className="card stack">
+              <p className="small">
+                Сайт: <strong>{data.site}</strong>. Набор тем:{" "}
+                {data.topic_set ? `${data.topic_set.count}, загружен ${fmtDate(data.topic_set.imported_at)}` : "еще не загружен (его готовит команда Echo AI)"}.
+              </p>
+              {!owner && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
+              {owner && (
+                <div className="row">
+                  <button className="btn primary" disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
+                    {data.strategy ? "Собрать заново" : "Собрать стратегию"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {data.site !== null && !data.strategy && (
+            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию»: мы сведем анкету, данные сервисов, план оптимизации и набор тем.</EmptyState>
+          )}
+          <Body data={data} owner={owner} act={act} />
+        </div>
+      )}
+    </>
+  );
+}

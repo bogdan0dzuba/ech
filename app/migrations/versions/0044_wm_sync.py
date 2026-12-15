@@ -1,15 +1,15 @@
-"""Вебмастер клиента: карта сайта и источник «diagnostics» в site_metric (Issue #36, решение 116).
+"""Вебмастер клиента: карта сайта и источник «diagnostics» в site_metric (Issue #36, решение 117).
 
 Расширяющая: одна новая таблица wm_sync (что прочитали из карты сайта клиента, что и когда отправили в Вебмастер,
 пауза после ответа 429) и расширение списка источников в ck_site_metric_source значением `diagnostics`. Прежний
 код пишет только прежние источники (включая google_*), поэтому более широкая проверка ему не мешает; существующие
 строки остаются допустимыми. Откат удаляет таблицу и строки `diagnostics` (их пишет только сборщик Вебмастера),
 затем возвращает прежнюю проверку: после появления данных откатывать только код. Выкат после копии базы вне сервера
-(Issue #18). Номер 0043 следующий свободный в main (0042 занят); при слиянии с другим номером сверить цепочку
+(Issue #18). Номер 0044 следующий свободный в main (0043 занят); при слиянии с другим номером сверить цепочку
 (COORDINATION.md, раздел 6): голова должна быть одна.
 
-Revision ID: 0043
-Revises: 0042
+Revision ID: 0044
+Revises: 0043
 Create Date: 2026-12-15
 """
 from typing import Sequence, Union
@@ -17,8 +17,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0043'
-down_revision: Union[str, Sequence[str], None] = '0042'
+revision: str = '0044'
+down_revision: Union[str, Sequence[str], None] = '0043'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -1,0 +1,371 @@
+"""Стратегия продвижения: чтение входов из базы, версии, отклонения тем, согласование плана (Issue #452, docs/STRATEGY.md).
+
+Сборка не ходит в сеть: брифом, числами «Здоровья сайта», последним планом оптимизации, набором тем и отклонениями
+клиента. Каждая выборка ограничена клиентом и его сайтом (составные ключи в базе не дают сослаться на чужой сайт).
+Версия неизменна после записи, кроме однократного согласования плана месяца по plan_sha.
+"""
+import logging
+import sys
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api import brief as brief_mod
+from echo_api import site_health
+from echo_api import strategy as st
+from echo_api.models import (
+    Article,
+    AuditLog,
+    Brief,
+    Client,
+    Publication,
+    Site,
+    SitePlan,
+    Strategy,
+    StrategyTopicSet,
+    StrategyTopicVeto,
+    now,
+)
+
+log = logging.getLogger("echo_api.strategy")
+
+BUILDS_PER_DAY = 30
+SETS_PER_DAY = 20
+MAX_VERSIONS_SHOWN = 20
+LOCK_KEY = 452_001  # advisory-блокировка сборки по сайту (364_001 и другие заняты другими модулями)
+REASON_MAX = 500
+
+
+class StrategyError(Exception):
+    def __init__(self, code: str, status: int = 409, **extra):
+        super().__init__(code)
+        self.code, self.status, self.extra = code, status, extra
+
+
+def _iso(value):
+    return site_health._iso(value)
+
+
+def site_of(db: Session, client_id) -> Site | None:
+    return db.scalar(select(Site).where(Site.client_id == client_id))
+
+
+def _site_required(db: Session, client_id) -> Site:
+    site = site_of(db, client_id)
+    if site is None:
+        raise StrategyError("no_site")
+    return site
+
+
+def _lock(db: Session, site: Site) -> None:
+    db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(str(site.id)))))
+
+
+def topic_set_of(db: Session, client_id, site: Site) -> StrategyTopicSet | None:
+    return db.scalar(select(StrategyTopicSet).where(StrategyTopicSet.client_id == client_id,
+                                                    StrategyTopicSet.site_id == site.id)
+                     .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(1))
+
+
+def _vetoes(db: Session, client_id, site: Site) -> dict:
+    rows = db.scalars(select(StrategyTopicVeto).where(StrategyTopicVeto.client_id == client_id,
+                                                      StrategyTopicVeto.site_id == site.id)).all()
+    # ключ пересчитывается из запроса: смена правил нормализации не теряет отклонения (приемка схемы, Д2)
+    out = {}
+    for r in rows:
+        out[st.topic_key(r.query) or r.topic_key] = {"query": r.query, "reason": r.reason or None,
+                                                        "rejected_at": _iso(r.rejected_at)}
+    return out
+
+
+def cloud_brief_sha(db: Session, client_id) -> str:
+    """Полный sha256 текущего облачного брифа (тот же текст, что выгружается генерации, решения 80 и 87)."""
+    row = db.get(Brief, client_id)
+    return brief_mod.public_full_sha(brief_mod.public_text(row.data if row else {}, brief_mod.site_domain(db, client_id)))
+
+
+def _veto_sha(vetoes: dict) -> str:
+    return st.sha(sorted(vetoes))
+
+
+def _plan_row(db: Session, client_id, site: Site) -> dict:
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
+    if row is None or row.result is None:
+        return {"plan": None, "reason": "plan_missing", "finished_at": None}
+    if row.site_url != site.url:
+        return {"plan": None, "reason": "plan_other_site", "finished_at": _iso(row.finished_at)}
+    return {"plan": row.result, "reason": None, "finished_at": _iso(row.finished_at)}
+
+
+def _articles(db: Session, client_id) -> list:
+    rows = db.execute(select(Article.title, Article.slug, Publication.url)
+                      .outerjoin(Publication, (Publication.article_id == Article.id)
+                                 & (Publication.client_id == Article.client_id)
+                                 & (Publication.channel == "site") & (Publication.status == "published"))
+                      .where(Article.client_id == client_id, Article.status != "rejected")).all()
+    return [{"title": t, "slug": sl, "url": u} for t, sl, u in rows]
+
+
+def _set_view(ts: StrategyTopicSet | None) -> dict | None:
+    if ts is None:
+        return None
+    return {"id": str(ts.id), "source": ts.source, "generator": ts.generator or None, "brief_sha": ts.brief_sha,
+            "count": len(ts.topics or []), "imported_at": _iso(ts.imported_at), "site_url": ts.site_url,
+            "sha256": ts.sha256}
+
+
+def _today_count(db: Session, model, column, client_id, site_id) -> int:
+    since = now() - timedelta(days=1)
+    return db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id,
+                                                                   model.site_id == site_id, column > since)) or 0
+
+
+# ---------------------------------------------------------------- набор тем (админка)
+
+def import_topic_set(db: Session, client_id, admin_user, body) -> StrategyTopicSet:
+    """Проверить и сохранить набор тем сайта клиента. Коммит делает вызывающий (вместе с журналом платформы)."""
+    site = _site_required(db, client_id)
+    try:
+        clean = st.validate_topic_set(body)
+    except st.TopicSetError as exc:
+        raise StrategyError(exc.code, 422, index=exc.index, field=exc.field) from None
+    _lock(db, site)
+    if clean["brief_sha"] != cloud_brief_sha(db, client_id):
+        raise StrategyError("brief_mismatch")  # набор сделан не по текущей анкете: темы и факты могли разойтись
+    if _today_count(db, StrategyTopicSet, StrategyTopicSet.imported_at, client_id, site.id) >= SETS_PER_DAY:
+        raise StrategyError("rate_limited", 429)
+    ts = StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,
+                          source=clean["source"], generator=clean["generator"], sha256=st.sha(clean),
+                          brief_sha=clean["brief_sha"], topics=clean["topics"], imported_at=now(),
+                          imported_by=admin_user.id if admin_user else None)
+    db.add(ts)
+    db.flush()
+    return ts
+
+
+def topic_set_view(db: Session, client_id) -> dict:
+    site = site_of(db, client_id)
+    if site is None:
+        return {"site": None, "topic_set": None, "topics": []}
+    ts = topic_set_of(db, client_id, site)
+    return {"site": site.url, "topic_set": _set_view(ts), "topics": list(ts.topics) if ts else []}
+
+
+# ---------------------------------------------------------------- сборка версии (кабинет)
+
+def build(db: Session, client_id, user_id) -> Strategy:
+    """Собрать новую версию стратегии. Здоровье сайта собирается до блокировки: site_health.build при сбое источника
+    делает rollback, а при записи чисел commit, и то и другое снимает транзакционную блокировку (приемка PR 465, B1).
+    Дальше одна транзакция под блокировкой сайта: предел сборок и номер версии без гонок."""
+    _site_required(db, client_id)
+    health = None
+    try:
+        health = site_health.build(db, client_id)
+    except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
+        log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
+        db.rollback()
+    db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    if _today_count(db, Strategy, Strategy.built_at, client_id, site.id) >= BUILDS_PER_DAY:
+        raise StrategyError("rate_limited", 429)
+    brief_row = db.get(Brief, client_id)
+    brief = dict(brief_row.data or {}) if brief_row else {}
+    if health is not None and health.get("site") != site.url:
+        health = None  # здоровье собрано по прежнему адресу: числа чужого сайта в стратегию не идут
+    plan_row = _plan_row(db, client_id, site)
+    ts = topic_set_of(db, client_id, site)
+    topic_set = None
+    if ts is not None:
+        topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
+                     "topics": ts.topics, "imported_at": _iso(ts.imported_at)}
+    vetoes = _vetoes(db, client_id, site)
+    month = db.scalar(select(Client.strategy_month_articles).where(Client.id == client_id))
+    result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
+                      articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
+                      brief_sha=cloud_brief_sha(db, client_id),
+                      google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)})
+    inputs = [
+        {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
+         "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
+        {"name": "month_articles", "status": "ok" if month else "no_data", "value": month},
+        {"name": "health", "status": "ok" if health else "no_data", "at": (health or {}).get("generated_at")},
+        {"name": "site_plan", "status": "ok" if plan_row["plan"] else "no_data", "at": plan_row["finished_at"],
+         "reason": plan_row["reason"]},
+        {"name": "topic_set", "status": "ok" if ts else "no_data", "at": _iso(ts.imported_at) if ts else None,
+         "ref": ts.sha256 if ts else None},
+        {"name": "vetoes", "status": "ok", "count": len(vetoes)},
+    ]
+    version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
+    row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,
+                   topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes), inputs=inputs, result=result,
+                   plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
+    db.add(row)
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.build",
+                    object_id=str(row.id), detail={"version": version}))
+    db.flush()
+    return row
+
+
+def latest(db: Session, client_id, site: Site) -> Strategy | None:
+    return db.scalar(select(Strategy).where(Strategy.client_id == client_id, Strategy.site_id == site.id)
+                     .order_by(Strategy.version.desc()).limit(1))
+
+
+def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, vetoes: dict) -> list:
+    """Почему версия устарела: после сборки менялись адрес сайта, набор тем, отклонения клиента, облачный бриф, потолок
+    статей в месяц или план оптимизации (docs/STRATEGY.md, раздел 6)."""
+    out = []
+    if row.site_url != site.url:
+        out.append("site_changed")
+    if (ts.id if ts else None) != row.topic_set_id:
+        out.append("topics_changed")
+    if _veto_sha(vetoes) != row.veto_sha:
+        out.append("vetoes_changed")
+    at = {i.get("name"): i for i in row.inputs or [] if isinstance(i, dict)}
+    if cloud_brief_sha(db, row.client_id) != (row.result or {}).get("brief_sha"):
+        out.append("brief_changed")
+    month = db.scalar(select(Client.strategy_month_articles).where(Client.id == row.client_id))
+    if month != (at.get("month_articles") or {}).get("value"):
+        out.append("month_changed")
+    if _plan_row(db, row.client_id, site)["finished_at"] != (at.get("site_plan") or {}).get("at"):
+        out.append("plan_changed")
+    return out
+
+
+def view(db: Session, client_id) -> dict:
+    site = site_of(db, client_id)
+    out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
+           "stale": [], "builds_left": 0}
+    if site is None:
+        return out
+    ts = topic_set_of(db, client_id, site)
+    vetoes = _vetoes(db, client_id, site)
+    out["topic_set"] = _set_view(ts)
+    out["vetoes"] = [{"key": k, **v} for k, v in sorted(vetoes.items())]
+    out["builds_left"] = max(0, BUILDS_PER_DAY - _today_count(db, Strategy, Strategy.built_at, client_id, site.id))
+    rows = db.scalars(select(Strategy).where(Strategy.client_id == client_id, Strategy.site_id == site.id)
+                      .order_by(Strategy.version.desc()).limit(MAX_VERSIONS_SHOWN)).all()
+    out["versions"] = [{"version": r.version, "built_at": _iso(r.built_at), "approved_at": _iso(r.approved_at)}
+                       for r in rows]
+    if rows:
+        row = rows[0]
+        result = dict(row.result)
+        # отклонения показываются по текущему состоянию (сборка могла быть до отклонения): метка в карточке
+        for card in result.get("topics") or []:
+            v = vetoes.get(card.get("key"))
+            card["vetoed_now"] = None if v is None else {"reason": v["reason"], "at": v["rejected_at"]}
+        out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,
+                           "result": result, "plan_sha": row.plan_sha, "approved_at": _iso(row.approved_at),
+                           "approved": row.approved_sha is not None and row.approved_sha == row.plan_sha}
+        out["stale"] = _stale(db, row, site, ts, vetoes)
+    return out
+
+
+# ---------------------------------------------------------------- отклонение темы и согласование (кабинет, владелец)
+
+def _key_in_latest(db: Session, client_id, site: Site, key: str) -> dict:
+    row = latest(db, client_id, site)
+    card = None
+    if row is not None:
+        card = next((t for t in row.result.get("topics") or [] if t.get("key") == key), None)
+    if card is None:
+        raise StrategyError("topic_not_found", 404)
+    return card
+
+
+def reject(db: Session, client_id, user_id, key, reason) -> None:
+    if not isinstance(key, str) or not key or len(key) > 200:
+        raise StrategyError("topic_not_found", 404)
+    reason = reason if isinstance(reason, str) else ""
+    reason = st._CONTROL.sub("", reason).strip()
+    if len(reason) > REASON_MAX:
+        raise StrategyError("too_long", 422)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    card = _key_in_latest(db, client_id, site, key)
+    row = db.get(StrategyTopicVeto, (client_id, site.id, key))
+    if row is None:
+        db.add(StrategyTopicVeto(client_id=client_id, site_id=site.id, topic_key=key, query=card["query"][:200],
+                                 reason=reason, rejected_at=now(), rejected_by=user_id))
+    else:
+        row.reason = reason
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_reject",
+                    detail={"key": key}))
+    db.flush()
+
+
+def restore(db: Session, client_id, user_id, key) -> None:
+    if not isinstance(key, str) or not key or len(key) > 200:
+        raise StrategyError("topic_not_found", 404)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    rows = [r for r in db.scalars(select(StrategyTopicVeto).where(StrategyTopicVeto.client_id == client_id,
+                                                                  StrategyTopicVeto.site_id == site.id)).all()
+            if r.topic_key == key or st.topic_key(r.query) == key]
+    if not rows:
+        raise StrategyError("topic_not_found", 404)
+    for r in rows:
+        db.delete(r)
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_restore",
+                    detail={"key": key}))
+    db.flush()
+
+
+def approve(db: Session, client_id, user_id, version, plan_sha) -> Strategy:
+    """Согласовать план месяца последней версии. Только если версия последняя, не устарела и клиент видел тот же план."""
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    row = latest(db, client_id, site)
+    if row is None or not isinstance(version, int) or row.version != version or plan_sha != row.plan_sha:
+        raise StrategyError("stale")
+    if row.approved_sha is not None:
+        raise StrategyError("already_approved")
+    if _stale(db, row, site, topic_set_of(db, client_id, site), _vetoes(db, client_id, site)):
+        raise StrategyError("stale")
+    if (row.result.get("month_plan") or {}).get("status") != "ok":
+        raise StrategyError("empty_plan")
+    row.approved_at, row.approved_by, row.approved_sha = datetime.now(UTC), user_id, row.plan_sha
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.approve",
+                    object_id=str(row.id), detail={"version": row.version}))
+    db.flush()
+    return row
+
+
+def approved_plan(db: Session, client_id) -> dict:
+    """Вход для боевой генерации (#320): план месяца последней согласованной версии сайта (docs/STRATEGY.md, раздел 6а).
+    Не отдается (status no_data с причиной), если сменился адрес сайта или облачный бриф после согласования; тема,
+    отклоненная клиентом после согласования, из плана исключается (согласование остальных тем остается). Новый набор
+    тем, новый план оптимизации и новые версии без согласования действующий план не меняют."""
+    site = site_of(db, client_id)
+    if site is None:
+        return {"status": "no_data", "reason": "no_site", "topics": []}
+    row = db.scalar(select(Strategy).where(Strategy.client_id == client_id, Strategy.site_id == site.id,
+                                           Strategy.approved_sha.is_not(None))
+                    .order_by(Strategy.version.desc()).limit(1))
+    if row is None or row.approved_sha != row.plan_sha:
+        return {"status": "no_data", "reason": "not_approved", "topics": []}
+    if row.site_url != site.url:
+        return {"status": "no_data", "reason": "site_changed", "version": row.version, "topics": []}
+    if row.result.get("brief_sha") != cloud_brief_sha(db, client_id):
+        return {"status": "no_data", "reason": "brief_changed", "version": row.version, "topics": []}
+    vetoes = _vetoes(db, client_id, site)
+    by_key = {t["key"]: t for t in row.result.get("topics") or []}
+    plan = row.result.get("month_plan") or {}
+    keys = [k for k in plan.get("topics") or [] if k in by_key]
+    return {"status": "ok", "version": row.version, "approved_at": _iso(row.approved_at), "plan_sha": row.plan_sha,
+            "month_articles": plan.get("month_articles"), "excluded": [k for k in keys if k in vetoes],
+            "topics": [by_key[k] for k in keys if k not in vetoes]}
+
+
+def set_month(db: Session, client_id, value) -> None:
+    """Потолок статей в месяц из карточки клиента (админ). None: не задан."""
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 60):
+        raise StrategyError("bad_value", 422)
+    client = db.get(Client, client_id)
+    if client is None:
+        raise StrategyError("not_found", 404)
+    client.strategy_month_articles = value
+    db.flush()

@@ -136,7 +136,11 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/baseline/control", "PUT"),
               ("/api/admin/clients/{client_id}/baseline/items", "POST"),
               ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
-              ("/api/admin/clients/{client_id}/baseline/seal", "POST")}
+              ("/api/admin/clients/{client_id}/baseline/seal", "POST"),
+              # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
+              ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
+              ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
+              ("/api/admin/clients/{client_id}/strategy-month", "PUT")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

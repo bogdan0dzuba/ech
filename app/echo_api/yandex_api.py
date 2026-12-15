@@ -421,7 +421,7 @@ class YandexApi:
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}
 
-    # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 116) ----------------------------------------
+    # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
     def forget_tokens(self):
         """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""
         self._uids.clear()

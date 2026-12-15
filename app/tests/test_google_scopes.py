@@ -199,6 +199,14 @@ def test_start_never_requests_write_scopes(genv, monkeypatch):
         assert not (caps["gsc_write"] or caps["site_verify"] or caps["ga4_edit"])
 
 
+def test_me_offered_empty_without_app_keys(env, web, db, gw, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv(ENV, raising=False)
+    sign_in(web)
+    me = web.get("/api/me").json()
+    assert me["google_available"] is False and me["google_offered"] == []  # поля не расходятся
+
+
 def test_me_without_connection(genv, web, db, gw):
     sign_in(web)
     me = web.get("/api/me").json()

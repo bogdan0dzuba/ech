@@ -115,7 +115,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
         # какие сервисы Google предлагаем сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
-        "google_offered": list(google_oauth.offered() or ()),
+        "google_offered": list(google_oauth.offered() or ()) if google_oauth.configured() else [],
         # возможности по фактически выданным правам; нет подключения или оно отключено: все false
         "google_capabilities": google_oauth.capabilities(
             google.scopes if google is not None and google.status != "revoked" else None

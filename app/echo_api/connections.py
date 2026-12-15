@@ -29,7 +29,7 @@ def complete(provider: str, scope: str | None) -> bool:
 
 
 def _requested(provider: str):
-    return (g.requested_scopes() or g.SCOPES) if provider == GOOGLE else y.SCOPES
+    return (g.requested_scopes() or ()) if provider == GOOGLE else y.SCOPES
 
 
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем

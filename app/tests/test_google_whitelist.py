@@ -1,4 +1,4 @@
-"""Белый список вызовов Google (Issue #354, часть A; решение 98).
+"""Белый список вызовов Google (Issue #354, часть A; решение 100).
 
 Правило «для клиентов только чтение»: docs/SEO-INTEGRATIONS.md и проект решения в Issue #332, комментарий 7704259981,
 раздел 3. Тест падает, если в коде появился адрес googleapis.com, метод HTTP или имя вызова, которых нет в списке.
@@ -109,6 +109,13 @@ def _is_google_module(path, tree):
     """Модуль ходит к Google, назван по нему или использует его модули (импорт google_api, google_oauth)."""
     return (path.name.startswith("google") or _imports_google(tree)
             or any("googleapis.com" in n.value for n in _code_strings(tree)))
+
+
+def test_requested_scope_sets_hold_only_read_scopes():
+    """Права записи названы в google_oauth только для флагов: в SCOPES и SERVICES им места нет без правки теста."""
+    from echo_api import google_oauth as g
+    read_only = {"https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"}
+    assert set(g.SCOPES) == read_only and set(g.SERVICES.values()) == read_only
 
 
 def test_scan_finds_the_google_modules():

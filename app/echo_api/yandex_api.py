@@ -7,7 +7,6 @@ GET и POST /v4/user/{id}/hosts/{host-id}/verification) и НЕ проверен
 недоступен. Какое право нужно для добавления и подтверждения (`webmaster:verify` или хватает `webmaster:hostinfo`),
 документация не говорит. Наружу отдаются только нужные поля, без логинов владельцев и прочих данных.
 """
-import email.utils
 import http.client
 import json
 import math
@@ -16,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
@@ -125,13 +125,12 @@ def _http_get(url, headers):
 
 def _retry_after(raw, header=None):
     """Секунд до конца блокировки: заголовок Retry-After ответа 429 (целые секунды или дата HTTP), иначе поле
-    exceeded_until тела (формат не проверен: ISO-время); иначе None. Результат от 1 секунды до суток. Дата без пояса
-    (-0000) не принимается: вычитание дает TypeError, берется тело (приемка PR #427)."""
+    exceeded_until тела (формат не проверен: ISO-время); иначе None. Результат от 1 секунды до суток."""
     if isinstance(header, str) and header.strip():
         value = header.strip()
         try:
             seconds = int(value) if value.isascii() and value.isdigit() else int(
-                (email.utils.parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+                (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
             return max(1, min(86400, seconds))
         except (ValueError, TypeError, OverflowError):
             pass  # заголовок не разобран: пробуем тело
@@ -422,7 +421,7 @@ class YandexApi:
             clean.append(v)
         return {"values": clean, "sampled": data.get("sampled") is True}
 
-    # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ---------------------------------------------------
+    # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
     def forget_tokens(self):
         """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""
         self._uids.clear()

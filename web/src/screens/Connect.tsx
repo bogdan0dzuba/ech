@@ -178,7 +178,7 @@ function ConnectWizard() {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const { state: disc, retry } = useDiscover(yaOk && (step === "metrika" || step === "webmaster"));
-  const googleDiscover = useGoogleDiscover(showGoogle && step === "google" && google(me)?.status === "connected", me.site?.url ?? null);
+  const googleDiscover = useGoogleDiscover(showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
   const [url, setUrl] = useState(me.site?.url ?? "");
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine ?? null);
@@ -501,7 +501,7 @@ function ConnectWizard() {
           </section>
         )}
 
-        {step === "google" && showGoogle && <GoogleStep discover={googleDiscover} onNext={() => go("access")} onBack={() => go("webmaster")} />}
+        {step === "google" && showGoogle && <GoogleStep key={me.site ? hostOf(me.site.url) : ""} discover={googleDiscover} onNext={() => go("access")} onBack={() => go("webmaster")} />}
 
         {step === "access" && <AccessStep engine={me.site?.engine ?? null} onNext={() => go("done")} onBack={() => go(afterWebmaster === "google" ? "google" : "webmaster")} />}
 

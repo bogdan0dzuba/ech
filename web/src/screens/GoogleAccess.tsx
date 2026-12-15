@@ -179,7 +179,10 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
     const mine = ++seq.current;
     setState((s) => (s.status === "ready" ? s : { status: "loading" }));
     api.discoverGoogle().then(
-      (data) => mine === seq.current && setState({ status: "ready", data, staleNote: null }),
+      (data) => {
+        if (mine !== seq.current) return;
+        setState({ status: "ready", data, staleNote: null });
+      },
       (e) => {
         if (mine !== seq.current) return;
         const message = googleErrorText(e);

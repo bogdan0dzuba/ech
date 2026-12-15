@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import http.server as httpserver
+from http.client import IncompleteRead
 import io
 import json
 import os
@@ -252,6 +253,33 @@ class Hardening(Base):
         self.assertEqual(len([c for c in calls if c[1] == "/chat/completions"]), 1)
         self.assertEqual([a["outcome"] for a in router.attempts], ["bad_json"])
 
+    def test_incomplete_read_on_200_is_logged_not_retried(self):
+        res, router, calls = self.run_gen([IncompleteRead(b"ab"), ok()])
+        self.assertEqual(res["articles"], [])
+        self.assertEqual(len([c for c in calls if c[1] == "/chat/completions"]), 1)
+        self.assertEqual([a["outcome"] for a in router.attempts], ["bad_json"])
+
+    def test_504_is_retried(self):
+        res, router, _ = self.run_gen([http(504), ok()])
+        self.assertEqual(len(res["articles"]), 1)
+        self.assertEqual([a["outcome"] for a in router.attempts], ["http_504", "ok"])
+        for code in (400, 401, 403, 404):
+            self.assertNotIn(code, ga.RETRY_CODES)
+
+    def test_model_variants_are_not_chosen(self):
+        ms = [{"id": i} for i in ("google/gemini-3.7-flash", "google/gemini-3.9-flash:online",
+                                   "google/gemini-3.9-flash-thinking-exp", "google/gemini-4.0-flash-exp")]
+        self.assertEqual(ga.pick_model(ms, "")["id"], "google/gemini-3.7-flash")
+        for bad in ("google/gemini-3.9-flash:online", "google/gemini-3.9-flash-thinking-exp"):
+            with self.assertRaises(ga.GenError):
+                ga.pick_model(ms, bad)
+
+    def test_call_timeout_not_above_time_left(self):
+        r = ga.Router(key="k", max_requests=1, deadline=time.monotonic() + 100)
+        self.assertLessEqual(r._timeout(), 100)
+        self.assertGreater(r._timeout(), 90)
+        self.assertEqual(ga.Router(key="k", max_requests=1)._timeout(), ga.CALL_TIMEOUT)
+
     def test_network_error_is_retried_once(self):
         res, router, _ = self.run_gen([urllib.error.URLError("reset"), ok()])
         self.assertEqual(len(res["articles"]), 1)
@@ -430,6 +458,31 @@ class Main(Base):
                     mock.patch.object(ga, "run", side_effect=ga.GenError("стоп")), redirect_stderr(io.StringIO()):
                 ga.main(["--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out), "--max-articles", n])
         self.assertEqual(caps, [2, 4, 6])
+
+    def test_main_sets_run_deadline(self):
+        """Боевой срок запуска (мутация M31): main() задает deadline около DEADLINE секунд."""
+        seen = []
+        real = ga.Router
+
+        def spy(**kw):
+            seen.append(kw.get("deadline"))
+            return real(**kw)
+        with mock.patch.dict("os.environ", {"AI_KEY": "k"}), mock.patch.object(ga, "Router", spy), \
+                mock.patch.object(ga, "run", side_effect=ga.GenError("стоп")), redirect_stderr(io.StringIO()):
+            ga.main(["--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out)])
+        left = seen[0] - time.monotonic()
+        self.assertTrue(ga.DEADLINE - 60 < left <= ga.DEADLINE, left)
+
+    def test_main_refuses_http_base(self):
+        """Мутация M30: адрес роутера только https, ключ по http не уходит."""
+        real = ga.Router
+        with mock.patch.dict("os.environ", {"AI_KEY": "k"}), \
+                mock.patch.object(real, "_http", side_effect=AssertionError("вызов")), \
+                mock.patch.object(ga, "Router", lambda **kw: real(base="http://router.example", **kw)), \
+                redirect_stderr(io.StringIO()):
+            code = ga.main(["--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out)])
+        self.assertEqual(code, 1)
+        self.assertIn("https", (self.out / "report.md").read_text(encoding="utf-8"))
 
     def test_main_masks_key_in_any_message(self):
         with mock.patch.dict("os.environ", {"AI_KEY": "sk-secret-777777"}), \

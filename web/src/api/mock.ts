@@ -4,7 +4,8 @@
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
 // Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
 //   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
-//   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении).
+//   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
+//   gsc (сервер предлагает только Search Console, как при ECHO_GOOGLE_SCOPES=gsc: google_offered ["gsc"], GA4 в discover not_offered).
 // Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
 // Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
 // Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
@@ -59,6 +60,7 @@ import {
   type Connection,
   type DiscoverResponse,
   type Ga4Property,
+  type GoogleCapabilities,
   type GoogleDiscoverResponse,
   type GoogleSiteInput,
   type GscSite,
@@ -124,8 +126,8 @@ let wpAccess: WordPressAccess = WP_EMPTY;
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 /** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
-type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed";
-const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed"];
+type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
 
 interface State {
   signedIn: boolean;
@@ -607,12 +609,20 @@ function discoverFor(s: MockScenario): DiscoverResponse {
   };
 }
 
+/** Возможности по выданным правам (как /api/me на сервере): ступень 2 пока всегда false. */
+function googleCapabilities(g: Connection | null): GoogleCapabilities {
+  const live = g !== null && (g.status === "connected" || g.status === "action_required");
+  return { gsc_read: live && g.scopes.includes(GSC_SCOPE), ga4_read: live && g.scopes.includes(GA4_SCOPE), gsc_write: false, site_verify: false, ga4_edit: false };
+}
+
 const googleHost = (u: string) => u.replace(/^sc-domain:/, "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#:].*$/, "").toLowerCase();
 
 /** Демо-ответ Google на сайте клиента: свойство домена, адрес-префикс, неподтвержденный сайт; ресурсы GA4 с потоками и без. */
 function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): GoogleDiscoverResponse {
   const wanted = site ? googleHost(site.url) : "";
   const has = (scope: string) => g.scopes.includes(scope);
+  // Сервер предлагает только Search Console: GA4 без выданного права отвечает not_offered (не not_granted и не ошибка), как при ECHO_GOOGLE_SCOPES=gsc.
+  const ga4Off: GoogleDiscoverResponse["analytics"] = { status: "not_offered", items: [] };
   if (mode === "empty") {
     return { search_console: has(GSC_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] }, analytics: has(GA4_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] } };
   }
@@ -634,7 +644,10 @@ function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): 
   const search_console: GoogleDiscoverResponse["search_console"] = !has(GSC_SCOPE)
     ? { status: "not_granted", items: [] }
     : { status: "ok", items: [sc("sc-domain:ventprom.example", true), sc("https://old-ventprom.example/", true), sc("https://unverified.example/", false)] };
-  const analytics: GoogleDiscoverResponse["analytics"] = !has(GA4_SCOPE)
+  // как сервер (_search/_skipped): not_offered только без права на GA4; выданное раньше читается и при настройке `gsc`
+  const analytics: GoogleDiscoverResponse["analytics"] = mode === "gsc" && !has(GA4_SCOPE)
+    ? ga4Off
+    : !has(GA4_SCOPE)
     ? { status: "not_granted", items: [] }
     : mode === "failing"
       ? { status: "error", error: "unavailable", items: [] }
@@ -988,6 +1001,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
         google_available: state.googleMode !== "off",
+        google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
+        google_capabilities: googleCapabilities(state.google),
         site: now.id === "c1" ? state.site : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
@@ -1205,7 +1220,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       // Демо: Google «выдал» права сразу, возврат на кабинет с ?connected=google (или с отказом).
       if (state.googleMode === "denied") return `${location.origin}/?connect_error=denied&provider=google`;
-      const scopes = state.googleMode === "partial" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
+      const scopes = state.googleMode === "partial" || state.googleMode === "gsc" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
       state.google = { provider: "google", status: "connected", scopes, updated_at: NOW, reason: null, checked_at: null };
       save();
       return `${location.origin}/?connected=google`;

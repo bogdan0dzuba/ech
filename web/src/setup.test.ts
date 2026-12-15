@@ -95,6 +95,34 @@ describe("шаги запуска: Google и «по желанию»", () => {
     expect(get(me, "ga4").note).toContain("не выдан");
     expect(get(me, "search_console").note).not.toContain("не выдан");
   });
+  it("сервер предлагает только Search Console: шаг GA4 «пока недоступно», без «не выдан» и без «отметьте это право»", () => {
+    const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })], site };
+    const ga4 = get(me, "ga4");
+    expect(ga4.state).toBe("not_offered");
+    expect(ga4.note).toContain("Пока подключаем только Search Console");
+    expect(ga4.note).not.toMatch(/не выдан|отметьте|заново/);
+    expect(get(me, "search_console").state).toBe("todo");
+    // до подключения и при отсутствии прав то же: GA4 не предлагается
+    expect(get({ ...base, google_available: true, google_offered: ["gsc"], site }, "ga4").state).toBe("not_offered");
+    // не предлагается, но право уже выдано раньше: шаг работает как обычно
+    expect(get({ ...me, connections: [g()] }, "ga4").state).toBe("todo");
+    // нет поля: старый сервер, прежнее поведение
+    expect(get({ ...me, google_offered: undefined }, "ga4").state).toBe("todo");
+  });
+  it("не предлагается, но выдан раньше: шаг GA4 работает как обычно, а при «нужно действие» GA4 без права не требует действия", () => {
+    const kept: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g()], site };
+    expect(get(kept, "ga4").state).toBe("todo");
+    expect(get(kept, "ga4").note).toBe("Выберите в мастере подключения");
+    const withGa4 = { ...kept, site: { ...site, ga4_property_id: "7" } };
+    expect(get(withGa4, "ga4").state).toBe("done");
+    // «нужно действие» при gsc: выдан только Search Console, GA4 не предлагается и не выдан, действия по нему нет
+    const act: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] })], site };
+    expect(get(act, "search_console").state).toBe("attention");
+    expect(get(act, "ga4").state).toBe("not_offered");
+    expect(get(act, "ga4").note).not.toContain("Нужно действие");
+    // при «нужно действие» с выданным GA4 действие нужно по обоим
+    expect(get({ ...act, connections: [g({ status: "action_required", reason: "refresh_rejected" })] }, "ga4").state).toBe("attention");
+  });
   it("«нужно действие» у Google не зависит от Яндекса и наоборот", () => {
     const me: Me = { ...base, google_available: true, connections: [base.connections[0], g({ status: "action_required", reason: "refresh_rejected" })], site };
     expect(get(me, "search_console").state).toBe("attention");

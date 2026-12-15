@@ -4,7 +4,7 @@
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
-import { google, googleGrants, googleVisible, googlePartialText, gscLabel } from "./google";
+import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googlePartialText, gscLabel } from "./google";
 import { yandex } from "./setup";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
@@ -182,7 +182,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Показатели поиска и посещаемости из Google. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
+      about: "Показатели поиска и посещаемости из Google; в кабинете они пока не выводятся, сейчас сохраняем доступ и ваш выбор сайта и ресурса. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,
@@ -219,18 +219,23 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
 function googleState(me: Me): { state: ConnState; note: string } {
   const g = google(me);
   const st = g?.status;
-  if (st === "action_required") return { state: "action_required", note: "Доступ к Google перестал работать: подключите Google заново" };
+  // Приложение Google на сервере выключено: кнопки «подключить» нет, говорим прямо (отключить можно в настройках).
+  if (st === "action_required") return { state: "action_required", note: me.google_available ? "Доступ к Google перестал работать: подключите Google заново" : "Доступ к Google перестал работать, а подключение сейчас недоступно: отключить Google можно в настройках" };
   if (st === "error") return { state: "error", note: "Ошибка подключения Google: попробуйте подключить заново" };
   if (st !== "connected") return { state: "not_connected", note: me.google_available ? "Google не подключен" : "Подключение Google сейчас недоступно" };
   const site = me.site;
   const chosen: string[] = [];
   if (site?.gsc_site_url) chosen.push(`Search Console: сайт ${gscLabel(site.gsc_site_url).title}`);
   if (site?.ga4_property_id) chosen.push(`GA4: ресурс ${site.ga4_property_id}`);
-  const partial = googlePartialText(g);
+  // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
+  const offers = googleAvailable(me);
+  const partial = googlePartialText(g, googleOffers(me));
   if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), partial].filter(Boolean).join(". ") };
   const { gsc, ga4 } = googleGrants(g);
-  if (gsc === null && ga4 === null) return { state: "in_progress", note: "Google подключен, осталось выбрать сайт и ресурс (список выданных прав не получен)" };
-  return { state: "in_progress", note: `Google подключен, осталось выбрать сайт и ресурс${partial ? `. ${partial}` : ""}` };
+  // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
+  const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
+  if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
+  return { state: "in_progress", note: `Google подключен, осталось выбрать ${what}${partial ? `. ${partial}` : ""}` };
 }
 
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state: ConnState; note: string } {

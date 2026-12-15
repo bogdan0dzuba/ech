@@ -194,8 +194,11 @@ export interface Ga4Property {
   suggested?: boolean;
   selected?: boolean;
 }
-/** Как SourceResult, плюс not_granted: клиент не дал право на этот сервис (это не «нет данных» и не сбой). */
-export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] };
+/**
+ * Как SourceResult, плюс два статуса. not_granted: право предлагали, клиент его не дал (можно подключить заново).
+ * not_offered: сервер этот сервис сейчас не предлагает (ECHO_GOOGLE_SCOPES), переподключаться незачем. Оба не «нет данных» и не сбой.
+ */
+export type GoogleSource<T> = SourceResult<T> | { status: "not_granted"; items: [] } | { status: "not_offered"; items: [] };
 export interface GoogleDiscoverResponse {
   search_console: GoogleSource<GscSite>;
   analytics: GoogleSource<Ga4Property>;

@@ -1,4 +1,4 @@
-"""Публикатор: выбирать только готовую работу, а не всех клиентов с pending (Issue #380, A-SCALE-01, решение 88).
+"""Публикатор: выбирать только готовую работу, а не всех клиентов с pending (Issue #380, A-SCALE-01, решение 89).
 
 Сценарий отчета аудита (Т9): у каждого клиента один несогласованный материал (pending при in_review, импорт создает
 его сразу), площадка готова, отправок ноль. Было 5N+5 команд SQL за проход и по одному открытому адаптеру на клиента.
@@ -22,10 +22,11 @@ from test_publisher import (
     new_article,
     pub,
     publisher,
+    variant,
 )
 
 from echo_api.database import get_engine
-from echo_api.models import Article, Client, Publication, PublisherGuard
+from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard
 from echo_api.publishing import content as c
 from echo_api.publishing.publisher import MAX_CLIENTS_PER_RUN, Publisher
 
@@ -248,3 +249,48 @@ def test_default_batch_is_bounded_and_invalid_limit_refused(db):
     except ValueError:
         return
     raise AssertionError("max_clients_per_run=0 принят")
+
+
+# ---------- анонс канала: работа только при согласованном варианте (приемка «сломай», S1) ----------
+
+class TgSource(CountingSource):
+    """site с автосверкой, tg без нее (как Telegram)."""
+
+    def get(self, db, client_id, channel):
+        self.opened.append((client_id, channel))
+        return FakeChannel(self.plat, channel=channel, auto=(channel == "site"))
+
+
+def test_unapproved_variant_is_not_work_and_ready_client_is_not_delayed(db):
+    """Статья согласована и вышла на сайт, анонс в канал не согласован: работы нет, адаптер канала не открывается,
+    клиенты с такими анонсами не занимают места в пачке."""
+    plat, clock = Platform(), FakeClock()
+    phantom = []
+    for i in range(4):
+        cid = make_client(db, "v%d" % i, site="https://v%d.ru" % i)
+        new_article(db, cid, variants=(variant("tg"),))
+        phantom.append(cid)
+    publisher(TgSource(plat), clock).run_once()  # сайт выходит
+    for cid in phantom:
+        assert db.scalar(select(Publication.status).where(Publication.client_id == cid,
+                                                          Publication.channel == "tg")) == "pending"
+    ready = make_client(db, "zz", site="https://zz.ru")
+    new_article(db, ready)
+    for _ in range(2):
+        src = TgSource(plat)
+        publisher(src, clock, max_clients_per_run=2).run_once()
+        assert all(cid == ready for cid, _ in src.opened)
+    assert plat.count() == 5  # пять статей на сайте, ни одного анонса
+
+
+def test_approved_variant_after_site_publication_is_work(db):
+    plat, clock = Platform(), FakeClock()
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=(variant("tg"),))
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=clock())
+    db.commit()
+    src = TgSource(plat)
+    publisher(src, clock, page_ok=lambda url: True).run_once()
+    assert pub(db, aid).status == "published" and pub(db, aid, "tg").status == "published"
+    assert {ch for _, ch in src.opened} == {"site", "tg"}  # сайт и анонс в одном запуске, как и раньше

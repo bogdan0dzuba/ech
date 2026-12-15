@@ -14,7 +14,7 @@
    всего, затем failed); Rejected -> failed; Unknown и любое неожиданное исключение -> unknown.
 5. Оповещение человеку при каждом переходе в unknown и failed: флаг alert_pending в строке снимается только после
    успешной отправки (сбой оповещения состояние публикации не меняет и не теряется).
-0а. Выбор клиентов (A-SCALE-01, решение 88): одной выборкой с пределом берутся только клиенты, у которых сейчас есть что
+0а. Выбор клиентов (A-SCALE-01, решение 89): одной выборкой с пределом берутся только клиенты, у которых сейчас есть что
    делать (согласованная статья наступила и клиент не на паузе; unknown к сверке; строка сверки окна после
    восстановления). Адаптеры открываются только для каналов с такой работой. Обход по кругу по курсору в базе
    (publisher_guard.client_cursor): несколько клиентов с нерасходуемой работой (предел суток) не задерживают остальных.
@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, distinct, func, or_, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from echo_api import site_baseline
 from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard, Site
@@ -209,11 +209,17 @@ class Publisher:
         restored = and_(Publication.status == "pending", Publication.restore_check.is_(True), due)
         if held:  # запрет после восстановления: захватов нет, только сверка
             return or_(reconcile, restored)
+        site_pub = aliased(Publication)  # строка сайта той же статьи: вариант канала ждет ее выхода (шаг 3, _build)
+        variant_ready = and_(
+            ArticleVariant.approved_sha256.is_not(None), ArticleVariant.approved_sha256 == ArticleVariant.content_sha256,
+            select(site_pub.id).where(site_pub.article_id == Publication.article_id, site_pub.channel == "site",
+                                      site_pub.status.in_(("pending", "publishing", "published"))).exists())
         claimable = and_(
             Publication.status == "pending", Publication.restore_check.is_(False), Client.publishing_paused_at.is_(None),
             or_(Publication.not_before.is_(None), Publication.not_before <= now),
             Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
-            Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now))
+            Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
+            or_(Publication.channel == "site", variant_ready))  # анонс без согласования варианта работой не считается
         return or_(reconcile, restored, claimable)
 
     def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
@@ -228,6 +234,7 @@ class Publisher:
             q = (select(Publication.client_id, func.array_agg(distinct(Publication.channel)))
                  .join(Article, Article.id == Publication.article_id)
                  .join(Client, Client.id == Publication.client_id)
+                 .outerjoin(ArticleVariant, ArticleVariant.id == Publication.variant_id)
                  .where(Publication.status.in_(("pending", "unknown")), Publication.mode == "auto",
                         self._work_filter(now, held))
                  .group_by(Publication.client_id).order_by(Publication.client_id).limit(self._max_clients))

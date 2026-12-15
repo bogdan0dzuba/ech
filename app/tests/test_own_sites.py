@@ -290,6 +290,17 @@ class AttackTests(OwnSiteCase):
         loose.verify_mode = ssl.CERT_NONE
         self.assert_blocked('https://echo-ai.tech/', context=loose)
         self.assert_blocked('http://echo-ai.tech/', context=loose)
+        no_name = ssl.create_default_context(cafile=self.ca)
+        no_name.check_hostname = False  # сертификат проверяется, имя нет: тоже отказ
+        self.assert_blocked('https://echo-ai.tech/', context=no_name)
+
+    def test_host_header_cannot_be_replaced(self):
+        # Caddy выбирает сайт по Host: заголовок из request_headers не может увести запрос на api.
+        for key in ('Host', 'host', 'HOST'):
+            with self.assertRaises(ValueError):
+                self.fetcher().get('https://echo-ai.tech/', 4096, follow=False,
+                                   request_headers={key: 'api.echo-ai.tech'})
+        self.assertEqual(self.requests(), [])
 
     def test_wrong_certificate_name_fails_tls(self):
         # сертификат не на это имя: рукопожатие не проходит, запроса нет
@@ -354,7 +365,8 @@ class CaddyfileGuardTests(unittest.TestCase):
     """Исключение держится на том, что Caddy по разрешенному имени отдает только файлы. Если в ops/Caddyfile у такого
     имени (или у общего блока блогов) появится прокси на службу, тест падает: список в site_probe надо пересмотреть."""
 
-    PROXY = re.compile(r'^\s*(reverse_proxy|php_fastcgi|forward_auth|fastcgi)\b', re.M)
+    PROXY = re.compile(r'^\s*(reverse_proxy|php_fastcgi|forward_auth|fastcgi)\b'
+                       r'|\b(remote_ip|client_ip|private_ranges)\b', re.M)
 
     def blocks(self):
         text = CADDYFILE.read_text(encoding='utf-8')
@@ -372,8 +384,18 @@ class CaddyfileGuardTests(unittest.TestCase):
                 name = None
         return found
 
+    def expanded(self, blocks, body, seen=()):
+        """Тело блока с подставленными сниппетами: `import имя` вставляет текст (имя) как есть (Caddy так и делает)."""
+        def sub(match):
+            name = match.group(1)
+            self.assertNotIn(name, seen, 'цикл import')
+            self.assertIn('(%s)' % name, blocks, 'import не сниппета: ' + name)
+            return self.expanded(blocks, blocks['(%s)' % name], seen + (name,))
+        return re.sub(r'^\s*import\s+(\S+).*$', sub, body, flags=re.M)
+
     def test_static_names_are_files_only(self):
         blocks = self.blocks()
+        blocks = {n: (b if n.startswith('(') else self.expanded(blocks, b)) for n, b in blocks.items()}
         for host in sp.OWN_STATIC_SITES:
             self.assertIn(host, blocks, host)
             self.assertIsNone(self.PROXY.search(blocks[host]), host)
@@ -382,6 +404,7 @@ class CaddyfileGuardTests(unittest.TestCase):
 
     def test_every_proxy_site_is_closed_for_probe(self):
         blocks = self.blocks()
+        blocks = {n: (b if n.startswith('(') else self.expanded(blocks, b)) for n, b in blocks.items()}
         proxied = [n for n, b in blocks.items() if n and n[0] not in '({' and self.PROXY.search(b)]
         self.assertIn('api.echo-ai.tech', proxied)
         for site in proxied:
@@ -449,3 +472,13 @@ def test_blog_hosts_cache_and_failure(monkeypatch):
         assert calls == [1, 1]
     finally:
         own_sites.reset_cache()
+
+
+def test_caddy_guard_sees_imported_snippets():
+    # приемка «сломай» PR 444, B1: прокси в сниппете, подключенном через import, тоже ловится
+    guard = CaddyfileGuardTests()
+    blocks = {'(security)': '\thandle /api/* {\n\t\treverse_proxy 127.0.0.1:8000\n\t}',
+              '(ip)': '\t@me remote_ip 159.194.252.11', 'echo-ai.tech': '\timport security\n\tfile_server',
+              'blog': '\timport ip'}
+    for name in ('echo-ai.tech', 'blog'):
+        assert guard.PROXY.search(guard.expanded(blocks, blocks[name])), name

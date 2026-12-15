@@ -351,6 +351,9 @@ class Fetcher:
         False: заголовок с ключом не уходит на адрес из редиректа."""
         if request_headers and follow:
             raise ValueError('заголовки только без перехода по редиректам')
+        if request_headers and any(k.lower() == 'host' for k in request_headers):
+            # Caddy выбирает сайт по Host: подмена Host увела бы запрос с проверенного имени (решение 100)
+            raise ValueError('заголовок Host задается только проверенным именем')
         started = self.clock()
         chain = []
         for hop in range(self.max_redirects + 1):

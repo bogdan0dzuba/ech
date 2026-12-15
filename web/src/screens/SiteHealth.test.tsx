@@ -153,6 +153,39 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
     expect(reasonText({ status: "action_required", reason: "google_refresh_rejected" })).not.toMatch(/Яндекс/);
   });
 
+  it("общие коды сбоя: текст по источнику, сбой Яндекса не называет Google и наоборот", () => {
+    for (const reason of ["token_rejected", "rate_limited", "forbidden", "bad_response", "unavailable", "scope_missing"]) {
+      const yandex = reasonText({ key: "search", status: "error", reason }) ?? "";
+      expect(yandex).not.toMatch(/Google/);
+      expect(reasonText({ key: "google_search", status: "error", reason })).toMatch(/Google/);
+      expect(reasonText({ key: "google_traffic", status: "error", reason })).not.toMatch(/Яндекс|Вебмастер|Метрик/);
+    }
+  });
+
+  it("сбой Яндекса с общим кодом на экране без слова Google в карточке", async () => {
+    show(health([src({ key: "goals", title: "Цели и визиты", origin: "Яндекс Метрика", status: "error", reason: "rate_limited" }), gsc()]));
+    const card = await screen.findByRole("article", { name: "Цели и визиты" });
+    expect(card.textContent).not.toMatch(/Google/);
+    expect(within(card).getByText("Сбой сбора данных")).toBeTruthy();
+  });
+
+  it("Google без строк: своя честная причина с датой проверки, не «сбор не подключен»", async () => {
+    show(health([gsc({ status: "no_data", reason: "google_no_rows", items: [], observed_at: null, period: null, note: "Проверено: 14.12.2026" })]));
+    const card = await screen.findByRole("article", { name: "Показы и клики в Google" });
+    expect(within(card).getByText(/Google пока не вернул данных за период/)).toBeTruthy();
+    expect(within(card).getByText("Проверено: 14.12.2026")).toBeTruthy();
+    expect(within(card).getByText("Нет данных")).toBeTruthy();
+    expect(card.textContent).not.toMatch(/еще не подключен/);
+    expect(needsConnectLink({ status: "no_data", reason: "google_no_rows" })).toBe(false);
+  });
+
+  it("первый день до первого сбора Google: сбор идет раз в сутки, а не «не подключен»", () => {
+    const t = reasonText({ key: "google_traffic", status: "no_data", reason: "not_collected_yet" });
+    expect(t).toMatch(/раз в сутки/);
+    expect(t).not.toMatch(/еще не подключен/);
+    expect(reasonText({ key: "speed", status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не подключен/);
+  });
+
   it("не обещает позиции и трафик", async () => {
     show(health([src(), gsc()]));
     await screen.findByRole("article", { name: "Показы и клики в Google" });

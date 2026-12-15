@@ -515,7 +515,11 @@ def _collect_google_numbers(session_factory, started: float) -> bool:
                     "Прежние числа клиентам остаются с их датой." % type(e).__name__)
         return True
     print("итог Google (числа): " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "подключений нет"))
-    return bool(mcounts["key_unavailable"] or mcounts["client_failed"])
+    if mcounts["key_unavailable"] or mcounts["client_failed"]:
+        alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта»: ключ шифрования недоступен или сбор упал у "
+                    "клиентов (%d), смотрите журнал echo-token-health." % (mcounts["client_failed"] or 0))
+        return True
+    return False
 
 
 if __name__ == "__main__":

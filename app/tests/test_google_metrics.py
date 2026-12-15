@@ -158,16 +158,27 @@ def test_success_records_both_sources_with_date_period_and_origin(genv, web, db,
     assert api.seen("gsc")[0][1] == G_ACCESS  # токен расшифрован из connection тем же путем, что у проверки живости
 
 
-def test_no_rows_is_no_data_not_zero_and_other_source_still_collected(genv, web, db, gw, ggw, api):
+def test_no_rows_is_no_data_not_zero_with_check_date_and_own_reason(genv, web, db, gw, ggw, api):
     cid = world(web, db, ggw)
-    api.gsc = None  # Search Console: в ответе нет строк
+    api.gsc = None  # Search Console: в ответе нет строк (новый сайт)
     counts = collect(cid, ggw, api)
     assert counts["no_rows"] == 1 and counts["ok"] == 1 and counts["error"] == 0
-    assert row(db, cid, "google_search") is None  # ни нуль, ни пустая запись не пишутся
+    r = row(db, cid, "google_search")
+    assert (r.status, r.error, r.data) == ("error", "no_rows", None)  # отметка проверки, не числа
     h = health(web)
-    assert (h["google_search"]["status"], h["google_search"]["reason"]) == ("no_data", "not_collected_yet")
-    assert h["google_search"]["items"] == [] and h["google_search"]["observed_at"] is None
+    gs = h["google_search"]
+    assert (gs["status"], gs["reason"]) == ("no_data", "google_no_rows")  # не «сбор не подключен» и не сбой
+    assert gs["items"] == [] and gs["observed_at"] is None
+    assert gs["note"] == "Проверено: " + now().strftime("%d.%m.%Y")
     assert h["google_traffic"]["status"] == "ok"
+
+
+def test_ga4_without_sessions_is_the_same_honest_no_data(genv, web, db, gw, ggw, api):
+    cid = world(web, db, ggw)
+    api.ga4 = None
+    collect(cid, ggw, api)
+    t = health(web)["google_traffic"]
+    assert (t["status"], t["reason"], t["items"]) == ("no_data", "google_no_rows", [])
 
 
 def test_no_rows_after_numbers_keeps_old_numbers_with_their_date(genv, web, db, gw, ggw, api):
@@ -177,7 +188,32 @@ def test_no_rows_after_numbers_keeps_old_numbers_with_their_date(genv, web, db, 
     api.gsc = None
     collect(cid, ggw, api)
     after = row(db, cid, "google_search")
-    assert after.fetched_at == first and after.data["clicks"] == 60
+    assert after.fetched_at == first and after.data["clicks"] == 60 and after.error == "no_rows"
+    gs = health(web)["google_search"]
+    assert gs["status"] == "ok" and values(gs)["clicks"] == 60 and "строк не вернула" in gs["note"]
+    api.gsc = dict(GSC)
+    collect(cid, ggw, api)  # числа вернулись: отметка снята, примечания нет
+    gs = health(web)["google_search"]
+    assert gs["status"] == "ok" and gs["note"] is None and row(db, cid, "google_search").error is None
+
+
+def test_clients_are_collected_in_order_of_last_google_attempt(genv, web, db, gw, ggw, api, monkeypatch):
+    first = world(web, db, ggw)
+    collect(first, ggw, api)  # у первого клиента уже есть попытка
+    cid2 = db.scalar(text("INSERT INTO client (id, name, slug, created_at) VALUES (gen_random_uuid(), 'x', 'c-two', "
+                          "now()) RETURNING id"))
+    db.execute(text("INSERT INTO connection (id, client_id, provider, provider_uid, scopes, status, check_failures, "
+                    "access_token_enc, refresh_token_enc, expires_at, refreshed_at, created_at, updated_at, "
+                    "checked_at) VALUES (gen_random_uuid(), :c, 'google', '', :sc, 'active', 0, :a, :r, "
+                    "now() + interval '30 minutes', now(), now() - interval '1 day', now(), now())"),
+               {"c": cid2, "sc": BOTH, "a": crypto.encrypt("T2", cid2, "google", "access"),
+                "r": crypto.encrypt("R2", cid2, "google", "refresh")})
+    db.commit()
+    order = []
+    monkeypatch.setattr(google_metrics, "collect_one",
+                        lambda f, c, g_, a, today=None: order.append(c) or google_metrics.Counter())
+    google_metrics.run(session_factory(), ggw, api)
+    assert order == [cid2, first]  # без записей Google первым, потом самый давний сбор
 
 
 def test_zero_numbers_from_google_are_zero_not_missing(genv, web, db, gw, ggw, api):
@@ -467,7 +503,7 @@ def test_one_failing_client_does_not_stop_the_others(genv, web, db, gw, ggw, api
     monkeypatch.setattr(google_metrics, "collect_one", flaky)
     counts = google_metrics.run(session_factory(), ggw, api)
     assert counts["client_failed"] == 1 and len(calls) == 2
-    assert calls[0] == first  # первым шел сбойный клиент, второй собран
+    assert calls[0] == first  # первым шел сбойный клиент (оба без записей, по времени подключения), второй собран
     assert db.scalar(select(SiteMetric.source).where(SiteMetric.client_id == cid2)) == "google_search"
     assert db.scalar(select(SiteMetric.source).where(SiteMetric.client_id == first)) is None
 
@@ -570,8 +606,10 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter(ok=2))
     assert token_health.main() == 0 and ran == [1]
+    sent = []
+    monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: Counter(client_failed=1))
-    assert token_health.main() == 1  # сбой сбора виден в коде возврата службы
+    assert token_health.main() == 1 and len(sent) == 1  # сбой виден в коде возврата и в сообщении нам
     ran.clear()
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter())
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_key_unavailable=1))

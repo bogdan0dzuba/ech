@@ -16,6 +16,22 @@ export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }>
   not_connected: { label: "Яндекс не подключен" },
 };
 
+/**
+ * Тексты общих кодов сбоя сбора (ERROR_CODES сервера) для источников Google. Коды общие для всех источников, поэтому
+ * текст берется по источнику (reasonText): сбой Яндекса не называет Google, сбой Google не называет Яндекс.
+ * Тексты Яндекса под теми же кодами добавляются в REASON отдельно (сборщики Вебмастера и Метрики) и с этими не пересекаются.
+ */
+const GOOGLE_REASON: Record<string, string> = {
+  not_collected_yet: "Сбор данных Google идет раз в сутки: первые числа появятся после ближайшего сбора.",
+  unavailable: "Google не ответил при последнем сборе. Прежние числа, если они есть, показаны с датой.",
+  scope_missing: "Google не дал доступ к этому сервису при последнем сборе. Если вы сняли доступ, подключите Google заново.",
+  app_unavailable: "Сбой на нашей стороне при обращении к Google: мы это видим и исправляем. Ваше подключение не менялось.",
+  forbidden: "Google не дал доступ к выбранному сайту или ресурсу. Проверьте выбор на странице «Подключения».",
+  token_rejected: "Google отклонил доступ при последнем сборе. Если так повторится, подключите Google заново.",
+  rate_limited: "Google ограничил число запросов. Данные появятся при следующем сборе.",
+  bad_response: "Google вернул числа, которые не прошли проверку, поэтому они не показаны.",
+};
+
 const REASON: Record<string, string> = {
   site_missing: "Адрес сайта не указан. Добавьте его на странице «Подключения».",
   not_checked_yet: "Эту проверку еще не запускали.",
@@ -47,24 +63,19 @@ const REASON: Record<string, string> = {
   google_refresh_rejected: "Доступ к Google отозван или истек. Подключите Google заново.",
   google_no_refresh_token: "Доступ к Google перестал работать. Подключите Google заново.",
   google_api_rejected: "Search Console или Google Analytics не принимают доступ. Подключите Google заново.",
+  support_hidden: "Числа Google видят участники аккаунта клиента: в режиме поддержки они скрыты.",
+  google_no_rows: "Google пока не вернул данных за период: у нового сайта или ресурса без визитов их может не быть. Это не ноль, а отсутствие данных. Проверка идет раз в сутки.",
   google_unknown: "Подключение Google требует действия. Подключите Google заново.",
-  support_hidden: "Числа Google видит только владелец сайта: в режиме поддержки они скрыты.",
-  unavailable: "Google не ответил при последнем сборе. Прежние числа, если они есть, показаны с датой.",
-  scope_missing: "Google не дал доступ к этому сервису при последнем сборе. Если вы сняли доступ, подключите Google заново.",
-  app_unavailable: "Сбой на нашей стороне при обращении к Google: мы это видим и исправляем. Ваше подключение не менялось.",
-  forbidden: "Google не дал доступ к выбранному сайту или ресурсу. Проверьте выбор на странице «Подключения».",
-  token_rejected: "Google отклонил доступ при последнем сборе. Если так повторится, подключите Google заново.",
-  rate_limited: "Google ограничил число запросов. Данные появятся при следующем сборе.",
-  bad_response: "Google вернул числа, которые не прошли проверку, поэтому они не показаны.",
   internal: "Не удалось собрать этот блок. Остальные блоки показаны.",
 };
 
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
-export function reasonText(s: Pick<HealthSource, "status" | "reason">): string | null {
+export function reasonText(s: Pick<HealthSource, "status" | "reason"> & { key?: string }): string | null {
   if (s.status === "not_connected") return "Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны.";
   if (s.status === "ok") return null;
   if (s.status === "stale" && !s.reason) return "Данные давно не обновлялись. Это не значит, что с сайтом что-то не так: новых чисел просто нет.";
   if (!s.reason && s.status !== "error") return null;
+  if (s.reason && s.key && isGoogleSource(s.key) && GOOGLE_REASON[s.reason]) return GOOGLE_REASON[s.reason];
   if (s.reason && REASON[s.reason]) return REASON[s.reason];
   if (s.status === "error") return "При последнем сборе произошел сбой. Если прежние числа есть, они показаны с датой.";
   return null;

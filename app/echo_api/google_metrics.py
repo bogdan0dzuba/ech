@@ -11,7 +11,9 @@
   обновление под блокировкой строки); вызовы Google только методы gsc_totals и ga4_totals (белый список, #434);
 - права читаются из connection.scopes: нет права на сервис, не выбран сайт или ресурс, нет подключения или оно в
   «нужно действие» это «нет данных», строка site_metric не пишется и ошибкой не считается;
-- нет строк в ответе Google = «нет данных»: ни ноль, ни пустая запись не пишутся, прежние числа остаются со своей датой;
+- нет строк в ответе Google = «нет данных»: ноль не пишется; пишется только отметка проверки (код no_rows, без
+  чисел, на экране не сбой), экран говорит «Google пока не вернул данных за период» с датой проверки; прежние числа
+  того же объекта остаются со своей датой;
 - сбой пишется кодом из закрытого списка site_health.ERROR_CODES (без текста ответа и без токенов); прежние числа и
   их дата остаются. Статус подключения collector не решает: «нужно действие» ставит только проверка живости
   (token_health) и отказ в обновлении токена; 401 от API у сборщика один раз приводит к обновлению токена и повтору;
@@ -26,7 +28,7 @@ import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -35,7 +37,7 @@ from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
-from echo_api.models import Connection, Site, now
+from echo_api.models import Connection, Site, SiteMetric, now
 
 log = logging.getLogger("echo_api.google_metrics")
 
@@ -162,7 +164,11 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
                     counts["skipped"] += 1
                     return counts
                 if data is None:
-                    counts["no_rows"] += 1  # нет строк: «нет данных», ни ноль, ни ошибка
+                    # нет строк: «нет данных», не ноль и не сбой; пишется отметка проверки (код no_rows, без чисел),
+                    # прежние числа того же объекта остаются со своей датой
+                    _record_failure(db, client_id, source, subject, "no_rows", started)
+                    db.commit()
+                    counts["no_rows"] += 1
                     continue
                 try:
                     written = sh.record(db, client_id, source, subject, data, period_from=_midnight(start),
@@ -201,11 +207,14 @@ def run(factory, gateway, api, deadline: float | None = None) -> Counter:
         lock.commit()
         try:
             with factory() as db:
-                # давно не собиравшиеся первыми: прогон, упершийся в срок, начнет следующий с остальных
+                # давно не собиравшиеся первыми: по времени последней попытки сбора Google (site_metric.attempted_at),
+                # клиенты без записей первыми; прогон, упершийся в срок, начнет следующий с остальных
+                last = (select(SiteMetric.client_id, func.min(SiteMetric.attempted_at).label("last"))
+                        .where(SiteMetric.source.in_(sh.GOOGLE_KEYS)).group_by(SiteMetric.client_id).subquery())
                 ids = list(db.scalars(
-                    select(Connection.client_id).where(Connection.provider == conns.GOOGLE,
-                                                       Connection.status == "active")
-                    .order_by(Connection.checked_at.asc().nulls_first(), Connection.created_at)))
+                    select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)
+                    .where(Connection.provider == conns.GOOGLE, Connection.status == "active")
+                    .order_by(last.c.last.asc().nulls_first(), Connection.created_at)))
             for n, client_id in enumerate(ids):
                 if time.monotonic() > deadline:
                     counts["not_collected"] = len(ids) - n

@@ -112,7 +112,9 @@ MAX_ERROR = 32
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
                          "quota_exceeded", "not_found", "forbidden",
                          # Google (google_metrics): код ApiError.code, без текста ответа
-                         "unavailable", "scope_missing", "app_unavailable"})
+                         "unavailable", "scope_missing", "app_unavailable",
+                         # Google ответил, но строк нет (новый сайт, ресурс без сеансов): проверка была, числа нет
+                         "no_rows"})
 GOOGLE_KEYS = ("google_search", "google_traffic")
 GOOGLE_NEEDS = {"google_gsc": go.GSC_SCOPE, "google_ga4": go.GA4_SCOPE}  # какое право нужно источнику
 PROBE_FRESH_DAYS = 14
@@ -468,6 +470,20 @@ def _google_gate(key: str, spec: dict, site: Site, gconn) -> dict | None:
     return None
 
 
+def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict) -> dict:
+    """Google ответил без строк за период: проверка была (дата в note), числа нет. Это не сбой и не ноль.
+    Без прежних чисел: «нет данных» с причиной google_no_rows. С прежними: они показаны со своей датой, свежесть
+    по ним (устареют сами), в note сказано, что последняя проверка вернула пустой ответ."""
+    title, origin = spec["title"], spec["origin"]
+    checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
+    if not has_data:
+        return _source(key, title, origin, "no_data", reason="google_no_rows", note="Проверено: " + checked)
+    old = _old(row.fetched_at, spec["fresh_days"]) or (
+        row.period_to is not None and _old(row.period_to, spec["fresh_days"] + PERIOD_LAG_DAYS))
+    return _source(key, title, origin, "stale" if old else "ok", **common,
+                   note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
+
+
 def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
@@ -475,7 +491,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         return _source(key, title, origin, "no_data", reason="site_missing")
     needs = spec["needs"]
     yandex = needs in ("webmaster", "metrika")
-    if needs in GOOGLE_NEEDS:
+    google = needs in GOOGLE_NEEDS
+    if google:
         closed = _google_gate(key, spec, site, gconn)
         if closed is not None:
             return closed
@@ -511,6 +528,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
               "items": items if has_data else []}
     if yandex and conn is not None and conn.status == "needs_action":
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
+    if row.status == "error" and row.error == "no_rows" and google:
+        return _google_no_rows(key, spec, row, has_data, common)
     if row.status == "error":
         code = row.error if row.error in ERROR_CODES else "error"  # в базе мог оказаться текст: наружу только код
         return _source(key, title, origin, "error", reason=code, **common)

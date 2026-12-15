@@ -716,7 +716,7 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
     discovery = None
     if discover and not same_site_only:
         # домен не зависит от сайта: держатель NS виден и тогда, когда сайт недоступен
-        discovery = _discovery(first_host, dns_resolver)
+        discovery = _discovery(first_host, dns_resolver, clock)
         result['domain'] = discovery.domain if discovery else None
     try:
         if same_site_only:
@@ -735,9 +735,9 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
                 robots=reason, sitemap=reason, noindex=reason)
 
 
-def _discovery(host, dns_resolver):
+def _discovery(host, dns_resolver, clock=time.monotonic):
     try:
-        return domain_info.Discovery(host, dns_resolver or domain_info.default_resolver())
+        return domain_info.Discovery(host, dns_resolver or domain_info.default_resolver(), clock)
     except Exception:  # noqa: BLE001 - обнаружение не должно ронять пробу: поле domain останется «нет данных»
         return None
 

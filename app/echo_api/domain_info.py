@@ -28,7 +28,8 @@ NO_DATA = "no_data"
 
 MAX_ZONE_STEPS = 4  # сколько имен вверх от домена проверяем на NS (простое правило без публичного списка суффиксов)
 MAX_NS = 8
-DNS_BUDGET = 8.0  # секунд на все вопросы DNS одной пробы; после этого остальное «нет данных»
+DNS_BUDGET = 8.0  # секунд на все вопросы DNS одной пробы (зона, _domainconnect, поддомен блога вместе); потом «нет данных»
+DNS_RESERVE = 2.0  # из них секунд, которые берегутся для поддомена блога (зона и _domainconnect тратят не больше остального)
 DNS_TIMEOUT = 2.0  # секунд на один ответ резолвера (UDP; TCP только при обрезанном ответе)
 # Первые метки составных зон (co.uk, com.ru, msk.ru, pp.ru): ответ NS у такого имени про зону целиком, а не про домен клиента
 COMPOUND_FIRST_LABELS = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "mil", "nom", "msk", "spb", "pp"})
@@ -55,8 +56,11 @@ def _rule(provider, kind, name, source, legacy=False):
 # кабинеты). Живыми доменами не сверялось.
 _BEGET = "https://beget.com/ru/kb/how-to/domains/izmenenie-ns-serverov-dlya-domennogo-imeni"
 # ns1/ns2.beget.ru встречаются только в примере старого API: без дополнительной проверки не учитываем (unknown).
+# Timeweb хостинг и Timeweb Cloud используют одни NS: тип кабинета по NS не определить (id один, timeweb).
 _TIMEWEB = "https://timeweb.com/ru/docs/domeny/resursnye-zapisi-domena-dns-zapisi/nastrojka-dns-zapisej/ns/"
-_REGRU = "https://help.reg.ru/support/dns-servery-i-nastroyka-zony/nastroyka-resursnykh-zapisey-dns/"
+_REGRU_BASE = "https://help.reg.ru/support/dns-servery-i-nastroyka-zony/nastroyka-resursnykh-zapisey-dns/"
+_REGRU = _REGRU_BASE + "nastroyka-resursnykh-zapisey-v-lichnom-kabinete"  # ns1/ns2.reg.ru: личный кабинет
+_REGRU_HOSTING = _REGRU_BASE + "nastroyka-resursnykh-zapisey-na-hostinge"  # ns1/ns2.hosting.reg.ru: панель хостинга
 _SELECTEL = "https://docs.selectel.ru/dns-hosting/about-dns/"
 # Старые ns1-4.selectel.ru по документации Selectel отключены с 01.12.2026: признак legacy, на их работу не рассчитывать.
 _YANDEX = "https://www.yandex.ru/support/yandex-360/business/admin/ru/domains/register/delegate"
@@ -74,8 +78,8 @@ NS_TABLE = (
     _rule("timeweb", "exact", "ns4.timeweb.org", _TIMEWEB),
     _rule("regru", "exact", "ns1.reg.ru", _REGRU),
     _rule("regru", "exact", "ns2.reg.ru", _REGRU),
-    _rule("regru_hosting", "exact", "ns1.hosting.reg.ru", _REGRU),
-    _rule("regru_hosting", "exact", "ns2.hosting.reg.ru", _REGRU),
+    _rule("regru_hosting", "exact", "ns1.hosting.reg.ru", _REGRU_HOSTING),
+    _rule("regru_hosting", "exact", "ns2.hosting.reg.ru", _REGRU_HOSTING),
     _rule("selectel", "exact", "a.ns.selectel.ru", _SELECTEL),
     _rule("selectel", "exact", "b.ns.selectel.ru", _SELECTEL),
     _rule("selectel", "exact", "c.ns.selectel.ru", _SELECTEL),
@@ -161,34 +165,43 @@ def _view(provider, ns=(), zone=None, legacy=False, reason=None, dc=None):
 
 
 class Lookup:
-    """Вопросы DNS одной пробы с общим сроком. query(name, rtype) -> список Answer или None (ни один резолвер не ответил,
-    срок вышел или сбой): None это «нет данных», а не «записи нет». Срок общий; restart() дает следующему этапу свежий срок
-    (поддомен блога проверяется после скачивания сайта, и ожидание сайта не должно съедать срок DNS).
-    Предел одного обмена с резолвером (атрибут timeout у клиента DNS) берется из остатка срока: на вопрос уходит UDP и
-    TCP к каждому серверу, поэтому остаток делится на число обменов и один вопрос не выходит за срок."""
+    """Вопросы DNS одной пробы с одним общим бюджетом времени. query(name, rtype) -> список Answer или None (ни один
+    резолвер не ответил, бюджет кончился или сбой): None это «нет данных», а не «записи нет».
 
-    def __init__(self, resolver, clock=time.monotonic, budget=DNS_BUDGET):
+    Бюджет считается по времени, проведенному в вопросах DNS (не по часам с создания): проба сайта между вопросами идет
+    своим сроком, и суммарно DNS не длиннее `budget`. Последние `reserve` секунд берегутся для вопросов с reserved=True
+    (поддомен блога): зона и _domainconnect до них не доходят, поэтому поддомену гарантировано не меньше `reserve`.
+    Предел одного обмена с резолвером (атрибут timeout у клиента DNS) берется из остатка: на вопрос уходит UDP и TCP к
+    каждому серверу, остаток делится на число обменов, и один вопрос не выходит за бюджет."""
+
+    def __init__(self, resolver, clock=time.monotonic, budget=DNS_BUDGET, reserve=DNS_RESERVE):
         self.resolver = resolver
         self.clock = clock
         self.budget = budget
-        self.deadline = clock() + budget
+        self.reserve = min(reserve, budget)
+        self.spent = 0.0
         self.base_timeout = getattr(resolver, "timeout", None)
         self.asked = 0
 
-    def restart(self):
-        self.deadline = self.clock() + self.budget
+    def left(self, reserved=False):
+        return self.budget - (0.0 if reserved else self.reserve) - self.spent
 
-    def query(self, name, rtype):
-        left = self.deadline - self.clock()
+    def query(self, name, rtype, reserved=False):
+        left = self.left(reserved)
         if left <= 0:
             return None
         if isinstance(self.base_timeout, (int, float)):
             exchanges = 2 * max(1, len(getattr(self.resolver, "servers", ()) or ()))  # UDP и TCP на каждый сервер
             self.resolver.timeout = max(0.05, min(self.base_timeout, left / exchanges))
         self.asked += 1
+        started = self.clock()
         try:
             results = self.resolver.lookup(name, rtype)
         except Exception:  # noqa: BLE001 - сбой клиента DNS не должен ронять пробу
+            results = None
+        finally:
+            self.spent += max(0.0, self.clock() - started)
+        if results is None:
             return None
         answers = [a for a in results.values() if isinstance(a, blog_dns.Answer)]
         return answers or None
@@ -279,15 +292,14 @@ class Discovery:
         wildcard-запись и «blog» ничего не доказывает (тогда «нет данных»). Сайт по этому адресу не открывается."""
         if self.domain["reason"] == "dns_unavailable":
             return "no_data", None
-        self.lookup.restart()  # свой срок: до этого шла загрузка сайта
         base = self.domain["zone"] or self.host
         name = "blog." + base
-        answers = self.lookup.query(name, "A")
+        answers = self.lookup.query(name, "A", reserved=True)
         if answers is None:
             return "no_data", None
         if not any(r.rtype == "A" for a in answers for r in a.records):
             return "none", None
-        control = self.lookup.query("echo-" + secrets.token_hex(4) + "." + base, "A")
+        control = self.lookup.query("echo-" + secrets.token_hex(4) + "." + base, "A", reserved=True)
         if control is None or any(r.rtype == "A" for c in control for r in c.records):
             return "no_data", None
         return "found", "https://%s/" % name

@@ -973,6 +973,43 @@ class BlogTests(ProbeCase):
             self.site.routes[route] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % (blog + pages))
             self.assertEqual(self.discover()['blog']['url'], 'https://site.test/blog/')
 
+    def test_total_time_with_slow_site_and_silent_resolvers_stays_inside_running_window(self):
+        """Подмененные часы: каждое разрешение имени сайта занимает 3 с, резолверы DNS молчат. Вся проба с discover=True
+        (HTTP до TOTAL_TIMEOUT, DNS не больше DNS_BUDGET) короче окна «проба идет» в site_check.claim."""
+        from echo_api import domain_info, site_check
+        now = [0.0]
+        dns_spent = []
+        ns = {s: d.Answer(0, tuple(ns_records('ns1.beget.com', 'ns2.beget.com'))) for s in ('1.1.1.1', '8.8.8.8')}
+
+        class SilentDns:
+            timeout = 2.0
+            servers = ('1.1.1.1', '8.8.8.8')
+
+            def __init__(self):
+                self.calls = []
+
+            def lookup(self, name, rtype):
+                self.calls.append((name, rtype))
+                cost = 0.5 if rtype == 'NS' else self.timeout * 4  # зона быстро, остальное в пустоту, все 4 обмена
+                now[0] += cost
+                dns_spent.append(cost)
+                return ns if rtype == 'NS' else {s: d.DnsError('network') for s in self.servers}
+
+        def slow_resolver(host, port):
+            now[0] += 3.0
+            return [PUBLIC]
+        dns = SilentDns()
+        self.home(html(PLAIN))
+        result = self.discover(resolver=slow_resolver, dns_resolver=dns, clock=lambda: now[0])
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['domain']['provider'], 'beget')
+        self.assertEqual(result['domain']['domain_connect']['status'], 'no_data')
+        self.assertEqual(result['blog']['status'], 'no_data')
+        self.assertIn(('blog.site.test', 'A'), dns.calls)  # поддомену блога бюджета хватило
+        self.assertLessEqual(sum(dns_spent), domain_info.DNS_BUDGET + 1e-9)  # зона, _domainconnect и поддомен вместе
+        self.assertLessEqual(now[0], sp.TOTAL_TIMEOUT + domain_info.DNS_BUDGET + 3.0)  # + один шаг разрешения имени
+        self.assertLess(now[0], site_check.RUNNING_WINDOW)
+
     def test_blog_found_in_truncated_page_is_still_found(self):
         self.home(html('<a href="/blog/">Блог</a>' + '<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
         self.assertEqual(self.discover()['blog']['status'], 'found')

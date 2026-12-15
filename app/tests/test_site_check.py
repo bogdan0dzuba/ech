@@ -458,3 +458,13 @@ def test_run_probe_enables_discovery(monkeypatch):
     monkeypatch.setattr(site_check.site_probe, "probe", fake)
     site_check.run_probe("https://example.ru")
     assert seen["discover"] is True and seen["dns_resolver"].servers
+
+
+def test_running_window_covers_whole_probe():
+    """Окно «проба идет» не короче верхней границы пробы кабинета (HTTP и DNS): иначе claim выдал бы слот второй раз
+    и пустил параллельную пробу того же домена. И не короче интервала лимита."""
+    from echo_api import domain_info
+
+    upper = site_check.site_probe.TOTAL_TIMEOUT + domain_info.DNS_BUDGET
+    assert site_check.RUNNING_WINDOW > upper
+    assert site_check.RUNNING_WINDOW >= site_check.PROBE_INTERVAL

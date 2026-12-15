@@ -209,12 +209,108 @@ def test_resolver_exception_is_no_data():
     assert view["provider"] == "no_data" and view["reason"] == "dns_unavailable"
 
 
-def test_dns_budget_ends_questions():
+class SpendingDns(FakeDns):
+    """Клиент DNS, у которого каждый вопрос занимает `cost` секунд на подменных часах (молчащие резолверы). Атрибуты
+    timeout и servers как у blog_dns.Resolver: наихудший вопрос занимает timeout на каждый из 4 обменов."""
+
+    def __init__(self, now, table=None, cost=None, timeout=2.0):
+        super().__init__(table)
+        self.now, self.cost, self.timeout, self.seen = now, cost, timeout, []
+
+    def lookup(self, name, rtype):
+        self.seen.append(self.timeout)
+        self.now[0] += self.cost if self.cost is not None else self.timeout * 4
+        return super().lookup(name, rtype)
+
+
+def test_dns_budget_is_spent_time_and_reserve_is_kept_for_blog_subdomain():
+    now = [0.0]
+    dns = SpendingDns(now, cost=3.0)
+    lookup = di.Lookup(dns, clock=lambda: now[0], budget=8.0, reserve=2.0)
+    zone, ns, reason = di.find_zone("a.b.example.ru", lookup)
+    assert reason == "dns_unavailable" and len(dns.calls) == 2  # 3 + 3 = 6 секунд: зоне больше нельзя
+    assert lookup.query("blog.example.ru", "A", reserved=True) is not None  # а поддомену осталось 2 секунды
+    assert lookup.query("blog.example.ru", "A", reserved=True) is None  # бюджет кончился, больше вопросов нет
+
+
+def test_wall_clock_without_questions_does_not_spend_dns_budget():
     now = [0.0]
     dns = FakeDns({("example.ru", "NS"): BEGET})
     lookup = di.Lookup(dns, clock=lambda: now[0], budget=5.0)
-    now[0] = 6.0
-    assert di.discover("example.ru", lookup)["reason"] == "dns_unavailable" and dns.calls == []
+    now[0] = 600.0  # проба сайта шла долго: к DNS это не относится
+    assert di.discover("example.ru", lookup)["provider"] == "beget"
+
+
+def test_total_dns_time_never_exceeds_budget_even_when_resolvers_are_silent():
+    """Зона определилась быстро, остальные вопросы идут в пустоту: зона, _domainconnect и поддомен вместе не больше 8 с,
+    поддомену достается не меньше 2 с."""
+    now = [0.0]
+
+    class Mixed(SpendingDns):
+        def lookup(self, name, rtype):
+            if rtype == "NS":
+                self.cost = 0.5
+                return super().lookup(name, rtype)
+            self.cost = None
+            self.calls.append((name, rtype))
+            self.seen.append(self.timeout)
+            self.now[0] += self.timeout * 4
+            return {s: d.DnsError("network") for s in self.servers}
+
+    dns = Mixed(now, {("example.ru", "NS"): BEGET})
+    discovery = di.Discovery("example.ru", dns, clock=lambda: now[0])
+    assert discovery.domain["provider"] == "beget"
+    assert discovery.domain["domain_connect"]["status"] == "no_data"
+    assert now[0] <= di.DNS_BUDGET - di.DNS_RESERVE + 1e-9  # зона и _domainconnect оставили резерв
+    assert discovery.blog_subdomain() == ("no_data", None)
+    assert ("blog.example.ru", "A") in dns.calls  # поддомен проверялся
+    assert now[0] <= di.DNS_BUDGET + 1e-9
+    assert now[0] >= di.DNS_BUDGET - 1e-9  # и получил весь резерв
+    assert dns.seen[-1] >= di.DNS_RESERVE / 4 - 1e-9  # предел обмена у поддомена: не меньше четверти резерва
+
+
+def test_blog_subdomain_after_slow_site_still_checked():
+    """Сайт скачивался долго: поддомен все равно проверяется, а не получает «время вышло»."""
+    now = [0.0]
+    dns = FakeDns({("example.ru", "NS"): BEGET, ("blog.example.ru", "A"): [d.Record("A", "93.184.216.34")]})
+    discovery = di.Discovery("example.ru", dns, clock=lambda: now[0])
+    now[0] = 30.0  # проба сайта заняла 30 секунд
+    assert discovery.blog_subdomain() == ("found", "https://blog.example.ru/")
+    assert ("blog.example.ru", "A") in dns.calls
+
+
+def test_one_question_never_exceeds_remaining_budget():
+    now = [0.0]
+    dns = SpendingDns(now, {("example.ru", "NS"): BEGET}, timeout=2.0)
+    lookup = di.Lookup(dns, clock=lambda: now[0], budget=8.0, reserve=0.0)
+    lookup.query("example.ru", "NS")
+    assert dns.seen[-1] == 2.0  # запаса хватает: обычный предел
+    assert now[0] == 8.0  # наихудший вопрос занял весь бюджет (4 обмена по 2 с)
+    assert lookup.query("example.ru", "NS") is None  # бюджет кончился
+    now[0], lookup.spent = 0.0, 6.0  # осталось 2 секунды на 4 обмена
+    lookup.query("example.ru", "NS")
+    assert dns.seen[-1] <= 0.5 + 1e-9
+    assert now[0] <= 2.0 + 1e-9
+    lookup.spent = 7.99
+    lookup.query("example.ru", "NS")
+    assert dns.seen[-1] == 0.05  # нижняя граница: не ноль и не отрицательный
+    assert dns.timeout != 2.0 and lookup.base_timeout == 2.0  # исходный предел запомнен, в вопросы идет остаток
+
+
+def test_real_resolver_timeout_is_bounded_per_exchange():
+    seen = []
+    now = [0.0]
+
+    def udp(server, payload, timeout):
+        seen.append(timeout)
+        now[0] += timeout
+        raise OSError("нет ответа")
+
+    resolver = d.Resolver(SERVERS, timeout=2.0, udp=udp, tcp=udp, rng=random.Random(1))
+    lookup = di.Lookup(resolver, clock=lambda: now[0], budget=1.0, reserve=0.0)
+    assert lookup.query("example.ru", "NS") is None
+    assert seen and max(seen) <= 0.25 + 1e-9  # 1 с на 4 обмена
+    assert now[0] <= 1.0 + 1e-9
 
 
 # ---- _domainconnect ----
@@ -370,66 +466,6 @@ def test_clean_view_validates_and_defaults_to_no_data():
             "reason": None, "domain_connect": {"status": "found", "value": "api.example.com"}}
     assert di.clean_view(good) == good
     assert di.clean_view(dict(good, provider="beget"))["legacy"] is False  # legacy только у Selectel
-
-
-# ---- срок DNS ----
-
-
-def test_blog_subdomain_gets_fresh_budget_after_slow_site():
-    """Сайт скачивался дольше срока DNS: поддомен все равно проверяется, а не получает «время вышло»."""
-    now = [0.0]
-    dns = FakeDns({("example.ru", "NS"): BEGET, ("blog.example.ru", "A"): [d.Record("A", "93.184.216.34")]})
-    discovery = di.Discovery("example.ru", dns, clock=lambda: now[0])
-    now[0] = 30.0  # проба сайта заняла 30 секунд
-    assert discovery.blog_subdomain() == ("found", "https://blog.example.ru/")
-    assert ("blog.example.ru", "A") in dns.calls
-    # свежий срок не бесконечный: внутри самой проверки он тоже кончается
-    lookup = di.Lookup(dns, clock=lambda: now[0], budget=1.0)
-    now[0] += 2.0
-    assert lookup.query("x.example.ru", "A") is None
-
-
-class TimedDns(FakeDns):
-    """Клиент DNS с атрибутами timeout и servers, как у blog_dns.Resolver; запоминает предел на момент вопроса."""
-
-    def __init__(self, table=None, timeout=2.0):
-        super().__init__(table)
-        self.timeout = timeout
-        self.seen = []
-
-    def lookup(self, name, rtype):
-        self.seen.append(self.timeout)
-        return super().lookup(name, rtype)
-
-
-def test_one_question_never_exceeds_remaining_budget():
-    now = [0.0]
-    dns = TimedDns({("example.ru", "NS"): BEGET}, timeout=2.0)
-    lookup = di.Lookup(dns, clock=lambda: now[0], budget=8.0)
-    lookup.query("example.ru", "NS")
-    assert dns.seen[-1] == 2.0  # запаса хватает: обычный предел
-    now[0] = 6.0  # осталось 2 секунды на 4 обмена (UDP и TCP на два сервера)
-    lookup.query("example.ru", "NS")
-    assert dns.seen[-1] <= 0.5 + 1e-9
-    assert dns.seen[-1] * 4 <= 2.0 + 1e-9
-    now[0] = 7.99
-    lookup.query("example.ru", "NS")
-    assert dns.seen[-1] == 0.05  # нижняя граница: не ноль и не отрицательный
-    assert dns.timeout != 2.0 and lookup.base_timeout == 2.0  # исходный предел запомнен, в вопросы идет остаток
-
-
-def test_real_resolver_timeout_is_bounded_per_exchange():
-    seen = []
-
-    def udp(server, payload, timeout):
-        seen.append(timeout)
-        raise OSError("нет ответа")
-
-    resolver = d.Resolver(SERVERS, timeout=2.0, udp=udp, tcp=udp, rng=random.Random(1))
-    now = [0.0]
-    lookup = di.Lookup(resolver, clock=lambda: now[0], budget=1.0)
-    assert lookup.query("example.ru", "NS") is None
-    assert seen and max(seen) <= 0.25 + 1e-9  # 1 с на 4 обмена
 
 
 def test_clean_view_keeps_known_reasons_only():

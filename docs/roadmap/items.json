@@ -12,7 +12,7 @@
         {"id": "B1.3", "title": "Root-части сервера обновляются сами (подпись GitHub OIDC, снимок, откат)", "gate": "first", "connect": true, "size": 2, "kind": "ops", "issues": [], "prs": [168, 223, 247, 297, 300], "manual": {"level": "verified", "evidence": "sysupdate 49254250970 (14.12.2026, apply по push, шаг применения успешен, 5398368)", "sha": "539836806b90c1e8207bd1e671bc60bf0524f434"}},
         {"id": "B1.4", "title": "Копии базы и файлов: ежедневно, шифрование, внешний контроль", "gate": "first", "connect": true, "size": 2, "kind": "ops", "issues": [18], "prs": [132, 269, 283, 291], "manual": {"level": "verified", "evidence": "backup-watch 49156256883 (13.12.2026, зеленый, релиз a462c74)", "sha": "a462c74f4917496829a688ee611cea416dd3db53"}},
         {"id": "B1.5", "title": "Копии: защита от удаления ключом сервера и второй поставщик", "gate": "first", "size": 2, "kind": "ops", "issues": [303], "prs": [], "blocked": "владелец: выбор поставщика и расходы (Issue #303)"},
-        {"id": "B1.6", "title": "Копии: проверка восстановления боевой копии на сервере", "gate": "first", "size": 1, "kind": "ops", "issues": [], "prs": [305], "cap": {"level": "accepted", "reason": "таймер проверки восстановления на сервере выключен до решения владельца (решение 75, Issue #303)"}},
+        {"id": "B1.6", "title": "Копии: проверка восстановления боевой копии на сервере", "gate": "first", "size": 1, "kind": "ops", "issues": [], "prs": [305, 435], "cap": {"level": "accepted", "reason": "таймер проверки восстановления на сервере выключен до включения координатором (решения 75 и 98, Issue #303)"}},
         {"id": "B1.7", "title": "Unit-файлы systemd и окно hold: исправления по приемкам", "gate": "first", "size": 0.5, "kind": "ops", "issues": [298, 301, 285], "prs": [304]},
         {"id": "B1.8", "title": "Мониторинг сервера каждые 5 минут с оповещением", "gate": "commercial", "size": 1, "kind": "ops", "issues": [7], "prs": []},
         {"id": "B1.9", "title": "CI: тесты, e2e, проверка bootstrap, одна версия Node, проверка документов", "gate": "first", "size": 1, "kind": "ci", "issues": [218], "prs": [12, 213, 219, 262, 275, 215, 233, 326]},
@@ -47,7 +47,8 @@
         {"id": "B3.3", "title": "Допуск регистрации (closed, allowlist), согласие до входа", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [], "prs": [151, 152]},
         {"id": "B3.4", "title": "Выход на всех устройствах", "gate": "first", "size": 0.5, "kind": "app", "issues": [], "prs": [210]},
         {"id": "B3.5", "title": "Заявка клиента на удаление аккаунта и данных", "gate": "first", "size": 1, "kind": "app", "issues": [195], "prs": [307, 369]},
-        {"id": "B3.6", "title": "Второй человек в клиенте (роль member)", "gate": "full", "size": 1, "kind": "app", "issues": [197], "prs": []}
+        {"id": "B3.6", "title": "Второй человек в клиенте (роль member)", "gate": "full", "size": 1, "kind": "app", "issues": [197], "prs": []},
+        {"id": "B3.7", "title": "Несколько проектов в одном аккаунте: создание, переключатель, изоляция данных (решение владельца о двух внутренних клиентах)", "gate": "first", "connect": true, "size": 2, "kind": "app", "issues": [436], "prs": []}
       ]
     },
     {
@@ -67,7 +68,11 @@
         {"id": "B4.10", "title": "Подключение в один клик: кнопка WordPress, сниппет, счетчик Метрики за клиента, верификация приложения", "gate": "full", "size": 4, "kind": "app", "issues": [129, 130, 112, 115, 131], "prs": []},
         {"id": "B4.11", "title": "Система подключения клиента: матрица движок × сервис, найти имеющееся, проба GA4 и метатегов подтверждения", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [338], "prs": [344]},
         {"id": "B4.12", "title": "План оптимизации сайта клиента: только чтение, таблица в кабинете и API (индексация, метаданные, разметка, ссылки, скорость)", "gate": "first", "connect": true, "size": 2, "kind": "app", "issues": [364], "prs": [422]},
-        {"id": "B4.13", "title": "Безопасная правка сайта клиента: разрешение по функции, ревизия, проверка и откат (через адаптер движка)", "gate": "first", "connect": true, "size": 2, "kind": "app", "issues": [365], "prs": [], "depends": ["B7.4", "B4.12"], "scenario": "auto"}
+        {"id": "B4.13", "title": "Безопасная правка сайта клиента: разрешение по функции, ревизия, проверка и откат (через адаптер движка)", "gate": "first", "connect": true, "size": 2, "kind": "app", "issues": [365], "prs": [], "depends": ["B7.4", "B4.12"], "scenario": "auto"},
+        {"id": "B4.14", "title": "Экран «Подключения»: сервисы в любом порядке, пропуск и возврат, мастер как помощник", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [437], "prs": []},
+        {"id": "B4.15", "title": "Диагностика сайтов на нашем сервере (echo-ai.tech, блоги на поддомене) без открытия внутренних адресов", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [438], "prs": []},
+        {"id": "B4.16", "title": "Первая диагностика сама после сохранения сайта, итог на «Обзоре»", "gate": "first", "connect": true, "size": 0.5, "kind": "app", "issues": [439], "prs": [], "depends": ["B4.15"]},
+        {"id": "B4.17", "title": "Echo AI как обычный клиент: перечень особых путей и выравнивание", "gate": "first", "size": 1, "kind": "app", "issues": [440, 70], "prs": [], "depends": ["B3.7"]}
       ]
     },
     {
@@ -96,7 +101,6 @@
         {"id": "B5.19", "title": "Search Console клиента: отправка Sitemap и диагностика индексации (URL Inspection)", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [355], "prs": [], "depends": ["B5.18"]},
         {"id": "B5.20", "title": "GA4 клиента: ключевые события (конверсии) через Admin API", "gate": "commercial", "size": 1, "kind": "app", "issues": [356], "prs": [], "depends": ["B5.18"]},
         {"id": "B5.21", "title": "Подтверждение сайта клиента в Google: Site Verification API и добавление в Search Console", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [357], "prs": [], "depends": ["B5.18"]},
-        {"id": "B5.22", "title": "Собственные сайты Echo AI: сервисный аккаунт Google для Search Console и GA4", "gate": "commercial", "size": 1, "kind": "ops", "issues": [358], "prs": [], "note": "нужен владелец или браузерный агент: выдать сервисному аккаунту роли в консолях Google (Claude в кабинеты не входит)"},
         {"id": "B5.23", "title": "Материалы проверки приложения Google: обоснование прав, сценарий видео, раздел политики", "gate": "commercial", "size": 0.5, "kind": "ci", "issues": [359], "prs": []}
       ]
     },
@@ -128,7 +132,7 @@
         {"id": "B7.3", "title": "Публикатор: согласованная версия, пауза, пределы, юниты таймера", "gate": "first", "connect": true, "size": 2, "kind": "ops", "issues": [95, 242, 193], "prs": [133, 136, 139, 237, 244, 296], "note": "таймер установлен, но не включен: включение отдельным пунктом B7.6 (сценарий auto)"},
         {"id": "B7.4", "title": "Боевой адаптер WordPress в публикаторе", "gate": "first", "connect": true, "size": 1.5, "kind": "app", "issues": [], "prs": [122, 312], "depends": ["B4.8"], "scenario": "auto", "cap": {"level": "accepted", "reason": "таймер публикатора выключен (пункт B7.6), проверки на тестовом WordPress нет"}},
         {"id": "B7.5", "title": "Ручная публикация в кабинете (запасной путь)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [317], "prs": [419], "scenario": "manual"},
-        {"id": "B7.6", "title": "Таймер публикатора включен владельцем", "gate": "first", "size": 0.5, "kind": "owner", "issues": [], "prs": [], "depends": ["B7.3", "B7.4", "B8.2", "B13.4", "B13.6"], "blocked": "владелец: --enable-publisher после проверки на тестовом сайте", "scenario": "auto"},
+        {"id": "B7.6", "title": "Таймер публикатора включен координатором", "gate": "first", "size": 0.5, "kind": "ops", "issues": [], "prs": [], "depends": ["B7.3", "B7.4", "B8.2", "B13.4", "B13.6"], "blocked": "координатор: --enable-publisher после проверки на тестовом сайте (решение 98)", "scenario": "auto"},
         {"id": "B7.7", "title": "Тильда: адаптер публикации (браузер, сессия, пределы)", "gate": "commercial", "size": 3, "kind": "app", "issues": [124, 125, 243], "prs": [118, 127, 183, 279, 288], "cap": {"level": "accepted", "reason": "на сервере нет окружения Тильды: ключ сессии, Chromium (пункт B7.8, Issue #280)"}},
         {"id": "B7.8", "title": "Тильда на сервере: ключ сессии, окружение, Chromium", "gate": "commercial", "size": 1.5, "kind": "ops", "issues": [280], "prs": [], "depends": ["B1.7"]},
         {"id": "B7.9", "title": "Блог на поддомене клиента: генератор и раздача Caddy", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [105], "prs": [121], "cap": {"level": "accepted", "reason": "генератор есть, доставки блога на сервер нет (пункт B7.10, Issue #323)"}},
@@ -145,7 +149,7 @@
       "summary": "Бот уведомлений клиенту и оповещения нам о сбоях",
       "items": [
         {"id": "B8.1", "title": "Бот уведомлений Telegram: привязка чата, сводки, тема группы", "gate": "first", "size": 2, "kind": "app", "issues": [149], "prs": [150, 160, 163, 170, 171]},
-        {"id": "B8.2", "title": "Оповещения нам о сбоях публикации (unknown, failed) в Telegram", "gate": "first", "size": 1, "kind": "app", "issues": [322], "prs": [], "note": "сейчас журнал службы", "scenario": "auto"},
+        {"id": "B8.2", "title": "Оповещения нам о сбоях публикации (unknown, failed) в Telegram", "gate": "first", "size": 1, "kind": "app", "issues": [322], "prs": [420], "note": "сейчас журнал службы", "scenario": "auto"},
         {"id": "B8.3", "title": "Письма клиенту с отдельным согласием", "gate": "full", "size": 1, "kind": "app", "issues": [], "prs": []}
       ]
     },
@@ -155,7 +159,7 @@
       "summary": "Роли, журнал, поддержка, клиенты, ключи ИИ, оплаты и ДДС",
       "items": [
         {"id": "B9.1", "title": "Роли, команда, приглашения админов, журнал действий", "gate": "first", "size": 2, "kind": "app", "issues": [65, 66, 191, 196], "prs": [151, 152, 187, 206, 230, 236]},
-        {"id": "B9.2", "title": "Вход админов: TOTP и повторный ввод для опасных действий", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [64], "prs": [325, 395, 400, 416, 424]},
+        {"id": "B9.2", "title": "Вход админов: TOTP и повторный ввод для опасных действий", "gate": "commercial", "size": 1.5, "kind": "app", "issues": [64], "prs": [325, 395, 400, 416, 424, 428]},
         {"id": "B9.3", "title": "Режим поддержки (просмотр кабинета клиента)", "gate": "first", "size": 1, "kind": "app", "issues": [90], "prs": [241]},
         {"id": "B9.4", "title": "Список клиентов и пауза публикаций в админке", "gate": "first", "size": 1, "kind": "app", "issues": [192, 242], "prs": [221, 244]},
         {"id": "B9.5", "title": "Ключи шлюза ИИ в админке", "gate": "first", "size": 1, "kind": "app", "issues": [143], "prs": [144, 153, 174]},
@@ -208,7 +212,7 @@
       "items": [
         {"id": "B13.1", "title": "Слияние аккаунтов: правило для каждой ссылки на клиента (аудит A-DB-01)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [370, 362], "prs": [], "note": "частично исправлено PR #361 до заведения пункта (путь потери отчета аудита); пункт открыт, пока открыты #370 и #362"},
         {"id": "B13.2", "title": "Облачный бриф: явный перечень полей выгрузки и отметка разрешения (аудит A-DATA-01)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [371], "prs": []},
-        {"id": "B13.3", "title": "Выкат: откат при сбое перезапуска echo-api (аудит A-OPS-01)", "gate": "first", "connect": true, "size": 1, "kind": "ops", "issues": [372], "prs": [390]},
+        {"id": "B13.3", "title": "Выкат: откат при сбое перезапуска echo-api (аудит A-OPS-01)", "gate": "first", "connect": true, "size": 1, "kind": "ops", "issues": [372, 392], "prs": [390, 404]},
         {"id": "B13.4", "title": "Публикатор после восстановления базы: запрет отправки и сверка окна (аудит A-DR-01)", "gate": "first", "size": 2, "kind": "app", "issues": [373], "prs": [399], "scenario": "auto"},
         {"id": "B13.5", "title": "Снятие статьи: согласование только после нового импорта (аудит A-PUB-01)", "gate": "first", "size": 1, "kind": "app", "issues": [374], "prs": [391]},
         {"id": "B13.6", "title": "WordPress: назначение с путем установки (аудит A-WP-01)", "gate": "first", "connect": true, "size": 1, "kind": "app", "issues": [375], "prs": [393], "scenario": "auto"},

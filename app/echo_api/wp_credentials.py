@@ -45,8 +45,9 @@ PERMANENT = frozenset({"credentials", "not_logged_in", "excessive_rights", "insu
                        "rest_disabled", "redirect", "url", "tls", "not_app_password"})
 # временные: сеть, имя, неожиданный ответ; статус не меняется, клиенту показывается итог проверки
 TEMPORARY = frozenset({"network", "resolve", "unexpected"})
-# пароль приложения рабочий, но с неподходящими правами: после кнопки «Разрешить» его удаляем на сайте (best effort)
-UNFIT = frozenset({"excessive_rights", "insufficient_rights"})
+# итоги проверки, при которых выданный кнопкой «Разрешить» пароль на сайте отзывать нечем или незачем (неверный пароль,
+# не пароль приложения, адрес закрыт): остальные исходы без сохранения отзывают пароль на сайте (best effort)
+NO_REVOKE = frozenset({"credentials", "not_app_password", "url"})
 
 
 class InputError(ValueError):
@@ -298,29 +299,64 @@ class ConnectError(Exception):
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, url: str, username: str, password: str, *,
-            limit: bool = True):
+            limit: bool = True, issued: bool = False):
     """Проверить доступ на сайте тестовым запросом и сохранить зашифрованным: общий путь ручного ввода (PUT) и кнопки
     «Разрешить» (callback). Непроверенный доступ не сохраняется, прежний остается как был. ConnectError при отказе.
 
     limit=False только у callback кнопки «Разрешить»: обращение к сайту клиента уже учтено в начале (allow_call при
     поиске страницы), а само возвращение возможно только по одноразовому state из этого начала, поэтому поток возвратов
     без новых начал невозможен. Иначе быстрый клиент, уложившийся в CHECK_INTERVAL, потерял бы выданный пароль.
+    issued=True: пароль только что выдан WordPress по кнопке «Разрешить» и без сохранения не должен остаться на сайте:
+    при любом исходе, кроме сохранения (занято, сеть, права, смена сайта, сбой хранилища), он отзывается там же;
+    после сохранения отзывается прежний пароль приложения этого клиента (каждый вход создает новый пароль). Отзыв
+    best effort: его сбой наружу не идет и исход не меняет.
     Права «Автор» и ниже, пароль приложения (introspect) и статусы те же, что у ручного ввода."""
     if limit and not allow_call(db, client_id):
         raise ConnectError("rate_limited", 429)
     creds = WordPressCredentials(url, username, password)
+
+    def drop():
+        if issued:
+            checker.discard(creds)
+
     try:
         result = checker.check(creds)
     except Busy:
+        drop()
         raise ConnectError("busy", 503) from None
+    except Exception:
+        drop()
+        raise
     if result.problem is not None:
-        if not limit and result.problem in UNFIT:  # пароль выдан кнопкой, но не годится: не оставляем его на сайте
-            checker.discard(creds)
+        if result.problem not in NO_REVOKE:
+            drop()
         raise ConnectError(result.problem)
+    old = _previous(db, client_id) if issued else None
     try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
-        return save(db, client_id, user_id, url, username, password, result)
+        row = save(db, client_id, user_id, url, username, password, result)
     except SiteChanged:
+        drop()
         raise ConnectError("site_changed", 409) from None
+    except Exception:
+        drop()
+        raise
+    if old is not None and old[1] != row.app_password_uuid:
+        try:
+            checker.revoke(old[0], old[1])
+        except Exception:  # noqa: BLE001 - новый доступ уже сохранен; прежний клиент удалит в профиле сам
+            pass
+    return row
+
+
+def _previous(db: Session, client_id):
+    """(доступ, uuid) действующего пароля приложения клиента до замены или None."""
+    row = get(db, client_id)
+    if row is None or row.status != "active" or not row.app_password_uuid:
+        return None
+    try:
+        return credentials(row), row.app_password_uuid
+    except crypto.CryptoError:
+        return None
 
 
 def credentials(row: WpCredential) -> WordPressCredentials:

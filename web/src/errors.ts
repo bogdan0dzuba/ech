@@ -74,10 +74,16 @@ export function wordpressReasonText(code: string | null): string | null {
   return WP_REASONS[code] ?? `Причина: ${code.slice(0, 40)}.`;
 }
 
+/** Коды возврата, после которых на сайте клиента не могло остаться выданного нами приложения. */
+const NO_APP_LEFT = new Set(["rejected", "state_invalid", "session_expired", "owner_only"]);
+const APP_LEFT_HINT = "Если в профиле WordPress (раздел Application Passwords) осталась запись «Echo AI», удалите ее.";
+
 /** Коды возврата ?wordpress=<код> после кнопки «Разрешить»: ok и тексты WP_REASONS. Незнакомый код: общий текст, значение из адреса не показываем. */
 export function wordpressReturnText(code: string): { ok: boolean; text: string } {
   if (code === "ok") return { ok: true, text: "Готово: сайт разрешил доступ, мы проверили его и сохранили." };
-  return { ok: false, text: Object.prototype.hasOwnProperty.call(WP_REASONS, code) ? WP_REASONS[code] : "Подключение не завершилось. Попробуйте еще раз или подключите вручную." };
+  const text = Object.prototype.hasOwnProperty.call(WP_REASONS, code) ? WP_REASONS[code] : "Подключение не завершилось. Попробуйте еще раз или подключите вручную.";
+  // сайт мог выдать приложение «Echo AI» еще до сбоя: мы пробуем удалить его сами, но если не вышло, это сделает клиент
+  return { ok: false, text: NO_APP_LEFT.has(code) ? text : `${text} ${APP_LEFT_HINT}` };
 }
 
 /** Текст ошибки запроса к WordPress: свои коды, остальное как в errorText. */

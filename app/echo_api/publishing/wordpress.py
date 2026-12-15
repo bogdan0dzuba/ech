@@ -537,25 +537,24 @@ class WordPressAdapter:
         None (механизма нет или он выключен), url, resolve, network, tls, redirect. Адрес здесь не проверяется на
         хост и путь: это делает вызывающий код (wp_authorize.valid_endpoint)."""
         deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
-        problem = None
+        first = None  # первая причина неудачи первой пробы: ее и вернем, если вторая тоже ничего не нашла
         for api, params in (("/wp-json", None), ("", {"rest_route": "/"})):
-            err = None
+            problem = None
+            status, raw = 0, b""
             try:
                 status, raw, problem = self._get_public(api, "/", params, deadline)
             except _Blocked:
                 return None, "url"
             except _NoResolve:
                 return None, "resolve"
-            except Exception as e:
-                err = "tls" if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) and _ssl_cause(e) else "network"
-            if err is not None:
-                return None, err
-            if problem is not None or status != 200:
-                continue
-            found = _authorize_endpoint(raw)
-            if found is not None:
-                return found, None
-        return None, problem if problem == "redirect" else None
+            except (httpx.HTTPError, httpx.InvalidURL, OSError) as e:
+                problem = "tls" if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) and _ssl_cause(e) else "network"
+            if problem is None and status == 200:
+                found = _authorize_endpoint(raw)
+                if found is not None:
+                    return found, None
+            first = first or problem
+        return None, first
 
 
 def _authorize_endpoint(raw):

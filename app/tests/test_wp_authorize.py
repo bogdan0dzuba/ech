@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from test_publishing_wordpress import resolve_public
 from test_wp_credentials import AUTHOR_CAPS, PASSWORD, PLAIN, UUID, FakeSite, connect, owner_with_site, row, unlimit
 
+from echo_api import crypto
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -40,15 +41,24 @@ class AuthSite(FakeSite):
         self.root = []
         self.location = ""
         self.resolver = resolve_public
+        self.uuids = []   # uuid паролей приложения по порядку входов (introspect)
+        self.valid = set()  # пары (логин, пароль), которые сайт считает действующими; пусто: одна пара expect_auth
+        self.issued = 0
 
     def __call__(self, request):
         path, q = request.url.path, dict(request.url.params)
+        if (self.uuids or self.valid) and "/wp-json/wp/v2/" in path:
+            return self._app_passwords(request)
         wp_json = path == self.base + "/wp-json/"
         rest_route = path == (self.base or "") + "/" and q.get("rest_route") == "/"
         if not (wp_json or rest_route):
             return super().__call__(request)
         self.root.append(request)
         mode = self.mode
+        if mode in ("first_fails", "first_fails_off") and wp_json:
+            raise httpx.ConnectError("boom")
+        if mode == "first_fails_off":
+            return httpx.Response(200, json={"name": "x", "authentication": []})
         if mode == "forbidden":
             return httpx.Response(403, json={"code": "rest_forbidden"})
         if mode == "not_json":
@@ -68,6 +78,26 @@ class AuthSite(FakeSite):
         index = {"name": "x", "routes": {}, "authentication": {"application-passwords": {"endpoints": {
             "authorization": self.endpoint}}}}
         return httpx.Response(200, json=index)
+
+
+    def _app_passwords(self, request):
+        """Пароли приложения нескольких входов: introspect отдает следующий uuid,
+        удалять можно любой действующий пароль."""
+        import base64
+        user, _, pw = base64.b64decode(request.headers.get("authorization", "Basic ")[6:]).decode().partition(":")
+        if self.valid and (user, pw) not in self.valid:
+            self.requests.append(request)
+            return httpx.Response(401, json={"code": "incorrect_password"})
+        if request.url.path.endswith("/introspect") and self.uuids and request.method == "GET":
+            self.requests.append(request)
+            uuid = self.uuids[min(self.issued, len(self.uuids) - 1)]
+            self.issued += 1
+            return httpx.Response(200, json={"uuid": uuid, "name": "Echo AI"})
+        saved, self.expect_auth = self.expect_auth, (user, pw)
+        try:
+            return super().__call__(request)
+        finally:
+            self.expect_auth = saved
 
 
 @pytest.fixture
@@ -225,6 +255,19 @@ def test_start_refuses_unsafe_redirect_targets(web, db, gw, wp, location):
     owner_with_site(web)
     assert start(web).json() == {"error": "redirect"}
     assert len(wp.root) == 2  # по одному обращению на `/wp-json/` и `?rest_route=/`, дальше перехода нет
+
+
+def test_start_reports_first_probe_failure_when_second_finds_nothing(web, db, gw, wp):
+    owner_with_site(web)
+    wp.mode = "first_fails_off"
+    assert start(web).json() == {"error": "network"}
+    assert len(wp.root) == 2
+
+
+def test_start_uses_second_probe_after_first_fails(web, db, gw, wp):
+    owner_with_site(web)
+    wp.mode = "first_fails"
+    assert start(web).status_code == 200
 
 
 def test_start_private_address_is_blocked_before_any_request(web, db, gw, wp):
@@ -420,7 +463,6 @@ def test_rejected_does_not_touch_existing_access(web, db, gw, wp):
 @pytest.mark.parametrize("over,code", [
     ({"site_url": "https://evil.example"}, "host_mismatch"),
     ({"site_url": "https://client.example.evil.example"}, "host_mismatch"),
-    ({"site_url": "https://client.example/blog"}, "host_mismatch"),        # подкаталог не тот
     ({"site_url": "http://client.example"}, "host_mismatch"),
     ({"site_url": "https://user:pw@client.example"}, "host_mismatch"),
     ({"site_url": "https://client.example:8443"}, "host_mismatch"),
@@ -439,6 +481,22 @@ def test_callback_bad_response_saves_nothing_and_sends_nothing(web, db, gw, wp, 
     assert result_of(grant(web, state, **over)) == code
     assert len(wp.requests) == n  # пароль с чужого адреса на сайт не отправлялся и не проверялся
     assert row(db).app_password_enc is None
+
+
+def test_host_mismatch_other_subdirectory_revokes_only_on_same_host(web, db, gw, wp):
+    owner_with_site(web)
+    state = begin(web)
+    assert result_of(grant(web, state, site_url="https://client.example/blog")) == "host_mismatch"
+    assert wp.deleted == [UUID] and all(rq.headers["host"] == "client.example" for rq in wp.requests)
+    assert any(rq.url.path.startswith("/blog/") for rq in wp.requests)  # отзыв на адресе из site_url, тот же хост
+    assert row(db).app_password_enc is None
+
+
+def test_host_mismatch_other_host_sends_nothing_anywhere(web, db, gw, wp):
+    owner_with_site(web)
+    state = begin(web)
+    assert result_of(grant(web, state, site_url="https://evil.example")) == "host_mismatch"
+    assert wp.requests == [] and wp.deleted == []
 
 
 def test_callback_wrong_password_is_not_saved(web, db, gw, wp):
@@ -494,6 +552,174 @@ def test_status_after_callback_follows_recheck_and_disconnect(web, db, gw, wp):
     r = web.delete("/api/connections/wordpress", headers=H)
     assert r.json() == {"remote_revoked": True}
     assert web.get("/api/connections/wordpress").json()["status"] == "revoked"
+
+
+# ---- выданный кнопкой пароль не остается на сайте --------------------------------------------------------------
+
+def _check_returns(monkeypatch, problem):
+    monkeypatch.setattr(wpc.Checker, "check", lambda self, creds: wpc.CheckResult(problem))
+
+
+@pytest.mark.parametrize("problem", ["network", "resolve", "unexpected", "tls", "redirect", "forbidden",
+                                     "rest_disabled"])
+def test_issued_password_revoked_when_check_fails(web, db, gw, wp, monkeypatch, problem):
+    owner_with_site(web)
+    state = begin(web)
+    _check_returns(monkeypatch, problem)
+    assert result_of(grant(web, state)) == problem
+    assert wp.deleted == [UUID] and row(db).app_password_enc is None
+
+
+def test_issued_password_revoked_when_busy(web, db, gw, wp, monkeypatch):
+    owner_with_site(web)
+    state = begin(web)
+
+    def busy(self, creds):
+        raise wpc.Busy()
+    monkeypatch.setattr(wpc.Checker, "check", busy)
+    assert result_of(grant(web, state)) == "busy"
+    assert wp.deleted == [UUID]
+
+
+@pytest.mark.parametrize("problem", ["credentials", "not_app_password", "url"])
+def test_nothing_to_revoke_for_unusable_password(web, db, gw, wp, monkeypatch, problem):
+    owner_with_site(web)
+    state = begin(web)
+    _check_returns(monkeypatch, problem)
+    n = len(wp.requests)
+    assert result_of(grant(web, state)) == problem
+    assert len(wp.requests) == n and wp.deleted == []
+
+
+def test_issued_password_revoked_when_site_changed(web, db, gw, wp):
+    owner_with_site(web)
+    state = begin(web)
+    assert web.put("/api/site", json={"url": "other.example", "engine": "wordpress"}, headers=H).status_code == 200
+    assert result_of(grant(web, state)) == "site_changed"
+    assert wp.deleted == [UUID] and all(rq.headers["host"] == "client.example" for rq in wp.requests)
+
+
+def test_issued_password_revoked_when_site_removed(web, db, gw, wp):
+    owner_with_site(web)
+    state = begin(web)
+    db.execute(text("DELETE FROM site"))
+    db.commit()
+    assert result_of(grant(web, state)) == "no_site"
+    assert wp.deleted == [UUID]
+
+
+def test_issued_password_revoked_when_site_changes_during_check(web, db, gw, wp, monkeypatch):
+    """Сайт в кабинете сменили между проверкой на сайте и сохранением: save отказывает, пароль отзывается."""
+    owner_with_site(web)
+    state = begin(web)
+    real = wpc.Checker.check
+
+    def check_then_change_site(self, creds):
+        result = real(self, creds)
+        db.execute(text("UPDATE site SET url = 'https://other.example'"))
+        db.commit()
+        return result
+    monkeypatch.setattr(wpc.Checker, "check", check_then_change_site)
+    assert result_of(grant(web, state)) == "site_changed"
+    assert wp.deleted == [UUID] and row(db).app_password_enc is None
+
+
+def test_issued_password_revoked_when_check_raises(web, db, gw, wp, monkeypatch):
+    owner_with_site(web)
+    state = begin(web)
+
+    def boom(self, creds):
+        raise RuntimeError("сбой проверки")
+    monkeypatch.setattr(wpc.Checker, "check", boom)
+    assert result_of(grant(web, state)) == "failed"
+    assert wp.deleted == [UUID]
+
+
+def test_issued_password_revoked_when_storage_or_unexpected_failure(web, db, gw, wp, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    owner_with_site(web)
+    state = begin(web)
+
+    def no_key(*a, **k):
+        raise crypto.KeyUnavailable("нет ключа")
+    monkeypatch.setattr(wpc, "_encrypt", no_key)
+    assert result_of(grant(web, state)) == "storage"
+    assert wp.deleted == [UUID] and row(db).app_password_enc is None
+    unlimit(db)
+    wp.deleted.clear()
+    state = begin(web)
+
+    def boom(*a, **k):
+        raise RuntimeError("секрет " + PLAIN)
+    monkeypatch.setattr(wpc, "save", boom)
+    assert result_of(grant(web, state)) == "failed"
+    assert wp.deleted == [UUID] and PLAIN not in app_log(caplog)
+
+
+def test_revoke_failure_does_not_change_outcome_or_leak(web, db, gw, wp, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    owner_with_site(web)
+    state = begin(web)
+    wp.fail_delete = True
+    _check_returns(monkeypatch, "network")
+    r = grant(web, state)
+    assert result_of(r) == "network" and wp.deleted == [] and PLAIN not in app_log(caplog)
+    unlimit(db)
+    state = begin(web)
+    monkeypatch.setattr(wpc.Checker, "discard", lambda self, creds: (_ for _ in ()).throw(RuntimeError(PLAIN)))
+    assert result_of(grant(web, state, site_url="https://client.example/blog")) == "host_mismatch"
+    assert PLAIN not in app_log(caplog)
+
+
+def test_reauthorize_revokes_previous_password_after_saving_new(web, db, gw, wp):
+    owner_with_site(web)
+    wp.uuids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+    first, second = "a" * 24, "b" * 24
+    wp.valid = {("echo-ai", first), ("echo-ai", second)}
+    assert result_of(grant(web, begin(web), password=first)) == "ok"
+    assert wp.deleted == []  # прежнего доступа не было
+    unlimit(db)
+    assert result_of(grant(web, begin(web), password=second)) == "ok"
+    assert wp.deleted == [wp.uuids[0]]
+    stored = row(db)
+    assert stored.app_password_uuid == wp.uuids[1] and wpc.load(db, stored.client_id)[0].app_password == second
+
+
+def test_reauthorize_revoke_failure_keeps_new_access(web, db, gw, wp):
+    owner_with_site(web)
+    wp.uuids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+    first, second = "a" * 24, "b" * 24
+    wp.valid = {("echo-ai", first), ("echo-ai", second)}
+    assert result_of(grant(web, begin(web), password=first)) == "ok"
+    unlimit(db)
+    wp.fail_delete = True
+    assert result_of(grant(web, begin(web), password=second)) == "ok"
+    assert row(db).app_password_uuid == wp.uuids[1] and wp.deleted == []
+
+
+def test_reauthorize_leaves_previous_password_if_it_was_not_active(web, db, gw, wp):
+    owner_with_site(web)
+    wp.uuids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+    first, second = "a" * 24, "b" * 24
+    wp.valid = {("echo-ai", first), ("echo-ai", second)}
+    assert result_of(grant(web, begin(web), password=first)) == "ok"
+    db.execute(text("UPDATE wp_credential SET status = 'needs_action', reason = 'credentials', last_check_at = NULL"))
+    db.commit()
+    assert result_of(grant(web, begin(web), password=second)) == "ok"
+    assert wp.deleted == [] and row(db).app_password_uuid == wp.uuids[1] and row(db).status == "active"
+
+
+def test_failed_reauthorize_keeps_and_does_not_revoke_previous_password(web, db, gw, wp):
+    owner_with_site(web)
+    wp.uuids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+    first, second = "a" * 24, "b" * 24
+    wp.valid = {("echo-ai", first), ("echo-ai", second)}
+    assert result_of(grant(web, begin(web), password=first)) == "ok"
+    unlimit(db)
+    wp.caps = dict(AUTHOR_CAPS, manage_options=True)
+    assert result_of(grant(web, begin(web), password=second)) == "excessive_rights"
+    assert wp.deleted == [wp.uuids[1]]  # отозван только новый, лишний по правам; прежний работает
+    assert row(db).app_password_uuid == wp.uuids[0] and row(db).status == "active"
 
 
 # ---- возврат: state ------------------------------------------------------------------------------------------------
@@ -638,9 +864,8 @@ def test_site_changed_between_start_and_callback(web, db, gw, wp):
     owner_with_site(web)
     state = begin(web)
     assert web.put("/api/site", json={"url": "other.example", "engine": "wordpress"}, headers=H).status_code == 200
-    n = len(wp.requests)
     assert result_of(grant(web, state)) == "site_changed"
-    assert len(wp.requests) == n and row(db).app_password_enc is None
+    assert wp.deleted == [UUID] and row(db).app_password_enc is None  # на сайт ушел только отзыв выданного пароля
 
 
 def test_no_site_at_callback(web, db, gw, wp):
@@ -683,4 +908,13 @@ def test_password_in_query_never_logged_by_server_config():
     assert server_options()["access_log"] is False
     caddy = (Path(__file__).resolve().parents[2] / "ops" / "Caddyfile").read_text(encoding="utf-8")
     assert 'request>uri regexp "([A-Za-z0-9_-]{40,})|([?]).*$" "${2}REDACTED"' in caddy
+    # сам фильтр: адрес возврата с паролем после него не содержит ни state, ни логина, ни пароля (Go и Python RE2/re
+    # одинаково читают это выражение, замена ${2} это вторая группа)
+    import re
+    pattern = re.search(r'request>uri regexp "([^"]+)" "\$\{2\}REDACTED"', caddy).group(1)
+    uri = "%s?state=%s&site_url=https%%3A%%2F%%2Fclient.example&user_login=echo-ai&password=%s" % (
+        CALLBACK, "s" * 90, PLAIN)
+    logged = re.sub(pattern, lambda m: (m.group(2) or "") + "REDACTED", uri)
+    assert logged == CALLBACK + "?REDACTED"
+    assert PLAIN not in logged and "echo-ai" not in logged and "state=" not in logged
     assert caddy.count("log {") == 1  # только общий журнал; у сайтов отдельного журнала доступа нет

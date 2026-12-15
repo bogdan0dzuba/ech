@@ -19,8 +19,8 @@
 from urllib.parse import urlencode, urlsplit
 
 APP_NAME = "Echo AI"
-# постоянный идентификатор приложения: WordPress по нему группирует пароли приложения,
-# повторное подключение не плодит записи
+# постоянный идентификатор приложения: WordPress только группирует по нему пароли приложения в профиле; каждый вход
+# через «Разрешить» создает новый пароль, поэтому прежний пароль после замены отзывает wp_credentials.connect
 APP_ID = "6c1f0a52-8d3e-4b7a-9e24-5a1c7d93b0f8"
 REF_PREFIX = "wp|"  # client_ref в state: подключение WordPress, не вход, не Яндекс и не Google
 CALLBACK_PATH = "/api/connections/wordpress/callback"
@@ -76,6 +76,15 @@ def valid_endpoint(raw, wp_url: str) -> str | None:
     if got.path != base.path.rstrip("/") + AUTHORIZE_FILE:
         return None
     return "https://%s%s" % (_host(got), got.path)
+
+
+def same_host(site_url, wp_url: str) -> bool:
+    """site_url относится к тому же хосту, что wp_url (https, без логина и параметров); подкаталог не сверяется."""
+    try:
+        got, want = urlsplit(site_url), urlsplit(wp_url)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return _https_plain(got) and not got.query and _host(got) == _host(want)
 
 
 def same_install(site_url, wp_url: str) -> bool:

@@ -12,8 +12,20 @@ type Load = { status: "loading" } | { status: "failed"; message: string } | { st
 const REMOTE_OK = "Пароль приложения удален на сайте и у нас.";
 const REMOTE_MANUAL = "У нас пароль удален. Отзовите пароль приложения в профиле пользователя WordPress (раздел Application Passwords).";
 
-/** Коды ошибки начала, после которых кнопка не поможет и сразу открывается ручной ввод. */
-const MANUAL_ONLY = new Set(["no_authorize", "not_configured", "oauth_failed", "redirect", "url", "resolve", "tls", "network", "unexpected"]);
+/** Коды, после которых кнопка не поможет и сразу открывается ручной ввод: способа на сайте нет или он у нас не настроен. */
+const MANUAL_ONLY = new Set(["no_authorize", "not_configured", "oauth_failed"]);
+/** Временные сбои: кнопка остается, просим повторить позже. */
+const LATER = new Set(["network", "resolve", "unexpected", "busy"]);
+/** Адрес сайта не подошел: подсказка про адрес, обе возможности (кнопка и ручной ввод) остаются. */
+const ADDRESS = new Set(["url", "tls", "redirect"]);
+
+function startErrorText(err: unknown): string {
+  const text = wordpressErrorText(err);
+  const code = err instanceof ApiRequestError ? err.code : "";
+  if (LATER.has(code)) return `${text} Повторите позже.`;
+  if (ADDRESS.has(code)) return `${text} Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную.`;
+  return text;
+}
 
 /** Подкаталог установки из адреса сохраненного доступа (https://хост/blog даст /blog), чтобы заменить доступ на том же адресе. */
 function pathOf(siteUrl: string | null): string {
@@ -69,7 +81,7 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
     if (code === null) return;
     const r = wordpressReturnText(code);
     setReturned(r);
-    if (!r.ok) setFormOpen(true);
+    if (MANUAL_ONLY.has(code)) setFormOpen(true);
     const rest = new URLSearchParams(params);
     rest.delete("wordpress");
     setParams(rest, { replace: true });
@@ -85,7 +97,7 @@ export function WordPressAccess({ compact = false }: { compact?: boolean }) {
       window.location.assign(r.authorize_url); // дальше клиент на своем сайте; возврат придет на этот экран с ?wordpress=
     } catch (err) {
       if (!alive.current) return;
-      setError(wordpressErrorText(err));
+      setError(startErrorText(err));
       if (err instanceof ApiRequestError && MANUAL_ONLY.has(err.code)) setFormOpen(true);
       setBusy(false);
     }

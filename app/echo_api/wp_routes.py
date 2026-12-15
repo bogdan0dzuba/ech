@@ -22,6 +22,7 @@ from echo_api.api_routes import Current, current, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.publishing.wordpress import WordPressCredentials
 
 router = APIRouter(prefix="/api/connections/wordpress")
 log = logging.getLogger("echo_api.wordpress")
@@ -217,6 +218,26 @@ def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Chec
     return result
 
 
+def _discard(checker: wpc.Checker, url: str, login: str, password: str) -> None:
+    """Пароль выдан сайтом, но не сохранен: отозвать его на сайте по проверенному адресу
+    (best effort, исход не меняет)."""
+    try:
+        checker.discard(WordPressCredentials(url, login, password))
+    except Exception:  # noqa: BLE001 - без сообщения и цепочки: в них запрос с паролем
+        pass
+
+
+def _same_host_target(site_url: str, url: str) -> str | None:
+    """Адрес WordPress на хосте из state с подкаталогом из site_url
+    (если тот же хост и подкаталог допустим), иначе None."""
+    if not wa.same_host(site_url, url):
+        return None
+    try:
+        return wpc.wp_url("https://" + urlsplit(url).netloc, urlsplit(site_url).path)
+    except wpc.InputError:
+        return None
+
+
 def _outcome(db, request, client, user, url, checker) -> str:
     query = request.query_params
     if query.get("rejected") or query.get("success") == "false":
@@ -224,20 +245,36 @@ def _outcome(db, request, client, user, url, checker) -> str:
     site_url, login, secret = query.get("site_url"), query.get("user_login"), query.get("password")
     if not site_url or not login or not secret:
         return "bad_response"
-    if not wa.same_install(site_url, url):
-        return "host_mismatch"
-    site = wpc.site_of(db, client.id)
-    if site is None:
-        return "no_site"
-    try:
-        if wpc.wp_url(site.url, urlsplit(url).path) != url:  # сайт в кабинете сменили, пока клиент был на WordPress
-            return "site_changed"
+    try:  # нерабочий формат пароля никуда не отправляется (это может быть основной пароль): отзывать нечем
         username = wpc.normalize_username(login)
         password = wpc.normalize_password(secret)
     except wpc.InputError as e:
         return e.code
+    if not wa.same_install(site_url, url):
+        # пароль выдал другой адрес: отзыв только на нашем хосте из state и только если site_url указывает на него же
+        # (другой подкаталог); на чужом хосте не отзываем и пароль туда не отправляем
+        target = _same_host_target(site_url, url)
+        if target is not None:
+            _discard(checker, target, username, password)
+        return "host_mismatch"
     try:
-        wpc.connect(db, checker, client.id, user.id, url, username, password, limit=False)
+        site = wpc.site_of(db, client.id)
+        if site is None:
+            result = "no_site"
+        elif wpc.wp_url(site.url, urlsplit(url).path) != url:  # сайт в кабинете сменили, пока клиент был на WordPress
+            result = "site_changed"
+        else:
+            result = None
+    except wpc.InputError:
+        result = "site_changed"
+    except Exception:
+        _discard(checker, url, username, password)
+        raise
+    if result is not None:
+        _discard(checker, url, username, password)
+        return result
+    try:
+        wpc.connect(db, checker, client.id, user.id, url, username, password, limit=False, issued=True)
     except wpc.ConnectError as e:
         return e.code
     return "ok"

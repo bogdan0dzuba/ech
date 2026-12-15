@@ -82,7 +82,12 @@ mkdir -p /etc/sudoers.d /etc/caddy /opt/echo /etc/echo /var/log/echo
 for d in /opt/echo /etc/echo /etc/caddy /etc/systemd/system /var/lib /run /var/log/echo /var/backups /home /etc/sudoers.d; do mount -t tmpfs tmpfs "$d"; done
 chmod 755 /opt/echo /etc/echo /etc/caddy /etc/systemd/system /var/lib /var/backups /home; chmod 750 /etc/sudoers.d
 install -d -m 755 /opt/echo/bin
-printf '#!/bin/bash\nexit 0\n' > /opt/echo/bin/deploy-switch; chmod 755 /opt/echo/bin/deploy-switch
+cat > /opt/echo/bin/deploy-switch <<'DSEOF'
+#!/bin/bash
+# старый deploy-switch (песочница): status отвечает, остальное отвергается
+case "${1:-}" in status) printf 'current=\nprevious=\n' ;; *) exit 1 ;; esac
+DSEOF
+chmod 755 /opt/echo/bin/deploy-switch
 printf '#!/bin/bash\n# старый echo-ctl\n[[ "$1" == status ]]\n' > /opt/echo/bin/echo-ctl; chmod 755 /opt/echo/bin/echo-ctl
 install -m 600 /dev/null /etc/echo/token.env
 cp "$repo/ops/Caddyfile" /etc/caddy/Caddyfile; sed -i '1i # echo-managed (песочница)' /etc/caddy/Caddyfile
@@ -119,7 +124,7 @@ bundle() {
   cp -a "$repo/ops" "$stage/ops"
   (cd "$stage" && for e in "$@"; do eval "$e"; done)
   printf 'commit=%s\ncommit_time=%s\n' "$(printf "$c%.0s" {1..40})" "$t" > "$stage/ops/BUILD"
-  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/echo-ctl ops/echo-backup ops/Caddyfile \
+  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/deploy-switch ops/echo-ctl ops/echo-backup ops/Caddyfile \
     ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer)
   install -m 600 -o echo-deploy -g echo-deploy "$S/$name.tar" /home/echo-deploy/sysupdate/echo-ops.tar
   mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})" "${BMODE:-apply}"
@@ -145,6 +150,8 @@ chk '[[ $rc == 0 ]]' "root-apply.sh вручную rc=0"
 chk 'cmp -s "$repo/ops/echo-sysupdate" /opt/echo/bin/echo-sysupdate && cmp -s "$repo/ops/sysupdate_verify.py" /opt/echo/lib/sysupdate_verify.py' "echo-sysupdate и проверка установлены"
 chk 'cmp -s "$repo/ops/sysupdate-policy" /etc/echo/sysupdate-policy && [[ $(stat -c "%U %a" /etc/echo/sysupdate-policy) == "root 644" ]]' "политика доверия установлена root 0644"
 chk 'cmp -s "$repo/ops/echo-ctl" /opt/echo/bin/echo-ctl' "новый echo-ctl с командами sysupdate"
+chk 'cmp -s "$repo/ops/deploy-switch" /opt/echo/bin/deploy-switch && [[ "$(stat -c %U:%G:%a /opt/echo/bin/deploy-switch)" == root:root:755 ]]' "deploy-switch из архива установлен root:root 755 (Issue 392)"
+chk 'grep -q "старый deploy-switch" /var/backups/echo-root-apply/*/deploy-switch' "копия прежнего deploy-switch сохранена"
 # песочница: ключи GitHub заменяем своими (сеть не нужна), политику меняет только root вручную
 sed -i "s#^jwks=.*#jwks=$S/jwks.json#" /etc/echo/sysupdate-policy
 chmod 755 "$S"; chmod 644 "$S/jwks.json"
@@ -152,9 +159,10 @@ rc=0; bash "$inst/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 ]] && grep -q "политика доверия отличается от архива и не изменена" "$ST/out" && grep -q "jwks=$S" /etc/echo/sysupdate-policy' "повтор root-apply не трогает измененную политику"
 
 echo "== 2. применение проверенного архива"
-bundle v2 b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl'
+bundle v2 b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl' 'echo "# v2" >> ops/deploy-switch'
 ctl sysupdate-apply
 chk '[[ $rc == 0 ]] && grep -q "ГОТОВО" "$ST/out"' "apply rc=0, ГОТОВО"
+chk 'tail -1 /opt/echo/bin/deploy-switch | grep -q "# v2" && cmp -s <(head -n -1 /opt/echo/bin/deploy-switch) "$repo/ops/deploy-switch" && [[ "$(stat -c %U:%G:%a /opt/echo/bin/deploy-switch)" == root:root:755 ]]' "deploy-switch из архива установлен (Issue 392: sysupdate доставляет его)"
 chk 'tail -1 /opt/echo/bin/echo-ctl | grep -q "# v2"' "echo-ctl из архива установлен"
 chk 'cmp -s "$repo/ops/echo-backup" /opt/echo/bin/echo-backup && [[ "$(stat -c %U:%a /opt/echo/bin/echo-backup)" == root:755 ]]' "echo-backup из архива установлен (Issue 18: protect-check доходит до сервера)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка примененного коммита"
@@ -164,7 +172,7 @@ ctl sysupdate-status
 chk '[[ $rc == 0 ]] && grep -q "применено: commit=bbbb" "$ST/out" && grep -q "автоприменение: включено" "$ST/out"' "status показывает состояние"
 
 echo "== 3. повтор того же архива: без изменений"
-a=$(snapfs); bundle v2b b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl'; ctl sysupdate-apply; b=$(snapfs)
+a=$(snapfs); bundle v2b b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl' 'echo "# v2" >> ops/deploy-switch'; ctl sysupdate-apply; b=$(snapfs)
 chk '[[ $rc == 0 && "$a" == "$b" ]]' "повтор rc=0, файлы не изменились"
 
 echo "== 4. откат версии запрещен"
@@ -180,7 +188,7 @@ chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "не на этот архив" "
 echo "== 6. check: проверка и план без изменений"
 BMODE=check bundle v3 c $((NOW-50)) 'echo "# v3" >> ops/echo-ctl'
 a=$(snapfs); ctl sysupdate-check; b=$(snapfs)
-chk '[[ $rc == 0 && "$a" == "$b" ]] && grep -q "План (изменения не выполняются)" "$ST/out" && grep -q "изменится: echo-ctl" "$ST/out"' "check rc=0, план, ничего не изменено"
+chk '[[ $rc == 0 && "$a" == "$b" ]] && grep -q "План (изменения не выполняются)" "$ST/out" && grep -q "изменится: echo-ctl" "$ST/out" && grep -q "изменится: deploy-switch" "$ST/out"' "check rc=0, план (в нем deploy-switch), ничего не изменено"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "check не пишет отметку"
 chk '[[ ! -e /home/echo-deploy/sysupdate/token && ! -e /home/echo-deploy/sysupdate/echo-ops.tar ]]' "токен и архив убраны из каталога echo-deploy (одноразовость)"
 BMODE=check bundle v3c c $((NOW-50)) 'echo "# v3" >> ops/echo-ctl'
@@ -344,6 +352,74 @@ printf '%s %s\n' "$old" $(( $(date +%s) - 7200 )) > /var/lib/echo-sysupdate/inpr
 a=$(snapfs); echo junk > /home/echo-deploy/sysupdate/echo-ops.tar; echo junk > /home/echo-deploy/sysupdate/token; ctl sysupdate-check; b=$(snapfs)
 chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "старше часа" "$ST/out"' "старая отметка: остановка до владельца, ничего не изменено"
 rm -f /var/lib/echo-sysupdate/inprogress
+
+echo "== 23 (Issue 392). deploy-switch: сбои после замены и до нее"
+ds_before=$(sha256sum < /opt/echo/bin/deploy-switch)
+bad_ds() {  # bad_ds ИМЯ СИМВОЛ ПРАВКА ШАБЛОН ПОДПИСЬ: архив с испорченным deploy-switch отвергается, прежний файл на месте
+  local name=$1 c=$2 edit=$3 pat=$4 label=$5
+  bundle "$name" "$c" $((NOW+200)) "$edit"
+  ctl sysupdate-apply
+  chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/deploy-switch)" == "$ds_before" && "$(stat -c %U:%G:%a /opt/echo/bin/deploy-switch)" == root:root:755 ]] && grep -qE "$pat" "$ST/out"' "$label"
+}
+bad_ds dsstatus 7 'sed -i "s/^  status)\$/  status)\n    exit 7/" ops/deploy-switch' 'новый deploy-switch не отвечает на status' "deploy-switch, у которого status падает, отвергнут"
+chk 'grep -q "Прежний deploy-switch возвращен и отвечает на status" "$ST/out"' "прежний файл вернул сам root-apply.sh (не только снимок sysupdate)"
+bad_ds dsnonsense 6 'sed -i "s/^  \*) die \"команды.*\$/  *) exit 0 ;;/" ops/deploy-switch' 'deploy-switch принял неизвестную команду' "deploy-switch, принимающий неизвестную команду, отвергнут"
+chk 'grep -q "Прежний deploy-switch возвращен и отвечает на status" "$ST/out"' "прежний файл вернул сам root-apply.sh (неизвестная команда)"
+# Зависший status нового скрипта (приемка PR 404, Ж4): проверка ограничена 90 секундами, прежний файл возвращается (занимает около 90 с)
+t0=$(date +%s)
+bad_ds dshang 5 'sed -i "s/^  status)\$/  status)\n    exec sleep 300/" ops/deploy-switch' 'новый deploy-switch не отвечает на status' "deploy-switch с зависшим status: проверка root-apply ограничена по времени, прежний файл возвращен"
+chk 'grep -q "Прежний deploy-switch возвращен и отвечает на status" "$ST/out"' "после таймаута прежний файл возвращен самим root-apply.sh"
+chk '(( $(date +%s) - t0 < 200 ))' "проверка не ждала зависший status дольше 200 с"
+a=$(snapfs)
+bundle dssyntax 5 $((NOW+201)) 'echo "if then" >> ops/deploy-switch'; ctl sysupdate-apply; b=$(snapfs)
+chk '[[ $rc != 0 && "$a" == "$b" ]] && ! grep -q "1а. deploy-switch" "$ST/out"' "синтаксическая ошибка в deploy-switch: отказ до первого изменения"
+bundle dssheb 4 $((NOW+202)) "sed -i '1s|.*|#!/bin/sh|' ops/deploy-switch"; ctl sysupdate-apply; b=$(snapfs)
+chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "первая строка не #!/bin/bash" "$ST/out"' "чужой шебанг deploy-switch: отказ до первого изменения"
+printf 's/^  status)$/  status)\\n    exit 7/\n' > "$S/fx/ds-status.sed"
+printf 's/^  \\*) die "команды.*$/  *) exit 0 ;;/\n' > "$S/fx/ds-nonsense.sed"
+printf '$d\n' > "$S/fx/ds-cut.sed"
+bundle dshstatus 9 $((NOW+204)) 'before_units "sed -i -f $S/fx/ds-status.sed /opt/echo/bin/deploy-switch"'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/deploy-switch)" == "$ds_before" ]] && grep -q "deploy-switch status не проходит от echo-deploy" "$ST/out"' "status deploy-switch сломан уже после root-apply: проверка sysupdate откатила"
+bundle dshnonsense 8 $((NOW+205)) 'before_units "sed -i -f $S/fx/ds-nonsense.sed /opt/echo/bin/deploy-switch"'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/deploy-switch)" == "$ds_before" ]] && grep -q "deploy-switch принял неизвестную команду" "$ST/out"' "deploy-switch принимает чужую команду после root-apply: проверка sysupdate откатила"
+bundle dscut 7 $((NOW+206)) 'echo "# cut-me" >> ops/deploy-switch' 'before_units "sed -i -f $S/fx/ds-cut.sed /opt/echo/bin/deploy-switch"'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/deploy-switch)" == "$ds_before" ]] && grep -q "deploy-switch на сервере не совпадает с проверенным архивом" "$ST/out"' "deploy-switch, обрезанный по границе строки после замены, откачен (сверка с архивом)"
+bundle dsmode 3 $((NOW+203)) 'echo "# ds-mode" >> ops/deploy-switch' 'before_units "chmod 644 /opt/echo/bin/deploy-switch"'
+ctl sysupdate-apply
+chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/deploy-switch)" == "$ds_before" && "$(stat -c %a /opt/echo/bin/deploy-switch)" == 755 ]] && grep -qE "deploy-switch (отсутствует|на сервере не совпадает)|deploy-switch status не проходит" "$ST/out"' "deploy-switch без права исполнения после замены: проверка sysupdate откатила"
+
+echo "== 24 (Issue 392). идущий switch: замена ждет блокировку и не портит его файл"
+# Старый скрипт длиннее буфера чтения bash (8 КБ), а команды после снятия блокировки стоят в самом конце: bash читает скрипт
+# по ходу работы, и запись поверх файла (а не rename) оборвала бы или исказила его (проверено мутацией «cat > файл»).
+{
+cat <<'DSEOF'
+#!/bin/bash
+# долгий switch (песочница): держит блокировку 8 с, потом еще 8 с дочитывает СВОЙ файл
+case "${1:-}" in status) printf 'current=\nprevious=\n'; exit 0 ;; switch) ;; *) exit 1 ;; esac
+exec 9>/run/echo/deploy-switch.lock; flock 9
+sleep 8
+exec 9>&-
+date +%s > MARKDIR/released
+DSEOF
+for i in $(seq 400); do printf '# заполнитель %s: длинная строка, чтобы файл не помещался в буфер чтения bash целиком xxxxxxxxxxxxxxxxxxxx\n' "$i"; done
+cat <<'DSEOF'
+sleep 8
+echo finished-old > MARKDIR/marker
+DSEOF
+} > /opt/echo/bin/deploy-switch
+sed -i "s#MARKDIR#$ST#g" /opt/echo/bin/deploy-switch; chmod 755 /opt/echo/bin/deploy-switch
+rm -f "$ST/released" "$ST/marker"
+( /opt/echo/bin/deploy-switch switch x >/dev/null 2>&1 & )
+for _ in $(seq 40); do flock -n /run/echo/deploy-switch.lock true 2>/dev/null || break; sleep 0.25; done
+bundle dsrun 2 $((NOW+210)) 'echo "# v-run" >> ops/deploy-switch'
+ctl sysupdate-apply
+for _ in $(seq 40); do [[ -f $ST/marker ]] && break; sleep 0.5; done
+chk '[[ $rc == 0 ]] && tail -1 /opt/echo/bin/deploy-switch | grep -q "# v-run"' "apply при идущем switch прошел, новый deploy-switch установлен"
+chk '[[ -f $ST/released ]] && (( $(stat -c %Z /opt/echo/bin/deploy-switch) >= $(<"$ST/released") ))' "замена произошла после снятия блокировки идущим switch"
+chk '[[ "$(cat "$ST/marker" 2>/dev/null)" == finished-old ]]' "идущий switch дочитал прежний файл (замена через rename, не поверх)"
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
 echo "echo-sysupdate: все проверки прошли"

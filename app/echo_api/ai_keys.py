@@ -250,7 +250,8 @@ _PROBE_ERRORS = {"timeout": "timeout", "tls": "tls", "blocked_address": "blocked
 
 def fetch_models(base_url: str, key: str, fetcher=None) -> CheckResult:
     """GET {base_url}/models с ключом. Тело ответа и заголовки не сохраняются и не печатаются."""
-    fetcher = fetcher or sp.Fetcher()
+    # ключ шлюза никогда не уходит на наш сервер: исключение для своих сайтов (решение 102) здесь не действует
+    fetcher = fetcher or sp.Fetcher(own_hosts=frozenset())
     try:
         response = fetcher.get(base_url + "/models", MODELS_LIMIT, follow=False, request_headers={
             "Authorization": "Bearer " + key, "Accept": "application/json"})

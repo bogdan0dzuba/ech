@@ -1,15 +1,15 @@
-"""Вебмастер клиента: карта сайта и источник «diagnostics» в site_metric (Issue #36, решение 98).
+"""Вебмастер клиента: карта сайта и источник «diagnostics» в site_metric (Issue #36, решение 114).
 
 Расширяющая: одна новая таблица wm_sync (что прочитали из карты сайта клиента, что и когда отправили в Вебмастер,
-пауза после ответа 429) и расширение списка источников в ck_site_metric_source значением `diagnostics`. Прежний код
-пишет только четыре прежних источника, поэтому более широкая проверка ему не мешает; существующие строки остаются
-допустимыми. Откат удаляет таблицу и строки `diagnostics` (их пишет только сборщик Вебмастера), затем возвращает
-прежнюю проверку: после появления данных откатывать только код. Выкат после копии базы вне сервера (Issue #18).
-Номер 0040 следующий свободный в main (0039 занят); при слиянии с другим номером сверить цепочку (COORDINATION.md,
-раздел 6): голова должна быть одна.
+пауза после ответа 429) и расширение списка источников в ck_site_metric_source значением `diagnostics`. Прежний
+код пишет только прежние источники (включая google_*), поэтому более широкая проверка ему не мешает; существующие
+строки остаются допустимыми. Откат удаляет таблицу и строки `diagnostics` (их пишет только сборщик Вебмастера),
+затем возвращает прежнюю проверку: после появления данных откатывать только код. Выкат после копии базы вне сервера
+(Issue #18). Номер 0043 следующий свободный в main (0042 занят); при слиянии с другим номером сверить цепочку
+(COORDINATION.md, раздел 6): голова должна быть одна.
 
-Revision ID: 0040
-Revises: 0039
+Revision ID: 0043
+Revises: 0042
 Create Date: 2026-12-15
 """
 from typing import Sequence, Union
@@ -17,8 +17,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0040'
-down_revision: Union[str, Sequence[str], None] = '0039'
+revision: str = '0043'
+down_revision: Union[str, Sequence[str], None] = '0042'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -28,7 +28,8 @@ def upgrade() -> None:
     # существующие строки остаются допустимыми, прежний код продолжает работать (решение 6, образец миграции 0012).
     op.drop_constraint('ck_site_metric_source', 'site_metric', type_='check')
     op.create_check_constraint('ck_site_metric_source', 'site_metric',
-                               "source IN ('speed', 'indexing', 'search', 'goals', 'diagnostics')")
+                               "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', "
+                               "'google_traffic', 'diagnostics')")
     op.create_table(
         'wm_sync',
         sa.Column('client_id', sa.Uuid(), sa.ForeignKey('client.id', ondelete='CASCADE'), primary_key=True),
@@ -52,4 +53,4 @@ def downgrade() -> None:
     op.execute("DELETE FROM site_metric WHERE source = 'diagnostics'")
     op.drop_constraint('ck_site_metric_source', 'site_metric', type_='check')
     op.create_check_constraint('ck_site_metric_source', 'site_metric',
-                               "source IN ('speed', 'indexing', 'search', 'goals')")
+                               "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic')")

@@ -1,4 +1,5 @@
 import { ApiRequestError } from "./api/types";
+import { GOOGLE_MERGE_HINT } from "./google";
 
 // Коды ошибок входа (?auth_error=<код>): denied, oauth_failed, signup_closed, disabled (docs/CABINET.md, раздел 4). Незнакомый код показываем как есть, без догадок.
 const AUTH_ERRORS: Record<string, string> = {
@@ -33,10 +34,27 @@ const WP_REASONS: Record<string, string> = {
   site_changed: "Адрес сайта в кабинете изменился, старый доступ удален. Подключите заново.",
   client: "Доступ отключен вами.",
   no_site: "Сначала укажите адрес сайта на шаге «Сайт».",
+  project_exists: "Этот сайт уже добавлен в вашем аккаунте под другим названием.",
   not_connected: "Доступ к WordPress не подключен.",
   rate_limited: "Проверять можно не чаще раза в 10 секунд. Повторите чуть позже.",
   busy: "Сейчас идет много проверок. Повторите через 10 секунд.",
 };
+
+/** Проекты (решение 107): свои коды сервера, остальное как в errorText. */
+const PROJECT_ERRORS: Record<string, string> = {
+  project_limit: "Достигнут предел сайтов в одном аккаунте (10 сайтов, где вы владелец).",
+  project_exists: "Этот сайт у вас уже добавлен.",
+  bad_name: "Название сайта: от 1 до 200 знаков без служебных символов.",
+  bad_url: "Адрес сайта не подходит: нужен домен, например example.ru (без IP-адреса и внутренних имен).",
+  project_not_found: "Этот сайт вам недоступен. Выберите другой.",
+  owner_only: "Название сайта меняет только его владелец.",
+  support_forbidden: "В режиме поддержки сайты не переключаются.",
+};
+
+export function projectErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(PROJECT_ERRORS, e.code)) return PROJECT_ERRORS[e.code];
+  return errorText(e);
+}
 
 /** Текст причины (поле reason) доступа к WordPress. Незнакомый код показываем как есть, без догадок. */
 export function wordpressReasonText(code: string | null): string | null {
@@ -132,6 +150,24 @@ export function errorText(e: unknown): string {
   return "Не получилось. Повторите чуть позже.";
 }
 
+/** Ошибки запросов к Google: свои коды, остальное как в errorText (его тексты про Яндекс сюда не подходят). */
+const GOOGLE_ERRORS: Record<string, string> = {
+  not_configured: "Подключение Google сейчас недоступно. Попробуйте позже.",
+  oauth_failed: "Подключение к Google сейчас недоступно. Попробуйте позже.",
+  google_unavailable: "Google сейчас не отвечает. Ваше подключение не изменилось: повторите через минуту.",
+  not_connected: "Google не подключен. Подключите его на этом шаге или в настройках.",
+  reconnect_needed: "Доступ к Google нужно выдать заново. Подключите Google заново.",
+  rate_limited: "Поиск уже запускали несколько секунд назад. Подождите несколько секунд и повторите.",
+  no_site: "Сначала сохраните адрес сайта на первом шаге.",
+  host_mismatch: "Выбранный сайт Search Console не совпадает с адресом вашего сайта. Выберите сайт с тем же адресом.",
+  bad_gsc_site: "Этот адрес сайта Search Console не подходит. Выберите сайт из списка.",
+  bad_property: "Этот номер ресурса GA4 не подходит. Выберите ресурс из списка.",
+};
+export function googleErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(GOOGLE_ERRORS, e.code)) return GOOGLE_ERRORS[e.code];
+  return errorText(e);
+}
+
 /** Ошибки блога на поддомене (/api/blog). Коды блога показываем словами, остальные отдаем общему разбору. */
 const BLOG_ERRORS: Record<string, string> = {
   bad_host: "Имя поддомена не подходит: нужна одна метка латиницей (например blog) или полное имя вида blog.ваш-сайт.ru. Корень сайта, www и адрес с косой чертой нельзя.",
@@ -193,7 +229,7 @@ function plural(n: number, one: string, few: string, many: string): string {
  * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, use_yandex, reauth_required, same_email,
  * merge_needs_support, already_linked.
  */
-export function emailErrorText(e: unknown): string {
+export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}): string {
   if (e instanceof ApiRequestError) {
     switch (e.code) {
       case "bad_email":
@@ -223,7 +259,8 @@ export function emailErrorText(e: unknown): string {
       case "same_email":
         return "Эта почта уже привязана к вашему аккаунту.";
       case "merge_needs_support":
-        return "Эта почта занята другим аккаунтом, где уже есть данные. Напишите в поддержку, объединим вручную.";
+        // Подсказку про Google показываем, только если Google в кабинете есть: иначе она сбивает с толку.
+        return `Эта почта занята другим аккаунтом, где уже есть данные. Напишите в поддержку, объединим вручную.${opts.googleHint ? ` ${GOOGLE_MERGE_HINT}` : ""}`;
       case "already_linked":
         return "Яндекс ID уже привязан к этому аккаунту.";
     }
@@ -240,7 +277,8 @@ const LINK_ERRORS: Record<string, string> = {
   oauth_failed: "Привязать Яндекс ID не получилось. Повторите позже.",
   disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
 };
-export function linkErrorText(code: string | null): string | null {
+export function linkErrorText(code: string | null, opts: { googleHint?: boolean } = {}): string | null {
   if (!code) return null;
-  return LINK_ERRORS[code] ?? `Не удалось привязать Яндекс ID (код: ${code.slice(0, 40)}).`;
+  const text = LINK_ERRORS[code] ?? `Не удалось привязать Яндекс ID (код: ${code.slice(0, 40)}).`;
+  return code === "merge_needs_support" && opts.googleHint ? `${text} ${GOOGLE_MERGE_HINT}` : text;
 }

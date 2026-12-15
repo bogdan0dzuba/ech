@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, alerts
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base
@@ -16,6 +16,7 @@ from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AppUser,
     Client,
+    Connection,
     Consent,
     Membership,
     OAuthNonce,
@@ -128,7 +129,12 @@ def _slug_free(db: Session, slug: str) -> bool:
 
 
 def _adopt_owner_client(db: Session, user: AppUser):
-    """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз)."""
+    """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз).
+
+    Только у человека с единственным проектом: при нескольких (решение 107) пустой проект это осознанно созданный
+    «Новый проект», и переименовывать его в Echo AI нельзя."""
+    if len(db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()) != 1:
+        return
     found = db.execute(
         select(Client)
         .join(Membership, Membership.client_id == Client.id)
@@ -192,10 +198,12 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
-        access.apply_on_login(db, user, created)
+        invited = access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
+            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
             return user
         except IntegrityError:  # два первых входа одновременно или совпал slug: одна повторная попытка с нуля
             db.rollback()
@@ -235,10 +243,12 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
         else:
             created = False
         user.last_login_at = now()
-        access.apply_on_login(db, user, created)
+        invited = access.apply_on_login(db, user, created)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
+            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
             return user
         except IntegrityError:  # два первых входа одним адресом одновременно: вторая попытка найдет аккаунт
             db.rollback()
@@ -269,11 +279,15 @@ MERGE_RULES = {
     "membership": OWNER_ONLY,
     "site": BLOCK,
     "site_metric": BLOCK,
-    "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 98)
+    "wm_sync": BLOCK,  # отметка об отправке карты сайта в Вебмастер клиента (решение 114)
     # исходный срез показателей сайта (решение 85): доказательство «до», каскад при слиянии стер бы его
     "site_baseline": BLOCK,
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
+    # безопасная правка сайта (решение 109): разрешение, правки и журнал; каскад стер бы доказательство
+    "site_edit_setting": BLOCK,
+    "site_edit": BLOCK,
+    "site_edit_event": BLOCK,
     "client_blog": BLOCK,  # поддомен блога, подтвержденный TXT-записью, и настройки (решение 90)
     "brief": BLOCK,
     "article": BLOCK,
@@ -322,6 +336,17 @@ def _droppable(db: Session, user: AppUser) -> bool:
     # записи finance (Issue #93, #362): учет компании, такой клиент не пустой. Единственное разрешенное обращение к
     # finance вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение: test_only_finance_package_touches_...)
     if client_has_finance_records(db, cid):
+        return False
+    # доступ Google: каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие Echo AI, а
+    # отозвать его нечем), поэтому такой клиент не пустой; клиент сначала нажимает «Отключить» (приемка PR 339, F5)
+    # FOR UPDATE без фильтра по статусу: строка, которую переподключение уже обновило до active, но еще не
+    # зафиксировало, по условию status != 'revoked' была бы пропущена без ожидания (приемка PR 425, N2)
+    google = db.scalars(
+        select(Connection.status)
+        .where(Connection.client_id == cid, Connection.provider == "google")
+        .with_for_update()
+    ).all()
+    if any(status != "revoked" for status in google):
         return False
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:
@@ -479,7 +504,7 @@ def client_for_user(db: Session, user: AppUser, requested=None):
         select(Client, Membership.role)
         .join(Membership, Membership.client_id == Client.id)
         .where(Membership.user_id == user.id)
-        .order_by(Client.created_at)
+        .order_by(Client.created_at, Client.id)
     ).all()
     for client, role in rows:
         if requested is None or str(client.id) == str(requested):

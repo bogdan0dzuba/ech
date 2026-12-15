@@ -28,6 +28,11 @@ import {
   type HealthSource,
   type HealthStatus,
   type SiteHealth,
+  type SiteEditField,
+  type SiteEditItem,
+  type SiteEditProposal,
+  type SiteEditState,
+  type SiteEditStatus,
   type SitePlanState,
   type OptimizationPlan,
   type PlanItem,
@@ -107,6 +112,16 @@ import {
   type NotifyKind,
   type NotifyOverview,
   type NotifyPurpose,
+  type Project,
+  type ProjectInput,
+  type ProjectList,
+  type Ga4Property,
+  type GoogleCapabilities,
+  type GoogleDiscoverResponse,
+  type GoogleSiteInput,
+  type GoogleService,
+  type GoogleSource,
+  type GscSite,
   type Site,
   type SiteInput,
   type SiteProbe,
@@ -117,7 +132,8 @@ import {
   type TotpState,
   type TotpVerifyResult,
 } from "./types";
-import { emitUnauthorized } from "./events";
+import { emitProjectLost, emitUnauthorized } from "./events";
+import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
@@ -129,7 +145,43 @@ export function isYandexUrl(u: string): boolean {
   }
 }
 
+/** Адрес согласия Google: только https и accounts.google.com, как Яндекс выше: ответ сервера не должен уводить на чужой сайт. */
+export function isGoogleUrl(u: string): boolean {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && x.hostname === "accounts.google.com";
+  } catch {
+    return false;
+  }
+}
+
 /** Приводит ответ /api/me к типу Me: принимает форму PR 82 (роли сверху) и PR 77 (роли внутри user и client). */
+export function normalizeProject(raw: unknown): Project | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || r.id === "" || typeof r.name !== "string") return null;
+  return {
+    id: r.id,
+    name: r.name,
+    slug: str(r.slug),
+    role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
+    site_url: strOrNull(r.site_url),
+    current: r.current === true,
+  };
+}
+
+function projectOrFail(raw: unknown): Project {
+  const p = normalizeProject(raw);
+  if (!p) throw new ApiRequestError("bad_response", 502);
+  return p;
+}
+
+export function normalizeProjectList(raw: unknown): ProjectList {
+  const r = asObj(raw);
+  const list = (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null);
+  return { projects: list, current: str(r.current), limit: typeof r.limit === "number" && r.limit > 0 ? Math.floor(r.limit) : 10 };
+}
+
 export function normalizeMe(raw: unknown): Me {
   const r = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   // Нет клиента: пространство не создано, выдумывать пустого клиента нельзя.
@@ -147,17 +199,67 @@ export function normalizeMe(raw: unknown): Me {
   return {
     user: user as Me["user"],
     client: client as Me["client"],
+    // Нет списка (старый сервер) или режим «поддержка»: один проект, переключатель не показывается.
+    projects: (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null),
     platform_role: (r.platform_role ?? userRole ?? "client") as Me["platform_role"],
     // Нет данных о роли = не владелец: лишних кнопок не показываем, решает все равно сервер.
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
+    // Только явное true: нет поля или иное значение = кнопку Google не показываем.
+    google_available: r.google_available === true,
+    // Нет поля или не список: оставляем undefined, экран считает «предлагаются оба» (старый сервер). Незнакомые названия отбрасываем.
+    google_offered: Array.isArray(r.google_offered) ? r.google_offered.filter((x: unknown): x is GoogleService => x === "gsc" || x === "ga4") : undefined,
+    // Нет объекта: undefined (это «нет данных», а не «ничего не выдано»). Поле есть: только явное true считаем правом.
+    google_capabilities: normalizeGoogleCapabilities(r.google_capabilities),
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
     admin_mfa: r.admin_mfa === "off" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
+}
+
+function normalizeGoogleCapabilities(raw: unknown): GoogleCapabilities | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  return { gsc_read: r.gsc_read === true, ga4_read: r.ga4_read === true, gsc_write: r.gsc_write === true, site_verify: r.site_verify === true, ga4_edit: r.ga4_edit === true };
+}
+
+/** Один сервис в ответе Google: неизвестный статус или не список = сбой ответа (код bad_response), а не «нет данных». */
+function normalizeGoogleSource<T>(raw: unknown, item: (x: unknown) => T | null): GoogleSource<T> {
+  const r: Record<string, unknown> = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (r.status === "not_granted") return { status: "not_granted", items: [] };
+  if (r.status === "not_offered") return { status: "not_offered", items: [] };
+  if (r.status === "error") return { status: "error", error: typeof r.error === "string" && r.error !== "" ? r.error : "unavailable", items: [] };
+  if ((r.status === "ok" || r.status === "none") && Array.isArray(r.items)) {
+    const items = r.items.map(item).filter((x): x is T => x !== null);
+    // Пришли записи, но ни одну не разобрали: это сбой ответа, а не «ничего нет».
+    if (items.length === 0 && r.items.length > 0) return { status: "error", error: "bad_response", items: [] };
+    return items.length > 0 ? { status: "ok", items } : { status: "none", items: [] };
+  }
+  return { status: "error", error: "bad_response", items: [] };
+}
+const optBool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+function gscSite(raw: unknown): GscSite | null {
+  const r = asObj(raw);
+  if (typeof r.site_url !== "string" || r.site_url === "") return null;
+  return { site_url: r.site_url, permission: strOrNull(r.permission), verified: r.verified === true, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+}
+function ga4Property(raw: unknown): Ga4Property | null {
+  const r = asObj(raw);
+  // Номер ресурса GA4 в JSON бывает и числом.
+  const pid = typeof r.property_id === "number" && Number.isSafeInteger(r.property_id) ? String(r.property_id) : r.property_id;
+  if (typeof pid !== "string" || pid === "") return null;
+  const streams = Array.isArray(r.streams)
+    ? r.streams.map((x) => asObj(x)).map((x) => ({ measurement_id: strOrNull(x.measurement_id), uri: typeof x.uri === "string" ? x.uri : "" }))
+    : null;
+  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+}
+/** POST /api/connections/google/discover к типу экрана: каждый сервис отвечает отдельно, сбой одного не прячет другой. */
+export function normalizeGoogleDiscover(raw: unknown): GoogleDiscoverResponse {
+  const r = asObj(raw);
+  return { search_console: normalizeGoogleSource(r.search_console, gscSite), analytics: normalizeGoogleSource(r.analytics, ga4Property) };
 }
 
 export function normalizeTotpState(raw: unknown): TotpState {
@@ -273,6 +375,7 @@ export function normalizeBriefPublic(raw: unknown): BriefPublic {
     exported_at: strOrNull(r.exported_at),
     deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
     schema_version: typeof r.schema_version === "number" ? r.schema_version : null,
+    path: typeof r.path === "string" && /^content\/[a-z0-9][a-z0-9-]*\/brief-public\.md$/.test(r.path) ? r.path : null,
   };
 }
 
@@ -513,11 +616,14 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
     total: countOr0(r.total),
     with_site: countOr0(r.with_site),
     yandex_connected: countOr0(r.yandex_connected),
+    can_rename_slug: r.can_rename_slug === true,
     items: r.items.map((x): AdminClient => {
       const o = asObj(x);
       return {
         id: reqId(o.id),
         name: str(o.name),
+        slug: str(o.slug),
+        slug_locked: strOrNull(o.slug_locked),
         site_url: strOrNull(o.site_url),
         created_at: str(o.created_at),
         last_login_at: strOrNull(o.last_login_at),
@@ -826,6 +932,49 @@ export function normalizeSiteHealth(raw: unknown): SiteHealth {
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
 }
 
+const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back", "rejected", "expired"];
+
+/** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
+export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
+  const o = asObj(raw);
+  return {
+    id: str(o.id),
+    publication_id: str(o.publication_id),
+    post_url: str(o.post_url),
+    field: o.field === "excerpt" ? ("excerpt" as SiteEditField) : "title",
+    before: str(o.before),
+    after: str(o.after),
+    basis: str(o.basis),
+    status: SITE_EDIT_STATUSES.includes(o.status as SiteEditStatus) ? (o.status as SiteEditStatus) : "unknown",
+    status_text: str(o.status_text),
+    error: strOrNull(o.error),
+    before_sha: str(o.before_sha),
+    created_at: strOrNull(o.created_at),
+    expires_at: strOrNull(o.expires_at),
+    verified_at: strOrNull(o.verified_at),
+    can_approve: o.can_approve === true,
+    can_reject: o.can_reject === true,
+    can_rollback: o.can_rollback === true,
+    can_check: o.can_check === true,
+  };
+}
+
+export function normalizeSiteEdit(raw: unknown): SiteEditState {
+  const r = asObj(raw);
+  const lim = r.limits && typeof r.limits === "object" && !Array.isArray(r.limits) ? (r.limits as Record<string, unknown>) : {};
+  const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+  return {
+    available: r.available === true,
+    reason: strOrNull(r.reason),
+    enabled: r.enabled === true,
+    note: str(r.note),
+    limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
+    posts: list(r.posts).map((o) => ({ publication_id: str(o.publication_id), post_id: count(o.post_id), url: str(o.url), article_title: str(o.article_title) })),
+    edits: list(r.edits).map(normalizeSiteEditItem),
+    journal: list(r.journal).map((o) => ({ at: strOrNull(o.at), edit_id: strOrNull(o.edit_id), actor: str(o.actor), action: str(o.action), outcome: str(o.outcome) })),
+  };
+}
+
 const PLAN_PRIORITIES: PlanPriority[] = ["high", "medium", "low"];
 const PLAN_ROLES: PlanRole[] = ["client", "developer", "hosting"];
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -935,11 +1084,16 @@ export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean } = {}): Promise<T | null> {
     let res: Response;
+    const project = activeProject();
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
         credentials: "include",
-        headers: body === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(project && !path.startsWith("/auth/") ? { [PROJECT_HEADER]: project } : {}),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
@@ -951,12 +1105,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
+        if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
       } catch {
         /* тело не JSON: остается код по статусу */
+      }
+      if (res.status === 404 && code === "project_not_found" && project) {
+        // проект вкладки больше не доступен человеку: забываем его, кабинет перечитает /api/me и покажет доступный
+        if (activeProject() === project) setActiveProject(null);
+        emitProjectLost();
       }
       throw new ApiRequestError(code, res.status, data);
     }
@@ -968,11 +1128,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
   async function raw(method: string, path: string, file?: Blob): Promise<Response> {
     let res: Response;
+    const project = activeProject();
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
         credentials: "include",
-        headers: file === undefined ? { Accept: "application/json, text/csv" } : { Accept: "application/json", "Content-Type": "text/csv" },
+        headers: {
+          ...(file === undefined ? { Accept: "application/json, text/csv" } : { Accept: "application/json", "Content-Type": "text/csv" }),
+          ...(project ? { [PROJECT_HEADER]: project } : {}),
+        },
         body: file,
       });
     } catch {
@@ -1025,6 +1189,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
       return raw ? normalizeMe(raw) : null;
     },
+    listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
+    createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
+    selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
+    renameProject: async (id: string, name: string) => projectOrFail(await must<unknown>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name })),
     logout: async () => {
       await call("POST", "/auth/logout");
     },
@@ -1053,12 +1221,34 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return r.url;
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
+    startGoogleConnect: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start");
+      if (typeof r.url !== "string" || !isGoogleUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
+    },
+    discoverGoogle: async () => normalizeGoogleDiscover(await must<unknown>("POST", "/api/connections/google/discover")),
+    saveGoogleSite: (input: GoogleSiteInput) => must<Site>("PUT", "/api/site/google", input),
+    revokeGoogle: async () => {
+      // Нет явного true = Google отзыв не подтвердил: клиенту советуем проверить доступы, а не говорим «отозвано».
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/google"));
+      return { google_revoked: r.google_revoked === true };
+    },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
+    getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),
+    setSiteEditEnabled: async (enabled: boolean) =>
+      normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled })),
+    proposeSiteEdit: async (input: SiteEditProposal) =>
+      normalizeSiteEditItem(await must<unknown>("POST", "/api/site/edit/proposals", { publication_id: input.publication_id, field: input.field, value: input.value })),
+    approveSiteEdit: async (id: string, beforeSha: string) =>
+      normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/approve`, { before_sha: beforeSha })),
+    rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
+    rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
+    checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -1096,7 +1286,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditPdf: async (id: string) => {
       let res: Response;
       try {
-        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, { credentials: "include" });
+        const project = activeProject();
+        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
+          credentials: "include",
+          headers: project ? { [PROJECT_HEADER]: project } : {},
+        });
       } catch {
         throw new ApiRequestError("network", 0);
       }
@@ -1166,6 +1360,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });
+    },
+    renameClientSlug: async (clientId: string, slug: string) => {
+      const r = asObj(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/slug`, { slug }));
+      return { slug: str(r.slug), previous: str(r.previous) };
     },
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);

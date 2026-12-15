@@ -1,0 +1,55 @@
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import type { Api, Me } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import Home from "./Home";
+
+const me: Me = {
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c1", name: "ВентПром", slug: "v" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
+  site: { url: "https://ventprom.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null },
+};
+function Ready() {
+  const { state } = useSession();
+  return state.status === "ready" ? <Home /> : null;
+}
+async function show() {
+  const api = {
+    me: vi.fn().mockResolvedValue(me),
+    getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
+    listArticles: vi.fn().mockResolvedValue([]),
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Ready />
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  await screen.findByRole("heading", { name: /Здравствуйте/ });
+}
+
+describe("обзор и пропущенные подключения (Issue #437)", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it("пропущенные Метрика и Вебмастер названы в подзаголовке и не считаются «осталось»", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["metrika","webmaster"]');
+    await show();
+    expect(screen.getByText(/Пропущено: 2, подключить можно позже/)).toBeTruthy();
+    expect(screen.queryByText(/Осталось шагов до запуска/)).toBeNull();
+    expect(screen.getAllByText("Пропущено").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("без пометок про пропуск ничего не сказано", async () => {
+    await show();
+    expect(screen.queryByText(/Пропущено: /)).toBeNull();
+  });
+});

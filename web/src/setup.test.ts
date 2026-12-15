@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Me } from "./api/types";
+import type { Connection, Me } from "./api/types";
+import { GA4_SCOPE, GSC_SCOPE } from "./google";
 import { computeSteps, needsYandexHint } from "./setup";
 
 const base: Me = {
@@ -58,5 +59,109 @@ describe("шаги запуска", () => {
     expect(needsYandexHint(emailUser)).toBe(true);
     expect(needsYandexHint(base)).toBe(false);
     expect(needsYandexHint({ ...emailUser, connections: base.connections })).toBe(false);
+  });
+});
+
+describe("шаги запуска: Google и «по желанию»", () => {
+  const site = { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: "h", gsc_site_url: null, ga4_property_id: null };
+  const g = (c: Partial<Connection> = {}): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null, ...c });
+  const ids = (me: Me) => computeSteps(me, { briefFilled: false }).map((s) => s.id);
+
+  it("Метрика, Вебмастер, Search Console и GA4 помечены «по желанию», вход, сайт, доступ и бриф нет", () => {
+    const steps = computeSteps({ ...base, google_available: true }, { briefFilled: false });
+    expect(steps.filter((s) => s.optional).map((s) => s.id)).toEqual(["metrika", "webmaster", "search_console", "ga4"]);
+    expect(steps.filter((s) => !s.optional).map((s) => s.id)).toEqual(["login", "site", "access", "brief"]);
+  });
+  it("Google не настроен и не подключен: шагов Google нет", () => {
+    expect(ids(base)).not.toContain("search_console");
+    expect(ids({ ...base, google_available: false })).not.toContain("ga4");
+  });
+  it("Google настроен: шаги рядом с Вебмастером", () => {
+    expect(ids({ ...base, google_available: true }).slice(2, 6)).toEqual(["metrika", "webmaster", "search_console", "ga4"]);
+    expect(get({ ...base, google_available: true }, "search_console").state).toBe("todo");
+  });
+  it("Google подключен, сайт и ресурс выбраны раздельно: каждый шаг сам по себе", () => {
+    const me: Me = { ...base, google_available: true, connections: [g()], site: { ...site, gsc_site_url: "sc-domain:a.ru" } };
+    expect(get(me, "search_console").state).toBe("done");
+    expect(get(me, "search_console").note).toBe("Сайт a.ru");
+    expect(get(me, "ga4").state).toBe("todo");
+    const both: Me = { ...me, site: { ...site, ga4_property_id: "123" } };
+    expect(get(both, "ga4").state).toBe("done");
+    expect(get(both, "search_console").state).toBe("todo");
+  });
+  it("выдано одно право: второй шаг честно говорит, что доступа нет", () => {
+    const me: Me = { ...base, google_available: true, connections: [g({ scopes: [GSC_SCOPE] })], site };
+    expect(get(me, "ga4").state).toBe("todo");
+    expect(get(me, "ga4").note).toContain("не выдан");
+    expect(get(me, "search_console").note).not.toContain("не выдан");
+  });
+  it("сервер предлагает только Search Console: шаг GA4 «пока недоступно», без «не выдан» и без «отметьте это право»", () => {
+    const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })], site };
+    const ga4 = get(me, "ga4");
+    expect(ga4.state).toBe("not_offered");
+    expect(ga4.note).toContain("Пока подключаем только Search Console");
+    expect(ga4.note).not.toMatch(/не выдан|отметьте|заново/);
+    expect(get(me, "search_console").state).toBe("todo");
+    // до подключения и при отсутствии прав то же: GA4 не предлагается
+    expect(get({ ...base, google_available: true, google_offered: ["gsc"], site }, "ga4").state).toBe("not_offered");
+    // не предлагается, но право уже выдано раньше: шаг работает как обычно
+    expect(get({ ...me, connections: [g()] }, "ga4").state).toBe("todo");
+    // нет поля: старый сервер, прежнее поведение
+    expect(get({ ...me, google_offered: undefined }, "ga4").state).toBe("todo");
+  });
+  it("не предлагается, но выдан раньше: шаг GA4 работает как обычно, а при «нужно действие» GA4 без права не требует действия", () => {
+    const kept: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g()], site };
+    expect(get(kept, "ga4").state).toBe("todo");
+    expect(get(kept, "ga4").note).toBe("Выберите в мастере подключения");
+    const withGa4 = { ...kept, site: { ...site, ga4_property_id: "7" } };
+    expect(get(withGa4, "ga4").state).toBe("done");
+    // «нужно действие» при gsc: выдан только Search Console, GA4 не предлагается и не выдан, действия по нему нет
+    const act: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] })], site };
+    expect(get(act, "search_console").state).toBe("attention");
+    expect(get(act, "ga4").state).toBe("not_offered");
+    expect(get(act, "ga4").note).not.toContain("Нужно действие");
+    // при «нужно действие» с выданным GA4 действие нужно по обоим
+    expect(get({ ...act, connections: [g({ status: "action_required", reason: "refresh_rejected" })] }, "ga4").state).toBe("attention");
+  });
+  it("«нужно действие» у Google не зависит от Яндекса и наоборот", () => {
+    const me: Me = { ...base, google_available: true, connections: [base.connections[0], g({ status: "action_required", reason: "refresh_rejected" })], site };
+    expect(get(me, "search_console").state).toBe("attention");
+    expect(get(me, "metrika").state).toBe("done");
+    const yaBad: Me = { ...me, connections: [{ provider: "yandex", status: "action_required", scopes: [], updated_at: null }, g()] };
+    expect(get(yaBad, "metrika").state).toBe("attention");
+    expect(get(yaBad, "search_console").state).toBe("todo");
+  });
+  it("отключенный Google: шаг «не сделано», не «нужно действие»", () => {
+    const me: Me = { ...base, google_available: true, connections: [g({ status: "revoked", scopes: [] })], site };
+    expect(get(me, "ga4").state).toBe("todo");
+  });
+  it("права не пришли списком: нет данных, а не «не выдано»", () => {
+    const me: Me = { ...base, google_available: true, connections: [g({ scopes: [] })], site };
+    expect(get(me, "ga4").state).toBe("unknown");
+  });
+});
+
+describe("шаги запуска: пропущенное клиентом (Issue #437)", () => {
+  const skipped = new Set(["metrika", "webmaster"]);
+  const steps = (me: Me, briefFilled: boolean | null = false) => computeSteps(me, { briefFilled, skipped });
+  it("пропущенное не «не сделано», а «пропущено, можно подключить позже»", () => {
+    const m = steps(base).find((s) => s.id === "metrika")!;
+    expect(m.state).toBe("skipped");
+    expect(m.note).toMatch(/можно подключить позже/);
+    expect(steps(base).filter((s) => s.state === "todo").map((s) => s.id)).toEqual(["site", "brief"]);
+  });
+  it("порядок любой: бриф и сайт не зависят от подключений и не блокируются пропуском", () => {
+    const all = steps(base, false);
+    expect(all.find((s) => s.id === "brief")!.state).toBe("todo");
+    expect(all.find((s) => s.id === "site")!.state).toBe("todo");
+  });
+  it("подключенное остается подключенным, проблемное не прячется за пропуском", () => {
+    const connected = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, metrika_counter_id: "1", webmaster_host_id: null } };
+    expect(steps(connected).find((s) => s.id === "metrika")!.state).toBe("done");
+    const bad = { ...base, connections: [{ provider: "yandex" as const, status: "action_required" as const, scopes: [], updated_at: null }] };
+    expect(steps(bad).find((s) => s.id === "metrika")!.state).toBe("attention");
+  });
+  it("без пометок поведение прежнее", () => {
+    expect(computeSteps(base, { briefFilled: false }).find((s) => s.id === "metrika")!.state).toBe("todo");
   });
 });

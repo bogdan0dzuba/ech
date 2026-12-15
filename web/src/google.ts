@@ -1,0 +1,184 @@
+import type { Connection, Me } from "./api/types";
+
+/** Права на чтение, которые запрашивает сервер (app/echo_api/google_oauth.py). В Connection.scopes приходят полными адресами. */
+export const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
+export const GA4_SCOPE = "https://www.googleapis.com/auth/analytics.readonly";
+
+export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
+
+export function google(me: Me): Connection | undefined {
+  return me.connections.find((c) => c.provider === "google");
+}
+
+/** Подключение еще что-то значит для клиента: работает, просит действия или сломано. Отозванное и отсутствующее нет. */
+export function googleActive(c: Connection | undefined): boolean {
+  return c?.status === "connected" || c?.status === "action_required" || c?.status === "error";
+}
+
+/**
+ * Экран Google показываем, только если сервер его настроил или у клиента уже есть подключение (его надо видеть и уметь отключить).
+ * Иначе ни кнопки, ни «скоро».
+ */
+export function googleVisible(me: Me): boolean {
+  return me.google_available === true || googleActive(google(me));
+}
+
+/** Какие сервисы Google сервер предлагает сейчас (настройка ECHO_GOOGLE_SCOPES). */
+export interface GoogleOffers {
+  gsc: boolean;
+  ga4: boolean;
+}
+export const OFFERS_BOTH: GoogleOffers = { gsc: true, ga4: true };
+
+/**
+ * Что сервер предлагает. Нет поля (старый сервер) или пустой список (Google выключен или настройка недопустима): ничего не утверждаем и считаем,
+ * что предлагаются оба сервиса, чтобы не написать клиенту «этого сервиса нет» без данных.
+ */
+export function googleOffers(me: Pick<Me, "google_offered">): GoogleOffers {
+  const o = me.google_offered;
+  if (!o || o.length === 0) return OFFERS_BOTH;
+  return { gsc: o.includes("gsc"), ga4: o.includes("ga4") };
+}
+
+/**
+ * Что считать доступным в текстах экрана: предлагаемое сейчас плюс уже выданное (решение 103, п. 2: клиент, раньше выдавший GA4,
+ * после переключения сервера на `gsc` продолжает работать, GA4 читается до переподключения). «Не подключаем» говорим только про сервис,
+ * который не предлагается И право на который не выдано.
+ */
+export function googleAvailable(me: Pick<Me, "google_offered" | "connections">): GoogleOffers {
+  const offers = googleOffers(me);
+  const g = me.connections.find((c) => c.provider === "google");
+  if (g?.status !== "connected" && g?.status !== "action_required") return offers;
+  const grants = googleGrants(g);
+  return { gsc: offers.gsc || grants.gsc === true, ga4: offers.ga4 || grants.ga4 === true };
+}
+
+/** Сервис, который сервер сейчас не предлагает: не ошибка и не «нет данных», переподключаться ради него незачем. */
+export function googleNotOfferedText(service: "gsc" | "ga4"): string {
+  return service === "ga4"
+    ? "Пока подключаем только Search Console, GA4 появится позже."
+    : "Пока подключаем только GA4, Search Console появится позже.";
+}
+
+/** Какие права на чтение выданы. null: список прав не пришел, это «нет данных», а не «не выдано». */
+export function googleGrants(c: Connection | undefined): { gsc: boolean | null; ga4: boolean | null } {
+  if (!c || c.scopes.length === 0) return { gsc: null, ga4: null };
+  return { gsc: c.scopes.includes(GSC_SCOPE), ga4: c.scopes.includes(GA4_SCOPE) };
+}
+
+/**
+ * Рабочее подключение, где выдано только одно право из двух: честно говорим, какой сервис не подключен.
+ * Совет «подключите заново» только когда недостающий сервис предлагается: если сервер его не предлагает, совета нет.
+ */
+export function googlePartialText(c: Connection | undefined, offers: GoogleOffers = OFFERS_BOTH): string | null {
+  if (c?.status !== "connected") return null;
+  const { gsc, ga4 } = googleGrants(c);
+  const again = offers.gsc && offers.ga4 ? "отметьте оба права" : "отметьте это право";
+  if (gsc === true && ga4 === false) return offers.ga4 ? `Выдан доступ только к Search Console. GA4 не подключен. Чтобы добавить его, подключите Google заново и ${again}.` : null;
+  if (gsc === false && ga4 === true) return offers.gsc ? `Выдан доступ только к GA4. Search Console не подключен. Чтобы добавить его, подключите Google заново и ${again}.` : null;
+  return null;
+}
+
+/** Причина «нужно действие». Если сервер предлагает один сервис, называем только его и не просим «отметить оба права». */
+export function googleReasonText(reason: string | null | undefined, offers: GoogleOffers = OFFERS_BOTH, advice = true): string {
+  const text = reasonBase(reason, offers);
+  return advice ? `${text.cause} ${text.advice}` : text.cause;
+}
+
+function reasonBase(reason: string | null | undefined, offers: GoogleOffers): { cause: string; advice: string } {
+  const only = offers.gsc && !offers.ga4 ? "gsc" : offers.ga4 && !offers.gsc ? "ga4" : null;
+  const name = only === "gsc" ? "Search Console" : "GA4";
+  switch (reason) {
+    case "scopes_missing":
+      return only
+        ? { cause: `Google не выдал право на чтение ${name} (или вы сняли его в аккаунте Google).`, advice: "Подключите заново и отметьте его." }
+        : { cause: "Google не выдал права на чтение Search Console и GA4 (или вы сняли их в аккаунте Google).", advice: "Подключите заново и отметьте хотя бы одно из двух." };
+    case "refresh_rejected":
+      return { cause: "Доступ к Google перестал работать: его отозвали в аккаунте Google или истек срок.", advice: "Подключите заново." };
+    case "no_refresh_token":
+      return { cause: "Google выдал доступ без постоянного разрешения, он перестанет работать в течение часа.", advice: "Подключите заново и подтвердите доступ целиком." };
+    case "api_rejected":
+      return only
+        ? { cause: `${name} не принимает доступ.`, advice: `Подключите заново тем аккаунтом Google, где ваш ${only === "gsc" ? "сайт" : "ресурс"}.` }
+        : { cause: "Search Console или GA4 не принимают доступ.", advice: "Подключите заново тем аккаунтом Google, где ваш сайт и ресурс." };
+    default:
+      return { cause: "Доступ к Google перестал работать.", advice: "Подключите заново." };
+  }
+}
+
+/** Плашка «нужно действие» для Google: отдельно от Яндекса, свои причины. Подключить заново может только владелец и только пока приложение Google настроено. */
+export function googleReconnectNotice(me: Me): { text: string; canReconnect: boolean } | null {
+  const g = google(me);
+  if (g?.status !== "action_required") return null;
+  const owner = me.membership_role === "owner";
+  const available = me.google_available === true;
+  // Приложение Google на сервере выключено: «подключите заново» не пишем, иначе рядом «заново подключить нельзя».
+  const text = googleReasonText(g.reason, googleAvailable(me), available);
+  if (owner && !available) return { text: `${text} Сейчас подключение Google недоступно: заново подключить нельзя. Отключить Google можно в настройках.`, canReconnect: false };
+  return { text: owner ? text : `${text} Подключить заново может владелец проекта.`, canReconnect: owner && available };
+}
+
+/** Что сказать клиенту, вернувшемуся из Google на /?connected=google. Решает состояние подключения на сервере, а не сам возврат. */
+export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
+  const g = google(me);
+  if (!g || g.status === "revoked" || g.status === "not_connected") return { ok: false, text: "Нет данных о подключении Google. Откройте настройки и проверьте его состояние." };
+  const offers = googleAvailable(me);
+  if (g.status !== "connected") return { ok: false, text: googleReasonText(g.reason, offers) };
+  const part = googlePartialText(g, offers);
+  if (part) return { ok: true, text: `Google подключен частично. ${part} Сайт и ресурс можно выбрать в мастере подключения.` };
+  const what = offers.gsc && offers.ga4 ? "сайт Search Console и ресурс GA4" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
+  return { ok: true, text: `Google подключен. Теперь выберите ${what} в мастере подключения.` };
+}
+
+/** Возврат с подключения Google: ?connect_error=<код>&provider=google. Незнакомый код показываем как есть. */
+const CONNECT_ERRORS: Record<string, string> = {
+  denied: "Вы не дали доступ в Google. Это необязательно: работа идет и без него.",
+  scopes_missing: "Google не выдал ни одного права на чтение: нужен хотя бы Search Console или GA4. Подключите еще раз и отметьте нужные права.",
+  session_expired: "Время подключения вышло. Начните еще раз.",
+  storage: "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже.",
+  oauth_failed: "Подключение к Google не удалось. Повторите позже.",
+};
+export function googleConnectErrorText(code: string | null, offers: GoogleOffers = OFFERS_BOTH): string | null {
+  if (!code) return null;
+  if (code === "scopes_missing" && !(offers.gsc && offers.ga4)) {
+    return `Google не выдал право на чтение ${offers.gsc ? "Search Console" : "GA4"}. Подключите еще раз и отметьте его.`;
+  }
+  return CONNECT_ERRORS[code] ?? `Не удалось подключить Google (код: ${code.slice(0, 40)}).`;
+}
+
+/** Код сбоя одного сервиса в ответе discover. app_unavailable это сбой нашего приложения Google: клиента переподключать не просим. */
+export function googleSourceErrorText(code: string): string {
+  switch (code) {
+    case "token_rejected":
+      return "Google отклонил доступ. Подключите Google заново в настройках.";
+    case "scope_missing":
+      return "Для этого сервиса не хватает права. Подключите Google заново и отметьте его.";
+    case "app_unavailable":
+      return "Приложение Echo AI в Google сейчас недоступно. Это сбой на нашей стороне, подключать заново не нужно: повторите позже или напишите нам.";
+    case "forbidden":
+      return "Google не разрешил читать этот сервис с текущим доступом.";
+    case "rate_limited":
+      return "Google просит подождать: слишком много запросов. Повторите через несколько минут.";
+    case "unavailable":
+      return "Google не ответил. Повторите поиск через минуту.";
+    default:
+      return `Не удалось получить данные (код: ${code.slice(0, 40)}).`;
+  }
+}
+
+/** Что подключение Google делает сегодня: честно, без обещаний про отчеты. */
+export const GOOGLE_NOW = "Сейчас кабинет сохраняет доступ и ваш выбор сайта и ресурса. Показатели Search Console и GA4 в кабинете пока не выводятся.";
+
+/** Итог отключения. false: у нас токены стерты, но Google отзыв не подтвердил. */
+export const GOOGLE_REVOKE_OK = "Google отключен: токены стерты у нас, доступ отозван у Google.";
+export const GOOGLE_REVOKE_UNCONFIRMED =
+  "Токены стерты у нас, но Google не подтвердил отзыв доступа. Проверьте доступы в аккаунте Google и, если Echo AI там остался, уберите его вручную.";
+
+/** Подсказка при отказе слияния аккаунтов (merge_needs_support): подключенный Google мешает слиянию. */
+export const GOOGLE_MERGE_HINT = "Если в одном из аккаунтов подключен Google, сначала отключите его: Настройки, раздел Google.";
+
+/** Как показать сайт Search Console: свойство домена и адрес-префикс называем по-разному, технический вид оставляем в подписи. */
+export function gscLabel(siteUrl: string): { title: string; kind: string } {
+  if (siteUrl.startsWith("sc-domain:")) return { title: siteUrl.slice("sc-domain:".length), kind: "Свойство домена: все поддомены и адреса" };
+  return { title: siteUrl.replace(/^https?:\/\//, ""), kind: "Свойство с адресом" };
+}

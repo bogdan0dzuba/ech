@@ -2,6 +2,10 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
+// Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
+//   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
+//   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
+//   gsc (сервер предлагает только Search Console, как при ECHO_GOOGLE_SCOPES=gsc: google_offered ["gsc"], GA4 в discover not_offered).
 // Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
 // Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
 // Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
@@ -11,6 +15,7 @@
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import { createLedgerMock } from "./mockLedger";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
   type ClientPayment,
@@ -54,6 +59,11 @@ import {
   BRIEF_RECIPIENTS,
   type Connection,
   type DiscoverResponse,
+  type Ga4Property,
+  type GoogleCapabilities,
+  type GoogleDiscoverResponse,
+  type GoogleSiteInput,
+  type GscSite,
   type Me,
   type NotifyBot,
   type NotifyChat,
@@ -66,6 +76,9 @@ import {
   type Site,
   type SiteHealth,
   type OptimizationPlan,
+  type SiteEditItem,
+  type SiteEditProposal,
+  type SiteEditState,
   type SitePlanState,
   type SiteInput,
   type SiteProbe,
@@ -84,6 +97,7 @@ import {
   type AuditLeadPage,
   type AuditPage,
   type AuditQuery,
+  type AdminClient,
   type AdminClientList,
   type PublishingState,
   type TotpSetup,
@@ -112,10 +126,46 @@ const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, use
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
 
+/** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
+const DEMO_POSTS = [
+  { publication_id: "pub-1", post_id: 10, url: "https://echo-ai.tech/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
+];
+let editEnabled = false;
+let editItems: SiteEditItem[] = [];
+let editJournal: SiteEditState["journal"] = [];
+const editNote = "Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего согласия на каждую правку.";
+const editView = (): SiteEditState => ({
+  available: true,
+  reason: null,
+  enabled: editEnabled,
+  note: editNote,
+  limits: { per_day: 5, used_today: editItems.filter((e) => e.status === "verified" || e.status === "rolled_back").length, title_max: 200, excerpt_max: 500 },
+  posts: DEMO_POSTS,
+  edits: editItems,
+  journal: editJournal,
+});
+const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
+  editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
+};
+const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
+  const cur = editItems.find((e) => e.id === id);
+  if (!cur) throw new ApiRequestError("not_found", 404);
+  const next = { ...cur, ...patch };
+  editItems = editItems.map((e) => (e.id === id ? next : e));
+  return next;
+};
+
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
+
+/** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
+type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
 
 interface State {
   signedIn: boolean;
+  /** Подключение Google клиента (Issue #333). null = такой строки у клиента нет. */
+  google: Connection | null;
+  googleMode: GoogleMode;
   probe: SiteProbe | null;
   /** План оптимизации сайта (демо): появляется после «Проверить сайт». */
   plan: OptimizationPlan | null;
@@ -142,6 +192,12 @@ interface State {
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
+  /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  extraProjects: { id: string; name: string; site_url: string | null }[];
+  /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
+  currentProject: string;
+  /** Переименованный первый проект. */
+  projectNames?: { c1?: string };
 }
 /** Строка сайта в демо: автоматика (auto) или ручная публикация (manual); textShown закрывает возврат автоматике. */
 interface MockManual { mode: "auto" | "manual"; published: boolean; url: string | null; at: string | null; textShown: boolean }
@@ -254,17 +310,19 @@ const DEMO_RECIPIENTS: BriefExports["recipients"] = [
 ];
 let demoExports: BriefExportItem[] = [];
 function demoExportsView(): BriefExports {
-  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+  return { can_mark: true, schema_version: 2, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
 }
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
+  const chans = (data.channels ?? "").split(/[\s,;]+/).filter((c) => ["tg", "max", "vk", "ok", "dzen"].includes(c));
+  if (chans.length) text += `channels: site, ${["tg", "max", "vk", "ok", "dzen"].filter((c) => chans.includes(c)).join(", ")}\n\n`;
   for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
   let h = 0;
   for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 2, path: "content/demo/brief-public.md" };
 }
 
 function articles(): ArticleDetail[] {
@@ -374,7 +432,7 @@ function metrikaInCode(probe: SiteProbe, site: Site): string | null {
 }
 
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
-function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
+function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"], googleConn: Connection | null = null): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
   const src = (key: string, title: string, origin: string, status: SiteHealth["sources"][number]["status"], over: Partial<SiteHealth["sources"][number]> = {}) => ({
     key, title, origin, status, reason: null, note: null, observed_at: null, period: null, items: [], ...over,
@@ -393,6 +451,8 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
         miss("indexing", "Индексация статей", "Яндекс Вебмастер"),
         miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),
         miss("goals", "Цели и визиты", "Яндекс Метрика"),
+        miss("google_search", "Показы и клики в Google", "Google Search Console"),
+        miss("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4"),
         miss("speed", "Скорость главной страницы", "Google PageSpeed Insights"),
       ],
     };
@@ -402,6 +462,14 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
   // как у сервера: доступ отозван, числа Яндекса не показываются (ни Вебмастер, ни Метрика), скорость от Яндекса не зависит
   const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
+  // Google как у сервера (site_health._google_gate): отдельные источники, нет подключения, права или выбора это «нет данных»
+  const googleSrc = (key: string, title: string, origin: string, scope: string, selected: string | null | undefined, notSelected: string, items: ReturnType<typeof item>[]) => {
+    if (!googleConn || googleConn.status === "revoked" || googleConn.status === "not_connected") return src(key, title, origin, "no_data", { reason: "google_not_connected" });
+    if (googleConn.status === "action_required") return src(key, title, origin, "action_required", { reason: `google_${googleConn.reason ?? "unknown"}`, observed_at: googleConn.checked_at ?? null });
+    if (!googleConn.scopes.includes(scope)) return src(key, title, origin, "no_data", { reason: "google_scope_not_granted" });
+    if (!selected) return src(key, title, origin, "no_data", { reason: notSelected });
+    return src(key, title, origin, "ok", { observed_at: "2026-12-14T03:00:00Z", period: { from: "2026-11-16T00:00:00Z", to: "2026-12-11T00:00:00Z" }, items });
+  };
   return {
     generated_at: gen,
     site: site.url,
@@ -448,6 +516,12 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             period,
             items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
           }),
+      googleSrc("google_search", "Показы и клики в Google", "Google Search Console", GSC_SCOPE, site.gsc_site_url, "gsc_not_selected", [
+        item("impressions", "Показы", 2300, "шт."), item("clicks", "Клики", 61, "шт."), item("ctr", "CTR (доля кликов от показов)", 2.65, "%"), item("avg_position", "Средняя позиция по данным Search Console", 14.2),
+      ]),
+      googleSrc("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4", GA4_SCOPE, site.ga4_property_id, "ga4_not_selected", [
+        item("sessions", "Сеансы (визиты) на сайт, все источники", 410, "шт."), item("users", "Пользователи", 352, "шт."),
+      ]),
       src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };
@@ -531,6 +605,8 @@ function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
+    google: null,
+    googleMode: "on",
     probe: null,
     plan: null,
     scenario,
@@ -555,6 +631,8 @@ function initial(scenario: MockScenario): State {
     notifyBot: { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW },
     notifyChats: notifyChatsInitial(scenario),
     notifyPending: null,
+    extraProjects: [],
+    currentProject: "c1",
   };
 }
 
@@ -577,6 +655,60 @@ function discoverFor(s: MockScenario): DiscoverResponse {
     },
     webmaster: { status: "ok", items: hosts },
   };
+}
+
+/** Возможности по выданным правам (как /api/me на сервере): ступень 2 пока всегда false. */
+function googleCapabilities(g: Connection | null): GoogleCapabilities {
+  const live = g !== null && (g.status === "connected" || g.status === "action_required");
+  return { gsc_read: live && g.scopes.includes(GSC_SCOPE), ga4_read: live && g.scopes.includes(GA4_SCOPE), gsc_write: false, site_verify: false, ga4_edit: false };
+}
+
+const googleHost = (u: string) => u.replace(/^sc-domain:/, "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#:].*$/, "").toLowerCase();
+
+/** Демо-ответ Google на сайте клиента: свойство домена, адрес-префикс, неподтвержденный сайт; ресурсы GA4 с потоками и без. */
+function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): GoogleDiscoverResponse {
+  const wanted = site ? googleHost(site.url) : "";
+  const has = (scope: string) => g.scopes.includes(scope);
+  // Сервер предлагает только Search Console: GA4 без выданного права отвечает not_offered (не not_granted и не ошибка), как при ECHO_GOOGLE_SCOPES=gsc.
+  const ga4Off: GoogleDiscoverResponse["analytics"] = { status: "not_offered", items: [] };
+  if (mode === "empty") {
+    return { search_console: has(GSC_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] }, analytics: has(GA4_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] } };
+  }
+  const sc = (url: string, verified: boolean): GscSite => ({
+    site_url: url,
+    permission: verified ? "siteOwner" : "siteUnverifiedUser",
+    verified,
+    suggested: verified && wanted !== "" && (googleHost(url) === wanted || (url.startsWith("sc-domain:") && wanted.endsWith(`.${googleHost(url)}`))),
+    selected: site?.gsc_site_url === url,
+  });
+  const prop = (id: string, name: string, account: string, uri: string | null): Ga4Property => ({
+    property_id: id,
+    name,
+    account,
+    streams: uri === null ? null : uri === "" ? [] : [{ measurement_id: "G-DEMO0001", uri }],
+    suggested: uri ? googleHost(uri) === wanted && wanted !== "" : false,
+    selected: site?.ga4_property_id === id,
+  });
+  const search_console: GoogleDiscoverResponse["search_console"] = !has(GSC_SCOPE)
+    ? { status: "not_granted", items: [] }
+    : { status: "ok", items: [sc("sc-domain:ventprom.example", true), sc("https://old-ventprom.example/", true), sc("https://unverified.example/", false)] };
+  // как сервер (_search/_skipped): not_offered только без права на GA4; выданное раньше читается и при настройке `gsc`
+  const analytics: GoogleDiscoverResponse["analytics"] = mode === "gsc" && !has(GA4_SCOPE)
+    ? ga4Off
+    : !has(GA4_SCOPE)
+    ? { status: "not_granted", items: [] }
+    : mode === "failing"
+      ? { status: "error", error: "unavailable", items: [] }
+      : {
+          status: "ok",
+          items: [
+            prop("123456789", "ВентПром, сайт", "ВентПром", "https://ventprom.example"),
+            prop("987654321", "Старый сайт", "ВентПром", "https://old-ventprom.example"),
+            prop("555000111", "Ресурс без веб-потока", "Другой аккаунт", ""),
+            prop("555000222", "Потоки не читали", "Другой аккаунт", null),
+          ],
+        };
+  return { search_console, analytics };
 }
 
 /** Демо-проба по имени сайта: каждый домен показывает один из случаев мастера. Боевой сервер отвечает такой же формой. */
@@ -625,10 +757,23 @@ function demoFinance() {
   return { clients, payments };
 }
 
+/** ?mock_google=...: режим демо-Google и, для connected, partial и expired, готовое подключение (чтобы экран можно было открыть сразу). */
+function applyMockGoogle(state: State, ask: string | null) {
+  if (ask === null) return;
+  const full = [GSC_SCOPE, GA4_SCOPE];
+  state.googleMode = ask === "0" ? "off" : (GOOGLE_MODES as string[]).includes(ask) ? (ask as GoogleMode) : "on";
+  if (ask === "connected") state.google = { provider: "google", status: "connected", scopes: full, updated_at: NOW, reason: null, checked_at: null };
+  else if (ask === "partial") state.google = null; // подключение появится после «Подключить Google»
+  else if (ask === "expired") state.google = { provider: "google", status: "action_required", scopes: full, updated_at: NOW, reason: "refresh_rejected", checked_at: null };
+  else if (ask === "0" || ask === "1") state.google = null;
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
   let state: State;
+  // Как на сервере (allow_discover): один поиск Google в 15 секунд.
+  let lastGoogleDiscover = 0;
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -648,8 +793,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.notifyBot ??= { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW };
   state.notifyChats ??= notifyChatsInitial(state.scenario);
   state.notifyPending ??= null;
+  state.extraProjects ??= [];
+  state.currentProject ??= "c1";
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
+  state.google ??= null;
+  state.googleMode ??= "on";
+  applyMockGoogle(state, params.get("mock_google"));
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -713,6 +863,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     need();
     if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
   };
+  // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
+  const demoClients: AdminClient[] = [
+    { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
+    { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_locked_own", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
+  ];
   const needSuper = () => {
     need();
     if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
@@ -741,6 +896,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
+  const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 12 * 3600_000).toISOString());
   const keyById = (id: string) => {
     const k = state.aiKeys.find((x) => x.id === id);
     if (!k) throw new ApiRequestError("not_found", 404);
@@ -882,18 +1038,73 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
+      const main = { id: "c1", name: state.projectNames?.c1 ?? "ВентПром", site_url: state.site?.url ?? null };
+      const all = [main, ...state.extraProjects];
+      const now = all.find((p) => p.id === state.currentProject) ?? main;
+      const role = state.scenario === "member" ? "member" : "owner";
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
-        client: { id: "c1", name: "ВентПром", slug: "ventprom" },
+        client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id },
+        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
-        connections: [state.connection],
-        site: state.site,
+        connections: state.google ? [state.connection, state.google] : [state.connection],
+        google_available: state.googleMode !== "off",
+        google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
+        google_capabilities: googleCapabilities(state.google),
+        site: now.id === "c1" ? state.site : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
         admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
       };
+    },
+    async listProjects() {
+      need();
+      await delay(80);
+      const me = (await this.me()) as Me;
+      return { projects: me.projects ?? [], current: me.client.id, limit: 10 };
+    },
+    async createProject(input) {
+      need();
+      await delay(120);
+      const name = input.name.trim();
+      if (!name || name.length > 200) throw new ApiRequestError("bad_name", 422);
+      if (state.extraProjects.length >= 9) throw new ApiRequestError("project_limit", 409);
+      const site_url = input.site_url?.trim() ? "https://" + input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase() : null;
+      const taken = [state.site?.url, ...state.extraProjects.map((p) => p.site_url)];
+      if (site_url && taken.includes(site_url)) throw new ApiRequestError("project_exists", 409);
+      const project = { id: `p${state.extraProjects.length + 2}`, name, site_url };
+      state.extraProjects.push(project);
+      state.currentProject = project.id;
+      save();
+      return { id: project.id, name, slug: project.id, role: "owner" as const, site_url, current: true };
+    },
+    async selectProject(id) {
+      need();
+      await delay(60);
+      const me = (await this.me()) as Me;
+      const found = (me.projects ?? []).find((p) => p.id === id);
+      if (!found) throw new ApiRequestError("project_not_found", 404);
+      state.currentProject = id;
+      save();
+      return { ...found, current: true };
+    },
+    async renameProject(id, name) {
+      need();
+      await delay(80);
+      const clean = name.trim();
+      if (!clean || clean.length > 200) throw new ApiRequestError("bad_name", 422);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (id === "c1") (state.projectNames ??= {}).c1 = clean;
+      else {
+        const p = state.extraProjects.find((x) => x.id === id);
+        if (!p) throw new ApiRequestError("project_not_found", 404);
+        p.name = clean;
+      }
+      save();
+      const me = (await this.me()) as Me;
+      return (me.projects ?? []).find((p) => p.id === id) as NonNullable<Me["projects"]>[number];
     },
     async logout() {
       await delay(80);
@@ -1051,12 +1262,71 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(500);
       return discoverFor(state.scenario);
     },
+    async startGoogleConnect() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (state.googleMode === "off") throw new ApiRequestError("not_configured", 503);
+      await delay(100);
+      // Демо: Google «выдал» права сразу, возврат на кабинет с ?connected=google (или с отказом).
+      if (state.googleMode === "denied") return `${location.origin}/?connect_error=denied&provider=google`;
+      const scopes = state.googleMode === "partial" || state.googleMode === "gsc" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
+      state.google = { provider: "google", status: "connected", scopes, updated_at: NOW, reason: null, checked_at: null };
+      save();
+      return `${location.origin}/?connected=google`;
+    },
+    async discoverGoogle() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.google || state.google.status === "revoked") throw new ApiRequestError("not_connected", 409);
+      if (state.google.status !== "connected") throw new ApiRequestError("reconnect_needed", 409);
+      const now = Date.now();
+      if (lastGoogleDiscover && now - lastGoogleDiscover < 15_000) throw new ApiRequestError("rate_limited", 429);
+      lastGoogleDiscover = now;
+      await delay(500);
+      return googleDiscoverFor(state.google, state.googleMode, state.site);
+    },
+    async saveGoogleSite(input: GoogleSiteInput): Promise<Site> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const site: Site = { ...state.site, gsc_site_url: state.site.gsc_site_url ?? null, ga4_property_id: state.site.ga4_property_id ?? null };
+      if ("gsc_site_url" in input) {
+        const v = input.gsc_site_url || null;
+        if (v !== null) {
+          const h = googleHost(v);
+          const mine = googleHost(site.url);
+          if (!/^(sc-domain:[a-z0-9.-]+|https?:\/\/[^\s]+)$/i.test(v)) throw new ApiRequestError("bad_gsc_site", 422);
+          if (h !== mine && !(v.startsWith("sc-domain:") && mine.endsWith(`.${h}`))) throw new ApiRequestError("host_mismatch", 422);
+        }
+        site.gsc_site_url = v;
+      }
+      if ("ga4_property_id" in input) {
+        const v = input.ga4_property_id || null;
+        if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
+        site.ga4_property_id = v;
+      }
+      state.site = site;
+      save();
+      return site;
+    },
+    async revokeGoogle() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay();
+      const was = state.google !== null && state.google.status !== "revoked";
+      state.google = { provider: "google", status: "revoked", scopes: [], updated_at: NOW, reason: null, checked_at: null };
+      save();
+      return { google_revoked: was && state.googleMode !== "unconfirmed" };
+    },
     async saveSite(input: SiteInput): Promise<Site> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
-      state.site = { ...input };
+      // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
+      const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
+      state.site = { ...input, gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null, ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null };
       save();
       return state.site;
     },
@@ -1078,7 +1348,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteHealth() {
       need();
       await delay(150);
-      return healthFor(state.scenario, state.site, state.probe, state.connection.status);
+      return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
     async getSitePlan(): Promise<SitePlanState> {
       need();
@@ -1094,6 +1364,78 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.plan = demoPlan(state.site.url);
       save();
       return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0 };
+    },
+    async getSiteEdit(): Promise<SiteEditState> {
+      need();
+      await delay(100);
+      return editView();
+    },
+    async setSiteEditEnabled(enabled: boolean): Promise<SiteEditState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(150);
+      editEnabled = enabled;
+      editLog(null, enabled ? "permission_on" : "permission_off");
+      return editView();
+    },
+    async proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!editEnabled) throw new ApiRequestError("permission_off", 409);
+      if (!input.value.trim() || /[<>]/.test(input.value)) throw new ApiRequestError("bad_value", 422);
+      await delay(200);
+      const item: SiteEditItem = {
+        id: `edit-${editItems.length + 1}`,
+        publication_id: input.publication_id,
+        post_url: DEMO_POSTS[0].url,
+        field: input.field,
+        before: input.field === "title" ? "Кухни" : "",
+        after: input.value.trim(),
+        basis: "manual",
+        status: "proposed",
+        status_text: "Ждет вашего согласия",
+        error: null,
+        before_sha: `sha-${editItems.length + 1}`,
+        created_at: NOW,
+        expires_at: "2026-12-11T12:00:00Z",
+        verified_at: null,
+        can_approve: true,
+        can_reject: true,
+        can_rollback: false,
+        can_check: false,
+      };
+      editItems = [item, ...editItems];
+      editLog(item.id, "proposed");
+      return item;
+    },
+    async approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const cur = editItems.find((e) => e.id === id);
+      if (!cur) throw new ApiRequestError("not_found", 404);
+      if (cur.before_sha !== beforeSha) throw new ApiRequestError("preview_changed", 409);
+      await delay(400);
+      editLog(id, "approved");
+      editLog(id, "verify");
+      return setEdit(id, { status: "verified", status_text: "Выполнено и проверено на сайте", verified_at: NOW, can_approve: false, can_reject: false, can_rollback: true });
+    },
+    async rejectSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      editLog(id, "rejected");
+      return setEdit(id, { status: "rejected", status_text: "Отклонено", can_approve: false, can_reject: false });
+    },
+    async rollbackSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(300);
+      editLog(id, "rollback");
+      return setEdit(id, { status: "rolled_back", status_text: "Откат выполнен", can_rollback: false });
+    },
+    async checkSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return setEdit(id, { can_check: false });
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
@@ -1377,7 +1719,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         items: state.admins.map((u) => ({ ...u, sections: [...u.sections] })),
         invites: state.invites.map((i) => ({ ...i })),
         catalog: SECTION_CATALOG.map((x) => ({ ...x })),
-        fresh_until: freshUntil(),
+        fresh_until: teamFreshUntil(),
+        strict_fresh_until: freshUntil(),
       };
     },
     async grantAdmin(raw: string): Promise<AdminGrantResult> {
@@ -1567,6 +1910,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
     },
+    async renameClientSlug(clientId: string, slug: string) {
+      needFresh();
+      await delay(120);
+      const c = demoClients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      if (c.slug_locked) throw new ApiRequestError(c.slug_locked, 409);
+      if (demoClients.some((x) => x.slug === slug)) throw new ApiRequestError("slug_taken", 409);
+      const previous = c.slug;
+      c.slug = slug;
+      return { slug, previous };
+    },
     // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
     async getClientBriefPublic(): Promise<BriefPublic> {
       needSuper();
@@ -1587,7 +1941,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
       const at = new Date().toISOString();
       demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
-      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 2, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
     async getClientBriefExports(): Promise<BriefExports> {
@@ -1610,15 +1964,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);
-      return {
-        total: 2,
-        with_site: 2,
-        yandex_connected: 1,
-        items: [
-          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null },
-          { id: "c1", name: "Echo AI (демо)", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" } },
-        ],
-      };
+      return { total: demoClients.length, with_site: 2, yandex_connected: 1, can_rename_slug: state.scenario === "admin", items: demoClients.map((c) => ({ ...c })) };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
     async listPaymentClients(): Promise<FinClientList> {
@@ -1703,7 +2049,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSignup(): Promise<SignupSettings> {
       needSuper();
       await delay(150);
-      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: freshUntil() };
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil(), strict_fresh_until: freshUntil() };
     },
     async setSignupMode(mode: SignupMode): Promise<SignupSettings> {
       needFresh();
@@ -1711,7 +2057,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (mode !== "closed" && mode !== "allowlist" && mode !== "open") throw new ApiRequestError("invalid_mode", 400);
       state.signup = { ...state.signup, mode, mode_source: "interface" };
       save();
-      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: freshUntil() };
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil(), strict_fresh_until: freshUntil() };
     },
     async addSignupLogin(raw: string): Promise<SignupAllowItem> {
       needFresh();

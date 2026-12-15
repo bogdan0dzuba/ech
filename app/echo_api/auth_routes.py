@@ -174,7 +174,10 @@ def _finish_connect(request, query, nonce, db, settings, gateway) -> Response:
     if found is None:
         return _back_connect(settings, "session_expired")
     user, sess, _ = found
-    membership = svc.client_for_user(db, user)
+    # проект берется из state (его подписал /connections/yandex/start для проекта вкладки), а не «первый клиент»
+    # (решение 107): сначала только членство человека в нем, потом check_state проверяет подпись и совпадение id
+    wanted = _peek_ref(query.get("state", ""))
+    membership = None if wanted is None else svc.client_for_user(db, user, wanted)
     if membership is None or membership[1] != "owner":
         return _back_connect(settings, "oauth_failed")
     client = membership[0]

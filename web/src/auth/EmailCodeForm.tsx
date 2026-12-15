@@ -23,11 +23,13 @@ interface Props {
   maybeSent?: boolean;
   /** Кнопка «Отмена» (в настройках форма закрывается). */
   onCancel?: () => void;
+  /** В кабинете есть Google: при отказе слияния аккаунтов подсказать «сначала отключите Google». */
+  googleHint?: boolean;
   children?: ReactNode;
 }
 
 /** Два шага: адрес почты, затем код из письма. Общая для экрана входа и настроек. */
-export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, maybeSent, onCancel, children }: Props) {
+export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, maybeSent, onCancel, googleHint, children }: Props) {
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -55,7 +57,7 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify,
       setMinutes(Math.max(1, Math.round(r.expires_in / 60)));
       startCountdown(r.resend_after);
     } catch (err) {
-      setError(emailErrorText(err));
+      setError(emailErrorText(err, { googleHint }));
       if (err instanceof ApiRequestError && err.code === "rate_limited" && err.data.retry_after !== undefined) startCountdown(err.data.retry_after);
     } finally {
       setBusy(false);
@@ -70,7 +72,7 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify,
     try {
       await onVerify(code);
     } catch (err) {
-      setError(emailErrorText(err));
+      setError(emailErrorText(err, { googleHint }));
       setCode("");
     } finally {
       setBusy(false);

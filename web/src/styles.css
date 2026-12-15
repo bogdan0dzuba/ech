@@ -227,6 +227,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .list > .list-item:first-child { border-top: 0; }
 .list-item:hover { background: var(--surface-2); }
 .list-item .title { font-weight: 500; }
+@media (max-width: 520px) { .list-item { flex-wrap: wrap; } .list-item > .grow { flex: 1 1 calc(100% - 40px); min-width: 0; } }
 
 /* Drawer */
 .drawer-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 40; }
@@ -278,6 +279,20 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .side-foot { margin-top: auto; display: grid; gap: 8px; }
 
 /* Кнопка аккаунта и всплывающее меню */
+.proj-wrap { position: relative; }
+.proj-btn { width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; position: relative; padding-right: 28px; }
+.proj-btn:hover, .proj-btn:focus-visible { background: var(--surface-2); }
+.proj-caret { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); }
+.pop.proj-pop { bottom: auto; top: calc(100% + 6px); max-height: 70vh; overflow: auto; }
+.proj-item { justify-content: space-between; }
+.proj-item[aria-checked="true"] { background: var(--surface-2); }
+.proj-name { display: grid; gap: 1px; min-width: 0; }
+.proj-name b { font-weight: 600; overflow-wrap: anywhere; }
+.proj-name span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.proj-form { display: grid; gap: 8px; padding: 6px 8px 8px; }
+.proj-form label { display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
+.proj-form input { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--fg); }
+.proj-form .err { font-size: 13px; color: var(--crit, #b3261e); }
 .acct-wrap { position: relative; }
 .acct { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 12px; border: 0; background: none; width: 100%; text-align: left; cursor: pointer; }
 .acct:hover, .acct[aria-expanded="true"], .acct.active { background: var(--hover-2); }
@@ -409,3 +424,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .health-items { display: grid; gap: 10px; margin: 0; }
 .health-item { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; border-top: 1px solid var(--hover); padding-top: 8px; }
 .health-item dd { margin: 0; font-weight: 600; text-align: right; }
+/* Полоса шагов помощника кликабельна (Issue #437). */
+.wiz-step-btn { display: grid; gap: 4px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; min-height: 24px; }
+.wiz-step-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.wiz-steps li.skip::before { background: repeating-linear-gradient(90deg, var(--muted) 0 4px, transparent 4px 8px); }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useApi } from "../api/context";
 import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { registerDraft, takeDraft } from "../auth/returnTo";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime, isReauth } from "./aiKeys";
 import {
@@ -15,6 +16,9 @@ import {
   INVITED_TEXT,
   INVITE_CABINET_URL,
   inviteMailText,
+  isStrictEnable,
+  isStrictMode,
+  isStrictSection,
   isSuperOnly,
   isStale,
   needsReauth,
@@ -22,7 +26,11 @@ import {
   serverAllowlistText,
   SERVER_SOURCE_TEXT,
   SIGNUP_MODES,
+  TEAM_OFF_REAUTH,
+  TEAM_REAUTH_HINT,
+  TEAM_REAUTH_NEAR_TEXT,
   TEAM_REAUTH_TEXT,
+  TEAM_STRICT_NEAR_TEXT,
   teamErrorText,
   toggleSection,
 } from "./team";
@@ -32,8 +40,12 @@ type Load = { status: "loading" } | { status: "error"; error: unknown } | { stat
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
 
 /** Поле логина с кнопкой. Логин только обрезается по краям: нормализует сервер. */
-function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit, hint }: { label: string; button: string; busyLabel: string; busy: boolean; error: string | null; onSubmit: (login: string) => Promise<boolean>; onEdit: () => void; hint?: string }) {
-  const [value, setValue] = useState("");
+function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit, hint, draftKey }: { label: string; button: string; busyLabel: string; busy: boolean; error: string | null; onSubmit: (login: string) => Promise<boolean>; onEdit: () => void; hint?: string; draftKey: string }) {
+  // Введенное не теряется при повторном входе через Яндекс: поле читают перед уходом, подставляют после возврата (решение 112).
+  const [value, setValue] = useState(() => takeDraft(draftKey));
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  useEffect(() => registerDraft(draftKey, () => valueRef.current), [draftKey]);
   const [local, setLocal] = useState<string | null>(null);
   const id = `login-${label.replace(/\s+/g, "-")}`;
   const submit = async (ev: FormEvent) => {
@@ -64,13 +76,17 @@ function LoginForm({ label, button, busyLabel, busy, error, onSubmit, onEdit, hi
           autoComplete="off"
           spellCheck={false}
           maxLength={320}
-          aria-describedby={`${id}-h`}
+          aria-describedby={shown ? `${id}-h ${id}-err` : `${id}-h`}
           aria-invalid={shown ? true : undefined}
         />
         <span id={`${id}-h`} className="hint">
           {hint ?? "Логин Яндекса (с @yandex.ru или без) или любой e-mail."}
         </span>
-        {shown && <span className="error-text">{shown}</span>}
+        {shown && (
+          <span id={`${id}-err`} className="error-text" role="alert">
+            {shown}
+          </span>
+        )}
       </div>
       <div className="row">
         <button type="submit" className="btn admin" disabled={busy}>
@@ -105,6 +121,13 @@ export default function Team() {
   const [busyAllow, setBusyAllow] = useState<string | null>(null);
   const [savingMode, setSavingMode] = useState(false);
   const alive = useRef(true);
+  const reauthRef = useRef<HTMLDivElement>(null);
+  // Плашка повторного входа стоит вверху страницы. Каждый отказ reauth_required (в том числе когда плашка уже стоит
+  // с загрузки страницы) прокручивает к ней, а не оставляет без отклика (приемка PR 482).
+  const [reauthTick, setReauthTick] = useState(0);
+  useEffect(() => {
+    if (reauthTick > 0) reauthRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [reauthTick]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -133,10 +156,15 @@ export default function Team() {
   useEffect(reload, [reload]);
 
   /** Ошибка действия: нужен повторный вход покажет плашку с кнопкой, остальное текстом. Устаревший список перечитываем. */
-  const failure = (e: unknown): string | null => {
+  const failure = (e: unknown, strict = false): string | null => {
     if (isReauth(e)) {
       setReauth(true);
-      return null;
+      setReauthTick((n) => n + 1);
+      // одно сообщение у действия: прежние отказы других форм снимаем
+      setGrantError(null);
+      setAllowError(null);
+      setSectionError(null);
+      return strict ? TEAM_STRICT_NEAR_TEXT : TEAM_REAUTH_NEAR_TEXT;
     }
     if (isStale(e)) void fetchAll().catch(() => {});
     return teamErrorText(e);
@@ -192,7 +220,7 @@ export default function Team() {
       toast(next.disabled ? "Вход отключен, сессии закрыты" : "Вход включен");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e);
+      const text = failure(e, isStrictEnable(catalog, u.sections, u.disabled));
       if (text) setAdminNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setDisablingId(null);
@@ -212,7 +240,7 @@ export default function Team() {
       toast("Приложение сброшено: админ войдет заново и подключит новое");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e);
+      const text = failure(e, true);
       if (text) setAdminNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setDisablingId(null);
@@ -253,7 +281,7 @@ export default function Team() {
       setAdmins((xs) => xs.map((x) => (x.id === saved.id ? { ...x, sections: saved.sections } : x)));
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e);
+      const text = failure(e, isStrictSection(catalog, key, on));
       if (text) setSectionError({ id: u.id, text });
     } finally {
       if (alive.current) setBusySections(null);
@@ -289,7 +317,7 @@ export default function Team() {
       setSignup(s);
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e);
+      const text = failure(e, isStrictMode(mode));
       if (text) setSignupNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setSavingMode(false);
@@ -359,7 +387,11 @@ export default function Team() {
   return (
     <div className="stack-lg">
       {head}
-      {reauth && <TotpReauth text={TEAM_REAUTH_TEXT} onDone={() => setReauth(false)} />}
+      {reauth && (
+        <div ref={reauthRef}>
+          <TotpReauth text={TEAM_REAUTH_TEXT} hint={TEAM_REAUTH_HINT} offText={TEAM_OFF_REAUTH} onDone={() => setReauth(false)} />
+        </div>
+      )}
 
       <section className="card stack" aria-labelledby="t-admins-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>
@@ -437,7 +469,11 @@ export default function Team() {
                           </span>
                         </label>
                       ))}
-                      {sectionError?.id === u.id && <span className="error-text">{sectionError.text}</span>}
+                      {sectionError?.id === u.id && (
+                        <span className="error-text" role="alert">
+                          {sectionError.text}
+                        </span>
+                      )}
                     </fieldset>
                   )
                 )}
@@ -464,7 +500,7 @@ export default function Team() {
             Только у суперадмина, не выдается: {superOnly.map((c) => `«${c.label}»`).join(", ")}.
           </p>
         )}
-        <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} hint="Если указан e-mail и пользователя еще нет, при добавлении будет отправлено одно письмо. По логину без адреса создается только приглашение." />
+        <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} draftKey="team-admin-login" hint="Если указан e-mail и пользователя еще нет, при добавлении будет отправлено одно письмо. По логину без адреса создается только приглашение." />
       </section>
 
       <section className="card stack" aria-labelledby="t-invites-h">
@@ -550,7 +586,7 @@ export default function Team() {
               ))}
             </ul>
           )}
-          <LoginForm label="Логин Яндекса или e-mail для списка" button="Добавить в список" busyLabel="Добавляем…" busy={allowing} error={allowError} onSubmit={addAllowed} onEdit={() => setAllowError(null)} />
+          <LoginForm label="Логин Яндекса или e-mail для списка" button="Добавить в список" busyLabel="Добавляем…" busy={allowing} error={allowError} onSubmit={addAllowed} onEdit={() => setAllowError(null)} draftKey="team-allow-login" />
         </section>
       )}
     </div>

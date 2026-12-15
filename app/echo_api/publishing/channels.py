@@ -31,6 +31,13 @@ from .base import (
 )
 
 
+def wordpress_target(site_url: str) -> str:
+    """`wordpress:хост/подкаталог` по адресу установки (решения 91, 92): хост в нижнем регистре, путь как есть без
+    завершающего слеша. Единственное место формулы: ее же применяет безопасная правка сайта (решение 109)."""
+    parts = urlsplit(site_url)
+    return "wordpress:" + (parts.hostname or "").lower() + parts.path.rstrip("/")
+
+
 class WordPressChannel:
     platform = "wordpress"
     channel = "site"
@@ -40,10 +47,9 @@ class WordPressChannel:
         auto_reconcile=False у пароля с правами «Автор» (нет edit_others_posts): адаптер сверку отклонит, поэтому спорный
         unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 76)."""
         self._adapter = adapter
-        parts = urlsplit(site_url)
         # хост и подкаталог установки: две установки WordPress на одном хосте (/blog и /news) разные площадки, иначе после
         # переподключения доступа сверка пошла бы в другую установку и дала дубль (приемка PR 312, С1)
-        self._target = "wordpress:" + (parts.hostname or "").lower() + parts.path.rstrip("/")  # путь с регистром: Apache и nginx различают
+        self._target = wordpress_target(site_url)  # путь с регистром: Apache и nginx различают
         self.auto_reconcile = bool(auto_reconcile)
 
     def target(self) -> str:

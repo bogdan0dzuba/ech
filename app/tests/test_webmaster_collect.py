@@ -1,4 +1,4 @@
-"""Сборщик Вебмастера клиента (Issue #36, решение 98): отправка Sitemap, индексация, диагностика, сигнал 14 дней.
+"""Сборщик Вебмастера клиента (Issue #36, решение 114): отправка Sitemap, индексация, диагностика, сигнал 14 дней.
 
 Яндекс подменен (FakeWm), сайты клиентов подменены (fetch), живых вызовов нет. Форматы ответов Яндекса не проверены
 на живом аккаунте: формы, которые собирает код, описаны в yandex_api.py и в тестах test_webmaster_sitemap_api.py."""
@@ -816,7 +816,7 @@ def test_health_shows_collected_data_and_new_sources(web, db, gw):
     body = web.get("/api/site/health").json()
     keys = [s["key"] for s in body["sources"]]
     assert keys == ["probe", "connection", "webmaster", "sitemap", "indexing", "search", "diagnostics", "goals",
-                    "speed"]
+                    "google_search", "google_traffic", "speed"]
     by = {s["key"]: s for s in body["sources"]}
     assert by["sitemap"]["status"] == "ok" and by["sitemap"]["origin"] == "Яндекс Вебмастер"
     assert by["indexing"]["items"][2]["value"] == 1 and by["indexing"]["note"]
@@ -941,4 +941,4 @@ def test_unknown_submit_outcome_is_pending_not_our_failure(web, db, gw):
     db.execute(text("UPDATE wm_sync SET submit_status = 'unknown'"))
     db.commit()
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
-    assert (src["status"], src["reason"]) == ("pending", "sitemap_submit_unknown")
+    assert (src["status"], src["reason"]) == ("pending", "sitemap_send_unknown")

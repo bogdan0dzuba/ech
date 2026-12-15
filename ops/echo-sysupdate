@@ -131,9 +131,9 @@ load_snapshot() {
   api_before=$(<"$snap/api")
 }
 
-applied_files_ok() {  # только после применения: установленные echo-ctl и echo-backup совпадают с проверенным архивом (обрезка или порча после замены, Н1)
+applied_files_ok() {  # только после применения: установленные deploy-switch, echo-ctl и echo-backup совпадают с проверенным архивом (обрезка или порча после замены, Н1)
   local f
-  for f in echo-ctl echo-backup; do
+  for f in deploy-switch echo-ctl echo-backup; do
     cmp -s "$src/ops/$f" "/opt/echo/bin/$f" || { echo "$f на сервере не совпадает с проверенным архивом"; return 1; }
   done
 }
@@ -143,6 +143,13 @@ health() {  # печатает первую найденную проблему;
   systemctl is-active --quiet caddy.service || { echo "caddy не работает"; return 1; }
   live_ok || { echo "сайты не отвечают по HTTPS"; return 1; }
   timeout 300 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1 || { echo "echo-ctl status не проходит от echo-deploy"; return 1; }
+  # deploy-switch (Issue #392) запускает выкат из Actions от root: после замены он должен отвечать и отвергать чужое, как после root-apply.sh
+  local ds=/opt/echo/bin/deploy-switch dsout
+  [[ -f $ds && ! -L $ds && -s $ds && -x $ds && "$(head -n 1 "$ds")" == '#!/bin/bash' && "$(stat -c '%u:%a' "$ds")" == 0:755 ]] && /bin/bash -n "$ds" 2>/dev/null \
+    || { echo "deploy-switch отсутствует, пуст, не исполняемый, не bash, не проходит bash -n или владелец не root, права не 755"; return 1; }
+  dsout=$(timeout --kill-after=10 120 runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) && grep -q '^current=' <<< "$dsout" && grep -q '^previous=' <<< "$dsout" \
+    || { echo "deploy-switch status не проходит от echo-deploy"; return 1; }
+  if timeout --kill-after=10 120 runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then echo "deploy-switch принял неизвестную команду"; return 1; fi
   # сам канал обновлений: команда echo-ctl и проверка подписи после обновления должны работать (приемка 1, Б3)
   timeout 60 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl sysupdate-status >/dev/null 2>&1 || { echo "канал обновлений сломан: echo-ctl sysupdate-status не проходит"; return 1; }
   # echo-backup (Issue #18) работает от root по таймеру: испорченный файл не должен остаться после обновления

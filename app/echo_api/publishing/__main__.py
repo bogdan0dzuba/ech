@@ -9,6 +9,11 @@
 Таймер echo-publisher включает только владелец (решение 74); пока он выключен, живых публикаций нет.
 Без ECHO_MARKER_SECRET публикатор не стартует.
 
+Оповещения нам о `unknown` и `failed` (Issue #322, A-INT-01, решение 93) уходят в Telegram через `telegram_notifier`
+(alerts.send: токен бота из кабинета, чат TELEGRAM_ALERT_CHAT_ID). Доставкой считается только подтвержденный ответ Telegram:
+вывод в stderr, False и исключение не снимают флаг строки. `status` печатает `alerts_pending N oldest_age_s S max_tries K`:
+ждущие оповещения, возраст самого старого (в секундах) и наибольшее число неудачных отправок.
+
 `restore-hold --since ВРЕМЯ`: вручную включить запрет отправки после восстановления базы (Issue #373, решение 86) и
 пометить очередь на сверку окна с ВРЕМЯ (ISO 8601 с поясом, время копии). Обычно запрет включается сам (опознание
 базы); вручную нужно, если базу восстановили так, что ее oid не поменялся. Снимает запрет только человек в админке.
@@ -28,7 +33,7 @@ from echo_api.models import Publication
 from . import restore_guard
 from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
-from .publisher import Publisher, stderr_notifier, utcnow
+from .publisher import Publisher, telegram_notifier, utcnow
 
 
 def status() -> int:
@@ -38,6 +43,10 @@ def status() -> int:
             Publication.status == "unknown", Publication.attempt_started_at < utcnow() - timedelta(hours=24)))
         st = restore_guard.state(db)
         cnt = restore_guard.counts(db)
+        n, since, tries = db.execute(select(func.count(), func.min(Publication.alert_since),
+                                            func.coalesce(func.max(Publication.alert_tries), 0))
+                                     .where(Publication.alert_pending.is_(True))).one()
+        alerts = (n, "нет данных" if since is None else max(0, int((utcnow() - since).total_seconds())), tries)
     for name, n in sorted(rows):
         print("%s %d" % (name, n))
     print("unknown_over_24h %d" % stale)
@@ -45,6 +54,7 @@ def status() -> int:
                                  " reason=%s window_from=%s" % (st.hold_reason, st.window_from.isoformat()
                                                                 if st.window_from else "нет данных") if st.held else ""))
     print("restore_check %d" % sum(cnt["restore_check"].values()))
+    print("alerts_pending %d oldest_age_s %s max_tries %d" % alerts)
     return 0
 
 
@@ -75,7 +85,7 @@ def run() -> int:
     except MarkerSecretMissing as e:
         print(str(e), file=sys.stderr)
         return 2
-    report = Publisher(session_factory(), LiveSource(secret), stderr_notifier, secret=secret).run_once()
+    report = Publisher(session_factory(), LiveSource(secret), telegram_notifier, secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     return 0

@@ -113,8 +113,7 @@ class TildaChannel:
 
     def _safe_notify(self, message: str) -> bool:
         try:
-            self._notify(message)
-            return True
+            return self._notify(message) is True  # доставка подтверждена только возвратом True (решение 93)
         except Exception:  # оповещение не должно ронять проверку готовности
             return False
 

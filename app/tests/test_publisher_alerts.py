@@ -1,0 +1,224 @@
+"""Оповещения нам о сбоях публикации: подтверждаемая доставка (Issue #322, A-INT-01, решение 93).
+
+Правило: оповещение доставлено, только если транспорт вернул True. False, None (вывод в stderr) и исключение это
+неудача: флаг строки остается, счетчик доставок не растет, строка помнит попытку, возраст и число неудач. Площадка и
+Telegram поддельные; база настоящий PostgreSQL (test_publisher).
+"""
+import pytest
+from sqlalchemy import func, select
+from test_publisher import (
+    SECRET,
+    Alerts,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    make_client,
+    new_article,
+    pub,
+    publisher,
+)
+
+from echo_api import alerts as alerts_mod
+from echo_api.database import session_factory
+from echo_api.models import AuditLog, Publication, PublisherGuard
+from echo_api.publishing import __main__ as pmain
+from echo_api.publishing.publisher import (
+    MAX_ALERT_FAILS_IN_ROW,
+    MAX_ALERTS_PER_RUN,
+    Publisher,
+    stderr_notifier,
+    telegram_notifier,
+)
+
+
+def failed_row(db, alerts, clock=None, slug="kak-vybrat", cid=None):
+    cid = cid or make_client(db)
+    aid = new_article(db, cid, slug=slug)
+    clock = clock or FakeClock()
+    publisher(Source(site=FakeChannel(Platform(["reject"]))), clock, alerts).run_once()
+    return cid, aid, clock
+
+
+@pytest.mark.parametrize("mode", ["refuse", "silent", "fail"])
+def test_undelivered_alert_keeps_flag_and_counts_failures(db, mode):
+    """Тест из Issue #322: транспорт вернул False (или None, или исключение) - флаг остался, доставок ноль."""
+    alerts = Alerts()
+    setattr(alerts, mode, True)
+    cid, aid, clock = failed_row(db, alerts)
+    p = pub(db, aid)
+    assert p.status == "failed" and p.alert_pending and len(alerts) == 0 and p.alert_tries == 1
+    publisher(Source(site=FakeChannel(Platform())), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.alert_pending and len(alerts) == 0 and p.alert_tries == 2
+    assert not db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "publication_alert_sent"))
+
+
+def test_delivery_clears_flag_once_and_records_attempt_tries_and_age(db):
+    alerts = Alerts()
+    alerts.refuse = True
+    clock = FakeClock()
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat = Platform(["timeout_after_accept"])
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.alert_pending and p.alert_attempt_id == p.attempt_id is not None
+    assert p.alert_since == clock() and p.alert_tries == 1
+    attempt = p.attempt_id
+    clock.advance(minutes=7)
+    alerts.refuse = False
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
+    assert len(alerts) == 1 and not pub(db, aid).alert_pending  # повтор после подтверждения не шлется
+    row = db.scalar(select(AuditLog).where(AuditLog.action == "publication_alert_sent"))
+    assert row.detail == {"attempt_id": str(attempt), "tries": 2, "age_seconds": 7 * 60, "status": "unknown"}
+    assert row.client_id == cid and row.object_id == str(pub(db, aid).id)
+
+
+def test_new_event_after_confirmed_one_starts_age_and_tries_from_zero(db):
+    alerts = Alerts()
+    cid, aid, clock = failed_row(db, alerts)
+    assert len(alerts) == 1 and not pub(db, aid).alert_pending
+    c_row = pub(db, aid)
+    assert c_row.alert_tries == 0  # подтвержденное с первой отправки: неудач не было
+
+
+def test_unconfirmed_event_survives_next_transition_with_original_age(db):
+    """unknown не оповестили, затем сверка нашла пост: возраст события остается от первого неподтвержденного."""
+    alerts = Alerts()
+    alerts.refuse = True
+    clock = FakeClock()
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat = Platform(["timeout_after_accept"])
+    ch = FakeChannel(plat)
+    publisher(Source(site=ch), clock, alerts).run_once()
+    since = pub(db, aid).alert_since
+    clock.advance(minutes=11)
+    publisher(Source(site=ch), clock, alerts).run_once()  # сверка: пост найден, статус published, флаг остался
+    p = pub(db, aid)
+    assert p.status == "published" and p.alert_pending and p.alert_since == since
+    assert p.alert_tries == 2
+
+
+def test_stderr_notifier_is_not_delivery(db, capsys):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    pb = Publisher(session_factory(), Source(site=FakeChannel(Platform(["reject"]))), stderr_notifier, secret=SECRET,
+                   clock=FakeClock())
+    report = pb.run_once()
+    err = capsys.readouterr().err
+    assert report.counts["alert_sent"] == 0 and report.counts["alert_failed"] == 1
+    assert pub(db, aid).alert_pending
+    assert "ALERT Публикация" in err and "ALERT_UNDELIVERED" in err and "tries=1" in err
+
+
+def test_default_notifier_never_confirms():
+    assert stderr_notifier("x") is False
+
+
+def test_run_limits_sends_and_stops_after_consecutive_failures(db):
+    alerts = Alerts()
+    alerts.refuse = True
+    cid = make_client(db)
+    for i in range(5):
+        new_article(db, cid, slug="stat-%d" % i)
+    clock = FakeClock()
+    publisher(Source(site=FakeChannel(Platform(["reject"] * 5))), clock, alerts).run_once()
+    assert db.scalar(select(func.count()).select_from(Publication).where(Publication.alert_pending.is_(True))) == 5
+    assert alerts.calls == MAX_ALERT_FAILS_IN_ROW  # Telegram недоступен: дальше за запуск не пробуем
+    alerts.refuse = False
+    publisher(Source(site=FakeChannel(Platform())), clock, alerts).run_once()
+    assert len(alerts) == 5 and not db.scalar(
+        select(func.count()).select_from(Publication).where(Publication.alert_pending.is_(True)))
+
+
+def test_run_sends_at_most_limit(db):
+    alerts = Alerts()
+    cid = make_client(db)
+    n = MAX_ALERTS_PER_RUN + 3
+    for i in range(n):
+        new_article(db, cid, slug="s-%d" % i)
+    alerts.refuse = True
+    publisher(Source(site=FakeChannel(Platform(["reject"] * n))), FakeClock(), alerts,
+              max_claims_per_client=n).run_once()
+    pending = db.scalar(select(func.count()).select_from(Publication).where(Publication.alert_pending.is_(True)))
+    assert pending == n
+    alerts.refuse = False
+    alerts.calls = 0
+    publisher(Source(site=FakeChannel(Platform())), FakeClock(), alerts).run_once()
+    assert len(alerts) == MAX_ALERTS_PER_RUN
+    publisher(Source(site=FakeChannel(Platform())), FakeClock(), alerts).run_once()
+    assert len(alerts) == n
+
+
+def test_guard_alert_not_confirmed_keeps_flag(db):
+    from sqlalchemy import update
+
+    with session_factory()() as s, s.begin():
+        s.execute(update(PublisherGuard).where(PublisherGuard.id == 1)
+                  .values(alert_pending=True, hold_since=FakeClock()(), hold_reason="db_identity_changed"))
+    alerts = Alerts()
+    alerts.refuse = True
+    publisher(Source(site=FakeChannel(Platform())), FakeClock(), alerts).run_once()
+    assert db.scalar(select(PublisherGuard.alert_pending).where(PublisherGuard.id == 1)) is True
+    alerts.refuse = False
+    publisher(Source(site=FakeChannel(Platform())), FakeClock(), alerts).run_once()
+    assert db.scalar(select(PublisherGuard.alert_pending).where(PublisherGuard.id == 1)) is False and len(alerts) == 1
+
+
+# ---------- транспорт Telegram ----------
+
+def test_telegram_notifier_true_only_when_telegram_accepted(monkeypatch):
+    seen = []
+    monkeypatch.setattr(alerts_mod, "send", lambda text: seen.append(text) or True)
+    assert telegram_notifier("Публикация c-1/a [site]: ...") is True
+    monkeypatch.setattr(alerts_mod, "send", lambda text: False)
+    assert telegram_notifier("x") is False
+    monkeypatch.setattr(alerts_mod, "send", lambda text: None)  # любой не True это неудача
+    assert telegram_notifier("x") is False
+
+
+def test_telegram_notifier_redacts_secrets(monkeypatch):
+    seen = []
+    monkeypatch.setattr(alerts_mod, "send", lambda text: seen.append(text) or True)
+    token = "123456789:AAH" + "x" * 32
+    assert telegram_notifier("Причина: Rejected: https://api.telegram.org/bot%s/sendMessage" % token) is True
+    assert token not in seen[0]
+
+
+def test_run_wires_telegram_notifier(monkeypatch, db):
+    monkeypatch.setenv("ECHO_MARKER_SECRET", "A" * 43)
+    got = {}
+
+    class Fake:
+        def __init__(self, sessions, source, notifier, **kw):
+            got["notifier"] = notifier
+
+        def run_once(self):
+            from echo_api.publishing.publisher import RunReport
+            return RunReport()
+
+    monkeypatch.setattr(pmain, "Publisher", Fake)
+    assert pmain.run() == 0
+    assert got["notifier"] is telegram_notifier
+
+
+def test_status_shows_pending_alerts(db, capsys):
+    alerts = Alerts()
+    alerts.refuse = True
+    cid, aid, clock = failed_row(db, alerts)
+    assert pmain.status() == 0
+    out = capsys.readouterr().out
+    assert "alerts_pending 1 oldest_age_s" in out and "max_tries 1" in out
+    alerts.refuse = False
+    publisher(Source(site=FakeChannel(Platform())), clock, alerts).run_once()
+    assert pmain.status() == 0
+    assert "alerts_pending 0 oldest_age_s нет данных max_tries 0" in capsys.readouterr().out
+
+
+def test_alert_text_has_no_html_or_personal_data(db):
+    alerts = Alerts()
+    cid, aid, clock = failed_row(db, alerts)
+    assert len(alerts) == 1 and "<p>" not in alerts[0] and "kuhni/kak-vybrat" in alerts[0]

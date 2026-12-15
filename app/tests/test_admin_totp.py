@@ -87,7 +87,7 @@ def actions(db):
     return [a for (a,) in db.execute(select(PlatformAuditLog.action).order_by(PlatformAuditLog.created_at))]
 
 
-FROZEN_CLOCK = 1_800_000_015.0  # середина шага TOTP (кратно 30 плюс 15 секунд): граница окна не пересекается во время теста
+FROZEN_CLOCK = 1_800_000_015.0  # середина шага TOTP (кратно 30, плюс 15 с): граница шага не пересекается
 
 
 @pytest.fixture(autouse=True)

@@ -310,9 +310,22 @@ ISOLATION = {
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
     "audit_report": ROUTE + " (отчеты проекта по client_id)", "deletion_request": ROUTE, "audit_log": ADMIN,
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
+    # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка
+    "strategy": ROUTE, "strategy_topic_veto": ROUTE, "strategy_topic_set": ROUTE + " (чтение); загрузка: " + ADMIN,
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
 }
+
+
+def test_strategy_follows_selected_project(world):
+    """Стратегия собирается и читается для проекта вкладки: версия P1 не видна в P2 того же аккаунта."""
+    web, ids = world.web, world.ids
+    r = web.post("/api/strategy", headers=at(ids["P1"]))
+    assert r.status_code == 201, r.text
+    assert r.json()["site"] == "https://mark-p1.example"
+    p2 = web.get("/api/strategy", headers=at(ids["P2"])).json()
+    assert p2["site"] == "https://mark-p2.example" and p2["strategy"] is None and p2["versions"] == []
+    assert web.get("/api/strategy", headers=at(ids["P1"])).json()["strategy"]["version"] == 1
 
 
 def test_every_table_with_client_id_is_classified():

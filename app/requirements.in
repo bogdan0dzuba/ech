@@ -10,3 +10,4 @@ cryptography>=46,<50
 reportlab>=4.4,<6
 markdown-it-py>=4,<5
 linkify-it-py>=2.0,<3
+snowballstemmer==2.2.0  # нормализация запросов стратегии, та же версия, что у scripts/check_articles.py (Issue #452)

@@ -34,6 +34,11 @@ import {
   type SiteEditState,
   type SiteEditStatus,
   type SitePlanState,
+  type AdminStrategyTopics,
+  type StrategyDecision,
+  type StrategyPriority,
+  type StrategyState,
+  type StrategyTopic,
   type OptimizationPlan,
   type PlanItem,
   type PlanCoverage,
@@ -990,6 +995,123 @@ function planSource(raw: unknown): PlanSource | null {
  * Ответ плана оптимизации. Битый пункт пропускается, остальные остаются; неизвестный приоритет = низкий, неизвестный
  * статус проверки = «нет данных» (ничего не придумываем); число не число = 0 только у счетчиков пунктов.
  */
+const STRATEGY_PRIORITIES: StrategyPriority[] = ["high", "medium", "low"];
+const STRATEGY_DECISIONS: StrategyDecision[] = ["new", "update", "refuse", "check"];
+
+/**
+ * Ответ стратегии (Issue #452). Битая карточка темы пропускается; неизвестное решение = «нужна проверка», неизвестный
+ * приоритет = низкий (ничего не придумываем и не повышаем); число спроса не число = спроса нет («нет данных»).
+ */
+export function normalizeStrategy(raw: unknown): StrategyState {
+  const r = asObj(raw);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter(isObj) : []);
+  const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const topic = (o: Record<string, unknown>): StrategyTopic => {
+    const d = isObj(o.demand) && typeof o.demand.count === "number" && Number.isFinite(o.demand.count) ? o.demand : null;
+    const n = isObj(o.nearest) ? o.nearest : null;
+    const v = isObj(o.vetoed_now) ? o.vetoed_now : null;
+    return {
+      key: str(o.key),
+      cluster: str(o.cluster),
+      query: str(o.query),
+      intent: str(o.intent),
+      intent_text: str(o.intent_text),
+      asset: strOrNull(o.asset),
+      reason_external: strOrNull(o.reason_external),
+      demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source) } : null,
+      nearest: n ? { url: strOrNull(n.url), slug: strOrNull(n.slug), title: strOrNull(n.title), kind: str(n.kind) } : null,
+      decision: STRATEGY_DECISIONS.includes(o.decision as StrategyDecision) ? (o.decision as StrategyDecision) : "check",
+      decision_reason: str(o.decision_reason),
+      priority: STRATEGY_PRIORITIES.includes(o.priority as StrategyPriority) ? (o.priority as StrategyPriority) : "low",
+      reasons: strings(o.reasons),
+      vetoed_now: v ? { reason: strOrNull(v.reason), at: strOrNull(v.at) } : null,
+      page_check: str(o.page_check),
+      pages_checked: count(o.pages_checked),
+    };
+  };
+  let strategy: StrategyState["strategy"] = null;
+  if (isObj(r.strategy) && isObj(r.strategy.result)) {
+    const s = r.strategy;
+    const res = s.result as Record<string, unknown>;
+    const goals: Record<string, { label: string; value: string | null; reason: string | null }> = {};
+    if (isObj(res.goals)) {
+      for (const [k, g] of Object.entries(res.goals)) {
+        if (isObj(g)) goals[k] = { label: str(g.label), value: strOrNull(g.value), reason: strOrNull(g.reason) };
+      }
+    }
+    const actions = isObj(res.site_actions) ? res.site_actions : {};
+    const pages = isObj(res.pages) ? res.pages : {};
+    const plan = isObj(res.month_plan) ? res.month_plan : {};
+    const ts = isObj(res.topic_set) ? res.topic_set : null;
+    strategy = {
+      version: count(s.version),
+      built_at: strOrNull(s.built_at),
+      plan_sha: str(s.plan_sha),
+      approved: s.approved === true,
+      approved_at: strOrNull(s.approved_at),
+      result: {
+        built_at: strOrNull(res.built_at),
+        site_url: strOrNull(res.site_url),
+        goals,
+        state: list(res.state).map((x) => ({
+          key: str(x.key),
+          title: str(x.title),
+          origin: strOrNull(x.origin),
+          status: str(x.status, "no_data"),
+          reason: strOrNull(x.reason),
+          observed_at: strOrNull(x.observed_at),
+          items: list(x.items).map((i) => ({ label: str(i.label), value: numOrNull(i.value), unit: str(i.unit), text: strOrNull(i.text) })),
+        })),
+        site_actions: {
+          status: str(actions.status, "no_data"),
+          reason: strOrNull(actions.reason),
+          built_at: strOrNull(actions.built_at),
+          items: list(actions.items).map((i) => ({ id: str(i.id), title: str(i.title), priority: str(i.priority), count: count(i.count), of: count(i.of) })),
+        },
+        pages: { status: str(pages.status, "none"), checked: count(pages.checked) },
+        clusters: list(res.clusters).map((c) => ({
+          name: str(c.name),
+          priority: STRATEGY_PRIORITIES.includes(c.priority as StrategyPriority) ? (c.priority as StrategyPriority) : null,
+          topics: strings(c.topics),
+          admitted: count(c.admitted),
+          reason: str(c.reason),
+        })),
+        topics: list(res.topics).map(topic),
+        month_plan: { status: str(plan.status, "no_data"), reason: strOrNull(plan.reason), month_articles: numOrNull(plan.month_articles), topics: strings(plan.topics) },
+        topic_set: ts
+          ? { source: str(ts.source), generator: strOrNull(ts.generator), imported_at: strOrNull(ts.imported_at), count: count(ts.count), brief_match: ts.brief_match === true }
+          : null,
+        note: str(res.note),
+      },
+    };
+  }
+  const ts = isObj(r.topic_set) ? r.topic_set : null;
+  return {
+    site: strOrNull(r.site),
+    strategy,
+    versions: list(r.versions).map((v) => ({ version: count(v.version), built_at: strOrNull(v.built_at), approved_at: strOrNull(v.approved_at) })),
+    topic_set: ts ? { source: str(ts.source), count: count(ts.count), imported_at: strOrNull(ts.imported_at) } : null,
+    vetoes: list(r.vetoes).map((v) => ({ key: str(v.key), query: str(v.query), reason: strOrNull(v.reason), rejected_at: strOrNull(v.rejected_at) })),
+    stale: strings(r.stale),
+    builds_left: count(r.builds_left),
+  };
+}
+
+export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
+  const r = asObj(raw);
+  const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
+  const m = r.month_articles;
+  return {
+    site: strOrNull(r.site),
+    topic_set: ts
+      ? { source: str(ts.source), generator: strOrNull(ts.generator), count: count(ts.count), imported_at: strOrNull(ts.imported_at), brief_sha: str(ts.brief_sha) }
+      : null,
+    month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
+    brief_sha: str(r.brief_sha),
+  };
+}
+
 export function normalizeSitePlan(raw: unknown): SitePlanState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -1105,11 +1227,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
+        if (typeof j.index === "number" && Number.isInteger(j.index) && j.index >= 0) data.index = j.index;
+        if (typeof j.field === "string" && j.field.length <= 40) data.field = j.field;
       } catch {
         /* тело не JSON: остается код по статусу */
       }
@@ -1239,6 +1363,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
+    getStrategy: async () => normalizeStrategy(await must<unknown>("GET", "/api/strategy")),
+    buildStrategy: async () => normalizeStrategy(await must<unknown>("POST", "/api/strategy")),
+    rejectStrategyTopic: async (key: string, reason: string) =>
+      normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/reject", { key, reason })),
+    restoreStrategyTopic: async (key: string) => normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/restore", { key })),
+    approveStrategy: async (version: number, planSha: string) =>
+      normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),
     setSiteEditEnabled: async (enabled: boolean) =>
       normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled })),
@@ -1368,6 +1499,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientStrategyTopics: async (clientId: string) =>
+      normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
+    importClientStrategyTopics: async (clientId: string, body: unknown) =>
+      normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
+    setClientStrategyMonth: async (clientId: string, value: number | null) =>
+      normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
     getClientBriefPublic: async (clientId: string) =>
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>

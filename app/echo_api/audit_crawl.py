@@ -39,6 +39,10 @@ BUDGET = 90.0  # весь обход, секунд; поверх срока пр
 MAX_SITEMAP_URLS = 1000
 MAX_LINKS_PER_PAGE = 300
 MAX_ERRORS_IN_ROW = 5
+# окончательный ответ «это не страница сайта»: ссылка ведет на другой сайт или запрещенный адрес. Это не сбой сети,
+# поэтому серия таких ссылок (/tg, /vk, /wa в подвале) не останавливает обход (стратегия, Issue #452)
+OFFSITE_ERRORS = frozenset({"foreign_host", "blocked_redirect", "blocked_address", "bad_redirect", "too_many_redirects",
+                            "bad_url", "bad_host", "bad_port", "bad_scheme"})
 MAX_VARIANT_REQUESTS = 4  # режим detail: запрос главной с другим www и до трех страниц со слешем и без
 MAX_DETAIL_LINKS = 300
 LIMIT_SITEMAP = 1024 * 1024
@@ -180,6 +184,9 @@ class PageParser(html.parser.HTMLParser):
         self._ld = None
         self.microdata = False
         self.links = []
+        self.links_cut = False  # ссылок больше MAX_LINKS_PER_PAGE: остальные не прочитаны
+        self._seen_links = set()
+        self.base = None  # <base href>: от него браузер и поисковик разрешают относительные ссылки
         self.tel = self.mail = False
         self.words = 0
         self.lang = None
@@ -201,6 +208,8 @@ class PageParser(html.parser.HTMLParser):
             self.imgs += 1
             if not a.get("alt", "").strip():
                 self.imgs_no_alt += 1
+        elif tag == "base" and a.get("href") and self.base is None:
+            self.base = a["href"].strip()
         elif tag == "a" and a.get("href"):
             href = a["href"].strip()
             low = href.lower()
@@ -208,8 +217,13 @@ class PageParser(html.parser.HTMLParser):
                 self.tel = True
             elif low.startswith("mailto:"):
                 self.mail = True
+            elif href.startswith("#") or low.startswith("javascript:") or href in self._seen_links:
+                pass  # якорь, скрипт или повтор (мобильное меню): не новый адрес, предел не расходует
             elif len(self.links) < MAX_LINKS_PER_PAGE:
+                self._seen_links.add(href)
                 self.links.append(href)
+            else:
+                self.links_cut = True
         if tag == "script" and "ld+json" in a.get("type", "").lower():
             self._ld = []
         if "itemscope" in a or a.get("itemtype", "").startswith(("http://schema.org", "https://schema.org")):
@@ -310,13 +324,14 @@ def parse_page(url, response):
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
         "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
         "lang": (parser.lang or "").strip()[:35] or None,
-        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
+        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links, "links_cut": parser.links_cut,
+        "links_base": parser.base,
     }
 
 
 # ---------------------------------------------------------------- адреса
 
-def normalize(base, href, hosts, home_host, allow_xml=False):
+def normalize(base, href, hosts, home_host, allow_xml=False, cut=None):
     """Ссылка -> адрес страницы того же сайта или None. Хост приводится к хосту главной (www и без это один сайт).
     allow_xml: адрес карты сайта (вложенная карта читается, хотя .xml для страниц пропускается)."""
     href = href.strip()
@@ -334,10 +349,16 @@ def normalize(base, href, hosts, home_host, allow_xml=False):
         return None
     path = parts.path or "/"
     ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
-    if (ext in SKIP_EXT and not (allow_xml and ext == "xml")) or path.count("/") > 7:
+    if ext in SKIP_EXT and not (allow_xml and ext == "xml"):
+        return None
+    if path.count("/") > 7:
+        if cut is not None:
+            cut.add(path)  # своя страница глубже предела: не проверена (обход неполный)
         return None
     query = [p for p in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if not TRACKING.match(p[0])]
     if len(query) > 2:
+        if cut is not None:
+            cut.add(path + "?" + parts.query)  # фильтры, поиск или сайт без ЧПУ: адрес не проверен (обход неполный)
         return None  # фильтры и поиск: бесконечное число адресов
     q = urllib.parse.urlencode(query)
     return "%s://%s%s%s" % (parts.scheme, home_host, urllib.parse.quote(path, safe="/%:@!$&'()*+,;=~"), "?" + q if q else "")
@@ -416,6 +437,8 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None):
         if response.status != 200 or response.body[:2] == b"\x1f\x8b":
             complete = False
             continue
+        if response.truncated:
+            complete = False  # карта обрезана по LIMIT_SITEMAP: адреса после обреза не прочитаны
         text = response.text
         locs = list(iter_locs(text, MAX_SITEMAP_URLS * 3))  # линейный разбор без регулярных выражений
         if _INDEX.search(text):
@@ -428,14 +451,17 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None):
                 else:
                     complete = False
             continue
+        cut = set()
         for loc in locs:
-            n = normalize(address, loc, hosts, home_host)
+            n = normalize(address, loc, hosts, home_host, cut=cut)
             if n and n not in have:
                 have.add(n)
                 urls.append(n)
             if len(urls) >= MAX_SITEMAP_URLS:
                 complete = False
                 break
+        if cut:
+            complete = False  # свои адреса карты глубже 7 уровней или с 3+ параметрами: не проверены (N10)
     if queue:
         complete = False  # карты остались непрочитанными (предел числа карт или адресов)
     if info is not None:
@@ -522,6 +548,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     queued = set(known)
     pages, skipped_robots, errors_in_row, stop, attempts = [], 0, 0, None, 0
+    files, dropped = 0, 0  # свои адреса с файлом вместо страницы (RSS, PDF); ссылки, не взятые из-за предела списка
     i = 0
     while i < len(known) and len(pages) < max_pages:
         if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
@@ -544,7 +571,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         try:
             response = fetch(url, PAGE_LIMIT)
         except ProbeError as error:
-            errors_in_row += 1
+            if error.code not in OFFSITE_ERRORS:
+                errors_in_row += 1
             pages.append({"url": url, "status": None, "error": error.code})
             if errors_in_row >= MAX_ERRORS_IN_ROW:
                 stop = "errors"
@@ -560,20 +588,30 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             errors_in_row = 0
         kind = (response.header("content-type") or [""])[0].lower()
         if response.status < 400 and kind and "html" not in kind:
+            files += 1
             continue  # не страница (файл по адресу без расширения): не считаем
         if response.url != url and not rules.allowed(_target(response.url)):
             skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
             continue
         page = parse_page(response.url, response)
         links = page.pop("links")
+        link_base = page.pop("links_base")
+        try:
+            link_base = urllib.parse.urljoin(response.url, link_base) if link_base else response.url
+        except ValueError:
+            link_base = response.url
+        if page.pop("links_cut") or response.truncated:
+            if response.status < 400:
+                dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
         targets = []
         if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
-            seen_targets = set()
+            seen_targets, cut = set(), set()
             for href in links:
-                n = normalize(response.url, href, hosts, home_host)
+                n = normalize(link_base, href, hosts, home_host, cut=cut)
                 if n and n not in seen_targets:
                     seen_targets.add(n)
                     targets.append(n)
+            dropped += len(cut)  # свои адреса за пределами глубины или числа параметров: не проверены
         if detail:
             page["links"] = targets[:MAX_DETAIL_LINKS]
             page["redirects"] = len(response.chain)
@@ -588,6 +626,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                 if n not in queued:
                     queued.add(n)
                     known.append(n)
+        elif response.status < 400:
+            dropped += sum(1 for n in targets if n not in queued)  # список адресов полон: эти ссылки не проверены
         if progress is not None and (len(pages) == 1 or len(pages) % 5 == 0):
             progress(len(pages), min(max(len(known) - skipped_robots, len(pages)), max_pages))
     if stop is None and i < len(known) and len(pages) >= max_pages:
@@ -605,6 +645,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     if detail:
         result["sitemap_urls"] = sitemap_list
         result["sitemap_complete"] = bool(sitemap_info.get("complete")) and bool(sitemap_list)
+        # карты нет: none; прочитана вся: complete; есть, но прочитана не вся или с ошибкой: partial
+        no_map = not sitemap_info and sitemap.get("status") == "ok" and not sitemap.get("exists")
+        result["sitemap_state"] = ("none" if no_map else "complete" if sitemap_info.get("complete") else "partial")
+        result["files"], result["links_dropped"] = files, dropped
         result["variants"] = variants
     return result
 

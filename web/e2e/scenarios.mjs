@@ -133,7 +133,7 @@ export const scenarios = {
     await page.getByText("Сайт еще не подтвержден в Вебмастере").waitFor();
     check(await page.getByRole("radio", { name: /old-ventprom/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
     await shot("7-connect-webmaster");
-    check(await page.getByText(/уже добавлен в Вебмастере, права подтверждены/).isVisible(), "статус Вебмастера: подтвержден");
+    check(await page.getByText(/уже добавлен в Вебмастере и подтвержден/).isVisible(), "статус Вебмастера: подтвержден");
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Дальше" }).click();
     // Google настроен в демо по умолчанию: между Вебмастером и доступом стоит необязательный шаг Google
@@ -262,7 +262,7 @@ export const scenarios = {
     await page.getByRole("radio", { name: "Битрикс" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/права на него не подтверждены/).waitFor();
+    await page.getByText(/но он еще не подтвержден/).waitFor();
     await page.getByRole("link", { name: "Как подтвердить сайт" }).click();
     await page.getByRole("heading", { name: /Вебмастер/ }).first().waitFor();
     await page.getByText("https://old-ventprom.example").first().waitFor();
@@ -1150,7 +1150,7 @@ export const scenarios = {
     check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
     check(await page.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "подходящий ресурс GA4 выбран заранее");
     check(await page.getByRole("radio", { name: /unverified\.example/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
-    check(await page.getByText(/Адреса веб-потоков не читали/).isVisible(), "потоки «не читали» названы честно");
+    check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» названы честно");
     await noOverflow("шаг Google");
     await noYo("шаг Google");
     await shot("g3-step-google");

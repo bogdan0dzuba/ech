@@ -2,7 +2,7 @@
 import datetime as dt
 import hashlib
 import http.server as httpserver
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 import io
 import json
 import os
@@ -258,6 +258,45 @@ class Hardening(Base):
         self.assertEqual(res["articles"], [])
         self.assertEqual(len([c for c in calls if c[1] == "/chat/completions"]), 1)
         self.assertEqual([a["outcome"] for a in router.attempts], ["bad_json"])
+
+    def _http_run(self, open_effect, read_effect=None):
+        """Реальный Router._http: open() и read() подменены, считаем POST."""
+        posts = []
+
+        class Resp:
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s):
+                if read_effect is not None:
+                    raise read_effect
+                return json.dumps(ok()).encode()
+
+        def opener_open(req, timeout=None):
+            if req.get_method() == "GET":
+                return _Models()
+            posts.append(1)
+            if open_effect is not None:
+                raise open_effect
+            return Resp()
+
+        class _Models(Resp):
+            def read(s): return json.dumps(models()).encode()
+        router = ga.Router(key="k", max_requests=2, sleep=lambda n: None)
+        with mock.patch.object(ga.OPENER, "open", opener_open):
+            res = ga.run(self.repo, "c-1a2b3c4d", 1, "", None, self.out, router, today=TODAY, price_unit="per_1m")
+        return res, router, posts
+
+    def test_paid_body_failures_are_not_retried(self):
+        for exc in (TimeoutError("read"), ConnectionResetError("rst"), IncompleteRead(b"a")):
+            res, router, posts = self._http_run(None, exc)
+            self.assertEqual(len(posts), 1, exc)
+            self.assertEqual(res["articles"], [])
+            self.assertEqual([a["outcome"] for a in router.attempts], ["bad_json"], exc)
+
+    def test_failure_before_status_is_retried(self):
+        res, router, posts = self._http_run(RemoteDisconnected("closed"))
+        self.assertEqual(len(posts), 2)
+        self.assertEqual([a["outcome"] for a in router.attempts], ["RemoteDisconnected"] * 2)
 
     def test_504_is_retried(self):
         res, router, _ = self.run_gen([http(504), ok()])

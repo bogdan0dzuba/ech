@@ -73,6 +73,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+class PaidBodyError(Exception):
+    """Статус 200 получен, тело не дочитано (обрыв, сброс, таймаут): вызов оплачен, повтор оплатил бы второй."""
+
+
 @dataclass
 class Topic:
     slug: str
@@ -112,7 +116,11 @@ class Router:
                                      data=json.dumps(payload).encode() if payload is not None else None,
                                      headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
         with OPENER.open(req, timeout=self._timeout()) as r:
-            return json.load(r)
+            try:
+                raw = r.read()
+            except (OSError, http.client.HTTPException) as e:  # после статуса 200: обрыв, сброс, таймаут
+                raise PaidBodyError(type(e).__name__) from None
+        return json.loads(raw)
 
     def models(self) -> list:
         resp = (self.transport or self._http)("GET", "/models", None)
@@ -137,10 +145,10 @@ class Router:
                     (self.sleep or time.sleep)(5)
                     continue
                 raise GenError(f"HTTP {e.code} от роутера") from None
-            except (ValueError, http.client.HTTPException):  # ответ 200 пришел, но не JSON или тело оборвано (IncompleteRead): он оплачен, повтор оплатил бы второй (З3)
+            except (ValueError, PaidBodyError, http.client.IncompleteRead):  # ответ 200 пришел, но не JSON или тело оборвано (IncompleteRead): он оплачен, повтор оплатил бы второй (З3)
                 self._log(payload, topic, "bad_json", None, t0)
                 raise GenError("ответ роутера не JSON") from None
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
                 self._log(payload, topic, type(e).__name__, None, t0)
                 if attempt + 1 < REQUESTS_PER_ARTICLE:
                     (self.sleep or time.sleep)(5)

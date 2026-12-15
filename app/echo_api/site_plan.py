@@ -1,0 +1,589 @@
+"""План оптимизации сайта клиента: что исправить, где, почему, насколько срочно и кто может (Issue #364, решение 96).
+
+Чистые функции: сети и базы здесь нет. Вход: результат пробы сайта (site_probe), результат обхода страниц в режиме
+detail (audit_crawl), необязательно ответ «Здоровья сайта» (числа Вебмастера и PageSpeed). Проверки сайта и страниц
+берутся из бесплатного аудита (audit_checks, audit_pages) без копирования; здесь добавлены проверки, которым нужны
+связи между страницами: канонические адреса, переадресации, карта сайта против найденных страниц, битые ссылки,
+страницы без входящих ссылок, глубина, язык страницы, разметка JSON-LD, дубли адресов (www, слеш).
+
+Правила честности (AGENTS.md, CLAUDE.md):
+- сайт только читается, ничего на нем не меняется; у каждого пункта источник и дата;
+- нет данных = «нет данных» (статус no_data с причиной), не «в порядке» и не «ошибка»: проверка, которой не хватило
+  страниц, обхода или карты сайта, так и пишется; частичный обход не выдается за полный (страницы без входящих ссылок
+  и глубина считаются только по законченному обходу);
+- пункт плана это то, что нашла проверка, а не прогноз: позиции, трафик и попадание в ответы нейросетей не обещаются;
+- «кто исправит»: клиент вручную, разработчик клиента или хостинг; признак адаптера движка (#365) показывает, подходит ли
+  такая правка под будущую безопасную правку, но самой правки пока нет (available всегда False до решения по #365).
+"""
+import urllib.parse
+from collections import deque
+from datetime import UTC, datetime
+
+from echo_api import audit_checks, audit_pages
+
+VERSION = 1
+MAX_WHERE = 20  # адресов в одном пункте (остальные считаются числом)
+DEEP_CLICKS = 3  # глубже этого числа переходов от главной страница считается далекой
+SITE_CHECKS = ("robots", "https", "sitemap", "noindex", "response", "speed")  # из реестра бесплатного аудита, группа site
+NOTE = ("План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, "
+        "ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.")
+ADAPTER_NOTE = ("Безопасная правка через адаптер движка (Issue #365) еще не включена. После включения она сможет менять только "
+                "материалы, опубликованные нами, и только по вашему разрешению; страницы, меню и тему сайта исправляете вы или разработчик сайта.")
+
+PRIORITY = {"error": "high", "warning": "medium", "info": "low"}
+PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
+GROUPS = {"indexing": "Индексация", "metadata": "Метаданные", "structured_data": "Структурированные данные",
+          "links": "Внутренние ссылки", "speed": "Скорость", "duplicates": "Дубли адресов", "data": "Данные источников"}
+
+# кто может исправить: клиент вручную в админке сайта, разработчик клиента (шаблон, сервер), хостинг (сертификат, сервер)
+FIX_BY = {
+    "robots": ("client", "developer"), "https": ("developer", "hosting"), "sitemap": ("client", "developer"),
+    "noindex": ("client", "developer"), "response": ("developer", "hosting"), "speed": ("developer", "hosting"),
+    "page_noindex": ("client", "developer"), "title_missing": ("client",), "title_length": ("client",),
+    "title_duplicate": ("client",), "description_missing": ("client",), "description_length": ("client",),
+    "h1_missing": ("client", "developer"), "h1_multiple": ("developer",), "canonical_missing": ("developer",),
+    "images_alt": ("client",), "viewport_missing": ("developer",), "page_slow": ("developer", "hosting"),
+    "thin_content": ("client",), "canonical_broken": ("developer",), "canonical_other": ("developer",),
+    "redirect_chain": ("developer",), "internal_redirects": ("client", "developer"), "sitemap_errors": ("client", "developer"),
+    "sitemap_noindex": ("client", "developer"), "sitemap_redirects": ("developer",), "not_in_sitemap": ("client", "developer"),
+    "broken_links": ("client",), "orphans": ("client",), "deep_pages": ("client", "developer"), "lang_missing": ("developer",),
+    "jsonld_invalid": ("developer",), "structured_org": ("developer", "client"), "dup_host": ("developer", "hosting"),
+    "dup_slash": ("developer", "hosting"), "speed_pagespeed": ("developer", "hosting"), "indexing_lag": ("client",),
+}
+# какие пункты подходят под будущую безопасную правку (WordPress, только записи, опубликованные нами, решение 76 и #365):
+# заголовок, описание, разметка в теле записи. Главная и страницы клиента адаптером не правятся (нужны права выше роли
+# «Автор»), поэтому рекомендация structured_org сюда не входит; сверка адреса пункта с адресами наших статей: задача #365
+ADAPTER_FITS = frozenset(("title_missing", "title_length", "title_duplicate", "description_missing", "description_length",
+                          "jsonld_invalid"))
+# зачем это исправлять (простыми словами, без обещаний результата)
+WHY = {
+    "page_noindex": "Страница закрыта от индексации: поисковик ее не покажет. Если закрыли намеренно, пункт можно оставить.",
+    "title_missing": "Заголовок (title) это главная строка в выдаче и на вкладке браузера. Без него поисковик выбирает текст сам.",
+    "title_length": "Слишком длинный заголовок обрезается в выдаче, слишком короткий почти ничего не говорит о странице.",
+    "title_duplicate": "Одинаковые заголовки у разных страниц мешают поиску отличить их друг от друга и людям выбрать нужную.",
+    "description_missing": "Описание (meta description) часто становится текстом под заголовком в выдаче. Без него текст подбирается автоматически.",
+    "description_length": "Слишком короткое описание ничего не объясняет, слишком длинное обрезается в выдаче.",
+    "h1_missing": "Заголовок первого уровня (h1) говорит людям и роботам, о чем страница.",
+    "h1_multiple": "Несколько заголовков h1 размывают тему страницы.",
+    "canonical_missing": "Канонический адрес сообщает поиску основной адрес страницы, когда у нее есть копии с параметрами.",
+    "images_alt": "Описание картинки (alt) читают поисковые роботы и программы для слабовидящих.",
+    "viewport_missing": "Без метатега viewport страница на телефоне показывается как уменьшенная версия для компьютера.",
+    "page_slow": "Медленные страницы раздражают посетителей. Это один запрос с нашего сервера, а не замер для посетителей.",
+    "thin_content": "Страницы с очень малым текстом дают поиску мало оснований показывать их. Для служебных страниц это нормально.",
+    "canonical_broken": "Канонический адрес ведет на недоступную или закрытую от индексации страницу: поиск может не показать ни ее, ни эту.",
+    "canonical_other": "Страница сообщает, что основной считается другой адрес. Если это сделано не намеренно, страница может выпасть из поиска.",
+    "redirect_chain": "Каждая переадресация это лишний запрос для людей и роботов, длинная цепочка замедляет открытие страницы.",
+    "internal_redirects": "Ссылки на сайте ведут на адреса, которые переадресуют на другие: роботам и людям приходится делать лишний переход.",
+    "sitemap_errors": "Карта сайта должна содержать только рабочие страницы: адрес с ошибкой подрывает доверие робота к карте.",
+    "sitemap_noindex": "Карта сайта предлагает роботу страницу, а сама страница запрещает индексацию: сигналы противоречат друг другу.",
+    "sitemap_redirects": "В карте сайта должны стоять конечные адреса, а не адреса с переадресацией.",
+    "not_in_sitemap": "Робот нашел эти страницы по ссылкам, а в карте сайта их нет: карта неполная.",
+    "broken_links": "Ссылки на несуществующие страницы ведут посетителей и роботов в тупик.",
+    "orphans": "На такие страницы не ведет ни одна ссылка с других страниц сайта: людям на них не попасть, роботы находят их только по карте.",
+    "deep_pages": "До далеких страниц нужно много переходов от главной: роботы ходят к ним реже, люди редко доходят.",
+    "lang_missing": "Атрибут lang сообщает роботам и программам чтения язык страницы.",
+    "jsonld_invalid": "Разметка JSON-LD с ошибкой не читается роботами: пользы от нее нет.",
+    "structured_org": "Разметка Organization или LocalBusiness сообщает роботам название, адрес и контакты компании. Для статей подходит тип "
+                      "Article, для цепочки разделов BreadcrumbList. Это рекомендация, а не ошибка.",
+    "dup_host": "Сайт открывается и с www, и без него отдельными копиями: роботы видят два сайта вместо одного.",
+    "dup_slash": "Одна страница открывается и со слешем в конце, и без него как две разные: поиск делит между ними вес страницы.",
+    "speed_pagespeed": "Низкая оценка скорости по замеру PageSpeed Insights: посетители с телефонов уходят, не дождавшись страницы.",
+    "indexing_lag": "Опубликованные статьи долго не попадают в поиск Яндекса: стоит проверить, что страницы открыты для робота.",
+}
+TITLES = {
+    "canonical_broken": "Канонический адрес ведет на недоступную или закрытую страницу",
+    "canonical_other": "Страницы указывают другой канонический адрес",
+    "redirect_chain": "Страницы открываются через цепочку переадресаций",
+    "internal_redirects": "Ссылки на сайте ведут на адреса с переадресацией",
+    "sitemap_errors": "В карте сайта адреса с ошибкой (4xx, 5xx)",
+    "sitemap_noindex": "В карте сайта страницы, закрытые от индексации",
+    "sitemap_redirects": "В карте сайта адреса с переадресацией",
+    "not_in_sitemap": "Найденных робота страниц нет в карте сайта",
+    "broken_links": "Внутренние ссылки ведут на несуществующие страницы",
+    "orphans": "Страницы без входящих ссылок с других страниц сайта",
+    "deep_pages": "Страницы глубже %d переходов от главной" % DEEP_CLICKS,
+    "lang_missing": "У страниц не указан язык (атрибут lang)",
+    "jsonld_invalid": "Разметка JSON-LD с ошибкой разбора",
+    "structured_org": "На главной нет разметки организации (рекомендация)",
+    "dup_host": "Сайт открывается и с www, и без www отдельными копиями",
+    "dup_slash": "Страницы открываются и со слешем в конце, и без него",
+    "speed_pagespeed": "Низкая скорость по замеру PageSpeed Insights",
+    "indexing_lag": "Статьи не попадают в поиск дольше 14 дней",
+}
+FIXES = {
+    "canonical_broken": "Указать каноническим адресом рабочую страницу, которая открыта для индексации, или убрать неверный канонический адрес.",
+    "canonical_other": "Проверить, что канонический адрес указан намеренно (страницы фильтров, разбивка на страницы). Иначе указать адрес самой страницы.",
+    "redirect_chain": "Сократить цепочку до одной переадресации сразу на итоговый адрес.",
+    "internal_redirects": "Заменить такие ссылки на сайте ссылками на итоговый адрес.",
+    "sitemap_errors": "Убрать из карты сайта адреса с ошибками или починить сами страницы.",
+    "sitemap_noindex": "Либо убрать страницу из карты сайта, либо разрешить индексацию, если страница должна быть в поиске.",
+    "sitemap_redirects": "Заменить в карте сайта адреса с переадресацией конечными адресами.",
+    "not_in_sitemap": "Добавить важные страницы в карту сайта (обычно это настройка движка или плагина).",
+    "broken_links": "Исправить ссылку или вернуть страницу; для удаленных страниц поставить переадресацию 301 на близкую.",
+    "orphans": "Добавить ссылку на страницу из подходящего раздела или меню, либо убрать страницу, если она не нужна.",
+    "deep_pages": "Добавить ссылки на важные страницы из меню и разделов верхнего уровня, чтобы до них было не больше трех переходов.",
+    "lang_missing": "Указать язык в теге html, например lang=\"ru\".",
+    "jsonld_invalid": "Исправить разметку JSON-LD: проверить запятые, кавычки и скобки (подойдет проверка разметки Google или Яндекса).",
+    "structured_org": "Добавить на главную JSON-LD с типом Organization или LocalBusiness: название, адрес, телефон, ссылки на профили.",
+    "dup_host": "Выбрать один адрес сайта (с www или без) и поставить постоянную переадресацию 301 с другого.",
+    "dup_slash": "Выбрать вид адреса (со слешем или без) и поставить с другого постоянную переадресацию 301.",
+    "speed_pagespeed": "Сжать картинки, включить кеширование, убрать лишние скрипты; открыть отчет PageSpeed Insights по адресу сайта.",
+    "indexing_lag": "Проверить в Яндекс Вебмастере, нет ли запретов и ошибок у этих страниц, и отправить их на переобход.",
+}
+PAGE_SKIP = ("page_status",)  # вместо нее «битые ссылки» с указанием, с каких страниц на них ведут
+
+
+def _iso(value):
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(value, datetime) else None
+
+
+def _short(url):
+    return audit_pages._short_path(url)
+
+
+def _key(url):
+    """Адрес страницы для сравнения: без схемы, www и слеша в конце (одна страница под разными записями)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return url
+    if host.startswith("www."):
+        host = host[4:]
+    return "%s%s%s" % (host, (parts.path or "/").rstrip("/") or "/", "?" + parts.query if parts.query else "")
+
+
+def _join(base, href):
+    try:
+        return urllib.parse.urljoin(base, href)
+    except ValueError:
+        return None  # адрес с ошибкой (например, незакрытая скобка IPv6): канонический адрес не разобрать
+
+
+def _host_of(url):
+    host = _key(url).split("/", 1)[0].split("?", 1)[0]
+    return host
+
+
+def _has_html(p):
+    return isinstance(p.get("status"), int) and p["status"] < 400
+
+
+def _indexable(p):
+    return _has_html(p) and not p.get("noindex")
+
+
+def _source(name, checked_at, kind="crawl"):
+    return {"name": name, "kind": kind, "checked_at": checked_at}
+
+
+def _roles(cid):
+    return list(FIX_BY.get(cid, ("developer",)))
+
+
+def _adapter(cid, engine):
+    fits = engine == "wordpress" and cid in ADAPTER_FITS
+    return {"fits": fits, "available": False, "note": ADAPTER_NOTE if fits else None}
+
+
+def _item(cid, group, severity, title, what, where, count, of, source, engine, why=None, fix=None, kind="problem"):
+    return {"id": cid, "group": group, "kind": kind, "status": "problem", "severity": severity,
+            "priority": PRIORITY[severity], "title": title, "what": what, "where": where[:MAX_WHERE], "count": count,
+            "of": of, "why": why if why is not None else WHY.get(cid, ""), "fix": fix if fix is not None else FIXES.get(cid, ""),
+            "fix_by": _roles(cid), "adapter": _adapter(cid, engine), "source": source}
+
+
+def _cover(cid, title, group, status, reason=None, source=None):
+    return {"id": cid, "title": title, "group": group, "status": status, "reason": (reason or None) and str(reason)[:200],
+            "source": source}
+
+
+def _no_data_reason(crawl):
+    if isinstance(crawl, dict) and crawl.get("reason"):
+        return str(crawl["reason"])[:200]
+    return "страницы сайта не удалось получить"
+
+
+class _Site:
+    """Страницы обхода с индексами: по адресу (в том числе адресу до переадресации) и граф ссылок между ними."""
+
+    def __init__(self, crawl):
+        self.crawl = crawl
+        self.pages = [p for p in (crawl.get("pages") or []) if isinstance(p, dict) and isinstance(p.get("url"), str)]
+        self.got = [p for p in self.pages if isinstance(p.get("status"), int)]
+        self.complete = crawl.get("stop") is None and crawl.get("status") == "ok"
+        self.by_key = {}
+        self.by_requested = {p["requested"]: p for p in self.got if isinstance(p.get("requested"), str)}
+        for p in self.got:
+            self.by_key.setdefault(_key(p["url"]), p)
+            if p.get("requested"):
+                self.by_key.setdefault(_key(p["requested"]), p)
+        self.has_links = any("links" in p for p in self.got)
+        self.inbound = {}  # адрес -> страницы, с которых на него ведут ссылки
+        for p in self.got:
+            for target in p.get("links") or []:
+                if _key(target) != _key(p["url"]):
+                    self.inbound.setdefault(_key(target), []).append(p)
+        self.home = self.got[0] if self.got and _has_html(self.got[0]) else None
+
+
+# ---------------------------------------------------------------- проверки с связями между страницами
+
+def _c_canonical(site, src, engine, out, cover):
+    pages = [p for p in site.got if _indexable(p) and p.get("canonical")]
+    seen = [p for p in site.got if _has_html(p)]
+    if not seen:
+        for cid in ("canonical_broken", "canonical_other"):
+            cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "страницы не открылись"))
+        return
+    broken, other = [], []
+    for p in pages:
+        target = _join(p["url"], p["canonical"])
+        if target is None or _key(target) == _key(p["url"]):
+            continue
+        t = site.by_key.get(_key(target))
+        foreign = _host_of(target) != _host_of(p["url"])
+        row = "%s → %s" % (_short(p["url"]), target[:120] if foreign else _short(target))
+        if t is not None and (not _has_html(t) or t.get("noindex")):
+            broken.append(row)
+        else:
+            other.append(row)
+    for cid, rows, sev, group in (("canonical_broken", broken, "error", "indexing"), ("canonical_other", other, "info", "indexing")):
+        if rows:
+            out.append(_item(cid, group, sev, TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(seen)), rows, len(rows),
+                             len(seen), src, engine))
+        cover.append(_cover(cid, TITLES[cid], group, "problem" if rows else "ok", source=src))
+
+
+def _c_redirects(site, src, engine, out, cover):
+    have = [p for p in site.got if "redirects" in p]
+    if not have:
+        for cid in ("redirect_chain", "internal_redirects"):
+            cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "обход не передал переадресации"))
+        return
+    chain = ["%s: %d переадресации" % (_short(p.get("requested") or p["url"]), p["redirects"]) for p in have if p["redirects"] >= 2]
+    internal = []
+    for p in have:
+        if p.get("requested") and site.inbound.get(_key(p["requested"])):
+            n = len(site.inbound[_key(p["requested"])])
+            internal.append("%s → %s (ссылок: %d)" % (_short(p["requested"]), _short(p["url"]), n))
+    for cid, rows, sev in (("redirect_chain", chain, "warning"), ("internal_redirects", internal, "info")):
+        if rows:
+            out.append(_item(cid, "indexing", sev, TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(have)), rows, len(rows),
+                             len(have), src, engine))
+        cover.append(_cover(cid, TITLES[cid], "indexing", "problem" if rows else "ok", source=src))
+
+
+def _c_sitemap(site, src, engine, out, cover):
+    crawl = site.crawl
+    urls = crawl.get("sitemap_urls") or []
+    ids = ("sitemap_errors", "sitemap_noindex", "sitemap_redirects", "not_in_sitemap")
+    if not urls:
+        for cid in ids:
+            cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "карта сайта не найдена или не прочитана"))
+        return
+    keys = {_key(u) for u in urls}
+    found = [(u, site.by_requested.get(u) or site.by_key.get(_key(u))) for u in urls]
+    found = [(u, p) for u, p in found if p is not None]
+    errors = [_short(u) for u, p in found if not _has_html(p) and p["status"] not in (401, 403, 429)]
+    noindex = [_short(u) for u, p in found if _has_html(p) and p.get("noindex")]
+    # адрес из карты переадресует (в том числе с http на https или на другой путь): в карте должны стоять конечные адреса
+    redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _has_html(p) and p.get("requested") == u]
+    if not found:
+        for cid in ids[:3]:
+            cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "адреса из карты в обход не попали"))
+    for cid, rows, sev in (("sitemap_errors", errors, "error"), ("sitemap_noindex", noindex, "warning"),
+                           ("sitemap_redirects", redirects, "warning")):
+        if not found:
+            break
+        if rows:
+            out.append(_item(cid, "indexing", sev, TITLES[cid], "%s: %d из %d проверенных адресов карты" % (TITLES[cid], len(rows), len(found)),
+                             rows, len(rows), len(found), src, engine))
+        cover.append(_cover(cid, TITLES[cid], "indexing", "problem" if rows else "ok", source=src))
+    # страницы, найденные по ссылкам, но отсутствующие в карте: вывод только по полностью прочитанной карте
+    if not crawl.get("sitemap_complete"):
+        cover.append(_cover("not_in_sitemap", TITLES["not_in_sitemap"], "indexing", "no_data",
+                            "карта сайта прочитана не полностью (много вложенных карт, предел адресов или сбой чтения)"))
+        return
+    missing = [_short(p["url"]) for p in site.got if _indexable(p) and not p.get("requested") and _key(p["url"]) not in keys]
+    checked = len([p for p in site.got if _indexable(p)])
+    if missing:
+        note = "" if site.complete else " (обход неполный, найдено среди проверенных страниц)"
+        out.append(_item("not_in_sitemap", "indexing", "info", TITLES["not_in_sitemap"],
+                         "%s: %d из %d страниц%s" % (TITLES["not_in_sitemap"], len(missing), checked, note), missing, len(missing),
+                         checked, src, engine))
+    cover.append(_cover("not_in_sitemap", TITLES["not_in_sitemap"], "indexing", "problem" if missing else "ok", source=src))
+
+
+def _c_links(site, src, engine, out, cover):
+    if not site.has_links:
+        for cid in ("broken_links", "orphans", "deep_pages"):
+            cover.append(_cover(cid, TITLES[cid], "links", "no_data", "обход не передал ссылки страниц"))
+        return
+    broken_rows, targets = [], 0
+    for key, sources in sorted(site.inbound.items()):
+        p = site.by_key.get(key)
+        if p is None:
+            continue
+        targets += 1
+        if p["status"] >= 400 and p["status"] not in (401, 403, 429):
+            names = sorted({_short(s["url"]) for s in sources})
+            more = " и еще %d" % (len(names) - 3) if len(names) > 3 else ""
+            broken_rows.append("%s (код %d) ← %s%s" % (_short(p["url"]), p["status"], ", ".join(names[:3]), more))
+    if broken_rows:
+        out.append(_item("broken_links", "links", "error", TITLES["broken_links"],
+                         "%s: %d из %d адресов, на которые ведут ссылки. Внешние ссылки не проверяются" % (TITLES["broken_links"], len(broken_rows), targets),
+                         broken_rows, len(broken_rows), targets, src, engine))
+    cover.append(_cover("broken_links", TITLES["broken_links"], "links", "problem" if broken_rows else "ok", source=src))
+    if not site.complete or site.home is None:
+        reason = "обход неполный (проверено %s из %s страниц): без всех страниц нельзя сказать, что на страницу никто не ссылается" % (
+            len(site.got), max(int(site.crawl.get("found") or 0), len(site.got)))
+        for cid in ("orphans", "deep_pages"):
+            cover.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
+        return
+    home_key = _key(site.home["url"])
+    pool = [p for p in site.got if _indexable(p) and not p.get("requested") and _key(p["url"]) != home_key]
+    orphans = [_short(p["url"]) for p in pool if not [s for s in site.inbound.get(_key(p["url"]), []) if _key(s["url"]) != _key(p["url"])]]
+    if orphans:
+        out.append(_item("orphans", "links", "warning", TITLES["orphans"], "%s: %d из %d страниц" % (TITLES["orphans"], len(orphans), len(pool)),
+                         orphans, len(orphans), len(pool), src, engine))
+    cover.append(_cover("orphans", TITLES["orphans"], "links", "problem" if orphans else "ok", source=src))
+    depth = {home_key: 0}
+    queue = deque([site.home])
+    while queue:
+        page = queue.popleft()
+        for target in page.get("links") or []:
+            k = _key(target)
+            t = site.by_key.get(k)
+            if t is not None and _key(t["url"]) not in depth and _has_html(t):
+                depth[_key(t["url"])] = depth[_key(page["url"])] + 1
+                queue.append(t)
+    deep = sorted(((d, _short(p["url"])) for p in pool for d in [depth.get(_key(p["url"]))] if d is not None and d > DEEP_CLICKS), reverse=True)
+    reachable = len([p for p in pool if _key(p["url"]) in depth])
+    if deep:
+        out.append(_item("deep_pages", "links", "info", TITLES["deep_pages"], "%s: %d из %d страниц" % (TITLES["deep_pages"], len(deep), reachable),
+                         ["%s (переходов: %d)" % (path, d) for d, path in deep], len(deep), reachable, src, engine))
+    cover.append(_cover("deep_pages", TITLES["deep_pages"], "links", "problem" if deep else "ok", source=src))
+
+
+def _c_markup(site, src, engine, out, cover):
+    html = [p for p in site.got if _has_html(p)]
+    if not html:
+        for cid in ("lang_missing", "jsonld_invalid", "structured_org"):
+            cover.append(_cover(cid, TITLES[cid], "metadata" if cid == "lang_missing" else "structured_data", "no_data", "страницы не открылись"))
+        return
+    if any("lang" in p for p in html):
+        rows = [_short(p["url"]) for p in html if not p.get("lang")]
+        if rows:
+            out.append(_item("lang_missing", "metadata", "info", TITLES["lang_missing"], "%s: %d из %d страниц" % (TITLES["lang_missing"], len(rows), len(html)),
+                             rows, len(rows), len(html), src, engine))
+        cover.append(_cover("lang_missing", TITLES["lang_missing"], "metadata", "problem" if rows else "ok", source=src))
+    else:
+        cover.append(_cover("lang_missing", TITLES["lang_missing"], "metadata", "no_data", "обход не передал язык страниц"))
+    if any("ld_invalid" in p for p in html):
+        rows = ["%s (блоков с ошибкой: %d)" % (_short(p["url"]), p["ld_invalid"]) for p in html if p.get("ld_invalid")]
+        if rows:
+            out.append(_item("jsonld_invalid", "structured_data", "warning", TITLES["jsonld_invalid"],
+                             "%s: %d из %d страниц" % (TITLES["jsonld_invalid"], len(rows), len(html)), rows, len(rows), len(html), src, engine))
+        cover.append(_cover("jsonld_invalid", TITLES["jsonld_invalid"], "structured_data", "problem" if rows else "ok", source=src))
+    else:
+        cover.append(_cover("jsonld_invalid", TITLES["jsonld_invalid"], "structured_data", "no_data", "обход не передал разбор разметки"))
+    home = site.home
+    if home is None:
+        cover.append(_cover("structured_org", TITLES["structured_org"], "structured_data", "no_data", "главная не открылась"))
+        return
+    kinds = [str(t).lower() for t in (home.get("ld_types") or [])]
+    has_org = any("organization" in t or "business" in t or "store" in t for t in kinds)
+    if not has_org:
+        have = ", ".join((home.get("ld_types") or [])[:5]) or "разметки нет"
+        out.append(_item("structured_org", "structured_data", "info", TITLES["structured_org"], "На главной: %s" % have, ["/"], 1, 1, src,
+                         engine, kind="recommendation"))
+    cover.append(_cover("structured_org", TITLES["structured_org"], "structured_data", "problem" if not has_org else "ok", source=src))
+
+
+def _c_variants(site, src, engine, out, cover):
+    v = site.crawl.get("variants")
+    for cid, key, group in (("dup_host", "host", "duplicates"), ("dup_slash", "slash", "duplicates")):
+        block = v.get(key) if isinstance(v, dict) else None
+        if not isinstance(block, dict) or block.get("status") != "ok":
+            reason = (block or {}).get("reason") if isinstance(block, dict) else None
+            cover.append(_cover(cid, TITLES[cid], group, "no_data", reason or "варианты адреса не проверялись (обход неполный или не выполнялся)"))
+            continue
+        if cid == "dup_host":
+            dup = bool(block.get("duplicate"))
+            alt = (block.get("alt_url") or "")[:120]
+            rows, n, of = ([alt], 1, 1) if dup else ([], 0, 1)
+            what = "Главная открывается по двум адресам без переадресации: %s" % alt
+        else:
+            rows = [_short(u) for u in block.get("duplicates") or []]
+            n, of = len(rows), block.get("checked") or 0
+            what = "%s: %d из %d проверенных страниц" % (TITLES[cid], n, of)
+        if n:
+            out.append(_item(cid, group, "error" if cid == "dup_host" else "warning", TITLES[cid], what, rows, n, of, src, engine))
+        cover.append(_cover(cid, TITLES[cid], group, "problem" if n else "ok", source=src))
+
+
+# ---------------------------------------------------------------- данные подключенных источников (Вебмастер, PageSpeed)
+
+def _health_by_key(health):
+    sources = (health or {}).get("sources") if isinstance(health, dict) else None
+    return {s.get("key"): s for s in sources or [] if isinstance(s, dict)}
+
+
+def _value(source, key):
+    for i in source.get("items") or []:
+        if i.get("key") == key and isinstance(i.get("value"), (int, float)) and not isinstance(i.get("value"), bool):
+            return i["value"]
+    return None
+
+
+def _c_health(health, engine, out, cover):
+    """Числа подключенных источников подмешиваются, когда они есть; без них «нет данных», не ноль и не «в порядке».
+    Устаревшие (stale) числа в пункты не берутся: их свежесть не доказана."""
+    by = _health_by_key(health)
+    for cid, key, title, group in (("speed_pagespeed", "speed", TITLES["speed_pagespeed"], "speed"),
+                                   ("indexing_lag", "indexing", TITLES["indexing_lag"], "indexing")):
+        s = by.get(key)
+        if s is None or s.get("status") != "ok" or not s.get("observed_at"):
+            reason = "источник не подключен или данных пока нет"
+            if isinstance(s, dict) and s.get("status") == "stale":
+                reason = "данные источника устарели"
+            cover.append(_cover(cid, title, group, "no_data", reason, _source((s or {}).get("origin") or "источник", None, "integration")))
+            continue
+        src = _source(s.get("origin") or "источник", s.get("observed_at"), "integration")
+        if cid == "speed_pagespeed":
+            mobile = _value(s, "perf_mobile")
+            if mobile is None:
+                cover.append(_cover(cid, title, group, "no_data", "оценка для телефона не получена", src))
+            elif mobile < 50:
+                out.append(_item(cid, group, "warning", title, "Оценка скорости на телефоне: %d из 100" % mobile, ["главная страница"], 1, 1, src, engine))
+                cover.append(_cover(cid, title, group, "problem", source=src))
+            else:
+                cover.append(_cover(cid, title, group, "ok", source=src))
+        else:
+            lag = _value(s, "articles_not_in_search_14d")
+            if lag is None:
+                cover.append(_cover(cid, title, group, "no_data", "число не получено", src))
+            elif lag > 0:
+                out.append(_item(cid, group, "warning", title, "Не в поиске дольше 14 дней: %d" % lag, ["статьи, опубликованные нами"], int(lag),
+                                 int(_value(s, "articles_published") or lag), src, engine))
+                cover.append(_cover(cid, title, group, "problem", source=src))
+            else:
+                cover.append(_cover(cid, title, group, "ok", source=src))
+    s = by.get("search")
+    cover.append(_cover("search_data", "Показы и клики в поиске (для отчетов, план не меняет)", "data",
+                        "ok" if s and s.get("status") == "ok" else "no_data",
+                        None if s and s.get("status") == "ok" else "источник не подключен или данных пока нет",
+                        _source((s or {}).get("origin") or "Яндекс Вебмастер", (s or {}).get("observed_at"), "integration")))
+
+
+# ---------------------------------------------------------------- сборка
+
+def _page_seen(got):
+    """Число страниц, на которых проверка дала данные (нет данных в долю не входит): для статуса «в порядке» или «нет данных»."""
+    seen = {}
+    for cid, _sev, _title, _fix, fn in audit_pages.PAGE_CHECKS:
+        if cid == "title_duplicate":
+            seen[cid] = sum(1 for p in got if audit_pages._ok_page(p) and p.get("title"))
+        else:
+            seen[cid] = sum(1 for p in got if fn(p) is not None)
+    return seen
+
+
+def _clean(node):
+    """Из строк сайта убираем то, что не принимает JSONB: символ NUL и одиночные суррогаты (иначе запись плана падает и
+    проверка остается «идущей»). Остальной текст сайта не меняется."""
+    if isinstance(node, str):
+        return node.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    if isinstance(node, list):
+        return [_clean(x) for x in node]
+    if isinstance(node, dict):
+        return {_clean(k) if isinstance(k, str) else k: _clean(v) for k, v in node.items()}
+    return node
+
+
+def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
+    """Результат пробы и обхода (режим detail) -> план. Не бросает исключений на неожиданный вид входных данных:
+    сломанная проверка дает «нет данных», а не сбой плана."""
+    stamp = _iso(now or datetime.now(UTC))
+    probe = probe if isinstance(probe, dict) else {}
+    crawl = crawl if isinstance(crawl, dict) else {"status": "no_data", "reason": "обход не выполнен", "pages": []}
+    if engine not in ("wordpress", "tilda", "bitrix"):
+        found_engine = probe.get("engine")
+        found_engine = found_engine.get("value") if isinstance(found_engine, dict) else None
+        engine = found_engine if found_engine in ("wordpress", "tilda", "bitrix") else "unknown"
+    checked_at = probe.get("checked_at") if isinstance(probe.get("checked_at"), str) else stamp
+    src = _source("Обход сайта Echo AI", checked_at)
+    probe_src = _source("Проба сайта Echo AI", checked_at, "probe")
+    base = audit_checks.build(probe, crawl=crawl)
+    items, coverage = [], []
+    for c in base["checks"]:
+        if c["id"] not in SITE_CHECKS:
+            continue
+        if c["status"] == audit_checks.PROBLEM:
+            sev = c.get("severity") or audit_pages.severity_of_weight(c.get("weight", 5))
+            items.append(_item(c["id"], "speed" if c["id"] == "speed" else "indexing", sev, c["title"], c["summary"], [], 1, 1,
+                               probe_src, engine, why=c.get("detail") or "", fix=c.get("fix") or ""))
+        coverage.append(_cover(c["id"], c["title"], "speed" if c["id"] == "speed" else "indexing", c["status"],
+                               c["summary"] if c["status"] == audit_checks.NO_DATA else None, probe_src))
+    site = _Site(crawl)
+    crawl_ok = crawl.get("status") == "ok" and bool(site.got)
+    pages_block = base.get("pages") or {}
+    if crawl_ok:
+        seen = _page_seen(site.got)
+        issues = {i["id"]: i for i in pages_block.get("issues", [])}
+        for cid, _sev, title, fix, _fn in audit_pages.PAGE_CHECKS:
+            if cid in PAGE_SKIP:
+                continue
+            i = issues.get(cid)
+            if i:
+                items.append(_item(cid, "metadata" if cid != "page_noindex" else "indexing", i["severity"], title,
+                                   "%s: %d из %d страниц" % (title, i["count"], i["of"]), list(i.get("pages") or []), i["count"], i["of"],
+                                   src, engine))
+            cover_status = "problem" if i else ("ok" if seen.get(cid) else "no_data")
+            coverage.append(_cover(cid, title, "metadata" if cid != "page_noindex" else "indexing", cover_status,
+                                   None if cover_status != "no_data" else "для проверки не хватило страниц с данными", src))
+        for check in (_c_canonical, _c_redirects, _c_sitemap, _c_links, _c_markup, _c_variants):
+            try:
+                check(site, src, engine, items, coverage)
+            except Exception:  # noqa: BLE001 - одна сломанная проверка не роняет план: по ней «нет данных»
+                coverage.append(_cover(check.__name__, check.__name__, "data", "no_data", "внутренняя ошибка проверки"))
+    else:
+        reason = _no_data_reason(crawl)
+        for cid, _sev, title, _fix, _fn in audit_pages.PAGE_CHECKS:
+            if cid not in PAGE_SKIP:
+                coverage.append(_cover(cid, title, "metadata", "no_data", reason))
+        for cid in ("canonical_broken", "canonical_other", "redirect_chain", "internal_redirects", "sitemap_errors", "sitemap_noindex",
+                    "sitemap_redirects", "not_in_sitemap", "broken_links", "orphans", "deep_pages", "lang_missing", "jsonld_invalid",
+                    "structured_org", "dup_host", "dup_slash"):
+            coverage.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
+    try:
+        _c_health(health, engine, items, coverage)
+    except Exception:  # noqa: BLE001
+        coverage.append(_cover("health", "Данные подключенных источников", "data", "no_data", "внутренняя ошибка проверки"))
+    items.sort(key=lambda i: (PRIORITY_RANK[i["priority"]], -i["count"], i["id"]))
+    site_status = base.get("site_status")
+    status = "ok" if site_status == "ok" and crawl_ok else "no_data"
+    reason = None
+    if status == "no_data":
+        reason = str(probe.get("reason") or _no_data_reason(crawl))[:200] if site_status != "ok" else _no_data_reason(crawl)
+    got = len(site.got)
+    found = max(int(crawl.get("found") or 0), len(site.pages))
+    partial = crawl.get("stop") is not None
+    totals = {"items": len(items), "high": sum(1 for i in items if i["priority"] == "high"),
+              "medium": sum(1 for i in items if i["priority"] == "medium"), "low": sum(1 for i in items if i["priority"] == "low"),
+              "checks": len(coverage), "ok": sum(1 for c in coverage if c["status"] == "ok"),
+              "no_data": sum(1 for c in coverage if c["status"] == "no_data")}
+    return _clean({"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
+                   "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
+                                                "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0)},
+                   "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE})
+
+
+def failed(site_url, reason, stamp=None):
+    """План, который собрать не удалось: «нет данных» с причиной простыми словами, без технических деталей."""
+    return {"v": VERSION, "status": "no_data", "reason": str(reason)[:200], "site_url": site_url, "engine": "unknown",
+            "checked_at": None, "built_at": stamp or _iso(datetime.now(UTC)),
+            "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0},
+            "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
+            "groups": GROUPS, "note": NOTE}

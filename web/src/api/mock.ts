@@ -65,6 +65,8 @@ import {
   type NotifyPurpose,
   type Site,
   type SiteHealth,
+  type OptimizationPlan,
+  type SitePlanState,
   type SiteInput,
   type SiteProbe,
   type SignupAllowItem,
@@ -115,6 +117,8 @@ const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 interface State {
   signedIn: boolean;
   probe: SiteProbe | null;
+  /** План оптимизации сайта (демо): появляется после «Проверить сайт». */
+  plan: OptimizationPlan | null;
   scenario: MockScenario;
   connection: Connection;
   site: Site | null;
@@ -449,11 +453,86 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
   };
 }
 
+/** Демо-план: придуманные примеры, чтобы показать вид экрана. Реальный план строит сервер по сайту клиента. */
+function demoPlan(url: string): OptimizationPlan {
+  const src = { name: "Обход сайта Echo AI", kind: "crawl", checked_at: NOW };
+  const fixBy = (r: ("client" | "developer" | "hosting")[]) => r;
+  return {
+    status: "ok",
+    reason: null,
+    site_url: url,
+    engine: "wordpress",
+    checked_at: NOW,
+    built_at: NOW,
+    crawl: { checked: 24, found: 24, stop: null, partial: false, skipped_by_robots: 0 },
+    items: [
+      {
+        id: "broken_links",
+        group: "links",
+        kind: "problem",
+        priority: "high",
+        title: "Внутренние ссылки ведут на несуществующие страницы",
+        what: "Внутренние ссылки ведут на несуществующие страницы: 1 из 23 адресов, на которые ведут ссылки. Внешние ссылки не проверяются",
+        where: ["/uslugi/staraya-stranitsa (код 404) ← /, /uslugi"],
+        count: 1,
+        of: 23,
+        why: "Ссылки на несуществующие страницы ведут посетителей и роботов в тупик.",
+        fix: "Исправить ссылку или вернуть страницу; для удаленных страниц поставить переадресацию 301 на близкую.",
+        fix_by: fixBy(["client"]),
+        adapter: { fits: false, available: false, note: null },
+        source: src,
+      },
+      {
+        id: "title_duplicate",
+        group: "metadata",
+        kind: "problem",
+        priority: "medium",
+        title: "Одинаковые заголовки (title) у разных страниц",
+        what: "Одинаковые заголовки (title) у разных страниц: 3 из 24 страниц",
+        where: ["/uslugi/montazh", "/uslugi/obsluzhivanie", "/uslugi/proektirovanie"],
+        count: 3,
+        of: 24,
+        why: "Одинаковые заголовки у разных страниц мешают поиску отличить их друг от друга и людям выбрать нужную.",
+        fix: "Сделать заголовок каждой страницы уникальным: поиск не отличает такие страницы друг от друга.",
+        fix_by: fixBy(["client"]),
+        adapter: { fits: true, available: false, note: "Безопасная правка через адаптер движка (Issue #365) еще не включена. После включения она сможет менять только материалы, опубликованные нами, и только по вашему разрешению; остальное исправляете вы или разработчик сайта." },
+        source: src,
+      },
+      {
+        id: "structured_org",
+        group: "structured_data",
+        kind: "recommendation",
+        priority: "low",
+        title: "На главной нет разметки организации (рекомендация)",
+        what: "На главной: разметки нет",
+        where: ["/"],
+        count: 1,
+        of: 1,
+        why: "Разметка Organization или LocalBusiness сообщает роботам название, адрес и контакты компании. Это рекомендация, а не ошибка.",
+        fix: "Добавить на главную JSON-LD с типом Organization или LocalBusiness: название, адрес, телефон, ссылки на профили.",
+        fix_by: fixBy(["developer", "client"]),
+        adapter: { fits: true, available: false, note: null },
+        source: src,
+      },
+    ],
+    coverage: [
+      { id: "robots", title: "Сайт открыт для поисковых роботов (robots.txt)", group: "indexing", status: "ok", reason: null, source: src },
+      { id: "sitemap", title: "Карта сайта (sitemap)", group: "indexing", status: "ok", reason: null, source: src },
+      { id: "orphans", title: "Страницы без входящих ссылок с других страниц сайта", group: "links", status: "ok", reason: null, source: src },
+      { id: "speed_pagespeed", title: "Низкая скорость по замеру PageSpeed Insights", group: "speed", status: "no_data", reason: "источник не подключен или данных пока нет", source: null },
+    ],
+    totals: { items: 3, high: 1, medium: 1, low: 1, checks: 4, ok: 3, no_data: 1 },
+    groups: { indexing: "Индексация", metadata: "Метаданные", structured_data: "Структурированные данные", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
+    note: "План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.",
+  };
+}
+
 function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
     probe: null,
+    plan: null,
     scenario,
     connection:
       scenario === "expired"
@@ -1000,6 +1079,21 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status);
+    },
+    async getSitePlan(): Promise<SitePlanState> {
+      need();
+      await delay(150);
+      const stale = !!state.plan && !!state.site && state.plan.site_url !== state.site.url;
+      return { site: state.site?.url ?? null, running: false, started_at: state.plan?.built_at ?? null, finished_at: state.plan?.built_at ?? null, plan: state.plan, outdated: stale, retry_after: 0 };
+    },
+    async runSitePlan(): Promise<SitePlanState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(900);
+      state.plan = demoPlan(state.site.url);
+      save();
+      return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0 };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

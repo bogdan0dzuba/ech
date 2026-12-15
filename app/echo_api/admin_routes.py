@@ -24,6 +24,9 @@ from echo_api.notify import bot as notify_bot
 
 ADMIN_ROLES = ("admin", "super_admin")
 FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
+# Окно для обычных действий раздела «Команда» (решение 112, поручение владельца 15.12.2026): 12 часов. Опасные действия
+# «Команды» (team_routes.STRICT_NOTE) и все остальные разделы остаются на FRESH_LOGIN.
+TEAM_FRESH_LOGIN = timedelta(hours=12)
 
 
 class Admin:
@@ -60,13 +63,14 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     return Admin(user, sess)
 
 
-def fresh_until(sess):
-    """Конец окна опасных действий. У админа с подключенным приложением отсчет от последнего ввода кода TOTP в этой
-    сессии (Issue #64): такому админу без кода в админку не попасть (check_session), поэтому mfa_at задан. Без
-    приложения (решение 93) mfa_at пуст (mfa.reset снимает отметки) и отсчет от входа, как у клиента (решение 48).
-    Для людей с подключенным приложением вне админки: mfa.fresh_until."""
+def fresh_until(sess, window: timedelta = FRESH_LOGIN):
+    """Конец окна опасных действий (window: обычно FRESH_LOGIN, для «Команды» TEAM_FRESH_LOGIN). У админа с
+    подключенным приложением отсчет от последнего ввода кода TOTP в этой сессии (Issue #64): такому админу без кода
+    в админку не попасть (check_session), поэтому mfa_at задан. Без приложения (решение 93) mfa_at пуст (mfa.reset
+    снимает отметки) и отсчет от входа, как у клиента (решение 48). Для людей с подключенным приложением вне
+    админки: mfa.fresh_until."""
     base = sess.mfa_at if sess.mfa_at is not None else sess.created_at
-    until = svc._aware(base) + FRESH_LOGIN
+    until = svc._aware(base) + window
     return until if until > now() else None
 
 
@@ -100,6 +104,14 @@ def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
     """Повторный ввод кода TOTP вместо пароля (пароля нет, решения 29 и 50; Issue #64): изменения только в первые
     10 минут после ввода кода в этой сессии."""
     if fresh_until(admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    return admin
+
+
+def require_team_fresh(admin: Admin = Depends(require_super)) -> Admin:
+    """Обычные изменения в «Команде»: вход (или код TOTP) не старше 12 часов (TEAM_FRESH_LOGIN, решение 112). Опасные
+    действия раздела дополнительно проверяют окно в 10 минут сами (team_routes.require_strict)."""
+    if fresh_until(admin.session, TEAM_FRESH_LOGIN) is None:
         raise HTTPException(403, "reauth_required")
     return admin
 

@@ -2,7 +2,13 @@
 import { ApiRequestError, type AdminInviteMailStatus, type SignupMode } from "../api/types";
 
 export const TEAM_REAUTH_TEXT = "Чтобы менять, подтвердите вход кодом из приложения.";
-export const TEAM_REAUTH_HINT = "Для безопасности изменения доступны 10 минут после ввода кода.";
+/** Короткая подсказка рядом с кнопкой действия: плашка повторного входа стоит вверху страницы и может быть вне экрана. */
+export const TEAM_REAUTH_NEAR_TEXT = "Ничего не изменено: с последнего входа или ввода кода прошло больше 12 часов. Подтвердите вход в плашке вверху страницы и повторите.";
+/** То же для опасных действий (решение 112): им нужен вход или код не старше 10 минут, даже если 12 часов не вышли. */
+export const TEAM_STRICT_NEAR_TEXT = "Ничего не изменено: для этого действия вход или ввод кода должен быть не старше 10 минут. Подтвердите вход в плашке вверху страницы и повторите.";
+export const TEAM_REAUTH_HINT = "Изменения в «Команде» доступны 12 часов после входа или ввода кода. Сброс приложения админа, разделы с деньгами и ключами (в том числе включение входа такому админу) и режим «Открыта всем» требуют входа не старше 10 минут.";
+/** Админ без приложения для кодов: подтвердить можно только новым входом, страница и введенное сохраняются. */
+export const TEAM_OFF_REAUTH = "Нужен свежий вход (для обычных изменений не старше 12 часов, для сброса приложения, разделов с деньгами, включения входа такому админу и режима «Открыта всем» не старше 10 минут). Войдите заново: вы вернетесь на эту страницу, введенный логин сохранится.";
 
 export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или e-mail.";
 
@@ -43,6 +49,14 @@ export function toggleSection(current: string[], key: string, on: boolean, catal
   const rest = [...next].filter((k) => !catalog.some((c) => c.key === k));
   return [...known, ...rest];
 }
+
+/** Действия «Команды», которым сервер оставил окно 10 минут (решение 112): раздел сверх умолчаний и режим «open». */
+export const isStrictSection = (catalog: { key: string; default_for_admin: boolean }[], key: string, on: boolean) =>
+  on && catalog.some((c) => c.key === key && !c.default_for_admin);
+/** Включить вход админу с уже выданным разделом сверх умолчаний: окно 10 минут (отключение хранит разделы). */
+export const isStrictEnable = (catalog: { key: string; default_for_admin: boolean }[], sections: string[], disabled: boolean) =>
+  disabled && sections.some((k) => catalog.some((c) => c.key === k && !c.default_for_admin));
+export const isStrictMode = (mode: string) => mode === "open";
 
 /** Нормализует сервер, интерфейс только обрезает пробелы. */
 export const cleanLogin = (v: string) => v.trim();

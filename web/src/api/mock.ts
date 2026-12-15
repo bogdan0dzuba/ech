@@ -896,6 +896,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
+  const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 12 * 3600_000).toISOString());
   const keyById = (id: string) => {
     const k = state.aiKeys.find((x) => x.id === id);
     if (!k) throw new ApiRequestError("not_found", 404);
@@ -1315,6 +1316,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       const was = state.google !== null && state.google.status !== "revoked";
       state.google = { provider: "google", status: "revoked", scopes: [], updated_at: NOW, reason: null, checked_at: null };
+      // как сервер (Issue #502): выбор сайта Search Console и ресурса GA4 стерт вместе с токенами и числами Google
+      if (state.site) state.site = { ...state.site, gsc_site_url: null, ga4_property_id: null };
       save();
       return { google_revoked: was && state.googleMode !== "unconfirmed" };
     },
@@ -1718,7 +1721,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         items: state.admins.map((u) => ({ ...u, sections: [...u.sections] })),
         invites: state.invites.map((i) => ({ ...i })),
         catalog: SECTION_CATALOG.map((x) => ({ ...x })),
-        fresh_until: freshUntil(),
+        fresh_until: teamFreshUntil(),
+        strict_fresh_until: freshUntil(),
       };
     },
     async grantAdmin(raw: string): Promise<AdminGrantResult> {
@@ -2047,7 +2051,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSignup(): Promise<SignupSettings> {
       needSuper();
       await delay(150);
-      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: freshUntil() };
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil(), strict_fresh_until: freshUntil() };
     },
     async setSignupMode(mode: SignupMode): Promise<SignupSettings> {
       needFresh();
@@ -2055,7 +2059,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (mode !== "closed" && mode !== "allowlist" && mode !== "open") throw new ApiRequestError("invalid_mode", 400);
       state.signup = { ...state.signup, mode, mode_source: "interface" };
       save();
-      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: freshUntil() };
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil(), strict_fresh_until: freshUntil() };
     },
     async addSignupLogin(raw: string): Promise<SignupAllowItem> {
       needFresh();

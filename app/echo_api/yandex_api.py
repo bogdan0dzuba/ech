@@ -205,7 +205,10 @@ def host_of(url):
     value = (url or "").strip().lower()
     if "//" not in value:
         value = "//" + value
-    host = urllib.parse.urlsplit(value).hostname or ""
+    try:
+        host = urllib.parse.urlsplit(value).hostname or ""
+    except ValueError:  # например «http://[x»: не адрес, сравнивать нечего
+        return ""
     host = host[4:] if host.startswith("www.") else host
     try:
         return host.encode("idna").decode()  # окна.рф и xn--... сравниваются как один сайт

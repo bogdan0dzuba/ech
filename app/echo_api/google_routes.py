@@ -185,6 +185,7 @@ def discover(
     wanted = host_of(site.url) if site else ""
     url = site.url if site else None
     others = resource_match.other_projects(db, cur.user, cur.client.id)
+    probe_ids = resource_match.probe_ga4_ids(db, cur.client.id, url)
     for s in gsc["items"]:
         s["suggested"] = s["verified"] and site is not None and ga.gsc_matches(s["site_url"], site.url)
         s["fits"] = resource_match.gsc_fits(s, url)
@@ -193,7 +194,7 @@ def discover(
         streams = p["streams"] or []
         p["suggested"] = bool(wanted) and any(host_of(st["uri"]) == wanted for st in streams if st["uri"])
         # fits: единое правило resource_match; null у ресурса, чьи потоки не читались (нет данных, не «не подходит»)
-        p["fits"] = resource_match.ga4_fits(p, url)
+        p["fits"] = resource_match.ga4_fits(p, url, probe_ids)
         p["in_other_project"] = resource_match.in_other(others["ga4"], p["property_id"])
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
     return {"search_console": gsc, "analytics": ga4}
@@ -221,7 +222,7 @@ def _verify_property(db, cur, gateway, api, property_id, url):
         # список обрезан пределом: ресурс мог остаться за ним, это «нет данных», а не «чужой»
         full = len(items) >= ga.MAX_ITEMS
         raise HTTPException(409 if full else 422, "resource_unverifiable" if full else "resource_mismatch")
-    fits = resource_match.ga4_fits(found, url)
+    fits = resource_match.ga4_fits(found, url, resource_match.probe_ga4_ids(db, cur.client.id, url))
     if fits is None:
         raise HTTPException(409, "resource_unverifiable")
     if not fits:
@@ -290,6 +291,7 @@ def put_site_google(
         if ga4_value is not None and not ga.valid_property(ga4_value):
             raise HTTPException(422, "bad_property")
     checked_url = site.url
+    snapshot = (site.url, site.ga4_property_id, site.gsc_site_url)  # по нему считалась сверка
     ga4_changed = ga4_value is not None and ga4_value != site.ga4_property_id
     if ga4_changed:
         _verify_property(db, cur, gateway, api, ga4_value, checked_url)  # до блокировок: вызов Google не держит строки
@@ -304,6 +306,14 @@ def put_site_google(
     if gsc_value is not None and not ga.gsc_matches(gsc_value, site.url):  # адрес могли сменить до блокировки
         db.rollback()
         raise HTTPException(422, "host_mismatch")
+    # поле, которое запрос оставляет как было (то же значение), не должно молча вернуть старое, если за время
+    # ожидания блокировки его или адрес сайта изменили; явная смена или снятие значения пишется как есть
+    kept_ga4 = "ga4_property_id" in fields and ga4_value == snapshot[1]
+    kept_gsc = "gsc_site_url" in fields and gsc_value == snapshot[2]
+    if (kept_ga4 and (site.url, site.ga4_property_id) != snapshot[:2]) or (
+            kept_gsc and (site.url, site.gsc_site_url) != (snapshot[0], snapshot[2])):
+        db.rollback()
+        raise HTTPException(409, "site_changed")
     if ga4_changed:
         if site.url != checked_url:  # адрес сайта сменили, пока шла сверка: она относилась к прежнему
             db.rollback()

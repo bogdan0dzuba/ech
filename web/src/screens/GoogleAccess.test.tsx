@@ -108,7 +108,7 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByText("Подключено")).toBeTruthy();
     expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
     expect(screen.getByText("GA4: доступ выдан")).toBeTruthy();
-    expect(screen.getByText(/Сайт Search Console: ventprom\.example\. Ресурс GA4: 111/)).toBeTruthy();
+    expect(screen.getByText(/Сайт Search Console: ventprom\.example\. Ресурс GA4: №111/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Подключить Google" })).toBeNull();
     expect(screen.getByRole("link", { name: "Выбрать сайт и ресурс" }).getAttribute("href")).toBe("/connect?step=google");
   });

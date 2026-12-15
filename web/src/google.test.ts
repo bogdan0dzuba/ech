@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
-import { GA4_SCOPE, GSC_SCOPE, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
+import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -152,5 +152,14 @@ describe("набор прав сервера (google_offered)", () => {
     expect(n?.canReconnect).toBe(false);
     expect(n?.text).toContain("недоступно");
     expect(n?.text).toContain("Отключить Google можно в настройках");
+  });
+});
+
+describe("GOOGLE_NOW", () => {
+  it("числа выводятся в «Здоровье сайта» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
+    expect(GOOGLE_NOW).toContain("«Здоровье сайта»");
+    expect(GOOGLE_NOW).toContain("раз в сутки");
+    expect(GOOGLE_NOW).toContain("не обещаем");
+    expect(GOOGLE_NOW).not.toMatch(/пока не выводятся|сохраняет доступ/);
   });
 });

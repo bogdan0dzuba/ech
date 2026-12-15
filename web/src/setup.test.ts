@@ -87,6 +87,7 @@ describe("шаги запуска: Google и «по желанию»", () => {
     expect(get(me, "ga4").state).toBe("todo");
     const both: Me = { ...me, site: { ...site, ga4_property_id: "123" } };
     expect(get(both, "ga4").state).toBe("done");
+    expect(get(both, "ga4").note).toBe("Ресурс №123");
     expect(get(both, "search_console").state).toBe("todo");
   });
   it("выдано одно право: второй шаг честно говорит, что доступа нет", () => {

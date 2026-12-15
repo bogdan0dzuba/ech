@@ -308,7 +308,7 @@ def test_failing_client_does_not_touch_other_clients_row(db, gw, world):
 
 
 def test_collector_does_change_connection_status_on_scope_cut(db, gw, world):
-    """Находка (документация, исправлена в решении 114 и docstring): обновление просроченного токена через
+    """Находка (документация, исправлена в решении 115 и docstring): обновление просроченного токена через
     connections.access меняет статус подключения: invalid_grant -> needs_action (тест исполнителя
     test_rejected_refresh_marks_needs_action...) и урезанные права -> needs_action/scopes_missing. Отказ API Метрики
     (401, 403) статус не меняет (test_failing_client_does_not_touch_other_clients_row)."""

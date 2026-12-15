@@ -135,4 +135,18 @@ describe("обзор: возврат из Google и шаги запуска", ()
     const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
     expect(ga4.querySelector("a")).toBeNull();
   });
+
+  it("на главной подсказка про невыбранный ресурс GA4 без кнопки «Изменить»: владельцу место, участнику без призыва", async () => {
+    const me: Me = { ...base, google_available: true, connections: [google()], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } };
+    await show(me);
+    expect(screen.getByText(/GA4: ресурс не выбран, выбрать можно в «Подключениях», шаг Google/)).toBeTruthy();
+    expect(screen.queryByText(/Изменить/)).toBeNull();
+  });
+
+  it("на главной участник видит «ресурс не выбран» без призыва", async () => {
+    const me: Me = { ...base, membership_role: "member", google_available: true, connections: [google()], site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } };
+    await show(me);
+    expect(screen.getByText(/GA4: ресурс не выбран/)).toBeTruthy();
+    expect(screen.queryByText(/выбрать можно/)).toBeNull();
+  });
 });

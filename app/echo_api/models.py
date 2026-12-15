@@ -624,8 +624,10 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        CheckConstraint(  # миграция 0042: источники Google (решение 110)
-            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic')",
+        # diagnostics добавлен миграцией 0044 (Issue #36, решение 117), google_* миграцией 0042 (решение 110):
+        # список только расширяется (решение 6)
+        CheckConstraint(
+            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic', 'diagnostics')",
             name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
@@ -645,6 +647,30 @@ class SiteMetric(Base):
     # когда начался прогон сборщика (успешный или нет): по нему, а не по дате данных, сбой и успех сравниваются
     # между собой, и более старый прогон не затирает более новый (миграция 0026)
     attempted_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
+
+
+class WmSync(Base):
+    """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 117, миграция 0044). Строка на клиента.
+
+    Пишет только сборщик Вебмастера (echo_api.webmaster_collect). host_id: сайт Вебмастера, к которому относится
+    строка; сменился сайт или адрес карты: прежняя отметка об отправке к новому не относится. NULL = «нет данных»
+    (не читали, не отправляли), не «нет карты» и не «ошибка». Токенов и ответов Яндекса здесь нет: только адрес
+    публичной карты сайта, ее хеш, счетчик адресов и короткие коды исхода."""
+
+    __tablename__ = "wm_sync"
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host_id: Mapped[str] = mapped_column(String(300))
+    sitemap_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sitemap_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # sha256 адресов карты
+    sitemap_urls: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    read_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok или код причины
+    read_at: Mapped[datetime | None] = _ts(nullable=True)
+    submit_status: Mapped[str | None] = mapped_column(String(24), nullable=True)  # ok, unknown или код
+    submit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # хеш карты, принятой Яндексом
+    submitted_at: Mapped[datetime | None] = _ts(nullable=True)
+    attempted_at: Mapped[datetime | None] = _ts(nullable=True)  # последняя попытка отправки: не чаще раза в сутки
+    retry_after_at: Mapped[datetime | None] = _ts(nullable=True)  # до этого времени Яндекс просил не обращаться (429)
+    updated_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
 class SiteBaseline(Base):

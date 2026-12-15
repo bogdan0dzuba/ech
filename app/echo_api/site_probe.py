@@ -39,7 +39,7 @@ MAX_REDIRECTS = 5
 PUBLIC_MAX_REDIRECTS = 3  # открытая проба (аудит с лендинга): меньше переходов на каждый запрос
 MAX_ADDRESSES = 4  # сколько адресов из DNS пробуем при соединении
 CONNECT_TIMEOUT = 5.0
-TOTAL_TIMEOUT = 25.0  # весь запуск probe
+TOTAL_TIMEOUT = 25.0  # все запросы к сайту одной пробы; DNS обнаружения (domain_info.DNS_BUDGET, 8 с) сверху, вместе 33 с, окно running 45 с
 DNS_TIMEOUT = 5.0
 LIMIT_PAGE = 1024 * 1024
 LIMIT_ROBOTS = 256 * 1024
@@ -967,13 +967,45 @@ def find_blog_link(text, base, hosts):
     return None, not parser.overflow
 
 
+MAX_LOC = 4096  # символов от начала <loc> до конца значения: длиннее адреса и пробелы вокруг не разбираем
+
+
+def _loc_values(low):
+    """Значения <loc> (и <префикс:loc>) из карты сайта в нижнем регистре. Линейный разбор через str.find без регулярных
+    выражений: на враждебной карте (мегабайты пробелов, `<loc` без `>`) регулярка с вложенными квантификаторами держала бы
+    поток и GIL часами. Каждое значение читается не дальше MAX_LOC символов; закрывающие теги и мусор стоят O(1)."""
+    pos = 0
+    while True:
+        hit = low.find('loc>', pos)
+        if hit < 0:
+            return
+        pos = hit + 4
+        before = low[hit - 1] if hit else ''
+        if before == ':':  # <префикс:loc>: префикс из букв, цифр, «_» и «-» не длиннее 32 знаков
+            j = hit - 2
+            while j >= 0 and hit - j <= 34 and (low[j].isalnum() or low[j] in '_-'):
+                j -= 1
+            if j < 0 or low[j] != '<' or hit - j < 3:
+                continue
+        elif before != '<':
+            continue  # закрывающий тег </loc> или текст
+        chunk = low[pos:pos + MAX_LOC].lstrip()
+        if chunk.startswith('<![cdata['):
+            chunk = chunk[9:]
+            end = chunk.find(']]>')
+        else:
+            end = chunk.find('<')
+        value = chunk[:end].split(None, 1) if end >= 0 else []  # длиннее предела или тег не закрыт: пустое значение
+        yield value[0] if value else ''  # каждый открывающий тег считается вызывающим: предел MAX_LINKS ограничивает и работу
+
+
 def find_blog_in_sitemap(text, base, hosts):
     """Раздел блога среди адресов страниц карты сайта (urlset): первый адрес с путем /blog/, /news/ и так далее.
     -> (адрес или None, просмотрено ли все): адресов больше MAX_LINKS, непросмотренная часть не позволяет сказать «нет»."""
-    for count, match in enumerate(re.finditer(r'<(?:\w+:)?loc[^>]*>\s*(?:<!\[CDATA\[)?\s*([^<\s]+)', text, re.I)):
+    for count, value in enumerate(_loc_values(text.lower())):
         if count >= MAX_LINKS:
             return None, False
-        found = _blog_url(match.group(1).removesuffix(']]>'), base, hosts)
+        found = _blog_url(value, base, hosts)
         if found:
             return found, True
     return None, True
@@ -982,8 +1014,8 @@ def find_blog_in_sitemap(text, base, hosts):
 def _wp_posts(fetcher, origin):
     """Единственный новый запрос к сайту при поиске блога: /wp-json/wp/v2/posts?per_page=1 (через ту же защиту).
     True: ответ JSON-список с записями (пустой список не доказательство: интерфейс есть у любого WordPress); False: ответ
-    получен, записей нет (404, 410, JSON не список, пустой список); None: не удалось
-    проверить (сбой запроса, 401 и 403: интерфейс закрыт плагином, про блог это ничего не говорит, ответ 5xx)."""
+    получен, записей нет (404, 410, пустой список); None: не удалось проверить (сбой запроса, 401 и 403: интерфейс закрыт
+    плагином, ответ 5xx, 200 не JSON или JSON не список: про блог это ничего не говорит)."""
     try:
         # без переходов по редиректам: новый запрос к сайту ровно один (редирект на главную это не ответ интерфейса)
         response = fetcher.get(origin + '/wp-json/wp/v2/posts?per_page=1', LIMIT_JSON, follow=False)
@@ -996,10 +1028,12 @@ def _wp_posts(fetcher, origin):
     body = response.text.lstrip()
     try:
         data = json.loads(body)
-        return isinstance(data, list) and len(data) > 0
+        if not isinstance(data, list):
+            return None  # 200 и JSON не список ({"code": ...}, null): плагин закрыл интерфейс, про записи ничего не известно
+        return len(data) > 0
     except (ValueError, RecursionError):
         # ответ обрезан по лимиту, но начинается как непустой список (одна запись может быть большой)
-        if response.truncated and re.match(r'\[\s*[^\]\s]', body):
+        if response.truncated and body.startswith('[') and body[1:].lstrip()[:1] not in ('', ']'):
             return True
         return None  # 200 не JSON (страница сайта, редирект на главную, закрытый интерфейс): про блог ничего не известно
 

@@ -524,3 +524,40 @@ def test_wire_nonascii_ns_name_is_not_dropped():
     bad = (2, b"\x03ns1\x06b\xc3\xa9get\x03com\x00")
     resolver, _ = wire({(None, "example.ru", "NS"): [rr_ns("ns1.beget.com"), bad]})
     assert di.discover("example.ru", di.Lookup(resolver))["provider"] == "unknown"
+
+
+def test_more_ns_than_the_limit_is_unknown_never_the_first_64_provider():
+    """64 имени Cloudflare от одного резолвера и чужой от другого: объединение 65 не режется до классификации в «cloudflare»."""
+    cloudflare = [d.Record("NS", "n%d.ns.cloudflare.com" % i) for i in range(di.MAX_ALL_NS)]
+    foreign = [d.Record("NS", "ns1.other.example")]
+
+    class TwoResolvers(FakeDns):
+        def lookup(self, name, rtype):
+            if (name, rtype) != ("example.ru", "NS"):
+                return super().lookup(name, rtype)
+            return {"1.1.1.1": d.Answer(0, tuple(cloudflare)), "8.8.8.8": d.Answer(0, tuple(foreign))}
+
+    view = di.discover("example.ru", di.Lookup(TwoResolvers()))
+    assert view["provider"] == "unknown" and view["reason"] == "too_many_ns" and view["zone"] == "example.ru"
+    assert len(view["ns"]) == di.MAX_NS and "<invalid>" not in view["ns"]
+    # ровно предел: провайдер определяется, причины нет
+    view, _ = run({("example.ru", "NS"): cloudflare})
+    assert view["provider"] == "cloudflare" and view["reason"] is None
+    # 65 Cloudflare в объединении: тоже unknown
+    class Split(FakeDns):
+        def lookup(self, name, rtype):
+            if (name, rtype) != ("example.ru", "NS"):
+                return super().lookup(name, rtype)
+            more = [d.Record("NS", "x%d.ns.cloudflare.com" % i) for i in range(5)]
+            return {"1.1.1.1": d.Answer(0, tuple(cloudflare)), "8.8.8.8": d.Answer(0, tuple(more))}
+    assert di.discover("example.ru", di.Lookup(Split()))["provider"] == "unknown"
+
+
+def test_clean_view_keeps_too_many_ns_reason():
+    assert di.clean_view({"provider": "unknown", "reason": "too_many_ns"})["reason"] == "too_many_ns"
+
+
+def test_long_domain_connect_value_is_not_matched_against_pattern():
+    table = {("example.ru", "NS"): BEGET, ("_domainconnect.example.ru", "TXT"): txt("a." * 5000 + "com")}
+    view, _ = run(table)
+    assert view["domain_connect"] == {"status": "not_found", "value": None}

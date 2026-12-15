@@ -281,7 +281,7 @@ export interface ProbeDomain {
   ns: string[];
   zone: string | null;
   legacy: boolean;
-  reason: "dns_unavailable" | "zone_not_found" | "zone_step_limit" | "compound_zone" | null;
+  reason: "dns_unavailable" | "zone_not_found" | "zone_step_limit" | "compound_zone" | "too_many_ns" | null;
   domain_connect: { status: "found" | "not_found" | "no_data"; value: string | null };
 }
 

@@ -28,7 +28,7 @@ NO_DATA = "no_data"
 
 MAX_ZONE_STEPS = 4  # сколько имен вверх от домена проверяем на NS (простое правило без публичного списка суффиксов)
 MAX_NS = 8  # сколько NS показываем; классифицируются все (до MAX_ALL_NS)
-MAX_ALL_NS = 64
+MAX_ALL_NS = 64  # больше NS: unknown, reason too_many_ns (resolver и так отбрасывает ответ с 64+ записями)
 INVALID_NS = "<invalid>"  # метка нечитаемого имени NS в списке до классификации (не имя узла: ни одно правило не подходит)
 DNS_BUDGET = 8.0  # секунд на все вопросы DNS одной пробы (зона, _domainconnect, поддомен блога вместе); потом «нет данных»
 DNS_RESERVE = 2.0  # из них секунд, которые берегутся для поддомена блога (зона и _domainconnect тратят не больше остального)
@@ -100,6 +100,7 @@ NS_TABLE = (
 
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 # значение _domainconnect: имя узла API, иногда с путем (спецификация Domain Connect); ссылку по нему мы не открываем
+MAX_DC_VALUE = 400  # длиннее значение не сверяем с шаблоном (TXT бывает до 64 КБ)
 DC_VALUE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(/[a-z0-9._~/-]{0,100})?\Z")
 
 
@@ -136,7 +137,7 @@ def classify(ns_names):
     return providers.pop(), any(rule.legacy for rule in rules)
 
 
-REASONS = ("dns_unavailable", "zone_not_found", "zone_step_limit", "compound_zone")
+REASONS = ("dns_unavailable", "zone_not_found", "zone_step_limit", "compound_zone", "too_many_ns")
 
 
 def clean_view(raw):
@@ -151,7 +152,7 @@ def clean_view(raw):
     zone = normalize_ns(raw.get("zone"))
     dc = raw.get("domain_connect") if isinstance(raw.get("domain_connect"), dict) else {}
     value = dc.get("value")
-    if dc.get("status") == "found" and isinstance(value, str) and DC_VALUE.match(value):
+    if dc.get("status") == "found" and isinstance(value, str) and len(value) <= MAX_DC_VALUE and DC_VALUE.match(value):
         dc_view = {"status": "found", "value": value}
     elif dc.get("status") == "not_found":
         dc_view = {"status": "not_found", "value": None}
@@ -222,7 +223,9 @@ def _ns_of(answers):
                 name = normalize_ns(record.value) or INVALID_NS
                 if name not in found:
                     found.append(name)
-    return found[:MAX_ALL_NS]
+    if len(found) > MAX_ALL_NS:  # больше предела: часть имен не видна классификации, поэтому «не определили», а не провайдер
+        found = found[:MAX_ALL_NS] + [INVALID_NS]
+    return found
 
 
 def find_zone(host, lookup):
@@ -258,7 +261,7 @@ def domain_connect(zone, lookup):
             if record.rtype != "TXT":
                 continue
             value = str(record.value).strip().lower()
-            if DC_VALUE.match(value):
+            if len(value) <= MAX_DC_VALUE and DC_VALUE.match(value):
                 return {"status": "found", "value": value}
     return {"status": "not_found", "value": None}
 
@@ -270,7 +273,8 @@ def discover(host, lookup):
         return _view(NO_DATA, reason=reason)
     provider, legacy = classify(ns)  # по всем NS, включая нечитаемые (они дают unknown)
     shown = [name for name in ns if name != INVALID_NS][:MAX_NS]
-    return _view(provider, shown, zone, legacy, None, domain_connect(zone, lookup))
+    reason = "too_many_ns" if len(ns) > MAX_ALL_NS else None  # NS больше предела: unknown, показаны первые MAX_NS
+    return _view(provider, shown, zone, legacy, reason, domain_connect(zone, lookup))
 
 
 def default_resolver():

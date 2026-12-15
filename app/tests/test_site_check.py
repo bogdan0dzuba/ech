@@ -480,3 +480,90 @@ def test_blog_view_url_scheme_check_is_independent():
     for url in ("https://example.ru/blog/", "http://example.ru/news/", "HTTPS://example.ru/blog/"):
         view = site_check.view_of(probe_result(blog={"status": "found", "url": url, "via": "link"}), "u")
         assert view["blog"]["url"] == url, url
+
+
+# ---- окно «проба идет» в claim (RUNNING_WINDOW, Issue #496) ---------------------------------------------------------
+
+def _clients(db, n, prefix):
+    from echo_api.models import Client
+
+    ids = []
+    for i in range(n):
+        client = Client(name="Клиент %s %d" % (prefix, i), slug="%s-%d" % (prefix, i))
+        db.add(client)
+        db.flush()
+        ids.append(client.id)
+    db.commit()
+    return ids
+
+
+def _age(db, client_id, seconds, running=None):
+    """Состарить пробу клиента: probed_at на seconds секунд назад (running при необходимости сбросить или поставить)."""
+    sql = "UPDATE site_probe SET probed_at = now() - interval '%d seconds'" % seconds
+    if running is not None:
+        sql += ", running = %s" % ("true" if running else "false")
+    db.execute(text(sql + " WHERE client_id = :c"), {"c": client_id})
+    db.commit()
+
+
+def _claim(client_id, host="window.example.ru"):
+    from echo_api.database import session_factory
+
+    with session_factory()() as s:
+        return site_check.claim(s, client_id, host, "https://" + host)
+
+
+def test_claim_running_window_own_slot_and_foreign_client(db):
+    """Пока проба идет, ее не перезапускают ни сам клиент (после интервала 30 с, но внутри окна), ни другой клиент того
+    же домена; после окна слот освобождается. Без окна у своего слота (N11) или с интервалом вместо окна у чужой пробы
+    (N12) здесь был бы второй параллельный запуск."""
+    a, b = _clients(db, 2, "window")
+    assert _claim(a).kind == "run"
+    assert _claim(a).kind == "limited" and _claim(b).kind == "limited"
+    window = site_check.RUNNING_WINDOW
+    _age(db, a, site_check.PROBE_INTERVAL + 5)  # интервал лимита прошел, проба еще идет
+    assert _claim(a).kind == "limited"  # свой слот держится до конца окна
+    assert _claim(b).kind == "limited"  # домен занят идущей пробой
+    _age(db, a, window - 2)
+    assert _claim(a).kind == "limited" and _claim(b).kind == "limited"
+    _age(db, a, window + 2)  # окно кончилось: проба считается оборванной
+    assert _claim(b).kind == "run"
+    assert _claim(a).kind == "limited"  # домен теперь занят пробой другого клиента
+    _age(db, b, window + 2)
+    assert _claim(a).kind == "run"
+
+
+def test_claim_finished_probe_frees_own_slot_after_interval_not_window(db):
+    """Законченная проба (running false) освобождает слот через интервал, окно 45 с к ней не относится."""
+    from echo_api.database import session_factory
+
+    (a,) = _clients(db, 1, "done")
+    claim = _claim(a)
+    with session_factory()() as s:
+        site_check.store(s, a, claim.slot, {"status": "ok"})
+    _age(db, a, site_check.PROBE_INTERVAL - 5)
+    assert _claim(a).kind == "limited"
+    _age(db, a, site_check.PROBE_INTERVAL + 1)
+    assert _claim(a).kind == "run"
+
+
+def test_claim_crashed_probe_gives_429_only_until_window_end(db):
+    """Проба оборвана без store: 429 не бесконечен, после окна слот свободен."""
+    (a,) = _clients(db, 1, "crash")
+    assert _claim(a).kind == "run"
+    for age, kind in ((0, "limited"), (31, "limited"), (site_check.RUNNING_WINDOW - 1, "limited"),
+                      (site_check.RUNNING_WINDOW + 1, "run")):
+        _age(db, a, age)
+        assert _claim(a).kind == kind, age
+
+
+def test_claim_foreign_client_gets_result_after_store(db):
+    from echo_api.database import session_factory
+
+    a, b = _clients(db, 2, "share")
+    first = _claim(a)
+    assert first.kind == "run" and _claim(b).kind == "limited"
+    with session_factory()() as s:
+        site_check.store(s, a, first.slot, {"status": "ok", "engine": {"value": "tilda"}})
+    got = _claim(b)
+    assert got.kind == "cached" and got.view["engine"] == {"value": "tilda"}

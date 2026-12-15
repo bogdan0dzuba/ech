@@ -1,5 +1,6 @@
 """Результаты по вышедшей статье (Issue #453, решение 126): сборщик Search Console по страницам, состояние в поиске
 Яндекса и ответ GET /api/published/results. Google и Яндекс не вызываются: gateway и API подменены."""
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -437,8 +438,6 @@ def test_yandex_disconnect_hides_index_state_in_view(web, db, genv, ggw):  # noq
 
 
 def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypatch):
-    from collections import Counter
-
     from echo_api import token_health
 
     called = []
@@ -479,3 +478,71 @@ def test_not_final_days_are_left_for_later(web, db, genv, ggw, papi):  # noqa: F
     published(db, cid, "a", TODAY - timedelta(days=10))  # after7 закончился 4 дня назад: запас в 5 дней еще не прошел
     assert collect(cid, ggw, papi)["ok"] == 2  # before7 и before28, after7 ждет запаса в 5 дней
     assert collect(cid, ggw, papi, TODAY + timedelta(days=1))["ok"] == 1
+
+
+# ---- предел времени на клиента и общий срок службы (решение 124, Issue #523) --------------------------------------
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_slow_google_stops_at_client_limit_and_counts_timeout(web, db, genv, ggw, papi):  # noqa: F811
+    """Google отвечает за 19 с (меньше таймаута 20 с): без предела клиент занял бы 40 * 19 = 760 с, с пределом 240 с
+    новых запросов после срока нет, клиент считается один раз в client_timeout, собранное остается."""
+    from echo_api.collect_budget import CLIENT_LIMIT, Budget
+    cid = world(web, db, ggw)
+    for i in range(10):
+        published(db, cid, "a%d" % i, TODAY - timedelta(days=20))
+    clock = Clock()
+    budget = Budget(CLIENT_LIMIT, clock=clock)
+    base = papi.gsc_page_totals
+
+    def slow(*a):
+        clock.t += 19.0
+        return base(*a)
+
+    papi.gsc_page_totals = slow
+    c = ar.collect_one(session_factory(), cid, ggw, papi, TODAY, budget=budget)
+    assert c["client_timeout"] == 1
+    assert len(papi.page_calls) == 13  # 13 * 19 = 247 с: последний вызов начат до срока (228 < 240), следующий нет
+    assert clock.t <= CLIENT_LIMIT + 19
+    assert c["ok"] == 13
+    assert ar.failed(c)  # попадает в оповещение и код возврата, как у чисел сайта
+
+
+def test_client_budget_is_capped_by_run_hard_stop(web, db, genv, ggw, papi, monkeypatch):  # noqa: F811
+    """Клиент, начатый за секунду до общего срока службы, не делает запросов после него."""
+    import time as _time
+
+    cid = world(web, db, ggw)
+    published(db, cid, "a", TODAY - timedelta(days=20))
+    now_mono = _time.monotonic()
+    c = ar.run(session_factory(), ggw, papi, deadline=now_mono + 1000, hard_stop=now_mono - 1)
+    assert papi.page_calls == [] and c["client_timeout"] == 1 and ar.failed(c)
+    assert not rows(db, cid)  # ничего не записано: прежнее остается, остальное в следующем запуске
+
+
+def test_run_serves_longest_waiting_clients_first(web, db, genv, ggw, papi, monkeypatch):  # noqa: F811
+    """Прогон, упершийся в срок, не обслуживает каждый день одних и тех же: первыми клиенты без попыток, затем у кого
+    последняя попытка давнее."""
+    import uuid
+
+    from test_publisher import make_client
+
+    from echo_api import models as m
+    cid = world(web, db, ggw)
+    published(db, cid, "a", TODAY - timedelta(days=20))
+    collect(cid, ggw, papi)  # у первого клиента есть записи и попытка сбора
+    other = make_client(db, slug="other", site="https://other.ru")
+    src = db.scalar(select(Connection).where(Connection.client_id == cid, Connection.provider == "google"))
+    db.add(Connection(**{c.key: getattr(src, c.key) for c in m.Connection.__table__.columns
+                         if c.key not in ("id", "client_id")}, id=uuid.uuid4(), client_id=other))
+    db.commit()
+    order = []
+    monkeypatch.setattr(ar, "collect_one", lambda f, client_id, *a, **k: order.append(client_id) or Counter())
+    ar.run(session_factory(), ggw, papi)
+    assert order == [other, cid]  # без записей первым, давно собиравшийся после

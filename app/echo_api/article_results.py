@@ -32,7 +32,7 @@ import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -41,6 +41,7 @@ from echo_api import google_api as ga
 from echo_api import google_metrics as gm
 from echo_api import google_oauth as go
 from echo_api import yandex_oauth as y
+from echo_api.collect_budget import CLIENT_LIMIT, Budget
 from echo_api.models import Article, ArticleResult, Connection, Publication, Site, now
 
 log = logging.getLogger("echo_api.article_results")
@@ -170,8 +171,12 @@ def _put(db: Session, client_id, pid, span, subject, status, started, data=None,
     row.fetched_at, row.attempted_at = now(), started
 
 
-def collect_one(factory, client_id, gateway, api, today: date | None = None) -> Counter:
-    """Один клиент: недостающие отрезки его статей. Счетчики исходов без данных клиента."""
+def collect_one(factory, client_id, gateway, api, today: date | None = None, budget: Budget | None = None) -> Counter:
+    """Один клиент: недостающие отрезки его статей. Счетчики исходов без данных клиента.
+
+    budget: время клиента (Issue #523, решение 124, collect_budget): перед каждым запросом к Google проверяется, вышло
+    ли оно; вышло: новых запросов нет, остальные страницы в следующем запуске (клиент считается один раз в
+    client_timeout, прежние строки остаются)."""
     counts = Counter()
     today = today or now().date()
     with factory() as db:
@@ -205,6 +210,9 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None) -> 
         return state["token"]
 
     for pid, url, span, start, end in todo:
+        if budget is not None and budget.expired():
+            counts["client_timeout"] += 1
+            break
         started = now()
         with factory() as db:
             try:
@@ -262,8 +270,11 @@ def _code(code: str) -> str:
                             "unavailable", "token_rejected", "bad_id") else "error"
 
 
-def run(factory, gateway, api, deadline: float | None = None) -> Counter:
-    """Один сбор по всем клиентам с подключением Google и вышедшими статьями. Счетчики без данных клиентов."""
+def run(factory, gateway, api, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
+    """Один сбор по всем клиентам с подключением Google и вышедшими статьями. Счетчики без данных клиентов.
+
+    deadline: после него новых клиентов не начинаем; hard_stop: общий жесткий срок службы (token_health.HARD_STOP), у
+    каждого клиента свой предел CLIENT_LIMIT, ограниченный им сверху (как у google_metrics, решение 124)."""
     engine = factory.kw["bind"]
     counts = Counter()
     if not go.configured():
@@ -277,16 +288,21 @@ def run(factory, gateway, api, deadline: float | None = None) -> Counter:
         lock.commit()
         try:
             with factory() as db:
+                # давно не собиравшиеся первыми: по последней попытке сбора результатов, клиенты без записей первыми,
+                # чтобы прогон, упершийся в срок, начал следующий с тех, до кого не дошел
+                last = (select(ArticleResult.client_id, func.min(ArticleResult.attempted_at).label("last"))
+                        .group_by(ArticleResult.client_id).subquery())
                 ids = list(db.scalars(
-                    select(Connection.client_id).where(Connection.provider == conns.GOOGLE,
-                                                       Connection.status == "active")
-                    .order_by(Connection.created_at)))
+                    select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)
+                    .where(Connection.provider == conns.GOOGLE, Connection.status == "active")
+                    .order_by(last.c.last.asc().nulls_first(), Connection.created_at)))
             for n, client_id in enumerate(ids):
                 if time.monotonic() > deadline:
                     counts["not_collected"] = len(ids) - n
                     break
                 try:
-                    counts.update(collect_one(factory, client_id, gateway, api))
+                    counts.update(collect_one(factory, client_id, gateway, api,
+                                                budget=Budget(CLIENT_LIMIT, hard_stop)))
                 except crypto.KeyUnavailable:
                     counts["key_unavailable"] += 1
                     break
@@ -300,7 +316,8 @@ def run(factory, gateway, api, deadline: float | None = None) -> Counter:
 
 
 def failed(counts: Counter) -> bool:
-    return bool(counts["key_unavailable"] or counts["client_failed"])
+    return bool(counts["key_unavailable"] or counts["client_failed"] or counts["client_timeout"]
+                or counts["not_collected"])
 
 
 # ---------- ответ кабинета ----------

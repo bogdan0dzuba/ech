@@ -547,6 +547,7 @@ def test_token_health_entry_collects_google_numbers_in_its_own_try(genv, web, db
 
     sent = []
     monkeypatch.setattr(google_metrics, "run", fake_run)
+    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: google_metrics.Counter())  # шаг статей отдельно
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     assert token_health._collect_google_numbers(session_factory, 0.0) is True
     assert seen["deadline"] == token_health.METRICS_DEADLINE and len(sent) == 1

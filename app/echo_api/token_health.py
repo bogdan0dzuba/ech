@@ -642,13 +642,15 @@ def _collect_google_site_numbers(session_factory, started: float, deadline: floa
 
 def _collect_article_results(session_factory, started: float, deadline: float | None = None) -> bool:
     """Числа Search Console по страницам вышедших статей (Issue #453). True = сбой (ключ шифрования, сбой у клиентов).
-    Не дошли до всех клиентов за срок: это не сбой, остальные в следующий суточный запуск."""
+    Предел на клиента и общий жесткий срок службы те же, что у чисел сайта (решение 124); не уложились или не дошли до
+    клиентов: оповещение и код 1, остальное в следующем запуске."""
     from echo_api import article_results
     from echo_api.google_api import GoogleApi
 
     try:
         mcounts = article_results.run(session_factory(), g.GoogleGateway(), GoogleApi(),
-                                      deadline=started + METRICS_DEADLINE if deadline is None else deadline)
+                                      deadline=started + METRICS_DEADLINE if deadline is None else deadline,
+                                      hard_stop=started + HARD_STOP)
     except Exception as e:  # noqa: BLE001 - сбор не должен ронять проверку подключений и другие сборщики
         log.error("Сбор результатов статей упал: %s", type(e).__name__)
         alerts.send("Echo AI, сбор результатов по вышедшим статьям упал (%s): смотрите журнал echo-token-health. "
@@ -656,8 +658,8 @@ def _collect_article_results(session_factory, started: float, deadline: float | 
         return True
     print("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "нет работы"))
     if article_results.failed(mcounts):
-        alerts.send("Echo AI, сбор результатов по вышедшим статьям: ключ шифрования недоступен или сбор упал у "
-                    "клиентов (%d), смотрите журнал echo-token-health." % mcounts["client_failed"])
+        alerts.send("Echo AI, сбор результатов по вышедшим статьям: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(mcounts))
         return True
     return False
 

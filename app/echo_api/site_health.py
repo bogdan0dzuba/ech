@@ -457,6 +457,7 @@ SITEMAP_READ_FAILS = {
     "empty": ("action_required", "sitemap_empty"),
     "unreadable": ("error", "sitemap_unreadable"),
     "site_unreachable": ("error", "sitemap_site_unreachable"),
+    "timeout": ("error", "timeout"),  # чтение карты не уложилось в предел времени клиента (Issue #523)
 }
 
 

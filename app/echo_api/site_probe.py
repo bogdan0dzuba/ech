@@ -28,6 +28,7 @@ import socket
 import ssl
 import threading
 import time
+import unicodedata
 import urllib.parse
 
 from echo_api import domain_info
@@ -167,7 +168,8 @@ def parse_url(url):
     host = (parts.hostname or '').rstrip('.').lower()
     if not host:
         raise ProbeError('bad_url', 'В адресе нет имени сайта')
-    if len(host) > 253 or any(len(label) > 63 for label in host.split('.')):
+    folded = unicodedata.normalize('NFKC', host)  # nameprep кодека idna разворачивает «ﷺ» в 18 знаков: длины считаем и после него
+    if any(len(name) > 253 or any(len(label) > 63 for label in name.split('.')) for name in (host, folded)):
         # до кодирования: кодек idna считает punycode за время, квадратичное по числу разных символов метки (метка из 2000
         # знаков стоит около 0,6 с); метка длиннее 63 знаков недопустима и после кодирования (приемка 7bfddd6)
         raise ProbeError('bad_url', 'Недопустимое имя сайта')

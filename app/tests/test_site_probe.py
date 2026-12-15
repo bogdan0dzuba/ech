@@ -1139,6 +1139,16 @@ class HostLengthTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 'bad_url', url[:40])
             self.assertLess(time.perf_counter() - started, 0.05, url[:40])
 
+    def test_label_that_expands_in_nameprep_is_rejected_fast(self):
+        """«ﷺ» (U+FDFA) nameprep разворачивает в 18 знаков: метка из 63 таких стоит как метка в 1134 знака (приемка 9749d21)."""
+        for url in ('http://%s.site.test/' % ('\ufdfa' * 63), 'http://site.test.%s/' % ('\ufdfa' * 63),
+                    'http://%s/' % ('a' * 60 + '\uff0e' + 'b' * 60 + '\u3002test')):
+            started = time.perf_counter()
+            with self.assertRaises(sp.ProbeError) as raised:
+                sp.parse_url(url)
+            self.assertEqual(raised.exception.code, 'bad_url', url[:40])
+            self.assertLess(time.perf_counter() - started, 0.05, url[:40])
+
     def test_normal_and_longest_valid_hosts_still_parse(self):
         self.assertEqual(sp.parse_url('http://окна.рф/')[1], 'xn--80atjc.xn--p1ai')
         label = 'a' * 63

@@ -56,11 +56,16 @@ jobs:
           persist-credentials: false
       - name: Синтаксис и тесты скриптов
         run: |
-          # каждый файл отдельным bash -n (с несколькими файлами bash проверяет только первый); берутся все файлы ops/ с шебангом sh/bash, в том числе новые без расширения (Issue #346)
+          # каждый файл отдельным bash -n (с несколькими файлами bash проверяет только первый); берутся все файлы ops/ с шебангом sh/bash (в том числе новые без расширения), а .sh или исполняемый файл без шебанга считается ошибкой (Issue #346)
           fail=0
           for f in ops/*; do
-            [ -f "$f" ] && head -n 1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' || continue
-            bash -n "$f" || { echo "синтаксическая ошибка: $f"; fail=1; }
+            [ -f "$f" ] || continue
+            first=$(head -n 1 "$f")
+            if printf '%s\n' "$first" | grep -qE '^#!.*\b(ba)?sh\b'; then
+              bash -n "$f" || { echo "синтаксическая ошибка: $f"; fail=1; }
+            elif [[ "$f" == *.sh || -x "$f" ]] && ! printf '%s\n' "$first" | grep -qE '^#!.*\bpython3?\b'; then
+              echo "нет шебанга sh/bash у скрипта: $f"; fail=1
+            fi
           done
           [ "$fail" = 0 ]
           visudo -cf ops/sudoers-echo-deploy

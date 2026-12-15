@@ -510,8 +510,7 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
         raise ManualError("not_pending", "строка уже не ждет публикации")
     article_ready(art)
     if pub.channel == "site":
-        if sha256_text(art.html) != art.html_sha256:
-            raise ManualError("text_changed", "текст статьи изменен мимо импорта")
+        site_ready(db, client_id, art)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
         return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, art.html, art.html_sha256)
     var = db.get(ArticleVariant, pub.variant_id)
     site = db.scalar(select(Publication).where(Publication.article_id == pub.article_id, Publication.channel == "site"))

@@ -541,3 +541,40 @@ def test_manual_path_waits_for_publish_after(db):
                {"t": datetime(2020, 1, 1, tzinfo=UTC), "a": aid})
     db.commit()
     assert c.take_manual(db, cid, rid, user_id=None, role="client", now=T0)
+
+
+def test_site_row_taken_before_hold_gets_no_text_and_no_mark_during_hold(db):
+    """Приемка «документы» PR 419, Д5: строка сайта уже `manual` (взята до копии базы), запрет после восстановления."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    take(db, cid, aid)
+    rid = pub(db, aid).id
+    restore_guard.hold(db, T0 + timedelta(hours=1), window_from=T0)
+    db.commit()
+    for fn in (lambda: c.show_manual_text(db, cid, rid, user_id=None, role="client", now=T0, secret=None),
+               lambda: c.mark_manual_published(db, cid, rid, url=ART_URL, user_id=None, role="client", now=T0)):
+        with pytest.raises(c.ManualError) as e:
+            fn()
+        assert e.value.code == "restore_hold"
+        db.rollback()
+    assert pub(db, aid).status == "pending" and "manual_text_shown" not in actions(db, cid)
+    restore_guard.release(db, T0 + timedelta(hours=2), user_id=None, note="проверка по BACKUP.md выполнена",
+                          confirmed=True)
+    db.commit()
+    assert c.manual_text(db, cid, rid)
+
+
+def test_site_row_taken_then_site_address_changed_needs_new_baseline(db):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    take(db, cid, aid)
+    rid = pub(db, aid).id
+    db.execute(text("UPDATE site SET url = 'https://novyj.ru' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    for fn in (lambda: c.manual_text(db, cid, rid),
+               lambda: c.mark_manual_published(db, cid, rid, url="https://novyj.ru/x/", user_id=None, role="client",
+                                               now=T0)):
+        with pytest.raises(c.ManualError) as e:
+            fn()
+        assert e.value.code in ("baseline_missing", "baseline_unsealed")
+        db.rollback()

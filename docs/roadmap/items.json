@@ -113,7 +113,7 @@
         {"id": "B6.2", "title": "Чек-лист независимой проверки статьи и калибровка порогов", "gate": "first", "size": 1, "kind": "ci", "issues": [97], "prs": [], "depends": ["B6.7"]},
         {"id": "B6.3", "title": "Пилот генерации через routerai.ru (Gemini 3.8 Flash)", "gate": "first", "size": 1, "kind": "ci", "issues": [], "prs": [141, 142], "manual": {"level": "verified", "evidence": "pilot-articles 48351282022 (09.12.2026, d310b4b)", "sha": "d310b4b1b6879b2aa53e5d269e3cf77ee2cfad99"}},
         {"id": "B6.4", "title": "Хранение статей и брифа клиентов при публичном репозитории", "gate": "first", "connect": true, "size": 1, "kind": "ci", "issues": [319], "prs": []},
-        {"id": "B6.5", "title": "Боевой сценарий генерации статей клиента (облачный бриф, PR в content/)", "gate": "first", "connect": true, "size": 2, "kind": "ci", "issues": [320], "prs": [], "depends": ["B4.7", "B6.4", "B6.10"]},
+        {"id": "B6.5", "title": "Боевой сценарий генерации статей клиента (облачный бриф, PR в content/)", "gate": "first", "connect": true, "size": 2, "kind": "ci", "issues": [320], "prs": [461], "depends": ["B4.7", "B6.4", "B6.10"]},
         {"id": "B6.6", "title": "Контент-план echo-ai.tech и спрос по Вордстату", "gate": "first", "connect": true, "size": 1, "kind": "ci", "issues": [], "prs": [27, 28, 140]},
         {"id": "B6.7", "title": "Первая десятка тем утверждена владельцем", "gate": "first", "connect": true, "size": 0.5, "kind": "owner", "issues": [], "prs": [], "depends": ["B6.6"], "blocked": "владелец: утвердить темы (docs/CONTENT-PLAN-echo-ai.md)"},
         {"id": "B6.8", "title": "Варианты статьи под каналы (анонсы)", "gate": "first", "size": 1, "kind": "app", "issues": [106], "prs": [119]},

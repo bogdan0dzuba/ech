@@ -3,8 +3,8 @@
 Только расширяющая: две колонки, допускающие NULL (NULL = не выбрано). Токены Google хранятся в connection
 (provider = 'google') без изменения схемы: уникальность (client_id, provider) уже есть.
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0040
+Revises: 0039
 Create Date: 2026-12-14
 """
 from typing import Sequence, Union
@@ -12,9 +12,9 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0038'
-# номер и родитель выставлены по main на 15.12.2026 (голова 0037); номер берет сливаемый PR (COORDINATION, раздел 6)
-down_revision = '0037'
+revision: str = '0040'
+# номер и родитель выставлены по main на 15.12.2026 (голова 0039); номер берет сливаемый PR (COORDINATION, раздел 6)
+down_revision = '0039'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

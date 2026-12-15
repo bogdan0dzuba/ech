@@ -283,7 +283,7 @@ class Site(Base):
     wm_fail_reason: Mapped[str | None] = mapped_column(String(60), nullable=True)
     wm_checked_at: Mapped[datetime | None] = _ts(nullable=True)  # когда мы последний раз прочли состояние у Яндекса
     wm_last_call_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты вызовов Вебмастера
-    # Google (Issue #332, миграция 0038): выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4
+    # Google (Issue #332, миграция 0040): выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4
     gsc_site_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     ga4_property_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
@@ -427,6 +427,23 @@ class SiteProbe(Base):
     result_at: Mapped[datetime | None] = _ts(nullable=True)
     # проба идет сейчас: result в строке относится к прежнему адресу и чужим клиентам не отдается
     running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+
+class SitePlan(Base):
+    """Последний план оптимизации сайта клиента (Issue #364, решение 96): одна строка на клиента. Служит и лимитом
+    частоты (started_at, занимается до запроса к сайту), и хранилищем готового плана. Сайт только читается. В result
+    лежит план без текста страниц и без ответов сайта: пункты, покрытие проверок, итоги. Прежний result остается, пока
+    идет новый запуск; результат относится к адресу site_url, если адрес сайта сменился, он помечается устаревшим."""
+
+    __tablename__ = "site_plan"
+    __table_args__ = (Index("ix_site_plan_host", "host"),)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес, по которому идет или шел запуск
+    started_at: Mapped[datetime] = _ts(default=now)  # слот занят
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)  # когда закончился запуск, давший result
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
 class SiteMetric(Base):
@@ -659,6 +676,12 @@ class Publication(Base):
     last_reason: Mapped[str] = mapped_column(String(300), default="")
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    # событие оповещения (Issue #322, A-INT-01, решение 95): попытка, из-за которой оно возникло, когда возникло
+    # (по часам публикатора) и сколько отправок не подтвердил Telegram; возраст до подтверждения = подтверждение минус
+    # alert_since. Действительны, пока alert_pending; при новом событии (alert_pending был false) пишутся заново
+    alert_attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    alert_since: Mapped[datetime | None] = _ts(nullable=True)
+    alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

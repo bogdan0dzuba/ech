@@ -1155,7 +1155,9 @@ export const scenarios = {
     await noYo("шаг Google");
     await shot("g3-step-google");
     // один из двух: ресурс GA4 снимаем
-    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: "Не выбирать" }).check();
+    const ga4None = page.getByRole("group", { name: "Ресурс в GA4" }).getByText("Не выбирать", { exact: true });
+    await ga4None.evaluate((el) => el.scrollIntoView({ block: "center" })); // на телефоне нижняя панель может перекрыть строку у края
+    await ga4None.click();
     await page.getByRole("button", { name: "Сохранить и дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
     // Повторный вход в шаг внутри мастера не повторяет поиск (сервер пускает один в 15 секунд): список на месте, ошибки нет

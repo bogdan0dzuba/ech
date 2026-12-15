@@ -216,29 +216,29 @@
 ## 10. Снимок сводки (собран скриптом)
 
 <!-- roadmap:auto:start -->
-Срез: 2026-12-15 14:20 UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).
+Срез: 2026-12-15 16:54 UTC. Собрано скриптом `scripts/roadmap_status.py` из GitHub; руками не править (методика: docs/ROADMAP.md).
 
 ### Что сейчас на сервере
 
 | Что | Значение |
 |---|---|
-| Вершина main | `9ab2e6a` |
-| Релиз на сервере | `9ab2e6a` (задано при запуске (--deployed-sha)); совпадает с main |
-| Выкат | [49559132531](https://github.com/bogdan0dzuba/ech/actions/runs/49559132531) 2026-12-15 14:08 UTC, успех, 9ab2e6a |
-| Живые проверки без входа | [49559774823](https://github.com/bogdan0dzuba/ech/actions/runs/49559774823) 2026-12-15 14:11 UTC, успех, 9ab2e6a |
-| Независимая проверка сервера | [49559768301](https://github.com/bogdan0dzuba/ech/actions/runs/49559768301) 2026-12-15 14:11 UTC, успех, 9ab2e6a |
+| Вершина main | `a989c83` |
+| Релиз на сервере | `нет данных` (нет данных: /health недоступен, «выложено» не засчитывается); нет данных |
+| Выкат | [49594395425](https://github.com/bogdan0dzuba/ech/actions/runs/49594395425) 2026-12-15 16:50 UTC, успех, 1722f21 |
+| Живые проверки без входа | [49595010060](https://github.com/bogdan0dzuba/ech/actions/runs/49595010060) 2026-12-15 16:52 UTC, успех, 1722f21 |
+| Независимая проверка сервера | [49595004844](https://github.com/bogdan0dzuba/ech/actions/runs/49595004844) 2026-12-15 16:52 UTC, успех, 1722f21 |
 | Контроль копий | [49410692882](https://github.com/bogdan0dzuba/ech/actions/runs/49410692882) 2026-12-14 22:37 UTC, успех, e979a86 |
 | Системные обновления | [49538681840](https://github.com/bogdan0dzuba/ech/actions/runs/49538681840) 2026-12-15 12:21 UTC, успех, 2e41521 |
-| Открытых PR / Issue | 19 / 184 |
+| Открытых PR / Issue | 15 / 191 |
 
 ### Готовность по рубежам
 
 | Рубеж | Готовность | Пунктов готово | Осталось работы агентов, дней | Критический путь, дней | Ждут владельца |
 |---|---|---|---|---|---|
-| Можно начать подключать (пункты с пометкой «подключение»; срез внутри рубежей 1-2) | **66%** | 40 из 63 | 23.4 | 6.0 | 7 |
-| первый платный клиент | **69%** | 55 из 82 | 26.1 | 3.0 | 8 |
-| коммерческий запуск | **58%** | 72 из 134 | 65.0 | 6.0 | 14 |
-| полная концепция | **50%** | 73 из 149 | 92.9 | 8.0 | 14 |
+| Можно начать подключать (пункты с пометкой «подключение»; срез внутри рубежей 1-2) | **57%** | 6 из 63 | 31.4 | 6.65 | 7 |
+| первый платный клиент | **59%** | 9 из 82 | 36.5 | 3.65 | 8 |
+| коммерческий запуск | **49%** | 11 из 134 | 79.6 | 6.65 | 14 |
+| полная концепция | **43%** | 11 из 149 | 107.8 | 8.65 | 14 |
 
 Рубежи вложены: коммерческий запуск включает пункты первого клиента, полная концепция включает все. Дни: оценка размера оставшейся работы (гипотеза, не замер); критический путь: самая длинная цепочка зависимостей, его нельзя сократить параллельной работой.
 
@@ -246,43 +246,43 @@
 
 | Блок | Готовность | Для 1-го клиента | запланировано | в разработке | код готов | принято | выложено и включено | проверено в эксплуатации | Осталось, дней |
 |---|---|---|---|---|---|---|---|---|---|
-| B1 Инфраструктура и эксплуатация | **71%** | 76% | 3 |  |  | 1 | 2 | 5 | 3.5 |
-| B2 Сайт echo-ai.tech и бесплатный аудит | **74%** | 100% | 3 |  | 1 | 1 | 3 | 2 | 2.9 |
-| B3 Вход и учетные записи | **76%** | 85% | 1 |  |  |  | 7 |  | 2.3 |
-| B4 Кабинет клиента: бриф и подключения | **44%** | 75% | 11 |  | 1 | 1 | 11 |  | 19.2 |
-| B5 Аналитика и отчеты клиенту | **32%** | 50% | 12 | 1 | 2 | 1 | 7 | 1 | 20.8 |
-| B6 Статьи: генерация и качество | **56%** | 63% | 4 |  | 2 |  | 5 | 1 | 6.5 |
-| B7 Согласование и публикация | **52%** | 77% | 5 |  |  | 4 | 5 |  | 11.4 |
-| B8 Уведомления | **64%** | 85% | 1 |  |  |  | 2 |  | 1.4 |
-| B9 Админка, команда, финансы | **85%** | 85% |  |  |  |  | 7 |  | 1.6 |
+| B1 Инфраструктура и эксплуатация | **59%** | 63% | 3 |  |  | 5 | 1 | 2 | 5.4 |
+| B2 Сайт echo-ai.tech и бесплатный аудит | **57%** | 70% | 3 |  | 1 | 6 |  |  | 5.5 |
+| B3 Вход и учетные записи | **63%** | 70% | 1 |  |  | 7 |  |  | 3.5 |
+| B4 Кабинет клиента: бриф и подключения | **35%** | 58% | 11 | 1 | 1 | 11 |  |  | 22.4 |
+| B5 Аналитика и отчеты клиенту | **27%** | 39% | 13 | 1 |  | 10 |  |  | 22.5 |
+| B6 Статьи: генерация и качество | **61%** | 69% | 4 |  |  | 3 | 4 | 1 | 5.7 |
+| B7 Согласование и публикация | **46%** | 66% | 5 |  |  | 9 |  |  | 12.7 |
+| B8 Уведомления | **52%** | 70% | 1 |  |  | 2 |  |  | 1.9 |
+| B9 Админка, команда, финансы | **70%** | 70% |  |  |  | 7 |  |  | 3.1 |
 | B10 Юридическое и коммерческое | **0%** | 0% | 5 |  |  |  |  |  | 0 |
 | B11 ИИ-видимость и измерение эффекта | **0%** | нет пунктов | 4 |  |  |  |  |  | 10.5 |
-| B12 Безопасность и данные | **27%** | 37% | 7 | 1 |  |  | 2 |  | 6.7 |
-| B13 Замечания независимого архитектурного аудита | **66%** | 78% | 3 | 1 |  |  | 13 |  | 6.1 |
+| B12 Безопасность и данные | **24%** | 33% | 7 | 1 |  | 1 | 1 |  | 7.0 |
+| B13 Замечания независимого архитектурного аудита | **58%** | 68% | 3 |  | 1 | 11 | 2 |  | 7.7 |
 
 ### Критический путь до «можно начать подключать»
 
 Считается отдельно для каждого сценария выпуска: общая обязательная часть плюс своя ветка. Общий пункт карты считается и там, и там.
 
-**Ручной путь (публикация из кабинета)**: 66%, осталось 6.0 дн. по цепочке, пунктов 38 из 59
+**Ручной путь (публикация из кабинета)**: 56%, осталось 6.65 дн. по цепочке, пунктов 6 из 59
 
-B5.5 Сборщик Вебмастера: индексация, показы, контроль индексации (код готов) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано) -> B12.9 Полный цикл одного сайта на Лиде (lida-ai.ru): регистрация,… (запланировано) -> B12.10 Тот же цикл на Echo AI (echo-ai.tech) после Лиды; найденные… (запланировано)
+B5.2 Здоровье сайта: замечания приемок (принято) -> B5.6 Сборщик Метрики: цели и события (запланировано) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано) -> B12.9 Полный цикл одного сайта на Лиде (lida-ai.ru): регистрация,… (запланировано) -> B12.10 Тот же цикл на Echo AI (echo-ai.tech) после Лиды; найденные… (запланировано)
 
-**Автоматический путь (WordPress и таймер публикатора)**: 66%, осталось 6.0 дн. по цепочке, пунктов 39 из 62
+**Автоматический путь (WordPress и таймер публикатора)**: 57%, осталось 6.65 дн. по цепочке, пунктов 6 из 62
 
-B5.5 Сборщик Вебмастера: индексация, показы, контроль индексации (код готов) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано) -> B12.9 Полный цикл одного сайта на Лиде (lida-ai.ru): регистрация,… (запланировано) -> B12.10 Тот же цикл на Echo AI (echo-ai.tech) после Лиды; найденные… (запланировано)
+B5.2 Здоровье сайта: замечания приемок (принято) -> B5.6 Сборщик Метрики: цели и события (запланировано) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано) -> B12.9 Полный цикл одного сайта на Лиде (lida-ai.ru): регистрация,… (запланировано) -> B12.10 Тот же цикл на Echo AI (echo-ai.tech) после Лиды; найденные… (запланировано)
 
 ### Критический путь до первого платного клиента
 
 Считается отдельно для каждого сценария выпуска: общая обязательная часть плюс своя ветка. Общий пункт карты считается и там, и там.
 
-**Ручной путь (публикация из кабинета)**: 69%, осталось 3.0 дн. по цепочке, пунктов 51 из 74
+**Ручной путь (публикация из кабинета)**: 59%, осталось 3.65 дн. по цепочке, пунктов 9 из 74
 
-B5.5 Сборщик Вебмастера: индексация, показы, контроль индексации (код готов) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано)
+B5.2 Здоровье сайта: замечания приемок (принято) -> B5.6 Сборщик Метрики: цели и события (запланировано) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано)
 
-**Автоматический путь (WordPress и таймер публикатора)**: 70%, осталось 3.0 дн. по цепочке, пунктов 54 из 80
+**Автоматический путь (WordPress и таймер публикатора)**: 60%, осталось 3.65 дн. по цепочке, пунктов 9 из 80
 
-B5.5 Сборщик Вебмастера: индексация, показы, контроль индексации (код готов) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано)
+B5.2 Здоровье сайта: замечания приемок (принято) -> B5.6 Сборщик Метрики: цели и события (запланировано) -> B5.25 Результаты по вышедшей статье в кабинете: индексация, показ… (запланировано)
 
 ### Можно начинать сейчас (зависимости выполнены, параллельно)
 
@@ -290,23 +290,13 @@ B5.5 Сборщик Вебмастера: индексация, показы, к
 - B3.6 Второй человек в клиенте (роль member) (рубеж 3, 1 дн.; [#197](https://github.com/bogdan0dzuba/ech/issues/197))
 - B4.9 Подключение Telegram-канала клиента в мастере (рубеж 2, 1 дн.; [#109](https://github.com/bogdan0dzuba/ech/issues/109))
 - B4.10 Подключение в один клик: кнопка WordPress, сниппет, счетчик Метрики за клиента, верификация приложения (рубеж 3, 4 дн.; [#129](https://github.com/bogdan0dzuba/ech/issues/129), [#130](https://github.com/bogdan0dzuba/ech/issues/130), [#112](https://github.com/bogdan0dzuba/ech/issues/112), [#115](https://github.com/bogdan0dzuba/ech/issues/115), [#131](https://github.com/bogdan0dzuba/ech/issues/131))
-- B4.16 Первая диагностика сама после сохранения сайта, итог на «Обзоре» (рубеж 1, 0.5 дн.; [#439](https://github.com/bogdan0dzuba/ech/issues/439))
-- B4.17 Echo AI как обычный клиент: перечень особых путей и выравнивание (рубеж 2, 1 дн.; [#440](https://github.com/bogdan0dzuba/ech/issues/440), [#70](https://github.com/bogdan0dzuba/ech/issues/70))
 - B4.18 Подключение: только свои ресурсы аналитики (Метрика, Вебмастер, Search Console, GA4), чужой счетчик и ресурс GA4 сервер… (рубеж 1, 1 дн.; [#494](https://github.com/bogdan0dzuba/ech/issues/494))
 - B4.19 Подключение: простые слова вместо технических терминов, короткий текст блога (рубеж 1, 0.5 дн.; [#495](https://github.com/bogdan0dzuba/ech/issues/495))
-- B4.21 Блог на поддомене одной записью CNAME с подтверждением владения (рубеж 2, 2 дн.; [#497](https://github.com/bogdan0dzuba/ech/issues/497))
-- B5.7 PageSpeed: недельный сбор (рубеж 2, 1 дн.; [#38](https://github.com/bogdan0dzuba/ech/issues/38))
-- B5.19 Search Console клиента: отправка Sitemap и диагностика индексации (URL Inspection) (рубеж 2, 1.5 дн.; [#355](https://github.com/bogdan0dzuba/ech/issues/355))
-- B5.20 GA4 клиента: ключевые события (конверсии) через Admin API (рубеж 2, 1 дн.; [#356](https://github.com/bogdan0dzuba/ech/issues/356))
-- B5.21 Подтверждение сайта клиента в Google: Site Verification API и добавление в Search Console (рубеж 2, 1.5 дн.; [#357](https://github.com/bogdan0dzuba/ech/issues/357))
 - B5.23 Материалы проверки приложения Google: обоснование прав, сценарий видео, раздел политики (рубеж 2, 0.5 дн.; [#359](https://github.com/bogdan0dzuba/ech/issues/359))
-- B7.8 Тильда на сервере: ключ сессии, окружение, Chromium (рубеж 2, 1.5 дн.; [#280](https://github.com/bogdan0dzuba/ech/issues/280))
-- B7.14 Обновление опубликованной статьи через продукт (новая версия, повторная публикация) (рубеж 3, 2 дн.; [#98](https://github.com/bogdan0dzuba/ech/issues/98))
 - B8.3 Письма клиенту с отдельным согласием (рубеж 3, 1 дн.; задачи нет)
 - B11.1 Дубли между клиентами одной ниши (рубеж 2, 1.5 дн.; [#98](https://github.com/bogdan0dzuba/ech/issues/98))
 - B11.2 Мониторинг ответов нейросетей для клиентов (панель вопросов) (рубеж 3, 4 дн.; [#98](https://github.com/bogdan0dzuba/ech/issues/98))
 - B11.3 Визиты роботов по журналам с проверкой происхождения (рубеж 3, 2 дн.; [#98](https://github.com/bogdan0dzuba/ech/issues/98))
-- B12.3 Сквозной прогон статьи на внутреннем клиенте без ручной правки базы: первой Лида, затем Echo AI (агенты, через Actions) (рубеж 1, 1 дн.; [#265](https://github.com/bogdan0dzuba/ech/issues/265), [#454](https://github.com/bogdan0dzuba/ech/issues/454))
 - B13.10 Кабинет: согласование вариантов по каналам (аудит A-UI-01) (рубеж 2, 1.75 дн.; [#379](https://github.com/bogdan0dzuba/ech/issues/379))
 - B13.15 Сводка вердиктов двух приемок по SHA (аудит A-CI-01) (рубеж 2, 1 дн.; [#384](https://github.com/bogdan0dzuba/ech/issues/384))
 - B13.16 Тест времени публикации без зависимости от часового пояса (аудит A-TEST-01) (рубеж 2, 0.5 дн.; [#385](https://github.com/bogdan0dzuba/ech/issues/385))
@@ -336,127 +326,137 @@ B5.5 Сборщик Вебмастера: индексация, показы, к
 
 PR с кодом (не только docs/ и .md в корне), влитые в main после самой ранней проверки в эксплуатации и не привязанные ни к одному пункту. Они могли изменить проверенное: координатор привязывает их к пунктам (items.json или строка «Карта:»).
 
+- [#455](https://github.com/bogdan0dzuba/ech/pull/455), влит 2026-12-15: app/
 - [#470](https://github.com/bogdan0dzuba/ech/pull/470), влит 2026-12-15: .github/, ops/, web/
 - [#472](https://github.com/bogdan0dzuba/ech/pull/472), влит 2026-12-15: web/
+- [#481](https://github.com/bogdan0dzuba/ech/pull/481), влит 2026-12-15: app/
 - [#484](https://github.com/bogdan0dzuba/ech/pull/484), влит 2026-12-15: site/
 - [#485](https://github.com/bogdan0dzuba/ech/pull/485), влит 2026-12-15: app/, web/
 - [#489](https://github.com/bogdan0dzuba/ech/pull/489), влит 2026-12-15: .github/
+- [#492](https://github.com/bogdan0dzuba/ech/pull/492), влит 2026-12-15: web/
+- [#503](https://github.com/bogdan0dzuba/ech/pull/503), влит 2026-12-15: web/
+- [#504](https://github.com/bogdan0dzuba/ech/pull/504), влит 2026-12-15: app/, web/
+- [#505](https://github.com/bogdan0dzuba/ech/pull/505), влит 2026-12-15: app/
+- [#508](https://github.com/bogdan0dzuba/ech/pull/508), влит 2026-12-15: web/
+- [#517](https://github.com/bogdan0dzuba/ech/pull/517), влит 2026-12-15: pilot/
+- [#524](https://github.com/bogdan0dzuba/ech/pull/524), влит 2026-12-15: web/
+- [#525](https://github.com/bogdan0dzuba/ech/pull/525), влит 2026-12-15: app/, web/
 
 ### Все пункты
 
-<details><summary>B1 Инфраструктура и эксплуатация: 71%</summary>
+<details><summary>B1 Инфраструктура и эксплуатация: 59%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B1.1 Сервер Beget, Caddy, HTTPS, DNS, брандмауэр | 1 | проверено в эксплуатации | [#20](https://github.com/bogdan0dzuba/ech/issues/20) | [#25](https://github.com/bogdan0dzuba/ech/pull/25), [#51](https://github.com/bogdan0dzuba/ech/pull/51), [#61](https://github.com/bogdan0dzuba/ech/pull/61), [#154](https://github.com/bogdan0dzuba/ech/pull/154), [#157](https://github.com/bogdan0dzuba/ech/pull/157), [#158](https://github.com/bogdan0dzuba/ech/pull/158), [#159](https://github.com/bogdan0dzuba/ech/pull/159), [#161](https://github.com/bogdan0dzuba/ech/pull/161), [#166](https://github.com/bogdan0dzuba/ech/pull/166), [#251](https://github.com/bogdan0dzuba/ech/pull/251), [#253](https://github.com/bogdan0dzuba/ech/pull/253), [#255](https://github.com/bogdan0dzuba/ech/pull/255), [#257](https://github.com/bogdan0dzuba/ech/pull/257) | server-verify 49301179696 (14.12.2026 13:48 UTC, релиз 4a146b3); подключение |
+| B1.1 Сервер Beget, Caddy, HTTPS, DNS, брандмауэр | 1 | принято | [#20](https://github.com/bogdan0dzuba/ech/issues/20) | [#25](https://github.com/bogdan0dzuba/ech/pull/25), [#51](https://github.com/bogdan0dzuba/ech/pull/51), [#61](https://github.com/bogdan0dzuba/ech/pull/61), [#154](https://github.com/bogdan0dzuba/ech/pull/154), [#157](https://github.com/bogdan0dzuba/ech/pull/157), [#158](https://github.com/bogdan0dzuba/ech/pull/158), [#159](https://github.com/bogdan0dzuba/ech/pull/159), [#161](https://github.com/bogdan0dzuba/ech/pull/161), [#166](https://github.com/bogdan0dzuba/ech/pull/166), [#251](https://github.com/bogdan0dzuba/ech/pull/251), [#253](https://github.com/bogdan0dzuba/ech/pull/253), [#255](https://github.com/bogdan0dzuba/ech/pull/255), [#257](https://github.com/bogdan0dzuba/ech/pull/257) | подключение; нет данных, выложен ли код (версия на сервере не определена); отметка «проверено» (server-verify 49301179696 (14.12.2026 13:48 UTC, релиз 4a146b3)) не применена: код пункта не выложен или выключен |
 | B1.2 Выкат релизов: копия перед миграцией, проверка, откат, загрузка кусками | 1 | проверено в эксплуатации | [#263](https://github.com/bogdan0dzuba/ech/issues/263) | [#51](https://github.com/bogdan0dzuba/ech/pull/51), [#54](https://github.com/bogdan0dzuba/ech/pull/54), [#79](https://github.com/bogdan0dzuba/ech/pull/79), [#162](https://github.com/bogdan0dzuba/ech/pull/162), [#272](https://github.com/bogdan0dzuba/ech/pull/272) | deploy 49247411899 (14.12.2026, релиз a462c74, миграции до 0024); подключение |
-| B1.3 Root-части сервера обновляются сами (подпись GitHub OIDC, снимок, откат) | 1 | проверено в эксплуатации |  | [#168](https://github.com/bogdan0dzuba/ech/pull/168), [#223](https://github.com/bogdan0dzuba/ech/pull/223), [#247](https://github.com/bogdan0dzuba/ech/pull/247), [#297](https://github.com/bogdan0dzuba/ech/pull/297), [#300](https://github.com/bogdan0dzuba/ech/pull/300) | sysupdate 49254250970 (14.12.2026, apply по push, шаг применения успешен, 5398368); подключение |
-| B1.4 Копии базы и файлов: ежедневно, шифрование, внешний контроль | 1 | проверено в эксплуатации | [#18](https://github.com/bogdan0dzuba/ech/issues/18) | [#132](https://github.com/bogdan0dzuba/ech/pull/132), [#269](https://github.com/bogdan0dzuba/ech/pull/269), [#283](https://github.com/bogdan0dzuba/ech/pull/283), [#291](https://github.com/bogdan0dzuba/ech/pull/291) | backup-watch 49156256883 (13.12.2026, зеленый, релиз a462c74); подключение |
+| B1.3 Root-части сервера обновляются сами (подпись GitHub OIDC, снимок, откат) | 1 | принято |  | [#168](https://github.com/bogdan0dzuba/ech/pull/168), [#223](https://github.com/bogdan0dzuba/ech/pull/223), [#247](https://github.com/bogdan0dzuba/ech/pull/247), [#297](https://github.com/bogdan0dzuba/ech/pull/297), [#300](https://github.com/bogdan0dzuba/ech/pull/300) | подключение; нет данных, выложен ли код (версия на сервере не определена); отметка «проверено» (sysupdate 49254250970 (14.12.2026, apply по push, шаг применения успешен, 5398368)) не применена: код пункта не выложен или выключен |
+| B1.4 Копии базы и файлов: ежедневно, шифрование, внешний контроль | 1 | принято | [#18](https://github.com/bogdan0dzuba/ech/issues/18) | [#132](https://github.com/bogdan0dzuba/ech/pull/132), [#269](https://github.com/bogdan0dzuba/ech/pull/269), [#283](https://github.com/bogdan0dzuba/ech/pull/283), [#291](https://github.com/bogdan0dzuba/ech/pull/291) | подключение; нет данных, выложен ли код (версия на сервере не определена); отметка «проверено» (backup-watch 49156256883 (13.12.2026, зеленый, релиз a462c74)) не применена: код пункта не выложен или выключен |
 | B1.5 Копии: защита от удаления ключом сервера и второй поставщик | 1 | запланировано | [#303](https://github.com/bogdan0dzuba/ech/issues/303) |  | ждет: владелец: выбор поставщика и расходы (Issue #303) |
-| B1.6 Копии: проверка восстановления боевой копии на сервере | 1 | принято |  | [#305](https://github.com/bogdan0dzuba/ech/pull/305), [#435](https://github.com/bogdan0dzuba/ech/pull/435) | не выше «принято»: таймер проверки восстановления на сервере выключен до включения координатором (решения 75 и 98, Issue #303) |
-| B1.7 Unit-файлы systemd и окно hold: исправления по приемкам | 1 | выложено и включено | [#298](https://github.com/bogdan0dzuba/ech/issues/298), [#301](https://github.com/bogdan0dzuba/ech/issues/301), [#285](https://github.com/bogdan0dzuba/ech/issues/285) | [#304](https://github.com/bogdan0dzuba/ech/pull/304) |  |
+| B1.6 Копии: проверка восстановления боевой копии на сервере | 1 | принято |  | [#305](https://github.com/bogdan0dzuba/ech/pull/305), [#435](https://github.com/bogdan0dzuba/ech/pull/435) | нет данных, выложен ли код (версия на сервере не определена) |
+| B1.7 Unit-файлы systemd и окно hold: исправления по приемкам | 1 | принято | [#298](https://github.com/bogdan0dzuba/ech/issues/298), [#301](https://github.com/bogdan0dzuba/ech/issues/301), [#285](https://github.com/bogdan0dzuba/ech/issues/285) | [#304](https://github.com/bogdan0dzuba/ech/pull/304) | нет данных, выложен ли код (версия на сервере не определена) |
 | B1.8 Мониторинг сервера каждые 5 минут с оповещением | 2 | запланировано | [#7](https://github.com/bogdan0dzuba/ech/issues/7) |  |  |
 | B1.9 CI: тесты, e2e, проверка bootstrap, одна версия Node, проверка документов | 1 | выложено и включено | [#218](https://github.com/bogdan0dzuba/ech/issues/218) | [#12](https://github.com/bogdan0dzuba/ech/pull/12), [#213](https://github.com/bogdan0dzuba/ech/pull/213), [#215](https://github.com/bogdan0dzuba/ech/pull/215), [#219](https://github.com/bogdan0dzuba/ech/pull/219), [#233](https://github.com/bogdan0dzuba/ech/pull/233), [#262](https://github.com/bogdan0dzuba/ech/pull/262), [#275](https://github.com/bogdan0dzuba/ech/pull/275), [#326](https://github.com/bogdan0dzuba/ech/pull/326) |  |
 | B1.10 Живые проверки без входа (22 пункта) после каждого выката | 1 | проверено в эксплуатации |  | [#282](https://github.com/bogdan0dzuba/ech/pull/282), [#292](https://github.com/bogdan0dzuba/ech/pull/292) | live-checks 49301175861 (14.12.2026 13:48 UTC, 22 из 22, релиз 4a146b3); расширение проверками оплат: PR #293 (новый объем, в пункт не входит) |
-| B1.11 Живые проверки с входом владельца (Яндекс ID, почта, Telegram, роли) | 1 | запланировано | [#264](https://github.com/bogdan0dzuba/ech/issues/264) |  | ждет: владелец: около 30 минут личных входов по списку в Issue #264; подключение |
+| B1.11 Живые проверки с входом владельца (Яндекс ID, почта, Telegram, роли) | 1 | запланировано | [#264](https://github.com/bogdan0dzuba/ech/issues/264) |  | ждет: владелец: около 30 минут личных входов по списку в Issue #264; после B3.1, B3.2; подключение |
 
 </details>
 
-<details><summary>B2 Сайт echo-ai.tech и бесплатный аудит: 74%</summary>
+<details><summary>B2 Сайт echo-ai.tech и бесплатный аудит: 57%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B2.1 Лендинг echo-ai.tech: как работаем, кейс, демо, контакт | 1 | проверено в эксплуатации | [#9](https://github.com/bogdan0dzuba/ech/issues/9) | [#46](https://github.com/bogdan0dzuba/ech/pull/46), [#156](https://github.com/bogdan0dzuba/ech/pull/156), [#167](https://github.com/bogdan0dzuba/ech/pull/167), [#173](https://github.com/bogdan0dzuba/ech/pull/173), [#175](https://github.com/bogdan0dzuba/ech/pull/175), [#331](https://github.com/bogdan0dzuba/ech/pull/331) | live-checks 49301175861 (сайт и version.txt, релиз 4a146b3 с PR #331) |
+| B2.1 Лендинг echo-ai.tech: как работаем, кейс, демо, контакт | 1 | принято | [#9](https://github.com/bogdan0dzuba/ech/issues/9) | [#46](https://github.com/bogdan0dzuba/ech/pull/46), [#156](https://github.com/bogdan0dzuba/ech/pull/156), [#167](https://github.com/bogdan0dzuba/ech/pull/167), [#173](https://github.com/bogdan0dzuba/ech/pull/173), [#175](https://github.com/bogdan0dzuba/ech/pull/175), [#331](https://github.com/bogdan0dzuba/ech/pull/331) | нет данных, выложен ли код (версия на сервере не определена); отметка «проверено» (live-checks 49301175861 (сайт и version.txt, релиз 4a146b3 с PR #331)) не применена: код пункта не выложен или выключен |
 | B2.2 Тексты сайта утверждены владельцем, снят noindex | 2 | запланировано |  |  | ждет: владелец: утвердить тексты и кейс; после B10.1 |
-| B2.3 Бесплатный аудит: открытый API, очередь, лимиты, PDF, обход до 100 страниц, оценки SEO и GEO | 2 | проверено в эксплуатации | [#200](https://github.com/bogdan0dzuba/ech/issues/200) | [#169](https://github.com/bogdan0dzuba/ech/pull/169), [#172](https://github.com/bogdan0dzuba/ech/pull/172), [#176](https://github.com/bogdan0dzuba/ech/pull/176), [#273](https://github.com/bogdan0dzuba/ech/pull/273) | live-audit 49255723275 (14.12.2026, www.python.org: готово, 99 страниц; сервер на релизе a462c74) |
-| B2.4 Отчет аудита в кабинете клиента, PDF v2 | 2 | выложено и включено | [#203](https://github.com/bogdan0dzuba/ech/issues/203), [#284](https://github.com/bogdan0dzuba/ech/issues/284) | [#274](https://github.com/bogdan0dzuba/ech/pull/274), [#286](https://github.com/bogdan0dzuba/ech/pull/286), [#290](https://github.com/bogdan0dzuba/ech/pull/290), [#324](https://github.com/bogdan0dzuba/ech/pull/324) |  |
-| B2.5 Заявки аудита: срок хранения, удаление по отзыву, экран | 2 | выложено и включено | [#202](https://github.com/bogdan0dzuba/ech/issues/202) | [#277](https://github.com/bogdan0dzuba/ech/pull/277) |  |
+| B2.3 Бесплатный аудит: открытый API, очередь, лимиты, PDF, обход до 100 страниц, оценки SEO и GEO | 2 | принято | [#200](https://github.com/bogdan0dzuba/ech/issues/200) | [#169](https://github.com/bogdan0dzuba/ech/pull/169), [#172](https://github.com/bogdan0dzuba/ech/pull/172), [#176](https://github.com/bogdan0dzuba/ech/pull/176), [#273](https://github.com/bogdan0dzuba/ech/pull/273) | нет данных, выложен ли код (версия на сервере не определена); отметка «проверено» (live-audit 49255723275 (14.12.2026, www.python.org: готово, 99 страниц; сервер на релизе a462c74)) не применена: код пункта не выложен или… |
+| B2.4 Отчет аудита в кабинете клиента, PDF v2 | 2 | принято | [#203](https://github.com/bogdan0dzuba/ech/issues/203), [#284](https://github.com/bogdan0dzuba/ech/issues/284) | [#274](https://github.com/bogdan0dzuba/ech/pull/274), [#286](https://github.com/bogdan0dzuba/ech/pull/286), [#290](https://github.com/bogdan0dzuba/ech/pull/290), [#324](https://github.com/bogdan0dzuba/ech/pull/324) | нет данных, выложен ли код (версия на сервере не определена) |
+| B2.5 Заявки аудита: срок хранения, удаление по отзыву, экран | 2 | принято | [#202](https://github.com/bogdan0dzuba/ech/issues/202) | [#277](https://github.com/bogdan0dzuba/ech/pull/277) | нет данных, выложен ли код (версия на сервере не определена) |
 | B2.6 Включение сбора контактов аудита | 2 | запланировано | [#202](https://github.com/bogdan0dzuba/ech/issues/202) |  | ждет: владелец: текст согласия и политика от юриста; после B10.4 |
-| B2.7 Аудит: каркас замера видимости в нейросетях (платный режим выключен) | 3 | принято |  | [#287](https://github.com/bogdan0dzuba/ech/pull/287) | не выше «принято»: платный режим выключен, в отчет аудита не подключен |
+| B2.7 Аудит: каркас замера видимости в нейросетях (платный режим выключен) | 3 | принято |  | [#287](https://github.com/bogdan0dzuba/ech/pull/287) | нет данных, выложен ли код (версия на сервере не определена) |
 | B2.8 Аудит: платный замер видимости в нейросетях включен | 3 | запланировано | [#201](https://github.com/bogdan0dzuba/ech/issues/201) |  | ждет: владелец: решение о расходах (docs/AUDIT-AI.md); после B2.7 |
-| B2.9 Справочник обновлений поиска /obnovleniya/ | 3 | выложено и включено | [#238](https://github.com/bogdan0dzuba/ech/issues/238) | [#239](https://github.com/bogdan0dzuba/ech/pull/239) |  |
+| B2.9 Справочник обновлений поиска /obnovleniya/ | 3 | принято | [#238](https://github.com/bogdan0dzuba/ech/issues/238) | [#239](https://github.com/bogdan0dzuba/ech/pull/239) | нет данных, выложен ли код (версия на сервере не определена) |
 | B2.10 Справочник: Telegram, нейросети, соцсети и карты (данные ChatGPT) | 3 | код готов |  | [#260](https://github.com/bogdan0dzuba/ech/pull/260), [#261](https://github.com/bogdan0dzuba/ech/pull/261), [#268](https://github.com/bogdan0dzuba/ech/pull/268) |  |
 
 </details>
 
-<details><summary>B3 Вход и учетные записи: 76%</summary>
+<details><summary>B3 Вход и учетные записи: 63%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B3.1 Вход через Яндекс ID, серверные сессии | 1 | выложено и включено | [#34](https://github.com/bogdan0dzuba/ech/issues/34), [#10](https://github.com/bogdan0dzuba/ech/issues/10) | [#45](https://github.com/bogdan0dzuba/ech/pull/45), [#47](https://github.com/bogdan0dzuba/ech/pull/47), [#77](https://github.com/bogdan0dzuba/ech/pull/77), [#80](https://github.com/bogdan0dzuba/ech/pull/80) | подключение |
-| B3.2 Вход и регистрация по почте кодом (Postbox) | 1 | выложено и включено |  | [#102](https://github.com/bogdan0dzuba/ech/pull/102), [#148](https://github.com/bogdan0dzuba/ech/pull/148), [#361](https://github.com/bogdan0dzuba/ech/pull/361) | подключение |
-| B3.3 Допуск регистрации (closed, allowlist), согласие до входа | 1 | выложено и включено |  | [#151](https://github.com/bogdan0dzuba/ech/pull/151), [#152](https://github.com/bogdan0dzuba/ech/pull/152) | подключение |
-| B3.4 Выход на всех устройствах | 1 | выложено и включено |  | [#210](https://github.com/bogdan0dzuba/ech/pull/210) |  |
-| B3.5 Заявка клиента на удаление аккаунта и данных | 1 | выложено и включено | [#195](https://github.com/bogdan0dzuba/ech/issues/195) | [#307](https://github.com/bogdan0dzuba/ech/pull/307), [#369](https://github.com/bogdan0dzuba/ech/pull/369) |  |
+| B3.1 Вход через Яндекс ID, серверные сессии | 1 | принято | [#34](https://github.com/bogdan0dzuba/ech/issues/34), [#10](https://github.com/bogdan0dzuba/ech/issues/10) | [#45](https://github.com/bogdan0dzuba/ech/pull/45), [#47](https://github.com/bogdan0dzuba/ech/pull/47), [#77](https://github.com/bogdan0dzuba/ech/pull/77), [#80](https://github.com/bogdan0dzuba/ech/pull/80) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B3.2 Вход и регистрация по почте кодом (Postbox) | 1 | принято |  | [#102](https://github.com/bogdan0dzuba/ech/pull/102), [#148](https://github.com/bogdan0dzuba/ech/pull/148), [#361](https://github.com/bogdan0dzuba/ech/pull/361) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B3.3 Допуск регистрации (closed, allowlist), согласие до входа | 1 | принято |  | [#151](https://github.com/bogdan0dzuba/ech/pull/151), [#152](https://github.com/bogdan0dzuba/ech/pull/152) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B3.4 Выход на всех устройствах | 1 | принято |  | [#210](https://github.com/bogdan0dzuba/ech/pull/210) | нет данных, выложен ли код (версия на сервере не определена) |
+| B3.5 Заявка клиента на удаление аккаунта и данных | 1 | принято | [#195](https://github.com/bogdan0dzuba/ech/issues/195) | [#307](https://github.com/bogdan0dzuba/ech/pull/307), [#369](https://github.com/bogdan0dzuba/ech/pull/369) | нет данных, выложен ли код (версия на сервере не определена) |
 | B3.6 Второй человек в клиенте (роль member) | 3 | запланировано | [#197](https://github.com/bogdan0dzuba/ech/issues/197) |  |  |
-| B3.7 Несколько проектов в одном аккаунте: создание, переключатель, изоляция данных (решение владельца о двух внутренних клие… | 2 | выложено и включено | [#436](https://github.com/bogdan0dzuba/ech/issues/436) | [#450](https://github.com/bogdan0dzuba/ech/pull/450) | приоритет 2 владельца 15.12.2026 (решение 104): не задерживает запуск клиентов с одним сайтом; архитектурно учитывается сразу |
-| B3.8 Читаемый slug клиента: переименование суперадмином до первой статьи (Лида: lida), показ slug в админке и настройках | 1 | выложено и включено | [#457](https://github.com/bogdan0dzuba/ech/issues/457) | [#464](https://github.com/bogdan0dzuba/ech/pull/464), [#476](https://github.com/bogdan0dzuba/ech/pull/476) | подключение; замечание к PR #451; запасной путь: случайный slug как есть, виден после показа |
+| B3.7 Несколько проектов в одном аккаунте: создание, переключатель, изоляция данных (решение владельца о двух внутренних клие… | 2 | принято | [#436](https://github.com/bogdan0dzuba/ech/issues/436) | [#450](https://github.com/bogdan0dzuba/ech/pull/450) | приоритет 2 владельца 15.12.2026 (решение 104): не задерживает запуск клиентов с одним сайтом; архитектурно учитывается сразу; нет данных, выложен ли код (версия на сервере не определена) |
+| B3.8 Читаемый slug клиента: переименование суперадмином до первой статьи (Лида: lida), показ slug в админке и настройках | 1 | принято | [#457](https://github.com/bogdan0dzuba/ech/issues/457) | [#464](https://github.com/bogdan0dzuba/ech/pull/464), [#476](https://github.com/bogdan0dzuba/ech/pull/476) | подключение; замечание к PR #451; запасной путь: случайный slug как есть, виден после показа; нет данных, выложен ли код (версия на сервере не определена) |
 
 </details>
 
-<details><summary>B4 Кабинет клиента: бриф и подключения: 44%</summary>
+<details><summary>B4 Кабинет клиента: бриф и подключения: 35%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B4.1 Мастер подключений и инструкции по движкам | 1 | выложено и включено | [#110](https://github.com/bogdan0dzuba/ech/issues/110) | [#75](https://github.com/bogdan0dzuba/ech/pull/75), [#76](https://github.com/bogdan0dzuba/ech/pull/76), [#81](https://github.com/bogdan0dzuba/ech/pull/81), [#134](https://github.com/bogdan0dzuba/ech/pull/134), [#164](https://github.com/bogdan0dzuba/ech/pull/164) | подключение |
-| B4.2 Проба сайта: движок, счетчик, sitemap, защита от SSRF | 1 | выложено и включено | [#104](https://github.com/bogdan0dzuba/ech/issues/104) | [#120](https://github.com/bogdan0dzuba/ech/pull/120) | подключение; живая проверка только частичная: live-audit проходит пробу публичного сайта, но не экран мастера (нужен вход, #264) |
-| B4.3 Подключение Яндекса: шифрованные токены, живость, плашка | 1 | выложено и включено | [#48](https://github.com/bogdan0dzuba/ech/issues/48), [#111](https://github.com/bogdan0dzuba/ech/issues/111) | [#82](https://github.com/bogdan0dzuba/ech/pull/82), [#135](https://github.com/bogdan0dzuba/ech/pull/135) | подключение; включен ли таймер echo-token-health на сервере: нет данных (включает владелец, root-apply.sh --enable-token-health) |
-| B4.4 Вебмастер: добавить сайт и подтвердить права по нажатию | 1 | выложено и включено | [#113](https://github.com/bogdan0dzuba/ech/issues/113), [#194](https://github.com/bogdan0dzuba/ech/issues/194) | [#128](https://github.com/bogdan0dzuba/ech/pull/128), [#209](https://github.com/bogdan0dzuba/ech/pull/209) | подключение |
-| B4.5 Бриф: базовые поля, сохранение частями | 1 | выложено и включено |  | [#83](https://github.com/bogdan0dzuba/ech/pull/83) | подключение |
-| B4.6 Бриф: опыт, источники, цены, хеш брифа | 1 | выложено и включено | [#96](https://github.com/bogdan0dzuba/ech/issues/96) | [#311](https://github.com/bogdan0dzuba/ech/pull/311) | подключение |
-| B4.7 Облачный бриф без ПДн: белый список, автопроверка, просмотр владельцем | 1 | выложено и включено | [#16](https://github.com/bogdan0dzuba/ech/issues/16) |  | подключение; часть (облачный бриф с brief sha) в PR 311; полнота белого списка и просмотр владельцем проверить на приемке |
-| B4.8 Доступ WordPress в кабинете: пароль приложения зашифрован | 1 | выложено и включено | [#108](https://github.com/bogdan0dzuba/ech/issues/108), [#129](https://github.com/bogdan0dzuba/ech/issues/129) | [#306](https://github.com/bogdan0dzuba/ech/pull/306) | подключение |
+| B4.1 Мастер подключений и инструкции по движкам | 1 | принято | [#110](https://github.com/bogdan0dzuba/ech/issues/110) | [#75](https://github.com/bogdan0dzuba/ech/pull/75), [#76](https://github.com/bogdan0dzuba/ech/pull/76), [#81](https://github.com/bogdan0dzuba/ech/pull/81), [#134](https://github.com/bogdan0dzuba/ech/pull/134), [#164](https://github.com/bogdan0dzuba/ech/pull/164) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.2 Проба сайта: движок, счетчик, sitemap, защита от SSRF | 1 | принято | [#104](https://github.com/bogdan0dzuba/ech/issues/104) | [#120](https://github.com/bogdan0dzuba/ech/pull/120) | подключение; живая проверка только частичная: live-audit проходит пробу публичного сайта, но не экран мастера (нужен вход, #264); нет данных, выложен ли код (версия на сервере не определена) |
+| B4.3 Подключение Яндекса: шифрованные токены, живость, плашка | 1 | в разработке | [#48](https://github.com/bogdan0dzuba/ech/issues/48), [#111](https://github.com/bogdan0dzuba/ech/issues/111) | [#82](https://github.com/bogdan0dzuba/ech/pull/82), [#135](https://github.com/bogdan0dzuba/ech/pull/135), [#519](https://github.com/bogdan0dzuba/ech/pull/519) | подключение; включен ли таймер echo-token-health на сервере: нет данных (включает владелец, root-apply.sh --enable-token-health) |
+| B4.4 Вебмастер: добавить сайт и подтвердить права по нажатию | 1 | принято | [#113](https://github.com/bogdan0dzuba/ech/issues/113), [#194](https://github.com/bogdan0dzuba/ech/issues/194) | [#128](https://github.com/bogdan0dzuba/ech/pull/128), [#209](https://github.com/bogdan0dzuba/ech/pull/209) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.5 Бриф: базовые поля, сохранение частями | 1 | принято |  | [#83](https://github.com/bogdan0dzuba/ech/pull/83) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.6 Бриф: опыт, источники, цены, хеш брифа | 1 | принято | [#96](https://github.com/bogdan0dzuba/ech/issues/96) | [#311](https://github.com/bogdan0dzuba/ech/pull/311) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.7 Облачный бриф без ПДн: белый список, автопроверка, просмотр владельцем | 1 | принято | [#16](https://github.com/bogdan0dzuba/ech/issues/16) |  | подключение; часть (облачный бриф с brief sha) в PR 311; полнота белого списка и просмотр владельцем проверить на приемке; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.8 Доступ WordPress в кабинете: пароль приложения зашифрован | 1 | принято | [#108](https://github.com/bogdan0dzuba/ech/issues/108), [#129](https://github.com/bogdan0dzuba/ech/issues/129) | [#306](https://github.com/bogdan0dzuba/ech/pull/306) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
 | B4.9 Подключение Telegram-канала клиента в мастере | 2 | запланировано | [#109](https://github.com/bogdan0dzuba/ech/issues/109) |  | следующий этап |
 | B4.10 Подключение в один клик: кнопка WordPress, сниппет, счетчик Метрики за клиента, верификация приложения | 3 | запланировано | [#129](https://github.com/bogdan0dzuba/ech/issues/129), [#130](https://github.com/bogdan0dzuba/ech/issues/130), [#112](https://github.com/bogdan0dzuba/ech/issues/112), [#115](https://github.com/bogdan0dzuba/ech/issues/115), [#131](https://github.com/bogdan0dzuba/ech/issues/131) |  |  |
 | B4.11 Система подключения клиента: матрица движок × сервис, найти имеющееся, проба GA4 и метатегов подтверждения | 2 | код готов | [#338](https://github.com/bogdan0dzuba/ech/issues/338) | [#344](https://github.com/bogdan0dzuba/ech/pull/344) |  |
-| B4.12 План оптимизации сайта клиента: только чтение, таблица в кабинете и API (индексация, метаданные, разметка, ссылки, скор… | 1 | выложено и включено | [#364](https://github.com/bogdan0dzuba/ech/issues/364) | [#422](https://github.com/bogdan0dzuba/ech/pull/422) | подключение |
-| B4.13 Безопасная правка сайта клиента: разрешение по функции, ревизия, проверка и откат (через адаптер движка) | 1 | принято | [#365](https://github.com/bogdan0dzuba/ech/issues/365) | [#468](https://github.com/bogdan0dzuba/ech/pull/468) | после B7.4; подключение; не выше «принято»: нет проверки на тестовом WordPress (Issue #367, критерий #365), функция у клиентов выключена |
-| B4.14 Экран «Подключения»: сервисы в любом порядке, пропуск и возврат, мастер как помощник | 1 | выложено и включено | [#437](https://github.com/bogdan0dzuba/ech/issues/437) | [#446](https://github.com/bogdan0dzuba/ech/pull/446) | подключение |
-| B4.15 Диагностика сайтов на нашем сервере (echo-ai.tech, блоги на поддомене) без открытия внутренних адресов | 1 | выложено и включено | [#438](https://github.com/bogdan0dzuba/ech/issues/438) | [#444](https://github.com/bogdan0dzuba/ech/pull/444) | подключение |
-| B4.16 Первая диагностика сама после сохранения сайта, итог на «Обзоре» | 1 | запланировано | [#439](https://github.com/bogdan0dzuba/ech/issues/439) |  | подключение |
-| B4.17 Echo AI как обычный клиент: перечень особых путей и выравнивание | 2 | запланировано | [#440](https://github.com/bogdan0dzuba/ech/issues/440), [#70](https://github.com/bogdan0dzuba/ech/issues/70) |  | приоритет 2 (решение 104): после прогона на Лиде; прогон Echo AI (B12.10) идет на текущем коде и записывает найденные особые пути |
+| B4.12 План оптимизации сайта клиента: только чтение, таблица в кабинете и API (индексация, метаданные, разметка, ссылки, скор… | 1 | принято | [#364](https://github.com/bogdan0dzuba/ech/issues/364) | [#422](https://github.com/bogdan0dzuba/ech/pull/422) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.13 Безопасная правка сайта клиента: разрешение по функции, ревизия, проверка и откат (через адаптер движка) | 1 | принято | [#365](https://github.com/bogdan0dzuba/ech/issues/365) | [#468](https://github.com/bogdan0dzuba/ech/pull/468) | после B7.4, B4.12; подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.14 Экран «Подключения»: сервисы в любом порядке, пропуск и возврат, мастер как помощник | 1 | принято | [#437](https://github.com/bogdan0dzuba/ech/issues/437) | [#446](https://github.com/bogdan0dzuba/ech/pull/446) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.15 Диагностика сайтов на нашем сервере (echo-ai.tech, блоги на поддомене) без открытия внутренних адресов | 1 | принято | [#438](https://github.com/bogdan0dzuba/ech/issues/438) | [#444](https://github.com/bogdan0dzuba/ech/pull/444) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B4.16 Первая диагностика сама после сохранения сайта, итог на «Обзоре» | 1 | запланировано | [#439](https://github.com/bogdan0dzuba/ech/issues/439) |  | после B4.15; подключение |
+| B4.17 Echo AI как обычный клиент: перечень особых путей и выравнивание | 2 | запланировано | [#440](https://github.com/bogdan0dzuba/ech/issues/440), [#70](https://github.com/bogdan0dzuba/ech/issues/70) |  | после B3.7; приоритет 2 (решение 104): после прогона на Лиде; прогон Echo AI (B12.10) идет на текущем коде и записывает найденные особые пути |
 | B4.18 Подключение: только свои ресурсы аналитики (Метрика, Вебмастер, Search Console, GA4), чужой счетчик и ресурс GA4 сервер… | 1 | запланировано | [#494](https://github.com/bogdan0dzuba/ech/issues/494) |  | подключение; поручение владельца 15.12.2026, docs/CONNECT-AUTO.md, этап 1; ведет второй аккаунт Claude |
 | B4.19 Подключение: простые слова вместо технических терминов, короткий текст блога | 1 | запланировано | [#495](https://github.com/bogdan0dzuba/ech/issues/495) |  | подключение; docs/CONNECT-AUTO.md, этап 1 |
 | B4.20 «Что мы нашли» по адресу сайта: провайдер домена, блог, найденная аналитика, рекомендуемый способ подключения | 2 | запланировано | [#496](https://github.com/bogdan0dzuba/ech/issues/496) |  | после B4.16; docs/CONNECT-AUTO.md, этап 2 |
-| B4.21 Блог на поддомене одной записью CNAME с подтверждением владения | 2 | запланировано | [#497](https://github.com/bogdan0dzuba/ech/issues/497) |  | docs/CONNECT-AUTO.md, раздел 4.6; уточнит решения 43 и 90 |
+| B4.21 Блог на поддомене одной записью CNAME с подтверждением владения | 2 | запланировано | [#497](https://github.com/bogdan0dzuba/ech/issues/497) |  | после B7.10; docs/CONNECT-AUTO.md, раздел 4.6; уточнит решения 43 и 90 |
 | B4.22 Инструкции под провайдера домена (Beget, Timeweb, REG.RU, Selectel и другие) | 2 | запланировано | [#498](https://github.com/bogdan0dzuba/ech/issues/498) |  | после B4.20; исследование провайдеров: ChatGPT через #137 (решение 56) |
 | B4.23 Блог: проверка записи домена сама, уведомление о готовности, теги аналитики и подтверждения в блоге | 2 | запланировано | [#499](https://github.com/bogdan0dzuba/ech/issues/499) |  | после B4.21 |
 | B4.24 Domain Connect: запись блога одной кнопкой у международных провайдеров | 3 | запланировано | [#500](https://github.com/bogdan0dzuba/ech/issues/500) |  | после B4.21; следующий этап |
 
 </details>
 
-<details><summary>B5 Аналитика и отчеты клиенту: 32%</summary>
+<details><summary>B5 Аналитика и отчеты клиенту: 27%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B5.1 Здоровье сайта: страница и API, источники с датой и статусом | 2 | выложено и включено | [#114](https://github.com/bogdan0dzuba/ech/issues/114) | [#276](https://github.com/bogdan0dzuba/ech/pull/276) |  |
-| B5.2 Здоровье сайта: замечания приемок | 1 | выложено и включено | [#289](https://github.com/bogdan0dzuba/ech/issues/289) | [#308](https://github.com/bogdan0dzuba/ech/pull/308) | подключение |
-| B5.3 Вордстат с общим потолком расходов | 1 | проверено в эксплуатации | [#37](https://github.com/bogdan0dzuba/ech/issues/37) | [#49](https://github.com/bogdan0dzuba/ech/pull/49), [#56](https://github.com/bogdan0dzuba/ech/pull/56), [#85](https://github.com/bogdan0dzuba/ech/pull/85), [#101](https://github.com/bogdan0dzuba/ech/pull/101) | снятие 62 фраз с сервера 09.12.2026 (docs/research/wordstat-2026-12-09/, коммит 9d78aff); подключение |
-| B5.4 Список вышедших материалов со ссылками для клиента | 1 | выложено и включено | [#317](https://github.com/bogdan0dzuba/ech/issues/317) | [#419](https://github.com/bogdan0dzuba/ech/pull/419) | подключение |
-| B5.5 Сборщик Вебмастера: индексация, показы, контроль индексации | 1 | код готов | [#36](https://github.com/bogdan0dzuba/ech/issues/36) | [#431](https://github.com/bogdan0dzuba/ech/pull/431), [#432](https://github.com/bogdan0dzuba/ech/pull/432) | подключение; PR 431 и 432 дублируют друг друга (оба Refs #36, оба заявляют миграцию 0040, занятую в main): оставить один, второй закрыть |
-| B5.6 Сборщик Метрики: цели и события | 1 | код готов | [#35](https://github.com/bogdan0dzuba/ech/issues/35) | [#427](https://github.com/bogdan0dzuba/ech/pull/427) | подключение |
-| B5.7 PageSpeed: недельный сбор | 2 | запланировано | [#38](https://github.com/bogdan0dzuba/ech/issues/38) |  |  |
+| B5.1 Здоровье сайта: страница и API, источники с датой и статусом | 2 | принято | [#114](https://github.com/bogdan0dzuba/ech/issues/114) | [#276](https://github.com/bogdan0dzuba/ech/pull/276) | нет данных, выложен ли код (версия на сервере не определена) |
+| B5.2 Здоровье сайта: замечания приемок | 1 | принято | [#289](https://github.com/bogdan0dzuba/ech/issues/289) | [#308](https://github.com/bogdan0dzuba/ech/pull/308) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B5.3 Вордстат с общим потолком расходов | 1 | принято | [#37](https://github.com/bogdan0dzuba/ech/issues/37) | [#49](https://github.com/bogdan0dzuba/ech/pull/49), [#56](https://github.com/bogdan0dzuba/ech/pull/56), [#85](https://github.com/bogdan0dzuba/ech/pull/85), [#101](https://github.com/bogdan0dzuba/ech/pull/101) | подключение; нет данных, выложен ли код (версия на сервере не определена); отметка «проверено» (снятие 62 фраз с сервера 09.12.2026 (docs/research/wordstat-2026-12-09/, коммит 9d78aff)) не применена: код пункта не выложен или выключен |
+| B5.4 Список вышедших материалов со ссылками для клиента | 1 | принято | [#317](https://github.com/bogdan0dzuba/ech/issues/317) | [#419](https://github.com/bogdan0dzuba/ech/pull/419) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B5.5 Сборщик Вебмастера: индексация, показы, контроль индексации | 1 | принято | [#36](https://github.com/bogdan0dzuba/ech/issues/36) | [#432](https://github.com/bogdan0dzuba/ech/pull/432), [#510](https://github.com/bogdan0dzuba/ech/pull/510) | после B5.2; подключение; сборщик влит PR 432, суточный запуск из token health PR 510 (431 закрыт как дубль); числа появятся при включенном таймере echo-token-health (Issue 511); нет данных, выложен ли код (версия на сервере не определена) |
+| B5.6 Сборщик Метрики: цели и события | 1 | запланировано | [#35](https://github.com/bogdan0dzuba/ech/issues/35) | [#427](https://github.com/bogdan0dzuba/ech/pull/427) | после B5.2; подключение |
+| B5.7 PageSpeed: недельный сбор | 2 | запланировано | [#38](https://github.com/bogdan0dzuba/ech/issues/38) |  | после B5.2 |
 | B5.8 IndexNow: ключ, файл и пинг по публикации | 2 | в разработке | [#39](https://github.com/bogdan0dzuba/ech/issues/39) | [#330](https://github.com/bogdan0dzuba/ech/pull/330) |  |
 | B5.9 Недельный отчет клиенту: четыре слоя, нулевая точка, перенос ядра «Контур» | 2 | запланировано | [#318](https://github.com/bogdan0dzuba/ech/issues/318) |  | после B5.5, B5.6 |
 | B5.10 Страница «Данные по ключам» | 3 | запланировано | [#41](https://github.com/bogdan0dzuba/ech/issues/41) |  | после B5.5, B5.6 |
-| B5.11 Google: подключение Search Console и GA4 в кабинете (только чтение, выбор сайта и ресурса, отключение) | 2 | принято | [#332](https://github.com/bogdan0dzuba/ech/issues/332), [#333](https://github.com/bogdan0dzuba/ech/issues/333) | [#339](https://github.com/bogdan0dzuba/ech/pull/339), [#425](https://github.com/bogdan0dzuba/ech/pull/425), [#430](https://github.com/bogdan0dzuba/ech/pull/430) | подключение; решение владельца 14.12.2026 (PR #331); трансграничная передача данных: ответ юриста (B10.2, #16); не выше «принято»: без ключей приложения Google на сервере подключение выключено (B5.13) |
+| B5.11 Google: подключение Search Console и GA4 в кабинете (только чтение, выбор сайта и ресурса, отключение) | 2 | принято | [#332](https://github.com/bogdan0dzuba/ech/issues/332), [#333](https://github.com/bogdan0dzuba/ech/issues/333) | [#339](https://github.com/bogdan0dzuba/ech/pull/339), [#425](https://github.com/bogdan0dzuba/ech/pull/425), [#430](https://github.com/bogdan0dzuba/ech/pull/430) | подключение; решение владельца 14.12.2026 (PR #331); трансграничная передача данных: ответ юриста (B10.2, #16); нет данных, выложен ли код (версия на сервере не определена) |
 | B5.12 Владелец: проверка приложения Google (режим In production) для клиентов вне тестовых пользователей; клиент OAuth в режи… | 2 | запланировано | [#337](https://github.com/bogdan0dzuba/ech/issues/337) |  | ждет: владелец: пройти проверку Google после материалов B5.23 (Issue #337, docs/oauth-google.md); для тестового прогона на Ли…; после B5.23 |
-| B5.13 Ключи приложения Google на сервере (GOOGLE CLIENT ID, GOOGLE CLIENT SECRET): доставка как у Яндекса | 2 | выложено и включено | [#336](https://github.com/bogdan0dzuba/ech/issues/336) | [#421](https://github.com/bogdan0dzuba/ech/pull/421) | подключение |
-| B5.14 Живость токенов Google: ежедневная проверка и оповещение | 2 | выложено и включено | [#334](https://github.com/bogdan0dzuba/ech/issues/334) | [#429](https://github.com/bogdan0dzuba/ech/pull/429) | после B5.11; подключение; в режиме Testing refresh-токен Google живет 7 дней: без этой проверки подключение тихо обрывается (docs/oauth-google.md) |
-| B5.15 Сборщики Search Console и GA4: числа Google в «Здоровье сайта» и отчетах | 2 | запланировано | [#335](https://github.com/bogdan0dzuba/ech/issues/335) |  | после B5.11; подключение |
-| B5.16 Инструкции Google для клиента: ресурс GA4, код gtag, подтверждение сайта в Search Console | 2 | выложено и включено | [#342](https://github.com/bogdan0dzuba/ech/issues/342) | [#448](https://github.com/bogdan0dzuba/ech/pull/448) | подключение |
+| B5.13 Ключи приложения Google на сервере (GOOGLE CLIENT ID, GOOGLE CLIENT SECRET): доставка как у Яндекса | 2 | принято | [#336](https://github.com/bogdan0dzuba/ech/issues/336) | [#421](https://github.com/bogdan0dzuba/ech/pull/421) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B5.14 Живость токенов Google: ежедневная проверка и оповещение | 2 | принято | [#334](https://github.com/bogdan0dzuba/ech/issues/334) | [#429](https://github.com/bogdan0dzuba/ech/pull/429) | после B5.11; подключение; в режиме Testing refresh-токен Google живет 7 дней: без этой проверки подключение тихо обрывается (docs/oauth-google.md); нет данных, выложен ли код (версия на сервере не определена) |
+| B5.15 Сборщики Search Console и GA4: числа Google в «Здоровье сайта» и отчетах | 2 | запланировано | [#335](https://github.com/bogdan0dzuba/ech/issues/335) |  | после B5.11, B5.2; подключение |
+| B5.16 Инструкции Google для клиента: ресурс GA4, код gtag, подтверждение сайта в Search Console | 2 | принято | [#342](https://github.com/bogdan0dzuba/ech/issues/342) | [#448](https://github.com/bogdan0dzuba/ech/pull/448) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
 | B5.17 Создание ресурса GA4 и сайта Search Console за клиента (отдельное согласие на запись) | 3 | запланировано | [#343](https://github.com/bogdan0dzuba/ech/issues/343) |  | после B5.11, B5.12 |
-| B5.18 Google: две ступени согласия и права по функциям в подключении | 2 | выложено и включено | [#354](https://github.com/bogdan0dzuba/ech/issues/354) | [#434](https://github.com/bogdan0dzuba/ech/pull/434) | после B5.11 |
-| B5.19 Search Console клиента: отправка Sitemap и диагностика индексации (URL Inspection) | 2 | запланировано | [#355](https://github.com/bogdan0dzuba/ech/issues/355) |  |  |
-| B5.20 GA4 клиента: ключевые события (конверсии) через Admin API | 2 | запланировано | [#356](https://github.com/bogdan0dzuba/ech/issues/356) |  |  |
-| B5.21 Подтверждение сайта клиента в Google: Site Verification API и добавление в Search Console | 2 | запланировано | [#357](https://github.com/bogdan0dzuba/ech/issues/357) |  |  |
+| B5.18 Google: две ступени согласия и права по функциям в подключении | 2 | принято | [#354](https://github.com/bogdan0dzuba/ech/issues/354) | [#434](https://github.com/bogdan0dzuba/ech/pull/434) | после B5.11; нет данных, выложен ли код (версия на сервере не определена) |
+| B5.19 Search Console клиента: отправка Sitemap и диагностика индексации (URL Inspection) | 2 | запланировано | [#355](https://github.com/bogdan0dzuba/ech/issues/355) |  | после B5.18 |
+| B5.20 GA4 клиента: ключевые события (конверсии) через Admin API | 2 | запланировано | [#356](https://github.com/bogdan0dzuba/ech/issues/356) |  | после B5.18 |
+| B5.21 Подтверждение сайта клиента в Google: Site Verification API и добавление в Search Console | 2 | запланировано | [#357](https://github.com/bogdan0dzuba/ech/issues/357) |  | после B5.18 |
 | B5.23 Материалы проверки приложения Google: обоснование прав, сценарий видео, раздел политики | 2 | запланировано | [#359](https://github.com/bogdan0dzuba/ech/issues/359) |  |  |
 | B5.24 Владелец: добавить аккаунты Google Лиды и Echo AI в тестовые пользователи приложения (режим Testing, до 100 пользовател… | 2 | запланировано | [#337](https://github.com/bogdan0dzuba/ech/issues/337), [#454](https://github.com/bogdan0dzuba/ech/issues/454) |  | ждет: владелец: личный доступ к консоли Google Cloud (решение 56, docs/oauth-google.md); подключение |
-| B5.25 Результаты по вышедшей статье в кабинете: индексация, показы и клики до и после выхода, без причинных выводов (минимум;… | 1 | запланировано | [#453](https://github.com/bogdan0dzuba/ech/issues/453) |  | после B5.5, B5.6; подключение; Google-числа подмешиваются по мере готовности B5.15, первую версию не блокируют; решение 104 |
+| B5.25 Результаты по вышедшей статье в кабинете: индексация, показы и клики до и после выхода, без причинных выводов (минимум;… | 1 | запланировано | [#453](https://github.com/bogdan0dzuba/ech/issues/453) |  | после B5.4, B5.5, B5.6, B13.8; подключение; Google-числа подмешиваются по мере готовности B5.15, первую версию не блокируют; решение 104 |
 
 </details>
 
-<details><summary>B6 Статьи: генерация и качество: 56%</summary>
+<details><summary>B6 Статьи: генерация и качество: 61%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
@@ -464,59 +464,59 @@ PR с кодом (не только docs/ и .md в корне), влитые в
 | B6.2 Чек-лист независимой проверки статьи и калибровка порогов | 1 | запланировано | [#97](https://github.com/bogdan0dzuba/ech/issues/97) |  | после B6.7 |
 | B6.3 Пилот генерации через routerai.ru (Gemini 3.8 Flash) | 1 | проверено в эксплуатации |  | [#141](https://github.com/bogdan0dzuba/ech/pull/141), [#142](https://github.com/bogdan0dzuba/ech/pull/142) | pilot-articles 48351282022 (09.12.2026, d310b4b) |
 | B6.4 Хранение статей и брифа клиентов при публичном репозитории | 1 | выложено и включено | [#319](https://github.com/bogdan0dzuba/ech/issues/319) |  | подключение |
-| B6.5 Боевой сценарий генерации статей клиента (облачный бриф, PR в content/) | 1 | выложено и включено | [#320](https://github.com/bogdan0dzuba/ech/issues/320) | [#461](https://github.com/bogdan0dzuba/ech/pull/461), [#474](https://github.com/bogdan0dzuba/ech/pull/474) | после B6.10; подключение; план тем на входе: первая версия ручная (по образцу B6.6), затем план месяца из стратегии B6.12; #320 не ждет B6.12 |
+| B6.5 Боевой сценарий генерации статей клиента (облачный бриф, PR в content/) | 1 | выложено и включено | [#320](https://github.com/bogdan0dzuba/ech/issues/320) | [#461](https://github.com/bogdan0dzuba/ech/pull/461), [#474](https://github.com/bogdan0dzuba/ech/pull/474) | после B4.7, B6.10; подключение; план тем на входе: первая версия ручная (по образцу B6.6), затем план месяца из стратегии B6.12; #320 не ждет B6.12 |
 | B6.6 Контент-план echo-ai.tech и спрос по Вордстату | 1 | выложено и включено |  | [#27](https://github.com/bogdan0dzuba/ech/pull/27), [#28](https://github.com/bogdan0dzuba/ech/pull/28), [#140](https://github.com/bogdan0dzuba/ech/pull/140) | подключение |
 | B6.7 Первая десятка тем утверждена владельцем | 1 | запланировано |  |  | ждет: владелец: утвердить темы (docs/CONTENT-PLAN-echo-ai.md); подключение |
-| B6.8 Варианты статьи под каналы (анонсы) | 1 | выложено и включено | [#106](https://github.com/bogdan0dzuba/ech/issues/106) | [#119](https://github.com/bogdan0dzuba/ech/pull/119) |  |
+| B6.8 Варианты статьи под каналы (анонсы) | 1 | принято | [#106](https://github.com/bogdan0dzuba/ech/issues/106) | [#119](https://github.com/bogdan0dzuba/ech/pull/119) | нет данных, выложен ли код (версия на сервере не определена) |
 | B6.9 Тариф: число статей в месяц и себестоимость клиента в продукте | 2 | запланировано | [#321](https://github.com/bogdan0dzuba/ech/issues/321) |  | после B10.3 |
 | B6.10 Владелец: закрытый репозиторий ech-content, ключ чтения CONTENT REPO KEY, проверка «Нет содержимого внешних клиентов» о… | 1 | запланировано | [#319](https://github.com/bogdan0dzuba/ech/issues/319) |  | ждет: владелец: шаги docs/CONTENT-REPO.md, раздел 6 (репозиторий может создать Claude по разрешению); подключение |
-| B6.11 Доставка статей из закрытого репозитория на сервер и импорт (content-deliver, echo-ctl content-import-ext) | 1 | код готов | [#348](https://github.com/bogdan0dzuba/ech/issues/348) | [#352](https://github.com/bogdan0dzuba/ech/pull/352) | после B6.10; подключение |
-| B6.12 Стратегия продвижения клиента: цели, спрос, кластеры тем и план месяца из данных сайта (схема: что считает сервер, что … | 1 | код готов | [#452](https://github.com/bogdan0dzuba/ech/issues/452) | [#465](https://github.com/bogdan0dzuba/ech/pull/465) | подключение; данные Яндекса и Google подмешиваются по мере готовности B5.5, B5.6, B5.15 и первую версию не блокируют; решение 104 |
+| B6.11 Доставка статей из закрытого репозитория на сервер и импорт (content-deliver, echo-ctl content-import-ext) | 1 | принято | [#348](https://github.com/bogdan0dzuba/ech/issues/348) | [#352](https://github.com/bogdan0dzuba/ech/pull/352) | после B6.10; подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B6.12 Стратегия продвижения клиента: цели, спрос, кластеры тем и план месяца из данных сайта (схема: что считает сервер, что … | 1 | принято | [#452](https://github.com/bogdan0dzuba/ech/issues/452) | [#465](https://github.com/bogdan0dzuba/ech/pull/465) | после B4.6, B4.12, B5.3, B13.8; подключение; данные Яндекса и Google подмешиваются по мере готовности B5.5, B5.6, B5.15 и первую версию не блокируют; решение 104; нет данных, выложен ли код (версия на сервере не определена) |
 
 </details>
 
-<details><summary>B7 Согласование и публикация: 52%</summary>
+<details><summary>B7 Согласование и публикация: 46%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B7.1 Согласование статей в кабинете (версия, комментарии, описание) | 1 | выложено и включено | [#199](https://github.com/bogdan0dzuba/ech/issues/199), [#224](https://github.com/bogdan0dzuba/ech/issues/224), [#211](https://github.com/bogdan0dzuba/ech/issues/211) | [#92](https://github.com/bogdan0dzuba/ech/pull/92), [#189](https://github.com/bogdan0dzuba/ech/pull/189), [#204](https://github.com/bogdan0dzuba/ech/pull/204), [#225](https://github.com/bogdan0dzuba/ech/pull/225), [#227](https://github.com/bogdan0dzuba/ech/pull/227), [#228](https://github.com/bogdan0dzuba/ech/pull/228) | подключение |
-| B7.2 Импорт статей из репозитория в базу на сервере | 1 | выложено и включено | [#226](https://github.com/bogdan0dzuba/ech/issues/226), [#252](https://github.com/bogdan0dzuba/ech/issues/252) | [#235](https://github.com/bogdan0dzuba/ech/pull/235), [#248](https://github.com/bogdan0dzuba/ech/pull/248), [#278](https://github.com/bogdan0dzuba/ech/pull/278) | подключение |
-| B7.3 Публикатор: согласованная версия, пауза, пределы, юниты таймера | 1 | выложено и включено | [#95](https://github.com/bogdan0dzuba/ech/issues/95), [#242](https://github.com/bogdan0dzuba/ech/issues/242), [#193](https://github.com/bogdan0dzuba/ech/issues/193) | [#133](https://github.com/bogdan0dzuba/ech/pull/133), [#136](https://github.com/bogdan0dzuba/ech/pull/136), [#139](https://github.com/bogdan0dzuba/ech/pull/139), [#237](https://github.com/bogdan0dzuba/ech/pull/237), [#244](https://github.com/bogdan0dzuba/ech/pull/244), [#296](https://github.com/bogdan0dzuba/ech/pull/296) | подключение; таймер установлен, но не включен: включение отдельным пунктом B7.6 (сценарий auto) |
-| B7.4 Боевой адаптер WordPress в публикаторе | 1 | принято |  | [#122](https://github.com/bogdan0dzuba/ech/pull/122), [#312](https://github.com/bogdan0dzuba/ech/pull/312) | подключение; не выше «принято»: таймер публикатора выключен (пункт B7.6), проверки на тестовом WordPress нет |
-| B7.5 Ручная публикация в кабинете (запасной путь) | 1 | выложено и включено | [#317](https://github.com/bogdan0dzuba/ech/issues/317) | [#419](https://github.com/bogdan0dzuba/ech/pull/419) | подключение |
-| B7.6 Таймер публикатора включен координатором | 1 | запланировано |  |  | ждет: координатор: --enable-publisher после проверки на тестовом сайте (решение 98); после B7.4 |
-| B7.7 Тильда: адаптер публикации (браузер, сессия, пределы) | 2 | принято | [#124](https://github.com/bogdan0dzuba/ech/issues/124), [#125](https://github.com/bogdan0dzuba/ech/issues/125), [#243](https://github.com/bogdan0dzuba/ech/issues/243) | [#118](https://github.com/bogdan0dzuba/ech/pull/118), [#127](https://github.com/bogdan0dzuba/ech/pull/127), [#183](https://github.com/bogdan0dzuba/ech/pull/183), [#279](https://github.com/bogdan0dzuba/ech/pull/279), [#288](https://github.com/bogdan0dzuba/ech/pull/288) | не выше «принято»: на сервере нет окружения Тильды: ключ сессии, Chromium (пункт B7.8, Issue #280) |
-| B7.8 Тильда на сервере: ключ сессии, окружение, Chromium | 2 | запланировано | [#280](https://github.com/bogdan0dzuba/ech/issues/280) |  |  |
-| B7.9 Блог на поддомене клиента: генератор и раздача Caddy | 2 | принято | [#105](https://github.com/bogdan0dzuba/ech/issues/105) | [#121](https://github.com/bogdan0dzuba/ech/pull/121) | не выше «принято»: генератор есть, доставки блога на сервер нет (пункт B7.10, Issue #323) |
-| B7.10 Блог на поддомене: доставка на сервер и настройки клиента из кабинета | 2 | выложено и включено | [#323](https://github.com/bogdan0dzuba/ech/issues/323) | [#352](https://github.com/bogdan0dzuba/ech/pull/352) | после B7.9 |
-| B7.11 Telegram-канал клиента: адаптер публикации (код) | 2 | принято | [#109](https://github.com/bogdan0dzuba/ech/issues/109) | [#123](https://github.com/bogdan0dzuba/ech/pull/123), [#163](https://github.com/bogdan0dzuba/ech/pull/163) | следующий этап; не выше «принято»: адаптер не подключен к публикатору: LiveSource для Telegram пуст (пункт B7.13) |
+| B7.1 Согласование статей в кабинете (версия, комментарии, описание) | 1 | принято | [#199](https://github.com/bogdan0dzuba/ech/issues/199), [#224](https://github.com/bogdan0dzuba/ech/issues/224), [#211](https://github.com/bogdan0dzuba/ech/issues/211) | [#92](https://github.com/bogdan0dzuba/ech/pull/92), [#189](https://github.com/bogdan0dzuba/ech/pull/189), [#204](https://github.com/bogdan0dzuba/ech/pull/204), [#225](https://github.com/bogdan0dzuba/ech/pull/225), [#227](https://github.com/bogdan0dzuba/ech/pull/227), [#228](https://github.com/bogdan0dzuba/ech/pull/228) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B7.2 Импорт статей из репозитория в базу на сервере | 1 | принято | [#226](https://github.com/bogdan0dzuba/ech/issues/226), [#252](https://github.com/bogdan0dzuba/ech/issues/252) | [#235](https://github.com/bogdan0dzuba/ech/pull/235), [#248](https://github.com/bogdan0dzuba/ech/pull/248), [#278](https://github.com/bogdan0dzuba/ech/pull/278) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B7.3 Публикатор: согласованная версия, пауза, пределы, юниты таймера | 1 | принято | [#95](https://github.com/bogdan0dzuba/ech/issues/95), [#242](https://github.com/bogdan0dzuba/ech/issues/242), [#193](https://github.com/bogdan0dzuba/ech/issues/193) | [#133](https://github.com/bogdan0dzuba/ech/pull/133), [#136](https://github.com/bogdan0dzuba/ech/pull/136), [#139](https://github.com/bogdan0dzuba/ech/pull/139), [#237](https://github.com/bogdan0dzuba/ech/pull/237), [#244](https://github.com/bogdan0dzuba/ech/pull/244), [#296](https://github.com/bogdan0dzuba/ech/pull/296) | подключение; таймер установлен, но не включен: включение отдельным пунктом B7.6 (сценарий auto); нет данных, выложен ли код (версия на сервере не определена) |
+| B7.4 Боевой адаптер WordPress в публикаторе | 1 | принято |  | [#122](https://github.com/bogdan0dzuba/ech/pull/122), [#312](https://github.com/bogdan0dzuba/ech/pull/312) | после B4.8; подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B7.5 Ручная публикация в кабинете (запасной путь) | 1 | принято | [#317](https://github.com/bogdan0dzuba/ech/issues/317) | [#419](https://github.com/bogdan0dzuba/ech/pull/419) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B7.6 Таймер публикатора включен координатором | 1 | запланировано |  |  | ждет: координатор: --enable-publisher после проверки на тестовом сайте (решение 98); после B7.3, B7.4, B8.2, B13.4, B13.6 |
+| B7.7 Тильда: адаптер публикации (браузер, сессия, пределы) | 2 | принято | [#124](https://github.com/bogdan0dzuba/ech/issues/124), [#125](https://github.com/bogdan0dzuba/ech/issues/125), [#243](https://github.com/bogdan0dzuba/ech/issues/243) | [#118](https://github.com/bogdan0dzuba/ech/pull/118), [#127](https://github.com/bogdan0dzuba/ech/pull/127), [#183](https://github.com/bogdan0dzuba/ech/pull/183), [#279](https://github.com/bogdan0dzuba/ech/pull/279), [#288](https://github.com/bogdan0dzuba/ech/pull/288) | нет данных, выложен ли код (версия на сервере не определена) |
+| B7.8 Тильда на сервере: ключ сессии, окружение, Chromium | 2 | запланировано | [#280](https://github.com/bogdan0dzuba/ech/issues/280) |  | после B1.7 |
+| B7.9 Блог на поддомене клиента: генератор и раздача Caddy | 2 | принято | [#105](https://github.com/bogdan0dzuba/ech/issues/105) | [#121](https://github.com/bogdan0dzuba/ech/pull/121) | нет данных, выложен ли код (версия на сервере не определена) |
+| B7.10 Блог на поддомене: доставка на сервер и настройки клиента из кабинета | 2 | принято | [#323](https://github.com/bogdan0dzuba/ech/issues/323) | [#352](https://github.com/bogdan0dzuba/ech/pull/352) | после B7.9; нет данных, выложен ли код (версия на сервере не определена) |
+| B7.11 Telegram-канал клиента: адаптер публикации (код) | 2 | принято | [#109](https://github.com/bogdan0dzuba/ech/issues/109) | [#123](https://github.com/bogdan0dzuba/ech/pull/123), [#163](https://github.com/bogdan0dzuba/ech/pull/163) | следующий этап; нет данных, выложен ли код (версия на сервере не определена) |
 | B7.12 MAX и ВКонтакте: автопубликация | 3 | запланировано | [#107](https://github.com/bogdan0dzuba/ech/issues/107) |  | ждет: исследование ChatGPT (Issue #137): сетевые адреса недоступны в облаке; после B13.10; следующий этап |
 | B7.13 Telegram-канал клиента: подключение адаптера к публикатору и проверка на тестовом канале | 2 | запланировано | [#109](https://github.com/bogdan0dzuba/ech/issues/109) |  | после B4.9, B7.11, B13.10; следующий этап |
-| B7.14 Обновление опубликованной статьи через продукт (новая версия, повторная публикация) | 3 | запланировано | [#98](https://github.com/bogdan0dzuba/ech/issues/98) |  |  |
+| B7.14 Обновление опубликованной статьи через продукт (новая версия, повторная публикация) | 3 | запланировано | [#98](https://github.com/bogdan0dzuba/ech/issues/98) |  | после B7.3 |
 
 </details>
 
-<details><summary>B8 Уведомления: 64%</summary>
+<details><summary>B8 Уведомления: 52%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B8.1 Бот уведомлений Telegram: привязка чата, сводки, тема группы | 1 | выложено и включено | [#149](https://github.com/bogdan0dzuba/ech/issues/149) | [#150](https://github.com/bogdan0dzuba/ech/pull/150), [#160](https://github.com/bogdan0dzuba/ech/pull/160), [#163](https://github.com/bogdan0dzuba/ech/pull/163), [#170](https://github.com/bogdan0dzuba/ech/pull/170), [#171](https://github.com/bogdan0dzuba/ech/pull/171) |  |
-| B8.2 Оповещения нам о сбоях публикации (unknown, failed) в Telegram | 1 | выложено и включено | [#322](https://github.com/bogdan0dzuba/ech/issues/322) | [#420](https://github.com/bogdan0dzuba/ech/pull/420) | сейчас журнал службы |
+| B8.1 Бот уведомлений Telegram: привязка чата, сводки, тема группы | 1 | принято | [#149](https://github.com/bogdan0dzuba/ech/issues/149) | [#150](https://github.com/bogdan0dzuba/ech/pull/150), [#160](https://github.com/bogdan0dzuba/ech/pull/160), [#163](https://github.com/bogdan0dzuba/ech/pull/163), [#170](https://github.com/bogdan0dzuba/ech/pull/170), [#171](https://github.com/bogdan0dzuba/ech/pull/171) | нет данных, выложен ли код (версия на сервере не определена) |
+| B8.2 Оповещения нам о сбоях публикации (unknown, failed) в Telegram | 1 | принято | [#322](https://github.com/bogdan0dzuba/ech/issues/322) | [#420](https://github.com/bogdan0dzuba/ech/pull/420) | сейчас журнал службы; нет данных, выложен ли код (версия на сервере не определена) |
 | B8.3 Письма клиенту с отдельным согласием | 3 | запланировано |  |  |  |
 
 </details>
 
-<details><summary>B9 Админка, команда, финансы: 85%</summary>
+<details><summary>B9 Админка, команда, финансы: 70%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B9.1 Роли, команда, приглашения админов, журнал действий | 1 | выложено и включено | [#65](https://github.com/bogdan0dzuba/ech/issues/65), [#66](https://github.com/bogdan0dzuba/ech/issues/66), [#191](https://github.com/bogdan0dzuba/ech/issues/191), [#196](https://github.com/bogdan0dzuba/ech/issues/196) | [#151](https://github.com/bogdan0dzuba/ech/pull/151), [#152](https://github.com/bogdan0dzuba/ech/pull/152), [#187](https://github.com/bogdan0dzuba/ech/pull/187), [#206](https://github.com/bogdan0dzuba/ech/pull/206), [#230](https://github.com/bogdan0dzuba/ech/pull/230), [#236](https://github.com/bogdan0dzuba/ech/pull/236) |  |
-| B9.2 Вход админов: TOTP и повторный ввод для опасных действий | 2 | выложено и включено | [#64](https://github.com/bogdan0dzuba/ech/issues/64) | [#325](https://github.com/bogdan0dzuba/ech/pull/325), [#395](https://github.com/bogdan0dzuba/ech/pull/395), [#400](https://github.com/bogdan0dzuba/ech/pull/400), [#416](https://github.com/bogdan0dzuba/ech/pull/416), [#424](https://github.com/bogdan0dzuba/ech/pull/424), [#428](https://github.com/bogdan0dzuba/ech/pull/428) |  |
-| B9.3 Режим поддержки (просмотр кабинета клиента) | 1 | выложено и включено | [#90](https://github.com/bogdan0dzuba/ech/issues/90) | [#241](https://github.com/bogdan0dzuba/ech/pull/241) |  |
-| B9.4 Список клиентов и пауза публикаций в админке | 1 | выложено и включено | [#192](https://github.com/bogdan0dzuba/ech/issues/192), [#242](https://github.com/bogdan0dzuba/ech/issues/242) | [#221](https://github.com/bogdan0dzuba/ech/pull/221), [#244](https://github.com/bogdan0dzuba/ech/pull/244) |  |
-| B9.5 Ключи шлюза ИИ в админке | 1 | выложено и включено | [#143](https://github.com/bogdan0dzuba/ech/issues/143) | [#144](https://github.com/bogdan0dzuba/ech/pull/144), [#153](https://github.com/bogdan0dzuba/ech/pull/153), [#174](https://github.com/bogdan0dzuba/ech/pull/174) |  |
-| B9.6 Финансы: схема, импорт выписок, статусы клиентов и ручные оплаты | 1 | выложено и включено | [#67](https://github.com/bogdan0dzuba/ech/issues/67), [#68](https://github.com/bogdan0dzuba/ech/issues/68), [#93](https://github.com/bogdan0dzuba/ech/issues/93) | [#250](https://github.com/bogdan0dzuba/ech/pull/250), [#267](https://github.com/bogdan0dzuba/ech/pull/267), [#281](https://github.com/bogdan0dzuba/ech/pull/281) |  |
-| B9.7 Финансы: экраны ДДС, приходы по клиентам, операции | 2 | выложено и включено | [#69](https://github.com/bogdan0dzuba/ech/issues/69) | [#313](https://github.com/bogdan0dzuba/ech/pull/313) |  |
+| B9.1 Роли, команда, приглашения админов, журнал действий | 1 | принято | [#65](https://github.com/bogdan0dzuba/ech/issues/65), [#66](https://github.com/bogdan0dzuba/ech/issues/66), [#191](https://github.com/bogdan0dzuba/ech/issues/191), [#196](https://github.com/bogdan0dzuba/ech/issues/196) | [#151](https://github.com/bogdan0dzuba/ech/pull/151), [#152](https://github.com/bogdan0dzuba/ech/pull/152), [#187](https://github.com/bogdan0dzuba/ech/pull/187), [#206](https://github.com/bogdan0dzuba/ech/pull/206), [#230](https://github.com/bogdan0dzuba/ech/pull/230), [#236](https://github.com/bogdan0dzuba/ech/pull/236) | нет данных, выложен ли код (версия на сервере не определена) |
+| B9.2 Вход админов: TOTP и повторный ввод для опасных действий | 2 | принято | [#64](https://github.com/bogdan0dzuba/ech/issues/64) | [#325](https://github.com/bogdan0dzuba/ech/pull/325), [#395](https://github.com/bogdan0dzuba/ech/pull/395), [#400](https://github.com/bogdan0dzuba/ech/pull/400), [#416](https://github.com/bogdan0dzuba/ech/pull/416), [#424](https://github.com/bogdan0dzuba/ech/pull/424), [#428](https://github.com/bogdan0dzuba/ech/pull/428) | нет данных, выложен ли код (версия на сервере не определена) |
+| B9.3 Режим поддержки (просмотр кабинета клиента) | 1 | принято | [#90](https://github.com/bogdan0dzuba/ech/issues/90) | [#241](https://github.com/bogdan0dzuba/ech/pull/241) | нет данных, выложен ли код (версия на сервере не определена) |
+| B9.4 Список клиентов и пауза публикаций в админке | 1 | принято | [#192](https://github.com/bogdan0dzuba/ech/issues/192), [#242](https://github.com/bogdan0dzuba/ech/issues/242) | [#221](https://github.com/bogdan0dzuba/ech/pull/221), [#244](https://github.com/bogdan0dzuba/ech/pull/244) | нет данных, выложен ли код (версия на сервере не определена) |
+| B9.5 Ключи шлюза ИИ в админке | 1 | принято | [#143](https://github.com/bogdan0dzuba/ech/issues/143) | [#144](https://github.com/bogdan0dzuba/ech/pull/144), [#153](https://github.com/bogdan0dzuba/ech/pull/153), [#174](https://github.com/bogdan0dzuba/ech/pull/174) | нет данных, выложен ли код (версия на сервере не определена) |
+| B9.6 Финансы: схема, импорт выписок, статусы клиентов и ручные оплаты | 1 | принято | [#67](https://github.com/bogdan0dzuba/ech/issues/67), [#68](https://github.com/bogdan0dzuba/ech/issues/68), [#93](https://github.com/bogdan0dzuba/ech/issues/93) | [#250](https://github.com/bogdan0dzuba/ech/pull/250), [#267](https://github.com/bogdan0dzuba/ech/pull/267), [#281](https://github.com/bogdan0dzuba/ech/pull/281) | нет данных, выложен ли код (версия на сервере не определена) |
+| B9.7 Финансы: экраны ДДС, приходы по клиентам, операции | 2 | принято | [#69](https://github.com/bogdan0dzuba/ech/issues/69) | [#313](https://github.com/bogdan0dzuba/ech/pull/313) | нет данных, выложен ли код (версия на сервере не определена) |
 
 </details>
 
@@ -543,44 +543,44 @@ PR с кодом (не только docs/ и .md в корне), влитые в
 
 </details>
 
-<details><summary>B12 Безопасность и данные: 27%</summary>
+<details><summary>B12 Безопасность и данные: 24%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B12.1 Шифрование доступов, ключ вне базы, изоляция по client id | 1 | выложено и включено | [#40](https://github.com/bogdan0dzuba/ech/issues/40), [#48](https://github.com/bogdan0dzuba/ech/issues/48) | [#49](https://github.com/bogdan0dzuba/ech/pull/49), [#82](https://github.com/bogdan0dzuba/ech/pull/82) | подключение |
+| B12.1 Шифрование доступов, ключ вне базы, изоляция по client id | 1 | принято | [#40](https://github.com/bogdan0dzuba/ech/issues/40), [#48](https://github.com/bogdan0dzuba/ech/issues/48) | [#49](https://github.com/bogdan0dzuba/ech/pull/49), [#82](https://github.com/bogdan0dzuba/ech/pull/82) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
 | B12.2 Публичный репозиторий: журналы без идентифицирующих данных | 1 | выложено и включено | [#180](https://github.com/bogdan0dzuba/ech/issues/180) | [#185](https://github.com/bogdan0dzuba/ech/pull/185), [#205](https://github.com/bogdan0dzuba/ech/pull/205), [#256](https://github.com/bogdan0dzuba/ech/pull/256) | подключение |
-| B12.3 Сквозной прогон статьи на внутреннем клиенте без ручной правки базы: первой Лида, затем Echo AI (агенты, через Actions) | 1 | запланировано | [#265](https://github.com/bogdan0dzuba/ech/issues/265), [#454](https://github.com/bogdan0dzuba/ech/issues/454) |  | подключение; согласование статьи в кабинете делает владелец: пункт B12.4; темы первой статьи Лиды: ручной план по образцу B6.6 (спрос Вордстата B5.3, карточка по решению 33… |
+| B12.3 Сквозной прогон статьи на внутреннем клиенте без ручной правки базы: первой Лида, затем Echo AI (агенты, через Actions) | 1 | запланировано | [#265](https://github.com/bogdan0dzuba/ech/issues/265), [#454](https://github.com/bogdan0dzuba/ech/issues/454) |  | после B7.2, B7.1, B3.8; подключение; согласование статьи в кабинете делает владелец: пункт B12.4; темы первой статьи Лиды: ручной план по образцу B6.6 (спрос Вордстата B5.3, карточка по решению 33… |
 | B12.4 Владелец согласовал статью сквозного прогона в кабинете | 1 | запланировано | [#265](https://github.com/bogdan0dzuba/ech/issues/265) |  | ждет: владелец: согласовать статью в кабинете; после B12.3; подключение |
-| B12.5 Сквозной прогон статьи внешнего клиента через закрытый репозиторий содержимого: генерация, доставка, импорт, согласован… | 1 | запланировано | [#348](https://github.com/bogdan0dzuba/ech/issues/348), [#320](https://github.com/bogdan0dzuba/ech/issues/320) |  | после B6.11, B12.3, B12.4, B13.7; прогон на внутреннем клиенте (B12.3) условия для внешнего клиента (аудит B13, его бриф, его движок) не заменяет |
-| B12.6 Ручной выпуск: опубликовать согласованную статью внешнего клиента из кабинета и проверить адрес | 1 | запланировано | [#265](https://github.com/bogdan0dzuba/ech/issues/265), [#317](https://github.com/bogdan0dzuba/ech/issues/317) |  | ждет: владелец или клиент: опубликовать вручную из кабинета и отметить «опубликовано» (решение 56: агенты в чужие кабинеты не…; после B12.5; сценарий без WordPress и без таймера публикатора |
+| B12.5 Сквозной прогон статьи внешнего клиента через закрытый репозиторий содержимого: генерация, доставка, импорт, согласован… | 1 | запланировано | [#348](https://github.com/bogdan0dzuba/ech/issues/348), [#320](https://github.com/bogdan0dzuba/ech/issues/320) |  | после B6.11, B12.3, B12.4, B13.2, B13.3, B13.5, B13.7, B13.8; прогон на внутреннем клиенте (B12.3) условия для внешнего клиента (аудит B13, его бриф, его движок) не заменяет |
+| B12.6 Ручной выпуск: опубликовать согласованную статью внешнего клиента из кабинета и проверить адрес | 1 | запланировано | [#265](https://github.com/bogdan0dzuba/ech/issues/265), [#317](https://github.com/bogdan0dzuba/ech/issues/317) |  | ждет: владелец или клиент: опубликовать вручную из кабинета и отметить «опубликовано» (решение 56: агенты в чужие кабинеты не…; после B12.5, B7.5; сценарий без WordPress и без таймера публикатора |
 | B12.7 Автоматический выпуск: публикатор отправляет согласованную статью на WordPress клиента по таймеру | 1 | запланировано | [#265](https://github.com/bogdan0dzuba/ech/issues/265) |  | после B12.5, B7.4, B7.6 |
 | B12.8 Тестовый сайт WordPress на поддомене для сквозного прогона: проверить тариф Beget без доплаты, создать после согласован… | 1 | в разработке | [#367](https://github.com/bogdan0dzuba/ech/issues/367) | [#458](https://github.com/bogdan0dzuba/ech/pull/458), [#466](https://github.com/bogdan0dzuba/ech/pull/466) | подключение; локальный стенд и проверка адаптера: docs/WP-STAND.md; не выше «в разработке»: тестовый сайт на поддомене не создан: ждет цифр тарифа Beget и шагов владельца |
-| B12.9 Полный цикл одного сайта на Лиде (lida-ai.ru): регистрация, сайт и анкета, Яндекс, Google, диагностика, данные, стратег… | 2 | запланировано | [#454](https://github.com/bogdan0dzuba/ech/issues/454), [#265](https://github.com/bogdan0dzuba/ech/issues/265) |  | после B1.11, B4.16, B5.5, B5.6, B5.24, B5.15, B6.12, B5.25, B12.3, B12.4; подключение; владелец проходит путь сам (решение 99); запись на сайт через адаптер (B4.13) зависит от движка Лиды и в пункт не входит; Лида до переключения проектов (B3.7) … |
-| B12.10 Тот же цикл на Echo AI (echo-ai.tech) после Лиды; найденные особые пути записываются для B4.17 | 2 | запланировано | [#454](https://github.com/bogdan0dzuba/ech/issues/454) |  | после B12.9, B6.7; подключение; идет на текущем коде; снятие особых путей (B4.17, #440) приоритет 2 |
+| B12.9 Полный цикл одного сайта на Лиде (lida-ai.ru): регистрация, сайт и анкета, Яндекс, Google, диагностика, данные, стратег… | 2 | запланировано | [#454](https://github.com/bogdan0dzuba/ech/issues/454), [#265](https://github.com/bogdan0dzuba/ech/issues/265) |  | после B1.11, B4.14, B4.16, B4.4, B5.5, B5.6, B5.13, B5.24, B5.15, B6.12, B5.25, B12.3, B12.4; подключение; владелец проходит путь сам (решение 99); запись на сайт через адаптер (B4.13) зависит от движка Лиды и в пункт не входит; Лида до переключения проектов (B3.7) … |
+| B12.10 Тот же цикл на Echo AI (echo-ai.tech) после Лиды; найденные особые пути записываются для B4.17 | 2 | запланировано | [#454](https://github.com/bogdan0dzuba/ech/issues/454) |  | после B12.9, B4.15, B6.7; подключение; идет на текущем коде; снятие особых путей (B4.17, #440) приоритет 2 |
 
 </details>
 
-<details><summary>B13 Замечания независимого архитектурного аудита: 66%</summary>
+<details><summary>B13 Замечания независимого архитектурного аудита: 58%</summary>
 
 | Пункт | Рубеж | Статус | Issue | PR | Примечание |
 |---|---|---|---|---|---|
-| B13.1 Слияние аккаунтов: правило для каждой ссылки на клиента (аудит A-DB-01) | 1 | выложено и включено | [#370](https://github.com/bogdan0dzuba/ech/issues/370), [#362](https://github.com/bogdan0dzuba/ech/issues/362) |  | подключение; частично исправлено PR #361 до заведения пункта (путь потери отчета аудита); пункт открыт, пока открыты #370 и #362 |
-| B13.2 Облачный бриф: явный перечень полей выгрузки и отметка разрешения (аудит A-DATA-01) | 1 | выложено и включено | [#371](https://github.com/bogdan0dzuba/ech/issues/371) |  | подключение |
-| B13.3 Выкат: откат при сбое перезапуска echo-api (аудит A-OPS-01) | 1 | выложено и включено | [#372](https://github.com/bogdan0dzuba/ech/issues/372), [#392](https://github.com/bogdan0dzuba/ech/issues/392) | [#390](https://github.com/bogdan0dzuba/ech/pull/390), [#404](https://github.com/bogdan0dzuba/ech/pull/404), [#449](https://github.com/bogdan0dzuba/ech/pull/449) | подключение |
-| B13.4 Публикатор после восстановления базы: запрет отправки и сверка окна (аудит A-DR-01) | 1 | выложено и включено | [#373](https://github.com/bogdan0dzuba/ech/issues/373) | [#399](https://github.com/bogdan0dzuba/ech/pull/399) |  |
-| B13.5 Снятие статьи: согласование только после нового импорта (аудит A-PUB-01) | 1 | выложено и включено | [#374](https://github.com/bogdan0dzuba/ech/issues/374) | [#391](https://github.com/bogdan0dzuba/ech/pull/391) |  |
-| B13.6 WordPress: назначение с путем установки (аудит A-WP-01) | 1 | выложено и включено | [#375](https://github.com/bogdan0dzuba/ech/issues/375) | [#393](https://github.com/bogdan0dzuba/ech/pull/393) | подключение |
-| B13.7 Проверки статей: перепроверка при смене брифа, цен, плана (аудит A-QA-01) | 1 | в разработке | [#376](https://github.com/bogdan0dzuba/ech/issues/376) | [#389](https://github.com/bogdan0dzuba/ech/pull/389) |  |
-| B13.8 Исходный срез показателей до первой публикации (аудит A-SEO-01) | 1 | выложено и включено | [#377](https://github.com/bogdan0dzuba/ech/issues/377) | [#397](https://github.com/bogdan0dzuba/ech/pull/397) | подключение |
+| B13.1 Слияние аккаунтов: правило для каждой ссылки на клиента (аудит A-DB-01) | 1 | принято | [#370](https://github.com/bogdan0dzuba/ech/issues/370), [#362](https://github.com/bogdan0dzuba/ech/issues/362) |  | подключение; частично исправлено PR #361 до заведения пункта (путь потери отчета аудита); пункт открыт, пока открыты #370 и #362; нет данных, выложен ли код (версия на сервере не определена) |
+| B13.2 Облачный бриф: явный перечень полей выгрузки и отметка разрешения (аудит A-DATA-01) | 1 | принято | [#371](https://github.com/bogdan0dzuba/ech/issues/371) |  | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B13.3 Выкат: откат при сбое перезапуска echo-api (аудит A-OPS-01) | 1 | принято | [#372](https://github.com/bogdan0dzuba/ech/issues/372), [#392](https://github.com/bogdan0dzuba/ech/issues/392) | [#390](https://github.com/bogdan0dzuba/ech/pull/390), [#404](https://github.com/bogdan0dzuba/ech/pull/404), [#449](https://github.com/bogdan0dzuba/ech/pull/449) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B13.4 Публикатор после восстановления базы: запрет отправки и сверка окна (аудит A-DR-01) | 1 | принято | [#373](https://github.com/bogdan0dzuba/ech/issues/373) | [#399](https://github.com/bogdan0dzuba/ech/pull/399) | нет данных, выложен ли код (версия на сервере не определена) |
+| B13.5 Снятие статьи: согласование только после нового импорта (аудит A-PUB-01) | 1 | принято | [#374](https://github.com/bogdan0dzuba/ech/issues/374) | [#391](https://github.com/bogdan0dzuba/ech/pull/391) | нет данных, выложен ли код (версия на сервере не определена) |
+| B13.6 WordPress: назначение с путем установки (аудит A-WP-01) | 1 | принято | [#375](https://github.com/bogdan0dzuba/ech/issues/375) | [#393](https://github.com/bogdan0dzuba/ech/pull/393) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
+| B13.7 Проверки статей: перепроверка при смене брифа, цен, плана (аудит A-QA-01) | 1 | код готов | [#376](https://github.com/bogdan0dzuba/ech/issues/376) | [#389](https://github.com/bogdan0dzuba/ech/pull/389) |  |
+| B13.8 Исходный срез показателей до первой публикации (аудит A-SEO-01) | 1 | принято | [#377](https://github.com/bogdan0dzuba/ech/issues/377) | [#397](https://github.com/bogdan0dzuba/ech/pull/397) | подключение; нет данных, выложен ли код (версия на сервере не определена) |
 | B13.9 Карта: два сценария выпуска и зависимость от согласования (аудит A-PLAN-01) | 2 | выложено и включено | [#378](https://github.com/bogdan0dzuba/ech/issues/378) |  |  |
 | B13.10 Кабинет: согласование вариантов по каналам (аудит A-UI-01) | 2 | запланировано | [#379](https://github.com/bogdan0dzuba/ech/issues/379) |  |  |
-| B13.11 Публикатор: выборка только готовой работы (аудит A-SCALE-01) | 2 | выложено и включено | [#380](https://github.com/bogdan0dzuba/ech/issues/380) | [#412](https://github.com/bogdan0dzuba/ech/pull/412) |  |
+| B13.11 Публикатор: выборка только готовой работы (аудит A-SCALE-01) | 2 | принято | [#380](https://github.com/bogdan0dzuba/ech/issues/380) | [#412](https://github.com/bogdan0dzuba/ech/pull/412) | нет данных, выложен ли код (версия на сервере не определена) |
 | B13.12 Цена принятой статьи с корректором и всеми попытками (аудит A-COST-01) | 2 | выложено и включено | [#381](https://github.com/bogdan0dzuba/ech/issues/381) | [#407](https://github.com/bogdan0dzuba/ech/pull/407) |  |
-| B13.13 Схема: составные ключи статьи, варианта, публикации (аудит A-DB-02) | 2 | выложено и включено | [#382](https://github.com/bogdan0dzuba/ech/issues/382) | [#408](https://github.com/bogdan0dzuba/ech/pull/408) |  |
-| B13.14 Копии: манифест комплекта база и файлы (аудит A-OPS-02) | 2 | выложено и включено | [#383](https://github.com/bogdan0dzuba/ech/issues/383) | [#409](https://github.com/bogdan0dzuba/ech/pull/409) |  |
+| B13.13 Схема: составные ключи статьи, варианта, публикации (аудит A-DB-02) | 2 | принято | [#382](https://github.com/bogdan0dzuba/ech/issues/382) | [#408](https://github.com/bogdan0dzuba/ech/pull/408) | нет данных, выложен ли код (версия на сервере не определена) |
+| B13.14 Копии: манифест комплекта база и файлы (аудит A-OPS-02) | 2 | принято | [#383](https://github.com/bogdan0dzuba/ech/issues/383) | [#409](https://github.com/bogdan0dzuba/ech/pull/409) | нет данных, выложен ли код (версия на сервере не определена) |
 | B13.15 Сводка вердиктов двух приемок по SHA (аудит A-CI-01) | 2 | запланировано | [#384](https://github.com/bogdan0dzuba/ech/issues/384) |  |  |
 | B13.16 Тест времени публикации без зависимости от часового пояса (аудит A-TEST-01) | 2 | запланировано | [#385](https://github.com/bogdan0dzuba/ech/issues/385) |  |  |
-| B13.17 Кабинет: честная подпись даты выхода, «Выйдет» только у согласованного (аудит A-UI-01, часть 1) | 1 | выложено и включено | [#379](https://github.com/bogdan0dzuba/ech/issues/379) | [#387](https://github.com/bogdan0dzuba/ech/pull/387) |  |
+| B13.17 Кабинет: честная подпись даты выхода, «Выйдет» только у согласованного (аудит A-UI-01, часть 1) | 1 | принято | [#379](https://github.com/bogdan0dzuba/ech/issues/379) | [#387](https://github.com/bogdan0dzuba/ech/pull/387) | нет данных, выложен ли код (версия на сервере не определена) |
 
 </details>
 <!-- roadmap:auto:end -->

@@ -55,6 +55,18 @@ def log_attempt(payload, outcome, resp=None, seconds=None):
         "seconds": seconds, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Переадресация не выполняется: urllib перенес бы заголовок Authorization с ключом на новый адрес, в том числе на
+    другой хост и на http. Ответ 3xx становится ошибкой без повтора (Issue #471)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "переадресация запрещена", headers, fp)
+
+
+# urlopen идет через этот opener: запрет действует на все вызовы модуля
+urllib.request.install_opener(urllib.request.build_opener(_NoRedirect))
+
+
 def call(path, payload=None):
     global REQUESTS
     if payload is not None:

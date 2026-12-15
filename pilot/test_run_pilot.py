@@ -1,5 +1,5 @@
 """Тесты учета цены пилота (A-COST-01): корректор, все попытки, неизвестный usage = «нет данных»."""
-import io, json, os, sys, tempfile, unittest
+import http.server, io, json, os, sys, tempfile, threading, unittest
 from unittest import mock
 
 os.environ.setdefault("AI_KEY", "test-key")
@@ -144,6 +144,55 @@ class Interrupted(unittest.TestCase):
         att = self.run_entry([resp("ok"), Resp(b'{"usage": {"prompt_tokens": 5, "completion_tokens": 5}}')])
         self.assertIsInstance(self.exc, KeyError)
         self.assertEqual(len(att), 2)
+
+
+class _Hits(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        self.server.seen.append(self.headers.get("Authorization"))
+        if self.server.redirect_to:
+            self.send_response(302)
+            self.send_header("Location", self.server.redirect_to + self.path)
+            self.end_headers()
+        else:
+            body = b'{"data": []}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    do_POST = do_GET
+
+
+class Redirect(unittest.TestCase):
+    """Ключ не уходит по переадресации на другой адрес; 3xx = ошибка без повтора."""
+
+    def serve(self, redirect_to=None):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Hits)
+        srv.seen, srv.redirect_to = [], redirect_to
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_redirect_refused_and_key_not_forwarded(self):
+        trap, trap_url = self.serve()
+        router, router_url = self.serve(redirect_to=trap_url)
+        with mock.patch.object(rp, "BASE", router_url), mock.patch.object(rp, "KEY", "sk-secret-redirect"), \
+             mock.patch.object(rp, "OUT", tempfile.mkdtemp()), mock.patch("time.sleep") as slp:
+            with self.assertRaises(SystemExit) as e:
+                rp.call("/models")
+        self.assertIn("302", str(e.exception))
+        self.assertEqual(len(router.seen), 1)  # 3xx не повторяется
+        slp.assert_not_called()
+        self.assertEqual(trap.seen, [])  # на второй сервер не пришло ничего, тем более ключа
+
+    def test_direct_answer_works(self):
+        srv, url = self.serve()
+        with mock.patch.object(rp, "BASE", url), mock.patch.object(rp, "KEY", "k"):
+            self.assertEqual(rp.call("/models"), {"data": []})
+        self.assertEqual(srv.seen, ["Bearer k"])
 
 
 if __name__ == "__main__":

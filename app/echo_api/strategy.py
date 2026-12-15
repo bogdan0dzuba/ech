@@ -1,0 +1,385 @@
+"""Стратегия продвижения сайта клиента: правила сборки (Issue #452, решение 103, docs/STRATEGY.md).
+
+Чистые функции: сети, базы и моделей здесь нет. Кандидаты тем приходят снаружи набором тем (validate_topic_set), все
+остальное считается правилами: ключ темы против словоформ, регионов и «цена/стоимость», дубли со своими страницами и
+статьями, тест допуска по активу, приоритет по спросу, намерению и услугам анкеты, план месяца.
+
+Честность (CLAUDE.md, AGENTS.md):
+- нет данных = «нет данных» с причиной, не ноль и не догадка; нет списка страниц сайта: «нужна проверка», а не новая статья;
+- числовой балл клиенту не отдается, только уровень и причины;
+- позиции, трафик и попадание в ответы нейросетей не обещаются.
+"""
+import hashlib
+import json
+import math
+import re
+from datetime import UTC, date, datetime
+
+from echo_api import query_norm
+
+VERSION = 1
+# намерения как в карточке статьи (CONTENT-QUALITY.md, scripts/check_articles.py INTENTS)
+INTENTS = {"обучение": "Узнать или научиться", "сравнение": "Сравнить и выбрать", "покупка": "Купить или заказать",
+           "навигация": "Найти компанию или страницу"}
+INTENT_POINTS = {"сравнение": 1.0, "покупка": 1.0, "обучение": 0.5, "навигация": 0.0}
+# намерения, при которых совпадение со страницей сайта (не статьей) значит «обновить ее»; у остальных страница могла
+# быть страницей услуги под другое намерение: «нужна проверка» (приемка схемы, З2)
+PAGE_UPDATE_INTENTS = frozenset(("покупка", "навигация"))
+DEMAND_SOURCES = {"wordstat": "Яндекс Вордстат"}
+SOURCES = ("model", "manual")
+MAX_TOPICS = 200
+MAX_BYTES = 256 * 1024
+LIMITS = {"cluster": 100, "query": 200, "asset": 300, "reason": 300, "region": 100, "snapshot": 200}
+MAX_DEMAND = 100_000_000
+HIGH, MEDIUM = 4.0, 2.0
+MAX_SITE_ACTIONS = 10
+NOTE = ("Стратегия собрана правилами из анкеты, данных подключенных сервисов, плана оптимизации и набора тем. Она не обещает "
+        "ни позиций, ни трафика, ни попадания в ответы нейросетей. Где данных нет, так и написано.")
+
+DECISIONS = {"new": "Новая статья", "update": "Обновить свою страницу", "refuse": "Отказ", "check": "Нужна проверка"}
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+_SHA = re.compile(r"[0-9a-f]{64}")
+# ссылка на снимок Вордстата: путь в закрытом репозитории содержимого и sha256 файла (docs/STRATEGY.md, раздел 4)
+_SNAPSHOT = re.compile(r"[A-Za-z0-9._/-]{1,130}@sha256:[0-9a-f]{64}")
+
+
+class TopicSetError(ValueError):
+    """Набор тем не прошел проверку: code для ответа, index темы (или None)."""
+
+    def __init__(self, code: str, index: int | None = None, field: str | None = None):
+        super().__init__(code)
+        self.code, self.index, self.field = code, index, field
+
+
+def topic_key(query: str) -> str:
+    return query_norm.key(query)
+
+
+def _similar(a: frozenset, b: frozenset) -> bool:
+    if not a or not b:
+        return False
+    return a <= b or query_norm.jaccard(a, b) >= query_norm.SIMILARITY
+
+
+# ---------------------------------------------------------------- набор тем
+
+def _text(raw, field: str, index: int, required: bool) -> str:
+    if raw is None:
+        raw = ""
+    if not isinstance(raw, str):
+        raise TopicSetError("bad_value", index, field)
+    value = re.sub(r"\s+", " ", _CONTROL.sub("", raw)).strip()
+    if required and not value:
+        raise TopicSetError("required", index, field)
+    if len(value) > LIMITS[field]:
+        raise TopicSetError("too_long", index, field)
+    return value
+
+
+def _demand(raw, index: int, today: date, source_set: str):
+    if raw is None:
+        return None
+    if source_set != "manual":
+        # число от модели не проверить: выдать его за Вордстат значит нарушить «у числа есть источник» (приемка, Д3)
+        raise TopicSetError("demand_from_model", index, "demand")
+    if not isinstance(raw, dict) or set(raw) - {"count", "month", "region", "checked_at", "source", "snapshot"}:
+        raise TopicSetError("bad_demand", index, "demand")
+    count = raw.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_DEMAND:
+        raise TopicSetError("bad_demand", index, "demand.count")
+    month = raw.get("month")
+    if not isinstance(month, str) or not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month):
+        raise TopicSetError("bad_demand", index, "demand.month")
+    checked = raw.get("checked_at")
+    try:
+        checked_day = date.fromisoformat(checked) if isinstance(checked, str) and len(checked) == 10 else None
+    except ValueError:
+        checked_day = None
+    if checked_day is None or checked_day > today or month > checked_day.strftime("%Y-%m"):
+        raise TopicSetError("bad_demand", index, "demand.checked_at")  # спрос из будущего или за еще не прошедший месяц
+    source = raw.get("source")
+    if source not in DEMAND_SOURCES:
+        raise TopicSetError("bad_demand", index, "demand.source")
+    snapshot = raw.get("snapshot")
+    if not isinstance(snapshot, str) or not _SNAPSHOT.fullmatch(snapshot) or ".." in snapshot:
+        raise TopicSetError("bad_demand", index, "demand.snapshot")
+    region = _text(raw.get("region"), "region", index, False)
+    return {"count": count, "month": month, "region": region or None, "checked_at": checked, "source": source,
+            "snapshot": snapshot}
+
+
+def validate_topic_set(body, today: date | None = None) -> dict:
+    """Проверить набор тем (формат docs/STRATEGY.md, раздел 4). Возвращает чистый набор; ошибка: TopicSetError.
+    Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы."""
+    today = today or datetime.now(UTC).date()
+    if not isinstance(body, dict) or set(body) - {"source", "generator", "brief_sha", "topics"}:
+        raise TopicSetError("bad_body")
+    source = body.get("source")
+    if source not in SOURCES:
+        raise TopicSetError("bad_source", None, "source")
+    generator = body.get("generator") or ""
+    if not isinstance(generator, str) or len(generator) > 100:
+        raise TopicSetError("bad_value", None, "generator")
+    generator = _CONTROL.sub("", generator).strip()
+    brief_sha = body.get("brief_sha")
+    if not isinstance(brief_sha, str) or not _SHA.fullmatch(brief_sha):
+        raise TopicSetError("bad_value", None, "brief_sha")
+    topics = body.get("topics")
+    if not isinstance(topics, list) or not topics:
+        raise TopicSetError("no_topics", None, "topics")
+    if len(topics) > MAX_TOPICS:
+        raise TopicSetError("too_many", None, "topics")
+    clean = []
+    for i, raw in enumerate(topics):
+        if not isinstance(raw, dict) or set(raw) - {"cluster", "query", "intent", "asset", "reason", "demand"}:
+            raise TopicSetError("bad_topic", i)
+        intent = raw.get("intent")
+        if intent not in INTENTS:
+            raise TopicSetError("bad_intent", i, "intent")
+        clean.append({
+            "cluster": _text(raw.get("cluster"), "cluster", i, True),
+            "query": _text(raw.get("query"), "query", i, True),
+            "intent": intent,
+            "asset": _text(raw.get("asset"), "asset", i, False),
+            "reason": _text(raw.get("reason"), "reason", i, False),
+            "demand": _demand(raw.get("demand"), i, today, source),
+        })
+    out = {"source": source, "generator": generator, "brief_sha": brief_sha, "topics": clean}
+    if len(canonical(out)) > MAX_BYTES:
+        raise TopicSetError("too_large")
+    return out
+
+
+def canonical(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sha(value) -> str:
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+# ---------------------------------------------------------------- сборка
+
+def _goals(brief: dict) -> dict:
+    def field(name):
+        v = brief.get(name)
+        return v.strip() if isinstance(v, str) and v.strip() else None
+
+    out = {}
+    for name, label in (("goal", "Цель продвижения"), ("services", "Услуги и товары"), ("regions", "Регионы"),
+                        ("audience", "Аудитория"), ("competitors", "Конкуренты")):
+        value = field(name)
+        out[name] = {"label": label, "value": value[:2000] if value else None,
+                     "reason": None if value else "в анкете не заполнено"}
+    return out
+
+
+def _state(health: dict | None, google: dict) -> list:
+    """Текущее состояние: числа источников «Здоровья сайта» как есть (статус, период, дата) и Google, пока без сборщика."""
+    out = []
+    keep = ("search", "goals", "indexing", "speed")
+    sources = (health or {}).get("sources") if isinstance(health, dict) else None
+    by_key = {s.get("key"): s for s in sources or [] if isinstance(s, dict)}
+    for key in keep:
+        s = by_key.get(key)
+        if s is None:
+            out.append({"key": key, "title": key, "origin": None, "status": "no_data",
+                        "reason": "health_unavailable", "observed_at": None, "period": None, "items": []})
+            continue
+        out.append({"key": key, "title": s.get("title"), "origin": s.get("origin"), "status": s.get("status"),
+                    "reason": s.get("reason"), "observed_at": s.get("observed_at"), "period": s.get("period"),
+                    "items": [{"label": i.get("label"), "value": i.get("value"), "unit": i.get("unit"),
+                               "text": i.get("text")} for i in s.get("items") or [] if isinstance(i, dict)]})
+    for key, title, selected in (("gsc", "Показы и клики в Google", google.get("gsc")),
+                                 ("ga4", "Визиты по Google Analytics 4", google.get("ga4"))):
+        out.append({"key": key, "title": title, "origin": "Google", "status": "no_data" if selected else "not_connected",
+                    "reason": "collector_not_ready" if selected else None, "observed_at": None, "period": None,
+                    "items": []})
+    return out
+
+
+def _site_actions(plan_row: dict | None) -> dict:
+    """Срочные правки сайта из плана оптимизации того же адреса (#364). Плана нет: «нет данных»."""
+    if not plan_row or not isinstance(plan_row.get("plan"), dict):
+        return {"status": "no_data", "reason": plan_row.get("reason") if plan_row else "plan_missing", "built_at": None,
+                "totals": None, "items": []}
+    plan = plan_row["plan"]
+    if plan.get("status") != "ok":
+        return {"status": "no_data", "reason": "plan_no_data", "built_at": plan.get("built_at"), "totals": None,
+                "items": []}
+    items = [i for i in plan.get("items") or [] if isinstance(i, dict) and i.get("priority") in ("high", "medium")]
+    return {"status": "ok", "reason": None, "built_at": plan.get("built_at"), "totals": plan.get("totals"),
+            "items": [{"id": i.get("id"), "title": i.get("title"), "priority": i.get("priority"), "count": i.get("count"),
+                       "of": i.get("of")} for i in items[:MAX_SITE_ACTIONS]]}
+
+
+def _own_pages(plan_row: dict | None, articles: list):
+    """Свои страницы для проверки дублей: индекс страниц плана оптимизации того же адреса и статьи клиента.
+    status: ok (обход полный), partial (обход остановлен на пределе или найдено больше, чем проверено), none (списка
+    страниц нет). Только ok допускает «новую» статью (приемка схемы, Д1)."""
+    pages, status, checked = [], "none", 0
+    plan = (plan_row or {}).get("plan") if plan_row else None
+    index = plan.get("pages") if isinstance(plan, dict) and plan.get("status") == "ok" else None
+    if isinstance(index, list) and index:
+        crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
+        full = not crawl.get("partial") and crawl.get("stop") is None and int(crawl.get("found") or 0) <= int(crawl.get("checked") or 0)
+        status = "ok" if full else "partial"
+        for p in index:
+            if not isinstance(p, dict) or not isinstance(p.get("url"), str):
+                continue
+            checked += 1
+            for text in (p.get("title"), p.get("h1")):
+                k = query_norm.query_stemset(text) if isinstance(text, str) else frozenset()
+                if k:
+                    pages.append({"url": p["url"], "title": p.get("title") or p.get("h1"), "key": k, "kind": "page"})
+    for a in articles:
+        k = query_norm.query_stemset(a.get("title")) if isinstance(a.get("title"), str) else frozenset()
+        if k:
+            pages.append({"url": a.get("url"), "title": a.get("title"), "key": k, "kind": "article"})
+    return pages, status, checked
+
+
+def _points(topic: dict, services: frozenset) -> tuple[float, list]:
+    reasons, score = [], 0.0
+    d = topic.get("demand")
+    if d is not None:
+        score += 1 + math.log10(d["count"] + 1)
+        reasons.append("спрос %s в месяц (%s, %s%s, снято %s)" % (
+            "{:,}".format(d["count"]).replace(",", " "), DEMAND_SOURCES[d["source"]], d["month"],
+            ", " + d["region"] if d.get("region") else "", d["checked_at"]))
+    else:
+        reasons.append("спрос: нет данных")
+    score += INTENT_POINTS[topic["intent"]]
+    reasons.append("намерение: %s" % INTENTS[topic["intent"]].lower())
+    if services and topic["_stems"] & services:
+        score += 1
+        reasons.append("связана с услугами из анкеты")
+    return score, reasons
+
+
+def _level(score: float) -> str:
+    return "high" if score >= HIGH else "medium" if score >= MEDIUM else "low"
+
+
+RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_checked: int) -> None:
+    match = next((p for p in pages if _similar(stems, p["key"])), None)
+    if match is not None:
+        card["nearest"] = {"url": match["url"], "title": match["title"], "kind": match["kind"]}
+        what = "статья" if match["kind"] == "article" else "страница"
+        if not card["asset"]:
+            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а своего актива у темы нет" % what
+        elif match["kind"] == "page" and card["intent"] not in PAGE_UPDATE_INTENTS:
+            card["decision"] = "check"
+            card["decision_reason"] = ("похожая страница сайта есть, но у нее может быть другое намерение (например, "
+                                       "страница услуги): решает человек, обновить ее или писать отдельно")
+        else:
+            card["decision"], card["decision_reason"] = "update", "есть своя %s под этот запрос: обновить ее, а не делать новую" % what
+    elif not card["asset"]:
+        card["decision"], card["decision_reason"] = "refuse", "нет своего актива (таблица, расчет, шаблон): тест допуска"
+    elif page_status == "none":
+        card["decision"], card["decision_reason"] = "check", "нет списка страниц сайта: дубли со своими страницами проверить нельзя"
+    elif page_status == "partial":
+        card["decision"] = "check"
+        card["decision_reason"] = ("обход сайта неполный (проверено %d страниц): своей страницы среди них нет, но она может "
+                                   "быть среди непроверенных" % pages_checked)
+    else:
+        card["decision"], card["decision_reason"] = "new", "своей страницы под этот запрос не нашли"
+
+
+def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | None, topic_set: dict | None,
+          articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
+          google: dict | None = None, now: datetime | None = None) -> dict:
+    """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
+    result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
+    imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
+    month_articles: потолок статей в месяц из карточки клиента (не цель). Не бросает исключений на неожиданный вид
+    входных данных плана и чисел."""
+    stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    brief = brief if isinstance(brief, dict) else {}
+    services = query_norm.query_stemset(brief.get("services")) if isinstance(brief.get("services"), str) else frozenset()
+    pages, page_status, pages_checked = _own_pages(plan_row, articles)
+    topics_out, clusters = [], {}
+    seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
+    raw = list(topic_set.get("topics") or []) if topic_set else []
+    brief_match = bool(topic_set) and topic_set.get("brief_sha") == brief_sha
+    # дубль оставляет тему с большим спросом: сначала обходим по спросу (нет данных в конце), порядок набора внутри
+    order = sorted(range(len(raw)), key=lambda i: -(raw[i]["demand"]["count"] if raw[i].get("demand") else -1))
+    for i in order:
+        t = dict(raw[i])
+        stems = query_norm.query_stemset(t["query"])
+        key = query_norm.key(t["query"])
+        t["_stems"] = stems
+        card = {"key": key, "cluster": t["cluster"], "query": t["query"], "intent": t["intent"],
+                "intent_text": INTENTS[t["intent"]], "asset": t["asset"] or None, "reason_external": t["reason"] or None,
+                "demand": t.get("demand"), "nearest": None, "decision": None, "decision_reason": None,
+                "priority": None, "reasons": [], "vetoed": None, "page_check": page_status,
+                "pages_checked": pages_checked}
+        score, reasons = _points(t, services)
+        card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score
+        if not key:
+            card["decision"], card["decision_reason"] = "refuse", "в запросе нет значимых слов"
+        elif key in seen:
+            first = topics_out[seen[key]]
+            card["decision"], card["decision_reason"] = "refuse", "дубль темы «%s» (словоформа, город или «цена»)" % first["query"]
+        else:
+            seen[key] = len(topics_out)
+            _decide(card, stems, pages, page_status, pages_checked)
+        veto = vetoes.get(key) if key else None
+        if veto is not None:
+            card["vetoed"] = {"reason": veto.get("reason") or None, "at": veto.get("rejected_at")}
+        topics_out.append(card)
+    # кластеры: приоритет лучшей допущенной темы
+    for card in topics_out:
+        c = clusters.setdefault(card["cluster"], {"name": card["cluster"], "priority": None, "_score": -1.0,
+                                                  "topics": [], "admitted": 0})
+        c["topics"].append(card["key"] or card["query"])
+        if card["decision"] in ("new", "update") and not card["vetoed"]:
+            c["admitted"] += 1
+            if card["_score"] > c["_score"]:
+                c["_score"], c["priority"] = card["_score"], card["priority"]
+    cluster_list = sorted(clusters.values(), key=lambda c: (c["priority"] is None, RANK.get(c["priority"], 3),
+                                                            -c["_score"], c["name"]))
+    for c in cluster_list:
+        c["reason"] = ("допущено тем: %d из %d" % (c["admitted"], len(c["topics"])) if c["admitted"]
+                       else "нет допущенных тем")
+        del c["_score"]
+    admitted = [c for c in topics_out if c["decision"] in ("new", "update") and not c["vetoed"]]
+    admitted.sort(key=lambda c: (RANK[c["priority"]], -c["_score"],
+                                 -(c["demand"]["count"] if c["demand"] else -1), c["query"]))
+    if topic_set is None:
+        plan = {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": month_articles, "topics": []}
+    elif not brief_match:
+        plan = {"status": "no_data", "reason": "набор тем сделан по прежней версии анкеты: нужен новый набор",
+                "month_articles": month_articles, "topics": []}
+    elif month_articles is None:
+        plan = {"status": "no_data", "reason": "число статей в месяц не задано в карточке клиента", "month_articles": None,
+                "topics": []}
+    elif not admitted:
+        plan = {"status": "no_data", "reason": "нет допущенных тем", "month_articles": month_articles, "topics": []}
+    else:
+        plan = {"status": "ok", "reason": None if len(admitted) >= month_articles else
+                "допущенных тем меньше потолка статей в месяц: план короче, объем не цель", "month_articles": month_articles,
+                "topics": [c["key"] for c in admitted[:month_articles]]}
+    for card in topics_out:
+        del card["_score"]
+    topics_out.sort(key=lambda c: (c["decision"] not in ("new", "update"), RANK[c["priority"]], c["query"]))
+    return {"v": VERSION, "built_at": stamp, "site_url": site_url, "goals": _goals(brief),
+            "state": _state(health, google or {}), "site_actions": _site_actions(plan_row),
+            "pages": {"status": page_status, "checked": pages_checked}, "clusters": cluster_list, "topics": topics_out,
+            "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
+                "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,
+                "imported_at": topic_set.get("imported_at"), "count": len(raw), "brief_match": brief_match},
+            "decisions": DECISIONS, "note": NOTE}
+
+
+def plan_sha(result: dict) -> str:
+    """Хеш плана месяца: что именно согласовано (карточки тем плана целиком, не только ключи)."""
+    by_key = {t["key"]: t for t in result.get("topics") or []}
+    plan = result.get("month_plan") or {}
+    cards = [{k: by_key[key].get(k) for k in ("key", "cluster", "query", "intent", "asset", "demand", "nearest",
+                                               "decision")} for key in plan.get("topics") or [] if key in by_key]
+    return sha({"month_articles": plan.get("month_articles"), "cards": cards, "site_url": result.get("site_url"),
+                "brief_sha": result.get("brief_sha")})

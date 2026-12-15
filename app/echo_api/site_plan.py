@@ -479,6 +479,26 @@ def _c_health(health, engine, out, cover):
 
 # ---------------------------------------------------------------- сборка
 
+MAX_INDEX = 200  # страниц в индексе для стратегии (обход не дает больше 100, запас на адреса до переадресации)
+
+
+def _pages_index(site):
+    """Индекс своих страниц для стратегии (Issue #452, решение 103): адрес, title и h1 открытых для индексации страниц.
+    Публичные данные сайта, без текста страниц. Нужен, чтобы тема не стала новой статьей при уже существующей странице."""
+    out, seen = [], set()
+    for p in site.got:
+        if not _indexable(p) or len(out) >= MAX_INDEX:
+            continue
+        key = _key(p["url"])
+        if key in seen:
+            continue
+        seen.add(key)
+        title = p.get("title") if isinstance(p.get("title"), str) else None
+        h1 = p.get("h1_text") if isinstance(p.get("h1_text"), str) else None
+        out.append({"url": p["url"][:500], "title": title[:300] if title else None, "h1": h1[:120] if h1 else None})
+    return out
+
+
 def _page_seen(got):
     """Число страниц, на которых проверка дала данные (нет данных в долю не входит): для статуса «в порядке» или «нет данных»."""
     seen = {}
@@ -577,7 +597,9 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
     return _clean({"v": VERSION, "status": status, "reason": reason, "site_url": site_url, "engine": engine, "checked_at": checked_at,
                    "built_at": stamp, "crawl": {"checked": got, "found": found, "stop": crawl.get("stop"), "partial": partial,
                                                 "skipped_by_robots": int(crawl.get("skipped_by_robots") or 0)},
-                   "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE})
+                   "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE,
+                   # индекс страниц только по полному или частичному обходу с данными; нет обхода: None («нет данных»)
+                   "pages": _pages_index(site) if crawl_ok else None})
 
 
 def failed(site_url, reason, stamp=None):
@@ -586,4 +608,4 @@ def failed(site_url, reason, stamp=None):
             "checked_at": None, "built_at": stamp or _iso(datetime.now(UTC)),
             "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0},
             "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
-            "groups": GROUPS, "note": NOTE}
+            "groups": GROUPS, "note": NOTE, "pages": None}

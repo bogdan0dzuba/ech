@@ -1,0 +1,83 @@
+"""Стратегия продвижения сайта в кабинете (Issue #452, решение по docs/STRATEGY.md): чтение, сборка версии, отклонение
+и возврат темы, согласование плана месяца.
+
+GET видят все участники проекта и админ в режиме «поддержка» (только чтение). Менять может только владелец проекта
+(зависимость owner). Проект выбирается в current (членство человека), каждая выборка ограничена клиентом и его сайтом.
+"""
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+from sqlalchemy.orm import Session
+
+from echo_api import strategy_service as svc
+from echo_api.api_routes import Current, current, owner
+from echo_api.database import get_db
+
+router = APIRouter(prefix="/api/strategy")
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+class TopicIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: StrictStr
+    reason: StrictStr | None = None
+
+
+class ApproveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: StrictInt
+    plan_sha: StrictStr
+
+
+def _fail(db: Session, exc: svc.StrategyError) -> JSONResponse:
+    db.rollback()
+    return JSONResponse({"error": exc.code}, status_code=exc.status, headers=NO_STORE)
+
+
+def _ok(db: Session, client_id, status: int = 200) -> JSONResponse:
+    return JSONResponse(svc.view(db, client_id), status_code=status, headers=NO_STORE)
+
+
+@router.get("")
+def get_strategy(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    return _ok(db, cur.client.id)
+
+
+@router.post("")
+def build_strategy(cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.build(db, cur.client.id, cur.user.id)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur.client.id, 201)
+
+
+@router.post("/topics/reject")
+def reject_topic(body: TopicIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.reject(db, cur.client.id, cur.user.id, body.key, body.reason)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur.client.id)
+
+
+@router.post("/topics/restore")
+def restore_topic(body: TopicIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.restore(db, cur.client.id, cur.user.id, body.key)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur.client.id)
+
+
+@router.post("/approve")
+def approve_plan(body: ApproveIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.approve(db, cur.client.id, cur.user.id, body.version, body.plan_sha)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur.client.id)

@@ -1,0 +1,257 @@
+"""Стратегия продвижения: правила без базы и сети (Issue #452, docs/STRATEGY.md).
+
+Проверяется: одна нормализация запроса со скриптом проверки статей; набор тем (спрос от модели запрещен, спрос только со
+снимком); нет данных у каждого источника показывается как «нет данных»; тема со своей страницей получает «обновление»,
+«нужна проверка» или отказ, а не новую статью; нет полного списка страниц: «нужна проверка»; дубли словоформ, городов и
+«цены»; отклонение клиента и потолок месяца; план не собирается по набору тем от прежней анкеты.
+"""
+import importlib.util
+import pathlib
+import sys
+import tomllib
+from datetime import date
+
+import pytest
+from test_site_plan import good_site, plan_of
+
+from echo_api import query_norm
+from echo_api import strategy as st
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BRIEF_SHA = "a" * 64
+SNAP = "clients/kotly/wordstat/2026-12-09.json@sha256:" + "b" * 64
+TODAY = date(2026, 12, 15)
+
+
+def load_check_articles():
+    spec = importlib.util.spec_from_file_location("check_articles_for_parity", ROOT / "scripts" / "check_articles.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses скрипта ищут свой модуль в sys.modules
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return mod
+
+
+QUERIES = [
+    "ремонт газового котла", "Ремонт газовых котлов в Москве", "сколько стоит ремонт котла", "котел не греет",
+    "котёл не греет воду", "как выбрать диван-кровать", "купить матрас недорого спб", "диваны с доставкой по Москве",
+    "чек-лист проверки котла", "цена установки бойлера", "что такое конденсационный котел", "",
+]
+
+
+def test_query_norm_matches_check_articles():
+    ca = load_check_articles()
+    cfg = ca.load_config()
+    # пока quality.toml не добавляет слов, обе стороны считают одинаково; добавленные слова надо внести и в сервер
+    assert cfg["query"].get("geo_extra", []) == [] and cfg["query"].get("commercial_extra", []) == []
+    assert ca.STOP_WORDS == query_norm.STOP_WORDS
+    assert ca.COMMERCIAL_WORDS == query_norm.COMMERCIAL_WORDS and ca.GEO_WORDS == query_norm.GEO_WORDS
+    assert tomllib.loads((ROOT / "content" / "quality.toml").read_text())["query"]["similarity_review"] == query_norm.SIMILARITY
+    for q in QUERIES:
+        assert ca.query_stemset(q, cfg) == query_norm.query_stemset(q), q
+    assert ca.INTENTS == set(st.INTENTS)
+
+
+def test_key_catches_word_forms_city_and_price():
+    assert query_norm.key("ремонт газового котла") == query_norm.key("Ремонт газовых котлов в Москве")
+    assert query_norm.key("сколько стоит ремонт котла") == query_norm.key("ремонт котлов")
+    assert query_norm.key("котёл не греет") == query_norm.key("котел не греет")
+    assert query_norm.key("и в на") == ""
+
+
+# ---------------------------------------------------------------- набор тем
+
+def topic(query, cluster="Котлы", intent="обучение", asset="чек-лист проверки котла", demand=None, **over):
+    t = {"cluster": cluster, "query": query, "intent": intent, "asset": asset, "reason": "частый вопрос"}
+    if demand is not None:
+        t["demand"] = demand
+    t.update(over)
+    return t
+
+
+def demand(count=1200, **over):
+    d = {"count": count, "month": "2026-11", "region": "Москва", "checked_at": "2026-12-09", "source": "wordstat",
+         "snapshot": SNAP}
+    d.update(over)
+    return d
+
+
+def body(*topics, source="manual", **over):
+    b = {"source": source, "generator": "сотрудник", "brief_sha": BRIEF_SHA, "topics": list(topics)}
+    b.update(over)
+    return b
+
+
+def code(b):
+    with pytest.raises(st.TopicSetError) as e:
+        st.validate_topic_set(b, today=TODAY)
+    return e.value.code, e.value.field
+
+
+def test_topic_set_validation():
+    ok = st.validate_topic_set(body(topic("ремонт котла", demand=demand())), today=TODAY)
+    assert ok["topics"][0]["demand"]["count"] == 1200 and ok["brief_sha"] == BRIEF_SHA
+    # спрос от модели не принимается: модель могла его выдумать (приемка схемы, Д3)
+    assert code(body(topic("ремонт котла", demand=demand()), source="model")) == ("demand_from_model", "demand")
+    assert st.validate_topic_set(body(topic("ремонт котла"), source="model"), today=TODAY)["topics"][0]["demand"] is None
+    assert code(body(topic("x", demand=demand(snapshot=None)))) == ("bad_demand", "demand.snapshot")
+    assert code(body(topic("x", demand=demand(snapshot="../etc@sha256:" + "b" * 64)))) == ("bad_demand", "demand.snapshot")
+    assert code(body(topic("x", demand=demand(count=True)))) == ("bad_demand", "demand.count")
+    assert code(body(topic("x", demand=demand(count=-1)))) == ("bad_demand", "demand.count")
+    assert code(body(topic("x", demand=demand(checked_at="2026-12-16")))) == ("bad_demand", "demand.checked_at")
+    assert code(body(topic("x", demand=demand(month="2026-12", checked_at="2026-11-30")))) == ("bad_demand", "demand.checked_at")
+    assert code(body(topic("x", demand=demand(source="model")))) == ("bad_demand", "demand.source")
+    assert code(body(topic("x", intent="informational"))) == ("bad_intent", "intent")
+    assert code(body(topic("x", extra=1)))[0] == "bad_topic"
+    assert code(body(topic("")))[0] == "required"
+    assert code(body(topic("я" * 201)))[0] == "too_long"
+    assert code(body(topic("x"), brief_sha="abc")) == ("bad_value", "brief_sha")
+    assert code(body(topic("x"), month_articles=5))[0] == "bad_body"  # объем задает карточка клиента, не генератор
+    assert code(body())[0] == "no_topics"
+    assert code(body(*[topic("тема %d" % i) for i in range(st.MAX_TOPICS + 1)]))[0] == "too_many"
+    clean = st.validate_topic_set(body(topic("ремонт‮ котла\x00")), today=TODAY)
+    assert clean["topics"][0]["query"] == "ремонт котла"
+
+
+# ---------------------------------------------------------------- сборка
+
+def site_plan_row():
+    """План оптимизации по сайту с тремя страницами: главная, «Диваны с доставкой по Москве», «Кровати и матрасы»."""
+    plan, _ = plan_of(good_site())
+    assert plan["status"] == "ok" and plan["pages"], plan.get("reason")
+    return {"plan": plan, "reason": None, "finished_at": "2026-12-15T10:00:00Z"}
+
+
+def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=None, brief_sha=BRIEF_SHA,
+          health=None):
+    ts = st.validate_topic_set(body(*topics), today=TODAY) if topics else None
+    if ts:
+        ts["imported_at"] = "2026-12-15T09:00:00Z"
+    return st.build(brief=brief if brief is not None else {"services": "Ремонт и обслуживание газовых котлов",
+                                                           "goal": "заявки на ремонт"},
+                    site_url="https://shop.ru", health=health,
+                    plan_row=site_plan_row() if plan_row == "default" else plan_row, topic_set=ts,
+                    articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha)
+
+
+def card(result, query):
+    return next(t for t in result["topics"] if t["query"] == query)
+
+
+def test_no_data_everywhere_is_no_data_not_zero():
+    r = build(plan_row={"plan": None, "reason": "plan_missing", "finished_at": None}, brief={})
+    assert all(g["value"] is None and g["reason"] == "в анкете не заполнено" for g in r["goals"].values())
+    states = {s["key"]: s for s in r["state"]}
+    assert set(states) == {"search", "goals", "indexing", "speed", "gsc", "ga4"}
+    for s in states.values():
+        assert s["status"] in ("no_data", "not_connected") and s["items"] == []
+    assert r["site_actions"] == {"status": "no_data", "reason": "plan_missing", "built_at": None, "totals": None, "items": []}
+    assert r["month_plan"] == {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": 5, "topics": []}
+    # тема без спроса: «спрос: нет данных», а не ноль
+    r = build(topic("ремонт котла"))
+    c = card(r, "ремонт котла")
+    assert c["demand"] is None and "спрос: нет данных" in c["reasons"]
+    assert "0" not in " ".join(c["reasons"])
+
+
+def test_health_numbers_pass_through_with_source_and_date():
+    health = {"sources": [{"key": "search", "title": "Показы и клики в Яндексе", "origin": "Яндекс Вебмастер",
+                           "status": "ok", "observed_at": "2026-12-14T00:00:00Z",
+                           "period": {"from": "2026-11-10", "to": "2026-12-10"},
+                           "items": [{"key": "clicks", "label": "Клики", "value": 40, "unit": "шт."}]}]}
+    s = {x["key"]: x for x in build(health=health)["state"]}
+    assert s["search"]["status"] == "ok" and s["search"]["origin"] == "Яндекс Вебмастер"
+    assert s["search"]["items"][0]["value"] == 40 and s["search"]["observed_at"]
+    assert s["goals"]["status"] == "no_data" and s["goals"]["reason"] == "health_unavailable"
+
+
+def test_own_page_means_update_check_or_refuse_never_new():
+    r = build(topic("диваны с доставкой", intent="покупка", asset="таблица сроков доставки"),
+              topic("диваны с доставкой по городу", intent="обучение", asset="таблица"),
+              topic("кровати и матрасы", intent="покупка", asset=""),
+              topic("ремонт котла", intent="обучение", asset="чек-лист"),
+              articles=[{"title": "Ремонт котла: чек-лист перед вызовом мастера", "url": "https://shop.ru/blog/remont"}])
+    c = card(r, "диваны с доставкой")
+    assert c["decision"] == "update" and c["nearest"]["url"] == "https://shop.ru/a"
+    c = card(r, "диваны с доставкой по городу")  # информационная тема против страницы: намерение может отличаться
+    assert c["decision"] == "check" and c["nearest"]["kind"] == "page"
+    assert card(r, "кровати и матрасы")["decision"] == "refuse"
+    c = card(r, "ремонт котла")
+    assert c["decision"] == "update" and c["nearest"]["kind"] == "article"
+    assert all(t["decision"] != "new" for t in r["topics"])
+
+
+def test_without_full_page_list_new_topic_needs_check():
+    t = topic("установка бойлера", intent="покупка", asset="калькулятор объема")
+    assert card(build(t, plan_row={"plan": None, "reason": "plan_missing", "finished_at": None}),
+                "установка бойлера")["decision"] == "check"
+    row = site_plan_row()
+    row["plan"]["crawl"]["partial"] = True
+    c = card(build(t, plan_row=row), "установка бойлера")
+    assert c["decision"] == "check" and c["page_check"] == "partial"
+    row = site_plan_row()
+    row["plan"]["crawl"]["found"] = row["plan"]["crawl"]["checked"] + 5  # найдено больше, чем проверено
+    assert card(build(t, plan_row=row), "установка бойлера")["decision"] == "check"
+    r = build(t)
+    assert card(r, "установка бойлера")["decision"] == "new" and r["month_plan"]["status"] == "ok"
+
+
+def test_duplicates_word_forms_city_price_keep_bigger_demand():
+    r = build(topic("ремонт газового котла", demand=demand(100)), topic("Ремонт газовых котлов в Москве", demand=demand(900)),
+              topic("сколько стоит ремонт газового котла"))
+    kept = card(r, "Ремонт газовых котлов в Москве")
+    assert kept["decision"] == "new"
+    for q in ("ремонт газового котла", "сколько стоит ремонт газового котла"):
+        c = card(r, q)
+        assert c["decision"] == "refuse" and "дубль" in c["decision_reason"]
+    assert r["month_plan"]["topics"] == [kept["key"]]
+
+
+def test_asset_test_refuses_topic_without_asset():
+    c = card(build(topic("установка бойлера", asset="")), "установка бойлера")
+    assert c["decision"] == "refuse" and "актив" in c["decision_reason"]
+
+
+def test_priority_reasons_and_plan_cap():
+    r = build(topic("установка бойлера", intent="покупка", asset="калькулятор", demand=demand(5000)),
+              topic("замена теплообменника котла", intent="обучение", asset="таблица"),
+              topic("промывка системы отопления", intent="навигация", asset="схема"), month=2)
+    hi = card(r, "установка бойлера")
+    assert hi["priority"] == "high" and any("Вордстат" in x and "2026-11" in x for x in hi["reasons"])
+    mid = card(r, "замена теплообменника котла")  # без спроса: намерение и связь с услугами анкеты (котлы)
+    assert mid["priority"] == "low" and "связана с услугами из анкеты" in mid["reasons"]
+    assert "_score" not in hi and all("_score" not in c for c in r["clusters"])  # балл клиенту не отдается
+    assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
+    assert r["month_plan"]["topics"][0] == hi["key"]
+    assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("число статей")
+
+
+def test_vetoed_topic_leaves_plan():
+    t1 = topic("установка бойлера", intent="покупка", asset="калькулятор")
+    t2 = topic("замена теплообменника котла", asset="таблица")
+    key = query_norm.key("установка бойлера")
+    r = build(t1, t2, vetoes={key: {"reason": "не делаем", "rejected_at": "2026-12-15T09:00:00Z"}})
+    assert card(r, "установка бойлера")["vetoed"]["reason"] == "не делаем"
+    assert key not in r["month_plan"]["topics"] and r["month_plan"]["topics"]
+
+
+def test_topic_set_from_old_brief_gives_no_plan():
+    r = build(topic("установка бойлера", asset="к"), brief_sha="c" * 64)
+    assert r["month_plan"]["status"] == "no_data" and "прежней версии анкеты" in r["month_plan"]["reason"]
+    assert r["topic_set"]["brief_match"] is False
+
+
+def test_plan_sha_follows_cards():
+    a = build(topic("установка бойлера", asset="калькулятор"))
+    b = build(topic("установка бойлера", asset="калькулятор объема"))
+    assert st.plan_sha(a) != st.plan_sha(b)
+    assert st.plan_sha(a) == st.plan_sha(build(topic("установка бойлера", asset="калькулятор")))
+    assert st.plan_sha(a) != st.plan_sha(build(topic("установка бойлера", asset="калькулятор"), brief_sha="d" * 64))
+
+
+def test_site_plan_keeps_page_index_only_for_crawled_pages():
+    plan, _ = plan_of(good_site())
+    urls = {p["url"] for p in plan["pages"]}
+    assert "https://shop.ru/a" in urls and all(set(p) == {"url", "title", "h1"} for p in plan["pages"])

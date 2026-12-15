@@ -81,6 +81,7 @@ import {
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type GenerationInputPreview,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -2064,6 +2065,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!topics || topics.length === 0) throw new ApiRequestError("no_topics", 422, { field: "topics" });
       demoAdminStrategy = { ...demoAdminStrategy, topic_set: { source: "manual", generator: null, count: topics.length, imported_at: new Date().toISOString(), brief_sha: demoAdminStrategy.brief_sha } };
       return demoAdminStrategy;
+    },
+    // Выгрузка для генерации (Issue #514): в демо один согласованный план и текстовый архив-заглушка.
+    async getClientGenerationInput(): Promise<GenerationInputPreview> {
+      needAdmin();
+      await delay(100);
+      return {
+        slug: "ventprom",
+        blocked: null,
+        topics: [{ key: "kuhonnyj-ugolok", slug: "kuhonnyy-ugolok", primary_query: "кухонный уголок", decision: "новая", closest: "нет", demand: "нет данных" }],
+        skipped: [{ key: "divany", query: "диваны с доставкой", reason: "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет" }],
+        plan_sha: "e".repeat(64),
+        ymyl_values: ["нет", "медицина", "право", "финансы", "безопасность"],
+        brief: { ready: true, approved: true },
+        pages: 3,
+      };
+    },
+    async exportClientGenerationInput(): Promise<Blob> {
+      needFresh();
+      await delay(150);
+      return new Blob(["демо: архив content/ventprom/ с plan.tsv, site-pages.tsv и brief-public.md"], { type: "application/zip" });
     },
     async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
       needAdmin();

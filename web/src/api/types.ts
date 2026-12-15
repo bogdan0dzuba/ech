@@ -1713,6 +1713,10 @@ export interface Api {
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
   setClientStrategyMonth(clientId: string, value: number | null): Promise<AdminStrategyTopics>;
+  /** GET /api/admin/clients/{id}/generation-input (раздел «Клиенты»): что войдет в выгрузку для генерации статей (Issue #514); журнал не пишется. */
+  getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
+  /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
+  exportClientGenerationInput(clientId: string, ymyl: Record<string, string>, planSha: string): Promise<Blob>;
   /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
   getClientBriefExports(clientId: string): Promise<BriefExports>;
   /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
@@ -1817,6 +1821,21 @@ export interface AdminStrategyTopics {
   month_articles: number | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
+}
+
+/** Выгрузка согласованного плана стратегии во вход генерации (Issue #514, docs/STRATEGY.md, раздел 6б). */
+export interface GenerationInputPreview {
+  slug: string;
+  /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
+  blocked: { code: string; message: string } | null;
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string }[];
+  skipped: { key: string; query: string; reason: string }[];
+  /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
+  plan_sha: string;
+  ymyl_values: string[];
+  brief: { ready: boolean; approved: boolean };
+  /** Страниц сайта в site-pages.tsv. */
+  pages: number;
 }
 
 export class ApiRequestError extends Error {

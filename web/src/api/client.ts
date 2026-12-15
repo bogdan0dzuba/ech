@@ -35,6 +35,7 @@ import {
   type SiteEditStatus,
   type SitePlanState,
   type AdminStrategyTopics,
+  type GenerationInputPreview,
   type StrategyDecision,
   type StrategyPriority,
   type StrategyState,
@@ -1121,6 +1122,24 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
   };
 }
 
+export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
+  const r = asObj(raw);
+  const b = r.blocked && typeof r.blocked === "object" && !Array.isArray(r.blocked) ? (r.blocked as Record<string, unknown>) : null;
+  const br = r.brief && typeof r.brief === "object" && !Array.isArray(r.brief) ? (r.brief as Record<string, unknown>) : {};
+  const obj = (x: unknown): Record<string, unknown> => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
+  const list = (x: unknown): Record<string, unknown>[] => (Array.isArray(x) ? x.map(obj) : []);
+  return {
+    slug: str(r.slug),
+    blocked: b ? { code: str(b.code), message: str(b.message) } : null,
+    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand) })),
+    skipped: list(r.skipped).map((x) => ({ key: str(x.key), query: str(x.query), reason: str(x.reason) })),
+    plan_sha: str(r.plan_sha),
+    ymyl_values: stringList(r.ymyl_values),
+    brief: { ready: br.ready === true, approved: br.approved === true },
+    pages: typeof r.pages === "number" && Number.isInteger(r.pages) && r.pages >= 0 ? r.pages : 0,
+  };
+}
+
 export function normalizeSitePlan(raw: unknown): SitePlanState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -1259,7 +1278,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
-  async function raw(method: string, path: string, file?: Blob): Promise<Response> {
+  async function raw(method: string, path: string, file?: Blob, json?: unknown): Promise<Response> {
     let res: Response;
     const project = activeProject();
     try {
@@ -1267,10 +1286,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         method,
         credentials: "include",
         headers: {
-          ...(file === undefined ? { Accept: "application/json, text/csv" } : { Accept: "application/json", "Content-Type": "text/csv" }),
+          ...(json !== undefined
+            ? { Accept: "application/zip, application/json", "Content-Type": "application/json" }
+            : file === undefined
+              ? { Accept: "application/json, text/csv" }
+              : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
         },
-        body: file,
+        body: json !== undefined ? JSON.stringify(json) : file,
       });
     } catch {
       throw new ApiRequestError("network", 0);
@@ -1278,13 +1301,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     if (res.status === 401) emitUnauthorized();
     if (!res.ok) {
       let code = `http_${res.status}`;
+      const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown };
+        const j = (await res.json()) as { error?: unknown; index?: unknown; field?: unknown };
         if (typeof j.error === "string") code = j.error;
+        if (typeof j.index === "number" && Number.isInteger(j.index) && j.index >= 0) data.index = j.index;
+        if (typeof j.field === "string" && j.field.length <= 40) data.field = j.field;
       } catch {
         /* тело не JSON: остается код по статусу */
       }
-      throw new ApiRequestError(code, res.status);
+      throw new ApiRequestError(code, res.status, data);
     }
     return res;
   }
@@ -1514,6 +1540,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>
       normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
+    getClientGenerationInput: async (clientId: string) =>
+      normalizeGenerationInput(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`)),
+    exportClientGenerationInput: async (clientId: string, ymyl: Record<string, string>, planSha: string) =>
+      (await raw("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/generation-input`, undefined, { ymyl, plan_sha: planSha })).blob(),
     getClientBriefPublic: async (clientId: string) =>
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>

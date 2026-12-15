@@ -57,7 +57,6 @@ export const PLATFORM_SUFFIXES: readonly string[] = [
   "bitrix24.site",
   "myinsales.ru",
   "nethouse.ru",
-  "ukit.me",
 ];
 
 const under = (host: string, zone: string) => host === zone || host.endsWith(`.${zone}`);

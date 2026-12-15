@@ -32,7 +32,7 @@ describe("Зона и хост сайта", () => {
 });
 
 describe("Платформы", () => {
-  it.each(["a.myinsales.ru", "shop.nethouse.ru", "x.ukit.me"])("%s: российский конструктор", (h) => {
+  it.each(["a.myinsales.ru", "shop.nethouse.ru"])("%s: российский конструктор", (h) => {
     expect(platformOf(h)).not.toBeNull();
   });
   it.each(["client.tilda.ws", "a.wixsite.com", "me.github.io", "x.pages.dev", "x.vercel.app", "x.netlify.app", "x.webflow.io", "www.client.tilda.ws"])("%s: адрес платформы", (h) => {

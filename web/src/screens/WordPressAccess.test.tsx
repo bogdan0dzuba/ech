@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type WordPressAccess as Access } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
@@ -25,12 +25,18 @@ function Ready() {
   const { state } = useSession();
   return state.status === "ready" ? <WordPressAccess /> : null;
 }
-async function show(me: Me, over: Record<string, unknown> = {}) {
+const assign = vi.fn();
+beforeEach(() => {
+  assign.mockReset();
+  Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+});
+
+async function show(me: Me, over: Record<string, unknown> = {}, at = "/") {
   const api = { me: vi.fn().mockResolvedValue(me), getWordPressAccess: vi.fn().mockResolvedValue(empty), ...over };
   render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[at]}>
           <Ready />
         </MemoryRouter>
       </SessionProvider>
@@ -39,14 +45,19 @@ async function show(me: Me, over: Record<string, unknown> = {}) {
   await screen.findByRole("heading", { name: "Доступ к сайту на WordPress" });
   return api;
 }
+const openManual = async () => userEvent.click(await screen.findByRole("button", { name: "Не получилось? Подключить вручную" }));
 const fill = async (pass = "abcd efgh ijkl mnop qrst uvwx") => {
+  await openManual();
   await userEvent.type(await screen.findByLabelText("Логин WordPress"), "echo-ai");
   await userEvent.type(screen.getByLabelText("Пароль приложения"), pass);
 };
 
 describe("доступ к WordPress в кабинете", () => {
-  it("владельцу видна форма, поле пароля скрытое и без автозаполнения", async () => {
+  it("владельцу главная кнопка «Разрешить доступ на сайте», форма с паролем только по запасной ссылке", async () => {
     await show(owner);
+    expect(await screen.findByRole("button", { name: "Разрешить доступ на сайте" })).toBeTruthy();
+    expect(screen.queryByLabelText("Пароль приложения")).toBeNull();
+    await openManual();
     const p = (await screen.findByLabelText("Пароль приложения")) as HTMLInputElement;
     expect(p.type).toBe("password");
     expect(p.autocomplete).toBe("off");
@@ -89,11 +100,11 @@ describe("доступ к WordPress в кабинете", () => {
     await screen.findByText("Права на сверку чужих записей есть: после сбоя связи сверка идет автоматически.");
   });
 
-  it("нужно действие: причина, «Заменить пароль» открывает форму", async () => {
+  it("нужно действие: причина, «Заменить вручную» открывает форму", async () => {
     await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, status: "action_required", reason: "credentials" }) });
     await screen.findByText("Нужно действие");
     expect(screen.getByText(/Логин или пароль приложения не подошли/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Заменить пароль" }));
+    await userEvent.click(screen.getByRole("button", { name: "Заменить вручную" }));
     expect(screen.getByLabelText("Пароль приложения")).toBeTruthy();
   });
 
@@ -116,6 +127,81 @@ describe("доступ к WordPress в кабинете", () => {
       unmount();
       document.body.innerHTML = "";
     }
+  });
+});
+
+describe("подключение кнопкой «Разрешить»", () => {
+  const url = "https://a.ru/wp-admin/authorize-application.php?app_name=Echo+AI";
+
+  it("кнопка просит адрес у сервера и переводит браузер на него, пароль в кабинете не появляется", async () => {
+    const authorize = vi.fn().mockResolvedValue({ authorize_url: url });
+    await show(owner, { authorizeWordPress: authorize });
+    await userEvent.click(await screen.findByRole("button", { name: "Разрешить доступ на сайте" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(url));
+    expect(authorize).toHaveBeenCalledWith({ path: "" });
+    expect(screen.queryByLabelText("Пароль приложения")).toBeNull();
+  });
+
+  it("подкаталог из поля уходит в запрос", async () => {
+    const authorize = vi.fn().mockResolvedValue({ authorize_url: url });
+    await show(owner, { authorizeWordPress: authorize });
+    await userEvent.click(await screen.findByText("WordPress стоит не в корне сайта?"));
+    await userEvent.type(screen.getByLabelText("Папка, например /blog"), "/blog");
+    await userEvent.click(screen.getByRole("button", { name: "Разрешить доступ на сайте" }));
+    await waitFor(() => expect(authorize).toHaveBeenCalledWith({ path: "/blog" }));
+  });
+
+  it("механизм на сайте выключен: понятный текст и сразу открывается ручной ввод, браузер никуда не уходит", async () => {
+    const authorize = vi.fn().mockRejectedValue(new ApiRequestError("no_authorize", 422));
+    await show(owner, { authorizeWordPress: authorize });
+    await userEvent.click(await screen.findByRole("button", { name: "Разрешить доступ на сайте" }));
+    await screen.findByText(/кнопка «Разрешить» недоступна/);
+    expect(screen.getByLabelText("Пароль приложения")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("предел частоты: текст ошибки, форма не открывается", async () => {
+    const authorize = vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429));
+    await show(owner, { authorizeWordPress: authorize });
+    await userEvent.click(await screen.findByRole("button", { name: "Разрешить доступ на сайте" }));
+    await screen.findByText(/не чаще раза в 10 секунд/);
+    expect(screen.queryByLabelText("Пароль приложения")).toBeNull();
+  });
+
+  it("возврат ?wordpress=ok: сообщение об успехе, параметр без пароля убирается из адреса", async () => {
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected) }, "/connect?step=access&wordpress=ok");
+    await screen.findByText(/сайт разрешил доступ, мы проверили его и сохранили/);
+  });
+
+  it.each([
+    ["rejected", /Вы не разрешили доступ на сайте/],
+    ["host_mismatch", /другой адрес, чем указан в кабинете/],
+    ["state_invalid", /Ссылка устарела/],
+    ["excessive_rights", /лишние права/],
+  ])("возврат ?wordpress=%s: понятный текст и открытая запасная форма", async (code, text) => {
+    await show(owner, {}, `/connect?step=access&wordpress=${code}`);
+    await screen.findByText(text);
+    expect(screen.getByLabelText("Пароль приложения")).toBeTruthy();
+  });
+
+  it("незнакомый код возврата показывается общим текстом, значение из адреса не выводится", async () => {
+    await show(owner, {}, "/connect?wordpress=%3Cb%3Ex%3C%2Fb%3E");
+    await screen.findByText(/Подключение не завершилось/);
+    expect(document.body.innerHTML).not.toContain("<b>x</b>");
+  });
+
+  it("у подключенного доступа «Разрешить доступ заново» берет подкаталог из сохраненного адреса", async () => {
+    const authorize = vi.fn().mockResolvedValue({ authorize_url: url });
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, site_url: "https://a.ru/blog" }), authorizeWordPress: authorize });
+    await userEvent.click(await screen.findByRole("button", { name: "Разрешить доступ заново" }));
+    await waitFor(() => expect(authorize).toHaveBeenCalledWith({ path: "/blog" }));
+  });
+
+  it("участнику без роли владельца кнопок подключения нет", async () => {
+    await show(member);
+    await screen.findByText("Не подключено");
+    expect(screen.queryByRole("button", { name: "Разрешить доступ на сайте" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Не получилось? Подключить вручную" })).toBeNull();
   });
 });
 

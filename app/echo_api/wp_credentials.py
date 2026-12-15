@@ -45,6 +45,8 @@ PERMANENT = frozenset({"credentials", "not_logged_in", "excessive_rights", "insu
                        "rest_disabled", "redirect", "url", "tls", "not_app_password"})
 # временные: сеть, имя, неожиданный ответ; статус не меняется, клиенту показывается итог проверки
 TEMPORARY = frozenset({"network", "resolve", "unexpected"})
+# пароль приложения рабочий, но с неподходящими правами: после кнопки «Разрешить» его удаляем на сайте (best effort)
+UNFIT = frozenset({"excessive_rights", "insufficient_rights"})
 
 
 class InputError(ValueError):
@@ -147,6 +149,39 @@ class Checker:
             return CheckResult("not_app_password")
         return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid)
 
+    def find_authorize(self, site_url: str) -> tuple[str | None, str | None]:
+        """Адрес страницы «Разрешить» на сайте клиента без пароля: (адрес или None, problem). Busy, если слотов нет.
+        Адрес не проверен на хост и путь: проверяет wp_authorize.valid_endpoint."""
+        if not _SLOTS.acquire(blocking=False):
+            raise Busy()
+        try:
+            adapter = self._adapter(WordPressCredentials(site_url, "echo", ""))
+            if adapter is None:
+                return None, "url"
+            with adapter:
+                return adapter.find_authorize(deadline=adapter.deadline_in(CABINET_DEADLINE))
+        finally:
+            _SLOTS.release()
+
+    def discard(self, creds: WordPressCredentials) -> bool:
+        """Пароль приложения не годится (лишние или недостаточные права): удалить его на сайте, чтобы он не висел там
+        без нашего ведома. Только по подтверждению WordPress, что вход шел паролем приложения. Слотов нет или любой
+        сбой: False (клиент удаляет приложение «Echo AI» в профиле сам, кабинет об этом говорит)."""
+        if not _SLOTS.acquire(blocking=False):
+            return False
+        try:
+            adapter = self._adapter(creds)
+            if adapter is None:
+                return False
+            with adapter:
+                deadline = adapter.deadline_in(CABINET_DEADLINE)
+                kind, uuid = adapter.introspect(deadline=deadline)
+                return kind == "app_password" and adapter.revoke_app_password(uuid, deadline=deadline)
+        except Exception:  # noqa: BLE001 - без цепочки: в ней запрос с паролем
+            return False
+        finally:
+            _SLOTS.release()
+
     def revoke(self, creds: WordPressCredentials, uuid: str | None) -> bool:
         """Отзыв на сайте после стирания у нас. Слотов нет: не ждем, клиент отзывает пароль в профиле сам."""
         if not uuid or not _SLOTS.acquire(blocking=False):
@@ -212,6 +247,13 @@ def _audit(db: Session, client_id, user_id, action: str, **detail) -> None:
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action, detail=detail))
 
 
+def audit_authorize(db: Session, client_id, user_id, result: str) -> None:
+    """Итог возврата с кнопки «Разрешить», кроме успеха (его пишет save): только код результата,
+    без логина, адреса и пароля."""
+    _audit(db, client_id, user_id, "wordpress.authorize", result=result)
+    db.commit()
+
+
 class SiteChanged(Exception):
     """Сайт клиента сменили, пока шла проверка: проверенный доступ относится к прежнему хосту и не сохраняется."""
 
@@ -245,6 +287,40 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
            confirmed=result.app_password_uuid is not None)
     db.commit()
     return row
+
+
+class ConnectError(Exception):
+    """Доступ не сохранен: code для кабинета (rate_limited, busy, код проверки, site_changed), status для ответа API."""
+
+    def __init__(self, code: str, status: int = 422):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def connect(db: Session, checker: Checker, client_id, user_id, url: str, username: str, password: str, *,
+            limit: bool = True):
+    """Проверить доступ на сайте тестовым запросом и сохранить зашифрованным: общий путь ручного ввода (PUT) и кнопки
+    «Разрешить» (callback). Непроверенный доступ не сохраняется, прежний остается как был. ConnectError при отказе.
+
+    limit=False только у callback кнопки «Разрешить»: обращение к сайту клиента уже учтено в начале (allow_call при
+    поиске страницы), а само возвращение возможно только по одноразовому state из этого начала, поэтому поток возвратов
+    без новых начал невозможен. Иначе быстрый клиент, уложившийся в CHECK_INTERVAL, потерял бы выданный пароль.
+    Права «Автор» и ниже, пароль приложения (introspect) и статусы те же, что у ручного ввода."""
+    if limit and not allow_call(db, client_id):
+        raise ConnectError("rate_limited", 429)
+    creds = WordPressCredentials(url, username, password)
+    try:
+        result = checker.check(creds)
+    except Busy:
+        raise ConnectError("busy", 503) from None
+    if result.problem is not None:
+        if not limit and result.problem in UNFIT:  # пароль выдан кнопкой, но не годится: не оставляем его на сайте
+            checker.discard(creds)
+        raise ConnectError(result.problem)
+    try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
+        return save(db, client_id, user_id, url, username, password, result)
+    except SiteChanged:
+        raise ConnectError("site_changed", 409) from None
 
 
 def credentials(row: WpCredential) -> WordPressCredentials:

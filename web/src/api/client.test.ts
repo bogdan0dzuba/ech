@@ -285,6 +285,26 @@ describe("доступ к WordPress", () => {
   });
 });
 
+describe("подключение WordPress кнопкой «Разрешить»", () => {
+  it("authorizeWordPress: POST с подкаталогом, ответ только с адресом https, коды ошибок", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json({ authorize_url: "https://a.ru/wp-admin/authorize-application.php?app_name=Echo+AI", extra: "x" }))
+      .mockResolvedValueOnce(json({ authorize_url: "http://a.ru/wp-admin/authorize-application.php" }))
+      .mockResolvedValueOnce(json({ authorize_url: "javascript:alert(1)" }))
+      .mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ error: "no_authorize" }, 422));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.authorizeWordPress({ path: "/blog" })).toEqual({ authorize_url: "https://a.ru/wp-admin/authorize-application.php?app_name=Echo+AI" });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.test/api/connections/wordpress/authorize");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ path: "/blog" });
+    for (let i = 0; i < 3; i++) await expect(api.authorizeWordPress()).rejects.toMatchObject({ code: "unexpected" });
+    await expect(api.authorizeWordPress()).rejects.toMatchObject({ code: "no_authorize", status: 422 });
+  });
+});
+
 describe("проекты в одном аккаунте (решение 107)", () => {
   const headerOf = (f: ReturnType<typeof vi.fn>, i = 0) => ((f.mock.calls[i] as [string, RequestInit])[1].headers as Record<string, string>)[PROJECT_HEADER];
 

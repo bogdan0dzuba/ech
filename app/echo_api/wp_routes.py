@@ -1,21 +1,30 @@
 """Доступ к сайту клиента на WordPress в кабинете (решение 76): /api/connections/wordpress.
 
 Клиент берется из сессии (api_routes.current), менять доступ может только владелец клиента; режим «поддержка»
-только читает. Пароль приложения приходит в теле запроса, проверяется на сайте и сохраняется зашифрованным;
-в ответы, журналы и сообщения об ошибках он не попадает.
+только читает. Пароль приложения приходит в теле запроса (ручной ввод) или в строке запроса callback кнопки «Разрешить»
+(Issue #129, решение 121), проверяется на сайте и сохраняется зашифрованным; в ответы, журналы и сообщения об ошибках он
+не попадает. Проверка и сохранение у обоих путей одни: wp_credentials.connect.
 """
-from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+import logging
+from urllib.parse import urlencode, urlsplit
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from echo_api import auth_service as svc
 from echo_api import crypto
+from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
+from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current, owner
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.publishing.wordpress import WordPressCredentials
 
 router = APIRouter(prefix="/api/connections/wordpress")
+log = logging.getLogger("echo_api.wordpress")
 
 
 def _error(code: str, status: int = 422):
@@ -51,18 +60,10 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
         url = wpc.wp_url(site.url, body.path)
     except wpc.InputError as e:
         return _error(e.code)
-    if not wpc.allow_call(db, cur.client.id):
-        return _error("rate_limited", 429)
     try:
-        result = checker.check(WordPressCredentials(url, username, password))
-    except wpc.Busy:
-        return _error("busy", 503)
-    if result.problem is not None:
-        return _error(result.problem)
-    try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
-        row = wpc.save(db, cur.client.id, cur.user.id, url, username, password, result)
-    except wpc.SiteChanged:
-        return _error("site_changed", 409)
+        row = wpc.connect(db, checker, cur.client.id, cur.user.id, url, username, password)
+    except wpc.ConnectError as e:
+        return _error(e.code, e.status)
     return wpc.view(row)
 
 
@@ -108,3 +109,135 @@ def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
         except Exception:  # noqa: BLE001 - у нас доступ уже стерт; сбой отзыва на сайте значит «отзовите сами»
             remote = False
     return {"remote_revoked": remote}
+
+
+class AuthorizeBody(BaseModel):
+    path: str = Field(default="", max_length=100)  # подкаталог установки, как у ручного ввода
+
+
+@router.post("/authorize")
+def authorize(body: AuthorizeBody | None = None, cur: Current = Depends(owner), db: Session = Depends(get_db),
+              settings: Settings = Depends(get_settings), checker: wpc.Checker = Depends(wpc.get_checker)):
+    """Начало подключения кнопкой «Разрешить»: найти на сайте клиента страницу `authorize-application.php` и отдать
+    адрес с подписанным state. Ответ: {authorize_url}. Механизма нет или он выключен: {error: no_authorize}, кабинет
+    оставляет ручной ввод. Только владелец; обращения к сайту не чаще раза в CHECK_INTERVAL секунд (тот же счетчик,
+    что у проверки)."""
+    site = wpc.site_of(db, cur.client.id)
+    if site is None:
+        return _error("no_site", 409)
+    try:
+        url = wpc.wp_url(site.url, body.path if body else "")
+    except wpc.InputError as e:
+        return _error(e.code)
+    if wa.callback_urls(settings.api_origin, "x") is None:
+        return _error("not_configured", 503)  # адрес возврата обязан быть https: иначе WordPress его не примет
+    if not wpc.allow_call(db, cur.client.id):
+        return _error("rate_limited", 429)
+    try:
+        found, problem = checker.find_authorize(url)
+    except wpc.Busy:
+        return _error("busy", 503)
+    if problem is not None:
+        return _error(problem)
+    endpoint = wa.valid_endpoint(found, url) if found else None
+    if endpoint is None:
+        return _error("no_authorize")
+    try:
+        state, nonce = y.make_state(y.state_key(), wa.ref(cur.client.id, url), str(cur.session.id), svc.NoNonceStore())
+    except y.OAuthError:
+        return _error("oauth_failed", 503)
+    success_url, reject_url = wa.callback_urls(settings.api_origin, state)
+    response = JSONResponse({"authorize_url": wa.authorize_url(endpoint, success_url, reject_url)})
+    put_cookie(response, wa.NONCE_COOKIE, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
+    return response
+
+
+def _back(settings: Settings, result: str, used: bool = False) -> RedirectResponse:
+    """Всегда 303 на экран доступа в кабинете с кодом результата (ok, rejected или код ошибки), без строки запроса
+    WordPress: пароль не возвращается и не отражается. used: state принят и израсходован, cookie nonce очищается; чужой
+    запрос с негодным state ее не стирает (иначе он ломал бы подключение, которое идет у клиента)."""
+    response = RedirectResponse(settings.app_origin + "/connect?" + urlencode({"step": "access", "wordpress": result}),
+                                status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if used:
+        response.delete_cookie(wa.NONCE_COOKIE, path=wa.COOKIE_PATH)
+    return response
+
+
+@router.get("/callback")
+def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
+             checker: wpc.Checker = Depends(wpc.get_checker)):
+    """Возврат с сайта клиента после «Разрешить» или отказа. В строке запроса лежит пароль приложения (так задумано
+    механизмом WordPress): он читается только из request.query_params, не попадает в аргументы функций, исключения и
+    журналы (сбой логируется одним именем класса), ответ 303 строки запроса не содержит."""
+    used = []  # state израсходован (пустой список: нет)
+    try:
+        result = _finish(request, db, settings, checker, used)
+    except crypto.CryptoError:  # KeyUnavailable тоже: ключа шифрования нет или он не тот
+        db.rollback()
+        result = "storage"
+    except Exception as e:  # noqa: BLE001 - только имя класса: в сообщении и цепочке может быть запрос с паролем
+        db.rollback()
+        log.error("wordpress callback: сбой %s", type(e).__name__)
+        result = "failed"
+    return _back(settings, result, bool(used))
+
+
+def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Checker, used: list) -> str:
+    query = request.query_params
+    state = query.get("state", "")
+    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    if found is None:
+        return "session_expired"
+    user, sess, _ = found
+    # клиент и адрес берем из ref подписанного state (вкладка и заголовок проекта на возврате недоступны, как у Google);
+    # подпись и совпадение ref проверяет check_state ниже, членство и роль владельца проверяются до него
+    parsed = wa.parse_ref(_peek_ref(state))
+    if parsed is None:
+        return "state_invalid"
+    membership = svc.client_for_user(db, user, parsed[0])
+    if membership is None:
+        return "state_invalid"
+    client, role = membership
+    if role != "owner":
+        return "owner_only"
+    url = parsed[1]
+    try:
+        ok = y.check_state(y.state_key(), state, request.cookies.get(wa.NONCE_COOKIE, ""), str(sess.id),
+                           svc.DbNonceStore(db)) == wa.ref(client.id, url)
+    except y.OAuthError:
+        ok = False
+    if not ok:
+        return "state_invalid"
+    used.append(True)
+    result = _outcome(db, request, client, user, url, checker)
+    if result != "ok":
+        wpc.audit_authorize(db, client.id, user.id, result)
+    return result
+
+
+def _outcome(db, request, client, user, url, checker) -> str:
+    query = request.query_params
+    if query.get("rejected") or query.get("success") == "false":
+        return "rejected"
+    site_url, login, secret = query.get("site_url"), query.get("user_login"), query.get("password")
+    if not site_url or not login or not secret:
+        return "bad_response"
+    if not wa.same_install(site_url, url):
+        return "host_mismatch"
+    site = wpc.site_of(db, client.id)
+    if site is None:
+        return "no_site"
+    try:
+        if wpc.wp_url(site.url, urlsplit(url).path) != url:  # сайт в кабинете сменили, пока клиент был на WordPress
+            return "site_changed"
+        username = wpc.normalize_username(login)
+        password = wpc.normalize_password(secret)
+    except wpc.InputError as e:
+        return e.code
+    try:
+        wpc.connect(db, checker, client.id, user.id, url, username, password, limit=False)
+    except wpc.ConnectError as e:
+        return e.code
+    return "ok"

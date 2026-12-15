@@ -17,6 +17,7 @@
 - Адрес сайта вводит клиент: только https на порту 443, не IP-адрес, имя должно указывать только на публичные адреса
   (защита от обращения к внутренним службам сервера). Адрес разрешается один раз и запрос идет на этот IP с SNI и Host
   исходного имени, поэтому подмена DNS между проверкой и запросом невозможна. Редиректы не выполняются: пароль уходит только на проверенный адрес.
+  Единственное исключение: поиск страницы «Разрешить» (`find_authorize`) идет без пароля и до двух раз следует перенаправлению на тот же хост и порт.
 - Пароль приложения не попадает в repr, исключения, журналы и в тексты ответов. Тела ответов площадки в ошибки не копируются,
   только короткий код WordPress из белого списка символов.
 - Размер читаемого ответа ограничен, общий срок вызова не больше двух минут (правило 3 раздела «Публикация без дублей»).
@@ -60,6 +61,8 @@ MAX_PAGES = 5                # страниц по 100 записей при с�
 SLUG_VARIANTS = 20           # slug, slug-2 ... slug-20 при проверке неоднозначных
 DNS_TIMEOUT = 10.0
 MIN_SECRET = 32
+MAX_REDIRECTS = 2            # переходов на тот же хост при поиске страницы «Разрешить»
+_LOCATION_RE = re.compile(r"[\x21-\x7e]{1,500}")  # адрес перехода: печатные знаки без пробелов и управляющих
 USER_AGENT = "EchoAI-Publisher/1.0"
 _CODE_RE = re.compile(r"^[a-z0-9_]{1,60}$")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -220,9 +223,12 @@ class WordPressAdapter:
             host = host.encode("idna").decode("ascii")
         return parts.scheme, host, port, parts.path.rstrip("/")
 
-    def _target(self):
-        """(url, headers, extensions) для запроса на проверенный IP исходного имени."""
+    def _target(self, with_path=True):
+        """(url, headers, extensions) для запроса на проверенный IP исходного имени. with_path=False: без подкаталога
+        установки (переход по перенаправлению на тот же хост уже несет полный путь)."""
         scheme, host, port, path = self._base
+        if not with_path:
+            path = ""
         if self._allow_local:
             netloc = host if port == (443 if scheme == "https" else 80) else "%s:%d" % (host, port)
             return ["%s://%s%s" % (scheme, netloc, path)], {}, {}
@@ -242,11 +248,14 @@ class WordPressAdapter:
 
     # --- транспорт -------------------------------------------------------------------------------------------------
 
-    def _request(self, method, route, *, params=None, payload=None, deadline=None):
+    def _request(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
+                 abs_path=None):
         """Один HTTP-вызов. Возвращает (status, headers, body). Исключения httpx и _Blocked/_NoResolve идут наружу;
-        порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел)."""
+        порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел).
+        auth=False: без заголовка Authorization (поиск страницы «Разрешить», пароля еще нет). abs_path: полный путь
+        от корня хоста (переход по перенаправлению на тот же хост), подкаталог установки не добавляется."""
         deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
-        urls, headers, ext = self._target()
+        urls, headers, ext = self._target(with_path=abs_path is None)
         last = None
         for base in urls:
             left = deadline - self._clock()
@@ -254,9 +263,10 @@ class WordPressAdapter:
                 raise httpx.ConnectTimeout("срок вызова исчерпан до соединения")
             timeout = httpx.Timeout(connect=min(10.0, left), read=min(60.0, left), write=min(30.0, left), pool=5.0)
             try:
-                with self._client.stream(method, base + "/wp-json/wp/v2" + route, params=params, json=payload,
+                path = abs_path if abs_path is not None else api + route
+                with self._client.stream(method, base + path, params=params, json=payload,
                                          headers=headers, extensions=ext, timeout=timeout,
-                                         auth=self._auth) as r:
+                                         auth=self._auth if auth else None) as r:
                     body = bytearray()
                     for chunk in r.iter_bytes():
                         body += chunk
@@ -484,6 +494,79 @@ class WordPressAdapter:
             return json.loads(raw).get("deleted") is True
         except (ValueError, AttributeError):
             return False
+
+    # --- поиск страницы «Разрешить» (Issue #129, решение 121) -------------------------------------------------------
+
+    def _same_host_path(self, location):
+        """Путь (с запросом) из Location, если он ведет на тот же хост и порт по https; иначе None. Относительный путь
+        должен начинаться с «/»; пробелы и управляющие знаки отклоняются."""
+        if not isinstance(location, str) or not _LOCATION_RE.fullmatch(location):
+            return None
+        parts = urlsplit(location)
+        scheme, host, port, _ = self._base
+        if parts.scheme or parts.netloc:
+            try:
+                other_port = parts.port or (443 if parts.scheme == "https" else 80)
+                other_host = (parts.hostname or "").encode("idna").decode("ascii")
+            except (ValueError, UnicodeError):
+                return None
+            if (parts.scheme != scheme or parts.username or parts.password or other_host != host
+                    or other_port != port):
+                return None
+        elif not location.startswith("/") or location.startswith("//"):
+            return None
+        return (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
+    def _get_public(self, api, route, params, deadline):
+        """GET без пароля. Переходы по перенаправлению только на тот же хост и порт (по проверенному IP), не больше
+        MAX_REDIRECTS. Возвращает (status, raw, problem): problem redirect, если перенаправляет на другой хост."""
+        abs_path = None
+        for _ in range(MAX_REDIRECTS + 1):
+            status, headers, raw = self._request("GET", route, params=params if abs_path is None else None,
+                                                 deadline=deadline, api=api, auth=False, abs_path=abs_path)
+            if status not in (301, 302, 303, 307, 308):
+                return status, raw, None
+            abs_path = self._same_host_path(headers.get("location"))
+            if abs_path is None:
+                return status, b"", "redirect"
+        return 0, b"", "redirect"
+
+    def find_authorize(self, deadline=None):
+        """Адрес страницы «Разрешить» WordPress (authentication.application-passwords.endpoints.authorization из корня
+        REST API). Пароля нет, заголовок Authorization не отправляется. Возвращает (адрес или None, problem): problem
+        None (механизма нет или он выключен), url, resolve, network, tls, redirect. Адрес здесь не проверяется на
+        хост и путь: это делает вызывающий код (wp_authorize.valid_endpoint)."""
+        deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
+        problem = None
+        for api, params in (("/wp-json", None), ("", {"rest_route": "/"})):
+            err = None
+            try:
+                status, raw, problem = self._get_public(api, "/", params, deadline)
+            except _Blocked:
+                return None, "url"
+            except _NoResolve:
+                return None, "resolve"
+            except Exception as e:
+                err = "tls" if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) and _ssl_cause(e) else "network"
+            if err is not None:
+                return None, err
+            if problem is not None or status != 200:
+                continue
+            found = _authorize_endpoint(raw)
+            if found is not None:
+                return found, None
+        return None, problem if problem == "redirect" else None
+
+
+def _authorize_endpoint(raw):
+    """Строка authentication["application-passwords"]["endpoints"]["authorization"] из ответа корня REST API или None."""
+    try:
+        node = json.loads(raw)
+        for key in ("authentication", "application-passwords", "endpoints", "authorization"):
+            node = node[key]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return node if isinstance(node, str) and 0 < len(node) <= 500 else None
 
 
 def _ssl_cause(exc):

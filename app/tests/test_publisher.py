@@ -160,12 +160,23 @@ class Source:
 
 
 class Alerts(list):
+    """Поддельный транспорт оповещений. Доставку подтверждает возврат True (решение 95, A-INT-01).
+    fail: исключение; refuse: транспорт вернул False (как alerts.send при сбое); silent: вернул None (как stderr)."""
     fail = False
+    refuse = False
+    silent = False
+    calls = 0
 
     def __call__(self, message):
+        self.calls += 1
         if self.fail:
             raise RuntimeError("telegram недоступен")
+        if self.refuse:
+            return False
+        if self.silent:
+            return None
         self.append(message)
+        return True
 
 
 # ---------- данные ----------
@@ -572,6 +583,30 @@ def test_inv5_human_channel_unknown_is_never_retried_without_human(db):
     assert p.status == "published" and p.published_sha256 == db.get(Article, aid).html_sha256
 
 
+def test_human_channel_unknown_goes_to_human_and_stops_selecting_client(db):
+    """Приемка PR 312, С4: unknown канала без автосверки (WordPress с правами «Автор») уходит человеку (needs_human),
+    иначе выборка решения 89 брала бы клиента и открывала доступ к сайту каждый запуск."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["timeout_after_accept"]), FakeClock()
+    opens = []
+
+    def mk(client_id):
+        opens.append(client_id)
+        return FakeChannel(plat, auto=False)
+    publisher(Source(site=mk), clock).run_once()
+    assert pub(db, aid).status == "unknown"
+    opens.clear()
+    reports = []
+    for _ in range(6):
+        clock.advance(minutes=11)
+        reports.append(publisher(Source(site=mk), clock).run_once())
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and plat.calls == 1
+    assert len(opens) == 1, "после перевода к человеку адаптер больше не открывается"
+    assert sum(r.counts.get("unknown_to_human", 0) for r in reports) == 1
+
+
 def test_inv6_ambiguous_slug_stays_unknown_for_human(db):
     cid = make_client(db)
     aid = new_article(db, cid)
@@ -663,6 +698,38 @@ def test_changed_target_fails_instead_of_posting_elsewhere(db):
     db.commit()
     publisher(Source(site=FakeChannel(plat, target="new.kuhni.ru")), clock, alerts).run_once()
     assert pub(db, aid).status == "published"
+
+
+def test_fit_target_never_truncates_identity():
+    """A-WP-01: длинная площадка идет хешем всей строки, а не обрезкой до 255 (общее начало не склеивает)."""
+    from echo_api.publishing.base import TARGET_MAX, fit_target
+
+    short = "wordpress:kuhni.ru/blog"
+    assert fit_target(short) == short and fit_target("x" * TARGET_MAX) == "x" * TARGET_MAX
+    c, d = "wordpress:" + "h" * 250 + "/a", "wordpress:" + "h" * 250 + "/b"  # одинаковые первые 255 символов
+    assert c[:TARGET_MAX] == d[:TARGET_MAX]
+    assert fit_target(c) != fit_target(d) and fit_target(c) == fit_target(c)
+    assert len(fit_target(c)) <= TARGET_MAX and fit_target(c).startswith("sha256:")
+
+
+def test_long_target_is_stable_between_runs_and_still_detects_a_change(db):
+    """A-WP-01: цель длиннее 255 символов не дает ложного «сменили» (раньше писалась обрезанной, а сравнивалась целой)
+    и все же отличает две установки с одинаковым началом."""
+    cid = make_client(db)
+    u = make_user(db)
+    aid = new_article(db, cid)
+    base = "wordpress:" + "h" * 250
+    plat, clock, alerts = Platform(["notsent"]), FakeClock(), Alerts()
+    publisher(Source(site=FakeChannel(plat, target=base + "/blog")), clock, alerts).run_once()
+    assert len(pub(db, aid).target) <= 255 and pub(db, aid).status == "pending"
+    clock.advance(hours=1)
+    publisher(Source(site=FakeChannel(plat, target=base + "/news")), clock, alerts).run_once()
+    p = pub(db, aid)
+    assert p.status == "failed" and "target_changed" in p.last_reason and plat.calls == 1
+    c.retry_failed(db, cid, p.id, user_id=u, role="admin", now=clock())
+    db.commit()
+    publisher(Source(site=FakeChannel(plat, target=base + "/news")), clock, alerts).run_once()
+    assert pub(db, aid).status == "published" and pub(db, aid).target.startswith("sha256:")
 
 
 def test_not_ready_adapter_takes_nothing(db):
@@ -882,7 +949,7 @@ def test_wordpress_channel_passes_payload_and_reconcile_time():
 
     ch = WordPressChannel(Stub(), "https://www.Kuhni.ru/")
     item = _out()
-    assert ch.target() == "www.kuhni.ru" and ch.auto_reconcile and ch.ready() == ""
+    assert ch.target() == "wordpress:www.kuhni.ru" and ch.auto_reconcile and ch.ready() == ""
     assert ch.publish(item).external_id == "7"
     ch.reconcile(item, attempt_started_at=T0, now=T0 + timedelta(minutes=11))
     ch.close()

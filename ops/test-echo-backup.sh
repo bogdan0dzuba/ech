@@ -94,7 +94,7 @@ if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   for d in 20260101 20260104 20260120; do : > "$T/remote/db/db-${d}T020000Z.dump.age"; : > "$T/remote/db/db-${d}T020000Z.dump.age.sha256"; done
   "$T/eb" run 2>/dev/null
   [[ ! -e "$T/remote/db/db-20260101T020000Z.dump.age" ]] || fail "старая копия не удалена"
-  # 3б. комплект копии (A-OPS-02, решение 91): манифест последним, проверка и восстановление только завершенного комплекта
+  # 3б. комплект копии (A-OPS-02, решение 97): манифест последним, проверка и восстановление только завершенного комплекта
   # ротация удаляет манифест вместе с частями комплекта
   mkdir -p "$T/remote/sets" "$T/remote/files"
   old_d=$(date -u -d '-70 days' +%Y%m%d); sun_d=$(date -u -d 'last sunday -3 weeks' +%Y%m%d)   # старше 56 суток; воскресенье в пределах 8 недель

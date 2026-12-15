@@ -4,11 +4,15 @@
 импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
 2 неверные аргументы, 3 импорт отказал (статья уже в публикации, а файл изменен): нужен человек.
 
-Площадки к боевому запуску пока не подключены (LiveSource ничего не отдает): нет хранилища пароля приложения
-WordPress, условия этапа 3 Тильды не закрыты, у Telegram нет мастера канала (#110) (токен бота один, в кабинете, решение 54),
-адрес блога клиента не хранится в базе.
-Поэтому `run` сейчас только переводит зависшие попытки в unknown и шлет оповещения; живых публикаций нет.
+Боевые адаптеры отдает LiveSource (live.py): сейчас только канал `site` на WordPress (доступ клиента из кабинета, решение 76).
+Тильда (условия этапа 3 не закрыты), Telegram (нет мастера канала, #110) и блог на поддомене к нему не подключены: у них `no_adapter`.
+Таймер echo-publisher включает только владелец (решение 74); пока он выключен, живых публикаций нет.
 Без ECHO_MARKER_SECRET публикатор не стартует.
+
+Оповещения нам о `unknown` и `failed` (Issue #322, A-INT-01, решение 95) уходят в Telegram через `telegram_notifier`
+(alerts.send: токен бота из кабинета, чат TELEGRAM_ALERT_CHAT_ID). Доставкой считается только подтвержденный ответ Telegram:
+вывод в stderr, False и исключение не снимают флаг строки. `status` печатает `alerts_pending N oldest_age_s S max_tries K`:
+ждущие оповещения, возраст самого старого (в секундах) и наибольшее число неудачных отправок.
 
 `restore-hold --since ВРЕМЯ`: вручную включить запрет отправки после восстановления базы (Issue #373, решение 86) и
 пометить очередь на сверку окна с ВРЕМЯ (ISO 8601 с поясом, время копии). Обычно запрет включается сам (опознание
@@ -27,16 +31,9 @@ from echo_api.database import session_factory
 from echo_api.models import Publication
 
 from . import restore_guard
+from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
-from .publisher import Publisher, stderr_notifier, utcnow
-
-
-class LiveSource:
-    """Боевые адаптеры по подключениям клиента. Подключение площадки к этому классу: отдельный PR с двумя
-    независимыми проверками (решение 38)."""
-
-    def get(self, db, client_id, channel):
-        return None
+from .publisher import Publisher, telegram_notifier, utcnow
 
 
 def status() -> int:
@@ -46,6 +43,10 @@ def status() -> int:
             Publication.status == "unknown", Publication.attempt_started_at < utcnow() - timedelta(hours=24)))
         st = restore_guard.state(db)
         cnt = restore_guard.counts(db)
+        n, since, tries = db.execute(select(func.count(), func.min(func.coalesce(Publication.alert_since, Publication.updated_at)),
+                                            func.coalesce(func.max(Publication.alert_tries), 0))
+                                     .where(Publication.alert_pending.is_(True))).one()
+        alerts = (n, "нет данных" if since is None else max(0, int((utcnow() - since).total_seconds())), tries)
     for name, n in sorted(rows):
         print("%s %d" % (name, n))
     print("unknown_over_24h %d" % stale)
@@ -53,6 +54,7 @@ def status() -> int:
                                  " reason=%s window_from=%s" % (st.hold_reason, st.window_from.isoformat()
                                                                 if st.window_from else "нет данных") if st.held else ""))
     print("restore_check %d" % sum(cnt["restore_check"].values()))
+    print("alerts_pending %d oldest_age_s %s max_tries %d" % alerts)
     return 0
 
 
@@ -83,7 +85,7 @@ def run() -> int:
     except MarkerSecretMissing as e:
         print(str(e), file=sys.stderr)
         return 2
-    report = Publisher(session_factory(), LiveSource(), stderr_notifier, secret=secret).run_once()
+    report = Publisher(session_factory(), LiveSource(secret), telegram_notifier, secret=secret).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     return 0

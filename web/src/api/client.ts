@@ -28,6 +28,13 @@ import {
   type HealthSource,
   type HealthStatus,
   type SiteHealth,
+  type SitePlanState,
+  type OptimizationPlan,
+  type PlanItem,
+  type PlanCoverage,
+  type PlanSource,
+  type PlanPriority,
+  type PlanRole,
   type AdminUser,
   type Api,
   type ArticleDecision,
@@ -36,6 +43,10 @@ import {
   type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
+  type BlogInput,
+  type BlogRecord,
+  type BlogState,
+  type BlogView,
   type AuditEntry,
   type AuditLead,
   type AuditLeadCounts,
@@ -70,6 +81,9 @@ import {
   type AiKeyPatch,
   type ArticleDetail,
   type ArticleSummary,
+  type ManualState,
+  type ManualText,
+  type PublishedList,
   type AuditClaim,
   type AuditClaimCheck,
   type AuditReportDetail,
@@ -142,7 +156,7 @@ export function normalizeMe(raw: unknown): Me {
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
-    admin_mfa: r.admin_mfa === "setup" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
+    admin_mfa: r.admin_mfa === "off" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
 }
 
@@ -379,6 +393,39 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
           DNS: pick(ins.DNS, ["where", "record_type", "value"]),
         } as WebmasterStatus["instructions"])
       : null,
+  };
+}
+
+const BLOG_STATES = ["not_configured", "disabled", "unverified", "blocked", "ready"] as const;
+const blogRecord = (raw: unknown): BlogRecord => {
+  const r = asObj(raw);
+  return { type: str(r.type), name: str(r.name), value: str(r.value) };
+};
+/** Ответ /api/blog: незнакомое состояние = «не подключен», неизвестный статус DNS = null (нет данных), не «в порядке». */
+export function normalizeBlog(raw: unknown): BlogView {
+  const r = asObj(raw);
+  const sub = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+  const rec = r.records && typeof r.records === "object" ? sub(r.records) : null;
+  const own = sub(r.ownership);
+  const dns = sub(r.dns);
+  return {
+    configured: r.configured === true,
+    state: (BLOG_STATES as readonly unknown[]).includes(r.state) ? (r.state as BlogState) : "not_configured",
+    site_url: strOrNull(r.site_url),
+    suggested_host: strOrNull(r.suggested_host),
+    enabled: r.enabled === true,
+    host: strOrNull(r.host),
+    description: str(r.description),
+    metrika_id: strOrNull(r.metrika_id),
+    indexable: r.indexable !== false,
+    records: rec ? { a: blogRecord(rec.a), txt: blogRecord(rec.txt) } : null,
+    ownership: { verified: own.verified === true, verified_at: strOrNull(own.verified_at) },
+    dns: {
+      status: dns.status === "ok" || dns.status === "problem" ? dns.status : null,
+      problems: Array.isArray(dns.problems) ? dns.problems.filter((x): x is string => typeof x === "string") : [],
+      checked_at: strOrNull(dns.checked_at),
+    },
+    issues: Array.isArray(r.issues) ? r.issues.filter((x): x is string => typeof x === "string") : [],
   };
 }
 
@@ -779,6 +826,82 @@ export function normalizeSiteHealth(raw: unknown): SiteHealth {
   return { generated_at: str(r.generated_at), site: strOrNull(r.site), sources };
 }
 
+const PLAN_PRIORITIES: PlanPriority[] = ["high", "medium", "low"];
+const PLAN_ROLES: PlanRole[] = ["client", "developer", "hosting"];
+const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+function planSource(raw: unknown): PlanSource | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  return { name: str(o.name), kind: str(o.kind), checked_at: strOrNull(o.checked_at) };
+}
+
+/**
+ * Ответ плана оптимизации. Битый пункт пропускается, остальные остаются; неизвестный приоритет = низкий, неизвестный
+ * статус проверки = «нет данных» (ничего не придумываем); число не число = 0 только у счетчиков пунктов.
+ */
+export function normalizeSitePlan(raw: unknown): SitePlanState {
+  const r = asObj(raw);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  let plan: OptimizationPlan | null = null;
+  if (isObj(r.plan)) {
+    const p = r.plan;
+    const crawl = isObj(p.crawl) ? p.crawl : {};
+    const totals = isObj(p.totals) ? p.totals : {};
+    const items: PlanItem[] = (Array.isArray(p.items) ? p.items : []).filter(isObj).map((o) => {
+      const adapter = isObj(o.adapter) ? o.adapter : {};
+      return {
+        id: str(o.id),
+        group: str(o.group),
+        kind: o.kind === "recommendation" ? "recommendation" : "problem",
+        priority: PLAN_PRIORITIES.includes(o.priority as PlanPriority) ? (o.priority as PlanPriority) : "low",
+        title: str(o.title),
+        what: str(o.what),
+        where: strings(o.where),
+        count: count(o.count),
+        of: count(o.of),
+        why: str(o.why),
+        fix: str(o.fix),
+        fix_by: strings(o.fix_by).filter((x): x is PlanRole => PLAN_ROLES.includes(x as PlanRole)),
+        adapter: { fits: adapter.fits === true, available: adapter.available === true, note: strOrNull(adapter.note) },
+        source: planSource(o.source) ?? { name: "нет данных", kind: "", checked_at: null },
+      };
+    });
+    const coverage: PlanCoverage[] = (Array.isArray(p.coverage) ? p.coverage : []).filter(isObj).map((o) => ({
+      id: str(o.id),
+      title: str(o.title),
+      group: str(o.group),
+      status: o.status === "ok" || o.status === "problem" ? o.status : "no_data",
+      reason: strOrNull(o.reason),
+      source: planSource(o.source),
+    }));
+    plan = {
+      status: p.status === "ok" ? "ok" : "no_data",
+      reason: strOrNull(p.reason),
+      site_url: strOrNull(p.site_url),
+      engine: str(p.engine),
+      checked_at: strOrNull(p.checked_at),
+      built_at: strOrNull(p.built_at),
+      crawl: { checked: count(crawl.checked), found: count(crawl.found), stop: strOrNull(crawl.stop), partial: crawl.partial === true, skipped_by_robots: count(crawl.skipped_by_robots) },
+      items,
+      coverage,
+      totals: { items: count(totals.items), high: count(totals.high), medium: count(totals.medium), low: count(totals.low), checks: count(totals.checks), ok: count(totals.ok), no_data: count(totals.no_data) },
+      groups: isObj(p.groups) ? Object.fromEntries(Object.entries(p.groups).filter((e): e is [string, string] => typeof e[1] === "string")) : {},
+      note: str(p.note),
+    };
+  }
+  return {
+    site: strOrNull(r.site),
+    running: r.running === true,
+    started_at: strOrNull(r.started_at),
+    finished_at: strOrNull(r.finished_at),
+    plan,
+    outdated: r.outdated === true,
+    retry_after: count(r.retry_after),
+  };
+}
+
 export function normalizeNotifyOverview(raw: unknown): NotifyOverview {
   const r = asObj(raw);
   const kinds = Array.isArray(r.kinds)
@@ -934,6 +1057,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
+    getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
+    runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -951,6 +1076,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
+    takeManual: async (articleId: string, channel: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/take`);
+    },
+    releaseManual: async (articleId: string, channel: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/release`);
+    },
+    getManualText: (articleId: string, channel: string) =>
+      must<ManualText>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/text`),
+    markManualPublished: async (articleId: string, channel: string, url: string) => {
+      await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/published`, { url });
+    },
+    listPublished: () => must<PublishedList>("GET", "/api/published"),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
@@ -998,6 +1136,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     webmasterAdd: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/add")),
     webmasterCheck: async () => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/check")),
     webmasterVerify: async (method: WebmasterMethod) => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/verify", { method })),
+    getBlog: async () => normalizeBlog(await must<unknown>("GET", "/api/blog")),
+    saveBlog: async (input: BlogInput) => normalizeBlog(await must<unknown>("PUT", "/api/blog", input)),
+    checkBlog: async () => normalizeBlog(await must<unknown>("POST", "/api/blog/check")),
+    disableBlog: async () => normalizeBlog(await must<unknown>("DELETE", "/api/blog")),
     listAudit: async (q: AuditQuery = {}) => {
       const p = new URLSearchParams();
       if (q.before) p.set("before", q.before);
@@ -1108,6 +1250,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     totpConfirm: async (code: string) => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/confirm", { code })),
     totpVerify: async (code: string) => normalizeTotpVerify(await must<unknown>("POST", "/api/account/totp/verify", { code })),
     totpRecovery: async () => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/recovery")),
+    totpDisable: async (code: string) => {
+      await must<unknown>("POST", "/api/account/totp/disable", { code });
+    },
     getSignup: async () => normalizeSignup(await must<unknown>("GET", "/api/admin/signup")),
     setSignupMode: async (mode: SignupMode) => normalizeSignup(await must<unknown>("PUT", "/api/admin/signup", { mode })),
     addSignupLogin: async (login: string) => normalizeSignupItem(await must<unknown>("POST", "/api/admin/signup/allowlist", { login: login })),

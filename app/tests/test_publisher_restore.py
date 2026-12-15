@@ -36,7 +36,9 @@ from test_publisher import (
 from echo_api.models import AuditLog, Publication, PublisherGuard
 from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
+from echo_api.publishing import publisher as pubmod
 from echo_api.publishing import restore_guard as rg
+from echo_api.publishing.base import fit_target
 from echo_api.publishing.publisher import MAX_RECONCILE_ERRORS, Publisher
 
 
@@ -112,6 +114,29 @@ def test_t4_restored_pending_is_reconciled_not_republished(db):
     db.commit()
     publisher(site(plat), clock, alerts).run_once()
     assert plat.count() == 1 and plat.calls == 1
+
+
+def test_lock_lost_during_restore_reconcile_stops_further_requests(db, monkeypatch):
+    """Стык PR 312 и решения 86: блокировка запуска пропала после первой сверки окна, вторая строка не сверяется."""
+    cid = make_client(db)
+    plat, alerts = Platform(), Alerts()
+    clock = FakeClock(T0 - timedelta(hours=1))
+    publisher(site(plat), clock, alerts).run_once()
+    a1 = new_article(db, cid, slug="pervaya")
+    a2 = new_article(db, cid, slug="vtoraya")
+    snap = snapshot(db)
+    clock.advance(hours=1)
+    publisher(site(plat), clock, alerts).run_once()
+    assert plat.count() == 2
+    restore(db, snap)
+    clock.advance(hours=25)
+    ch = FakeChannel(plat)
+    monkeypatch.setattr(pubmod, "_run_lock_held", lambda conn: ch.reconciles == 0)  # пропала после первой сверки
+    report = publisher(Source(site=ch), clock, alerts).run_once()
+    assert ch.reconciles == 1 and report.counts.get("run_lock_lost") == 1
+    assert plat.count() == 2 and plat.calls == 2, "второго поста нет"
+    rows = sorted([pub(db, a1).restore_check, pub(db, a2).restore_check])
+    assert rows == [False, True], "одна строка сверена, вторая ждет следующего запуска"
 
 
 def _dump_tools():
@@ -311,6 +336,23 @@ def test_reconcile_errors_back_off_then_human(db):
     publisher(site(plat), clock).run_once()
     p = pub(db, aid)
     assert p.status == "unknown" and p.needs_human and "reconcile_failing" in p.last_reason and plat.calls == 0
+
+
+def test_long_target_is_compared_in_stored_form(db):
+    """Стык PR 393 (fit_target) и решения 86: длинная площадка хранится хешем, сверка окна сравнивает тот же вид."""
+    long_target = "wordpress:client.example/" + "b" * 300
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(text("UPDATE publication SET target = :t WHERE article_id = :a"),
+               {"t": fit_target(long_target), "a": aid})
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1', last_run_at = :t"), {"t": T0 - timedelta(hours=1)})
+    db.commit()
+    plat = Platform()
+    ch = FakeChannel(plat, target=long_target)
+    publisher(Source(site=ch), FakeClock()).run_once()
+    p = pub(db, aid)
+    assert ch.reconciles == 1 and plat.calls == 0
+    assert p.status == "pending" and not p.restore_check and not p.needs_human
 
 
 def test_too_early_reconcile_waits(db):

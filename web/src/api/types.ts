@@ -58,12 +58,13 @@ export interface Me {
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
   /**
-   * Второй фактор админа (Issue #64): null у клиента; setup: приложение-аутентификатор не подключено (админка
-   * закрыта); verify: в этой сессии код еще не введен; ok: можно в админку. Решение всегда у сервера.
+   * Второй фактор админа (Issue #64, решение 93): null у клиента; off: приложение не подключено, вход без кода
+   * (второй фактор добровольный); verify: приложение подключено, в этой сессии код еще не введен; ok: код введен.
+   * Решение всегда у сервера.
    */
   admin_mfa?: AdminMfa | null;
 }
-export type AdminMfa = "setup" | "verify" | "ok";
+export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
 export interface TotpState {
   enrolled: boolean;
@@ -365,6 +366,51 @@ export type ArticleDecisionBody =
   | { decision: "request_revision"; comment: string }
   | { decision: "reject"; comment: string };
 export type ArticleDecision = ArticleDecisionBody & { content_sha256: string };
+
+/** Ручная публикация (Issue #317). GET /api/articles/{id}/manual: строки сайта и ручных каналов (MAX, ВКонтакте, Одноклассники, Дзен). */
+export interface ManualRow {
+  channel: string;
+  /** auto: публикует сервер по расписанию; manual: публикует человек. */
+  mode: "auto" | "manual";
+  status: string;
+  url: string | null;
+  published_at: string | null;
+  /** Текст можно выдать прямо сейчас (проверено на сервере). */
+  ready: boolean;
+  /** Строку сайта можно взять на ручную публикацию. */
+  can_take: boolean;
+  /** Строку сайта можно вернуть автоматике: текст еще не выдавался. */
+  can_release: boolean;
+  /** Код причины, по которой действие сейчас недоступно (paused, not_approved, withdrawn, site_not_published…). */
+  reason: string | null;
+}
+export interface ManualState {
+  paused: boolean;
+  rows: ManualRow[];
+}
+/** POST /api/articles/{id}/manual/{channel}/text: что вставить на сайт или в канал. Выдача пишется в журнал. */
+export interface ManualText {
+  channel: string;
+  title: string;
+  meta_description: string;
+  body: string;
+  format: "html" | "text";
+}
+/** GET /api/published. Позиций, трафика и показателей здесь нет. */
+export interface PublishedItem {
+  article_id: string;
+  title: string;
+  channel: string;
+  manual: boolean;
+  published_at: string | null;
+  url: string | null;
+  host: string | null;
+  withdrawn: boolean;
+}
+export interface PublishedList {
+  site_host: string | null;
+  items: PublishedItem[];
+}
 
 export interface ApiError {
   error: string;
@@ -680,6 +726,36 @@ export interface WebmasterStatus {
   fail_text: string | null;
   checked_at: string | null;
   instructions: WebmasterInstructions | null;
+}
+
+/** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
+export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks";
+export interface BlogRecord {
+  type: string;
+  name: string;
+  value: string;
+}
+export interface BlogView {
+  configured: boolean;
+  state: BlogState;
+  site_url: string | null;
+  suggested_host: string | null;
+  enabled: boolean;
+  host: string | null;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+  records: { a: BlogRecord; txt: BlogRecord } | null;
+  ownership: { verified: boolean; verified_at: string | null };
+  dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
+  issues: string[];
+}
+export interface BlogInput {
+  host: string;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
 }
 
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
@@ -1092,6 +1168,74 @@ export interface SiteHealth {
   sources: HealthSource[];
 }
 
+/**
+ * План оптимизации сайта (GET и POST /api/site/plan, Issue #364): что исправить, где, почему, насколько срочно и кто может.
+ * Сайт только читается. Нет данных = status no_data у проверки с причиной, не «в порядке» и не ноль.
+ */
+export type PlanPriority = "high" | "medium" | "low";
+export type PlanRole = "client" | "developer" | "hosting";
+export type PlanCheckStatus = "ok" | "problem" | "no_data";
+export interface PlanSource {
+  name: string;
+  /** crawl, probe или integration (Вебмастер, PageSpeed). */
+  kind: string;
+  /** Когда получены данные (ISO). null = дата неизвестна. */
+  checked_at: string | null;
+}
+export interface PlanItem {
+  id: string;
+  group: string;
+  /** problem: найдено на сайте; recommendation: совет, не ошибка. */
+  kind: "problem" | "recommendation";
+  priority: PlanPriority;
+  title: string;
+  what: string;
+  /** Адреса или строки «откуда → куда»; не больше 20, остальное считает count. */
+  where: string[];
+  count: number;
+  of: number;
+  why: string;
+  fix: string;
+  fix_by: PlanRole[];
+  /** fits: подходит под будущую безопасную правку (#365); available: правка уже включена (пока всегда false). */
+  adapter: { fits: boolean; available: boolean; note: string | null };
+  source: PlanSource;
+}
+export interface PlanCoverage {
+  id: string;
+  title: string;
+  group: string;
+  status: PlanCheckStatus;
+  reason: string | null;
+  source: PlanSource | null;
+}
+export interface OptimizationPlan {
+  status: "ok" | "no_data";
+  reason: string | null;
+  site_url: string | null;
+  engine: string;
+  checked_at: string | null;
+  built_at: string | null;
+  crawl: { checked: number; found: number; stop: string | null; partial: boolean; skipped_by_robots: number };
+  items: PlanItem[];
+  coverage: PlanCoverage[];
+  totals: { items: number; high: number; medium: number; low: number; checks: number; ok: number; no_data: number };
+  groups: Record<string, string>;
+  note: string;
+}
+export interface SitePlanState {
+  site: string | null;
+  /** Запуск идет сейчас: экран опрашивает сервер, пока не придет результат. */
+  running: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  plan: OptimizationPlan | null;
+  /** Адрес сайта сменился после запуска: план относится к прежнему адресу. */
+  outdated: boolean;
+  /** Через сколько секунд можно запустить заново (0 = можно). */
+  retry_after: number;
+}
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -1172,6 +1316,10 @@ export interface Api {
   getProbe(): Promise<SiteProbe | null>;
   /** GET /api/site/health: здоровье сайта по независимым источникам. Только чтение. */
   getSiteHealth(): Promise<SiteHealth>;
+  /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
+  getSitePlan(): Promise<SitePlanState>;
+  /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
+  runSitePlan(): Promise<SitePlanState>;
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;
@@ -1180,6 +1328,18 @@ export interface Api {
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
+  getManualState(articleId: string): Promise<ManualState>;
+  /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */
+  takeManual(articleId: string, channel: string): Promise<void>;
+  /** POST .../manual/site/release (только владелец): вернуть автоматике, пока текст не выдавался. */
+  releaseManual(articleId: string, channel: string): Promise<void>;
+  /** POST .../manual/{channel}/text (только владелец): выдать текст; при паузе клиента сервер отказывает (409 paused). */
+  getManualText(articleId: string, channel: string): Promise<ManualText>;
+  /** POST .../manual/{channel}/published (только владелец): адрес вышедшего материала; сервер проверяет паузу и адрес. */
+  markManualPublished(articleId: string, channel: string, url: string): Promise<void>;
+  /** GET /api/published: вышедшие материалы клиента. */
+  listPublished(): Promise<PublishedList>;
   /** GET /api/audit/reports: отчеты аудита этого клиента (читают все участники). */
   listAuditReports(): Promise<AuditReportSummary[]>;
   /** GET /api/audit/reports/{id}: чужой и несуществующий отчет одинаково 404 not_found. */
@@ -1222,6 +1382,14 @@ export interface Api {
   webmasterCheck(): Promise<WebmasterStatus>;
   /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
   webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
+  /** GET /api/blog: настройки блога на поддомене, записи DNS и что уже подтверждено (сеть не вызывается). */
+  getBlog(): Promise<BlogView>;
+  /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
+  saveBlog(input: BlogInput): Promise<BlogView>;
+  /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
+  checkBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
+  disableBlog(): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
@@ -1326,6 +1494,8 @@ export interface Api {
   totpVerify(code: string): Promise<TotpVerifyResult>;
   /** POST /api/account/totp/recovery: новый набор кодов восстановления (свежий код). */
   totpRecovery(): Promise<string[]>;
+  /** POST /api/account/totp/disable: отключить свое приложение, только верным кодом в этом запросе (решение 93). */
+  totpDisable(code: string): Promise<void>;
   /** GET /api/admin/signup. */
   getSignup(): Promise<SignupSettings>;
   /** PUT /api/admin/signup. */

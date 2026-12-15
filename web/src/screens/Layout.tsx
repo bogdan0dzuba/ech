@@ -56,7 +56,9 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
   { to: "/articles", label: "Статьи", icon: ICONS.blog },
   { to: "/connect", label: "Интеграции", icon: ICONS.plug },
+  { to: "/published", label: "Вышедшие", icon: ICONS.log },
   { to: "/health", label: "Здоровье сайта", icon: ICONS.heart },
+  { to: "/plan", label: "План оптимизации", icon: ICONS.log },
   { to: "/brief", label: "О компании", icon: ICONS.brief },
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
 ];
@@ -299,7 +301,7 @@ export default function Layout() {
     setMenu(false);
   }, [loc.pathname]);
 
-  const mfaGate = isAdmin(me.platform_role) && (me.admin_mfa === "setup" || me.admin_mfa === "verify") ? me.admin_mfa : null;
+  const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
   const mobile = CLIENT_NAV.slice(0, 3);
   return (
@@ -327,9 +329,10 @@ export default function Layout() {
         </div>
         <div className="content">
           {mfaGate ? (
-            // кабинет админа целиком только после кода TOTP (решение 82): сервер без кода отвечает 403 totp_required
+            // у админа с подключенным приложением кабинет целиком только после кода (решения 82 и 93): сервер без кода
+            // отвечает 403 totp_required. Без приложения кода нет и экрана подключения тоже нет
             <Suspense fallback={<LoadingBlock rows={3} />}>
-              <TotpGate mode={mfaGate} />
+              <TotpGate />
             </Suspense>
           ) : (
             <>

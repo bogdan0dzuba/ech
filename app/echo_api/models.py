@@ -287,6 +287,39 @@ class Site(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class ClientBlog(Base):
+    """Блог клиента на его поддомене (Issue #323, решение 90, docs/CLIENT-BLOG.md). Одна строка на клиента.
+
+    host вводит клиент в кабинете, но имя работает, только когда клиент подтвердил владение доменом TXT-записью
+    с токеном verify_token (verified_at). Без ПДн: имя поддомена, описание блога и номер счетчика Метрики публичны.
+    dns_status NULL = «нет данных» (проверки не было или резолверы не ответили), а не «все в порядке».
+    """
+
+    __tablename__ = "client_blog"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_client_blog_client"),
+        CheckConstraint("host = lower(host)", name="ck_client_blog_host_lower"),
+        CheckConstraint("dns_status IS NULL OR dns_status IN ('ok', 'problem')", name="ck_client_blog_dns_status"),
+        # одно подтвержденное имя = один клиент; неподтвержденные заявки на одно имя не мешают друг другу и владельцу
+        Index("ux_client_blog_verified_host", "host", unique=True, postgresql_where=text("verified_at IS NOT NULL")),
+        Index("ix_client_blog_host", "host"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    description: Mapped[str] = mapped_column(String(160), default="", server_default="")
+    metrika_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    indexable: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    verify_token: Mapped[str] = mapped_column(String(32))
+    verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
@@ -391,6 +424,23 @@ class SiteProbe(Base):
     result_at: Mapped[datetime | None] = _ts(nullable=True)
     # проба идет сейчас: result в строке относится к прежнему адресу и чужим клиентам не отдается
     running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+
+class SitePlan(Base):
+    """Последний план оптимизации сайта клиента (Issue #364, решение 96): одна строка на клиента. Служит и лимитом
+    частоты (started_at, занимается до запроса к сайту), и хранилищем готового плана. Сайт только читается. В result
+    лежит план без текста страниц и без ответов сайта: пункты, покрытие проверок, итоги. Прежний result остается, пока
+    идет новый запуск; результат относится к адресу site_url, если адрес сайта сменился, он помечается устаревшим."""
+
+    __tablename__ = "site_plan"
+    __table_args__ = (Index("ix_site_plan_host", "host"),)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес, по которому идет или шел запуск
+    started_at: Mapped[datetime] = _ts(default=now)  # слот занят
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)  # когда закончился запуск, давший result
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
 class SiteMetric(Base):
@@ -522,6 +572,7 @@ class Article(Base):
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
@@ -622,6 +673,12 @@ class Publication(Base):
     last_reason: Mapped[str] = mapped_column(String(300), default="")
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    # событие оповещения (Issue #322, A-INT-01, решение 95): попытка, из-за которой оно возникло, когда возникло
+    # (по часам публикатора) и сколько отправок не подтвердил Telegram; возраст до подтверждения = подтверждение минус
+    # alert_since. Действительны, пока alert_pending; при новом событии (alert_pending был false) пишутся заново
+    alert_attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    alert_since: Mapped[datetime | None] = _ts(nullable=True)
+    alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

@@ -553,38 +553,6 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
         steps.append(_collect_google_numbers)
     if not counts["key_unavailable"]:
-<<<<<<< HEAD
-        failed = _collect_yandex_numbers(session_factory, started) or failed
-    # Результаты по вышедшим статьям (Issue #453): после чисел сайта, под своим try, тот же срок
-    if not (counts["key_unavailable"] or counts["google_key_unavailable"]):
-        failed = _collect_article_results(session_factory, started) or failed
-    return 1 if failed else 0
-
-
-def _collect_article_results(session_factory, started: float) -> bool:
-    """Числа Search Console по страницам вышедших статей. True = сбой сбора (код возврата службы 1)."""
-    from echo_api import article_results
-    from echo_api.google_api import GoogleApi
-
-    try:
-        mcounts = article_results.run(session_factory(), g.GoogleGateway(), GoogleApi(),
-                                      deadline=started + METRICS_DEADLINE)
-    except Exception as e:  # noqa: BLE001 - сбор не должен ронять проверку подключений
-        log.error("Сбор результатов статей упал: %s", type(e).__name__)
-        alerts.send("Echo AI, сбор результатов по вышедшим статьям упал (%s): смотрите журнал echo-token-health. "
-                    "Прежние числа клиентам остаются с их датой." % type(e).__name__)
-        return True
-    print("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "нет работы"))
-    if article_results.failed(mcounts):
-        alerts.send("Echo AI, сбор результатов по вышедшим статьям: ключ шифрования недоступен или сбор упал у "
-                    "клиентов, смотрите журнал echo-token-health.")
-        return True
-    return False
-
-
-def _collect_yandex_numbers(session_factory, started: float) -> bool:
-    """Сбор чисел Метрики и Вебмастера после проверки подключений и Google. True = сбой сбора (код возврата 1)."""
-=======
         steps.append(lambda factory, begun, deadline: _collect_yandex("metrika", "Метрики", factory, begun, deadline))
         steps.append(lambda factory, begun, deadline: _collect_yandex("webmaster", "Вебмастера", factory, begun,
                                                                       deadline))
@@ -619,7 +587,6 @@ def _numbers_problem(c: Counter) -> str:
 
 def _collect_yandex(name: str, title: str, session_factory, started: float, deadline: float) -> bool:
     """Сбор чисел Метрики или Вебмастера. True = сбой сбора (код возврата 1)."""
->>>>>>> origin/main
     from echo_api import metrika_collect, webmaster_collect
     from echo_api.gateway import YandexGateway
     from echo_api.yandex_api import YandexApi
@@ -643,7 +610,16 @@ def _collect_yandex(name: str, title: str, session_factory, started: float, dead
 
 
 def _collect_google_numbers(session_factory, started: float, deadline: float | None = None) -> bool:
-    """Сбор чисел Google после проверки подключений. True = сбой сбора (код возврата службы 1)."""
+    """Сбор чисел Google (сайт, затем статьи) после проверки подключений. True = сбой сбора (код возврата службы 1).
+
+    Результаты по вышедшим статьям (Issue #453) идут тем же шагом и в той же доле срока: тот же Search Console и те же
+    токены, число шагов и справедливое деление срока между сборщиками (решение 124) не меняются."""
+    site_failed = _collect_google_site_numbers(session_factory, started, deadline)
+    return _collect_article_results(session_factory, started, deadline) or site_failed
+
+
+def _collect_google_site_numbers(session_factory, started: float, deadline: float | None = None) -> bool:
+    """Сбор суммарных чисел Google по сайту (google_metrics). True = сбой сбора."""
     from echo_api import google_metrics
     from echo_api.google_api import GoogleApi
 
@@ -660,6 +636,28 @@ def _collect_google_numbers(session_factory, started: float, deadline: float | N
     if mcounts["key_unavailable"] or mcounts["client_failed"] or mcounts["client_timeout"] or mcounts["not_collected"]:
         alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(mcounts))
+        return True
+    return False
+
+
+def _collect_article_results(session_factory, started: float, deadline: float | None = None) -> bool:
+    """Числа Search Console по страницам вышедших статей (Issue #453). True = сбой (ключ шифрования, сбой у клиентов).
+    Не дошли до всех клиентов за срок: это не сбой, остальные в следующий суточный запуск."""
+    from echo_api import article_results
+    from echo_api.google_api import GoogleApi
+
+    try:
+        mcounts = article_results.run(session_factory(), g.GoogleGateway(), GoogleApi(),
+                                      deadline=started + METRICS_DEADLINE if deadline is None else deadline)
+    except Exception as e:  # noqa: BLE001 - сбор не должен ронять проверку подключений и другие сборщики
+        log.error("Сбор результатов статей упал: %s", type(e).__name__)
+        alerts.send("Echo AI, сбор результатов по вышедшим статьям упал (%s): смотрите журнал echo-token-health. "
+                    "Прежние числа клиентам остаются с их датой." % type(e).__name__)
+        return True
+    print("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "нет работы"))
+    if article_results.failed(mcounts):
+        alerts.send("Echo AI, сбор результатов по вышедшим статьям: ключ шифрования недоступен или сбор упал у "
+                    "клиентов (%d), смотрите журнал echo-token-health." % mcounts["client_failed"])
         return True
     return False
 

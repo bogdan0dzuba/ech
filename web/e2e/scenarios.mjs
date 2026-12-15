@@ -124,18 +124,21 @@ export const scenarios = {
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
     check(await page.getByText(/он есть на вашем Яндекс-аккаунте/).isVisible(), "статус: найден и есть на аккаунте");
     check(await page.getByRole("radio", { name: /Сайт ВентПром/ }).isChecked(), "найденный счетчик выбран заранее");
-    check(await page.getByRole("button", { name: "Дальше" }).isEnabled(), "выбор делать не нужно, можно дальше");
+    check(await page.getByRole("button", { name: "Все верно" }).isEnabled(), "единственный подходящий счетчик выбран, остается нажать «Все верно»");
+    check((await page.getByText(/Старый сайт/).count()) === 0, "чужой счетчик по умолчанию скрыт");
     await noOverflow("шаг метрика");
     await shot("6-connect-metrika");
-    await page.getByRole("radio", { name: /Сайт ВентПром/ }).check();
-    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (1)" }).click();
+    await page.getByText(/Не выбираются: относятся к другому сайту/).waitFor();
+    check((await page.getByRole("radio").count()) === 1, "чужой счетчик раскрыт, но не выбирается");
+    await noOverflow("шаг метрика, другие ресурсы");
+    await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
-    await page.getByText("Сайт еще не подтвержден в Вебмастере").waitFor();
-    check(await page.getByRole("radio", { name: /old-ventprom/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
+    check((await page.getByRole("radio", { name: /old-ventprom/ }).count()) === 0, "чужой сайт Вебмастера выбрать нельзя и по умолчанию его нет");
     await shot("7-connect-webmaster");
     check(await page.getByText(/уже добавлен в Вебмастере и подтвержден/).isVisible(), "статус Вебмастера: подтвержден");
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
-    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Все верно" }).click();
     // Google настроен в демо по умолчанию: между Вебмастером и доступом стоит необязательный шаг Google
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check(await page.getByText("По желанию", { exact: true }).first().isVisible(), "шаг Google помечен «по желанию»");
@@ -175,10 +178,12 @@ export const scenarios = {
     check((await page.getByRole("link", { name: /Как создать и поставить счетчик/ }).count()) === 0, "при сбое Метрики инструкция «создать счетчик» не навязывается");
     check(await page.getByRole("button", { name: "Повторить поиск" }).isVisible(), "есть повтор поиска");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText("Сайт еще не подтвержден в Вебмастере").waitFor();
+    await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
     check(true, "сбой Метрики не прячет Вебмастер");
-    await page.getByRole("radio", { name: /^ventprom\.example/ }).check();
-    await page.getByRole("button", { name: "Дальше" }).click();
+    check((await page.getByRole("radio").count()) === 0, "сайты другого адреса не предлагаются к выбору");
+    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
+    await page.getByText("Сайт еще не подтвержден в Вебмастере").waitFor();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByText(/Для вашего случая готовой инструкции нет/).waitFor();
@@ -239,7 +244,7 @@ export const scenarios = {
     await page.getByRole("radio", { name: "WordPress" }).check();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
-    await page.getByText(/Нет данных, поэтому выберите счетчик из списка/).waitFor();
+    await page.getByText(/Нет данных, поэтому ниже только счетчики, подходящие к адресу вашего сайта/).waitFor();
     check((await page.getByRole("link", { name: /Что делать|Как создать/ }).count()) === 0, "нет данных: инструкция не навязывается");
     check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "без выбора счетчика дальше нельзя");
     await noOverflow("нет данных");
@@ -313,7 +318,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Яндекс Вебмастер" }).waitFor();
     check((await page.getByRole("list", { name: "Шаги подключения" }).count()) === 0, "прямое открытие: полосы шагов нет, порядок не навязан");
     await page.getByText(/уже добавлен в Вебмастере/).waitFor();
-    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     await card("webmaster").getByText("Подключено", { exact: true }).waitFor();
     check(await card("metrika").getByText("В процессе", { exact: true }).isVisible(), "Метрика ждет, Вебмастер подключен раньше нее");
@@ -338,7 +343,7 @@ export const scenarios = {
     await go("/connect");
     await card("metrika").getByRole("link", { name: "Подключить" }).click();
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
-    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     await card("metrika").getByText("Подключено", { exact: true }).waitFor();
     check(true, "пропущенная Метрика подключена после возврата");
@@ -1149,7 +1154,11 @@ export const scenarios = {
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
     check(await page.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "подходящий ресурс GA4 выбран заранее");
-    check(await page.getByRole("radio", { name: /unverified\.example/ }).isDisabled(), "неподтвержденный сайт выбрать нельзя");
+    check((await page.getByText(/unverified\.example/).count()) === 0, "чужой сайт Search Console по умолчанию скрыт");
+    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
+    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (3)" }).click();
+    check((await page.getByRole("radio", { name: /unverified\.example/ }).count()) === 0, "чужой сайт Search Console выбрать нельзя");
+    check(await page.getByText(/Не выбираются: относятся к другому сайту/).first().isVisible(), "пояснение «относятся к другому сайту»");
     check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» названы честно");
     await noOverflow("шаг Google");
     await noYo("шаг Google");
@@ -1196,7 +1205,7 @@ export const scenarios = {
     await noYo("шаг Google, только Search Console");
     await shot("g9-step-google-gsc-only");
     // Сохранили и сразу открыли шаг снова (сервер пускает один поиск в 15 секунд): список на месте, не сбой
-    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     await page.locator('[data-service="google"] a.btn.primary').click();
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();

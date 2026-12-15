@@ -72,3 +72,18 @@ describe("тексты Google и подсказка при слиянии акк
     expect(linkErrorText("denied", { googleHint: true })).not.toContain("Google");
   });
 });
+
+describe("коды привязки ресурса аналитики (Issue #494)", () => {
+  it("человеческие тексты без технических слов, для Яндекса и Google одни", () => {
+    const cases: [string, number, RegExp][] = [
+      ["resource_mismatch", 422, /относится к другому сайту/],
+      ["resource_in_other_project", 409, /уже подключен к другому вашему сайту/],
+      ["resource_unverifiable", 409, /Не удалось проверить принадлежность, попробуйте через минуту/],
+    ];
+    for (const [code, status, re] of cases) {
+      expect(errorText(new ApiRequestError(code, status))).toMatch(re);
+      expect(googleErrorText(new ApiRequestError(code, status))).toMatch(re);
+      expect(errorText(new ApiRequestError(code, status))).not.toMatch(/[ёЁ]|DNS|CMS|TXT|resource_/);
+    }
+  });
+});

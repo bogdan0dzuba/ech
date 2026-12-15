@@ -17,7 +17,10 @@ import urllib.request
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 
-METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
+# field=mirrors: зеркала счетчика (mirrors2 у новых счетчиков, mirrors у старых); по документации, живьем не проверено.
+# Если запрос с параметром не удался (кроме отказа токена), он повторяется один раз без него: зеркал не будет
+METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100&field=mirrors"
+METRIKA_COUNTERS_PLAIN = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
 METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
@@ -29,6 +32,7 @@ WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
 WEBMASTER_HOST = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/%s"
 MAX_ITEMS = 100
+MAX_MIRRORS = 20  # зеркал одного счетчика, которые мы читаем
 
 VERIFY_METHODS = ("META_TAG", "HTML_FILE", "DNS")  # явные способы (ApiExplicitVerificationType)
 VERIFY_STATES = ("NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED", "INTERNAL_ERROR")
@@ -209,6 +213,18 @@ def host_of(url):
         return host
 
 
+def _mirrors(counter):
+    """Адреса зеркал счетчика: mirrors2 и mirrors (элементы вида {"site": "имя"}); непонятное пропускается."""
+    out = []
+    for key in ("mirrors2", "mirrors"):
+        items = counter.get(key)
+        for m in items if isinstance(items, list) else ():
+            site = m.get("site") if isinstance(m, dict) else None
+            if isinstance(site, str) and site and len(out) < MAX_MIRRORS:
+                out.append(site[:255])
+    return out
+
+
 class YandexApi:
     def __init__(self, get=_http_get, request=_http_call):
         self.get = get
@@ -219,12 +235,18 @@ class YandexApi:
         return {"Authorization": "OAuth " + token}
 
     def metrika_counters(self, token):
-        data = self.get(METRIKA_COUNTERS, self._auth(token))
+        try:
+            data = self.get(METRIKA_COUNTERS, self._auth(token))
+        except ApiError as e:
+            if e.code == "token_rejected":
+                raise
+            data = self.get(METRIKA_COUNTERS_PLAIN, self._auth(token))
         out = []
         try:
             for c in data["counters"][:MAX_ITEMS]:
                 site = (c.get("site2") or {}).get("site") or c.get("site") or ""
-                out.append({"id": int(c["id"]), "name": str(c.get("name") or "")[:200], "site": str(site)[:255]})
+                out.append({"id": int(c["id"]), "name": str(c.get("name") or "")[:200], "site": str(site)[:255],
+                            "mirrors": _mirrors(c)})
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("unavailable") from None
         return out

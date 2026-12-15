@@ -246,10 +246,19 @@ function normalizeGoogleSource<T>(raw: unknown, item: (x: unknown) => T | null):
   return { status: "error", error: "bad_response", items: [] };
 }
 const optBool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+/** `fits` GA4: true, false или null («проверить не удалось»); нет поля или мусор: undefined (ответ старого сервера). */
+const optFits = (v: unknown): boolean | null | undefined => (v === null ? null : optBool(v));
+/** Проект этого же аккаунта, где ресурс уже подключен: только название, без остального. Нет поля: undefined, нет проекта: null. */
+function otherProject(v: unknown): { name: string } | null | undefined {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== "object") return null;
+  const name = (v as Record<string, unknown>).name;
+  return typeof name === "string" && name !== "" ? { name } : null;
+}
 function gscSite(raw: unknown): GscSite | null {
   const r = asObj(raw);
   if (typeof r.site_url !== "string" || r.site_url === "") return null;
-  return { site_url: r.site_url, permission: strOrNull(r.permission), verified: r.verified === true, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+  return { site_url: r.site_url, permission: strOrNull(r.permission), verified: r.verified === true, suggested: optBool(r.suggested), fits: optBool(r.fits), selected: optBool(r.selected) };
 }
 function ga4Property(raw: unknown): Ga4Property | null {
   const r = asObj(raw);
@@ -259,7 +268,7 @@ function ga4Property(raw: unknown): Ga4Property | null {
   const streams = Array.isArray(r.streams)
     ? r.streams.map((x) => asObj(x)).map((x) => ({ measurement_id: strOrNull(x.measurement_id), uri: typeof x.uri === "string" ? x.uri : "" }))
     : null;
-  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), selected: optBool(r.selected) };
+  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), fits: optFits(r.fits), in_other_project: otherProject(r.in_other_project), selected: optBool(r.selected) };
 }
 /** POST /api/connections/google/discover к типу экрана: каждый сервис отвечает отдельно, сбой одного не прячет другой. */
 export function normalizeGoogleDiscover(raw: unknown): GoogleDiscoverResponse {

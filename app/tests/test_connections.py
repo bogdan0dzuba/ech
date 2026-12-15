@@ -485,7 +485,8 @@ def test_errors_have_one_shape(web, db, gw):
     assert web.put("/api/site", json=bad, headers=H).json() == {"error": "bad_counter"}
 
 
-def test_site_other_validation_and_update(web, db, gw):
+def test_site_other_validation_and_update(web, db, gw, api):
+    api.counters = [{"id": 11, "name": "Основной", "site": "a.ru", "mirrors": ["b.ru"]}]  # зеркало: b.ru тоже подходит
     sign_in(web)
     assert web.put("/api/site", json={"url": "a.ru", "engine": "joomla"}, headers=H).status_code == 422
     for bad in (-5, "abc", "1.5", 0, "1_000", "+5", " 11 ", "１１", True, "9" * 21, 2**60):
@@ -507,15 +508,18 @@ def test_yandex_api_parsing_and_limits():
 
     def get(url, headers):
         calls.append((url, headers))
-        if url.endswith("/counters?per_page=100"):
-            return {"counters": [{"id": 5, "name": "N", "site2": {"site": "ex.ru"}, "owner_login": "secret-owner"}]}
+        if url.endswith("/counters?per_page=100&field=mirrors"):
+            return {"counters": [{"id": 5, "name": "N", "site2": {"site": "ex.ru"}, "owner_login": "secret-owner",
+                                  "mirrors2": [{"site": "www.shop.ex.ru"}, {"nosite": 1}, "x"],
+                                  "mirrors": [{"site": "old.ex.ru"}]}]}
         if url.endswith("/v4/user"):
             return {"user_id": 77}
         return {"hosts": [{"host_id": "https:ex.ru:443", "ascii_host_url": "https://ex.ru", "verified": True, "x": 1}]}
 
     api = YandexApi(get)
     counters = api.metrika_counters("T")
-    assert counters == [{"id": 5, "name": "N", "site": "ex.ru"}]  # логин владельца не отдаем
+    # логин владельца не отдаем; зеркала из mirrors2 и mirrors, непонятные элементы пропускаются
+    assert counters == [{"id": 5, "name": "N", "site": "ex.ru", "mirrors": ["www.shop.ex.ru", "old.ex.ru"]}]
     assert api.webmaster_hosts("T") == [{"host_id": "https:ex.ru:443", "url": "https://ex.ru", "verified": True}]
     assert all(h == {"Authorization": "OAuth T"} for _, h in calls)
     assert calls[-1][0].endswith("/v4/user/77/hosts")

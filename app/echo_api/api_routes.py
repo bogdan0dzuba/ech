@@ -10,7 +10,18 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, google_oauth, mfa, projects, site_check, site_edit, wp_credentials
+from echo_api import (
+    access,
+    connections,
+    crypto,
+    google_oauth,
+    mfa,
+    projects,
+    resource_match,
+    site_check,
+    site_edit,
+    wp_credentials,
+)
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -23,6 +34,7 @@ from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
 from echo_api.models import AppUser, Client, Site, now
 from echo_api.site_check import Prober, get_prober
+from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 router = APIRouter(prefix="/api")
@@ -197,7 +209,7 @@ def _discover_part(fn, token, convert):
 
 
 def _counter(c):
-    return {"id": str(c["id"]), "name": c["name"], "site": c["site"]}
+    return {"id": str(c["id"]), "name": c["name"], "site": c["site"], "mirrors": c.get("mirrors") or []}
 
 
 def _host(h):
@@ -251,11 +263,46 @@ def discover(
         return JSONResponse({"error": "not_connected"}, status_code=409)
     site = _site(db, cur.client.id)
     wanted = host_of(site.url) if site else ""
+    url = site.url if site else None
+    # fits: единое правило resource_match (домен или зеркало счетчика, номер в коде главной по последней пробе);
+    # in_other_project: только проекты этого же аккаунта. suggested остается прежним (совместимость)
+    probe_ids = resource_match.probe_counter_ids(db, cur.client.id, url)
+    others = resource_match.other_projects(db, cur.user, cur.client.id)
     for c in metrika["items"]:
         c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
+        c["fits"] = resource_match.counter_fits(c, url, probe_ids)
+        c.pop("mirrors", None)  # зеркала нужны только для сверки, наружу не отдаются
+        c["in_other_project"] = resource_match.in_other(others["metrika"], c["id"])
+        c["selected"] = site is not None and str(site.metrika_counter_id) == c["id"]
     for h in webmaster["items"]:
         h["suggested"] = bool(wanted) and host_of(h["url"]) == wanted
+        h["fits"] = resource_match.webmaster_fits(h, url)
+        h["selected"] = site is not None and site.webmaster_host_id == h["id"]
     return {"metrika": metrika, "webmaster": webmaster}
+
+
+def _verify_counter(db, cur, gateway, api, counter, url):
+    """Счетчик подходит к сайту url, иначе HTTPException. Счетчики берутся с токена клиента (как в discover, права
+    не добавляются). 409 not_connected: Яндекс не подключен; 409 resource_unverifiable: списка нет (Яндекс недоступен,
+    токен отвергнут, счетчиков больше предела списка): нет данных для сверки не считается ни «подходит», ни «не
+    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта."""
+    conn = connections.get(db, cur.client.id)
+    if conn is None or conn.status == "revoked":
+        raise HTTPException(409, "not_connected")
+    try:
+        token, _ = connections.access(db, conn, gateway)
+        items = api.metrika_counters(token)
+    except crypto.KeyUnavailable:
+        raise
+    except (connections.TemporaryError, y.OAuthError, crypto.CryptoError, ApiError):
+        raise HTTPException(409, "resource_unverifiable") from None
+    found = next((c for c in items if c["id"] == counter), None)
+    if found is None:
+        # список обрезан пределом: счетчик мог остаться за ним, это «нет данных», а не «чужой»
+        raise HTTPException(409 if len(items) >= YANDEX_MAX_ITEMS else 422,
+                            "resource_unverifiable" if len(items) >= YANDEX_MAX_ITEMS else "resource_mismatch")
+    if not resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
+        raise HTTPException(422, "resource_mismatch")
 
 
 @router.delete("/connections/yandex", status_code=204)
@@ -311,7 +358,17 @@ class SiteBody(BaseModel):
 
 
 @router.put("/site")
-def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def put_site(
+    body: SiteBody,
+    cur: Current = Depends(owner),
+    db: Session = Depends(get_db),
+    gateway: YandexGateway = Depends(get_gateway),
+    api: YandexApi = Depends(get_api),
+):
+    """Сохранить сайт клиента. Новый или другой счетчик Метрики должен подходить к сайту (resource_match, Issue #494):
+    422 resource_mismatch, 409 resource_in_other_project (счетчик уже в другом проекте этого аккаунта),
+    409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
+    повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -319,12 +376,22 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     except ValueError:
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
+    stored = _site(db, cur.client.id)
+    counter_changed = counter is not None and (stored is None or stored.metrika_counter_id != counter)
+    # смена домена сайта с тем же сохраненным счетчиком: счетчик относился к прежнему сайту (кабинет шлет сохраненный
+    # счетчик при каждом сохранении), поэтому он сверяется заново; «в другом проекте» проверяется только у нового номера
+    site_moved = stored is not None and host_of(stored.url) != host_of(url)
+    if counter_changed or (counter is not None and site_moved):
+        _verify_counter(db, cur, gateway, api, counter, url)  # до блокировок: вызов Яндекса не держит строки в базе
     # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
     if projects.site_taken(db, cur.user, url, cur.client.id):
         db.rollback()
         raise HTTPException(409, "project_exists")
+    if counter_changed and str(counter) in resource_match.other_projects(db, cur.user, cur.client.id)["metrika"]:
+        db.rollback()
+        raise HTTPException(409, "resource_in_other_project")  # под блокировкой человека: два проекта не обгонят
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)

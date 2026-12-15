@@ -458,4 +458,21 @@ describe("Google: клиент API", () => {
       analytics: { status: "not_granted", items: [] },
     });
   });
+
+  it("discover Google: fits и in_other_project доходят до экрана (Issue #494), fits null это «не удалось проверить»", () => {
+    const r = normalizeGoogleDiscover({
+      search_console: { status: "ok", items: [{ site_url: "sc-domain:a.ru", permission: "siteOwner", verified: true, fits: true }, { site_url: "https://b.ru/", permission: null, verified: true, fits: false }] },
+      analytics: {
+        status: "ok",
+        items: [
+          { property_id: "1", name: "A", account: "", streams: [], fits: true, in_other_project: { name: "Лида", secret: "x" } },
+          { property_id: "2", name: "B", account: "", streams: null, fits: null, in_other_project: null },
+          { property_id: "3", name: "C", account: "", streams: [], fits: "yes" },
+        ],
+      },
+    });
+    expect(r.search_console.items.map((x) => x.fits)).toEqual([true, false]);
+    expect(r.analytics.items.map((x) => x.fits)).toEqual([true, null, undefined]);
+    expect(r.analytics.items.map((x) => x.in_other_project)).toEqual([{ name: "Лида" }, null, undefined]);
+  });
 });

@@ -6,13 +6,15 @@ import { useSessionOptional } from "../auth/session";
 import { Banner, ErrorState, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
 import {
   BLOCKED_TEXT,
+  DISABLE_HINT,
   LOST_HINT,
+  OFF_REAUTH,
+  OFF_TEXT,
   RECOVERY_HINT,
   RECOVERY_TITLE,
   REAUTH_HINT,
   REAUTH_TEXT,
   SETUP_LATE,
-  SETUP_TITLE,
   SETUP_WHY,
   VERIFY_HINT,
   VERIFY_TITLE,
@@ -20,8 +22,8 @@ import {
   totpErrorText,
 } from "./totp";
 
-// Второй фактор админа (Issue #64): подключение приложения, ввод кода в новой сессии, повторный ввод перед
-// опасными действиями и экран «Защита входа». Решение всегда у сервера: экран только помогает ввести код.
+// Второй фактор админа (Issue #64, решение 93): добровольный. Ввод кода в новой сессии у подключивших, повторный ввод
+// перед опасными действиями и экран «Защита входа» (подключить, заменить, отключить). Решение всегда у сервера.
 
 /** Поле кода и кнопка. Код из приложения (6 цифр) или код восстановления (10 символов). */
 export function CodeForm({ submit, label = "Код из приложения", button = "Подтвердить", autoFocus = true }: { submit: (code: string) => Promise<void>; label?: string; button?: string; autoFocus?: boolean }) {
@@ -90,9 +92,12 @@ export function ActionError({ error, onReauthDone }: { error: string | null; onR
   return <Banner kind="crit">{error}</Banner>;
 }
 
-/** Плашка «подтвердите кодом» вместо «Войти заново»: ввод кода открывает окно изменений на 10 минут. */
+/** Плашка «подтвердите кодом» вместо «Войти заново»: ввод кода открывает окно изменений на 10 минут. У админа без
+ * приложения (admin_mfa off) кода нет: окно изменений открывает новый вход. */
 export function TotpReauth({ onDone, text = REAUTH_TEXT }: { onDone: () => void; text?: string }) {
   const api = useApi();
+  const session = useSessionOptional();
+  if (session?.state.status === "ready" && session.state.me.admin_mfa === "off") return <ReloginBanner text={OFF_REAUTH} />;
   return (
     <Banner kind="admin">
       <b>{text}</b> {REAUTH_HINT}
@@ -105,6 +110,30 @@ export function TotpReauth({ onDone, text = REAUTH_TEXT }: { onDone: () => void;
           }}
         />
       </div>
+    </Banner>
+  );
+}
+
+/** Новый вход (Яндекс ID): открывает окно изменений и первое подключение приложения на 10 минут. */
+function ReloginBanner({ text }: { text: string }) {
+  const api = useApi();
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Banner kind="admin">
+      <b>{text}</b>
+      <div className="row" style={{ marginTop: 10 }}>
+        <button
+          className="btn admin sm"
+          type="button"
+          onClick={() => {
+            setError(null);
+            beginLogin(api).catch((e: unknown) => setError(totpErrorText(e)));
+          }}
+        >
+          Войти заново
+        </button>
+      </div>
+      {error && <span className="error-text">{error}</span>}
     </Banner>
   );
 }
@@ -220,73 +249,24 @@ export function SetupFlow({ onFinished, replacing = false, onReauth }: { onFinis
   );
 }
 
-/** Экран вместо админки, пока сервер не открыл ее этой сессии: подключить приложение или ввести код. */
-export function TotpGate({ mode }: { mode: "setup" | "verify" }) {
+/** Экран вместо админки у админа с подключенным приложением, пока в этой сессии не введен код. */
+export function TotpGate() {
   const api = useApi();
   const session = useSessionOptional();
-  const [state, setState] = useState<TotpState | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [loginError, setLoginError] = useState<string | null>(null);
   const done = useCallback(() => void session?.refreshQuiet(), [session]);
-
-  const load = useCallback(async () => {
-    setLoadError(null);
-    try {
-      setState(await api.totpState());
-    } catch (e) {
-      setLoadError(totpErrorText(e));
-    }
-  }, [api]);
-  useEffect(() => {
-    if (mode === "setup") void load();
-  }, [mode, load]);
-
-  const relogin = async () => {
-    setLoginError(null);
-    try {
-      await beginLogin(api);
-    } catch (e) {
-      setLoginError(totpErrorText(e));
-    }
-  };
-
-  if (mode === "verify") {
-    return (
-      <div className="stack-lg" style={{ maxWidth: 560 }}>
-        <PageHead title={VERIFY_TITLE} sub={VERIFY_HINT} />
-        <section className="card stack">
-          <CodeForm
-            label="Код из приложения или код восстановления"
-            button="Войти в админку"
-            submit={async (code) => {
-              await api.totpVerify(code);
-              done();
-            }}
-          />
-          <p className="muted">{LOST_HINT}</p>
-        </section>
-      </div>
-    );
-  }
-  if (loadError) return <ErrorState title="Не удалось загрузить состояние входа" hint={loadError} onRetry={() => void load()} />;
-  if (!state) return <LoadingBlock rows={3} />;
   return (
     <div className="stack-lg" style={{ maxWidth: 560 }}>
-      <PageHead title={SETUP_TITLE} sub={SETUP_WHY} />
+      <PageHead title={VERIFY_TITLE} sub={VERIFY_HINT} />
       <section className="card stack">
-        {state.setup_allowed ? (
-          <SetupFlow onFinished={done} onReauth={() => void load()} />
-        ) : (
-          <>
-            <Banner kind="admin">{SETUP_LATE}</Banner>
-            <div className="row">
-              <button className="btn admin" onClick={() => void relogin()}>
-                Войти заново
-              </button>
-            </div>
-            {loginError && <span className="error-text">{loginError}</span>}
-          </>
-        )}
+        <CodeForm
+          label="Код из приложения или код восстановления"
+          button="Войти в админку"
+          submit={async (code) => {
+            await api.totpVerify(code);
+            done();
+          }}
+        />
+        <p className="muted">{LOST_HINT}</p>
       </section>
     </div>
   );
@@ -299,8 +279,10 @@ export function Security() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [replacing, setReplacing] = useState(false);
+  const [disabling, setDisabling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const session = useSessionOptional();
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -333,7 +315,7 @@ export function Security() {
     }
   }
 
-  const head = <PageHead title="Защита входа" sub="Второй фактор для входа в админку: код из приложения на телефоне." />;
+  const head = <PageHead title="Защита входа" sub="Второй фактор для входа в админку: код из приложения на телефоне. Добровольный, рекомендуем включить." />;
   if (loadError) {
     return (
       <div className="stack-lg">
@@ -358,6 +340,30 @@ export function Security() {
       </div>
     );
   }
+  if (!state.enrolled) {
+    // второй фактор добровольный (решение 93): подключить можно в первые 10 минут после входа
+    return (
+      <div className="stack-lg">
+        {head}
+        <section className="card stack" aria-labelledby="sec-h">
+          <h2 id="sec-h">Приложение с кодами</h2>
+          <p>{OFF_TEXT}</p>
+          <p className="muted">{SETUP_WHY}</p>
+          {state.setup_allowed ? (
+            <SetupFlow
+              onReauth={() => void load()}
+              onFinished={() => {
+                void session?.refreshQuiet();
+                void load();
+              }}
+            />
+          ) : (
+            <ReloginBanner text={SETUP_LATE} />
+          )}
+        </section>
+      </div>
+    );
+  }
   return (
     <div className="stack-lg">
       {head}
@@ -366,8 +372,7 @@ export function Security() {
       <section className="card stack" aria-labelledby="sec-h">
         <h2 id="sec-h">Приложение с кодами</h2>
         <p>
-          {state.enrolled ? `Подключено${state.confirmed_at ? ` ${fmtDate(state.confirmed_at)}` : ""}.` : "Не подключено."} Осталось кодов восстановления:{" "}
-          <b>{state.recovery_left}</b>.
+          {`Подключено${state.confirmed_at ? ` ${fmtDate(state.confirmed_at)}` : ""}.`} Осталось кодов восстановления: <b>{state.recovery_left}</b>.
         </p>
         {state.recovery_left <= 3 && <Banner kind="warn">Кодов восстановления мало. Выпустите новый набор.</Banner>}
         {error && <Banner kind="crit">{error}</Banner>}
@@ -380,6 +385,27 @@ export function Security() {
               void load();
             }}
           />
+        ) : disabling ? (
+          <div className="stack">
+            <p>{DISABLE_HINT}</p>
+            <div style={{ maxWidth: 320 }}>
+              <CodeForm
+                label="Код из приложения или код восстановления"
+                button="Отключить приложение"
+                submit={async (code) => {
+                  await api.totpDisable(code);
+                  setDisabling(false);
+                  await session?.refreshQuiet();
+                  await load();
+                }}
+              />
+            </div>
+            <div className="row">
+              <button className="btn ghost sm" type="button" onClick={() => setDisabling(false)}>
+                Отмена
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="row">
             <button className="btn admin sm" disabled={!fresh || busy} onClick={() => void regenerate()}>
@@ -387,6 +413,9 @@ export function Security() {
             </button>
             <button className="btn sm" disabled={!fresh} onClick={() => setReplacing(true)}>
               Сменить приложение
+            </button>
+            <button className="btn ghost sm" disabled={state.blocked} onClick={() => setDisabling(true)}>
+              Отключить
             </button>
           </div>
         )}

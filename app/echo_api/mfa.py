@@ -1,9 +1,11 @@
 """Второй фактор входа админов: подключение приложения TOTP, ввод кода, коды восстановления (Issue #64).
 
-Правило 5 docs/ADMIN.md: админ и super_admin без подтвержденного приложения-аутентификатора в админку не попадают
-(роль не активна), а в каждой новой сессии сначала вводят код. «Свежий вход» для опасных действий (роли, ключи,
-оплаты, режим поддержки) отсчитывается от последнего ввода кода в этой сессии: повторный ввод кода заменяет пароль,
-которого у нас нет (вход через Яндекс ID или код из письма, решения 29 и 50).
+Добровольный второй фактор (решение 93, заменяет в решении 82 обязательное подключение): админ и super_admin без
+подключенного приложения входят как раньше (Яндекс ID или код из письма), без экрана принудительной настройки.
+Кто подключил приложение, в каждой новой сессии сначала вводит код: без него админка, свой кабинет и режим поддержки
+закрыты (403 totp_required). Отключить приложение может только сам человек верным кодом (disable) или суперадмин
+сбросом. «Свежий вход» для опасных действий (роли, ключи, оплаты, режим поддержки): с приложением от последнего ввода
+кода в этой сессии, без приложения от входа (решение 48).
 
 Перебор закрыт блокировкой (приемка PR 325, NIST SP 800-63B 5.2.2): счетчик неверных кодов подряд сбрасывает только
 верный код, блокировка его не обнуляет. Каждые MAX_FAILS ошибок ввод закрывается на растущий срок (LOCK_STEPS), верный
@@ -75,36 +77,35 @@ def session_verified(row: UserTotp | None, sess: UserSession) -> bool:
     return _aware(sess.mfa_at) >= _aware(row.confirmed_at)
 
 
-def check_session(db: Session, user: AppUser, sess: UserSession) -> None:
-    """Для зависимостей админки: 403 totp_setup_required (приложение не подключено) или 403 totp_required (код в
-    этой сессии не введен). Клиентов (не админов) не касается."""
+def session_ok(db: Session, user: AppUser, sess: UserSession) -> bool:
+    """True, если сессии не нужен код: клиент, админ без подключенного приложения (решение 93) или админ, который
+    ввел код в этой сессии после подключения текущего приложения. Единственная проверка для check_session и status."""
     if not required(user):
-        return
+        return True
     row = _row(db, user.id)
-    if not enrolled(row):
-        raise HTTPException(403, "totp_setup_required")
-    if not session_verified(row, sess):
+    return not enrolled(row) or session_verified(row, sess)
+
+
+def check_session(db: Session, user: AppUser, sess: UserSession) -> None:
+    """Для зависимостей админки и своего кабинета админа: 403 totp_required, если приложение подключено, а код в
+    этой сессии не введен. Без подключенного приложения пропускает (второй фактор добровольный, решение 93)."""
+    if not session_ok(db, user, sess):
         raise HTTPException(403, "totp_required")
 
 
-def session_ok(db: Session, user: AppUser, sess: UserSession) -> bool:
-    """Как check_session, но без исключения: True у клиента и у админа с введенным в этой сессии кодом."""
-    return not required(user) or session_verified(_row(db, user.id), sess)
-
-
 def status(db: Session, user: AppUser, sess: UserSession) -> str | None:
-    """Для /api/me: None у клиента, иначе setup (подключить), verify (ввести код) или ok."""
+    """Для /api/me: None у клиента, иначе off (приложение не подключено, вход без кода), verify (ввести код) или ok."""
     if not required(user):
         return None
     row = _row(db, user.id)
     if not enrolled(row):
-        return "setup"
+        return "off"
     return "ok" if session_verified(row, sess) else "verify"
 
 
 def fresh_until(db: Session, user: AppUser, sess: UserSession):
     """Конец окна опасных действий. С подключенным приложением: от последнего ввода кода в этой сессии (без кода
-    окна нет). Без приложения (клиент): от входа, как раньше (решение 48)."""
+    окна нет). Без приложения (клиент или админ без второго фактора): от входа, как раньше (решение 48)."""
     row = _row(db, user.id)
     if enrolled(row):
         if not session_verified(row, sess):
@@ -309,6 +310,30 @@ def regenerate_recovery(db: Session, user: AppUser, sess: UserSession) -> dict:
     _audit(db, user, "admin.totp_recovery_regenerate")
     db.commit()
     return {"recovery_codes": [totp.show_recovery(c) for c in codes]}
+
+
+def disable(db: Session, user: AppUser, sess: UserSession, code: str, alert=None) -> dict:
+    """Отключить свое приложение (второй фактор добровольный, решение 93). Только верным кодом из приложения или
+    кодом восстановления в самом запросе: украденная сессия, даже с недавно введенным кодом, приложение не снимет.
+    Неверный код считается в общий счетчик ошибок (блокировки как у verify). После отключения вход без кода, окно
+    опасных действий отсчитывается от входа; отметки кода во всех сессиях снимаются."""
+    _require_admin(user)
+    row = _row(db, user.id, lock=True)
+    if not enrolled(row):
+        raise MfaError("totp_not_enrolled", 409)
+    _check_lock(row)
+    value = totp.normalize(code)
+    method = "recovery" if totp.is_recovery_code(value) else "totp"
+    if method == "totp":
+        if totp.match(_open(user.id, row.secret_enc), value, _clock(), row.last_step) is None:
+            _fail(db, user, row, method, alert)
+    elif totp.recovery_hash(value) not in (row.recovery or []):
+        _fail(db, user, row, method, alert)
+    reset(db, user.id)
+    _audit(db, user, "admin.totp_disable", method=method)
+    db.commit()
+    _alert(alert, "отключено приложение для кодов (роль %s)" % user.platform_role)
+    return {"ok": True}
 
 
 def reset(db: Session, target_id) -> bool:

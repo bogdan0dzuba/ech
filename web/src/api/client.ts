@@ -153,7 +153,7 @@ export function normalizeMe(raw: unknown): Me {
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
-    admin_mfa: r.admin_mfa === "setup" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
+    admin_mfa: r.admin_mfa === "off" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
 }
 
@@ -1234,6 +1234,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     totpConfirm: async (code: string) => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/confirm", { code })),
     totpVerify: async (code: string) => normalizeTotpVerify(await must<unknown>("POST", "/api/account/totp/verify", { code })),
     totpRecovery: async () => normalizeRecoveryCodes(await must<unknown>("POST", "/api/account/totp/recovery")),
+    totpDisable: async (code: string) => {
+      await must<unknown>("POST", "/api/account/totp/disable", { code });
+    },
     getSignup: async () => normalizeSignup(await must<unknown>("GET", "/api/admin/signup")),
     setSignupMode: async (mode: SignupMode) => normalizeSignup(await must<unknown>("PUT", "/api/admin/signup", { mode })),
     addSignupLogin: async (login: string) => normalizeSignupItem(await must<unknown>("POST", "/api/admin/signup/allowlist", { login: login })),

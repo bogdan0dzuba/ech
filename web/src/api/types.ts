@@ -58,12 +58,13 @@ export interface Me {
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
   /**
-   * Второй фактор админа (Issue #64): null у клиента; setup: приложение-аутентификатор не подключено (админка
-   * закрыта); verify: в этой сессии код еще не введен; ok: можно в админку. Решение всегда у сервера.
+   * Второй фактор админа (Issue #64, решение 93): null у клиента; off: приложение не подключено, вход без кода
+   * (второй фактор добровольный); verify: приложение подключено, в этой сессии код еще не введен; ok: код введен.
+   * Решение всегда у сервера.
    */
   admin_mfa?: AdminMfa | null;
 }
-export type AdminMfa = "setup" | "verify" | "ok";
+export type AdminMfa = "off" | "verify" | "ok";
 /** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
 export interface TotpState {
   enrolled: boolean;
@@ -1436,6 +1437,8 @@ export interface Api {
   totpVerify(code: string): Promise<TotpVerifyResult>;
   /** POST /api/account/totp/recovery: новый набор кодов восстановления (свежий код). */
   totpRecovery(): Promise<string[]>;
+  /** POST /api/account/totp/disable: отключить свое приложение, только верным кодом в этом запросе (решение 93). */
+  totpDisable(code: string): Promise<void>;
   /** GET /api/admin/signup. */
   getSignup(): Promise<SignupSettings>;
   /** PUT /api/admin/signup. */

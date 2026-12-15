@@ -1161,9 +1161,34 @@ class SitemapParserTests(unittest.TestCase):
         got, _ = self.run_find('<urlset><url><loc><![CDATA[http://site.test/x/blog]]></loc></url></urlset>')
         self.assertIsNone(got)
 
+    def test_rare_open_tag_forms_are_read_not_missed(self):
+        """Допустимый XML: пробелы и атрибуты в открывающем теге, длинный префикс. Раньше такие записи читала регулярка;
+        линейный разбор их терял и отвечал «блога нет» (приемка 7bfddd6, находка 1)."""
+        for tag in ('<loc >', '<loc\n>', '<loc\t>', '<loc xml:lang="ru">', '<' + 'a' * 60 + ':loc>', '<a.b-c_d:loc >'):
+            closing = '</loc>' if ':' not in tag else '</x:loc>'
+            got, seen = self.run_find('<urlset><url>%shttp://site.test/blog/p%s</url></urlset>' % (tag, closing))
+            self.assertEqual((got, seen), ('http://site.test/blog/', True), tag)
+
+    def test_long_address_is_read_up_to_the_limit(self):
+        encoded = 'http://site.test/blog/' + '%d0%b0' * 300  # кириллический адрес в процентной кодировке, длиннее 64 знаков
+        got, seen = self.run_find('<loc>%s</loc>' % encoded)
+        self.assertEqual((got, seen), ('http://site.test/blog/', True))
+
+    def test_unreadable_loc_is_no_data_not_no_blog(self):
+        """Запись, которую не удалось прочитать, не позволяет сказать «блога нет»: просмотрено все = False."""
+        too_long = 'http://site.test/' + 'a' * sp.MAX_LOC
+        cases = ['<loc ' + 'x' * sp.MAX_LOC_TAG, '<loc>' + ' ' * sp.MAX_LOC + 'http://site.test/blog/', '<loc>%s</loc>' % too_long,
+                 '<loc>http://site.test/page', '<loc><![CDATA[http://site.test/page']
+        for text in cases:
+            self.assertEqual(self.run_find('<urlset><url>%s' % text), (None, False), text[:40])
+        # прочитанные записи после непрочитанной все равно ищутся, а найденный блог важнее
+        got, seen = self.run_find('<loc>%s</loc><loc>http://site.test/blog/</loc>' % too_long)
+        self.assertEqual((got, seen), ('http://site.test/blog/', True))
+
     def test_closing_tags_and_foreign_text_are_not_values(self):
         for text in ('</loc>http://site.test/blog/', 'loc>http://site.test/blog/', '<xloc>http://site.test/blog/</xloc>',
-                     '<a b:loc>http://site.test/blog/</loc>', '<' + 'a' * 40 + ':loc>http://site.test/blog/</loc>'):
+                     '<a b:loc>http://site.test/blog/</loc>', '<' + 'a' * 70 + ':loc>http://site.test/blog/</loc>', '<locx>http://site.test/blog/</locx>',
+                     '<location>http://site.test/blog/</location>'):
             self.assertEqual(self.run_find(text), (None, True), text)
 
     def test_hostile_inputs_are_parsed_fast(self):

@@ -967,48 +967,71 @@ def find_blog_link(text, base, hosts):
     return None, not parser.overflow
 
 
-MAX_LOC = 4096  # символов от начала <loc> до конца значения: длиннее адреса и пробелы вокруг не разбираем
+MAX_LOC = 4096  # символов от конца открывающего тега <loc> до конца значения: длиннее адреса и пробелы вокруг не разбираем
+MAX_LOC_TAG = 256  # символов от «loc» до «>» открывающего тега (пробелы и атрибуты: <loc >, <loc xml:lang="ru">)
+MAX_LOC_PREFIX = 64  # символов префикса в <префикс:loc>
 
 
 def _loc_values(low):
     """Значения <loc> (и <префикс:loc>) из карты сайта в нижнем регистре. Линейный разбор через str.find без регулярных
     выражений: на враждебной карте (мегабайты пробелов, `<loc` без `>`) регулярка с вложенными квантификаторами держала бы
-    поток и GIL часами. Каждое значение читается не дальше MAX_LOC символов; закрывающие теги и мусор стоят O(1)."""
+    поток и GIL часами. Тег читается не дальше MAX_LOC_TAG, значение не дальше MAX_LOC символов; закрывающие теги и мусор
+    стоят O(1). None: открывающий тег найден, а значение прочитать не удалось (тег или значение длиннее предела, тег или
+    значение не закрыты): это не «пустой адрес», про такую запись ничего не известно."""
     pos = 0
     while True:
-        hit = low.find('loc>', pos)
+        hit = low.find('loc', pos)
         if hit < 0:
             return
-        pos = hit + 4
+        pos = hit + 3
+        after = low[pos:pos + 1]
+        if after != '>' and not after.isspace():
+            continue  # «location», «loc» в тексте и подобное
         before = low[hit - 1] if hit else ''
-        if before == ':':  # <префикс:loc>: префикс из букв, цифр, «_» и «-» не длиннее 32 знаков
+        if before == ':':  # <префикс:loc>: префикс из букв, цифр, «_», «-» и точки не длиннее MAX_LOC_PREFIX знаков
             j = hit - 2
-            while j >= 0 and hit - j <= 34 and (low[j].isalnum() or low[j] in '_-'):
+            while j >= 0 and hit - j <= MAX_LOC_PREFIX + 1 and (low[j].isalnum() or low[j] in '_-.'):
                 j -= 1
             if j < 0 or low[j] != '<' or hit - j < 3:
                 continue
         elif before != '<':
             continue  # закрывающий тег </loc> или текст
-        chunk = low[pos:pos + MAX_LOC].lstrip()
+        if after == '>':
+            start = pos + 1
+        else:
+            gt = low.find('>', pos, pos + MAX_LOC_TAG)
+            if gt < 0:
+                yield None
+                continue
+            start = gt + 1
+        chunk = low[start:start + MAX_LOC].lstrip()
         if chunk.startswith('<![cdata['):
             chunk = chunk[9:]
             end = chunk.find(']]>')
         else:
             end = chunk.find('<')
-        value = chunk[:end].split(None, 1) if end >= 0 else []  # длиннее предела или тег не закрыт: пустое значение
+        if end < 0:
+            yield None  # длиннее предела или значение не закрыто
+            continue
+        value = chunk[:end].split(None, 1)
         yield value[0] if value else ''  # каждый открывающий тег считается вызывающим: предел MAX_LINKS ограничивает и работу
 
 
 def find_blog_in_sitemap(text, base, hosts):
     """Раздел блога среди адресов страниц карты сайта (urlset): первый адрес с путем /blog/, /news/ и так далее.
-    -> (адрес или None, просмотрено ли все): адресов больше MAX_LINKS, непросмотренная часть не позволяет сказать «нет»."""
+    -> (адрес или None, просмотрено ли все): адресов больше MAX_LINKS или запись, которую не удалось прочитать,
+    не позволяют сказать «нет»."""
+    complete = True
     for count, value in enumerate(_loc_values(text.lower())):
         if count >= MAX_LINKS:
             return None, False
+        if value is None:
+            complete = False
+            continue
         found = _blog_url(value, base, hosts)
         if found:
             return found, True
-    return None, True
+    return None, complete
 
 
 def _wp_posts(fetcher, origin):

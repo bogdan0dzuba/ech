@@ -330,7 +330,6 @@ def _droppable(db: Session, user: AppUser) -> bool:
         select(Connection.status)
         .where(Connection.client_id == cid, Connection.provider == "google")
         .with_for_update()
-        .execution_options(populate_existing=True)
     ).all()
     if any(status != "revoked" for status in google):
         return False

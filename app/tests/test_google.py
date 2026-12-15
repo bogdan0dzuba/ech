@@ -730,7 +730,10 @@ def test_merge_waits_for_reconnect_and_keeps_client_with_working_google(genv, db
     Проверка слияния ждет эту строку (FOR UPDATE без фильтра по статусу), после фиксации видит active и клиента
     не удаляет: токены не стираются каскадом без отзыва у Google."""
     import threading
+    import time
     import uuid
+
+    from sqlalchemy import text
 
     from echo_api import auth_service as svc
     from echo_api.models import AppUser, Client, Membership
@@ -774,12 +777,21 @@ def test_merge_waits_for_reconnect_and_keeps_client_with_working_google(genv, db
 
     t1 = threading.Thread(target=reconnect)
     t1.start()
-    assert flushed.wait(10)
     t2 = threading.Thread(target=merge)
-    t2.start()
-    t2.join(1.5)
-    assert t2.is_alive()  # проверка ждет строку Google, а не читает устаревший revoked
-    go.set()
+    try:
+        assert flushed.wait(10)
+        t2.start()
+        waiting = False
+        for _ in range(100):  # ждем, пока база покажет ожидание блокировки (не по времени)
+            waiting = db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                                     "AND datname = current_database()")) > 0
+            db.rollback()
+            if waiting:
+                break
+            time.sleep(0.1)
+        assert waiting and t2.is_alive()  # проверка ждет строку Google, а не читает устаревший revoked
+    finally:
+        go.set()
     t1.join(10)
     t2.join(10)
     assert not t1.is_alive() and not t2.is_alive() and errors == []

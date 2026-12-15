@@ -77,7 +77,7 @@ IndexNow: участие Яндекса в протоколе на страни�
 | Токены Яндекса клиента (access, refresh) | таблица `connection` в PostgreSQL, зашифрованы ключом вне базы и репозитория (ARCHITECTURE.md, раздел «Данные») | после подключения аналитики уже вошедшим клиентом; реализация и отзыв не завершены |
 | Токен Яндекса самого Богдана (для echo-ai.tech) | так же в `connection`, клиент «Echo AI» | подключение аналитики владельцем после входа в кабинет |
 | Ключ IndexNow | не секрет: файл `{ключ}.txt` в корне сайта, значение в конфиге | генерируется скриптом |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (OAuth-приложение Echo AI в Google Cloud, проект `echo-ai-517121`) | GitHub Actions Secrets; на сервер в `secrets.env` попадут после #336 | созданы 14.12.2026 (Issue #337); без них подключение Google выключено (`google_available: false`) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (OAuth-приложение Echo AI в Google Cloud, проект `echo-ai-517121`) | GitHub Actions Secrets; на сервер в `secrets.env` попадут после #336 (PR #421) | созданы 14.12.2026 (Issue #337); без них подключение Google выключено (`google_available: false`) |
 | Токены Google клиента (access, refresh) | таблица `connection` (`provider = 'google'`), AES-256-GCM с привязкой к клиенту, провайдеру и полю | клиент подключает сам в кабинете, отключение отзывает доступ у Google (решение 94, docs/oauth-google.md) |
 | Сервисный аккаунт Google для собственных сайтов Echo AI (не для клиентов) | файл 600 на сервере, не в `connection`; место хранения решает #358 | Богдан создает в Google Cloud, выдает «Full user» в Search Console и «Просмотр» в GA4 только для наших ресурсов; к ресурсам клиентов не добавляется |
 

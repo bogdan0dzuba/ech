@@ -39,7 +39,7 @@ age-keygen -o "$T/other" 2>/dev/null
 # 3. копия базы echo: создаем базу echo (пустую и с данными) только если ее нет
 if [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo'")" ]]; then
   runuser -u postgres -- createdb echo
-  trap 'runuser -u postgres -- dropdb --if-exists echo; for d in echo_restored echo_rs1 echo_rs2 echo_rs3 echo_rs4 echo_rs6 echo_rs7 echo_rs8 echo_rs9 echo_rs10 echo_rs11; do runuser -u postgres -- dropdb --if-exists "$d" >/dev/null 2>&1 || true; done; cleanup_role; rm -rf "$T"' EXIT
+  trap 'runuser -u postgres -- dropdb --if-exists echo; for d in echo_restored echo_rs1 echo_rs2 echo_rs3 echo_rs4 echo_rs6 echo_rs7 echo_rs8 echo_rs9 echo_rs10 echo_rs11 echo_rs12; do runuser -u postgres -- dropdb --if-exists "$d" >/dev/null 2>&1 || true; done; cleanup_role; rm -rf "$T"' EXIT
   "$T/eb" run 2>/dev/null || fail "run на пустой базе"
   runuser -u postgres -- psql -X -q -d echo -c "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'x'||g FROM generate_series(1,100) g; CREATE SCHEMA finance; CREATE TABLE finance.fin_x(id int, amount bigint); INSERT INTO finance.fin_x VALUES (1,100),(2,200),(3,300);"
   "$T/eb" run 2>/dev/null || fail "run"
@@ -239,6 +239,18 @@ PY
   done
   ebf restore-set "$set3" "$T/key" echo_rs9 "$T/rsroot/9" >/dev/null || { cat "$T/err" >&2; fail "restore-set после возврата архива"; }
   runuser -u postgres -- dropdb echo_rs9; rm -rf "$T/rsroot/9"
+  # права из архива не берутся: каталог 0777 и файл с setuid после восстановления 0700 и без s-бита
+  python3 -I - "$T/perm.tar" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w", format=tarfile.GNU_FORMAT) as t:
+    d = tarfile.TarInfo("clients"); d.type = tarfile.DIRTYPE; d.mode = 0o777; t.addfile(d)
+    f = tarfile.TarInfo("clients/s.sh"); f.mode = 0o4777; f.size = 1; t.addfile(f, io.BytesIO(b"x"))
+PY
+  age -r "$rec" -o "$fl3" "$T/perm.tar"; reseal
+  ebf restore-set "$set3" "$T/key" echo_rs12 "$T/rsroot/12" >/dev/null || { cat "$T/err" >&2; fail "restore-set с правами в архиве"; }
+  [[ "$(stat -c %a "$T/rsroot/12")" == 700 && "$(stat -c %a "$T/rsroot/12/clients")" == 700 && "$(stat -c %a "$T/rsroot/12/clients/s.sh")" == 700 ]] \
+    || fail "права из архива перенесены: $(stat -c %a "$T/rsroot/12" "$T/rsroot/12/clients" "$T/rsroot/12/clients/s.sh" | tr '\n' ' ')"
+  runuser -u postgres -- dropdb echo_rs12; rm -rf "$T/rsroot/12"; back
   # файл ключа с двумя ключами (владельца и проверки): подходящий не отвергается
   age-keygen -o "$T/extra" 2>/dev/null; cat "$T/extra" "$T/key" > "$T/key2"
   ebf restore-set "$set3" "$T/key2" echo_rs10 "$T/rsroot/10" >/dev/null || { cat "$T/err" >&2; fail "ключ из двух identity отвергнут"; }

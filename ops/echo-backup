@@ -508,7 +508,8 @@ SQL
     [[ -f "$key" ]] || die "нет файла ключа"
     [[ "$fdir" == /* && ! -e "$fdir" && ! -L "$fdir" ]] || die "каталог для файлов должен быть новым и задан полным путем"
     tmp=$(mktemp -d "$DIR/.restore.XXXXXX"); ok=0; own_db=""
-    trap 'rm -rf -- "$tmp"; [[ $ok == 1 || -z "$made" ]] || rm -rf -- "$made"; [[ $ok == 1 || -z "$own_db" ]] || pg dropdb --if-exists --force "$own_db" >/dev/null 2>&1 || true' EXIT HUP TERM INT
+    trap 'rm -rf -- "$tmp"; [[ $ok == 1 || -z "$made" ]] || rm -rf -- "$made"; [[ $ok == 1 || -z "$own_db" ]] || pg dropdb --if-exists --force "$own_db" >/dev/null 2>&1 || true' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду (уборка в EXIT), а не продолжает ее после уборки
     fetch_set "$2" "$tmp" 0 0
     fits=0
     while IFS= read -r pub; do   # в файле может быть несколько ключей (владельца и проверки): подходит любой

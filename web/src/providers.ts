@@ -239,7 +239,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
 };
 
 /** Предупреждение для старых серверов имен Selectel. Дата из документации Selectel (исследование #498, 15.12.2026), мы ее не проверяли. */
-export const SELECTEL_LEGACY_WARNING = "По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.";
+export const SELECTEL_LEGACY_WARNING = "По документации Selectel старые серверы должны были прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.";
 /** Справка Selectel о переходе на новые серверы имен: единственная ссылка при legacy. */
 export const SELECTEL_LEGACY_HELP: HelpLink = { title: "Справка Selectel: серверы имен и переход", url: "https://docs.selectel.ru/dns-hosting/about-dns/" };
 

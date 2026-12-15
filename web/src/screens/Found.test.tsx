@@ -88,7 +88,7 @@ describe("Found: строки и статусы словами", () => {
   it("Selectel legacy: не «Найдено», предупреждение в строке, кнопки и шагов нет", () => {
     render(<Found probe={probe({ domain: domain("selectel", { legacy: true }) })} />);
     const r = rowOf("Домен");
-    expect(within(r).getByRole("note").textContent).toBe("По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(within(r).getByRole("note").textContent).toBe("По документации Selectel старые серверы должны были прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
     expect(within(r).queryByText("Найдено")).toBeNull();
     expect(within(r).getByText("Не удалось проверить")).toBeTruthy();
     expect(within(r).queryByText(/там добавляется запись/)).toBeNull();
@@ -403,7 +403,7 @@ describe("BlogCard: инструкция под провайдера вмест�
   });
   it("Selectel legacy: предупреждение вместо шагов", async () => {
     await open(probe({ domain: domain("selectel", { legacy: true }) }));
-    expect(await screen.findByText(/По документации Selectel старые серверы должны прекратить работу с 01\.12\.2026/)).toBeTruthy();
+    expect(await screen.findByText(/По документации Selectel старые серверы должны были прекратить работу с 01\.12\.2026/)).toBeTruthy();
     expect(screen.queryByText(/Доменные зоны/)).toBeNull();
   });
   it("Timeweb: выбор хостинг или облако", async () => {

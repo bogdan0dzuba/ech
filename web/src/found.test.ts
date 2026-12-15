@@ -101,7 +101,7 @@ describe("Строка «Домен»", () => {
     const r = row(probe({ domain: domain("selectel", "example.ru", { legacy: true }) }), "domain");
     expect(r.status).toBe("unknown");
     expect(r.label).not.toBe(LABEL.found);
-    expect(r.warning).toBe("По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(r.warning).toBe("По документации Selectel старые серверы должны были прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
     expect(r.text).not.toContain("добавляется запись");
     expect(r.text).toContain("старые серверы");
   });

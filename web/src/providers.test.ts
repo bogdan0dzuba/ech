@@ -70,7 +70,7 @@ describe("Таблица провайдеров домена (#498)", () => {
     expect(PROVIDERS.selectel.variants[0].steps.join(" ")).toContain("«Доменные зоны»");
     expect(PROVIDERS.selectel.cautions.join(" ")).toContain("текстовой записи");
     expect(PROVIDERS.selectel.cautions.join(" ")).toContain("не заменяйте");
-    expect(SELECTEL_LEGACY_WARNING).toBe("По документации Selectel старые серверы должны прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
+    expect(SELECTEL_LEGACY_WARNING).toBe("По документации Selectel старые серверы должны были прекратить работу с 01.12.2026, проверьте, у кого сейчас домен.");
     expect(ALLOWED.has(SELECTEL_LEGACY_HELP.url)).toBe(true);
   });
 

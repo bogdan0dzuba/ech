@@ -22,7 +22,7 @@ _slots = threading.BoundedSemaphore(PROBE_CONCURRENCY)
 ENGINES = ("wordpress", "tilda", "bitrix", "unknown")
 MAX_COUNTERS = 5
 _DIGITS = re.compile(r"^[0-9]{5,10}$")
-_GA4_ID = re.compile(r"^G-[A-Z0-9]{4,20}$")
+_GA4_ID = re.compile(r"^G-[A-Z0-9]{4,20}\Z")
 
 Prober = Callable[[str], dict]
 
@@ -100,7 +100,9 @@ def _verification_view(found):
     """Метатеги подтверждения прав на главной: {google, yandex} или None (нет данных)."""
     if not isinstance(found, dict):
         return None
-    return {"google": found.get("google") is True, "yandex": found.get("yandex") is True}
+    # True: метатег есть; False: нет; None: нет данных (страница прочитана не полностью)
+    return {key: (True if found.get(key) is True else None if found.get(key) is None else False)
+            for key in ("google", "yandex")}
 
 
 class Claim:

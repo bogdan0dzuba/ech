@@ -528,9 +528,13 @@ def find_verification(meta, truncated=False):
     не сохраняем (он публичный, но нам не нужен). Метатег не доказывает, что права подтверждены у этого аккаунта.
     Страница прочитана не полностью: None (нет данных), отсутствие тега не утверждаем."""
     names = {name for name, _ in meta.metas}
-    if truncated and not names & {'google-site-verification', 'yandex-verification'}:
-        return None
-    return {'google': 'google-site-verification' in names, 'yandex': 'yandex-verification' in names}
+    found = {'google': 'google-site-verification' in names, 'yandex': 'yandex-verification' in names}
+    if truncated:
+        # ненайденный тег на обрезанной странице: нет данных (None), а не «нет»
+        found = {key: (True if value else None) for key, value in found.items()}
+        if not any(found.values()):
+            return None
+    return found
 
 
 def _is_noindex(value):

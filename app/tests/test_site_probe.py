@@ -226,6 +226,10 @@ class GoogleTests(ProbeCase):
         self.home(html('<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
         self.assertIsNone(self.run_probe()['verification'])
 
+    def test_truncated_page_missing_tag_is_unknown(self):
+        self.home(html('<meta name="google-site-verification" content="abc"><p>x</p>' + '<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
+        self.assertEqual(self.run_probe()['verification'], {'google': True, 'yandex': None})
+
     def test_verification_meta_presence_only(self):
         self.home(html('<meta name="google-site-verification" content="abcDEF123">'))
         result = self.run_probe()

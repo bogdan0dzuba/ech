@@ -943,3 +943,56 @@ def test_current_account_with_audit_report_survives_merge_with_empty_duplicate(w
     assert r.status_code == 200, r.text
     assert count(db, Client) == 1 and db.scalar(select(Client.id)) == mine
     assert db.scalar(select(AuditReport.client_id)) == mine
+
+
+def test_agency_yandex_id_connects_data_to_other_account_without_link_or_merge(web, box, db, gw, monkeypatch):
+    """Issue #479: один Яндекс ID (агентство, владелец) служит входом в свой аккаунт и источником данных у другого
+    клиента. Подключение Метрики и Вебмастера идет отдельным потоком данных (решение 50), а не привязкой входа:
+    ни слияния, ни смены входа, у каждого клиента своя строка подключения с тем же provider_uid."""
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    boss = TestClient(app, follow_redirects=False)
+    sign_in(boss)  # владелец: вход Яндекс ID 1001, super_admin, токены аналитики сохранены в его клиент
+    boss_conn = db.scalar(select(Connection))
+    assert boss_conn is not None and boss_conn.provider_uid == "1001"
+    boss_token = boss_conn.access_token_enc
+    # Лида: отдельный аккаунт по почте, с данными (слить с аккаунтом владельца нельзя: бриф и роль super_admin)
+    email_login(web, box)
+    lida = db.scalar(select(AppUser).where(AppUser.email == "anna@mail.ru"))
+    lida_client = db.scalar(select(Membership.client_id).where(Membership.user_id == lida.id))
+    db.add(Brief(client_id=lida_client, data={"company": "Лида"}))
+    db.commit()
+    r = web.post("/api/connections/yandex/start", headers=H)
+    assert r.status_code == 200, r.text
+    r = web.get("/auth/yandex/callback", params={"code": "c-agency", "state": state_of(r.json()["url"])})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connected": ["1"]}
+    assert "echo_session" not in r.headers.get("set-cookie", "")  # вход Лиды не меняется
+    assert count(db, AppUser) == 2
+    db.expire_all()
+    lida = db.get(AppUser, lida.id)
+    assert lida.yandex_uid is None and lida.email == "anna@mail.ru"
+    rows = {c.client_id: c for c in db.scalars(select(Connection))}
+    assert set(rows) == {boss_conn.client_id, lida_client}
+    assert rows[lida_client].provider_uid == "1001" and rows[lida_client].status == "active"
+    assert rows[boss_conn.client_id].access_token_enc == boss_token  # подключение владельца не переписано
+    assert web.get("/api/me").json()["user"]["id"] == str(lida.id)
+    # вход владельца, который пишет токены (лечит свое needs_action), пишет только в его клиента, Лиду не трогает
+    lida_token = rows[lida_client].access_token_enc
+    db.execute(update(Connection).where(Connection.id == boss_conn.id).values(status="needs_action"))
+    db.commit()
+    sign_in(boss, code="code-2")
+    db.expire_all()
+    assert db.get(Connection, boss_conn.id).status == "active"
+    assert db.get(Connection, boss_conn.id).access_token_enc != boss_token  # шифртекст новый (случайный nonce)
+    assert db.get(Connection, rows[lida_client].id).access_token_enc == lida_token
+    assert count(db, AppUser) == 2
+    # «Привязать Яндекс ID» тем же ID в аккаунте Лиды по-прежнему отказ без изменений: для данных она не нужна
+    r = link_yandex(web)
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"link_error": ["merge_needs_support"]}
+    assert count(db, AppUser) == 2
+    # отключение у Лиды гасит только ее строку
+    assert web.delete("/api/connections/yandex", headers=H).status_code == 204
+    db.expire_all()
+    lida_row = db.get(Connection, rows[lida_client].id)
+    assert lida_row.status == "revoked" and lida_row.access_token_enc is None
+    assert db.get(Connection, boss_conn.id).status == "active"
+    assert boss.get("/api/me").json()["user"]["yandex_login"] == "ivan"

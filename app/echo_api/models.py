@@ -656,6 +656,12 @@ class Publication(Base):
     last_reason: Mapped[str] = mapped_column(String(300), default="")
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    # событие оповещения (Issue #322, A-INT-01, решение 95): попытка, из-за которой оно возникло, когда возникло
+    # (по часам публикатора) и сколько отправок не подтвердил Telegram; возраст до подтверждения = подтверждение минус
+    # alert_since. Действительны, пока alert_pending; при новом событии (alert_pending был false) пишутся заново
+    alert_attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    alert_since: Mapped[datetime | None] = _ts(nullable=True)
+    alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

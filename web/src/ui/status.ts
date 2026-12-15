@@ -18,4 +18,17 @@ export const ARTICLE_STATUS: Record<ArticleStatus, { label: string; tone?: Tone 
   revision_requested: { label: "Отправлена на правки", tone: "accent" },
   rejected: { label: "Отклонена" },
   failed: { label: "Не удалось опубликовать", tone: "crit" },
+  withdrawn: { label: "Снята, ждет нового импорта", tone: "warn" },
 };
+
+/**
+ * Честная подпись даты статьи (A-UI-01, Issue 379): «Выйдет» только для утвержденной
+ * и запланированной статьи; для остальных дата плановая, у отклоненной даты нет.
+ * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
+ */
+export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string): string | null {
+  if (!publishAt || status === "rejected") return null;
+  if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
+  if (status === "approved" || status === "scheduled") return `Выйдет: ${fmt(publishAt)}`;
+  return `План: ${fmt(publishAt)}`;
+}

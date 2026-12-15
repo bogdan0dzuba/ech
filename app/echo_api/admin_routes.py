@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, ai_keys, crypto
+from echo_api import access, ai_keys, crypto, mfa
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
@@ -52,13 +52,20 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     user, sess, touched = found
     if user.platform_role not in ADMIN_ROLES:
         raise HTTPException(403, "admin_only")
+    # второй фактор (Issue #64, ADMIN.md правило 5): без подключенного приложения TOTP роль не активна,
+    # в каждой сессии сначала код. 403 totp_setup_required или totp_required
+    mfa.check_session(db, user, sess)
     if touched:
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Admin(user, sess)
 
 
 def fresh_until(sess):
-    until = svc._aware(sess.created_at) + FRESH_LOGIN
+    """Конец окна опасных действий. У админа отсчет от последнего ввода кода TOTP в этой сессии (Issue #64): в
+    админку без кода не попасть (check_session), поэтому для маршрутов админки mfa_at всегда задан. Без кода (клиент)
+    от входа, как раньше. Для людей с подключенным приложением вне админки: mfa.fresh_until."""
+    base = sess.mfa_at if sess.mfa_at is not None else sess.created_at
+    until = svc._aware(base) + FRESH_LOGIN
     return until if until > now() else None
 
 
@@ -89,7 +96,8 @@ require_ai_keys = require_section("ai_keys")
 
 
 def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
-    """Повторный вход вместо пароля (вход через Яндекс ID, решение 29): изменения только со свежей сессией."""
+    """Повторный ввод кода TOTP вместо пароля (пароля нет, решения 29 и 50; Issue #64): изменения только в первые
+    10 минут после ввода кода в этой сессии."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin

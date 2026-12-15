@@ -1,8 +1,8 @@
 // Логика экрана «Команда»: тексты ошибок и подписи. Без React, без обращений к сети.
 import { ApiRequestError, type AdminInviteMailStatus, type SignupMode } from "../api/types";
 
-export const TEAM_REAUTH_TEXT = "Чтобы менять, войдите заново.";
-export const TEAM_REAUTH_HINT = "Для безопасности изменения доступны 10 минут после входа. После входа вернитесь в этот раздел.";
+export const TEAM_REAUTH_TEXT = "Чтобы менять, подтвердите вход кодом из приложения.";
+export const TEAM_REAUTH_HINT = "Для безопасности изменения доступны 10 минут после ввода кода.";
 
 export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или e-mail.";
 
@@ -84,6 +84,8 @@ export function teamErrorText(e: unknown): string {
         return "Суперадмин не открыл вам этот раздел.";
       case "unknown_section":
         return "Такого раздела нет. Обновите страницу.";
+      case "totp_not_enrolled":
+        return "У этого админа приложение для кодов уже не подключено. Обновите список.";
       case "reauth_required":
         return TEAM_REAUTH_TEXT;
       case "not_found":

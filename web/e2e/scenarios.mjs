@@ -137,14 +137,15 @@ export const scenarios = {
     check(await page.getByRole("radio", { name: /^ventprom\.example/ }).isChecked(), "подтвержденный сайт выбран заранее");
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("heading", { name: "Доступ к сайту для публикации" }).waitFor();
-    check(await page.getByText("Пароли сюда не вводятся").isVisible(), "про пароли сказано");
+    check(await page.getByText(/отдельный пароль приложения, он хранится у нас в зашифрованном виде/).isVisible(), "про пароль приложения сказано");
+    check(await page.getByRole("button", { name: "Проверить и сохранить" }).isVisible(), "форма доступа WordPress на шаге");
     check(await page.getByText(/Движок вашего сайта:/).isVisible(), "движок виден на шаге доступа");
     await page.getByRole("link", { name: /Инструкция для WordPress/ }).click();
     await page.getByRole("heading", { name: /Доступ к сайту на WordPress/ }).waitFor();
     await page.getByText(/подставлено: ventprom\.example/).waitFor();
     check(true, "в инструкцию подставлен домен клиента");
     check(await page.getByText("https://ventprom.example/wp-json/").isVisible(), "в инструкции адрес проверки с доменом клиента");
-    check(await page.getByText(/Проверено по справке: 08\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
+    check(await page.getByText(/Проверено по справке: 14\.12\.2026/).isVisible(), "у инструкции видна дата проверки");
     check(await page.getByText(/не на живом интерфейсе/).isVisible(), "пометка про живой интерфейс");
     await noOverflow("инструкция");
     await noYo("инструкция");
@@ -398,19 +399,50 @@ export const scenarios = {
     check(true, "ключ удален после подтверждения");
   },
 
+  async adminFinance({ page, check, go, noOverflow, noYo, shot }) {
+    // Финансы (Issue #69): обзор, ДДС, операции и разметка. Нет данных показывается словами, а не нулем.
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/finance");
+    await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
+    await page.getByText("Расчетный счет (демо)").first().waitFor();
+    const tabs = page.getByRole("navigation", { name: "Финансы" });
+    check((await tabs.getByRole("link").count()) === 8, "у «Финансов» восемь вкладок");
+    await noOverflow("обзор финансов");
+    await noYo("обзор финансов");
+    await shot("30-admin-finance");
+    await tabs.getByRole("link", { name: "ДДС" }).click();
+    await page.getByText("Остаток на начало").first().waitFor();
+    check(await page.getByText(/в итоги не входят/).first().isVisible(), "переводы между счетами вынесены из итогов");
+    check(await page.getByText(/Данные неполные/).first().isVisible(), "неполные выписки видны");
+    await noOverflow("ДДС");
+    await noYo("ДДС");
+    await shot("31-admin-finance-dds");
+    await tabs.getByRole("link", { name: "Операции" }).click();
+    await page.getByText("Сервис ИИ (демо)").waitFor();
+    await page.getByRole("checkbox", { name: "Выбрать операцию 02.12.2026" }).check();
+    await page.getByLabel("Статья", { exact: true }).last().selectOption({ label: "Подписки и сервисы ИИ" });
+    await page.getByRole("button", { name: "Применить" }).click();
+    await page.getByText("Изменено операций: 1.").waitFor();
+    check(true, "разметка операции применена");
+    await noOverflow("операции");
+    await noYo("операции");
+    await shot("32-admin-finance-operations");
+  },
   async adminReauth({ page, check, go, start, noYo, shot }) {
-    // Изменения без свежего входа: плашка и кнопка входа через обычный вход кабинета
+    // Изменения без свежего кода: плашка с полем кода из приложения (Issue #64), нового входа не нужно
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/ai-keys");
-    await page.getByText("Для изменения ключей войдите заново.").first().waitFor();
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
-    await noYo("повторный вход");
+    await page.getByText("Для изменения ключей подтвердите вход кодом из приложения.").first().waitFor();
+    check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
+    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "кнопки нового входа нет");
+    await noYo("повторный ввод кода");
     await shot("22-admin-reauth");
-    await page.getByRole("button", { name: "Войти заново" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    await go("/admin/ai-keys");
+    await page.getByLabel("Код из приложения").fill("123 456");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByText("Для изменения ключей подтвердите вход кодом из приложения.").first().waitFor({ state: "detached" });
     await page.getByText("…a1b2").waitFor();
-    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+    check((await page.getByLabel("Код из приложения").count()) === 0, "после кода плашки нет");
   },
 
   async adminTeam({ page, check, go, noOverflow, noYo, shot }) {
@@ -494,26 +526,27 @@ export const scenarios = {
   },
 
   async adminTeamReauth({ page, check, go, start, noYo, shot }) {
-    // Без свежего входа: плашка, а изменения дают reauth_required
+    // Без свежего кода: плашка с полем кода, а изменения дают reauth_required
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/team");
-    await page.getByText("Чтобы менять, войдите заново.").first().waitFor();
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "есть кнопка входа");
-    await noYo("повторный вход в команде");
+    await page.getByText("Чтобы менять, подтвердите вход кодом из приложения.").first().waitFor();
+    check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
+    await noYo("повторный ввод кода в команде");
     await shot("26-admin-team-reauth");
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа плашка остается");
+    check(await page.getByLabel("Код из приложения").isVisible(), "после отказа плашка остается");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
     await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
     await page.waitForTimeout(400);
-    check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего входа раздел не включился");
-    check(await page.getByRole("button", { name: "Войти заново" }).isVisible(), "после отказа в доступах плашка остается");
-    await page.getByRole("button", { name: "Войти заново" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    await go("/admin/team");
-    await page.getByText("anna.sidorova").waitFor();
-    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+    check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего кода раздел не включился");
+    check(await page.getByLabel("Код из приложения").isVisible(), "после отказа в доступах плашка остается");
+    await page.getByLabel("Код из приложения").fill("123456");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByLabel("Код из приложения").waitFor({ state: "detached" });
+    await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
+    await page.waitForTimeout(400);
+    check(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked(), "после кода раздел включается");
   },
 
   async adminStaff({ page, check, go, noOverflow, noYo, shot }) {
@@ -621,7 +654,7 @@ export const scenarios = {
     check(await page.getByText("Это не похоже на ключ отчета").isVisible(), "мусор вместо ключа не уходит на сервер");
     await field.fill("A".repeat(43));
     await page.getByRole("button", { name: "Привязать отчет" }).click();
-    await page.getByText(/Такого отчета нет/).waitFor();
+    await page.getByText(/Отчет не найден или ссылка устарела/).waitFor();
     check(true, "чужой или неизвестный ключ: одно сообщение");
     await field.fill(`https://app.echo-ai.tech/login#audit=${KEY}`);
     await page.getByRole("button", { name: "Привязать отчет" }).click();
@@ -695,7 +728,8 @@ export const scenarios = {
     check(bg === "rgb(233, 236, 243)", `админский блок нейтрально-серый #e9ecf3, а сейчас ${bg}`);
     await group.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
-    check(await page.getByText("Нет данных").first().isVisible(), "раздел честно пишет «нет данных»");
+    await page.getByRole("link", { name: /^Разметить: \d+$/ }).waitFor(); // обзор финансов вместо заглушки (Issue #69)
+    check(await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().isVisible(), "остаток показан с датой, на которую он известен");
     await noOverflow("админка");
     await noYo("админка");
     await shot("14-admin");
@@ -817,14 +851,14 @@ export const scenarios = {
   async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");
-    await page.getByText("Для изменения токена войдите заново.").first().waitFor();
-    await noYo("повторный вход для бота");
+    await page.getByText("Для изменения токена подтвердите вход кодом из приложения.").first().waitFor();
+    await noYo("повторный ввод кода для бота");
     await shot("36-admin-telegram-bot-reauth");
-    await page.getByRole("button", { name: "Войти заново" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    await go("/admin/telegram-bot");
+    await page.getByLabel("Код из приложения").fill("123456");
+    await page.getByRole("button", { name: "Подтвердить" }).click();
+    await page.getByText("Для изменения токена подтвердите вход кодом из приложения.").first().waitFor({ state: "detached" });
     await page.getByText("Бот работает").waitFor();
-    check((await page.getByRole("button", { name: "Войти заново" }).count()) === 0, "после входа плашки нет");
+    check((await page.getByLabel("Код из приложения").count()) === 0, "после кода плашки нет");
   },
 
   async adminNotifyBotStaff({ page, check, go, noOverflow, noYo, shot }) {
@@ -879,6 +913,26 @@ export const scenarios = {
     await noOverflow("здоровье без сайта");
     await noYo("здоровье без сайта");
     await shot("39-site-health-empty");
+  },
+  async siteHealthRevoked({ page, check, go, noOverflow, noYo, start }) {
+    // замечание приемки PR 276: после отзыва доступа Вебмастер и Метрика не показывают числа, скорость от Яндекса не зависит
+    await start("connected", "/settings");
+    await page.getByRole("button", { name: "Отозвать доступ" }).click();
+    await page.getByRole("button", { name: "Да, отозвать" }).click();
+    await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
+    await go("/health");
+    await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();
+    for (const name of ["Подключение Яндекса", "Права на сайт в Вебмастере", "Индексация статей", "Показы и клики в Яндексе", "Цели и визиты"]) {
+      const card = page.getByRole("article", { name });
+      await card.waitFor();
+      check(await card.getByText("Яндекс не подключен").first().isVisible(), `${name}: статус «Яндекс не подключен»`);
+      check((await card.getByText(/1[\s\u00a0]200|480/).count()) === 0, `${name}: чисел нет`);
+      check(await card.getByRole("link", { name: /Интеграции/ }).first().isVisible(), `${name}: ссылка на интеграции`);
+    }
+    const speed = page.getByRole("article", { name: "Скорость главной страницы" });
+    check((await speed.getByText("Яндекс не подключен").count()) === 0, "скорость от Яндекса не зависит");
+    await noOverflow("здоровье, доступ отозван");
+    await noYo("здоровье, доступ отозван");
   },
   async siteHealthExpired({ page, check, noYo, start }) {
     await start("expired", "/health");

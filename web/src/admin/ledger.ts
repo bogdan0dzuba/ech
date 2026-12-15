@@ -1,0 +1,249 @@
+// Логика экранов «Финансы» (Issue #69): периоды ДДС, тексты покрытия и остатков, ошибки, разбор фильтров адреса.
+// Без React и сети. Считает и решает сервер: здесь только подписи. Нет данных = «нет данных», не ноль.
+import { ApiRequestError, type FinBalance, type FinCategory, type FinCategoryDirection, type FinCoverage, type LedgerFilters } from "../api/types";
+import { aiKeyErrorText } from "./aiKeys";
+import { REAUTH_TEXT } from "./totp";
+import { fmtDay, fmtMoney } from "./payments";
+
+export const SECTION_LABEL = { operating: "Операционная деятельность", investing: "Инвестиционная деятельность", financing: "Финансовая деятельность" } as const;
+export const DIRECTION_LABEL: Record<FinCategoryDirection, string> = { in: "Поступление", out: "Выплата", transfer: "Перевод между счетами" };
+export const KIND_LABEL = { bank: "Банк", cash: "Касса", payment_system: "Платежная система" } as const;
+export const STATUS_LABEL = { new: "Не разнесена", categorized: "Разнесена", confirmed: "Подтверждена" } as const;
+export const MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const MONTH_NAMES = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
+
+export type PeriodKind = "month" | "quarter" | "year";
+
+/** Ключ периода для сервера: 2026-12, 2026-Q4, 2026. */
+export function periodKey(kind: PeriodKind, year: number, n: number): string {
+  if (kind === "year") return String(year);
+  if (kind === "quarter") return `${year}-Q${n}`;
+  return `${year}-${String(n).padStart(2, "0")}`;
+}
+
+export function parsePeriodKey(key: string): { kind: PeriodKind; year: number; n: number } | null {
+  let m = /^(\d{4})-(\d{2})$/.exec(key);
+  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return { kind: "month", year: Number(m[1]), n: Number(m[2]) };
+  m = /^(\d{4})-Q([1-4])$/.exec(key);
+  if (m) return { kind: "quarter", year: Number(m[1]), n: Number(m[2]) };
+  m = /^(\d{4})$/.exec(key);
+  if (m) return { kind: "year", year: Number(m[1]), n: 1 };
+  return null;
+}
+
+/** Соседний период: shift -1 назад, +1 вперед. */
+export function shiftPeriod(key: string, shift: number): string {
+  const p = parsePeriodKey(key);
+  if (!p) return key;
+  if (p.kind === "year") return String(p.year + shift);
+  const per = p.kind === "month" ? 12 : 4;
+  const idx = p.year * per + (p.n - 1) + shift;
+  return periodKey(p.kind, Math.floor(idx / per), (idx % per) + 1);
+}
+
+export function periodTitle(key: string): string {
+  const p = parsePeriodKey(key);
+  if (!p) return key;
+  if (p.kind === "year") return `${p.year} год`;
+  if (p.kind === "quarter") return `${p.n} квартал ${p.year}`;
+  return `${MONTH_NAMES[p.n - 1]} ${p.year}`;
+}
+
+/** Ключ текущего периода по дате «сегодня» с сервера (ГГГГ-ММ-ДД). */
+export function currentKey(kind: PeriodKind, today: string): string {
+  const y = Number(today.slice(0, 4));
+  const m = Number(today.slice(5, 7));
+  return periodKey(kind, y, kind === "quarter" ? Math.floor((m - 1) / 3) + 1 : m);
+}
+
+const span = ([a, b]: [string, string]) => (a === b ? fmtDay(a) : `${fmtDay(a)} – ${fmtDay(b)}`);
+
+/** Покрытие счета выписками за период: подпись и тон. */
+export function coverageText(c: FinCoverage): { label: string; tone?: "ok" | "warn" | "crit" } {
+  switch (c.state) {
+    case "full":
+      return { label: `Выписки есть по ${fmtDay(c.until)}`, tone: "ok" };
+    case "future":
+      return { label: "Период еще не начался" };
+    case "none":
+      return { label: "Нет выписки за период", tone: "crit" };
+    default: {
+      const parts = [];
+      if (c.gaps.length) parts.push(`нет выписки: ${c.gaps.map(span).join(", ")}`);
+      if (c.error_ranges.length) parts.push(`в выписке есть непринятые строки: ${c.error_ranges.map(span).join(", ")}`);
+      return { label: `Неполные данные (${parts.join("; ")})`, tone: "warn" };
+    }
+  }
+}
+
+/** Остаток: сумма или причина, почему его нет. Ноль не подставляется. */
+export function balanceText(b: FinBalance, currency: string): string {
+  if (b.amount_minor !== null) return fmtMoney(b.amount_minor, currency);
+  switch (b.reason) {
+    case "no_opening":
+      return "нет данных: не задан начальный остаток";
+    case "before_opening":
+      return "нет данных: раньше даты начального остатка";
+    case "no_statement":
+      return "нет данных: не хватает выписок";
+    case "future":
+      return "нет данных: дата в будущем";
+    default:
+      return "нет данных";
+  }
+}
+
+export const moneyOrNoData = (v: number | null, currency: string) => (v === null ? "нет данных" : fmtMoney(v, currency));
+
+/** Доля неразмеченного в процентах с одним знаком; без приходов: null (не 0 %). */
+export function share(part: number, total: number): string | null {
+  if (total <= 0) return null;
+  const tenth = Math.round((part * 1000) / total);
+  return `${Math.floor(tenth / 10)},${tenth % 10} %`;
+}
+
+/** Нарастающий итог по месяцам. */
+export function cumulative(months: number[]): number[] {
+  let s = 0;
+  return months.map((m) => (s += m));
+}
+
+/** Какие статьи можно поставить выбранным операциям: активные и подходящие по направлению (перевод подходит всем). */
+export function assignable(categories: FinCategory[], directions: Set<"in" | "out">): FinCategory[] {
+  return categories.filter((c) => c.is_active && (c.direction === "transfer" || (directions.size > 0 && [...directions].every((d) => d === c.direction))));
+}
+
+export const FILTER_KEYS: (keyof LedgerFilters)[] = ["account_id", "date_from", "date_to", "category_id", "client_id", "status", "direction", "import_id", "q"];
+
+export function filtersFrom(search: URLSearchParams): LedgerFilters {
+  const f: LedgerFilters = {};
+  for (const k of FILTER_KEYS) {
+    const v = search.get(k);
+    if (v) f[k] = v;
+  }
+  return f;
+}
+
+export function filtersTo(f: LedgerFilters): URLSearchParams {
+  const q = new URLSearchParams();
+  for (const k of FILTER_KEYS) if (f[k]) q.set(k, f[k] as string);
+  return q;
+}
+
+/** Ссылка на операции, из которых получена цифра отчета. */
+export function ledgerLink(f: LedgerFilters): string {
+  const q = filtersTo(f).toString();
+  return `/admin/finance/transactions${q ? `?${q}` : ""}`;
+}
+
+/** Сумма в рублях со знаком для начального остатка: «-1 500,50» допустим. null: неверный ввод (не округляем). */
+export function parseSignedRubles(text: string): number | null {
+  const t = text.replace(/[\s  ]/g, "").replace(",", ".");
+  const m = /^(-?)(\d{1,13})(?:\.(\d{1,2}))?$/.exec(t);
+  if (!m) return null;
+  const minor = Number(m[2]) * 100 + Number((m[3] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(minor)) return null;
+  return m[1] ? -minor : minor;
+}
+
+const ROW_ERRORS: Record<string, string> = {
+  amount: "сумма",
+  direction: "направление",
+  currency: "валюта",
+  inn: "ИНН",
+  date: "дата",
+  columns: "число колонок",
+  text: "недопустимые символы",
+};
+export const rowErrorText = (code: string) => ROW_ERRORS[code] ?? code;
+
+export function ledgerErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    switch (e.code) {
+      case "reauth_required":
+        return REAUTH_TEXT;
+      case "section_closed":
+        return "Раздел «ДДС и финансы» вам не открыт. Его открывает суперадмин в «Команде».";
+      case "category_direction":
+        return "Статья не подходит по направлению: приходу нужна статья поступления, расходу статья выплаты (перевод между счетами подходит всем).";
+      case "category_inactive":
+        return "Статья выключена. Включите ее в «Настройках» или выберите другую.";
+      case "transaction_linked":
+        return "Операция связана с оплатой клиента. Чтобы сменить клиента, сначала аннулируйте оплату в «Оплатах клиентов».";
+      case "transaction_deleted":
+        return "Среди выбранных есть удаленная операция (импорт отменен). Обновите список.";
+      case "transaction_not_found":
+        return "Операция не найдена. Обновите список.";
+      case "category_not_found":
+        return "Статья не найдена. Обновите страницу.";
+      case "client_not_found":
+        return "Клиент не найден. Обновите страницу.";
+      case "nothing_to_change":
+        return "Выберите, что изменить.";
+      case "invalid_note":
+        return "В заметке есть недопустимые символы.";
+      case "name_taken":
+        return "Статья с таким названием уже есть.";
+      case "invalid_name":
+      case "bad_name":
+        return "Название: от 1 до 200 символов в одну строку.";
+      case "category_in_use":
+        return "У статьи есть операции: направление менять нельзя. Создайте новую статью.";
+      case "categories_exist":
+        return "Статьи уже есть: стартовый набор добавляется только в пустой список.";
+      case "bad_balance":
+        return "Начальный остаток указан неверно.";
+      case "bad_date":
+        return "Дата указана неверно (не раньше 2020 года).";
+      case "bad_currency":
+        return "Валюта: код из трех латинских заглавных букв, например RUB.";
+      case "bad_period":
+        return "Период указан неверно.";
+      case "period_in_future":
+        return "Период выписки заканчивается в будущем.";
+      case "period_excludes_rows":
+        return "В файле есть операции вне указанного периода выписки.";
+      case "period_required":
+        return "В файле нет операций: укажите период выписки, тогда отчет покажет, что движения не было.";
+      case "needs_profile":
+        return "Формат файла не наш шаблон. Скачайте шаблон CSV и перенесите в него операции; формат банка добавим отдельно.";
+      case "duplicate_file":
+        return "Этот файл уже загружен.";
+      case "too_large":
+        return "Файл больше 10 МБ.";
+      case "too_many_rows":
+        return "Слишком много строк. Сузьте фильтр или разбейте файл.";
+      case "empty":
+        return "Файл пустой.";
+      case "bad_encoding":
+        return "Файл не в кодировке UTF-8.";
+      case "not_parsed":
+        return "Импорт уже подтвержден или отменен. Обновите страницу.";
+      case "already_rejected":
+        return "Импорт уже отменен.";
+      case "later_import_overlaps":
+        return "Другой импорт этого счета пропустил строки как повторы этого: отмените сначала его.";
+      case "file_missing":
+      case "file_changed":
+        return "Файл импорта на сервере недоступен. Отмените импорт и загрузите файл заново.";
+      case "bad_filter":
+        return "Фильтр указан неверно.";
+      case "not_found":
+        return "Запись не найдена. Обновите страницу.";
+    }
+  }
+  return aiKeyErrorText(e);
+}
+
+/** Сохранить файл из ответа (выгрузка, шаблон). */
+export function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

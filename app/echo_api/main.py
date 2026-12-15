@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
     admin_audit_routes,
+    admin_baseline_routes,
     admin_leads_routes,
     admin_routes,
     api_routes,
@@ -16,19 +17,25 @@ from echo_api import (
     audit_cabinet_routes,
     audit_routes,
     auth_routes,
+    blog_routes,
     clients_routes,
     crypto,
+    deletion_routes,
     email_routes,
     finance_routes,
+    mfa_routes,
     notify_routes,
+    publisher_guard_routes,
     publishing_routes,
     site_health_routes,
     support_routes,
     team_routes,
     webmaster_routes,
+    wp_routes,
 )
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
+from echo_api.finance import ledger_routes as finance_ledger_routes
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.finance import payment_routes as finance_payment_routes
 from echo_api.notify import webhook as notify_webhook
@@ -94,22 +101,30 @@ app.add_middleware(
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(api_routes.router)
+app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
+app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(webmaster_routes.router)
+app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
+app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
 app.include_router(admin_routes.router)
 app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)
+app.include_router(deletion_routes.admin_router)  # заявки на удаление данных, админ (Issue #195)
 app.include_router(finance_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
+app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)
 app.include_router(audit_cabinet_routes.router)  # /api/audit: отчеты аудита клиента (Issue #203)
 app.include_router(audit_routes.router)  # /public/audit без входа: лимиты и CORS лендинга
 app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
+app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
+app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

@@ -115,7 +115,8 @@ def _admin_routes():
 
 def _call(c, route, headers=H):
     path, method = route
-    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}", "{report_id}"):
+    for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}", "{report_id}",
+                 "{request_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -125,7 +126,17 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
               ("/api/admin/clients", "GET"),
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
-              ("/api/admin/clients/{client_id}/publishing/resume", "POST")}
+              ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
+              ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
+              ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
+              ("/api/admin/clients/{client_id}/brief-exports", "GET"),  # журнал выгрузки брифа (Issue #371)
+              ("/api/admin/brief-exports", "GET"),  # тот же журнал по client_ref (после удаления клиента)
+              # исходный срез показателей сайта: раздел «clients» (Issue #377, решение 85)
+              ("/api/admin/clients/{client_id}/baseline", "GET"), ("/api/admin/clients/{client_id}/baseline", "POST"),
+              ("/api/admin/clients/{client_id}/baseline/control", "PUT"),
+              ("/api/admin/clients/{client_id}/baseline/items", "POST"),
+              ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
+              ("/api/admin/clients/{client_id}/baseline/seal", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
@@ -141,17 +152,34 @@ SUPER_ONLY = {
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
     ("/api/admin/admins/{user_id}/disable", "POST"), ("/api/admin/admins/{user_id}/enable", "POST"),
     ("/api/admin/admins/{user_id}/sections", "PUT"),
+    ("/api/admin/admins/{user_id}/totp/reset", "POST"),  # сброс приложения TOTP админа (Issue #64)
     ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
     ("/api/admin/audit-consent", "PUT"), ("/api/admin/audit-consent/off", "POST"),  # сбор контактов (Issue #202)
+    ("/api/admin/clients/{client_id}/brief-public/approve", "POST"),  # просмотр и выгрузка облачного брифа:
+    ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)
+    ("/api/admin/brief-exports/{export_id}/copy-deleted", "POST"),  # копия брифа удалена у получателя (Issue #371)
+    ("/api/admin/deletion-requests/{request_id}/approve", "POST"),  # решение по заявке на удаление данных (Issue #195)
+    ("/api/admin/deletion-requests/{request_id}/decline", "POST"),
+    # запрет публикатора после восстановления базы (Issue #373, решение 86): состояние, включение, снятие
+    ("/api/admin/publisher/guard", "GET"), ("/api/admin/publisher/guard/hold", "POST"),
+    ("/api/admin/publisher/guard/release", "POST"),
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
             ("/api/admin/finance/clients/{client_id}/status", "POST"),
             ("/api/admin/finance/clients/{client_id}/payments", "POST"),
             ("/api/admin/finance/payments/{payment_id}/void", "POST"),
-            ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET")}
+            ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET"),
+            # ДДС, приходы по клиентам, операции и разметка, статьи и счета: тоже «finance» (Issue #69)
+            ("/api/admin/finance/categories", "GET"), ("/api/admin/finance/categories", "POST"),
+            ("/api/admin/finance/categories/seed", "POST"),
+            ("/api/admin/finance/categories/{category_id}", "POST"),
+            ("/api/admin/finance/accounts/{account_id}", "POST"),
+            ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
+            ("/api/admin/finance/transactions/label", "POST"),
+            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
 
 
 def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "clients")):

@@ -10,10 +10,15 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { createLedgerMock } from "./mockLedger";
 import {
   ApiRequestError,
   type ClientPayment,
+  type AdminDeletion,
+  type AdminDeletionList,
   type ClientStatus,
+  type DeletionState,
+  type DeletionStatus,
   type FinClient,
   type FinClientCard,
   type FinClientList,
@@ -37,6 +42,12 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type BriefField,
+  type BriefExportItem,
+  type BriefExports,
+  type BriefPublic,
+  type BriefRecipient,
+  BRIEF_RECIPIENTS,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -56,8 +67,12 @@ import {
   type SignupMode,
   type SignupSettings,
   type WebmasterMethod,
+  type WordPressAccess,
+  type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
+  type BlogInput,
+  type BlogView,
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
@@ -65,18 +80,32 @@ import {
   type AuditQuery,
   type AdminClientList,
   type PublishingState,
+  type TotpSetup,
+  type TotpState,
+  type TotpVerifyResult,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
 const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
+// Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
+let demoDeletion: DeletionState["request"] = null;
+const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
+let demoAdminDeletions: AdminDeletion[] = [
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
+];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
   paused: pausedAt,
   limits: { site_per_day: 2, channel_per_day: 1 },
   channels: [{ channel: "site", counts: { published: 1, pending: 2 } }],
 });
+const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+/** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
+let wpAccess: WordPressAccess = WP_EMPTY;
+
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 interface State {
@@ -141,9 +170,9 @@ const ALL_SECTIONS = SECTION_CATALOG.map((x) => x.key);
 /** Открытые разделы сценария staff (админ без прав суперадмина). */
 const STAFF_SECTIONS = ["clients", "articles", "ai_keys"];
 const adminsInitial = (): AdminUser[] => [
-  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, sections: [...ALL_SECTIONS] },
-  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, sections: ["clients", "articles"] },
-  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: ["clients", "articles", "ai_keys", "finance"] },
+  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: [...ALL_SECTIONS] },
+  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"] },
+  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: ["clients", "articles", "ai_keys", "finance"] },
 ];
 const invitesInitial = (): AdminInvite[] => [{ id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" }];
 const signupInitial = (): State["signup"] => ({
@@ -195,6 +224,36 @@ const hintOf = (key: string) => (key.length >= 20 ? `…${key.slice(-4)}` : "");
 
 const NOW = "2026-12-08T12:00:00Z";
 const scopes = ["login:info", "metrika:read", "webmaster:hostinfo"];
+
+// Облачный бриф в демо: тот же порядок и заголовки, что в app/echo_api/brief.py (PUBLIC_SECTIONS); хеш условный.
+const DEMO_BRIEF: BriefData = { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" };
+const DEMO_SECTIONS: [BriefField, string][] = [
+  ["company", "Компания"], ["services", "Услуги и товары"], ["price_note", "Цены"], ["experience", "Опыт компании"],
+  ["sources", "Разрешенные источники фактов"], ["topic", "Тематика"], ["audience", "Клиенты"], ["regions", "Регионы"],
+  ["competitors", "Конкуренты"], ["goal", "Цель"], ["tone", "Тон текстов"], ["banned_words", "Запретные слова и обещания"],
+  ["facts", "Факты и ограничения"],
+];
+let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
+  approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
+};
+const DEMO_RECIPIENTS: BriefExports["recipients"] = [
+  { id: "ech-content", label: "закрытый репозиторий содержимого клиентов ech-content (GitHub)" },
+  { id: "ech", label: "публичный репозиторий ech (GitHub), только собственный клиент Echo AI" },
+];
+let demoExports: BriefExportItem[] = [];
+function demoExportsView(): BriefExports {
+  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+}
+function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
+  let text = "# Облачный бриф\n\n";
+  for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  const sha = h.toString(16).padStart(8, "0") + "0000";
+  const full = sha.padEnd(64, "0");
+  const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
+}
 
 function articles(): ArticleDetail[] {
   const mk = (id: string, slug: string, title: string, status: ArticleDetail["status"], publish_at: string | null, extra: Partial<ArticleDetail> = {}): ArticleDetail => ({
@@ -285,6 +344,22 @@ const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
+/** Как у сервера (site_health.ENGINE_TEXT). */
+const ENGINE_TEXT: Record<string, string> = { wordpress: "WordPress", tilda: "Tilda", bitrix: "Битрикс", unknown: "Не определился" };
+
+/** Как у сервера (site_health._probe_source): совпадает ли счетчик в коде главной с выбранным в кабинете. */
+function metrikaInCode(probe: SiteProbe, site: Site): string | null {
+  const kind = probe.counters.status;
+  if (kind === "found") {
+    const ids = probe.counters.ids ?? [];
+    const chosen = site.metrika_counter_id ? String(site.metrika_counter_id) : null;
+    return chosen && ids.includes(chosen) ? "Счетчик в коде главной совпадает с выбранным" : chosen ? "В коде главной другой счетчик" : "Счетчик найден, в кабинете не выбран";
+  }
+  if (kind === "not_in_html") return "В коде главной не найден (скрипты и теги-менеджеры не читались)";
+  if (kind === "not_determined") return "Определить не удалось (тег-менеджер или страница прочитана не полностью)";
+  return null;
+}
+
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
 function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
@@ -310,6 +385,9 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
     };
   }
   const expired = scenario === "expired";
+  const revoked = state_conn === "revoked";
+  // как у сервера: доступ отозван, числа Яндекса не показываются (ни Вебмастер, ни Метрика), скорость от Яндекса не зависит
+  const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
   return {
     generated_at: gen,
@@ -320,32 +398,43 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             observed_at: probe.checked_at,
             reason: probe.status === "ok" ? null : "site_unreachable",
             note: probe.reason,
-            items: [item("engine", "Платформа сайта", null, "", probe.engine === "wordpress" ? "WordPress" : probe.engine === "tilda" ? "Tilda" : "Не определился")],
+            items: probe.status !== "ok" ? [] : [
+              item("engine", "Платформа сайта", null, "", probe.engine ? ENGINE_TEXT[probe.engine] ?? null : null),
+              item("metrika_in_code", "Метрика в коде главной", null, "", metrikaInCode(probe, site)),
+            ],
           })
         : src("probe", "Проверка сайта", "Проба Echo AI", "no_data", { reason: "not_checked_yet" }),
-      state_conn === "revoked"
-        ? src("connection", "Подключение Яндекса", "Echo AI", "not_connected")
+      revoked
+        ? gone("connection", "Подключение Яндекса", "Echo AI")
         : expired
         ? src("connection", "Подключение Яндекса", "Echo AI", "action_required", { reason: "refresh_rejected", observed_at: NOW })
         : src("connection", "Подключение Яндекса", "Echo AI", "ok", { observed_at: NOW, items: [{ key: "access", label: "Доступ к Метрике и Вебмастеру", value: null, text: "Подключено", unit: "" }] }),
-      src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
-      src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
+      revoked
+        ? gone("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер")
+        : src("webmaster", "Права на сайт в Вебмастере", "Яндекс Вебмастер", "ok", { observed_at: NOW, items: [{ key: "verified", label: "Права на сайт", value: null, text: "Подтверждены", unit: "" }] }),
+      revoked
+        ? gone("indexing", "Индексация статей", "Яндекс Вебмастер")
+        : src("indexing", "Индексация статей", "Яндекс Вебмастер", expired ? "action_required" : "stale", {
         reason: expired ? "refresh_rejected" : null,
         observed_at: "2026-12-01T03:00:00Z",
-        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null)],
+        items: [item("articles_published", "Статей опубликовано", 10, "шт."), item("articles_in_search", "Из них в поиске", 7, "шт."), item("articles_not_in_search_14d", "Не в поиске дольше 14 дней", 2, "шт."), item("pages_in_search", "Страниц сайта в поиске", null, "шт.")],
       }),
-      src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
+      revoked
+        ? gone("search", "Показы и клики в Яндексе", "Яндекс Вебмастер")
+        : src("search", "Показы и клики в Яндексе", "Яндекс Вебмастер", expired ? "action_required" : "ok", {
         reason: expired ? "refresh_rejected" : null,
         observed_at: "2026-12-04T03:00:00Z",
         period,
         items: [item("impressions", "Показы", 1200, "шт."), item("clicks", "Клики", 34, "шт."), item("avg_position", "Средняя позиция по данным Вебмастера", 12.4)],
       }),
-      src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
-        reason: "yandex_unavailable",
-        observed_at: "2026-12-02T03:00:00Z",
-        period,
-        items: [item("visits", "Визиты", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
-      }),
+      revoked
+        ? gone("goals", "Цели и визиты", "Яндекс Метрика")
+        : src("goals", "Цели и визиты", "Яндекс Метрика", "error", {
+            reason: "yandex_unavailable",
+            observed_at: "2026-12-02T03:00:00Z",
+            period,
+            items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
+          }),
       src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };
@@ -601,6 +690,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
     }
   };
+  // Демо блога на поддомене: проверка DNS «находит» записи со второго нажатия, как после обновления DNS у регистратора.
+  let blog: { host: string; description: string; metrika_id: string | null; indexable: boolean; enabled: boolean; checks: number; verified: boolean } | null = null;
+  const blogView = (): BlogView => {
+    const url = state.site?.url ?? null;
+    const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
+    if (!blog)
+      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
+    const seen = blog.checks > 0;
+    return {
+      configured: true,
+      state: !blog.enabled ? "disabled" : blog.verified ? "ready" : "unverified",
+      site_url: url,
+      suggested_host: domain ? `blog.${domain}` : null,
+      enabled: blog.enabled,
+      host: blog.host,
+      description: blog.description,
+      metrika_id: blog.metrika_id,
+      indexable: blog.indexable,
+      records: { a: { type: "A", name: blog.host, value: "159.194.252.11" }, txt: { type: "TXT", name: `_echo-blog.${blog.host}`, value: "echo-blog-verify=0123456789abcdef0123456789abcdef" } },
+      ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null },
+      dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
+      issues: [],
+    };
+  };
   const wmView = (): WebmasterStatus => {
     const site = state.site?.url ?? null;
     const uin = "demo0123456789";
@@ -625,7 +738,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     };
   };
 
+  // Финансы (Issue #69): чтение суперадмину, изменения со свежим входом; клиенты для разметки из демо оплат.
+  const ledger = createLedgerMock(needSuper, () => {
+    needSuper();
+    if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+  }, () => demoFin.clients.map((c) => ({ id: c.id, name: c.name })));
+
   return {
+    ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
       await delay(80);
@@ -672,6 +792,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site: state.site,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
+        // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
+        admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
       };
     },
     async logout() {
@@ -683,6 +805,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       state.signedIn = false;
       save();
+    },
+    async getDeletionRequest(): Promise<DeletionState> {
+      need();
+      await delay(100);
+      return demoDeletionState();
+    },
+    async requestDeletion(confirm: string): Promise<DeletionState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (confirm.trim().toLowerCase() !== "удалить") throw new ApiRequestError("confirm_required", 400);
+      if (demoDeletion && (demoDeletion.status === "new" || demoDeletion.status === "approved")) throw new ApiRequestError("already_requested", 409);
+      await delay(150);
+      demoDeletion = { status: "new", created_at: NOW, due_on: "2026-12-25", decided_at: null, note: null, can_withdraw: true };
+      return demoDeletionState();
+    },
+    async withdrawDeletion(): Promise<DeletionState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!demoDeletion || demoDeletion.status !== "new") throw new ApiRequestError("not_found", 404);
+      await delay(100);
+      demoDeletion = { ...demoDeletion, status: "withdrawn", can_withdraw: false };
+      return demoDeletionState();
+    },
+    async listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList> {
+      needAdmin();
+      await delay(120);
+      const counts = { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 };
+      for (const d of demoAdminDeletions) counts[d.status] += 1;
+      return { counts, response_working_days: 10, can_decide: state.scenario === "admin", items: demoAdminDeletions.filter((d) => !status || d.status === status) };
+    },
+    async decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion> {
+      needFresh();
+      const i = demoAdminDeletions.findIndex((d) => d.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      if (demoAdminDeletions[i].status !== "new") throw new ApiRequestError("bad_transition", 409);
+      if (decision === "decline" && !note.trim()) throw new ApiRequestError("reason_required", 400);
+      await delay(120);
+      demoAdminDeletions[i] = { ...demoAdminDeletions[i], status: decision === "approve" ? "approved" : "declined", decided_at: NOW, note: note.trim() || null };
+      return demoAdminDeletions[i];
     },
     async startSupport(): Promise<void> {
       await delay(100); // демо: режим поддержки показывается только на настоящем сервере
@@ -718,6 +879,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.connection = { provider: "yandex", status: "connected", scopes, updated_at: NOW };
       save();
       return `${location.origin}/?connected=1`;
+    },
+    async getBlog(): Promise<BlogView> {
+      need();
+      await delay(150);
+      return blogView();
+    },
+    async saveBlog(input: BlogInput): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+      const raw = input.host.trim().toLowerCase();
+      const host = raw.includes(".") ? raw : `${raw}.${domain}`;
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(host) || host.startsWith("www.")) throw new ApiRequestError("bad_host", 422);
+      if (!host.endsWith(`.${domain}`)) throw new ApiRequestError("host_not_subdomain", 422);
+      const same = blog?.host === host && blog.enabled;
+      blog = { host, description: input.description, metrika_id: input.metrika_id, indexable: input.indexable, enabled: true, checks: same ? blog!.checks : 0, verified: same ? blog!.verified : false };
+      return blogView();
+    },
+    async checkBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!blog || !blog.enabled) throw new ApiRequestError("no_blog", 409);
+      await delay(400);
+      blog.checks += 1;
+      if (blog.checks >= 2) blog.verified = true;
+      return blogView();
+    },
+    async disableBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      if (blog) blog = { ...blog, enabled: false, verified: false, checks: 0 };
+      return blogView();
     },
     async webmasterStatus(): Promise<WebmasterStatus> {
       need();
@@ -785,6 +981,50 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status);
     },
+    async getWordPressAccess(): Promise<WordPressAccess> {
+      need();
+      await delay(100);
+      return wpAccess;
+    },
+    async saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const user = input.username.trim();
+      if (!user || user.length > 60 || input.app_password.length > 64) throw new ApiRequestError("bad_input", 422);
+      // Пароль приложения: 24 буквы и цифры, пробелы между группами не считаются. Основной пароль сюда не годится.
+      if (!/^[A-Za-z0-9]{24}$/.test(input.app_password.replace(/\s+/g, ""))) throw new ApiRequestError("not_app_password_format", 422);
+      if (user.toLowerCase() === "admin") throw new ApiRequestError("excessive_rights", 422);
+      const path = (input.path ?? "").trim().replace(/\/+$/, "");
+      wpAccess = {
+        status: "connected",
+        site_url: state.site.url.replace(/\/+$/, "") + path,
+        username: user,
+        can_reconcile: user.toLowerCase().includes("editor"),
+        app_password_confirmed: true,
+        reason: null,
+        checked_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      return wpAccess;
+    },
+    async checkWordPressAccess(): Promise<WordPressAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
+      await delay(250);
+      wpAccess = { ...wpAccess, checked_at: new Date().toISOString() };
+      return wpAccess;
+    },
+    async disconnectWordPress() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
+      await delay(200);
+      wpAccess = { ...WP_EMPTY, status: "revoked", reason: "client", updated_at: new Date().toISOString() };
+      return { remote_revoked: true };
+    },
     async revokeYandex() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -803,6 +1043,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.brief = { data: { ...state.brief.data, ...patch }, updated_at: new Date().toISOString() };
       save();
       return state.brief;
+    },
+    async getBriefPublic() {
+      need();
+      await delay(150);
+      return demoBriefPublic(state.brief.data);
     },
     async listArticles() {
       need();
@@ -824,6 +1069,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!d.content_sha256) throw new ApiRequestError("version_required", 400);
       if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
+      if (a.status === "withdrawn") throw new ApiRequestError("withdrawn", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") a.status = "approved";
       else if (d.decision === "request_revision") {
@@ -956,7 +1202,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.invites.some((i) => canon(i.login) === key)) throw new ApiRequestError("already_invited", 409);
       if (key === "ya:disabled-user") throw new ApiRequestError("user_disabled", 409);
       if (key === "ya:existing-user") {
-        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key) };
+        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key) };
         state.admins.push(item);
         save();
         return { result: "granted", item: { ...item, sections: [...item.sections] } };
@@ -1001,6 +1247,44 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       u.disabled = disabled;
       save();
       return { ...u };
+    },
+    async resetAdminTotp(userId: string): Promise<AdminUser> {
+      needFresh();
+      await delay();
+      const u = state.admins.find((x) => x.id === userId);
+      if (!u) throw new ApiRequestError("not_found", 404);
+      if (u.is_me) throw new ApiRequestError("cannot_change_self", 409);
+      if (u.platform_role === "super_admin") throw new ApiRequestError("cannot_change_super_admin", 409);
+      if (!u.totp) throw new ApiRequestError("totp_not_enrolled", 409);
+      u.totp = false;
+      save();
+      return { ...u };
+    },
+    async totpState(): Promise<TotpState> {
+      await delay(80);
+      const fresh = state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString();
+      return { enrolled: true, session_verified: true, fresh_until: fresh, setup_allowed: !state.reauth, confirmed_at: "2026-12-01T09:00:00Z", recovery_left: 10, locked_until: null, blocked: false };
+    },
+    async totpSetup(): Promise<TotpSetup> {
+      await delay(80);
+      // демо-секрет: в демо нет сервера, подключать его в настоящее приложение незачем
+      return { secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", otpauth_uri: "otpauth://totp/Echo%20AI%3Ademo?secret=DEMODEMODEMODEMODEMODEMODEMODEMO&issuer=Echo%20AI", qr_svg: "", expires_in: 900 };
+    },
+    async totpConfirm(code: string): Promise<string[]> {
+      await delay(80);
+      if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+      return Array.from({ length: 10 }, (_, i) => `demo${i}-codes`);
+    },
+    async totpVerify(code: string): Promise<TotpVerifyResult> {
+      await delay(80);
+      if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+      state.reauth = false;
+      save();
+      return { method: "totp", fresh_until: new Date(Date.now() + 10 * 60_000).toISOString(), recovery_left: 10 };
+    },
+    async totpRecovery(): Promise<string[]> {
+      await delay(80);
+      return Array.from({ length: 10 }, (_, i) => `demo${i}-codes`);
     },
     async cancelAdminInvite(inviteId: string) {
       needFresh();
@@ -1090,6 +1374,47 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
+    },
+    // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
+    async getClientBriefPublic(): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async approveClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async exportClientBriefPublic(_id: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic> {
+      needSuper();
+      await delay(120);
+      if (!BRIEF_RECIPIENTS.includes(recipient)) throw new ApiRequestError("bad_recipient", 422);
+      if (recipient === "ech") throw new ApiRequestError("recipient_not_allowed", 409);
+      if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
+      const at = new Date().toISOString();
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
+      return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async getClientBriefExports(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async getBriefExportsByRef(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async markBriefCopyDeleted(exportId: string): Promise<BriefExports> {
+      needSuper();
+      await delay(80);
+      const e = demoExports.find((x) => x.id === exportId);
+      if (!e) throw new ApiRequestError("not_found", 404);
+      if (e.copy_deleted_at) throw new ApiRequestError("copy_already_deleted", 409);
+      const at = new Date().toISOString();
+      demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
+      return demoExportsView();
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

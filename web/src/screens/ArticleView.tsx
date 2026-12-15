@@ -6,7 +6,7 @@ import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
-import { ARTICLE_STATUS } from "../ui/status";
+import { ARTICLE_STATUS, articleDateCaption } from "../ui/status";
 
 function Body({ a }: { a: ArticleDetail }) {
   return (
@@ -60,7 +60,7 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
     } catch (e) {
       if (e instanceof ApiRequestError && (e.code === "stale_version" || e.code === "version_required")) {
         onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
-      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review")) {
+      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review" || e.code === "withdrawn")) {
         onStale("Статья уже не ждет решения. Мы обновили данные.");
       } else if (e instanceof ApiRequestError && e.code === "owner_only") {
         setError("Решение по статье принимает только владелец кабинета. Попросите его утвердить или отклонить статью.");
@@ -150,7 +150,7 @@ export default function ArticleView() {
   const st = ARTICLE_STATUS[a.status];
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{a.publish_at ? `Дата: ${fmtDate(a.publish_at)}` : `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{articleDateCaption(a.status, a.publish_at, fmtDate) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to="/articles">К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}

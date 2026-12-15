@@ -57,6 +57,39 @@ export interface Me {
   admin_sections: string[];
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
+  /**
+   * Второй фактор админа (Issue #64): null у клиента; setup: приложение-аутентификатор не подключено (админка
+   * закрыта); verify: в этой сессии код еще не введен; ok: можно в админку. Решение всегда у сервера.
+   */
+  admin_mfa?: AdminMfa | null;
+}
+export type AdminMfa = "setup" | "verify" | "ok";
+/** GET /api/account/totp: состояние второго фактора без секрета и без кодов восстановления. */
+export interface TotpState {
+  enrolled: boolean;
+  session_verified: boolean;
+  /** Конец окна опасных действий (10 минут после ввода кода). null = окна нет. */
+  fresh_until: string | null;
+  /** Можно ли сейчас подключить (или заменить) приложение. */
+  setup_allowed: boolean;
+  confirmed_at: string | null;
+  recovery_left: number;
+  /** Ввод временно закрыт после неверных кодов (срок растет: 15 минут, час, 4 часа). null = не закрыт. */
+  locked_until: string | null;
+  /** 20 неверных кодов подряд: ввод закрыт до сброса приложения. */
+  blocked: boolean;
+}
+/** POST /api/account/totp/setup: секрет показывается один раз. */
+export interface TotpSetup {
+  secret: string;
+  otpauth_uri: string;
+  qr_svg: string;
+  expires_in: number;
+}
+export interface TotpVerifyResult {
+  method: "totp" | "recovery";
+  fresh_until: string | null;
+  recovery_left: number;
 }
 
 export interface MetrikaCounter {
@@ -121,6 +154,9 @@ export const BRIEF_FIELDS = [
   "company",
   "services",
   "price_note",
+  "experience",
+  "sources",
+  "topic",
   "audience",
   "regions",
   "competitors",
@@ -139,6 +175,57 @@ export interface Brief {
   updated_at: string | null;
 }
 
+/** Облачный бриф (Issue #96): что прочтет ИИ-автор. sha это brief_sha карточки статьи (первые 12 знаков sha256 текста).
+ * findings: находки автопроверки ПДн по полям, без самих фрагментов; ready: обязательные поля есть и находок нет. */
+export interface BriefPublicFinding {
+  field: BriefField;
+  kind: string;
+}
+export interface BriefPublic {
+  text: string;
+  /** brief_sha карточки статьи: первые 12 знаков sha256 текста, для показа. */
+  sha: string;
+  /** Полный sha256: им подтверждаются просмотр и выгрузка (короткий хеш подбирается). */
+  full_sha: string;
+  findings: BriefPublicFinding[];
+  missing: BriefField[];
+  ready: boolean;
+  approved: boolean;
+  approved_at: string | null;
+  exported_sha: string | null;
+  exported_at: string | null;
+  /** Есть действующая или исполненная заявка клиента на удаление данных (new, approved, done): просмотр и выгрузка закрыты (решение 80). */
+  deletion_pending: boolean;
+  /** Версия схемы выгрузки (состав и порядок разделов, решение 87); null: сервер не прислал. */
+  schema_version: number | null;
+}
+
+/** Получатель выгрузки облачного брифа (решение 87): только из списка сервера, значения по умолчанию нет. */
+export type BriefRecipient = "ech-content" | "ech";
+export const BRIEF_RECIPIENTS: readonly BriefRecipient[] = ["ech-content", "ech"];
+/** Строка журнала выгрузки: что ушло (хеш, версия схемы, поля без значений), кому, кто разрешил, удалена ли копия. Люди только по id. */
+export interface BriefExportItem {
+  id: string;
+  sha: string;
+  schema_version: number;
+  fields: BriefField[];
+  recipient: BriefRecipient;
+  recipient_label: string;
+  path: string;
+  approved_at: string | null;
+  exported_at: string;
+  copy_deleted_at: string | null;
+}
+export interface BriefExports {
+  /** Отметку «Копия удалена» ставит только super_admin: остальным кнопка не показывается (сервер проверит сам). */
+  can_mark: boolean;
+  schema_version: number;
+  recipients: { id: BriefRecipient; label: string }[];
+  /** Сколько выгруженных копий не отмечены удаленными у получателя. */
+  outstanding: number;
+  items: BriefExportItem[];
+}
+
 /** Статусы статьи: docs/ARCHITECTURE.md. */
 export type ArticleStatus =
   | "draft"
@@ -148,7 +235,8 @@ export type ArticleStatus =
   | "published"
   | "revision_requested"
   | "rejected"
-  | "failed";
+  | "failed"
+  | "withdrawn"; // снята в main (решение 84): решить нельзя до нового импорта
 
 /** Отчет бесплатного аудита в кабинете (Issue #203): GET /api/audit/reports. totals: null, пока проверка не закончилась (нет данных, не ноль). */
 export type AuditStatus = "queued" | "running" | "done" | "failed";
@@ -422,6 +510,8 @@ export interface AdminUser {
   is_me: boolean;
   /** Вход отключен суперадмином: сессий нет, войти нельзя, роль и доступы сохранены. */
   disabled: boolean;
+  /** Приложение-аутентификатор подключено (Issue #64). Без него админка этому человеку закрыта. */
+  totp: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
 }
@@ -596,6 +686,36 @@ export interface WebmasterStatus {
   instructions: WebmasterInstructions | null;
 }
 
+/** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
+export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks";
+export interface BlogRecord {
+  type: string;
+  name: string;
+  value: string;
+}
+export interface BlogView {
+  configured: boolean;
+  state: BlogState;
+  site_url: string | null;
+  suggested_host: string | null;
+  enabled: boolean;
+  host: string | null;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+  records: { a: BlogRecord; txt: BlogRecord } | null;
+  ownership: { verified: boolean; verified_at: string | null };
+  dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
+  issues: string[];
+}
+export interface BlogInput {
+  host: string;
+  description: string;
+  metrika_id: string | null;
+  indexable: boolean;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -613,6 +733,49 @@ export interface PublishingState {
   paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
   limits: { site_per_day: number; channel_per_day: number };
   channels: { channel: string; counts: Record<string, number> }[];
+}
+
+/** Заявка на удаление аккаунта и данных (Issue #195, решение 79). Заявка ничего не удаляет: исполнение отдельным шагом по разрешению владельца платформы. */
+export type DeletionStatus = "new" | "approved" | "done" | "declined" | "withdrawn";
+export interface DeletionRequestView {
+  status: DeletionStatus;
+  created_at: string;
+  /** Срок ответа: 10 рабочих дней от подачи, праздники не учтены. */
+  due_on: string;
+  decided_at: string | null;
+  /** Пометка администрации: причина отказа или комментарий к одобрению. */
+  note: string | null;
+  can_withdraw: boolean;
+}
+export interface DeletionState {
+  /** Последняя заявка клиента; null: заявок не было. */
+  request: DeletionRequestView | null;
+  response_working_days: number;
+  /** Срок хранения резервных копий, дней (docs/BACKUP.md). */
+  backup_retention_days: number;
+}
+/** Строка списка заявок для админов (раздел clients). Логинов и почт нет; название клиента может совпадать с именем человека. */
+export interface AdminDeletion {
+  id: string;
+  client_id: string | null;
+  client_name: string | null;
+  status: DeletionStatus;
+  created_at: string;
+  due_on: string;
+  overdue: boolean;
+  decided_at: string | null;
+  note: string | null;
+  /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
+  client_ref: string | null;
+  /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */
+  brief_copies: number;
+}
+export interface AdminDeletionList {
+  counts: Record<DeletionStatus, number>;
+  response_working_days: number;
+  /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль и свежий вход). */
+  can_decide: boolean;
+  items: AdminDeletion[];
 }
 
 export interface AdminClientList {
@@ -710,6 +873,225 @@ export interface Reconciliation {
   no_period: { total: number; items: (FinTx & { client_id: string; client_name: string })[] };
   mismatch: { total: number; items: ClientPayment[] };
 }
+/** Финансы компании (раздел finance, Issue #69): счета, статьи ДДС, операции выписок, отчеты. Деньги целым числом
+ * копеек и кодом валюты; валюты не смешиваются. null в сумме и остатке = нет данных (не ноль). */
+export type FinCategoryDirection = "in" | "out" | "transfer";
+export type DdsSectionKey = "operating" | "investing" | "financing";
+export interface FinCategory {
+  id: string;
+  name: string;
+  /** transfer: перевод между своими счетами, в итоги ДДС не входит. */
+  direction: FinCategoryDirection;
+  dds_section: DdsSectionKey;
+  sort: number;
+  is_active: boolean;
+  /** Сколько действующих операций размечено этой статьей. */
+  used: number;
+}
+export interface FinCategoryInput {
+  name: string;
+  direction: FinCategoryDirection;
+  dds_section: DdsSectionKey;
+  sort: number;
+}
+export type FinCategoryPatch = Partial<FinCategoryInput & { is_active: boolean }>;
+export type FinAccountKind = "bank" | "cash" | "payment_system";
+export interface FinAccount {
+  id: string;
+  name: string;
+  kind: FinAccountKind;
+  currency: string;
+  is_active: boolean;
+  /** Дата начального остатка. null: остатки не считаются («нет данных»). */
+  opening_date: string | null;
+  opening_balance_minor: number | null;
+}
+export interface FinAccountInput {
+  name: string;
+  kind: FinAccountKind;
+  currency: string;
+  opening_balance_minor: number;
+  opening_date: string | null;
+}
+export type FinAccountPatch = Partial<Omit<FinAccountInput, "currency"> & { is_active: boolean }>;
+/** Покрытие выписками: full (каждый прошедший день в выписке без ошибок), partial, none, future (период еще не начался). */
+export type CoverageState = "full" | "partial" | "none" | "future";
+export interface FinCoverage {
+  state: CoverageState;
+  until: string | null;
+  /** Дни без выписки, отрезками [с, по]. */
+  gaps: [string, string][];
+  /** Дни, покрытые только выпиской с непринятыми строками. */
+  error_ranges: [string, string][];
+}
+/** Остаток на начало дня as_of. reason: no_opening, before_opening, no_statement, future. */
+export interface FinBalance {
+  amount_minor: number | null;
+  reason: string | null;
+  as_of?: string;
+  gaps?: [string, string][];
+}
+export interface FinOverview {
+  accounts: FinAccount[];
+  today: string;
+  /** closing: остаток на сегодня (часто «нет данных»); latest: на конец последнего полностью покрытого дня (end_of). */
+  balances: { id: string; closing: FinBalance; latest: FinBalance & { end_of: string | null }; last_statement: string | null; coverage: FinCoverage }[];
+  /** no_data: за месяц нет ни выписок, ни операций по валюте, суммы null. */
+  month: { period: string; currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; uncategorized: DdsFlow; complete: boolean; no_data: boolean }[] };
+  to_label: number;
+  imports_parsed: number;
+}
+export interface DdsLine {
+  id: string;
+  name: string;
+  direction: FinCategoryDirection;
+  is_active: boolean;
+  in_minor: number;
+  out_minor: number;
+  count: number;
+}
+/** Суммы null только при no_data у блока: за период нет ни выписок, ни операций (нет данных, не ноль). */
+export interface DdsSection {
+  key: DdsSectionKey;
+  in_minor: number | null;
+  out_minor: number | null;
+  net_minor: number | null;
+  categories: DdsLine[];
+}
+export interface DdsFlow {
+  in_minor: number | null;
+  out_minor: number | null;
+  count: number;
+}
+export interface DdsCurrency {
+  currency: string;
+  sections: DdsSection[];
+  uncategorized: DdsFlow;
+  transfers: DdsFlow & { net_minor: number | null };
+  in_minor: number | null;
+  out_minor: number | null;
+  net_minor: number | null;
+  /** За период нет ни одной выписки ни по одному счету валюты и нет операций: суммы null. */
+  no_data: boolean;
+  opening_minor: number | null;
+  closing_minor: number | null;
+  accounts: number;
+  /** Все счета этой валюты покрыты выписками за период полностью. */
+  complete: boolean;
+}
+export interface DdsAccount {
+  id: string;
+  name: string;
+  currency: string;
+  is_active: boolean;
+  coverage: FinCoverage;
+  last_statement: string | null;
+  in_minor: number | null;
+  out_minor: number | null;
+  /** Операции в другой валюте: в остаток счета не входят. */
+  foreign_rows: number;
+  opening: FinBalance;
+  closing: FinBalance;
+  sources: { id: string; filename: string; period_from: string; period_to: string; rows_error: number }[];
+}
+export interface DdsPrevious {
+  period: string;
+  from: string;
+  to: string;
+  currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; complete: boolean; no_data: boolean; categories: Record<string, { in_minor: number; out_minor: number }> }[];
+}
+export interface DdsReport {
+  period: string;
+  kind: "month" | "quarter" | "year";
+  from: string;
+  to: string;
+  today: string;
+  currencies: DdsCurrency[];
+  accounts: DdsAccount[];
+  previous: DdsPrevious | null;
+}
+export interface IncomeRow {
+  /** null: строка «Без клиента». */
+  client_id: string | null;
+  client_name: string | null;
+  months: number[];
+  total_minor: number;
+  count: number;
+  last_on: string | null;
+}
+export interface IncomeReport {
+  year: number;
+  today: string;
+  currencies: { currency: string; rows: IncomeRow[]; unlabeled: IncomeRow | null; months: number[]; total_minor: number; unlabeled_minor: number }[];
+  accounts: { id: string; name: string; currency: string; coverage: FinCoverage; last_statement: string | null; sources: DdsAccount["sources"] }[];
+}
+export type LedgerStatus = "new" | "categorized" | "confirmed";
+export interface LedgerTx {
+  id: string;
+  account_id: string;
+  account_name: string;
+  account_currency: string | null;
+  import_id: string | null;
+  occurred_on: string;
+  direction: "in" | "out";
+  amount_minor: number;
+  currency: string;
+  counterparty_name: string;
+  counterparty_inn: string;
+  purpose: string;
+  bank_ref: string;
+  category_id: string | null;
+  category_name: string | null;
+  client_id: string | null;
+  client_name: string | null;
+  status: LedgerStatus;
+  note: string;
+  is_manual: boolean;
+  /** Действующая оплата клиента, связанная с операцией. */
+  payment_id: string | null;
+}
+/** Фильтры операций. category_id и client_id: "none" = без статьи / без клиента. */
+export interface LedgerFilters {
+  account_id?: string;
+  date_from?: string;
+  date_to?: string;
+  category_id?: string;
+  client_id?: string;
+  status?: string;
+  direction?: string;
+  import_id?: string;
+  q?: string;
+}
+export interface LedgerPage {
+  total: number;
+  unlabeled: number;
+  sums: { currency: string; direction: "in" | "out"; amount_minor: number; count: number }[];
+  items: LedgerTx[];
+}
+/** Разметка: передаются только меняемые поля; null снимает статью или клиента. */
+export interface LabelInput {
+  category_id?: string | null;
+  client_id?: string | null;
+  note?: string;
+}
+export interface FinImport {
+  id: string;
+  account_id: string;
+  filename: string;
+  status: "parsed" | "confirmed" | "rejected";
+  uploaded_at: string;
+  period_from: string | null;
+  period_to: string | null;
+  rows_total: number;
+  rows_new: number;
+  rows_duplicate: number;
+  rows_error: number;
+}
+export interface FinImportPreview extends FinImport {
+  income_minor: number;
+  expense_minor: number;
+  errors: { line: number; code: string }[];
+}
 /**
  * Здоровье сайта (GET /api/site/health, Issue #114): независимые источники, у каждого свой статус, дата и происхождение.
  * Нет данных = value null и status no_data, не ноль. reason: код причины, текст подбирает экран.
@@ -744,7 +1126,38 @@ export interface SiteHealth {
   sources: HealthSource[];
 }
 
+/** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
+export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
+export interface WordPressAccess {
+  status: WordPressStatus;
+  /** https://хост[/путь], куда уходит пароль. */
+  site_url: string | null;
+  username: string | null;
+  /** Право edit_others_posts без unfiltered_html: автоматическая сверка после сбоя связи. */
+  can_reconcile: boolean;
+  /** WordPress сам подтвердил, что это пароль приложения. */
+  app_password_confirmed: boolean;
+  /** Код причины при action_required или revoked. */
+  reason: string | null;
+  checked_at: string | null;
+  updated_at: string | null;
+}
+export interface WordPressInput {
+  username: string;
+  app_password: string;
+  /** Подкаталог, если WordPress стоит не в корне сайта, например /blog. */
+  path?: string;
+}
+
 export interface Api {
+  /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
+  getWordPressAccess(): Promise<WordPressAccess>;
+  /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
+  saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess>;
+  /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
+  checkWordPressAccess(): Promise<WordPressAccess>;
+  /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
+  disconnectWordPress(): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
   /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */
@@ -763,6 +1176,16 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
+  getDeletionRequest(): Promise<DeletionState>;
+  /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
+  requestDeletion(confirm: string): Promise<DeletionState>;
+  /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
+  withdrawDeletion(): Promise<DeletionState>;
+  /** GET /api/admin/deletion-requests (раздел clients). */
+  listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList>;
+  /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
+  decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
   /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */
@@ -786,6 +1209,8 @@ export interface Api {
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;
+  /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
+  getBriefPublic(): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
@@ -831,6 +1256,14 @@ export interface Api {
   webmasterCheck(): Promise<WebmasterStatus>;
   /** POST /api/site/webmaster/verify (владелец): запустить проверку способом, код клиент уже разместил. */
   webmasterVerify(method: WebmasterMethod): Promise<WebmasterStatus>;
+  /** GET /api/blog: настройки блога на поддомене, записи DNS и что уже подтверждено (сеть не вызывается). */
+  getBlog(): Promise<BlogView>;
+  /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
+  saveBlog(input: BlogInput): Promise<BlogView>;
+  /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
+  checkBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
+  disableBlog(): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
@@ -855,6 +1288,18 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
+  /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
+  getClientBriefPublic(clientId: string): Promise<BriefPublic>;
+  /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
+  approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
+  /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
+  exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
+  getClientBriefExports(clientId: string): Promise<BriefExports>;
+  /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
+  markBriefCopyDeleted(exportId: string): Promise<BriefExports>;
+  /** GET /api/admin/brief-exports?client_ref= (раздел «Клиенты»): тот же журнал, работает и после удаления клиента. */
+  getBriefExportsByRef(clientRef: string): Promise<BriefExports>;
   /** GET /api/admin/finance/clients (раздел «finance»): сводка и список со статусом и состоянием оплаты. */
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */
@@ -869,6 +1314,36 @@ export interface Api {
   linkClientPayment(paymentId: string, transactionId: string): Promise<ClientPayment>;
   /** GET /api/admin/finance/reconciliation: очереди сверки. */
   getReconciliation(): Promise<Reconciliation>;
+  /** GET /api/admin/finance: счета, остатки на сегодня, ДДС текущего месяца, очередь «Разметить» (Issue #69). */
+  getFinanceOverview(): Promise<FinOverview>;
+  /** POST /api/admin/finance/accounts (свежий вход). */
+  createFinAccount(input: FinAccountInput): Promise<FinAccount>;
+  /** POST /api/admin/finance/accounts/{id}: имя, вид, активность, начальный остаток и его дата. */
+  updateFinAccount(accountId: string, patch: FinAccountPatch): Promise<FinAccount>;
+  /** GET /api/admin/finance/categories: статьи ДДС (и неактивные). */
+  listFinCategories(): Promise<FinCategory[]>;
+  createFinCategory(input: FinCategoryInput): Promise<FinCategory>;
+  updateFinCategory(categoryId: string, patch: FinCategoryPatch): Promise<FinCategory>;
+  /** POST /api/admin/finance/categories/seed: стартовый набор, только пока статей нет (409 categories_exist). */
+  seedFinCategories(): Promise<FinCategory[]>;
+  /** GET /api/admin/finance/transactions: операции по фильтру, итоги по фильтру. */
+  listLedger(filters: LedgerFilters, offset?: number): Promise<LedgerPage>;
+  /** POST /api/admin/finance/transactions/label: разметка одной или многих операций (все или ни одной). */
+  labelLedger(ids: string[], input: LabelInput): Promise<number>;
+  /** GET /api/admin/finance/transactions.csv: выгрузка по фильтру (факт выгрузки пишется в журнал). */
+  exportLedgerCsv(filters: LedgerFilters): Promise<Blob>;
+  /** GET /api/admin/finance/dds?period=2026-12 | 2026-Q4 | 2026 (без периода: текущий месяц). */
+  getDds(period?: string): Promise<DdsReport>;
+  /** GET /api/admin/finance/income?year=2026: приходы по клиентам. */
+  getIncome(year?: number): Promise<IncomeReport>;
+  /** GET /api/admin/finance/imports: история загрузок. */
+  listFinImports(): Promise<FinImport[]>;
+  /** POST /api/admin/finance/imports: файл CSV, ответ предпросмотр; в базу ничего не пишется до подтверждения. */
+  uploadStatement(accountId: string, file: Blob, filename: string, period: { from: string; to: string } | null): Promise<FinImportPreview>;
+  confirmFinImport(importId: string): Promise<FinImport>;
+  rejectFinImport(importId: string): Promise<FinImport>;
+  /** GET /api/admin/finance/template: шаблон CSV. */
+  getStatementTemplate(): Promise<Blob>;
   /** GET /api/admin/admins (только super_admin). */
   listAdmins(): Promise<AdminTeam>;
   /** POST /api/admin/admins: выдать права или пригласить. */
@@ -881,6 +1356,18 @@ export interface Api {
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;
+  /** POST /api/admin/admins/{user_id}/totp/reset: сбросить приложение админа, его сессии закрываются (свежий код). */
+  resetAdminTotp(userId: string): Promise<AdminUser>;
+  /** GET /api/account/totp (только админ). */
+  totpState(): Promise<TotpState>;
+  /** POST /api/account/totp/setup: новый секрет и QR. */
+  totpSetup(): Promise<TotpSetup>;
+  /** POST /api/account/totp/confirm: код из нового приложения. Ответ: коды восстановления (один раз). */
+  totpConfirm(code: string): Promise<string[]>;
+  /** POST /api/account/totp/verify: код из приложения или код восстановления. */
+  totpVerify(code: string): Promise<TotpVerifyResult>;
+  /** POST /api/account/totp/recovery: новый набор кодов восстановления (свежий код). */
+  totpRecovery(): Promise<string[]>;
   /** GET /api/admin/signup. */
   getSignup(): Promise<SignupSettings>;
   /** PUT /api/admin/signup. */

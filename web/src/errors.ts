@@ -13,6 +13,43 @@ const AUTH_ERRORS: Record<string, string> = {
   account_disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
 };
 
+/** Коды ошибок и причин доступа к WordPress (PUT/POST /api/connections/wordpress, поле reason). */
+const WP_REASONS: Record<string, string> = {
+  bad_input: "Проверьте логин и пароль приложения.",
+  not_app_password_format: "Это не похоже на пароль приложения: WordPress выдает его как 24 буквы и цифры группами по 4. Основной пароль сюда не вводите.",
+  not_app_password: "WordPress сообщил, что это не пароль приложения. Создайте пароль в разделе Application Passwords профиля.",
+  credentials: "Логин или пароль приложения не подошли. Проверьте их и попробуйте еще раз.",
+  not_logged_in: "Сайт не передал авторизацию: хостинг срезает заголовок Authorization или пароли приложений выключены плагином защиты.",
+  excessive_rights: "У этого пользователя лишние права (администратор или «Редактор» с правом вставлять любой код). Создайте отдельного пользователя с ролью «Автор».",
+  insufficient_rights: "У пользователя нет права публиковать записи. Нужна роль «Автор» или выше.",
+  forbidden: "Сайт запретил доступ: возможно, это плагин защиты или фаервол.",
+  rest_disabled: "REST API WordPress закрыт или адрес не тот. Проверьте адрес сайта и подкаталог.",
+  redirect: "Сайт перенаправляет на другой адрес. Проверьте адрес сайта: с www или без.",
+  url: "Адрес сайта недопустим для подключения.",
+  resolve: "Имя сайта не найдено. Проверьте адрес сайта.",
+  tls: "Сертификат https сайта не прошел проверку.",
+  network: "Сайт не ответил. Попробуйте позже.",
+  unexpected: "Сайт ответил неожиданно. Попробуйте позже или напишите нам.",
+  site_changed: "Адрес сайта в кабинете изменился, старый доступ удален. Подключите заново.",
+  client: "Доступ отключен вами.",
+  no_site: "Сначала укажите адрес сайта на шаге «Сайт».",
+  not_connected: "Доступ к WordPress не подключен.",
+  rate_limited: "Проверять можно не чаще раза в 10 секунд. Повторите чуть позже.",
+  busy: "Сейчас идет много проверок. Повторите через 10 секунд.",
+};
+
+/** Текст причины (поле reason) доступа к WordPress. Незнакомый код показываем как есть, без догадок. */
+export function wordpressReasonText(code: string | null): string | null {
+  if (!code) return null;
+  return WP_REASONS[code] ?? `Причина: ${code.slice(0, 40)}.`;
+}
+
+/** Текст ошибки запроса к WordPress: свои коды, остальное как в errorText. */
+export function wordpressErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(WP_REASONS, e.code)) return WP_REASONS[e.code];
+  return errorText(e);
+}
+
 export function authErrorText(code: string | null): string | null {
   if (!code) return null;
   return AUTH_ERRORS[code] ?? `Не удалось войти (код: ${code.slice(0, 40)}). Попробуйте еще раз.`;
@@ -53,6 +90,8 @@ export function errorText(e: unknown): string {
     if (e.code === "no_client") return "Для вашего аккаунта не найдено рабочее пространство. Напишите нам.";
     if (e.code === "bad_login_url") return "Сервер вернул неожиданный адрес входа. Мы его не открываем. Напишите нам.";
     if (e.code === "network") return "Нет связи с сервером. Проверьте интернет и повторите.";
+    if (e.code === "totp_required") return "Нужен код из приложения. Обновите страницу, чтобы ввести его.";
+    if (e.code === "totp_setup_required") return "Сначала подключите приложение для кодов. Обновите страницу.";
     if (e.status === 401) return "Сессия закончилась. Войдите заново.";
     if (e.status === 403) return "Нет прав на это действие.";
     if (e.status === 422 || e.status === 400) return "Проверьте введенные данные.";
@@ -60,6 +99,26 @@ export function errorText(e: unknown): string {
     return `Не получилось (код: ${e.code}).`;
   }
   return "Не получилось. Повторите чуть позже.";
+}
+
+/** Ошибки блога на поддомене (/api/blog). Коды блога показываем словами, остальные отдаем общему разбору. */
+const BLOG_ERRORS: Record<string, string> = {
+  bad_host: "Имя поддомена не подходит: нужна одна метка латиницей (например blog) или полное имя вида blog.ваш-сайт.ru. Корень сайта, www и адрес с косой чертой нельзя.",
+  host_not_subdomain: "Поддомен должен принадлежать вашему сайту: имя должно заканчиваться адресом сайта, указанным на первом шаге.",
+  host_reserved: "Этот домен занят самим Echo AI. Выберите поддомен своего сайта.",
+  host_taken: "Это имя уже подтвердил другой клиент. Выберите другое имя поддомена или напишите нам, если домен ваш.",
+  bad_description: "Описание блога: до 160 знаков, без угловых скобок и управляющих символов.",
+  bad_counter: "Номер счетчика Метрики: только цифры, от 4 до 12.",
+  bad_indexable: "Выберите, показывать ли блог поисковикам.",
+  no_blog: "Блог еще не настроен: сначала сохраните имя поддомена.",
+  conflict: "Настройки блога меняли одновременно. Обновите страницу и повторите.",
+};
+export function blogErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    if (e.code === "rate_limited") return "Проверку DNS уже запускали несколько секунд назад. Подождите 10 секунд и повторите.";
+    if (BLOG_ERRORS[e.code]) return BLOG_ERRORS[e.code];
+  }
+  return errorText(e);
 }
 
 /** Возврат с подключения Яндекса: ?connect_error=<код>. Незнакомый код показываем как есть. */
@@ -129,7 +188,7 @@ export function emailErrorText(e: unknown): string {
       case "use_yandex":
         return "В этот аккаунт входят только через Яндекс ID.";
       case "reauth_required":
-        return "Способ входа можно менять только в первые 10 минут после входа. Выйдите, войдите снова и повторите.";
+        return "Способ входа можно менять только в первые 10 минут после входа. Выйдите, войдите снова и повторите. Если вы админ с приложением для кода, подтвердите вход кодом в «Защите входа».";
       case "same_email":
         return "Эта почта уже привязана к вашему аккаунту.";
       case "merge_needs_support":

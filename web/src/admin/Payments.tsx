@@ -5,13 +5,14 @@ import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput } 
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
+import { ActionError } from "./Totp";
+import { REAUTH_TEXT } from "./totp";
 import { fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
 
-const REAUTH = "Изменения в финансах только в первые 10 минут после входа. Выйдите и войдите заново.";
-const errText = (e: unknown) => (isReauth(e) ? REAUTH : paymentErrorText(e));
+const errText = (e: unknown) => (isReauth(e) ? REAUTH_TEXT : paymentErrorText(e));
 
 function Gatekeeper({ error, title, retry }: { error: unknown; title: string; retry: () => void }) {
   if (isAdminOnly(error)) return <AdminOnlyNotice />;
@@ -191,7 +192,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
           </label>
         </Banner>
       )}
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy || amount === null || periodBad || (overlaps.length > 0 && !confirmOverlap)} onClick={() => void submit()}>
           {busy ? "Сохраняем…" : "Сохранить оплату"}
@@ -337,7 +338,7 @@ function Card() {
         <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
         <div>Оплата: <StateBadge s={c.payment} /></div>
       </div>
-      {error && <Banner kind="crit">{error}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
       {form ? (
         <PaymentForm card={c} initial={form} onDone={reload} onCancel={() => setForm(null)} />
       ) : (

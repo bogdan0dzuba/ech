@@ -12,7 +12,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import access
-from echo_api.admin_routes import Admin, require_admin, require_section
+from echo_api import brief as brief_svc
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, now
 from echo_api.publishing import content
@@ -132,3 +133,100 @@ def resume_publishing(client_id: str, admin: Admin = Depends(require_clients), d
     access.audit(db, admin.user, "client.resume", client.id)
     db.commit()
     return _view(_client(db, client_id))
+
+
+class BriefShaIn(BaseModel):
+    sha: StrictStr  # полный sha256 версии (`full_sha`): короткий хеш допуском быть не может
+
+
+@router.get("/clients/{client_id}/brief-public")
+def brief_public(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Облачный бриф клиента для просмотра владельцем до первой выгрузки (решение 20, Issue #96)."""
+    client = _client(db, client_id)
+    return brief_svc.public_state(db, client.id)
+
+
+@router.post("/clients/{client_id}/brief-public/approve")
+def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super_fresh),
+                         db: Session = Depends(get_db)):
+    """Только владелец (super_admin) со свежим входом (передача брифа за пределы России).
+    Просмотрено: версия с полным хешем sha.
+    Правка облачного поля делает просмотр недействительным."""
+    client = _client(db, client_id)
+    try:
+        state = brief_svc.approve_public(db, client.id, admin.user.id, body.sha)
+    except brief_svc.BriefError as e:
+        db.rollback()
+        raise HTTPException(409 if e.code != "no_brief" else 404, e.code) from None
+    access.audit(db, admin.user, "brief.approve", client.id, sha=body.sha)
+    db.commit()
+    return state
+
+
+class BriefExportIn(BriefShaIn):
+    recipient: StrictStr  # получатель из brief.RECIPIENTS: называется явно, значения по умолчанию нет (решение 87)
+
+
+_BRIEF_CODES = {"no_brief": 404, "not_found": 404, "bad_recipient": 422}
+
+
+@router.post("/clients/{client_id}/brief-public/export")
+def brief_public_export(client_id: str, body: BriefExportIn, admin: Admin = Depends(require_super_fresh),
+                        db: Session = Depends(get_db)):
+    """Только владелец (super_admin) со свежим входом (передача брифа за пределы России). Отдать текст для файла
+    content/<клиент>/brief-public.md и записать выгрузку в журнал brief_export (только просмотренная версия, только
+    названному получателю)."""
+    client = _client(db, client_id)
+    try:
+        state = brief_svc.export_public(db, client.id, body.sha, admin.user.id, body.recipient)
+    except brief_svc.BriefError as e:
+        db.rollback()
+        raise HTTPException(_BRIEF_CODES.get(e.code, 409), e.code) from None
+    access.audit(db, admin.user, "brief.export", client.id, sha=body.sha, recipient=body.recipient,
+                 schema=brief_svc.EXPORT_SCHEMA_VERSION)
+    db.commit()
+    return state
+
+
+def _exports_view(db: Session, client_ref: str, admin: Admin) -> dict:
+    return {"client_ref": client_ref, "schema_version": brief_svc.EXPORT_SCHEMA_VERSION,
+            "can_mark": admin.user.platform_role == "super_admin",  # отметку ставит только владелец, сервер проверит
+            "recipients": [{"id": k, "label": v} for k, v in brief_svc.RECIPIENTS.items()],
+            "outstanding": brief_svc.outstanding_copies(db, client_ref),
+            "items": [brief_svc.export_view(e) for e in brief_svc.exports(db, client_ref)]}
+
+
+def _uuid(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(404, "not_found") from None
+
+
+@router.get("/clients/{client_id}/brief-exports")
+def brief_exports(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Журнал выгрузки облачного брифа клиента: что, кому, кто разрешил, удалена ли копия у получателя."""
+    return _exports_view(db, str(_client(db, client_id).id), admin)
+
+
+@router.get("/brief-exports")
+def brief_exports_by_ref(client_ref: str = Query(..., max_length=64), admin: Admin = Depends(require_clients),
+                         db: Session = Depends(get_db)):
+    """Тот же журнал по client_ref: работает и после удаления клиента (заявка на удаление хранит client_ref)."""
+    return _exports_view(db, str(_uuid(client_ref)), admin)
+
+
+@router.post("/brief-exports/{export_id}/copy-deleted")
+def brief_export_copy_deleted(export_id: str, admin: Admin = Depends(require_super_fresh),
+                              db: Session = Depends(get_db)):
+    """Копия удалена у получателя (файл и история): отметка закрывает эту и более ранние выгрузки клиента тому же
+    получателю. Только super_admin со свежим входом: отметка это часть исполнения заявки на удаление (решение 79)."""
+    try:
+        rows = brief_svc.mark_copy_deleted(db, _uuid(export_id), admin.user.id)
+    except brief_svc.BriefError as e:
+        db.rollback()
+        raise HTTPException(_BRIEF_CODES.get(e.code, 409), e.code) from None
+    ref = rows[0].client_ref
+    access.audit(db, admin.user, "brief.copy_deleted", ref, count=len(rows), recipient=rows[0].recipient)
+    db.commit()
+    return _exports_view(db, ref, admin)

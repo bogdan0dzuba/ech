@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # переменные (ROOT, EXT, CONTENT_ID и др.) читают функции, вынутые из echo-ctl
+# Issue 348: echo-ctl content-ext-prepare и content-import-ext (статьи внешних клиентов из ech-content). Нужен root (chown, setpriv).
+# Функции вынимаются из echo-ctl; python импорта подменен: проверяется граница источников, отметка, защита от старого коммита и то,
+# что имена клиентов и файлов не уходят в канал SSH (stdout и stderr), а остаются в журнале сервера.
+set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[[ $(id -u) -eq 0 ]] || { echo "нужен root"; exit 1; }
+T=$(mktemp -d); chmod 755 "$T"
+trap 'rm -rf "$T"' EXIT
+fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
+LOG=$T/ctl.log; : > "$LOG"
+# группа echo (на сервере ее создает bootstrap.sh): рабочий каталог импорта переходит ей после снимка
+if ! getent group echo >/dev/null; then groupadd -r echo; trap 'rm -rf "$T"; groupdel echo 2>/dev/null || true' EXIT; fi
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }
+die() { log "ОШИБКА: $*"; exit 1; }
+STATE=$T/state
+ROOT=$T/opt; VENVS=$T/venvs; EXT=$ROOT/content-ext; EXT_OWNER=nobody
+CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
+PUBLIC_CLIENTS=$(sed -n 's/^PUBLIC_CLIENTS="\([a-z0-9 -]*\)".*/\1/p' "$here/echo-ctl")
+eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here/echo-ctl")"
+[[ -n ${EXT_MAX_ENTRIES:-} && -n ${CT_MAX_ENTRIES:-} ]] || fail "в echo-ctl нет пределов"
+[[ "$PUBLIC_CLIENTS" == echo-ai ]] || fail "PUBLIC_CLIENTS в echo-ctl: «$PUBLIC_CLIENTS»"
+[[ "$(sed -n 's/^EXT=//p;s/^EXT_OWNER=//p' "$here/echo-ctl" | tr '\n' ' ')" == '$ROOT/content-ext echo-deploy ' ]] || fail "EXT и EXT_OWNER в echo-ctl не /opt/echo/content-ext и echo-deploy"
+SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
+for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
+          live_content_procs kill_content_procs snapshot_content content_clients_check ext_marker_file ext_marker ext_marker_write \
+          content_ext_prepare stale_work_clean content_import_ext; do
+  def=$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")
+  [[ -n $def ]] || def=$(grep -E "^$fn\(\) \{.*\}$" "$here/echo-ctl" || true)
+  [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
+  eval "$def"
+done
+A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40}); C=$(printf 'c%.0s' {1..40}); R=$(printf 'e%.0s' {1..40})
+now=$(date +%s)
+
+# ---- 1. content_clients_check: релиз только публичные клиенты, ech-content только внешние ----
+mkd() { rm -rf "$T/cc"; mkdir -p "$T/cc"; for c in "$@"; do mkdir -p "$T/cc/$c/2026-12"; done; }
+cc() { ( set -e; content_clients_check "$T/cc" "$1" ) >/dev/null 2>&1; }
+mkd echo-ai;        cc release || fail "релиз с echo-ai отвергнут";        cc ext && fail "ech-content с echo-ai принят"
+mkd kuhni;          cc ext || fail "ech-content с внешним клиентом отвергнут"; cc release && fail "релиз с внешним клиентом принят"
+mkd echo-ai kuhni;  cc ext && fail "смесь принята в ech-content";          cc release && fail "смесь принята в релизе"
+mkd echo-ai-2;      cc ext || fail "echo-ai-2 (не публичный) отвергнут в ech-content"; cc release && fail "echo-ai-2 принят в релизе"
+mkd;                cc ext || fail "пустой каталог отвергнут"
+( set -e; content_clients_check "$T/cc" other ) >/dev/null 2>&1 && fail "неверный режим принят"
+sed -n '/^  content-import)/,/exit "\$rc"/p' "$here/echo-ctl" | grep -q 'content_clients_check "\$work/content" release' || fail "content-import не проверяет, что в релизе только публичные клиенты"
+echo "OK: граница источников"
+
+# ---- 2. отметка ----
+[[ -z "$(ext_marker)" ]] || fail "отметка есть до первого импорта"
+ext_marker_write "$A" 1700000000 0 0; [[ "$(ext_marker)" == "$A 1700000000 0 0" ]] || fail "отметка не записана: $(ext_marker)"
+[[ "$(stat -c '%U %a' "$STATE/content-ext-imported")" == "root 644" ]] || fail "права отметки"
+ext_marker_write "$B" 1700000100 2 3; [[ "$(ext_marker)" == "$B 1700000100 2 3" ]] || fail "отметка не обновлена"
+[[ -z "$(find "$STATE" -name '.ext-marker.*')" ]] || fail "остался временный файл отметки"
+for bad in "sha=$A at=2026-12-14T00:00:00Z ct=1 missing=0 rc=1" "sha=zz at=2026-12-14T00:00:00Z ct=1 missing=0 rc=0" "sha=$A at=x y ct=1 missing=0 rc=0" "sha=$A at=2026-12-14T00:00:00Z ct=1 missing=0"; do
+  printf '%s\n' "$bad" > "$STATE/content-ext-imported"; [[ -z "$(ext_marker)" ]] || fail "неверная отметка принята: $bad"
+done
+rm -f "$STATE/content-ext-imported"; printf 'sha=%s at=2026-12-14T00:00:00Z ct=1 missing=0 rc=0\n' "$A" > "$T/fake"; ln -s "$T/fake" "$STATE/content-ext-imported"
+[[ -z "$(ext_marker)" ]] || fail "ссылка принята как отметка"
+ext_marker_write "$B" 1 0 0; [[ ! -L "$STATE/content-ext-imported" && "$(ext_marker)" == "$B 1 0 0" ]] || fail "ссылка не заменена обычным файлом"
+chown 12345:12345 "$STATE/content-ext-imported"; [[ -z "$(ext_marker)" ]] || fail "отметка чужого владельца принята"
+for c in install mktemp printf chmod mv; do
+  rm -f "$STATE"/.ext-marker.* "$STATE/content-ext-imported"
+  if ( eval "$c() { return 1; }"; ext_marker_write "$A" 1 0 0 ) >/dev/null 2>&1; then fail "ext_marker_write вернул успех при отказе команды $c"; fi
+  [[ -z "$(find "$STATE" -name '.ext-marker.*' 2>/dev/null)" ]] || fail "при отказе $c остался временный файл"
+done
+rm -f "$STATE/content-ext-imported"
+sed -n '/^  status)/,/;;$/p' "$here/echo-ctl" | grep -q 'ext_marker' || fail "status не показывает отметку ech-content"
+echo "OK: отметка"
+
+# ---- 3. content_ext_prepare: каталог создается один раз, чужие права молча не меняются ----
+mkdir -p "$ROOT"
+out=$( ( set -e; content_ext_prepare ) 2>/dev/null ) || fail "prepare не прошел"
+[[ "$out" == "content-ext=нет" ]] || fail "prepare без отметки: $out"
+[[ "$(stat -c '%U %g %a' "$EXT")" == "nobody $CONTENT_ID 2750" ]] || fail "права каталога: $(stat -c '%U %g %a' "$EXT")"
+ext_marker_write "$A" 1700000000 1 0
+[[ "$( ( set -e; content_ext_prepare ) 2>/dev/null )" == "content-ext=$A ct=1700000000 missing=1 rc=0" ]] || fail "prepare не печатает отметку"
+rm -f "$STATE/content-ext-imported"
+chmod 2755 "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "каталог 2755 принят"
+[[ "$(stat -c %a "$EXT")" == 2755 ]] || fail "права изменены молча"; chmod 2750 "$EXT"
+chown root "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "чужой владелец принят"; chown nobody "$EXT"; chmod 2750 "$EXT"
+chgrp 0 "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "чужая группа принята"; chgrp "$CONTENT_ID" "$EXT"; chmod 2750 "$EXT"
+# занятый идентификатор копирования: каталог не создается и не принимается
+( content_id() { die "занят"; }; set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "prepare прошел при занятом идентификаторе"
+mv "$EXT" "$T/ext-real"; ln -s "$T/ext-real" "$EXT"; ( set -e; content_ext_prepare ) >/dev/null 2>&1 && fail "ссылка вместо каталога принята"
+rm "$EXT"; mv "$T/ext-real" "$EXT"
+echo "OK: prepare"
+
+# ---- 4. content_import_ext целиком (python подменен) ----
+# релиз сервера: структура api, которую требует release_api; окружение python
+mkdir -p "$ROOT/releases/$R/api/echo_api" "$ROOT/releases/$R/api/migrations" "$ROOT/releases/$R/api/wheelhouse"
+: > "$ROOT/releases/$R/api/alembic.ini"; printf 'x==1 \\\n    --hash=sha256:%064d\n' 0 > "$ROOT/releases/$R/api/requirements.lock"
+ln -sfn "releases/$R" "$ROOT/current"
+vid=$(lock_id "$ROOT/releases/$R/api"); mkdir -p "$VENVS/$vid/bin"; : > "$VENVS/$vid/bin/python"; chmod +x "$VENVS/$vid/bin/python"
+PY_RC=0; PY_SUMMARY="итого: created 2, skipped 1"
+run_py_as_echo() {  # подставной python: alembic на head; импорт печатает отчет с именами клиентов и файлов, как настоящий
+  shift 2
+  if [[ "$*" == "-m alembic current" ]]; then echo "abc123 (head)"; return 0; fi
+  [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha ]] || { echo "неожиданный вызов: $*"; return 9; }
+  printf '%s %s\n' "$6" "$(find "$4" -type f | sort | tr '\n' ' ')" >> "$T/py-calls"
+  # во время импорта снимок в /var/tmp (1777) не открыт соседям: ни список клиентов, ни текст статьи
+  if runuser -u daemon -- ls "$4" >/dev/null 2>&1 || runuser -u daemon -- ls "${4%/content}" >/dev/null 2>&1; then echo daemon >> "$T/probe-leak"; fi
+  [[ "$(stat -c '%U %G %a' "${4%/content}")" == "root echo 710" ]] || echo "рабочий каталог: $(stat -c '%U %G %a' "${4%/content}")" >> "$T/probe-leak"
+  printf 'created\tkuhni\t2026-12/01-kak-vybrat.md\tkak-vybrat\t\n'
+  printf 'created\tkuhni\t2026-12/channels/01-kak-vybrat.tg.md\t\t\n'
+  printf 'skipped\tokna\tokna\t\tclient_missing\n'
+  printf '%s\n' "$PY_SUMMARY"
+  return "$PY_RC"
+}
+mkext() {  # mkext SHA [КЛИЕНТ...]: каталог коммита, как его кладет workflow: от echo-deploy (здесь nobody), umask 027, группу дает setgid.
+  # Как в workflow: сначала все файлы (tar), потом chmod -R. chmod от не члена группы снимает setgid с каталогов, поэтому файлы после него
+  # получили бы основную группу echo-deploy: это не открывает их соседям (o-rwx, каталог 2750), но копирование откажет. EXTRA: сколько еще файлов.
+  local s=$1; shift; rm -rf "${EXT:?}/$s"
+  runuser -u nobody -- /bin/bash -c 'umask 027; set -e; d=$1/$2; n=$3; shift 3
+    for c in "${@:-kuhni}"; do
+      mkdir -p "$d/content/$c/2026-12/channels"
+      printf -- "---\ntitle: x\n---\nтекст\n" > "$d/content/$c/2026-12/01-kak-vybrat.md"
+      printf -- "---\narticle: 01-kak-vybrat\n---\nx\n" > "$d/content/$c/2026-12/channels/01-kak-vybrat.tg.md"
+    done
+    for ((i = 1; i <= n; i++)); do : > "$d/content/${1:-kuhni}/2026-12/$(printf %05d "$i")-x.md"; done
+    chmod -R u+rwX,g+rX,g-w,o-rwx "$d"' _ "$EXT" "$s" "${EXTRA:-0}" "$@"
+}
+run() {  # run SHA CT: вызов отдельной командой (errexit как в echo-ctl), stdout и stderr раздельно, код в $rc
+  : > "$T/py-calls"; set +e
+  ( set -e; content_import_ext "$1" "$2" ) >"$T/out" 2>"$T/err"; rc=$?
+  set -e
+}
+# имена клиентов и файлов, которые не должны попасть в канал SSH
+noleak() {
+  local w
+  for w in kuhni okna kak-vybrat 01-kak "2026-12/" "bad name" "echo-ai"; do
+    ! grep -qF -- "$w" "$T/out" "$T/err" || { cat "$T/out" "$T/err" >&2; fail "$1: в канал SSH ушло «$w»"; }
+  done
+}
+mkext "$A"
+run "$A" $((now - 100))
+[[ $rc == 0 ]] || { cat "$T/err" >&2; fail "нормальный импорт: код $rc"; }
+noleak "нормальный импорт"
+[[ "$(cat "$T/out")" == $'итого: created 2, skipped 1\nклиентов без записи в базе: 1' ]] || { cat "$T/out" >&2; fail "stdout не только счетчики"; }
+grep -q "^$A /var/tmp/echo-content\.[A-Za-z0-9]*/content/" "$T/py-calls" || fail "импорт вызван не с коммитом ech-content в --merge-sha"
+grep -q 'kuhni/2026-12/01-kak-vybrat.md' "$T/py-calls" || fail "в снимке нет статьи"
+grep -q $'created\tkuhni\t2026-12/01-kak-vybrat.md' "$LOG" || fail "подробный отчет не попал в журнал сервера"
+[[ "$(ext_marker)" == "$A $((now - 100)) 1 0" ]] || fail "отметка после импорта: $(ext_marker)"
+[[ -z "$(find /var/tmp -maxdepth 1 -name 'echo-content.*' -newer "$T/fake" 2>/dev/null)" ]] || fail "рабочий каталог не убран"
+# повтор того же коммита идет в импорт (клиента могли завести позже)
+run "$A" $((now - 100)); [[ $rc == 0 && -s $T/py-calls ]] || fail "повтор того же коммита не импортирован"
+# более старый коммит (время меньше отметки) отвергается до снимка и импорта
+mkext "$B"; run "$B" $((now - 200))
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "старый коммит импортирован"
+grep -q 'старше последнего' "$T/err" || fail "нет причины отказа старого коммита"
+# новее: идет
+run "$B" $((now - 50)); [[ $rc == 0 ]] || fail "новый коммит отвергнут"
+# время в будущем больше чем на час и неверные аргументы
+run "$B" $((now + 7200)); [[ $rc != 0 && ! -s $T/py-calls ]] || fail "время в будущем принято"
+for args in "x $now" "$B 0" "$B 12ab" "$B 012345678" "${B^^} $now"; do
+  read -r s c <<< "$args"; run "$s" "$c"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "неверные аргументы приняты: $args"
+done
+# каталога нет, ссылка вместо каталога коммита
+run "$C" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "отсутствующий каталог принят"
+mkext "$A"; ln -s "$EXT/$A" "$EXT/$C"; run "$C" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "ссылка вместо каталога коммита принята"; rm "$EXT/$C"
+# публичный клиент в каталоге ech-content: отказ, причина только в журнале сервера
+mkext "$C" kuhni echo-ai; : > "$LOG"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "публичный клиент из ech-content импортирован"
+noleak "публичный клиент"; grep -q 'публичный клиент echo-ai' "$LOG" || fail "причина отказа не в журнале сервера"
+# недопустимый файл (имя клиента в пути) и ссылка: отказ, путь только в журнале сервера
+mkext "$C"; runuser -u nobody -- touch "$EXT/$C/content/kuhni/2026-12/bad name.md"; : > "$LOG"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "недопустимый файл принят"
+noleak "недопустимый файл"; grep -qF 'kuhni/2026-12/bad name.md' "$LOG" || fail "путь недопустимого файла не в журнале сервера"
+mkext "$C"; ln -s /etc/hostname "$EXT/$C/content/kuhni/2026-12/02-x.md"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "ссылка в каталоге коммита принята"
+noleak "ссылка"
+# подмена каталога content ссылкой на каталог root
+mkdir -m 0700 "$T/secret"; printf 'TOKEN_ENC_KEY=секрет\n' > "$T/secret/x.md"; mkdir -p "$T/secret/k/2026-12"
+mkext "$C"; rm -rf "$EXT/$C/content"; ln -s "$T/secret" "$EXT/$C/content"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "ссылка вместо content принята"
+# код 1 импорта: отметка не меняется (следующий запуск повторит); код 3: отметка с rc=3 (повтор дал бы тот же отказ)
+mkext "$C"; before=$(ext_marker)
+PY_RC=1; run "$C" "$now"; [[ $rc == 1 && "$(ext_marker)" == "$before" ]] || fail "код 1: rc=$rc, отметка $(ext_marker)"; noleak "код 1"
+PY_RC=3; run "$C" "$now"; [[ $rc == 3 && "$(ext_marker)" == "$C $now 1 3" ]] || fail "код 3: rc=$rc, отметка $(ext_marker)"
+PY_RC=0
+# итог неожиданного вида (например, имя клиента в строке итога) в канал не идет
+PY_SUMMARY=$'итого: created 1 kuhni'; run "$C" "$now"; [[ $rc == 0 ]] || fail "импорт с неожиданным итогом"; noleak "неожиданный итог"
+grep -q '^итого: нет данных' "$T/out" || fail "неожиданный итог не заменен"
+PY_SUMMARY="итого: нет файлов"; run "$C" "$now"; grep -qx 'итого: нет файлов' "$T/out" || fail "итог «нет файлов» не прошел"
+PY_SUMMARY="итого: created 2, skipped 1"
+# миграции не на head и нет окружения python: отказ до снимка
+eval "$(declare -f run_py_as_echo | sed '1s/^run_py_as_echo/run_py_ok/')"
+run_py_as_echo() { [[ "$*" == *"alembic current"* ]] && { echo "abc123"; return 0; }; run_py_ok "$@"; }
+run "$C" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "импорт при миграциях не на head"
+eval "$(declare -f run_py_ok | sed '1s/^run_py_ok/run_py_as_echo/')"
+mv "$VENVS/$vid" "$VENVS/x"; run "$C" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "импорт без окружения python"; mv "$VENVS/x" "$VENVS/$vid"
+# текущего релиза нет
+rm "$ROOT/current"; run "$C" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "импорт без текущего релиза"; ln -sfn "releases/$R" "$ROOT/current"
+run "$C" "$now"; [[ $rc == 0 ]] || fail "после восстановления релиза импорт не идет"
+# диспетчер: число аргументов
+grep -A2 '^  content-import-ext)' "$here/echo-ctl" | grep -q '\[\[ \$# -eq 3 \]\]' || fail "content-import-ext не проверяет число аргументов"
+grep -A2 '^  content-ext-prepare)' "$here/echo-ctl" | grep -q '\[\[ \$# -eq 1 \]\]' || fail "content-ext-prepare не проверяет число аргументов"
+# распаковка тем же порядком, что в workflow (umask 027, tar -xzf от echo-deploy, затем chmod -R, mv -T): все файлы получают группу
+# каталога, соседям не видны, импорт проходит
+mkdir -p "$T/src/content/kuhni/2026-12/channels"; printf 'x\n' > "$T/src/content/kuhni/2026-12/01-kak-vybrat.md"
+printf 'x\n' > "$T/src/content/kuhni/2026-12/channels/01-kak-vybrat.tg.md"
+tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$T/src.tgz" -C "$T/src" content; chmod 644 "$T/src.tgz"
+rm -rf "${EXT:?}/$B"
+runuser -u nobody -- /bin/bash -c 'set -e; umask 027; d=$1; mkdir "$d.tmp"; tar -xzf "$2" -C "$d.tmp" 2>/dev/null; test -d "$d.tmp/content"
+  chmod -R u+rwX,g+rX,g-w,o-rwx "$d.tmp"; mv -T "$d.tmp" "$d"' _ "$EXT/$B" "$T/src.tgz"
+[[ -z "$(find "$EXT/$B" ! -gid "$CONTENT_ID" -print -quit)" ]] || fail "после распаковки tar не все файлы в группе каталога: $(find "$EXT/$B" ! -gid "$CONTENT_ID" | head -3)"
+! runuser -u daemon -- cat "$EXT/$B/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний читает распакованную статью"
+run "$B" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "распакованный как в workflow каталог не импортирован"; }
+grep -q 'channels/01-kak-vybrat.tg.md' "$T/py-calls" || fail "вариант из распакованного архива не попал в снимок"
+grep -q 'chmod -R u+rwX,g+rX,g-w,o-rwx \$d.tmp' "$here/../.github/workflows/content-deliver.yml" || fail "workflow распаковывает не так, как проверено здесь"
+grep -q 'set -e; umask 027;' "$here/../.github/workflows/content-deliver.yml" || fail "workflow распаковывает без umask 027"
+# соседи по серверу (любой локальный пользователь, кроме echo-deploy и идентификатора копирования) статьи не читают даже по известному SHA
+mkext "$A"
+! runuser -u daemon -- cat "$EXT/$A/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний пользователь читает статью по SHA"
+! runuser -u daemon -- ls "$EXT/$A" >/dev/null 2>&1 || fail "посторонний пользователь видит каталог коммита"
+as_content cat "$EXT/$A/content/kuhni/2026-12/channels/01-kak-vybrat.tg.md" >/dev/null || fail "идентификатор копирования не читает статью"
+[[ -z "$(find "$EXT/$A" ! -gid "$CONTENT_ID" -print -quit)" ]] || fail "не все файлы получили группу каталога (setgid)"
+# файл с основной группой echo-deploy (создан после снятия setgid) соседям тоже не виден, а копирование честно отказывает
+runuser -u nobody -- /bin/bash -c 'umask 027; : > "$1/03-late.md"' _ "$EXT/$A/content/kuhni/2026-12"
+! runuser -u daemon -- cat "$EXT/$A/content/kuhni/2026-12/03-late.md" >/dev/null 2>&1 || fail "посторонний читает файл без группы каталога"
+run "$A" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "нечитаемый файл молча пропущен"; noleak "нечитаемый файл"
+# пределы ech-content шире пределов релиза (вся история всех клиентов): 5100 записей проходят, а пределы релиза нет
+EXTRA=5100 mkext "$C"
+run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "5100 файлов ech-content отвергнуты"; }
+( set -e; check_content_tree "$EXT/$C/content" ) >/dev/null 2>&1 && fail "пределы релиза приняли 5100 файлов"
+[[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 262144000" ]] || fail "пределы ech-content в echo-ctl"
+[[ "$(sed -n 's/^CT_MAX_ENTRIES=\([0-9]*\) CT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "5000 52428800" ]] || fail "пределы релиза в echo-ctl изменились"
+# снимок прерванного запуска (SIGKILL, перезагрузка) в /var/tmp убирается следующим импортом; чужие каталоги не трогаются
+mkdir -m 0700 /var/tmp/echo-content.STALEtest; : > /var/tmp/echo-content.STALEtest/x.md
+install -d -o nobody /var/tmp/echo-content.NOTROOT
+run "$C" "$now"; [[ ! -e /var/tmp/echo-content.STALEtest ]] || fail "старый снимок не убран"
+[[ -d /var/tmp/echo-content.NOTROOT ]] || fail "убран каталог не root"; rm -rf /var/tmp/echo-content.NOTROOT
+# путь без импорта (в коммите нет внешних статей, purge): снимок убирает content-ext-prepare
+mkdir -m 0700 /var/tmp/echo-content.STALEprep
+( content_ext_prepare ) >/dev/null 2>&1 || fail "prepare не прошел"
+[[ ! -e /var/tmp/echo-content.STALEprep ]] || fail "старый снимок не убран в content-ext-prepare"
+# граница размера: ровно предел принят, на байт больше отказ (сумма размеров файлов)
+mkdir -p "$T/sz/k/2026-12"; head -c 60 /dev/zero > "$T/sz/k/2026-12/01-a.md"; head -c 40 /dev/zero > "$T/sz/k/2026-12/02-b.md"
+( set -e; CT_MAX_BYTES=100; check_content_tree "$T/sz" ) >/dev/null 2>&1 || fail "сумма ровно в предел отвергнута"
+( set -e; CT_MAX_BYTES=99; check_content_tree "$T/sz" ) >/dev/null 2>&1 && fail "сумма на байт больше предела принята"
+[[ ! -s $T/probe-leak ]] || { cat "$T/probe-leak" >&2; fail "снимок во время импорта открыт соседям по серверу"; }
+grep -q 'chown root:"\$CONTENT_ID" "\$work"' "$here/echo-ctl" || fail "рабочий каталог снимка не передается группе идентификатора копирования"
+echo "OK: content-import-ext"
+echo "echo-ctl content-ext: все проверки прошли"

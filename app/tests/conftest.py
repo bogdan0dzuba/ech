@@ -7,13 +7,39 @@ from sqlalchemy import text
 
 from echo_api.gateway import get_gateway
 from echo_api.main import app
+from echo_api.publishing.restore_guard import IDENTITY_SQL
 
 TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_message, notify_link_code, notify_chat, "
+    "publisher_guard, "
     "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
-    "publication, article_variant, article, audit_log, consent, membership, user_session, oauth_nonce, connection, "
-    "site, site_probe, site_metric, brief, app_user, client"
+    "wp_credential, publication, article_variant, article, audit_log, deletion_request, brief_export, "
+    "consent, membership, "
+    "user_totp, user_session, oauth_nonce, connection, client_blog, "
+    "site, site_probe, site_metric, site_baseline_item, site_baseline, brief, app_user, client"
 )
+
+
+GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_pending, release_note, updated_at) "
+             "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
+
+
+@pytest.fixture(autouse=True)
+def mfa_passed(request, monkeypatch):
+    """Тесты, написанные до Issue #64, проверяют роли, разделы и свежесть входа, а не второй фактор: для них код
+    TOTP считается введенным. Сама проверка кода (и то, что каждый маршрут админки ее требует) проверяется в
+    test_admin_totp.py с меткой real_mfa, где эта подмена не действует. Подменяется только функция в тестах:
+    код приложения не знает о ней ничего."""
+    if request.node.get_closest_marker("real_mfa"):
+        return
+    from echo_api import mfa
+
+    monkeypatch.setattr(mfa, "check_session", lambda db, user, sess: None)
+    monkeypatch.setattr(mfa, "session_ok", lambda db, user, sess: True)
 
 
 @pytest.fixture
@@ -37,6 +63,7 @@ def db(env):
 
     with session_factory()() as s:
         s.execute(text("TRUNCATE %s CASCADE" % TABLES))
+        s.execute(text(GUARD_ROW))  # опознание базы как после миграции 0033: без строки публикатор держит запрет
         s.commit()
         yield s
         s.rollback()

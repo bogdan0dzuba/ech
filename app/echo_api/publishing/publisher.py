@@ -345,8 +345,10 @@ class Publisher:
             adapter = adapters[pub.channel]
             if not self._lock_ok(report):  # блокировка пропала посреди сверки: к сайту больше ни одного запроса
                 return
-            if not adapter.auto_reconcile:
-                continue  # unknown решает человек; оповещение уже ушло при переходе в unknown
+            if not adapter.auto_reconcile:  # unknown решает человек; оповещение уже ушло при переходе в unknown
+                if self._set(pub, now, needs_human=True):  # иначе выборка решения 89 брала бы клиента каждый запуск
+                    report.add("unknown_to_human")
+                continue
             if pub.attempt_started_at is None or now < pub.attempt_started_at + RECONCILE_DELAY:
                 self._set(pub, now, reconcile_after=(pub.attempt_started_at or now) + RECONCILE_DELAY)
                 report.add("reconcile_wait")

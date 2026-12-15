@@ -572,6 +572,30 @@ def test_inv5_human_channel_unknown_is_never_retried_without_human(db):
     assert p.status == "published" and p.published_sha256 == db.get(Article, aid).html_sha256
 
 
+def test_human_channel_unknown_goes_to_human_and_stops_selecting_client(db):
+    """Приемка PR 312, С4: unknown канала без автосверки (WordPress с правами «Автор») уходит человеку (needs_human),
+    иначе выборка решения 89 брала бы клиента и открывала доступ к сайту каждый запуск."""
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    plat, clock = Platform(["timeout_after_accept"]), FakeClock()
+    opens = []
+
+    def mk(client_id):
+        opens.append(client_id)
+        return FakeChannel(plat, auto=False)
+    publisher(Source(site=mk), clock).run_once()
+    assert pub(db, aid).status == "unknown"
+    opens.clear()
+    reports = []
+    for _ in range(6):
+        clock.advance(minutes=11)
+        reports.append(publisher(Source(site=mk), clock).run_once())
+    p = pub(db, aid)
+    assert p.status == "unknown" and p.needs_human and plat.calls == 1
+    assert len(opens) == 1, "после перевода к человеку адаптер больше не открывается"
+    assert sum(r.counts.get("unknown_to_human", 0) for r in reports) == 1
+
+
 def test_inv6_ambiguous_slug_stays_unknown_for_human(db):
     cid = make_client(db)
     aid = new_article(db, cid)

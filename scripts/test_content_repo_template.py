@@ -86,6 +86,23 @@ class GenerateTemplate(unittest.TestCase):
         self.assertIn("-f base=main", self.pr)
         self.assertIn("actions/workflows/content-ci.yml/dispatches", self.pr)
 
+    def test_rerun_guard_before_model(self):
+        """Д4: незакрытая ветка прошлой генерации клиента останавливает запуск до ключа модели."""
+        guard = self.gen.index("matching-refs/heads/gen/${CLIENT}")
+        self.assertLess(guard, self.gen.index("generate_articles.py"))
+        self.assertIn('startswith("refs/heads/gen/" + $ENV.CLIENT + "/")', self.gen)
+        self.assertIn('[ "$n" = 0 ] || {', self.gen)
+        self.assertIn('branch="gen/${CLIENT}/${GITHUB_RUN_ID}"', self.pr)  # тот же префикс, что ищет проверка
+
+    def test_attempts_journal_survives_timeout(self):
+        """З2: журнал попыток выгружается всегда, генератор укладывается в срок работы с запасом."""
+        import generate_articles as ga
+        m = re.search(r"timeout-minutes: (\d+)", self.gen)
+        self.assertLess(ga.DEADLINE + 2 * 60, int(m.group(1)) * 60)
+        self.assertLessEqual(int(m.group(1)), 30)  # зависший запуск не держит раннер и очередь клиента дольше
+        up = self.gen[self.gen.index("actions/upload-artifact"):]
+        self.assertIn("if: ${{ always() }}", up.split("\n      - ")[0])
+
     def test_content_ci_can_be_dispatched(self):
         ci = TEMPLATE.read_text(encoding="utf-8")
         self.assertIn("  workflow_dispatch:", ci)

@@ -48,6 +48,9 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")  # как app/echo_api/publi
 MAX_SLUG = 150
 MAX_ARTICLES = 3  # потолок статей за запуск: расход согласует владелец (Issue #320)
 REQUESTS_PER_ARTICLE = 2  # один вызов и один повтор при сбое сети или 429/5xx
+MAX_TOKENS = 8192  # потолок ответа на вызов: статья 700-1000 слов это около 3000 токенов, запас на рассуждение модели
+DEADLINE = 1200  # секунд на весь запуск: меньше timeout-minutes работы (30 минут), журнал попыток успевает выгрузиться
+CALL_TIMEOUT = 300
 PLAN_COLS = ("slug", "primary_query", "intent", "asset", "decision", "closest", "demand", "ymyl")
 MOSCOW = dt.timezone(dt.timedelta(hours=3))
 DEMAND_RE = re.compile(r"\d[\d\s]*,\s*Вордстат,\s*[^,]+,\s*[^,]+,\s*\d{2}\.\d{2}\.\d{4}")
@@ -55,6 +58,17 @@ DEMAND_RE = re.compile(r"\d[\d\s]*,\s*Вордстат,\s*[^,]+,\s*[^,]+,\s*\d{2
 
 class GenError(Exception):
     """Остановка до вызова модели или по потолку: причина короткая, без ключа и текста брифа."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Переадресация не выполняется: urllib перенес бы заголовок Authorization с ключом на новый адрес, в том числе на
+    другой хост и на http (приемка PR 461, Д1). Ответ 3xx становится ошибкой без повтора."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "переадресация запрещена", headers, fp)
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 @dataclass
@@ -79,13 +93,23 @@ class Router:
     transport: object = None  # (method, path, payload) -> dict; в тестах подменяется
     requests: int = 0
     attempts: list = field(default_factory=list)
-    sleep: object = time.sleep
+    sleep: object = None  # пауза перед повтором; None = time.sleep (в тестах подменяется)
+    base: str = BASE
+    deadline: float = 0.0  # time.monotonic(), после которого новые вызовы не начинаются; 0 = без срока
+
+    def _timeout(self) -> float:
+        if not self.deadline:
+            return CALL_TIMEOUT
+        left = self.deadline - time.monotonic()
+        if left < 30:
+            raise GenError("срок запуска исчерпан, новые вызовы модели не начинаются")
+        return min(CALL_TIMEOUT, left)
 
     def _http(self, method, path, payload):
-        req = urllib.request.Request(BASE + path, method=method,
+        req = urllib.request.Request(self.base + path, method=method,
                                      data=json.dumps(payload).encode() if payload is not None else None,
                                      headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with OPENER.open(req, timeout=self._timeout()) as r:
             return json.load(r)
 
     def models(self) -> list:
@@ -98,6 +122,7 @@ class Router:
         for attempt in range(REQUESTS_PER_ARTICLE):
             if self.requests >= self.max_requests:
                 raise GenError(f"потолок запросов {self.max_requests} за запуск исчерпан")
+            self._timeout()  # срок проверяется до вызова: начатый вызов оплачивается
             self.requests += 1
             t0 = time.time()
             try:
@@ -107,13 +132,16 @@ class Router:
             except urllib.error.HTTPError as e:
                 self._log(payload, topic, f"http_{e.code}", None, t0)
                 if e.code in (429, 500, 502, 503) and attempt + 1 < REQUESTS_PER_ARTICLE:
-                    self.sleep(5)
+                    (self.sleep or time.sleep)(5)
                     continue
                 raise GenError(f"HTTP {e.code} от роутера") from None
-            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            except ValueError:  # ответ 200 пришел, но не JSON: он оплачен, повтор оплатил бы второй (З3)
+                self._log(payload, topic, "bad_json", None, t0)
+                raise GenError("ответ роутера не JSON") from None
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
                 self._log(payload, topic, type(e).__name__, None, t0)
                 if attempt + 1 < REQUESTS_PER_ARTICLE:
-                    self.sleep(5)
+                    (self.sleep or time.sleep)(5)
                     continue
                 raise GenError(f"сбой вызова роутера: {type(e).__name__}") from None
         raise GenError("вызов роутера не удался")
@@ -164,11 +192,14 @@ def sum_known(costs):
 
 def pick_model(models: list, wanted: str) -> dict:
     by_id = {m["id"]: m for m in models}
-    if wanted:
+    allowed = lambda i: re.search(FAMILY, i, re.I) and not re.search(SKIP_MODELS, i, re.I)  # noqa: E731
+    if wanted:  # только другая версия той же модели (решение 49): цена и качество другой модели не согласованы
+        if not allowed(wanted):
+            raise GenError("разрешены только модели Gemini Flash (решение 49)")
         if wanted not in by_id:
             raise GenError("модели с таким id нет в /v1/models роутера")
         return by_id[wanted]
-    cand = [i for i in by_id if re.search(FAMILY, i, re.I) and not re.search(SKIP_MODELS, i, re.I)]
+    cand = [i for i in by_id if allowed(i)]
     if not cand:
         raise GenError("в /v1/models нет модели семейства Gemini Flash")
     key = lambda s: [int(x) for x in re.findall(r"\d+", s) if len(x) < 4]  # noqa: E731
@@ -270,10 +301,13 @@ def existing_articles(cdir: Path) -> tuple[set, dict]:
     return slugs, per_day
 
 
-def assign_date(topic: Topic, start: dt.date, per_day: dict, limit: int, today: dt.date) -> dt.date:
+def assign_date(topic: Topic, start: dt.date, per_day: dict, limit: int) -> dt.date:
+    """Дата публикации темы. Дата из плана не раньше --start (окно согласования) и в пределах статей в день (З1)."""
     if topic.date:
-        if topic.date <= today:
-            raise GenError(f"тема {topic.slug}: дата {topic.date} уже наступила, согласование не успеет")
+        if topic.date < start:
+            raise GenError(f"тема {topic.slug}: дата {topic.date} раньше {start}, клиент не успеет согласовать")
+        if per_day.get(topic.date, 0) >= limit:
+            raise GenError(f"тема {topic.slug}: на {topic.date} уже {limit} статьи клиента (предел в день)")
         d = topic.date
     else:
         d = start
@@ -306,6 +340,7 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
 
 
 def clean_line(s: str) -> str:
+    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", s)  # как BAD_CHARS check_articles (З8)
     s = re.sub(r"\s+", " ", s).strip().strip("*_ ").strip()
     s = s.replace("ё", "е").replace("Ё", "Е")
     s = re.sub(r"[<>]", "", s)
@@ -367,9 +402,7 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
               "articles": [], "failed": [], "findings": []}
     if not todo:
         return result
-    late = [t.slug for t in todo if t.date and t.date <= today]
-    if late:
-        raise GenError("дата темы уже наступила, согласование не успеет: " + ", ".join(late))
+    days = {t.slug: assign_date(t, start, per_day, per_day_limit) for t in todo}  # до вызова модели (З1)
     chosen = pick_model(router.models(), model)
     price = find_price(chosen)
     result["model"] = chosen["id"]
@@ -377,27 +410,33 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
     created = []
     for t in todo:
         first = len(router.attempts)
-        day = assign_date(t, start, per_day, per_day_limit, today)  # до вызова модели: прошедшая дата не стоит денег
-        payload = {"model": chosen["id"], "temperature": 0.5,
+        day = days[t.slug]
+        payload = {"model": chosen["id"], "temperature": 0.5, "max_tokens": MAX_TOKENS,
                    "messages": writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"])}
         try:
             resp = router.chat(payload, t.slug)
             try:
-                answer = resp["choices"][0]["message"]["content"]
-            except (KeyError, IndexError, TypeError):
+                choice = resp["choices"][0]
+                answer, finish = choice["message"]["content"], choice.get("finish_reason")
+            except (KeyError, IndexError, TypeError, AttributeError):
                 raise GenError("в ответе роутера нет текста") from None
+            if finish != "stop":  # обрыв по длине, фильтр или неизвестная причина: текст неполный (Д2)
+                raise GenError(f"ответ модели не завершен (finish_reason: {str(finish)[:20]})")
             title, description, body = parse_answer(answer if isinstance(answer, str) else "")
+            path = next_path(cdir, day, t.slug)
+            path.parent.mkdir(exist_ok=True)
+            try:
+                with open(path, "x", encoding="utf-8", newline="\n") as fh:  # существующий файл не перезаписывается
+                    fh.write(render(t, title, description, body, day, brief_sha))
+            except FileExistsError:
+                raise GenError("файл статьи уже есть, не перезаписан") from None
         except GenError as e:
             per_day[day] -= 1
             cost = sum_known([attempt_cost(a, price, price_unit) for a in router.attempts[first:]])
             result["failed"].append({"slug": t.slug, "reason": str(e), "cost": cost, "attempts": len(router.attempts) - first})
-            if "потолок" in str(e):
+            if "потолок" in str(e) or "срок" in str(e):
                 break
             continue
-        path = next_path(cdir, day, t.slug)
-        path.parent.mkdir(exist_ok=True)
-        with open(path, "x", encoding="utf-8", newline="\n") as fh:  # существующий файл не перезаписывается
-            fh.write(render(t, title, description, body, day, brief_sha))
         rel = path.relative_to(repo).as_posix()
         created.append(rel)
         u = usage_of(resp)
@@ -456,7 +495,8 @@ def main(argv=None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     key = os.environ.get("AI_KEY", "")
-    router = Router(key=key, max_requests=max(0, min(args.max_articles, MAX_ARTICLES)) * REQUESTS_PER_ARTICLE)
+    router = Router(key=key, max_requests=max(0, min(args.max_articles, MAX_ARTICLES)) * REQUESTS_PER_ARTICLE,
+                    deadline=time.monotonic() + DEADLINE)
     code = 1
     try:
         if not 1 <= args.max_articles <= MAX_ARTICLES:
@@ -467,6 +507,8 @@ def main(argv=None) -> int:
             raise GenError("нет файла порогов --config")
         if not key:
             raise GenError("не задан AI_KEY (секрет router_ai_ru)")
+        if not router.base.startswith("https://"):
+            raise GenError("адрес роутера только https")
         start = dt.date.fromisoformat(args.start) if args.start else None
         res = run(Path(args.repo).resolve(), args.client, args.max_articles, args.model,
                   Path(args.config) if args.config else None, out, router, start=start, per_day_limit=args.per_day,

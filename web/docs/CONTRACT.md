@@ -24,7 +24,7 @@
 | DELETE /api/connections/google | настройки | `{"google_revoked": boolean}` | серверная часть Issue #332, экран не сделан |
 | GET, PUT /api/brief | бриф | `{data, updated_at}`; PUT принимает `{data: {часть полей}}` | описан, **поля предложены** |
 | GET /api/articles, GET /api/articles/{id} | статьи | `ArticleSummary[]`, `ArticleDetail` | **не описан** |
-| POST /api/articles/{id}/decision | статьи | `{decision: approve | request_revision | reject, comment?}` | **не описан** |
+| POST /api/articles/{id}/decision | статьи | `{decision: approve \| request_revision \| reject, comment?}` | **не описан** |
 
 Ошибки: `{"error": "код"}`. Коды, которые экраны превращают в текст (`src/errors.ts`): owner_only (403, подключение и сайт меняет только владелец, кнопки у `member` скрыты), yandex_unavailable и storage_unavailable (503, статус подключения не менялся), not_connected и reconnect_needed (409), consent_required, busy, oauth_failed, no_client. 401 на `/api/me` означает «не вошли». Остальные 401 возвращают на экран входа.
 Статусы подключения: not_connected, connected, action_required, error, revoked.

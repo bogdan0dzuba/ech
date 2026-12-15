@@ -140,7 +140,9 @@ def gsc_matches(site_url, client_url):
         return False
     if site_url.startswith("sc-domain:"):
         domain = site_host(site_url[len("sc-domain:"):])
-        return bool(domain) and (host == domain or host.endswith("." + domain))
+        if not domain or "." not in domain:
+            return False  # свойство верхнего уровня (sc-domain:ru) подходило бы к любому сайту зоны (приемка PR 339, F3)
+        return host == domain or host.endswith("." + domain)
     return host_of(site_url) == host_of(host)
 
 

@@ -287,6 +287,8 @@ def test_gsc_matching():
     assert not ga.gsc_matches("sc-domain:www.example.ru", "https://example.ru")
     assert not ga.gsc_matches("sc-domain:www.example.ru", "https://shop.example.ru")
     assert not ga.gsc_matches("sc-domain:example.ru", "https://badexample.ru")
+    assert not ga.gsc_matches("sc-domain:ru", "https://example.ru")  # свойство зоны не подходит к сайту (F3, мелочь)
+    assert not ga.gsc_matches("sc-domain:com", "https://example.com")
     assert not ga.gsc_matches("https://example.ru.evil.com/", "https://example.ru")
     assert not ga.gsc_matches("sc-domain:example.ru", "")
     assert ga.gsc_matches("sc-domain:xn--e1afmkfd.xn--p1ai", "https://пример.рф")
@@ -676,7 +678,7 @@ def test_reconnect_after_disconnect_is_first_connect_for_revoke(genv, web, db, g
 
 
 def test_reconnect_without_refresh_drops_previous_refresh(genv, web, db, gw):
-    """F2: ответ без refresh_token (другой аккаунт Google) не оставляет refresh прежнего аккаунта рядом с новым access."""
+    """F2: ответ без refresh_token (другой аккаунт Google) не оставляет прежний refresh рядом с новым access."""
     _real([_reply("acc-A", "ref-A", BOTH), _reply("acc-B", None, BOTH)])
     sign_in(web)
     connect(web)
@@ -687,7 +689,7 @@ def test_reconnect_without_refresh_drops_previous_refresh(genv, web, db, gw):
 
 
 def test_yandex_reconnect_without_refresh_keeps_refresh_for_same_account(env, db):
-    """Правило F2 только для Google: у Яндекса (провайдер с provider_uid) прежний refresh при том же аккаунте остается."""
+    """Правило F2 только для Google: у Яндекса при том же аккаунте прежний refresh остается."""
     import uuid as _uuid
 
     from echo_api.models import Client
@@ -711,9 +713,12 @@ def test_client_with_google_access_is_not_dropped_on_merge(genv, web, db, gw, gg
     sign_in(web)
     user = db.scalar(select(AppUser))
     assert svc._droppable(db, user) is True
+    db.rollback()  # проверка блокирует клиента (FOR UPDATE) до конца транзакции: без отката подключение зависнет
     connect(web)
     db.expire_all()
     assert svc._droppable(db, user) is False
+    db.rollback()
     assert web.delete("/api/connections/google", headers=H).status_code == 200
     db.expire_all()
     assert svc._droppable(db, user) is True
+    db.rollback()

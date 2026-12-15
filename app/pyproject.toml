@@ -8,6 +8,8 @@ select = ["E", "F", "I"]
 [tool.ruff.lint.per-file-ignores]
 "echo_api/publishing/*.py" = ["E501"]  # длинные русские строки документации и сообщений
 "tests/test_publishing_*.py" = ["E501"]
+"tests/test_blog*.py" = ["E501"]  # длинные русские строки таблиц проверок
+"tests/test_article_scope_keys.py" = ["E501"]  # длинные SQL-строки сценариев (Issue #382)
 # перенесено из api/auth без переписывания (стиль stdlib-модуля), логика проверена 20 тестами
 "echo_api/yandex_oauth.py" = ["E501"]
 # перенесено из api/seo (Issue #104) без переписывания: длинные русские строки документации
@@ -16,6 +18,9 @@ select = ["E", "F", "I"]
 # бесплатный аудит с лендинга (решение 59): длинные русские тексты проверок и пояснений
 "echo_api/audit_*.py" = ["E501"]
 "tests/test_audit_*.py" = ["E501"]
+# план оптимизации сайта клиента (Issue #364): длинные русские тексты пунктов и пояснений
+"echo_api/site_plan*.py" = ["E501"]
+"tests/test_site_plan*.py" = ["E501"]
 # прототип адаптера Тильды: длинные строки в докстрингах и макете страницы
 "echo_api/publishers/*.py" = ["E501"]
 "tests/fixtures/*.py" = ["E501"]

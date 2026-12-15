@@ -5,6 +5,7 @@ import { DELETION_STATUS } from "../screens/deletion";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { deletionAdminErrorText } from "./deletion";
 import { ActionError } from "./Totp";
+import { BriefExportsByRef } from "./BriefExports";
 
 /**
  * Заявки клиентов на удаление аккаунта и данных (Issue #195, решение 79). Список видит раздел «Клиенты»; решение принимает
@@ -18,6 +19,7 @@ export function DeletionRequests() {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiesFor, setCopiesFor] = useState<string | null>(null);
 
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем заявки на удаление" />;
   if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)}</Banner>;
@@ -77,6 +79,16 @@ export function DeletionRequests() {
                     <td>
                       <Badge tone={st.tone}>{st.label}</Badge>
                       {d.note && <span className="xs muted"> {d.note}</span>}
+                      {d.brief_copies > 0 && (
+                        <div className="xs">
+                          <Badge tone="warn">Копии брифа вне России: {d.brief_copies}</Badge> исполнение не закончено, пока копии не удалены у получателя и не отмечены в журнале выгрузки{" "}
+                          {d.client_ref && (
+                            <button className="btn ghost sm" onClick={() => setCopiesFor(copiesFor === d.client_ref ? null : d.client_ref)}>
+                              Журнал копий
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td>
                       {d.status === "new" && canDecide && asking?.id !== d.id && (
@@ -115,6 +127,7 @@ export function DeletionRequests() {
           </table>
         </div>
       )}
+      {copiesFor && <BriefExportsByRef key={copiesFor} clientRef={copiesFor} onChange={() => setVersion((x) => x + 1)} />}
       {open.length > 0 && <p className="xs faint">Действующих заявок: {open.length}.</p>}
     </section>
   );

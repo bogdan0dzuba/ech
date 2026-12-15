@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Проверка scripts/blog-deliver.sh без сети и без сервера (Issue #323): ssh, curl и проверка DNS заменены заглушками,
+# «сервер» это каталоги во временной папке. Генератор site/client-blog.mjs настоящий (нужен npm ci в site/).
+# Главное свойство: журнал (stdout и stderr скрипта) не содержит ни имени клиента, ни slug, ни адреса сайта, ни имени
+# поддомена, ни номера счетчика (журнал Actions публичного репозитория, решение 83).
+set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
+[[ -d "$repo/site/node_modules/marked" ]] || fail "нужен npm ci в site/"
+
+# Заглушки на PATH
+mkdir -p "$T/bin"
+cat > "$T/bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+# ssh <параметры> echo <команда...>: выполняет команду локально, как пользователь echo-deploy на сервере
+while [[ $# -gt 0 && "$1" != echo ]]; do shift; done
+shift
+echo "ssh: ${*:0:200}" >> "$STUB_LOG"
+if [[ "$1" == bash ]]; then shift; exec bash "$@"; fi
+if [[ -n "${STUB_CORRUPT:-}" && "$*" == *cat\ \>* ]]; then bash -c "$*"; echo x >> "$(sed -E "s/.*'(.*)'.*/\1/" <<<"$*")"; exit 0; fi
+if [[ -n "${STUB_SSH_DOWN:-}" && "$*" == tar* ]]; then exit 255; fi
+exec bash -c "$*"
+STUB
+cat > "$T/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+echo "curl: $*" >> "$STUB_LOG"
+[[ "${STUB_CURL:-ok}" == ok ]] || exit 22
+url=${*: -1}
+printf '<urlset><url><loc>%s</loc></url></urlset>' "${url%sitemap.xml}"
+STUB
+cat > "$T/bin/dnscheck" <<'STUB'
+#!/usr/bin/env bash
+echo "dnscheck: $*" >> "$STUB_LOG"
+echo "stub-dns-says: $*"   # в журнал это попасть не должно
+exit "${STUB_DNS_RC:-0}"
+STUB
+chmod +x "$T"/bin/*
+export PATH="$T/bin:$PATH" STUB_LOG="$T/log" BLOG_DNS_CHECK="$T/bin/dnscheck" BLOG_VERIFY_SLEEP=0 TZ=Europe/Moscow
+: > "$T/log"
+
+# «Сервер»: каталог импортированного снимка ech-content (EXT/<sha>/content/<клиент>) и каталог блогов
+SHAX=$(printf 'b%.0s' {1..40})
+EXT=$T/ext; export EXT_ROOT=$EXT CONTENT_SHA=$SHAX
+art() { echo "$EXT/$SHAX/content/${1:-kuhni}/2026-12"; }
+mkdir -p "$(art)"
+cp "$repo/site/test/fixtures/blog/01-primer-stati.md" "$(art)/01-primer-stati.md"
+sha=$(sha256sum "$(art)/01-primer-stati.md" | cut -d' ' -f1)
+export REPO_ROOT=$repo
+B=$T/blogs; export BLOGS_ROOT=$B
+reset_blogs() { rm -rf "$B"; mkdir -p "$B"; chmod 2755 "$B"; : > "$T/log"; }
+
+# mkexport ФАЙЛ спецификация...: спецификация «состояние:slug:host[:approved-json]»; схема 2, как у echo-ctl blog-export
+mkexport() {
+  local f=$1; shift
+  python3 -I - "$f" "$@" <<'PY'
+import json, sys
+path, specs = sys.argv[1], sys.argv[2:]
+items = []
+for spec in specs:
+    state, slug, host, *rest = spec.split(":", 3)
+    it = {"client_id": slug, "host": host, "state": state}
+    if state == "ready":
+        it.update({"name": "Кухни Тест", "site_url": "https://kuhni.ru", "description": "Статьи о кухнях", "metrika_id": "12345678",
+                   "indexable": True, "approved": json.loads(rest[0]) if rest else {}, "ip": "159.194.252.11"})
+    if state == "not_ready":
+        it["reason"] = "not_verified"
+    items.append(it)
+json.dump({"schema": 2, "items": items}, open(path, "w", encoding="utf-8"), ensure_ascii=False)
+PY
+}
+deliver() { set +e; bash "$here/blog-deliver.sh" > "$T/out" 2>&1; rc=$?; set -e; }
+ok_map="{\"primer-stati\": \"$sha\"}"
+ready() { echo "ready:${1:-kuhni}:${2:-blog.kuhni.ru}:${3:-$ok_map}"; }
+no_leaks() {  # в журнале нет ничего из выгрузки, статей и ответов подпроцессов
+  local w
+  for w in kuhni blog.kuhni ru other chuzhoj sekret Кухни 12345678 primer-stati stub-dns-says 159.194 'Блог ' 'ssh:' vtoraya novoe; do
+    if grep -qiF -- "$w" "$T/out"; then cat "$T/out"; fail "в журнале есть «$w»"; fi
+  done
+}
+export EXPORT=$T/e.json
+
+# 1. Обычная доставка
+reset_blogs; mkexport "$EXPORT" "$(ready)"
+deliver; [[ $rc -eq 0 ]] || { cat "$T/out"; fail "доставка не прошла, код $rc"; }
+no_leaks
+[[ -s "$B/sites/kuhni/index.html" && -s "$B/sites/kuhni/primer-stati/index.html" && -s "$B/sites/kuhni/sitemap.xml" ]] || fail "страницы не выложены"
+[[ "$(readlink "$B/hosts/blog.kuhni.ru")" == "../sites/kuhni" ]] || fail "имя не привязано"
+[[ -s "$B/hosts/blog.kuhni.ru/index.html" ]] || fail "через привязку страницы не открываются"
+[[ -f "$B/.delivered/kuhni" ]] || fail "нет метки доставки"
+[[ -z "$(find "$B" -name '.incoming*' -o -name '.new-*' -o -name '.old-*')" ]] || fail "остались временные файлы"
+[[ -z "$(find "$B/sites" -type l)" ]] || fail "в sites есть ссылки"
+perm=$(stat -c %a "$B/sites/kuhni/index.html" "$B/sites/kuhni"); [[ "$perm" =~ ^644[[:space:]]2?755$ ]] || fail "права $perm"
+grep -q 'dnscheck: --host blog.kuhni.ru --ip 159.194.252.11' "$T/log" || fail "DNS не проверялся до доставки"
+grep -q 'curl: .*https://blog.kuhni.ru/sitemap.xml' "$T/log" || fail "адрес не проверен снаружи"
+grep -q 'клиент 1: выложено, статей 1, адрес отвечает' "$T/out" || fail "нет строки о доставке"
+grep -q 'Итого: выложено 1,' "$T/out" || fail "нет итога"
+
+# 2. Повтор: без изменений, архив повторно не грузится; снятая статья исчезает с сервера
+: > "$T/log"; deliver; [[ $rc -eq 0 ]] && grep -q 'без изменений, статей 1' "$T/out" || { cat "$T/out"; fail "повтор должен быть без изменений"; }
+grep -q 'cat > ' "$T/log" && fail "повтор загрузил архив еще раз"
+no_leaks
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
+[[ $rc -eq 0 ]] && grep -q 'вышедших и согласованных статей нет' "$T/out" || fail "пустая карта должна пропускать выкладку"
+[[ -s "$B/sites/kuhni/primer-stati/index.html" ]] || fail "пустая карта удалила страницы (удаляет только снятие блога)"
+cp "$(art)/01-primer-stati.md" "$(art)/02-vtoraya.md"
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"vtoraya\": \"$sha\"}")"; deliver
+[[ $rc -eq 0 && -s "$B/sites/kuhni/vtoraya/index.html" ]] || fail "вторая статья не выложена"
+other_sha=$(printf x | sha256sum | cut -d' ' -f1)
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"vtoraya\": \"$other_sha\"}")"; deliver
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" && ! -e "$B/sites/kuhni/vtoraya" ]] || fail "снятая статья осталась на сервере"
+no_leaks
+grep -q 'vtoraya' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml"
+rm "$(art)/02-vtoraya.md"
+
+# 3. Имя занято чужим каталогом: код 1, чужое не тронуто, slug чужого в журнале нет
+reset_blogs; mkdir -p "$B/sites/chuzhoj" "$B/hosts"; echo cho > "$B/sites/chuzhoj/index.html"; ln -s ../sites/chuzhoj "$B/hosts/blog.kuhni.ru"
+mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -eq 1 ]] || { cat "$T/out"; fail "занятое имя: код $rc вместо 1"; }
+grep -q 'имя занято другим каталогом' "$T/out" || fail "нет сообщения о занятом имени"
+no_leaks
+[[ "$(readlink "$B/hosts/blog.kuhni.ru")" == "../sites/chuzhoj" && "$(cat "$B/sites/chuzhoj/index.html")" == cho ]] || fail "чужой каталог затронут"
+[[ ! -e "$B/sites/kuhni" ]] || fail "каталог клиента создан при занятом имени"
+reset_blogs; mkdir -p "$B/hosts/blog.kuhni.ru"   # на месте имени настоящий каталог, не ссылка
+deliver; [[ $rc -eq 1 && -d "$B/hosts/blog.kuhni.ru" && ! -L "$B/hosts/blog.kuhni.ru" ]] || fail "каталог на месте имени не должен заменяться"
+
+# 4. DNS не готов: ничего не выложено и не привязано, прежняя привязка остается, запуск не краснеет
+reset_blogs; mkexport "$EXPORT" "$(ready)"; STUB_DNS_RC=1 deliver
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "при плохом DNS что-то выложено (код $rc)"; }
+grep -q 'DNS не готов 1' "$T/out" || fail "плохой DNS не посчитан"
+STUB_DNS_RC=3 deliver; [[ $rc -eq 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'нет данных DNS 1' "$T/out" || fail "нет данных DNS: имя привязано или не посчитано"
+no_leaks
+deliver; [[ $rc -eq 0 ]] || fail "доставка после DNS"
+STUB_DNS_RC=1 deliver; [[ $rc -eq 0 && -L "$B/hosts/blog.kuhni.ru" && -s "$B/sites/kuhni/index.html" ]] || fail "сбой DNS снял работающий блог"
+
+# 5. Смена имени: старая привязка снимается
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "первая доставка"
+mkexport "$EXPORT" "$(ready kuhni blog.novoe.kuhni.ru)"; deliver
+[[ $rc -eq 0 && ! -e "$B/hosts/blog.kuhni.ru" && -L "$B/hosts/blog.novoe.kuhni.ru" ]] || { cat "$T/out"; fail "старое имя не снято"; }
+grep -q 'снято: привязок 1' "$T/out" || fail "снятие не посчитано"
+no_leaks
+# сменили имя, а новое еще не подтверждено (клиент в выгрузке не готов): блог перестает раздаваться
+mkexport "$EXPORT" "not_ready:kuhni:blog.tretye.kuhni.ru"; deliver
+[[ $rc -eq 0 && ! -e "$B/hosts/blog.novoe.kuhni.ru" && ! -e "$B/sites/kuhni" && ! -e "$B/.delivered/kuhni" ]] || { cat "$T/out"; fail "не подтвержденный блог остался на сервере"; }
+
+# 6. Выключение, удаленный клиент: привязка и каталог снимаются, чужое и положенное руками остается
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед выключением"
+mkdir -p "$B/sites/chuzhoj" "$B/sites/ruchnoj"; ln -s ../sites/chuzhoj "$B/hosts/blog.chuzhoj.ru"; echo ruka > "$B/sites/ruchnoj/index.html"
+mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru"; deliver
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -L "$B/hosts/blog.kuhni.ru" && ! -e "$B/.delivered/kuhni" ]] || { cat "$T/out"; fail "выключенный блог не снят"; }
+[[ -L "$B/hosts/blog.chuzhoj.ru" && -d "$B/sites/chuzhoj" && "$(cat "$B/sites/ruchnoj/index.html")" == ruka ]] || fail "снятие затронуло то, что доставка не создавала"
+no_leaks
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед удалением клиента"
+mkexport "$EXPORT"; deliver   # клиента нет в выгрузке совсем (удален)
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "блог удаленного клиента остался"; }
+deliver; [[ $rc -eq 0 ]] || fail "повторное снятие"
+
+# 7. Выгрузка не принимается: на сервер не ходим ни разу
+reset_blogs
+bad() { deliver; [[ $rc -ne 0 && ! -s "$T/log" ]] || { cat "$T/out"; fail "$1: выгрузка принята (код $rc, вызовов ssh: $(wc -l < "$T/log"))"; }; no_leaks; }
+mkexport "$EXPORT" "$(ready kuhni 'blog.kuhni.ru;touch${IFS}x')"; bad "метасимволы в имени"
+mkexport "$EXPORT" "$(ready kuhni '../etc.kuhni.ru')"; bad "точки и косая черта"
+mkexport "$EXPORT" "$(ready kuhni 'kuhni.ru')"; bad "имя без поддомена"
+mkexport "$EXPORT" "$(ready 'Kuhni;id')"; bad "метасимволы в slug"
+mkexport "$EXPORT" "$(ready ../x)"; bad "slug с точками"
+mkexport "$EXPORT" "$(ready kuhni a.kuhni.ru)" "$(ready kuhni b.kuhni.ru)"; bad "дубль slug"
+mkexport "$EXPORT" "$(ready kuhni a.kuhni.ru)" "$(ready other a.kuhni.ru)"; bad "дубль имени"
+mkexport "$EXPORT" "weird:kuhni:blog.kuhni.ru"; bad "неизвестное состояние"
+python3 -I -c "import json;json.dump({'schema':1,'client_id':'kuhni','host':'blog.kuhni.ru','state':'ready'},open('$EXPORT','w'))"; bad "схема 1"
+python3 -I -c "import json;json.dump({'schema':2,'items':{}},open('$EXPORT','w'))"; bad "items не список"
+python3 -I -c "import json;json.dump({'schema':2,'items':['x']},open('$EXPORT','w'))"; bad "элемент не объект"
+echo '{' > "$EXPORT"; bad "не JSON"
+mkexport "$EXPORT" "$(ready)"
+python3 -I -c "import json;d=json.load(open('$EXPORT'));d['items'][0]['ip']='1.2.3;4';json.dump(d,open('$EXPORT','w'))"; bad "неверный адрес сервера"
+mkexport "$EXPORT" "$(ready)"
+CONTENT_SHA='../x' deliver; [[ $rc -ne 0 && ! -s "$T/log" ]] || fail "неверный CONTENT_SHA принят"
+
+# 8. Повреждение при загрузке: сервер отказывает, ничего не меняется
+reset_blogs; mkexport "$EXPORT" "$(ready)"; STUB_CORRUPT=1 deliver
+[[ $rc -ne 0 && ! -e "$B/sites/kuhni" && ! -e "$B/.incoming-kuhni.tar" ]] || { cat "$T/out"; fail "поврежденный архив принят"; }
+no_leaks
+
+# 9. Ссылка в сборке: остановка до загрузки
+reset_blogs
+mkdir -p "$T/evilbin"; cat > "$T/evilbin/node" <<'STUB'
+#!/usr/bin/env bash
+real=$(PATH=${PATH#*:} command -v node); "$real" "$@" && ln -s /etc/passwd "$(ls -d "${@: -1}"/sites/*)/passwd"
+STUB
+chmod +x "$T/evilbin/node"; PATH="$T/evilbin:$PATH" deliver
+[[ $rc -ne 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'ссылки' "$T/out" || { cat "$T/out"; fail "ссылка в сборке не остановила доставку"; }
+no_leaks
+
+# 10. Адрес снаружи не отвечает: страницы выложены, код 1 с понятным текстом
+reset_blogs; STUB_CURL=fail deliver
+[[ $rc -eq 1 && -s "$B/sites/kuhni/index.html" ]] && grep -q 'адрес не отвечает' "$T/out" || fail "сбой проверки снаружи не замечен"
+no_leaks
+
+# 11. Нет импортированных статей (CONTENT_SHA пуст) или каталога клиента на сервере: не выкладываем, но снимаем лишнее
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой «нет статей»"
+mkexport "$EXPORT" "$(ready)" "disabled:vtoroj:blog.vtoroj.ru"
+CONTENT_SHA='' deliver; [[ $rc -eq 0 ]] && grep -q 'нет статей на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "пустой CONTENT_SHA: нет сообщения или блог снят"; }
+mkexport "$EXPORT" "$(ready kuhni2 blog.kuhni2.ru)"; deliver
+[[ $rc -eq 0 ]] && grep -q 'статей этого клиента на сервере нет' "$T/out" && [[ ! -e "$B/hosts/blog.kuhni.ru" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "нет каталога клиента: нет сообщения или лишнее не снято"; }
+STUB_SSH_DOWN=1 deliver; [[ $rc -eq 0 ]] && grep -q 'статей этого клиента на сервере нет' "$T/out" || fail "обрыв чтения статей принят за порядок"
+
+# 12. Ссылка в статьях на сервере: отказ до распаковки, ничего не выложено
+reset_blogs; mkexport "$EXPORT" "$(ready)"
+ln -s /etc/passwd "$(art)/evil.md"; deliver
+[[ $rc -ne 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'недопустимые файлы' "$T/out" || { cat "$T/out"; fail "ссылка в статьях не остановила доставку"; }
+no_leaks; rm "$(art)/evil.md"
+
+# 13. Рабочий каталог не создается: отказ без записи куда попало
+reset_blogs
+mkdir -p "$T/nomk"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/nomk/mktemp"; chmod +x "$T/nomk/mktemp"
+PATH="$T/nomk:$PATH" deliver; [[ $rc -ne 0 && ! -s "$T/log" ]] || fail "сбой mktemp принят"
+
+# 14а. Имя переходит от одного клиента к другому за один запуск (снятие идет до установки)
+for c in stroi tri; do mkdir -p "$(art $c)"; cp "$(art)/01-primer-stati.md" "$(art $c)/01-primer-stati.md"; done
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед передачей имени"
+mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru" "$(ready stroi blog.kuhni.ru)"; deliver
+[[ $rc -eq 0 && "$(readlink "$B/hosts/blog.kuhni.ru")" == "../sites/stroi" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "имя не перешло к другому клиенту за один запуск (код $rc)"; }
+
+# 14б. Предохранитель: пустая выгрузка не снимает больше половины блогов сама, ручной запуск снимает
+reset_blogs; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)" "$(ready stroi blog.stroi.kuhni.ru)" "$(ready tri blog.tri.kuhni.ru)"; deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 3 ]] || { cat "$T/out"; fail "три блога не выложены"; }
+mkexport "$EXPORT"; deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 3 ]] && grep -q 'отложено: снятие больше половины' "$T/out" || { cat "$T/out"; fail "предохранитель не сработал"; }
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)"; deliver   # два из трех: тоже больше половины
+[[ "$(find "$B/hosts" -type l | wc -l)" == 3 ]] || fail "предохранитель пропустил снятие двух из трех"
+BLOG_RECONCILE_FORCE=1 deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 1 && -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "ручной запуск не снял лишнее"; }
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)" "$(ready stroi blog.stroi.kuhni.ru)"; deliver   # один из двух снимается сам (меньше трех блогов в метках не считается)
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru)"; deliver
+[[ $rc -eq 0 && ! -e "$B/hosts/blog.stroi.kuhni.ru" ]] || fail "снятие одного блога из двух не прошло"
+
+# 14в. Сервер еще не готов (нет каталога блогов), готовых блогов нет: не ошибка
+rm -rf "$B"; : > "$T/log"; mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru"; deliver
+[[ $rc -eq 0 ]] || { cat "$T/out"; fail "пустая выгрузка при неготовом сервере дала ошибку"; }
+
+# 14. Сервер игнорирует SIGPIPE (смена каталога не обрывается закрытым каналом)
+grep -q "^trap '' PIPE" "$here/blog-deliver.sh" || fail "в серверной части нет trap '' PIPE"
+echo "OK: blog-deliver"

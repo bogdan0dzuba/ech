@@ -1,0 +1,99 @@
+name: Доставка блогов клиентов на поддоменах
+
+# Блоги клиентов на их поддоменах (Issue #323, решение 90, docs/CLIENT-BLOG.md): настройки и карта согласованных хешей берутся
+# из базы на сервере через echo-ctl blog-export (все клиенты разом), статьи читаются на сервере из каталога коммита ech-content,
+# импортированного последним (Issue #348, docs/CONTENT-REPO.md), страницы собирает генератор site/client-blog.mjs.
+# Репозиторий ech публичный, журнал этого workflow видят все (решения 67 и 83): на вход клиент не подается, выгрузка в журнал
+# не печатается (только в файл раннера), скрипт печатает порядковые номера, фиксированные слова и счетчики. Артефактов нет.
+# Исключение, которое разрешает docs/CONTENT-REPO.md (раздел 3): SHA импортированного коммита ech-content виден в заголовке шага (env).
+# Мягкий выход как в доставке статей: пока сервер не готов (нет echo-ctl или content-ext-prepare), ежечасный запуск завершается
+# с заметкой и кодом 0, а не письмом о провале; настоящие сбои (выгрузка, доставка) остаются ошибками.
+# Только из main, только через SSH с проверкой ключа сервера. Ключ закрытого репозитория ech-content здесь не нужен.
+on:
+  schedule:
+    - cron: '47 * * * *'   # раз в час, после доставки статей (content-deliver.yml, минута 23): новая статья появляется на странице блога до часа
+  workflow_dispatch:
+    inputs:
+      force_reconcile:
+        description: 'Снять больше половины блогов за один запуск (предохранитель выключен; только осознанно, например после удаления блогов)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blog-deliver
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    name: Доставка блогов
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      BLOG_RECONCILE_FORCE: ${{ inputs.force_reconcile && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Зависимости генератора
+        run: npm ci
+        working-directory: site
+      - name: SSH (ключ сервера проверяется)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          if ! ssh $SSH_OPTS echo 'test -x /opt/echo/bin/echo-ctl'; then
+            echo "::notice::На сервере нет echo-ctl (ops/launch-setup.sh еще не запускали): доставка блогов пропущена до настройки сервера"
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Отметка последнего импорта статей
+        if: ${{ env.SKIP != '1' }}
+        # Строка content-ext=<sha> ct=.. missing=.. rc=.. (формат Issue #348). Нет отметки: внешних статей на сервере нет, доставляться
+        # нечему, но снятие лишнего (выключенные блоги, смена имени, удаленный клиент) все равно выполняется.
+        run: |
+          set +x
+          out=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-ext-prepare" 2>/dev/null) \
+            || out=""
+          line=$(printf '%s\n' "$out" | grep -E '^content-ext=' | tail -n 1 || true)
+          if [[ "$line" =~ ^content-ext=([0-9a-f]{40})[[:space:]] ]]; then
+            echo "CONTENT_SHA=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+            echo "отметка импорта статей есть"
+          elif [[ "$line" == "content-ext=нет" ]]; then
+            echo "CONTENT_SHA=" >> "$GITHUB_ENV"
+            echo "отметки импорта статей нет: доставлять нечего"
+          else
+            # команды нет или она отказала: на сервере еще нет нового echo-ctl или доставки статей (Issue 348). Не ошибка: следующий запуск повторит.
+            echo "::notice::echo-ctl content-ext-prepare не ответил (на сервере еще нет доставки статей, Issue 348): доставка блогов пропущена"
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Выгрузка настроек блогов из базы
+        if: ${{ env.SKIP != '1' }}
+        run: |
+          set +x
+          # Выгрузка (имена клиентов, адреса сайтов, поддомены, номера счетчиков) только в файл раннера и в журнал не попадает.
+          # Ошибки echo-ctl печатают фиксированный текст без имен; stderr ssh сюда не пишем.
+          rc=0
+          ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl blog-export" > "$RUNNER_TEMP/blog-export.json" 2>/dev/null || rc=$?
+          [ $rc -eq 0 ] || { echo "::error::echo-ctl blog-export завершился с кодом $rc (подробности в журнале сервера)"; exit 1; }
+          [ "$(wc -l < "$RUNNER_TEMP/blog-export.json")" -eq 1 ] || { echo "::error::выгрузка не одна строка"; exit 1; }
+          echo "выгрузка получена"
+      - name: Собрать и выложить блоги
+        if: ${{ env.SKIP != '1' }}
+        run: EXPORT="$RUNNER_TEMP/blog-export.json" scripts/blog-deliver.sh

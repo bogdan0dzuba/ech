@@ -7,6 +7,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { ARTICLE_STATUS, articleDateCaption } from "../ui/status";
+import { ManualPublishing } from "./ManualPublishing";
 
 function Body({ a }: { a: ArticleDetail }) {
   return (
@@ -60,7 +61,7 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
     } catch (e) {
       if (e instanceof ApiRequestError && (e.code === "stale_version" || e.code === "version_required")) {
         onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
-      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review")) {
+      } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review" || e.code === "withdrawn")) {
         onStale("Статья уже не ждет решения. Мы обновили данные.");
       } else if (e instanceof ApiRequestError && e.code === "owner_only") {
         setError("Решение по статье принимает только владелец кабинета. Попросите его утвердить или отклонить статью.");
@@ -159,6 +160,7 @@ export default function ArticleView() {
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
+      {(a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
       {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
     </>
   );

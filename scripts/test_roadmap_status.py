@@ -176,6 +176,90 @@ class Compute(unittest.TestCase):
         self.assertEqual(res["milestones"]["first"]["agent_days"], 1)
 
 
+class Scenarios(unittest.TestCase):
+    def test_dependency_on_other_scenario_is_error(self):
+        for a, b in ((None, "auto"), ("manual", "auto"), ("auto", "manual")):
+            d = data(item("X", scenario=b), item("Y", depends=["X"], **({"scenario": a} if a else {})))
+            self.assertTrue(any("недопустима" in e for e in R.validate(d)), (a, b))
+        ok = data(item("B1.1"), item("B1.2", depends=["B1.1"], scenario="auto"), item("B1.3", depends=["B1.2"], scenario="auto"))
+        self.assertEqual(R.validate(ok), [])
+
+    def test_scenario_not_string_is_error_not_crash(self):
+        for v in (["manual"], 5, {"a": 1}):
+            self.assertTrue(any("scenario" in e for e in R.validate(data(item("A", scenario=v)))))
+
+    def test_repository_closure_manual_needs_no_auto_item(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertEqual(R.validate(d), [])
+        by = {i["id"]: i for i in R.all_items(d)}
+
+        def closure(n, seen):
+            for x in by[n].get("depends", []):
+                if x not in seen:
+                    seen.add(x)
+                    closure(x, seen)
+            return seen
+        for n, it in by.items():
+            if it.get("gate") == "first" and it.get("scenario") != "auto":
+                self.assertFalse({x for x in closure(n, set()) if by[x].get("scenario") == "auto"}, n)
+        for n, it in by.items():  # cap не должен ссылаться на пункт другого сценария
+            if it.get("scenario") != "auto" and it.get("cap"):
+                for x in ("B7.6", "B7.4", "B13.6"):
+                    self.assertNotIn(x, it["cap"]["reason"], n)
+
+    def test_manual_scenario_completes_on_snapshot_without_wordpress(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        res = R.compute(d, snap())
+        st = res["status"]
+        auto = {i["id"] for i in R.all_items(d) if i.get("scenario") == "auto"}
+        by = {i["id"]: i for i in R.all_items(d)}
+        # все не auto пункты рубежа first, кроме ждущих владельца или требующих внешних шагов, не упираются в auto
+        for i, it in by.items():
+            if it["gate"] == "first" and it.get("scenario") != "auto":
+                self.assertFalse(set(it.get("depends", [])) & auto, i)
+
+    def test_critical_path_counted_per_scenario(self):
+        d = data(item("C", size=1), item("M", size=0.5, depends=["C"], scenario="manual"),
+                 item("W", size=3, depends=["C"], scenario="auto"),
+                 item("E", size=1, depends=["M", "W"]))
+        m = R.compute(d, snap())["milestones"]["first"]["scenarios"]
+        self.assertEqual(m["manual"]["critical"], ["C", "M", "E"])
+        self.assertEqual(m["auto"]["critical"], ["C", "W", "E"])
+        self.assertEqual((m["manual"]["critical_days"], m["auto"]["critical_days"]), (2.5, 5))
+
+    def test_manual_reachable_when_auto_branch_not_done(self):
+        d = data(item("W", size=3, scenario="auto"), item("M", size=1, kind="ci", prs=[1], scenario="manual"),
+                 item("E", depends=["M"]))
+        m = R.compute(d, snap(prs={"1": merged("m")}))["milestones"]["first"]["scenarios"]
+        self.assertEqual(m["manual"]["critical"], ["E"])
+        self.assertNotIn("W", m["manual"]["critical"])
+
+    def test_unknown_scenario_rejected(self):
+        d = data(item("A", scenario="xyz"))
+        self.assertTrue(any("scenario" in e for e in R.validate(d)))
+
+    def test_repository_map_manual_scenario_reachable_without_wordpress(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        res = R.compute(d, snap())
+        sc = res["milestones"]["first"]["scenarios"]
+        wp = {"B7.4", "B7.6", "B13.6", "B12.7"}
+        self.assertFalse(wp & set(sc["manual"]["critical"]))
+        self.assertIn("B12.6", sc["manual"]["critical"])
+        self.assertIn("B12.7", sc["auto"]["critical"])
+        by = {i["id"]: i for i in R.all_items(d)}
+        self.assertIn("B7.5", by["B12.6"]["depends"])
+        self.assertNotIn("B7.4", by["B12.3"]["depends"])
+        self.assertIn("B12.4", by["B12.5"]["depends"])
+
+    def test_b12_4_precedes_b12_5_in_every_scenario_path(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        sc = R.compute(d, snap())["milestones"]["first"]["scenarios"]
+        for name in ("manual", "auto"):
+            crit = sc[name]["critical"]
+            if "B12.5" in crit and "B12.4" in crit:
+                self.assertLess(crit.index("B12.4"), crit.index("B12.5"))
+
+
 class Render(unittest.TestCase):
     def test_render_cleans_text_from_github(self):
         d = data(item("A", title="Ёлка | `код` <b> @owner [x](y)"))
@@ -208,6 +292,84 @@ class Render(unittest.TestCase):
             Path(sp).write_text(json.dumps(snap(prs={"1": merged("m")})), encoding="utf-8")
             self.assertEqual(R.main(["--items", ip, "--snapshot", sp, "--out", op]), 0)
             self.assertIn("**85%**", Path(op).read_text(encoding="utf-8"))
+
+
+class Connect(unittest.TestCase):
+    """Рубеж «можно начать подключать»: пометка connect в items.json (Issue 366)."""
+
+    def test_connect_milestone_counts_only_marked_items(self):
+        d = data(item("A", size=2, connect=True), item("B", size=1, depends=["A"]), item("C", size=1, gate="commercial", connect=True, depends=["A"]))
+        res = R.compute(d, snap())
+        c = res["connect"]
+        self.assertEqual((c["count"], c["done"], c["agent_days"]), (2, 0, 3))
+        self.assertEqual(c["critical"], ["A", "C"])
+        # рубежи не зависят от пометки
+        self.assertEqual(res["milestones"]["first"]["count"], 2)
+
+    def test_connect_can_include_commercial_item_without_changing_its_gate(self):
+        d = data(item("A", gate="commercial", connect=True))
+        res = R.compute(d, snap())
+        self.assertEqual(res["connect"]["count"], 1)
+        self.assertEqual(res["milestones"]["first"]["count"], 0)
+
+    def test_connect_scenarios_follow_item_scenario(self):
+        d = data(item("A", connect=True), item("M", connect=True, scenario="manual", depends=["A"]),
+                 item("W", connect=True, scenario="auto", depends=["A"]))
+        sc = R.compute(d, snap())["connect"]["scenarios"]
+        self.assertEqual((sc["manual"]["count"], sc["auto"]["count"]), (2, 2))
+        self.assertEqual(sc["manual"]["critical"], ["A", "M"])
+        self.assertEqual(sc["auto"]["critical"], ["A", "W"])
+
+    def test_dependency_outside_connect_is_error(self):
+        d = data(item("B1.1"), item("B1.2", connect=True, depends=["B1.1"]))
+        self.assertTrue(any("B1.1" in e and "connect" in e for e in R.validate(d)))
+        d = data(item("B1.1", connect=True), item("B1.2", connect=True, depends=["B1.1"]))
+        self.assertEqual(R.validate(d), [])
+
+    def test_flags_must_be_true_and_exclusive(self):
+        self.assertTrue(R.validate(data(item("B1.1", connect=False))))
+        self.assertTrue(R.validate(data(item("B1.1", connect="да"))))
+        self.assertTrue(any("next_stage" in e for e in R.validate(data(item("B1.1", gate="commercial", connect=True, next_stage=True)))))
+
+    def test_dependency_on_later_gate_is_error(self):
+        d = data(item("B1.1", gate="commercial"), item("B1.2", gate="first", depends=["B1.1"]))
+        self.assertTrue(any("B1.1" in e and "более позднему рубежу" in e for e in R.validate(d)))
+        d = data(item("B1.1", gate="first"), item("B1.2", gate="commercial", depends=["B1.1"]), item("B1.3", gate="full", depends=["B1.2"]))
+        self.assertEqual(R.validate(d), [])
+
+    def test_repository_has_no_dependency_on_later_gate(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        self.assertFalse([e for e in R.validate(d) if "более позднему рубежу" in e])
+
+    def test_next_stage_not_allowed_in_gate_first(self):
+        self.assertTrue(R.validate(data(item("B1.1", gate="first", next_stage=True))))
+        self.assertEqual(R.validate(data(item("B1.1", gate="commercial", next_stage=True))), [])
+
+    def test_render_shows_connect_row_and_path(self):
+        d = data(item("A", connect=True, kind="ci", prs=[1]), item("B", connect=True, depends=["A"]))
+        md = R.render(d, snap(prs={"1": merged("m")}), R.compute(d, snap(prs={"1": merged("m")})))
+        self.assertIn("Можно начать подключать", md)
+        self.assertIn("### Критический путь до «можно начать подключать»", md)
+        self.assertIn("подключение", md)
+
+    def test_render_without_connect_has_no_extra_sections(self):
+        d = data(item("A"))
+        md = R.render(d, snap(), R.compute(d, snap()))
+        self.assertNotIn("Можно начать подключать", md)
+
+    def test_repository_connect_set_is_closed_and_has_both_scenarios(self):
+        d = R.load_items(str(ROOT / "docs/roadmap/items.json"))
+        c = R.compute(d, snap())["connect"]
+        self.assertGreater(c["count"], 0)
+        by = {it["id"]: it for it in R.all_items(d)}
+        # #36 и #35 перенесены в первый клиент (Issue 366)
+        self.assertEqual((by["B5.5"]["gate"], by["B5.6"]["gate"]), ("first", "first"))
+        for iid in ("B1.11", "B3.1", "B4.1", "B4.12", "B4.13", "B5.2", "B5.5", "B5.6", "B5.11", "B7.4", "B7.5", "B12.3", "B12.8"):
+            self.assertTrue(by[iid].get("connect"), iid)
+        # следующий этап не тянет ресурсы критического пути рубежа
+        for iid in ("B4.9", "B7.11", "B7.12", "B7.13", "B11.2", "B11.3"):
+            self.assertTrue(by[iid].get("next_stage") and not by[iid].get("connect"), iid)
+        self.assertTrue(all(c["scenarios"][s]["count"] > 0 for s in R.SCENARIOS))
 
 
 class Validate(unittest.TestCase):

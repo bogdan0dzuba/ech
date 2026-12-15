@@ -37,13 +37,21 @@ import {
   type Api,
   type ArticleDecision,
   type ArticleDetail,
+  type ManualRow,
+  type ManualState,
+  type ManualText,
+  type PublishedList,
   type AuditCheck,
   type AuditReportDetail,
   type AuditReportSummary,
   type Brief,
   type BriefData,
   type BriefField,
+  type BriefExportItem,
+  type BriefExports,
   type BriefPublic,
+  type BriefRecipient,
+  BRIEF_RECIPIENTS,
   type Connection,
   type DiscoverResponse,
   type Me,
@@ -57,6 +65,8 @@ import {
   type NotifyPurpose,
   type Site,
   type SiteHealth,
+  type OptimizationPlan,
+  type SitePlanState,
   type SiteInput,
   type SiteProbe,
   type SignupAllowItem,
@@ -67,6 +77,8 @@ import {
   type WordPressInput,
   type WebmasterStatus,
   type AuditConsent,
+  type BlogInput,
+  type BlogView,
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
@@ -87,8 +99,8 @@ let pausedAt: PublishingState["paused"] = null;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец" },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -105,11 +117,15 @@ const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 interface State {
   signedIn: boolean;
   probe: SiteProbe | null;
+  /** План оптимизации сайта (демо): появляется после «Проверить сайт». */
+  plan: OptimizationPlan | null;
   scenario: MockScenario;
   connection: Connection;
   site: Site | null;
   brief: Brief;
   articles: ArticleDetail[];
+  /** Ручная публикация (демо): строки сайта по id статьи, пока статья не вышла или вышла вручную. */
+  manual: Record<string, MockManual>;
   /** Отчеты аудита этого клиента (демо). */
   audit: AuditReportDetail[];
   aiKeys: AiKey[];
@@ -127,6 +143,8 @@ interface State {
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
 }
+/** Строка сайта в демо: автоматика (auto) или ручная публикация (manual); textShown закрывает возврат автоматике. */
+interface MockManual { mode: "auto" | "manual"; published: boolean; url: string | null; at: string | null; textShown: boolean }
 const DEMO_CODE = "123456";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -230,6 +248,14 @@ const DEMO_SECTIONS: [BriefField, string][] = [
 let demoBriefMeta: { approved_sha: string | null; approved_at: string | null; exported_sha: string | null; exported_at: string | null } = {
   approved_sha: null, approved_at: null, exported_sha: null, exported_at: null,
 };
+const DEMO_RECIPIENTS: BriefExports["recipients"] = [
+  { id: "ech-content", label: "закрытый репозиторий содержимого клиентов ech-content (GitHub)" },
+  { id: "ech", label: "публичный репозиторий ech (GitHub), только собственный клиент Echo AI" },
+];
+let demoExports: BriefExportItem[] = [];
+function demoExportsView(): BriefExports {
+  return { can_mark: true, schema_version: 1, recipients: DEMO_RECIPIENTS, outstanding: demoExports.filter((x) => !x.copy_deleted_at).length, items: demoExports };
+}
 function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   let text = "# Облачный бриф\n\n";
   for (const [k, title] of DEMO_SECTIONS) if ((data[k] ?? "").trim()) text += `## ${title}\n\n${(data[k] ?? "").trim()}\n\n`;
@@ -238,7 +264,7 @@ function demoBriefPublic(data: BriefData, meta = demoBriefMeta): BriefPublic {
   const sha = h.toString(16).padStart(8, "0") + "0000";
   const full = sha.padEnd(64, "0");
   const missing = (["company", "services", "regions"] as BriefField[]).filter((k) => !(data[k] ?? "").trim());
-  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false };
+  return { text: text.trimEnd() + "\n", sha, full_sha: full, findings: [], missing, ready: missing.length === 0, approved: meta.approved_sha === full, approved_at: meta.approved_sha === full ? meta.approved_at : null, exported_sha: meta.exported_sha, exported_at: meta.exported_at, deletion_pending: false, schema_version: 1 };
 }
 
 function articles(): ArticleDetail[] {
@@ -267,6 +293,7 @@ function articles(): ArticleDetail[] {
     mk("a3", "shablon-tz-na-ventilyaciyu", "Шаблон технического задания на вентиляцию", "revision_requested", null, { client_comment: "Уточните единицы измерения в таблице." }),
     mk("a4", "kogda-menyat-filtry", "Когда менять фильтры вентиляции: график обслуживания", "scheduled", "2026-12-15T09:00:00Z"),
     mk("a5", "zvukoizolyaciya-ventilyatsii", "Шум вентиляции: как снизить без замены оборудования", "published", "2026-12-01T09:00:00Z"),
+    mk("a6", "kak-proverit-ventilyaciyu-sklada", "Как проверить вентиляцию склада самостоятельно: чек-лист", "approved", null),
   ];
 }
 
@@ -426,11 +453,86 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
   };
 }
 
+/** Демо-план: придуманные примеры, чтобы показать вид экрана. Реальный план строит сервер по сайту клиента. */
+function demoPlan(url: string): OptimizationPlan {
+  const src = { name: "Обход сайта Echo AI", kind: "crawl", checked_at: NOW };
+  const fixBy = (r: ("client" | "developer" | "hosting")[]) => r;
+  return {
+    status: "ok",
+    reason: null,
+    site_url: url,
+    engine: "wordpress",
+    checked_at: NOW,
+    built_at: NOW,
+    crawl: { checked: 24, found: 24, stop: null, partial: false, skipped_by_robots: 0 },
+    items: [
+      {
+        id: "broken_links",
+        group: "links",
+        kind: "problem",
+        priority: "high",
+        title: "Внутренние ссылки ведут на несуществующие страницы",
+        what: "Внутренние ссылки ведут на несуществующие страницы: 1 из 23 адресов, на которые ведут ссылки. Внешние ссылки не проверяются",
+        where: ["/uslugi/staraya-stranitsa (код 404) ← /, /uslugi"],
+        count: 1,
+        of: 23,
+        why: "Ссылки на несуществующие страницы ведут посетителей и роботов в тупик.",
+        fix: "Исправить ссылку или вернуть страницу; для удаленных страниц поставить переадресацию 301 на близкую.",
+        fix_by: fixBy(["client"]),
+        adapter: { fits: false, available: false, note: null },
+        source: src,
+      },
+      {
+        id: "title_duplicate",
+        group: "metadata",
+        kind: "problem",
+        priority: "medium",
+        title: "Одинаковые заголовки (title) у разных страниц",
+        what: "Одинаковые заголовки (title) у разных страниц: 3 из 24 страниц",
+        where: ["/uslugi/montazh", "/uslugi/obsluzhivanie", "/uslugi/proektirovanie"],
+        count: 3,
+        of: 24,
+        why: "Одинаковые заголовки у разных страниц мешают поиску отличить их друг от друга и людям выбрать нужную.",
+        fix: "Сделать заголовок каждой страницы уникальным: поиск не отличает такие страницы друг от друга.",
+        fix_by: fixBy(["client"]),
+        adapter: { fits: true, available: false, note: "Безопасная правка через адаптер движка (Issue #365) еще не включена. После включения она сможет менять только материалы, опубликованные нами, и только по вашему разрешению; остальное исправляете вы или разработчик сайта." },
+        source: src,
+      },
+      {
+        id: "structured_org",
+        group: "structured_data",
+        kind: "recommendation",
+        priority: "low",
+        title: "На главной нет разметки организации (рекомендация)",
+        what: "На главной: разметки нет",
+        where: ["/"],
+        count: 1,
+        of: 1,
+        why: "Разметка Organization или LocalBusiness сообщает роботам название, адрес и контакты компании. Это рекомендация, а не ошибка.",
+        fix: "Добавить на главную JSON-LD с типом Organization или LocalBusiness: название, адрес, телефон, ссылки на профили.",
+        fix_by: fixBy(["developer", "client"]),
+        adapter: { fits: true, available: false, note: null },
+        source: src,
+      },
+    ],
+    coverage: [
+      { id: "robots", title: "Сайт открыт для поисковых роботов (robots.txt)", group: "indexing", status: "ok", reason: null, source: src },
+      { id: "sitemap", title: "Карта сайта (sitemap)", group: "indexing", status: "ok", reason: null, source: src },
+      { id: "orphans", title: "Страницы без входящих ссылок с других страниц сайта", group: "links", status: "ok", reason: null, source: src },
+      { id: "speed_pagespeed", title: "Низкая скорость по замеру PageSpeed Insights", group: "speed", status: "no_data", reason: "источник не подключен или данных пока нет", source: null },
+    ],
+    totals: { items: 3, high: 1, medium: 1, low: 1, checks: 4, ok: 3, no_data: 1 },
+    groups: { indexing: "Индексация", metadata: "Метаданные", structured_data: "Структурированные данные", links: "Внутренние ссылки", speed: "Скорость", duplicates: "Дубли адресов", data: "Данные источников" },
+    note: "План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.",
+  };
+}
+
 function initial(scenario: MockScenario): State {
   const connected = scenario === "connected" || scenario === "admin" || scenario === "staff" || scenario === "member" || scenario === "expired";
   return {
     signedIn: false,
     probe: null,
+    plan: null,
     scenario,
     connection:
       scenario === "expired"
@@ -441,6 +543,7 @@ function initial(scenario: MockScenario): State {
       ? { data: { company: "ВентПром, вентиляция для складов и цехов", services: "Монтаж и обслуживание приточной вентиляции", regions: "Челябинск, Екатеринбург" }, updated_at: NOW }
       : { data: {}, updated_at: null },
     articles: articles(),
+    manual: {},
     audit: [],
     aiKeys: scenario === "admin" || scenario === "staff" ? aiKeysInitial() : [],
     reauth: false,
@@ -535,6 +638,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
   state.audit ??= [];
+  state.manual ??= {};
   state.aiKeys ??= state.scenario === "admin" || state.scenario === "staff" ? aiKeysInitial() : [];
   state.admins ??= adminsInitial();
   // Состояние из старой сессии без разделов: берем набор по умолчанию.
@@ -559,6 +663,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (params.get("mock_login") === "0") state.signedIn = false;
   const save = () => storage.setItem(KEY, JSON.stringify(state));
+  const manualOf = (a: ArticleDetail): MockManual => (state.manual[a.id] ??= { mode: "auto", published: a.status === "published", url: null, at: null, textShown: false });
+  /** Общие проверки ручных действий демо: только владелец, только строка сайта, статья согласована. */
+  const manualGuard = (articleId: string, channel: string): MockManual => {
+    const a = state.articles.find((x) => x.id === articleId);
+    if (!a || channel !== "site") throw new ApiRequestError("not_found", 404);
+    if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+    if (a.status !== "approved" && a.status !== "scheduled") throw new ApiRequestError("not_approved", 409);
+    return manualOf(a);
+  };
   // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
   const demoLeads: (AuditLead & { value: string })[] = [
     { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
@@ -675,6 +788,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.site.webmaster_host_id = wm.host_id;
       save();
     }
+  };
+  // Демо блога на поддомене: проверка DNS «находит» записи со второго нажатия, как после обновления DNS у регистратора.
+  let blog: { host: string; description: string; metrika_id: string | null; indexable: boolean; enabled: boolean; checks: number; verified: boolean } | null = null;
+  const blogView = (): BlogView => {
+    const url = state.site?.url ?? null;
+    const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
+    if (!blog)
+      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
+    const seen = blog.checks > 0;
+    return {
+      configured: true,
+      state: !blog.enabled ? "disabled" : blog.verified ? "ready" : "unverified",
+      site_url: url,
+      suggested_host: domain ? `blog.${domain}` : null,
+      enabled: blog.enabled,
+      host: blog.host,
+      description: blog.description,
+      metrika_id: blog.metrika_id,
+      indexable: blog.indexable,
+      records: { a: { type: "A", name: blog.host, value: "159.194.252.11" }, txt: { type: "TXT", name: `_echo-blog.${blog.host}`, value: "echo-blog-verify=0123456789abcdef0123456789abcdef" } },
+      ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null },
+      dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
+      issues: [],
+    };
   };
   const wmView = (): WebmasterStatus => {
     const site = state.site?.url ?? null;
@@ -842,6 +979,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return `${location.origin}/?connected=1`;
     },
+    async getBlog(): Promise<BlogView> {
+      need();
+      await delay(150);
+      return blogView();
+    },
+    async saveBlog(input: BlogInput): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(250);
+      const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+      const raw = input.host.trim().toLowerCase();
+      const host = raw.includes(".") ? raw : `${raw}.${domain}`;
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(host) || host.startsWith("www.")) throw new ApiRequestError("bad_host", 422);
+      if (!host.endsWith(`.${domain}`)) throw new ApiRequestError("host_not_subdomain", 422);
+      const same = blog?.host === host && blog.enabled;
+      blog = { host, description: input.description, metrika_id: input.metrika_id, indexable: input.indexable, enabled: true, checks: same ? blog!.checks : 0, verified: same ? blog!.verified : false };
+      return blogView();
+    },
+    async checkBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!blog || !blog.enabled) throw new ApiRequestError("no_blog", 409);
+      await delay(400);
+      blog.checks += 1;
+      if (blog.checks >= 2) blog.verified = true;
+      return blogView();
+    },
+    async disableBlog(): Promise<BlogView> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      if (blog) blog = { ...blog, enabled: false, verified: false, checks: 0 };
+      return blogView();
+    },
     async webmasterStatus(): Promise<WebmasterStatus> {
       need();
       await delay(150);
@@ -907,6 +1079,21 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status);
+    },
+    async getSitePlan(): Promise<SitePlanState> {
+      need();
+      await delay(150);
+      const stale = !!state.plan && !!state.site && state.plan.site_url !== state.site.url;
+      return { site: state.site?.url ?? null, running: false, started_at: state.plan?.built_at ?? null, finished_at: state.plan?.built_at ?? null, plan: state.plan, outdated: stale, retry_after: 0 };
+    },
+    async runSitePlan(): Promise<SitePlanState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(900);
+      state.plan = demoPlan(state.site.url);
+      save();
+      return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0 };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
@@ -996,6 +1183,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!d.content_sha256) throw new ApiRequestError("version_required", 400);
       if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
+      if (a.status === "withdrawn") throw new ApiRequestError("withdrawn", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") a.status = "approved";
       else if (d.decision === "request_revision") {
@@ -1008,6 +1196,80 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       a.updated_at = new Date().toISOString();
       save();
       return a;
+    },
+    async getManualState(articleId): Promise<ManualState> {
+      need();
+      await delay(100);
+      const a = state.articles.find((x) => x.id === articleId);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      const paused = pausedAt !== null;
+      const ready = a.status === "approved" || a.status === "scheduled";
+      const m = manualOf(a);
+      const row: ManualRow = {
+        channel: "site",
+        mode: m.mode,
+        status: m.published ? "published" : "pending",
+        url: m.url,
+        published_at: m.at,
+        ready: m.mode === "manual" && !m.published && ready && !paused,
+        can_take: m.mode === "auto" && !m.published && ready && !paused,
+        can_release: m.mode === "manual" && !m.published && !m.textShown,
+        reason: m.published || ready ? (paused && !m.published ? "paused" : null) : "not_approved",
+      };
+      return { paused, rows: a.status === "published" || ready ? [row] : [] };
+    },
+    async takeManual(articleId, channel) {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (pausedAt) throw new ApiRequestError("paused", 409);
+      m.mode = "manual";
+      save();
+    },
+    async releaseManual(articleId, channel) {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (m.textShown) throw new ApiRequestError("text_shown", 409);
+      m.mode = "auto";
+      save();
+    },
+    async getManualText(articleId, channel): Promise<ManualText> {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (pausedAt) throw new ApiRequestError("paused", 409);
+      if (m.mode !== "manual") throw new ApiRequestError("not_manual", 409);
+      if (m.published) throw new ApiRequestError("not_pending", 409);
+      m.textShown = true;
+      save();
+      const a = state.articles.find((x) => x.id === articleId)!;
+      return { channel: "site", title: a.title, meta_description: a.meta_description, body: "<h2>Как посчитать воздухообмен</h2>\n<p>Демо-текст статьи для вставки на сайт.</p>", format: "html" };
+    },
+    async markManualPublished(articleId, channel, url) {
+      need();
+      const m = manualGuard(articleId, channel);
+      if (pausedAt) throw new ApiRequestError("paused", 409);
+      if (m.mode !== "manual" || m.published) throw new ApiRequestError("not_pending", 409);
+      if (!/^https:\/\/[^\s/@]+\.[^\s/@]+/.test(url)) throw new ApiRequestError("invalid_url", 400);
+      if (!/^https:\/\/([^/]+\.)?ventprom\.example(\/|$)/.test(url)) throw new ApiRequestError("foreign_host", 400);
+      m.published = true;
+      m.url = url;
+      m.at = new Date().toISOString();
+      const a = state.articles.find((x) => x.id === articleId)!;
+      a.status = "published";
+      a.publish_at = m.at;
+      save();
+    },
+    async listPublished(): Promise<PublishedList> {
+      need();
+      await delay(150);
+      const items: PublishedList["items"] = [];
+      for (const a of state.articles) {
+        if (a.status !== "published") continue;
+        const m = state.manual[a.id];
+        const url = m?.url ?? `https://ventprom.example/${a.slug}/`;
+        items.push({ article_id: a.id, title: a.title, channel: "site", manual: !!m, published_at: m?.at ?? a.publish_at, url, host: new URL(url).hostname, withdrawn: false });
+      }
+      items.sort((x, y) => (y.published_at ?? "").localeCompare(x.published_at ?? ""));
+      return { site_host: "ventprom.example", items };
     },
     async listAuditReports() {
       need();
@@ -1212,6 +1474,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return Array.from({ length: 10 }, (_, i) => `demo${i}-codes`);
     },
+    async totpDisable(code: string): Promise<void> {
+      await delay(80);
+      if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+    },
     async cancelAdminInvite(inviteId: string) {
       needFresh();
       await delay();
@@ -1313,12 +1579,34 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
     },
-    async exportClientBriefPublic(_id: string, sha: string): Promise<BriefPublic> {
+    async exportClientBriefPublic(_id: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic> {
       needSuper();
       await delay(120);
+      if (!BRIEF_RECIPIENTS.includes(recipient)) throw new ApiRequestError("bad_recipient", 422);
+      if (recipient === "ech") throw new ApiRequestError("recipient_not_allowed", 409);
       if (demoBriefMeta.approved_sha !== sha) throw new ApiRequestError("not_approved", 409);
-      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: new Date().toISOString() };
+      const at = new Date().toISOString();
+      demoBriefMeta = { ...demoBriefMeta, exported_sha: sha, exported_at: at };
+      demoExports = [{ id: `e${demoExports.length + 1}`, sha: sha.slice(0, 12), schema_version: 1, fields: ["company", "services", "regions"], recipient, recipient_label: DEMO_RECIPIENTS[0].label, path: "content/demo/brief-public.md", approved_at: demoBriefMeta.approved_at, exported_at: at, copy_deleted_at: null }, ...demoExports];
       return demoBriefPublic(DEMO_BRIEF, demoBriefMeta);
+    },
+    async getClientBriefExports(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async getBriefExportsByRef(): Promise<BriefExports> {
+      await delay(80);
+      return demoExportsView();
+    },
+    async markBriefCopyDeleted(exportId: string): Promise<BriefExports> {
+      needSuper();
+      await delay(80);
+      const e = demoExports.find((x) => x.id === exportId);
+      if (!e) throw new ApiRequestError("not_found", 404);
+      if (e.copy_deleted_at) throw new ApiRequestError("copy_already_deleted", 409);
+      const at = new Date().toISOString();
+      demoExports = demoExports.map((x) => (x.recipient === e.recipient && x.path === e.path && x.exported_at <= e.exported_at && !x.copy_deleted_at ? { ...x, copy_deleted_at: at } : x));
+      return demoExportsView();
     },
     async listClients(): Promise<AdminClientList> {
       await delay(150);

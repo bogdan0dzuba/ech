@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -286,6 +287,39 @@ class Site(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class ClientBlog(Base):
+    """Блог клиента на его поддомене (Issue #323, решение 90, docs/CLIENT-BLOG.md). Одна строка на клиента.
+
+    host вводит клиент в кабинете, но имя работает, только когда клиент подтвердил владение доменом TXT-записью
+    с токеном verify_token (verified_at). Без ПДн: имя поддомена, описание блога и номер счетчика Метрики публичны.
+    dns_status NULL = «нет данных» (проверки не было или резолверы не ответили), а не «все в порядке».
+    """
+
+    __tablename__ = "client_blog"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_client_blog_client"),
+        CheckConstraint("host = lower(host)", name="ck_client_blog_host_lower"),
+        CheckConstraint("dns_status IS NULL OR dns_status IN ('ok', 'problem')", name="ck_client_blog_dns_status"),
+        # одно подтвержденное имя = один клиент; неподтвержденные заявки на одно имя не мешают друг другу и владельцу
+        Index("ux_client_blog_verified_host", "host", unique=True, postgresql_where=text("verified_at IS NOT NULL")),
+        Index("ix_client_blog_host", "host"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    description: Mapped[str] = mapped_column(String(160), default="", server_default="")
+    metrika_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    indexable: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    verify_token: Mapped[str] = mapped_column(String(32))
+    verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    dns_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    dns_problems: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    dns_checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
@@ -341,6 +375,40 @@ class Brief(Base):
     exported_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
+class BriefExport(Base):
+    """Журнал выгрузки облачного брифа (Issue #371, решение 87, замечание A-DATA-01 аудита): одна строка на выгрузку.
+
+    Что ушло (полный sha256 текста, версия схемы, список выгруженных полей без значений), кому (recipient и путь файла),
+    кто разрешил (просмотр: approved_by, approved_at) и кто выгрузил. Выгруженный файл это производная копия брифа вне
+    России: copy_deleted_at ставится, когда копию удалили у получателя (файл и история). Как у deletion_request,
+    client_ref хранит id клиента текстом, client_id обнуляется с клиентом: запись о неудаленной копии переживает
+    удаление клиента. После восстановления базы из копии выгрузки, сделанные позже этой копии, в журнале теряются:
+    журнал сверяют с историей content/*/brief-public.md у получателей (Issue #373). Без ПДн: ни текста брифа,
+    ни контактов."""
+
+    __tablename__ = "brief_export"
+    __table_args__ = (
+        CheckConstraint("recipient IN ('ech-content', 'ech')", name="ck_brief_export_recipient"),
+        Index("ix_brief_export_client_ref", "client_ref", "exported_at"),
+        Index("ix_brief_export_outstanding", "client_ref", postgresql_where=text("copy_deleted_at IS NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
+    client_ref: Mapped[str] = mapped_column(String(64))
+    sha: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[int] = mapped_column(SmallInteger)
+    fields: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    recipient: Mapped[str] = mapped_column(String(32))
+    path: Mapped[str] = mapped_column(String(200))
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    exported_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    exported_at: Mapped[datetime] = _ts(default=now)
+    copy_deleted_at: Mapped[datetime | None] = _ts(nullable=True)
+    copy_deleted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                               nullable=True)
+
+
 class SiteProbe(Base):
     """Последняя проба сайта клиента (Issue #110): одна строка на клиента. Служит и лимитом частоты (probed_at,
     занимается до запроса к сайту), и хранилищем краткого результата, чтобы мастер не перепроверял сайт при
@@ -356,6 +424,23 @@ class SiteProbe(Base):
     result_at: Mapped[datetime | None] = _ts(nullable=True)
     # проба идет сейчас: result в строке относится к прежнему адресу и чужим клиентам не отдается
     running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+
+class SitePlan(Base):
+    """Последний план оптимизации сайта клиента (Issue #364, решение 96): одна строка на клиента. Служит и лимитом
+    частоты (started_at, занимается до запроса к сайту), и хранилищем готового плана. Сайт только читается. В result
+    лежит план без текста страниц и без ответов сайта: пункты, покрытие проверок, итоги. Прежний result остается, пока
+    идет новый запуск; результат относится к адресу site_url, если адрес сайта сменился, он помечается устаревшим."""
+
+    __tablename__ = "site_plan"
+    __table_args__ = (Index("ix_site_plan_host", "host"),)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес, по которому идет или шел запуск
+    started_at: Mapped[datetime] = _ts(default=now)  # слот занят
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)  # когда закончился запуск, давший result
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
 class SiteMetric(Base):
@@ -387,6 +472,76 @@ class SiteMetric(Base):
     attempted_at: Mapped[datetime] = _ts(default=now, server_default=text("now()"))
 
 
+class SiteBaseline(Base):
+    """Исходный срез показателей сайта до первого изменения нашей стороной (Issue #377, решение 85).
+
+    Один на клиента и адрес сайта (переезд на новый адрес начинает новый срез, прежний остается историей).
+    Пока не запечатан (sealed_at пуст), в него добавляют наблюдения; после печати он неизменен.
+    Не заменяет «Здоровье сайта» (site_metric держит только последнее значение): срез хранится отдельно и только
+    на добавление. Правила неизменности держит триггер в базе (миграция 0032), а не только код."""
+
+    __tablename__ = "site_baseline"
+    __table_args__ = (
+        UniqueConstraint("client_id", "site_url", name="uq_site_baseline_client_url"),  # по одному на адрес сайта
+        UniqueConstraint("id", "client_id", name="uq_site_baseline_id_client"),  # опора составного ключа наблюдений
+        CheckConstraint("control_url IS NULL OR control_reason IS NULL", name="ck_site_baseline_control_one"),
+        CheckConstraint("control_reason IS NULL OR control_reason IN ('no_suitable_page', 'single_page_site')",
+                        name="ck_site_baseline_control_reason"),
+        CheckConstraint("(sealed_at IS NULL) = (sealed_role IS NULL)", name="ck_site_baseline_sealed_pair"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент начала среза
+    control_url: Mapped[str | None] = mapped_column(String(500), nullable=True)  # страница, которую мы не меняем
+    control_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)  # почему такой страницы нет
+    created_at: Mapped[datetime] = _ts(default=now)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    sealed_at: Mapped[datetime | None] = _ts(nullable=True)
+    sealed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                        nullable=True)
+    sealed_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class SiteBaselineItem(Base):
+    """Наблюдение исходного среза: одно измерение одного поставщика. Только добавление: изменить и удалить строку
+    нельзя (триггер); ошибку исправляют новой строкой с тем же ключом, действует более поздняя, прежняя остается."""
+
+    __tablename__ = "site_baseline_item"
+    __table_args__ = (
+        ForeignKeyConstraint(["baseline_id", "client_id"], ["site_baseline.id", "site_baseline.client_id"],
+                             ondelete="CASCADE", name="fk_site_baseline_item_baseline"),
+        CheckConstraint("status IN ('ok', 'unavailable')", name="ck_site_baseline_item_status"),
+        CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_baseline_item_source"),
+        CheckConstraint("method IN ('api', 'projection', 'export', 'manual')", name="ck_site_baseline_item_method"),
+        CheckConstraint("(status = 'ok') = (data IS NOT NULL)", name="ck_site_baseline_item_data"),
+        CheckConstraint("(status = 'unavailable') = (reason IS NOT NULL)", name="ck_site_baseline_item_reason"),
+        Index("ix_site_baseline_item_baseline", "baseline_id", "recorded_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    baseline_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(16))  # каталог site_health.SOURCES
+    origin: Mapped[str] = mapped_column(String(24))  # поставщик: yandex_webmaster, yandex_metrika, ...
+    status: Mapped[str] = mapped_column(String(12))
+    reason: Mapped[str | None] = mapped_column(String(24), nullable=True)  # почему данных нет (закрытый список)
+    subject: Mapped[str] = mapped_column(String(300))  # объект: сайт Вебмастера, счетчик, ресурс Google, адрес
+    region: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    query: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    device: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    method: Mapped[str] = mapped_column(String(12))
+    target_version: Mapped[str | None] = mapped_column(String(64), nullable=True)  # версия цели (набор целей)
+    # none_as_null: «нет данных» это SQL NULL, а не JSON null (иначе CHECK «ok = есть числа» не сработал бы)
+    data: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
+    period_from: Mapped[datetime | None] = _ts(nullable=True)
+    period_to: Mapped[datetime | None] = _ts(nullable=True)
+    captured_at: Mapped[datetime] = _ts()  # когда числа сняты (у выгрузки дата выгрузки)
+    recorded_at: Mapped[datetime] = _ts(default=now)
+    recorded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                          nullable=True)
+
+
 # ---------- статьи и публикация (Issue #95, решения 19, 33, 35, 42, 43, 47) ----------
 
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown')"
@@ -399,6 +554,7 @@ class Article(Base):
     __tablename__ = "article"
     __table_args__ = (
         UniqueConstraint("client_id", "slug", name="uq_article_client_slug"),
+        UniqueConstraint("id", "client_id", name="uq_article_id_client"),  # опора составных ключей (миграция 0035)
         CheckConstraint("status IN ('in_review', 'approved', 'revision_requested', 'rejected')",
                         name="ck_article_status"),
         CheckConstraint("source IN ('import', 'api')", name="ck_article_source"),
@@ -416,9 +572,13 @@ class Article(Base):
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
     source: Mapped[str] = mapped_column(String(16), default="import")
     publish_after: Mapped[datetime | None] = _ts(nullable=True)  # дата из календаря; пусто: как позволит предел
+    # статью сняли (в main `status: draft`): согласовать и опубликовать можно только после нового подтвержденного
+    # импорта (решение 84, A-PUB-01); импорт очищает признак, в том числе при тех же байтах
+    withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу
@@ -432,6 +592,10 @@ class ArticleVariant(Base):
     __tablename__ = "article_variant"
     __table_args__ = (
         UniqueConstraint("article_id", "channel", name="uq_article_variant_channel"),
+        # опора составного ключа публикации; вариант и статья одного клиента (миграция 0035, A-DB-02)
+        UniqueConstraint("id", "client_id", "article_id", "channel", name="uq_article_variant_scope"),
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_article_variant_article"),
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
     )
     id: Mapped[uuid.UUID] = _id()
@@ -455,6 +619,14 @@ class Publication(Base):
     __table_args__ = (
         UniqueConstraint("article_id", "channel", name="uq_publication_article_channel"),
         UniqueConstraint("idempotency_key", name="uq_publication_key"),
+        # согласованность клиента, статьи, варианта и канала держит база (миграция 0035, A-DB-02). У строки site
+        # variant_id пуст, и по MATCH SIMPLE ключ варианта для нее не проверяется: пустой variant_id у остальных
+        # каналов запрещает ck_publication_variant
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"],
+                             name="fk_publication_article"),
+        ForeignKeyConstraint(["variant_id", "client_id", "article_id", "channel"],
+                             ["article_variant.id", "article_variant.client_id", "article_variant.article_id",
+                              "article_variant.channel"], name="fk_publication_variant"),
         CheckConstraint("status IN %s" % PUB_STATUSES, name="ck_publication_status"),
         CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
         CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),
@@ -462,6 +634,9 @@ class Publication(Base):
         CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
                         " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
         Index("ix_publication_client_status", "client_id", "status"),
+        # выбор клиентов с работой у публикатора (A-SCALE-01): открытых строк мало, опубликованных много
+        Index("ix_publication_open", "client_id", "channel",
+              postgresql_where=text("status IN ('pending', 'unknown') AND mode = 'auto'")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -480,6 +655,10 @@ class Publication(Base):
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
     reconcile_errors: Mapped[int] = mapped_column(SmallInteger, default=0)  # подряд сбоев сверки перед повтором
+    # строка могла выйти в окне от копии базы до аварии (восстановление, решение 86): до сверки с площадкой по ключу
+    # маркера или решения человека не захватывается (publishing/restore_guard.py)
+    # server_default: старый код после отката релиза вставляет строки без этого столбца (решение 6)
+    restore_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     not_before: Mapped[datetime | None] = _ts(nullable=True)  # пауза после 429 или ошибки проверки страницы
     attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     attempt_started_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -494,7 +673,39 @@ class Publication(Base):
     last_reason: Mapped[str] = mapped_column(String(300), default="")
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    # событие оповещения (Issue #322, A-INT-01, решение 95): попытка, из-за которой оно возникло, когда возникло
+    # (по часам публикатора) и сколько отправок не подтвердил Telegram; возраст до подтверждения = подтверждение минус
+    # alert_since. Действительны, пока alert_pending; при новом событии (alert_pending был false) пишутся заново
+    alert_attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    alert_since: Mapped[datetime | None] = _ts(nullable=True)
+    alert_tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class PublisherGuard(Base):
+    """Опознание базы публикатором и запрет отправки после восстановления (Issue #373, A-DR-01, решение 86).
+    Одна строка (id = 1).
+
+    db_identity: идентификатор кластера PostgreSQL и oid базы, где публикатор работал. Копия базы, восстановленная в
+    новую базу (BACKUP.md: всегда новая база, затем переименование) или на новом сервере, несет старое значение, а
+    текущее другое: публикатор сам включает запрет (hold_since) и помечает очередь на сверку. Снимает запрет только
+    человек (released_by). window_from: нижняя граница окна, в котором пост мог выйти без следа в базе."""
+
+    __tablename__ = "publisher_guard"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_publisher_guard_single"),)
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    db_identity: Mapped[str] = mapped_column(String(80))
+    last_run_at: Mapped[datetime | None] = _ts(nullable=True)
+    hold_since: Mapped[datetime | None] = _ts(nullable=True)
+    hold_reason: Mapped[str] = mapped_column(String(64), default="")
+    window_from: Mapped[datetime | None] = _ts(nullable=True)
+    # круг обхода клиентов публикатором (A-SCALE-01, решение 89): последний клиент прошлой пачки; пусто = с начала
+    client_cursor: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    alert_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    released_at: Mapped[datetime | None] = _ts(nullable=True)
+    released_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    release_note: Mapped[str] = mapped_column(String(300), default="")
     updated_at: Mapped[datetime] = _ts(default=now)
 
 

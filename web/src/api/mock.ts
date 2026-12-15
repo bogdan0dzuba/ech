@@ -76,6 +76,9 @@ import {
   type Site,
   type SiteHealth,
   type OptimizationPlan,
+  type SiteEditItem,
+  type SiteEditProposal,
+  type SiteEditState,
   type SitePlanState,
   type SiteInput,
   type SiteProbe,
@@ -122,6 +125,35 @@ const publishingView = (): PublishingState => ({
 const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
+
+/** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
+const DEMO_POSTS = [
+  { publication_id: "pub-1", post_id: 10, url: "https://echo-ai.tech/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
+];
+let editEnabled = false;
+let editItems: SiteEditItem[] = [];
+let editJournal: SiteEditState["journal"] = [];
+const editNote = "Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего согласия на каждую правку.";
+const editView = (): SiteEditState => ({
+  available: true,
+  reason: null,
+  enabled: editEnabled,
+  note: editNote,
+  limits: { per_day: 5, used_today: editItems.filter((e) => e.status === "verified" || e.status === "rolled_back").length, title_max: 200, excerpt_max: 500 },
+  posts: DEMO_POSTS,
+  edits: editItems,
+  journal: editJournal,
+});
+const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
+  editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
+};
+const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
+  const cur = editItems.find((e) => e.id === id);
+  if (!cur) throw new ApiRequestError("not_found", 404);
+  const next = { ...cur, ...patch };
+  editItems = editItems.map((e) => (e.id === id ? next : e));
+  return next;
+};
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -400,7 +432,7 @@ function metrikaInCode(probe: SiteProbe, site: Site): string | null {
 }
 
 /** Демо здоровья сайта: все числа вымышленные. Показывает разные статусы, чтобы проверить экран. */
-function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"]): SiteHealth {
+function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe | null, state_conn: Connection["status"], googleConn: Connection | null = null): SiteHealth {
   const item = (key: string, label: string, value: number | null, unit = "", text: string | null = null) => ({ key, label, value, text, unit });
   const src = (key: string, title: string, origin: string, status: SiteHealth["sources"][number]["status"], over: Partial<SiteHealth["sources"][number]> = {}) => ({
     key, title, origin, status, reason: null, note: null, observed_at: null, period: null, items: [], ...over,
@@ -419,6 +451,8 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
         miss("indexing", "Индексация статей", "Яндекс Вебмастер"),
         miss("search", "Показы и клики в Яндексе", "Яндекс Вебмастер"),
         miss("goals", "Цели и визиты", "Яндекс Метрика"),
+        miss("google_search", "Показы и клики в Google", "Google Search Console"),
+        miss("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4"),
         miss("speed", "Скорость главной страницы", "Google PageSpeed Insights"),
       ],
     };
@@ -428,6 +462,14 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
   // как у сервера: доступ отозван, числа Яндекса не показываются (ни Вебмастер, ни Метрика), скорость от Яндекса не зависит
   const gone = (key: string, title: string, origin: string) => src(key, title, origin, "not_connected");
   const period = { from: "2026-11-05T00:00:00Z", to: "2026-12-03T00:00:00Z" };
+  // Google как у сервера (site_health._google_gate): отдельные источники, нет подключения, права или выбора это «нет данных»
+  const googleSrc = (key: string, title: string, origin: string, scope: string, selected: string | null | undefined, notSelected: string, items: ReturnType<typeof item>[]) => {
+    if (!googleConn || googleConn.status === "revoked" || googleConn.status === "not_connected") return src(key, title, origin, "no_data", { reason: "google_not_connected" });
+    if (googleConn.status === "action_required") return src(key, title, origin, "action_required", { reason: `google_${googleConn.reason ?? "unknown"}`, observed_at: googleConn.checked_at ?? null });
+    if (!googleConn.scopes.includes(scope)) return src(key, title, origin, "no_data", { reason: "google_scope_not_granted" });
+    if (!selected) return src(key, title, origin, "no_data", { reason: notSelected });
+    return src(key, title, origin, "ok", { observed_at: "2026-12-14T03:00:00Z", period: { from: "2026-11-16T00:00:00Z", to: "2026-12-11T00:00:00Z" }, items });
+  };
   return {
     generated_at: gen,
     site: site.url,
@@ -474,6 +516,12 @@ function healthFor(scenario: MockScenario, site: Site | null, probe: SiteProbe |
             period,
             items: [item("visits", "Визиты на сайт (все источники)", 480, "шт."), item("goal_reaches", "Достижения целей", 9, "шт.")],
           }),
+      googleSrc("google_search", "Показы и клики в Google", "Google Search Console", GSC_SCOPE, site.gsc_site_url, "gsc_not_selected", [
+        item("impressions", "Показы", 2300, "шт."), item("clicks", "Клики", 61, "шт."), item("ctr", "CTR (доля кликов от показов)", 2.65, "%"), item("avg_position", "Средняя позиция по данным Search Console", 14.2),
+      ]),
+      googleSrc("google_traffic", "Визиты по данным Google Analytics 4", "Google Analytics 4", GA4_SCOPE, site.ga4_property_id, "ga4_not_selected", [
+        item("sessions", "Сеансы (визиты) на сайт, все источники", 410, "шт."), item("users", "Пользователи", 352, "шт."),
+      ]),
       src("speed", "Скорость главной страницы", "Google PageSpeed Insights", "no_data", { reason: "not_collected_yet" }),
     ],
   };
@@ -1299,7 +1347,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteHealth() {
       need();
       await delay(150);
-      return healthFor(state.scenario, state.site, state.probe, state.connection.status);
+      return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
     async getSitePlan(): Promise<SitePlanState> {
       need();
@@ -1315,6 +1363,78 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.plan = demoPlan(state.site.url);
       save();
       return { site: state.site.url, running: false, started_at: NOW, finished_at: NOW, plan: state.plan, outdated: false, retry_after: 0 };
+    },
+    async getSiteEdit(): Promise<SiteEditState> {
+      need();
+      await delay(100);
+      return editView();
+    },
+    async setSiteEditEnabled(enabled: boolean): Promise<SiteEditState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(150);
+      editEnabled = enabled;
+      editLog(null, enabled ? "permission_on" : "permission_off");
+      return editView();
+    },
+    async proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!editEnabled) throw new ApiRequestError("permission_off", 409);
+      if (!input.value.trim() || /[<>]/.test(input.value)) throw new ApiRequestError("bad_value", 422);
+      await delay(200);
+      const item: SiteEditItem = {
+        id: `edit-${editItems.length + 1}`,
+        publication_id: input.publication_id,
+        post_url: DEMO_POSTS[0].url,
+        field: input.field,
+        before: input.field === "title" ? "Кухни" : "",
+        after: input.value.trim(),
+        basis: "manual",
+        status: "proposed",
+        status_text: "Ждет вашего согласия",
+        error: null,
+        before_sha: `sha-${editItems.length + 1}`,
+        created_at: NOW,
+        expires_at: "2026-12-11T12:00:00Z",
+        verified_at: null,
+        can_approve: true,
+        can_reject: true,
+        can_rollback: false,
+        can_check: false,
+      };
+      editItems = [item, ...editItems];
+      editLog(item.id, "proposed");
+      return item;
+    },
+    async approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const cur = editItems.find((e) => e.id === id);
+      if (!cur) throw new ApiRequestError("not_found", 404);
+      if (cur.before_sha !== beforeSha) throw new ApiRequestError("preview_changed", 409);
+      await delay(400);
+      editLog(id, "approved");
+      editLog(id, "verify");
+      return setEdit(id, { status: "verified", status_text: "Выполнено и проверено на сайте", verified_at: NOW, can_approve: false, can_reject: false, can_rollback: true });
+    },
+    async rejectSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      editLog(id, "rejected");
+      return setEdit(id, { status: "rejected", status_text: "Отклонено", can_approve: false, can_reject: false });
+    },
+    async rollbackSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(300);
+      editLog(id, "rollback");
+      return setEdit(id, { status: "rolled_back", status_text: "Откат выполнен", can_rollback: false });
+    },
+    async checkSiteEdit(id: string): Promise<SiteEditItem> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return setEdit(id, { can_check: false });
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

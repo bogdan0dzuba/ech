@@ -263,6 +263,7 @@ class Site(Base):
     __tablename__ = "site"
     __table_args__ = (
         UniqueConstraint("client_id", name="uq_site_client"),
+        UniqueConstraint("id", "client_id", name="uq_site_id_client"),  # ключ для таблиц правки сайта (0041)
         CheckConstraint("engine IN ('wordpress', 'tilda', 'bitrix', 'other', 'unknown')", name="ck_site_engine"),
         CheckConstraint(
             "wm_state IS NULL OR wm_state IN "
@@ -446,6 +447,95 @@ class SitePlan(Base):
     result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
+class SiteEditSetting(Base):
+    """Разрешение клиента на безопасную правку своего сайта (Issue #365, решение 109): одна строка на сайт.
+    Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента."""
+
+    __tablename__ = "site_edit_setting"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_edit_setting_site"),
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    changed_at: Mapped[datetime] = _ts(default=now)
+
+
+EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back",
+                 "rejected", "expired")
+
+
+class SiteEdit(Base):
+    """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
+    Только поля title и excerpt записи WordPress, опубликованной нами. before_* это то, что прочитано с сайта до правки
+    (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
+    Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле."""
+
+    __tablename__ = "site_edit"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_edit_site"),
+        CheckConstraint("status IN %s" % (EDIT_STATUSES,), name="ck_site_edit_status"),
+        CheckConstraint("field IN ('title', 'excerpt')", name="ck_site_edit_field"),
+        CheckConstraint("phase IS NULL OR phase IN ('apply', 'rollback')", name="ck_site_edit_phase"),
+        Index("ux_site_edit_active", "site_id", unique=True,
+              postgresql_where=text("status IN ('applying', 'rolling_back')")),
+        Index("ux_site_edit_open", "site_id", "publication_id", "field", unique=True,
+              postgresql_where=text("status = 'proposed'")),
+        Index("ix_site_edit_site_created", "site_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id"))
+    post_id: Mapped[int] = mapped_column(BigInteger)  # номер записи в WordPress
+    post_url: Mapped[str] = mapped_column(String(1000))
+    field: Mapped[str] = mapped_column(String(12))
+    before_value: Mapped[str] = mapped_column(Text)
+    after_value: Mapped[str] = mapped_column(Text)
+    before_modified: Mapped[str] = mapped_column(String(40))  # modified_gmt записи в предпросмотре
+    before_sha: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
+    status: Mapped[str] = mapped_column(String(16), default="proposed")
+    phase: Mapped[str | None] = mapped_column(String(10), nullable=True)  # последнее действие на сайте: apply, rollback
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    proposed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    applying_at: Mapped[datetime | None] = _ts(nullable=True)  # начало записи на сайт; по нему считается предел в сутки
+    verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    rolled_back_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class SiteEditEvent(Base):
+    """Журнал безопасной правки (Issue #365): что и когда сделано по сайту. Без паролей, адресов и ответов сайта:
+    действие, исход, короткий код и номера. Тексты правки лежат в site_edit. Строки не меняются и не удаляются."""
+
+    __tablename__ = "site_edit_event"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_edit_event_site"),
+        Index("ix_site_edit_event_site", "site_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    edit_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("site_edit.id", ondelete="CASCADE"), nullable=True)
+    at: Mapped[datetime] = _ts(default=now)
+    actor_role: Mapped[str] = mapped_column(String(8))  # client, system
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                             nullable=True)
+    action: Mapped[str] = mapped_column(String(32))
+    outcome: Mapped[str] = mapped_column(String(16))  # ok, refused, error, sent
+    detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+
+
 class SiteMetric(Base):
     """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
 
@@ -454,7 +544,9 @@ class SiteMetric(Base):
 
     __tablename__ = "site_metric"
     __table_args__ = (
-        CheckConstraint("source IN ('speed', 'indexing', 'search', 'goals')", name="ck_site_metric_source"),
+        CheckConstraint(  # миграция 0042: источники Google (решение 110)
+            "source IN ('speed', 'indexing', 'search', 'goals', 'google_search', 'google_traffic')",
+            name="ck_site_metric_source"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_site_metric_status"),
         CheckConstraint("status = 'ok' OR error IS NOT NULL", name="ck_site_metric_error_code"),
         CheckConstraint("status = 'error' OR data IS NOT NULL", name="ck_site_metric_ok_data"),

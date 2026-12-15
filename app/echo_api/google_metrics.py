@@ -1,0 +1,250 @@
+"""Сборщик чисел Google для «Здоровья сайта» (Issue #335, решение 110): `python -m echo_api.google_metrics`.
+
+Что собирается (раз в сутки, отдельно от сборщиков Яндекса; в site_metric два источника):
+- google_search: показы, клики, CTR (в процентах), средняя позиция из Search Console по `site.gsc_site_url`;
+- google_traffic: сеансы и пользователи GA4 по `site.ga4_property_id`.
+Числа за 28 дней: Search Console до даты «сегодня минус 3 дня» (окончательные данные приходят с задержкой), GA4 до
+«вчера». Период и дата получения пишутся вместе с числами, Яндекс и Google в одно число не складываются.
+
+Правила:
+- токены берутся тем же путем, что у проверки живости (connections.access и connections.refresh, расшифровка и
+  обновление под блокировкой строки); вызовы Google только методы gsc_totals и ga4_totals (белый список, #434);
+- права читаются из connection.scopes: нет права на сервис, не выбран сайт или ресурс, нет подключения или оно в
+  «нужно действие» это «нет данных», строка site_metric не пишется и ошибкой не считается;
+- нет строк в ответе Google = «нет данных»: ноль не пишется; пишется только отметка проверки (код no_rows, без
+  чисел, на экране не сбой), экран говорит «Google пока не вернул данных за период» с датой проверки; прежние числа
+  того же объекта остаются со своей датой;
+- сбой пишется кодом из закрытого списка site_health.ERROR_CODES (без текста ответа и без токенов); прежние числа и
+  их дата остаются. Статус подключения collector не решает: «нужно действие» ставит только проверка живости
+  (token_health) и отказ в обновлении токена; 401 от API у сборщика один раз приводит к обновлению токена и повтору;
+- каждый клиент и каждый источник под своим try: сбой одного не отменяет остальных; Яндекс не затрагивается
+  (отдельные источники, отдельная блокировка pg_advisory_lock, отдельный вызов из token_health.main под своим try).
+Запускается из `token_health.main` после проверки подключений (тот же суточный таймер, unit-файл не менялся) и
+отдельно как модуль. Без ключей приложения Google (выключатель) пропускается без ошибок.
+"""
+import logging
+import sys
+import time
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
+
+from echo_api import connections as conns
+from echo_api import crypto
+from echo_api import google_api as ga
+from echo_api import google_oauth as go
+from echo_api import site_health as sh
+from echo_api import yandex_oauth as y
+from echo_api.models import Connection, Site, SiteMetric, now
+
+log = logging.getLogger("echo_api.google_metrics")
+
+LOCK_KEY = 335_000_335  # pg_advisory_lock: один сбор за раз (отдельно от token_health)
+RUN_DEADLINE = 10 * 60  # секунд на сбор по умолчанию; остальные клиенты в следующий суточный прогон
+PERIOD_DAYS = 28
+LAG_DAYS = {"google_search": 3, "google_traffic": 1}  # конец периода: сегодня минус столько дней
+
+
+def _period(source: str, today: date) -> tuple[date, date]:
+    end = today - timedelta(days=LAG_DAYS[source])
+    return end - timedelta(days=PERIOD_DAYS - 1), end
+
+
+def _midnight(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+def _fetch(api, source: str, token: str, subject: str, start: str, end: str):
+    """Одно чтение числами (белый список: gsc_totals, ga4_totals). None = нет строк."""
+    if source == "google_search":
+        total = api.gsc_totals(token, subject, start, end)
+        if total is None:
+            return None
+        return {"impressions": total["impressions"], "clicks": total["clicks"],
+                "ctr": round(total["ctr"] * 100, 2),  # Google отдает долю, показываем проценты
+                "avg_position": round(total["avg_position"], 2)}
+    total = api.ga4_totals(token, subject, start, end)
+    return None if total is None else {"sessions": total["sessions"], "users": total["users"]}
+
+
+def _plan(db: Session, client_id) -> tuple[dict, object] | None:
+    """(объекты измерения по источникам, id подключения) или None: нечего собирать (только выбранное и разрешенное)."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    conn = conns.get(db, client_id, provider=conns.GOOGLE)
+    if site is None or conn is None or conn.status != "active":
+        return None  # нет сайта, подключения или «нужно действие»: числа не собираем
+    granted = go.granted_set(conn.scopes)
+    todo = {}
+    for key in sh.GOOGLE_KEYS:
+        if sh.GOOGLE_NEEDS[sh.SOURCES[key]["needs"]] not in granted:
+            continue  # права нет: «нет данных», не ошибка
+        subject = {"google_search": site.gsc_site_url, "google_traffic": site.ga4_property_id}[key]
+        if subject:
+            todo[key] = subject
+    return (todo, conn.id) if todo else None
+
+
+def _record_failure(db: Session, client_id, source: str, subject: str, code: str, started: datetime) -> None:
+    sh.record_error(db, client_id, source, subject, code, started_at=started)
+
+
+def collect_one(factory, client_id, gateway, api, today: date | None = None) -> Counter:
+    """Один клиент: оба источника. Возвращает счетчики исходов (ok, no_rows, error, skipped), без данных клиента."""
+    counts = Counter()
+    today = today or now().date()
+    with factory() as db:
+        plan = _plan(db, client_id)
+        db.rollback()
+    if plan is None:
+        counts["skipped"] += 1
+        return counts
+    todo, conn_id = plan
+    state = {}  # токен и его шифртекст между источниками одного клиента
+
+    def token_for(db: Session) -> str:
+        conn = db.get(Connection, conn_id, populate_existing=True)
+        if conn is None or conn.status != "active":
+            raise y.OAuthError("подключение не активно")
+        state["token"], state["blob"] = conns.access(db, conn, gateway)
+        db.rollback()  # между запросами к Google строка не держится
+        return state["token"]
+
+    def reload(db: Session) -> str:
+        """401 от API: один раз обновить токен (если его не сменил другой процесс) и повторить."""
+        conn = db.get(Connection, conn_id, populate_existing=True)
+        if conn is None or conn.status != "active":
+            raise y.OAuthError("подключение не активно")
+        rejected = state["blob"]
+        state["token"], state["blob"] = conns.refresh(db, conn, gateway, lambda c: c.access_token_enc == rejected)
+        db.rollback()
+        return state["token"]
+
+    for source, subject in todo.items():
+        started = now()
+        start, end = _period(source, today)
+        with factory() as db:
+            try:
+                try:
+                    token = state.get("token") or token_for(db)
+                    try:
+                        data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat())
+                    except ga.ApiError as e:
+                        if e.code != "token_rejected":
+                            raise
+                        token = reload(db)
+                        data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat())
+                except ga.ApiError as e:
+                    db.rollback()
+                    _record_failure(db, client_id, source, subject, e.code, started)
+                    db.commit()
+                    counts["error"] += 1
+                    counts["error_" + (e.code if e.code in sh.ERROR_CODES else "error")] += 1
+                    continue
+                except conns.TemporaryError as e:  # сбой или отказ нашему приложению при обновлении токена
+                    db.rollback()
+                    _record_failure(db, client_id, source, subject, "app_unavailable" if e.app else "unavailable",
+                                    started)
+                    db.commit()
+                    counts["error"] += 1
+                    continue
+                except crypto.KeyUnavailable:
+                    db.rollback()
+                    raise  # без ключа нечего расшифровывать: прогон останавливается целиком
+                except crypto.CryptoError:
+                    db.rollback()
+                    _record_failure(db, client_id, source, subject, "error", started)
+                    db.commit()
+                    counts["error"] += 1
+                    continue
+                except y.OAuthError:
+                    # отказ по существу: статус «нужно действие» уже поставило обновление токена, числа не пишем
+                    db.rollback()
+                    counts["skipped"] += 1
+                    return counts
+                if data is None:
+                    # нет строк: «нет данных», не ноль и не сбой; пишется отметка проверки (код no_rows, без чисел),
+                    # прежние числа того же объекта остаются со своей датой
+                    _record_failure(db, client_id, source, subject, "no_rows", started)
+                    db.commit()
+                    counts["no_rows"] += 1
+                    continue
+                try:
+                    written = sh.record(db, client_id, source, subject, data, period_from=_midnight(start),
+                                        period_to=_midnight(end), fetched_at=now(), attempted_at=started)
+                except sh.MetricError as e:
+                    db.rollback()
+                    log.warning("Google: числа %s не приняты (%s)", source, e)  # только код проверки, без чисел
+                    _record_failure(db, client_id, source, subject, "bad_response", started)
+                    db.commit()
+                    counts["error"] += 1
+                    continue
+                counts["ok" if written else "not_written"] += 1
+            except crypto.KeyUnavailable:
+                raise
+            except Exception as e:  # noqa: BLE001 - один источник не отменяет остальные; значения в журнал не пишем
+                db.rollback()
+                log.error("Google: сбор %s упал (%s)", source, type(e).__name__)
+                counts["error"] += 1
+    return counts
+
+
+def run(factory, gateway, api, deadline: float | None = None) -> Counter:
+    """Один сбор по всем клиентам с подключением Google. Возвращает счетчики (без данных клиентов).
+
+    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (остальные в следующий прогон)."""
+    engine = factory.kw["bind"]
+    counts = Counter()
+    if not go.configured():
+        counts["not_configured"] = 1  # выключатель: ключей приложения нет, токены не используются
+        return counts
+    deadline = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
+    with engine.connect() as lock:
+        if not lock.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK_KEY}):
+            lock.commit()
+            return Counter(busy=1)
+        lock.commit()
+        try:
+            with factory() as db:
+                # давно не собиравшиеся первыми: по времени последней попытки сбора Google (site_metric.attempted_at),
+                # клиенты без записей первыми; прогон, упершийся в срок, начнет следующий с остальных
+                last = (select(SiteMetric.client_id, func.min(SiteMetric.attempted_at).label("last"))
+                        .where(SiteMetric.source.in_(sh.GOOGLE_KEYS)).group_by(SiteMetric.client_id).subquery())
+                ids = list(db.scalars(
+                    select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)
+                    .where(Connection.provider == conns.GOOGLE, Connection.status == "active")
+                    .order_by(last.c.last.asc().nulls_first(), Connection.created_at)))
+            for n, client_id in enumerate(ids):
+                if time.monotonic() > deadline:
+                    counts["not_collected"] = len(ids) - n
+                    break
+                try:
+                    counts.update(collect_one(factory, client_id, gateway, api))
+                except crypto.KeyUnavailable:
+                    counts["key_unavailable"] += 1
+                    break
+                except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
+                    log.error("Google: сбор клиента упал (%s)", type(e).__name__)
+                    counts["client_failed"] += 1
+        finally:
+            lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
+            lock.commit()
+    return counts
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    from echo_api.database import session_factory
+
+    try:
+        counts = run(session_factory(), go.GoogleGateway(), ga.GoogleApi())
+    except Exception as e:  # noqa: BLE001 - база недоступна и т. п.
+        log.error("Сбор чисел Google упал: %s", type(e).__name__)
+        return 1
+    print("итог Google: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "подключений нет"))
+    return 1 if counts["key_unavailable"] or counts["client_failed"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

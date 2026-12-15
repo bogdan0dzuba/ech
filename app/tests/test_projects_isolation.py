@@ -312,6 +312,7 @@ ISOLATION = {
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
     # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка
     "strategy": ROUTE, "strategy_topic_veto": ROUTE, "strategy_topic_set": ROUTE + " (чтение); загрузка: " + ADMIN,
+    "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
 }

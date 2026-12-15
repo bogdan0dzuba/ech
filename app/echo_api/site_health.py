@@ -26,7 +26,7 @@ from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_check
 from echo_api import webmaster as wm
-from echo_api.models import Site, SiteMetric, now
+from echo_api.models import Site, SiteMetric, WmSync, now
 
 log = logging.getLogger("echo_api.site_health")
 
@@ -54,6 +54,18 @@ SOURCES = {
             ("impressions", "Показы", "шт.", True, 0, 10**12),
             ("clicks", "Клики", "шт.", True, 0, 10**12),
             ("avg_position", "Средняя позиция по данным Вебмастера", "", False, 1, 10_000),
+        ],
+    },
+    "diagnostics": {
+        "title": "Диагностика сайта в Вебмастере",
+        "origin": "Яндекс Вебмастер",
+        "fresh_days": 3,  # сбор раз в сутки (docs/SEO-INTEGRATIONS.md, раздел 7)
+        "needs": "webmaster",
+        "metrics": [
+            ("problems_fatal", "Фатальные проблемы", "шт.", True, 0, 100_000),
+            ("problems_critical", "Критические проблемы", "шт.", True, 0, 100_000),
+            ("problems_possible", "Возможные проблемы", "шт.", True, 0, 100_000),
+            ("problems_recommendation", "Рекомендации", "шт.", True, 0, 100_000),
         ],
     },
     "goals": {
@@ -121,10 +133,13 @@ PROBE_FRESH_DAYS = 14
 PERIOD_SLACK = timedelta(days=1)  # конец периода не позже времени получения чисел плюс запас на часовые пояса
 PERIOD_LAG_DAYS = 4  # данные Вебмастера и Метрики приходят с задержкой (SEO-INTEGRATIONS, раздел 7)
 CONNECTION_FRESH_DAYS = 3  # ежедневная проверка живости токена (token_health)
+SITEMAP_FRESH_DAYS = 3  # карту читает ежедневный сбор Вебмастера (webmaster_collect)
+LATE_DAYS = 14  # страница, опубликованная давнее, но не найденная в поиске, это сигнал (docs/SEO-INTEGRATIONS.md, §7)
 FIXED_TITLES = {
     "probe": "Проверка сайта",
     "connection": "Подключение Яндекса",
     "webmaster": "Права на сайт в Вебмастере",
+    "sitemap": "Карта сайта в Вебмастере",
 }
 ENGINE_TEXT = {"wordpress": "WordPress", "tilda": "Tilda", "bitrix": "Битрикс", "unknown": "Не определился"}
 
@@ -436,6 +451,65 @@ def _webmaster_source(site: Site | None, conn) -> dict:
     return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=observed)
 
 
+# что значит неудачное чтение карты на сайте клиента: (статус источника, причина)
+SITEMAP_READ_FAILS = {
+    "not_found": ("action_required", "sitemap_not_found"),
+    "empty": ("action_required", "sitemap_empty"),
+    "unreadable": ("error", "sitemap_unreadable"),
+    "site_unreachable": ("error", "sitemap_site_unreachable"),
+}
+
+
+def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
+    """Карта сайта в Вебмастере (Issue #36): что прочитали на сайте клиента и ушла ли она в Вебмастер. Строка wm_sync
+    пишется только сборщиком; нет строки или она про другой сайт Вебмастера = «нет данных»."""
+    title, origin = FIXED_TITLES["sitemap"], "Яндекс Вебмастер"
+    if site is None:
+        return _source("sitemap", title, origin, "no_data", reason="site_missing")
+    if conn is None or conn.status == "revoked":
+        return _source("sitemap", title, origin, "not_connected")
+    if not site.webmaster_host_id:
+        return _source("sitemap", title, origin, "no_data", reason="host_not_selected")
+    row = db.get(WmSync, client_id)
+    if row is None or row.read_status is None or norm_subject(row.host_id) != norm_subject(site.webmaster_host_id):
+        return _source("sitemap", title, origin, "no_data", reason="not_collected_yet")
+    if conn.status == "needs_action":
+        return _source("sitemap", title, origin, "action_required", reason=conn.reason or "unknown")
+    read = row.read_status
+    observed = _iso(row.read_at)  # последнее удачное чтение; у карты, которую не нашли, может быть пусто
+    items = []
+    if row.read_at is not None and row.sitemap_url:
+        items.append({"key": "sitemap_url", "label": "Карта сайта", "value": None, "text": row.sitemap_url,
+                      "unit": ""})
+        items.append({"key": "sitemap_urls", "label": "Адресов в карте", "value": row.sitemap_urls, "text": None,
+                      "unit": "шт."})
+    if read != "ok":
+        status, reason = SITEMAP_READ_FAILS.get(read, ("error", "error"))
+        return _source("sitemap", title, origin, status, reason=reason, observed_at=observed, items=items)
+    sent = row.submit_status
+    if sent == "permission_missing" and row.submit_hash and row.submit_hash == row.sitemap_hash:
+        sent = "ok"  # эту карту Яндекс уже принял, право на запись потом отозвали: новой карты пока нет
+    if sent == "ok" and row.submitted_at is not None:
+        items.append({"key": "submitted_at", "label": "Отправлена в Вебмастер (UTC)", "value": None,
+                      "text": _aware(row.submitted_at).strftime("%d.%m.%Y"), "unit": ""})
+        note = ("Карта изменилась после отправки: повторная отправка не чаще раза в сутки."
+                if row.sitemap_hash != row.submit_hash else None)
+        stale = row.read_at is None or _old(row.read_at, SITEMAP_FRESH_DAYS)
+        return _source("sitemap", title, origin, "stale" if stale else "ok", observed_at=observed, items=items,
+                       note=note)
+    if sent == "permission_missing":
+        return _source("sitemap", title, origin, "no_data", reason="sitemap_permission_missing", observed_at=observed,
+                       items=items)
+    if sent == "unknown":  # попытка занята, исход не записан: идет прямо сейчас или процесс прервался
+        return _source("sitemap", title, origin, "pending", reason="sitemap_send_unknown", observed_at=observed,
+                       items=items)
+    if sent is None:
+        return _source("sitemap", title, origin, "no_data", reason="sitemap_not_sent_yet", observed_at=observed,
+                       items=items)
+    return _source("sitemap", title, origin, "error", reason=sent if sent in ERROR_CODES else "error",
+                   observed_at=observed, items=items)
+
+
 def _check_row(spec: dict, row: SiteMetric) -> None:
     """Глубокая защита при чтении: строку мог записать не record() (ручная правка, старый код, ошибка сборщика)."""
     if row.status not in ("ok", "error"):
@@ -526,6 +600,10 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     has_data = bool(row.data)
     common = {"observed_at": _iso(row.fetched_at) if has_data else None, "period": period,
               "items": items if has_data else []}
+    if key == "indexing" and (data.get("articles_not_in_search_14d") or 0) > 0 and has_data:
+        # сигнал (Issue #36): статьи, опубликованные больше 14 дней назад, Яндекс в поиске не показывает
+        common["note"] = ("Есть статьи, которых нет в поиске Яндекса дольше %d дней. Это повод проверить страницу и "
+                          "карту сайта, а не доказанная ошибка: показывать ли страницу, решает Яндекс." % LATE_DAYS)
     if yandex and conn is not None and conn.status == "needs_action":
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
     if row.status == "error" and row.error == "no_rows" and google:
@@ -571,6 +649,7 @@ def build(db: Session, client_id) -> dict:
         ("probe", lambda: _probe_source(site, db, client_id)),
         ("connection", lambda: _connection_source(conn)),
         ("webmaster", lambda: _webmaster_source(site, conn)),
+        ("sitemap", lambda: _sitemap_source(db, client_id, site, conn)),
         *[(k, lambda k=k: stored(k)) for k in SOURCES],
     ]
     site_url = site.url if site else None  # до цикла: откат в одном источнике не должен ронять весь ответ

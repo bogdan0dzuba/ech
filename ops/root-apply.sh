@@ -5,7 +5,7 @@
 # Безопасно повторять: файл без изменений не перезаписывается. Запускает владелец от root: `bash ops/root-apply.sh`
 # (одна короткая команда из «Передать ops на сервер», хэш архива сверяется до запуска). `--dry-run`: только план.
 # `--enable-token-health`: вручную включить таймер проверки токенов (echo-token-health) и записать отметку «включен» (решение 57).
-# В автоматическом режиме (--from-sysupdate) таймер echo-token-health включается один раз сам (Issue #511, решение 117): пока нет отметки
+# В автоматическом режиме (--from-sysupdate) таймер echo-token-health включается один раз сам (Issue #511, решение 119): пока нет отметки
 # /var/lib/echo-sysupdate/token-health-enabled, а после включения автоматика его больше не трогает (выключенный владельцем остается выключенным).
 # `--enable-publisher`: дополнительно включить таймер публикатора echo-publisher (решение владельца; сначала `echo-ctl publisher-init`).
 # Ставит и обновляет механизм автоматических системных обновлений (решение 62, docs/SYSUPDATE.md): echo-sysupdate,
@@ -98,7 +98,7 @@ if (( fs )) && [[ -f /etc/systemd/system/echo-notify.timer ]] && ! systemctl is-
 audit_keep_off=0
 if (( fs )) && [[ -f /etc/systemd/system/echo-audit-retention.timer ]] && ! systemctl is-enabled --quiet echo-audit-retention.timer 2>/dev/null; then audit_keep_off=1; fi
 
-# Однократное включение echo-token-health.timer автоматикой (Issue #511, решение 117). Таймер ставился выключенным и ни разу не включался,
+# Однократное включение echo-token-health.timer автоматикой (Issue #511, решение 119). Таймер ставился выключенным и ни разу не включался,
 # поэтому «выключен владельцем» от «еще не включали» отличает только отметка $th_mark: `done` (включение подтверждено прошлым успешным
 # обновлением или ручным --enable-token-health) или `pending=<коммит>` (записана в запуске, который еще мог быть откачен).
 # Откат запуска (echo-sysupdate restore) возвращает состояние таймера, но не эту отметку, а старый echo-sysupdate о ней не знает:
@@ -145,7 +145,7 @@ if (( dry )); then
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
-- echo-token-health.{service,timer} кладутся; вручную таймер включается параметром --enable-token-health (решение 57), а автоматика (--from-sysupdate) включает его один раз, пока нет отметки /var/lib/echo-sysupdate/token-health-enabled (Issue #511, решение 117).
+- echo-token-health.{service,timer} кладутся; вручную таймер включается параметром --enable-token-health (решение 57), а автоматика (--from-sysupdate) включает его один раз, пока нет отметки /var/lib/echo-sysupdate/token-health-enabled (Issue #511, решение 119).
 - echo-publisher.{service,timer} кладутся; таймер включается только с параметром --enable-publisher после `echo-ctl publisher-init` (секрет ключа повтора).
 - Если нет каталога /var/lib/echo-blogs (блоги клиентов), он создается: echo-deploy:echo, 2755.
 - Автоматические системные обновления (решение 62): /opt/echo/bin/echo-sysupdate, /opt/echo/lib/sysupdate_verify.py;

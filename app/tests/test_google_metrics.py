@@ -581,8 +581,12 @@ def test_migration_constraint_matches_model_and_chain_is_single_head():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     model = next(c for c in SiteMetric.__table__.constraints if getattr(c, "name", None) == "ck_site_metric_source")
-    assert str(model.sqltext).replace("\n", " ") == mod.NEW
+    # модель знает и более поздние источники (diagnostics, миграция 0044): список только расширяется
+    model_sql = str(model.sqltext).replace("\n", " ")
+    assert model_sql.startswith(mod.NEW[:-1]) and model_sql.endswith(")")
     for key in sh.SOURCES:
+        assert "'%s'" % key in model_sql
+    for key in ("google_search", "google_traffic"):
         assert "'%s'" % key in mod.NEW
     assert all("'%s'" % key not in mod.OLD for key in sh.GOOGLE_KEYS)
     assert (mod.revision, mod.down_revision) == ("0042", "0041")

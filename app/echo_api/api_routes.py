@@ -21,7 +21,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import Client, Site, now
+from echo_api.models import AppUser, Client, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
@@ -70,7 +70,7 @@ def account(
 
 
 def _project_of(request: Request, db: Session, user) -> tuple:
-    """Проект запроса из членств человека (решение 102): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
+    """Проект запроса из членств человека (решение 105): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
     старый. Проект из заголовка, где человека нет, и несуществующий неразличимы: 404 project_not_found. Устаревший
     id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта."""
     items = projects.memberships(db, user)
@@ -141,6 +141,8 @@ def _site(db, client_id):
 @router.get("/me")
 def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Форма ответа совпадает с типом Me в web/src/api/types.ts."""
+    google = connections.get(db, cur.client.id, provider=connections.GOOGLE)
+    mfa_state = mfa.status(db, cur.user, cur.session)
     return {
         "user": {
             "id": str(cur.user.id),
@@ -150,18 +152,23 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_linked": cur.user.yandex_uid is not None,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug},
-        # проекты человека для переключателя (решение 102); в режиме «поддержка» не показываются: это кабинет клиента
-        "projects": [] if cur.support is not None else projects.listing(db, cur.user, cur.client.id),
+        # проекты человека для переключателя (решение 105); в режиме «поддержка» не показываются: это кабинет клиента
+        "projects": [] if cur.support is not None or mfa_state == "verify"
+        else projects.listing(db, cur.user, cur.client.id),
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
         # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
-        "admin_mfa": mfa.status(db, cur.user, cur.session),
+        "admin_mfa": mfa_state,
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
-        "connections": connections.summary(
-            connections.get(db, cur.client.id), connections.get(db, cur.client.id, provider=connections.GOOGLE)
-        ),
+        "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
+        # какие сервисы Google предлагаем сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+        "google_offered": list(google_oauth.offered() or ()) if google_oauth.configured() else [],
+        # возможности по фактически выданным правам; нет подключения или оно отключено: все false
+        "google_capabilities": google_oauth.capabilities(
+            google.scopes if google is not None and google.status != "revoked" else None
+        ),
         "site": _site_view(_site(db, cur.client.id)),
     }
 
@@ -312,6 +319,12 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     except ValueError:
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
+    # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
+    # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+    if projects.site_taken(db, cur.user, url, cur.client.id):
+        db.rollback()
+        raise HTTPException(409, "project_exists")
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)

@@ -5,7 +5,7 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Project } from "../api/types";
 
-/** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 102). */
+/** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 105). */
 export function ProjectSwitcher() {
   const me = useMe();
   const { switchProject, addProject } = useSession();

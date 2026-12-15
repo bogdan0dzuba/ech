@@ -285,7 +285,7 @@ describe("доступ к WordPress", () => {
   });
 });
 
-describe("проекты в одном аккаунте (решение 102)", () => {
+describe("проекты в одном аккаунте (решение 105)", () => {
   const headerOf = (f: ReturnType<typeof vi.fn>, i = 0) => ((f.mock.calls[i] as [string, RequestInit])[1].headers as Record<string, string>)[PROJECT_HEADER];
 
   it("проект вкладки уходит заголовком в каждом запросе кабинета, без него заголовка нет, на /auth его нет", async () => {

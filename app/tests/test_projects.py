@@ -1,4 +1,4 @@
-"""Несколько проектов в одном аккаунте (Issue #436, решение 102): список, создание, выбор, переименование, роли,
+"""Несколько проектов в одном аккаунте (Issue #436, решение 105): список, создание, выбор, переименование, роли,
 подключение Яндекса к выбранному проекту. Изоляция данных проектов и маршрутов: test_projects_isolation.py."""
 import json
 import uuid
@@ -375,3 +375,100 @@ def test_connecting_a_yandex_id_that_is_a_login_of_another_account_merges_nothin
     assert got[first] == ("1001", "active")
     assert all(got[k] == v for k, v in petr_conn.items() if k not in (first, second))  # подключение Петра цело
     assert db.scalar(select(func.count()).select_from(Membership)) == 3
+
+
+# ---- приемка «сломай» PR 450: правило «один сайт дважды», гонки, CORS ---------------------------------
+
+def test_same_site_cannot_be_set_through_the_site_screen_either(web, db, gw):
+    """PUT /api/site (экран «Сайт») обходил запрет на тот же сайт дважды: пустому проекту задавали www.lida-ai.ru."""
+    sign_in(web)
+    first = me(web)["client"]["id"]
+    new(web, "Лида", "lida-ai.ru")
+    empty = new(web, "Пусто", None)["id"]
+    r = web.put("/api/site", json={"url": "https://www.lida-ai.ru"}, headers=at(empty))
+    assert r.status_code == 409 and r.json() == {"error": "project_exists"}
+    assert db.scalar(select(Site).where(Site.client_id == uuid.UUID(empty))) is None
+    # другой адрес можно, свой же адрес в своем проекте сохраняется повторно, первый проект правило тоже не обходит
+    assert web.put("/api/site", json={"url": "https://other.ru"}, headers=at(empty)).status_code == 200
+    again = {"url": "https://other.ru", "engine": "wordpress"}
+    assert web.put("/api/site", json=again, headers=at(empty)).status_code == 200
+    r = web.put("/api/site", json={"url": "lida-ai.ru"}, headers=at(first))
+    assert r.status_code == 409 and r.json() == {"error": "project_exists"}
+    # чужой аккаунт на правило не влияет
+    petr = web_user(gw, "2002", "petr")
+    assert petr.put("/api/site", json={"url": "https://lida-ai.ru"}, headers=H).status_code == 200
+
+
+def test_site_screen_duplicate_check_survives_a_race(web, db, gw):
+    """Две одновременные правки адреса в разных проектах одного человека: сайт остается у одного."""
+    import threading
+
+    sign_in(web)
+    a = new(web, "А", None)["id"]
+    b = new(web, "Б", None)["id"]
+    barrier = threading.Barrier(2)
+    codes = []
+
+    def go(pid, url):
+        c = TestClient(app)
+        c.cookies.update(web.cookies)
+        barrier.wait()
+        codes.append(c.put("/api/site", json={"url": url}, headers=at(pid)).status_code)
+    ts = [threading.Thread(target=go, args=(a, "https://race.ru")), threading.Thread(target=go, args=(b, "https://www.race.ru"))]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(codes) == [200, 409], codes
+
+
+def _race(uid, count_threads, make):
+    import threading
+
+    from echo_api.database import session_factory
+    ok, errors, barrier = [], [], threading.Barrier(count_threads)
+
+    def go(i):
+        s = session_factory()()
+        try:
+            barrier.wait()
+            make(s, s.get(AppUser, uid), i)
+            ok.append(i)
+        except projects.ProjectError as e:
+            errors.append(e.code)
+        finally:
+            s.close()
+    ts = [threading.Thread(target=go, args=(i,)) for i in range(count_threads)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    return ok, errors
+
+
+def test_race_on_the_last_free_place_gives_one_project(web, db, gw):
+    sign_in(web)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    for i in range(projects.MAX_OWNED - 2):
+        new(web, "П%d" % i, None)
+    ok, _ = _race(uid, 8, lambda s, u, i: projects.create(s, u, "Г%d" % i, None))
+    assert len(ok) == 1
+    owned = db.scalar(select(func.count()).select_from(Membership).where(
+        Membership.user_id == uid, Membership.role == "owner"))
+    assert owned == projects.MAX_OWNED
+
+
+def test_race_on_the_same_site_with_and_without_www_gives_one_project(web, db, gw):
+    sign_in(web)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    sites = ("https://race.ru", "https://www.race.ru/")
+    ok, errors = _race(uid, 8, lambda s, u, i: projects.create(s, u, "Г%d" % i, sites[i % 2]))
+    assert len(ok) == 1 and set(errors) == {"project_exists"}
+    mine = db.scalars(select(Site.url).join(Membership, Membership.client_id == Site.client_id)
+                      .where(Membership.user_id == uid)).all()
+    assert len([u for u in mine if "race.ru" in u]) == 1
+
+
+def test_cors_preflight_allows_the_project_header(web):
+    """Без X-Echo-Project в Access-Control-Allow-Headers предзапрос браузера падает и ломается весь кабинет."""
+    from echo_api.config import get_settings
+    r = web.options("/api/me", headers={"Origin": get_settings().app_origin, "Access-Control-Request-Method": "GET",
+                                        "Access-Control-Request-Headers": "x-echo-project"})
+    assert r.status_code == 200
+    assert "x-echo-project" in r.headers.get("access-control-allow-headers", "").lower()

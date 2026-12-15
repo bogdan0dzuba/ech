@@ -1,4 +1,4 @@
-"""Несколько проектов в одном аккаунте (Issue #436, решение 102, docs/PROJECTS.md).
+"""Несколько проектов в одном аккаунте (Issue #436, решение 105, docs/PROJECTS.md).
 
 Проект это клиент (`client`): новых таблиц и столбцов нет. Человек состоит в проектах через `membership`
 (многие ко многим, роль owner или member). Здесь: выбор текущего проекта на запрос, список проектов человека,
@@ -18,7 +18,7 @@ from echo_api.models import AppUser, AuditLog, Client, Membership, Site
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
 COOKIE = "echo_project"  # выбор по умолчанию для запросов без заголовка (переход по ссылке, перезагрузка)
 COOKIE_DAYS = 365
-MAX_OWNED = 10  # проектов, где человек владелец (решение 102); участие в чужих проектах не ограничено
+MAX_OWNED = 10  # проектов, где человек владелец (решение 105); участие в чужих проектах не ограничено
 MAX_NAME = 200
 
 
@@ -104,6 +104,15 @@ def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower().removeprefix("www.")
 
 
+def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | None = None) -> bool:
+    """Тот же сайт (имя без www) уже есть в другом проекте человека. own_id: проект, который проверяем (его не считаем).
+
+    Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
+    """
+    mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
+    return any(_host(u) == _host(site_url) for u in site_urls(db, mine).values())
+
+
 def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Client:
     """Новый проект человека: он владелец. site_url уже нормализован (api_routes.normalize_site_url) или None.
 
@@ -118,8 +127,7 @@ def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Clien
             db.rollback()
             raise ProjectError("project_limit")
         if site_url is not None:
-            mine = [c.id for c, _ in memberships(db, user)]
-            if any(_host(u) == _host(site_url) for u in site_urls(db, mine).values()):
+            if site_taken(db, user, site_url):
                 db.rollback()
                 raise ProjectError("project_exists")
         client = Client(name=name, slug=svc._new_slug(db))

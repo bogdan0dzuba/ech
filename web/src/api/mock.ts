@@ -142,7 +142,7 @@ interface State {
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
-  /** Дополнительные проекты (демо, решение 102): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  /** Дополнительные проекты (демо, решение 105): данные экранов в демо одни на все проекты, различаются название и сайт. */
   extraProjects: { id: string; name: string; site_url: string | null }[];
   /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
   currentProject: string;

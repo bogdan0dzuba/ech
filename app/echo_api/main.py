@@ -27,6 +27,7 @@ from echo_api import (
     manual_routes,
     mfa_routes,
     notify_routes,
+    own_sites,
     projects_routes,
     publisher_guard_routes,
     publishing_routes,
@@ -89,7 +90,7 @@ class SplitCORS:
         self.cabinet = CORSMiddleware(
             app, allow_origins=[cabinet_origin], allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 102)
+            allow_headers=["Content-Type", "X-Echo-Project"])  # заголовок: проект вкладки (решение 105)
         self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
                                      allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
                                      expose_headers=["Retry-After", "Content-Disposition"])
@@ -134,6 +135,10 @@ app.include_router(admin_audit_routes.router)
 app.include_router(admin_leads_routes.router)  # заявки бесплатного аудита (Issue #202)
 app.include_router(admin_baseline_routes.router)  # исходный срез показателей сайта (Issue #377)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
+
+# проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
+# (решение 102, Issue #438): список блогов берется из базы
+own_sites.install()
 
 _unguarded = admin_routes.guarded(app)
 if _unguarded:  # маршрут админки без require_admin не запускается (docs/ADMIN.md, раздел 2)

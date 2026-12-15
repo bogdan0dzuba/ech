@@ -729,7 +729,7 @@ export const scenarios = {
   },
 
   async projects({ page, check, go, noOverflow, noYo, shot, start }) {
-    // Несколько проектов в одном аккаунте (решение 102): создать, переключиться и вернуться
+    // Несколько проектов в одном аккаунте (решение 105): создать, переключиться и вернуться
     await start("connected", "/");
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     const isMobile = await page.locator(".burger").isVisible();

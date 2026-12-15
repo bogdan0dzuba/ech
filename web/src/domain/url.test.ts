@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkSiteUrl } from './url';
+import { checkSiteUrl, webmasterHostName } from './url';
 
 describe('checkSiteUrl', () => {
   it.each(['company.ru', 'https://company.ru/', 'http://www.company.ru/uslugi', 'сайт.рф', 'xn--80aswg.xn--p1ai', 'Shop.Example.com.'])('accepts %s', (v) => {
@@ -38,7 +38,6 @@ describe('checkSiteUrl', () => {
   });
 });
 
-import { webmasterHostName } from './url';
 
 describe('webmasterHostName: адрес сайта Вебмастера для клиента', () => {
   it('читает идентификатор Яндекса', () => {
@@ -48,7 +47,7 @@ describe('webmasterHostName: адрес сайта Вебмастера для �
     expect(webmasterHostName('https:example.ru:8443')).toBe('example.ru:8443');
   });
   it('нечитаемое или пустое не выдумывает', () => {
-    for (const bad of [null, undefined, '', 'example.ru', 'ftp:example.ru:21', 'https:example.ru', 'https::443']) {
+    for (const bad of [null, undefined, '', 'example.ru', 'ftp:example.ru:21', 'https:example.ru', 'https::443', 'https:example.ru:0', 'https:example.ru:99999']) {
       expect(webmasterHostName(bad as string | null | undefined)).toBeNull();
     }
   });

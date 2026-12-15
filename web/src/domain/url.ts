@@ -72,6 +72,7 @@ export function webmasterHostName(hostId: string | null | undefined): string | n
   const scheme = m[1].toLowerCase();
   const host = m[2].toLowerCase();
   const port = Number(m[3]);
+  if (port < 1 || port > 65535) return null;
   const standard = scheme === 'https' ? 443 : 80;
   const shown = port === standard ? host : `${host}:${port}`;
   return scheme === 'http' ? `http://${shown}` : shown;

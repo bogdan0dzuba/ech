@@ -7,7 +7,7 @@ import { beginGoogleConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
+import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -67,6 +67,8 @@ export function GoogleCard() {
   if (!me.google_available && !active && !unconfirmed) return null;
   const st = CONNECTION_STATUS[g?.status ?? "not_connected"];
   const offers = googleOffers(me);
+  // Что доступно клиенту: предлагаемое плюс уже выданное (решение 103, п. 2). «Пока не подключаем» только для не предлагаемого и не выданного.
+  const reach = googleAvailable(me);
   const partial = googlePartialText(g, offers);
   const site = me.site;
 
@@ -109,9 +111,9 @@ export function GoogleCard() {
           </p>
         </>
       )}
-      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, offers)}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, me.google_available === true || me.membership_role !== "owner")}</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
-      {active && g?.status === "connected" && (!offers.gsc || !offers.ga4) && <p className="small muted">{googleNotOfferedText(offers.gsc ? "ga4" : "gsc")}</p>}
+      {active && g?.status === "connected" && (!reach.gsc || !reach.ga4) && <p className="small muted">{googleNotOfferedText(reach.gsc ? "ga4" : "gsc")}</p>}
       {unconfirmed && g?.status !== "connected" && g?.status !== "action_required" && (
         <Banner kind="warn">
           {GOOGLE_REVOKE_UNCONFIRMED}{" "}
@@ -445,6 +447,7 @@ export function GoogleStep({
   }
 
   const offers = googleOffers(me);
+  const reach = googleAvailable(me);
   const partial = googlePartialText(g, offers);
   const needConnect = !g || g.status === "revoked" || g.status === "not_connected" || g.status === "action_required" || g.status === "error";
   const canConnect = me.google_available === true;
@@ -459,7 +462,7 @@ export function GoogleStep({
       </div>
       <p className="muted">Необязательный шаг: работа начинается и без Google. Доступ только на чтение. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
 
-      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, offers)}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
       {needConnect && canConnect && (
         <div className="row">
           <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start()}>

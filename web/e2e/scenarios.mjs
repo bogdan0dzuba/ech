@@ -1159,6 +1159,20 @@ export const scenarios = {
     await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
     check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторное открытие шага сразу после сохранения без сбоя");
   },
+  // Решение 103, п. 2: клиент, ранее выдавший GA4, после переключения сервера на `gsc` продолжает работать (демо: connected, затем gsc).
+  async googleGscKeptGa4({ page, check, go, noOverflow, start }) {
+    await start("connected", "/settings?mock_google=connected");
+    await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
+    await go("/settings?mock_google=gsc");
+    await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
+    check(await page.getByText("GA4: доступ выдан").isVisible(), "GA4 выдан раньше: «доступ выдан»");
+    check((await page.getByText(/Пока подключаем только|пока не подключаем/).count()) === 0, "нет «GA4 появится позже» и «пока не подключаем»");
+    await noOverflow("настройки, gsc, GA4 выдан раньше");
+    await go("/connect?step=google");
+    await page.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }).waitFor();
+    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
+    check((await page.getByText(/Пока подключаем только Search Console/).count()) === 0, "в мастере GA4 читается и выбирается");
+  },
   async googleHidden({ page, check, go, noYo, start }) {
     await start("connected", "/settings?mock_google=0");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();

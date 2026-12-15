@@ -99,7 +99,7 @@ export default function Home() {
                 </div>
                 <div className="row" style={{ flexShrink: 0 }}>
                   <Badge tone={label.tone}>{label.label}</Badge>
-                  {link && s.state !== "done" && (
+                  {link && s.state !== "done" && s.state !== "not_offered" && (
                     <Link className="btn sm" to={link}>
                       Открыть
                     </Link>

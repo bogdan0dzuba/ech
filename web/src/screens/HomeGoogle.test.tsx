@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -109,5 +109,30 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(screen.getByText("Пока недоступно")).toBeTruthy();
     expect(screen.getByText(/Пока подключаем только Search Console, GA4 появится позже/)).toBeTruthy();
     expect(screen.queryByText(/отметьте оба права/)).toBeNull();
+    // у недоступного шага нет кнопки «Открыть»: шаг Google для GA4 ничего не предложит
+    expect(screen.getByText("Google Analytics 4 (GA4)").closest("li")!.querySelector("a")).toBeNull();
+  });
+
+  it("сервер предлагает только Search Console, GA4 выдан раньше: шаг GA4 обычный, «пока подключаем только» не пишем", async () => {
+    await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google()] });
+    expect(screen.queryByText("Пока недоступно")).toBeNull();
+    expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
+    expect(screen.getAllByText("Выберите в мастере подключения").length).toBe(2);
+  });
+
+  it("?connected=google при gsc: GA4 выдан раньше, текст возврата зовет выбрать и сайт, и ресурс", async () => {
+    await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google()] }, "/?connected=google");
+    await screen.findByText(/Теперь выберите сайт Search Console и ресурс GA4/);
+  });
+
+  it("gsc и «нужно действие», выдан только Search Console: GA4 не «Нужно действие» и не в оставшихся, у него нет «Открыть»", async () => {
+    await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] })] });
+    const steps = screen.getByRole("heading", { name: "Запуск" }).closest("section")!;
+    expect(within(steps).getAllByText("Нужно действие").length).toBe(1);
+    expect(within(steps).getByText("Пока недоступно")).toBeTruthy();
+    // Метрика, Вебмастер и Search Console; GA4 не считается
+    expect(screen.getByText(/Подключений по желанию осталось: 3,/)).toBeTruthy();
+    const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;
+    expect(ga4.querySelector("a")).toBeNull();
   });
 });

@@ -53,8 +53,9 @@ function googleSteps(me: Me): SetupStep[] {
   const site = me.site;
   const make = (id: "search_console" | "ga4", title: string, right: boolean | null, offered: boolean, chosen: string | null | undefined, chosenNote: string): SetupStep => {
     const base = { id, title, optional: true as const };
-    if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
+    // Не предлагается и не выдано: действия по сервису нет, даже если у подключения «нужно действие».
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
+    if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "По желанию: подключите Google" };
     if (right === false) return { ...base, state: "todo", note: "Доступ к этому сервису не выдан: подключите Google заново и отметьте это право" };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };

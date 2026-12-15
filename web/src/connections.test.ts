@@ -132,6 +132,11 @@ describe("состояния сервисов на экране «Подключ
     expect(gscOnly.state).toBe("in_progress");
     expect(gscOnly.note).toContain("осталось выбрать сайт Search Console");
     expect(gscOnly.note).not.toMatch(/GA4|оба права|заново/);
+    // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, выбирать можно и сайт, и ресурс, «только Search Console» не пишем
+    const gscKeptGa4 = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g()] }));
+    expect(gscKeptGa4.state).toBe("in_progress");
+    expect(gscKeptGa4.note).toContain("осталось выбрать сайт и ресурс");
+    expect(gscKeptGa4.note).not.toMatch(/только Search Console|оба права/);
     // Google выключен на сервере, у клиента «нужно действие»: честно, что подключить нельзя
     expect(gv(me({ site: site(), google_available: false, connections: [g({ status: "action_required" })] })).note).toContain("отключить Google можно в настройках");
     expect(gv(me({ site: site(), google_available: true, connections: [g({ status: "action_required" })] })).note).toContain("подключите Google заново");

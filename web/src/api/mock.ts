@@ -610,7 +610,7 @@ const googleHost = (u: string) => u.replace(/^sc-domain:/, "").replace(/^https?:
 function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): GoogleDiscoverResponse {
   const wanted = site ? googleHost(site.url) : "";
   const has = (scope: string) => g.scopes.includes(scope);
-  // Сервер предлагает только Search Console: GA4 отвечает not_offered (не not_granted и не ошибка), как при ECHO_GOOGLE_SCOPES=gsc.
+  // Сервер предлагает только Search Console: GA4 без выданного права отвечает not_offered (не not_granted и не ошибка), как при ECHO_GOOGLE_SCOPES=gsc.
   const ga4Off: GoogleDiscoverResponse["analytics"] = { status: "not_offered", items: [] };
   if (mode === "empty") {
     return { search_console: has(GSC_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] }, analytics: has(GA4_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] } };
@@ -633,7 +633,8 @@ function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): 
   const search_console: GoogleDiscoverResponse["search_console"] = !has(GSC_SCOPE)
     ? { status: "not_granted", items: [] }
     : { status: "ok", items: [sc("sc-domain:ventprom.example", true), sc("https://old-ventprom.example/", true), sc("https://unverified.example/", false)] };
-  const analytics: GoogleDiscoverResponse["analytics"] = mode === "gsc"
+  // как сервер (_search/_skipped): not_offered только без права на GA4; выданное раньше читается и при настройке `gsc`
+  const analytics: GoogleDiscoverResponse["analytics"] = mode === "gsc" && !has(GA4_SCOPE)
     ? ga4Off
     : !has(GA4_SCOPE)
     ? { status: "not_granted", items: [] }

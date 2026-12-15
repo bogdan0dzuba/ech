@@ -4,7 +4,7 @@
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
-import { google, googleGrants, googleOffers, googleVisible, googlePartialText, gscLabel } from "./google";
+import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googlePartialText, gscLabel } from "./google";
 import { yandex } from "./setup";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
@@ -227,8 +227,9 @@ function googleState(me: Me): { state: ConnState; note: string } {
   const chosen: string[] = [];
   if (site?.gsc_site_url) chosen.push(`Search Console: сайт ${gscLabel(site.gsc_site_url).title}`);
   if (site?.ga4_property_id) chosen.push(`GA4: ресурс ${site.ga4_property_id}`);
-  const offers = googleOffers(me);
-  const partial = googlePartialText(g, offers);
+  // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
+  const offers = googleAvailable(me);
+  const partial = googlePartialText(g, googleOffers(me));
   if (chosen.length > 0) return { state: "connected", note: [chosen.join("; "), partial].filter(Boolean).join(". ") };
   const { gsc, ga4 } = googleGrants(g);
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.

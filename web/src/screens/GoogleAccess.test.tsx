@@ -181,6 +181,14 @@ describe("карточка Google: сервер предлагает тольк�
     expect(screen.queryByRole("button", { name: /Подключить Google/ })).toBeNull();
   });
 
+  it("не предлагается GA4, но выдан раньше: «доступ выдан», без «пока не подключаем» и «GA4 появится позже»", async () => {
+    await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE, GA4_SCOPE] }, { google_offered: ["gsc"] }));
+    expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
+    expect(screen.getByText("GA4: доступ выдан")).toBeTruthy();
+    expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
+    expect(screen.queryByText(/пока не подключаем/)).toBeNull();
+  });
+
   it("предлагаются оба, выдан один: прежний честный совет подключить заново остается", async () => {
     await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] }));
     expect(screen.getByText("GA4: доступ не выдан")).toBeTruthy();
@@ -192,6 +200,12 @@ describe("карточка Google: сервер предлагает тольк�
     await show(<GoogleCard />, gscOnly({ status: "action_required", reason: "scopes_missing" }));
     expect(screen.getByText(/право на чтение Search Console/)).toBeTruthy();
     expect(screen.queryByText(/хотя бы одно из двух/)).toBeNull();
+  });
+
+  it("Google выключен на сервере, «нужно действие»: в плашке нет «Подключите заново» рядом с «заново подключить нельзя»", async () => {
+    await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected" }, { google_available: false, google_offered: [] }));
+    expect(screen.queryByText(/Подключите заново/)).toBeNull();
+    expect(screen.getByText(/заново подключить пока нельзя/)).toBeTruthy();
   });
 
   it("Google выключен на сервере, у клиента «нужно действие»: сказано, что заново подключить нельзя и что отключить можно", async () => {

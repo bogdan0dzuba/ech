@@ -1516,6 +1516,12 @@ export interface Api {
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
+  /** GET /api/admin/clients/{id}/strategy-topics (раздел «Клиенты»): действующий набор тем, потолок, текущий brief_sha. */
+  getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
+  /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
+  importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
+  /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
+  setClientStrategyMonth(clientId: string, value: number | null): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
   getClientBriefExports(clientId: string): Promise<BriefExports>;
   /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
@@ -1606,6 +1612,18 @@ export interface Api {
 export interface ApiErrorData {
   attempts_left?: number;
   retry_after?: number;
+  /** Номер темы и поле при отказе загрузки набора тем стратегии (Issue #452). */
+  index?: number;
+  field?: string;
+}
+
+/** Набор тем стратегии и потолок статей в админке (Issue #452, docs/STRATEGY.md). */
+export interface AdminStrategyTopics {
+  site: string | null;
+  topic_set: { source: string; generator: string | null; count: number; imported_at: string | null; brief_sha: string } | null;
+  month_articles: number | null;
+  /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
+  brief_sha: string;
 }
 
 export class ApiRequestError extends Error {

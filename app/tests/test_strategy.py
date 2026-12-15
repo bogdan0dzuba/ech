@@ -169,18 +169,17 @@ def test_health_numbers_pass_through_with_source_and_date():
 
 def test_own_page_means_update_check_or_refuse_never_new():
     r = build(topic("диваны с доставкой", intent="покупка", asset="таблица сроков доставки"),
-              topic("диваны с доставкой по городу", intent="обучение", asset="таблица"),
-              topic("кровати и матрасы", intent="покупка", asset=""),
+              topic("кровати и матрасы в наличии", intent="обучение", asset="таблица"),
               topic("ремонт котла", intent="обучение", asset="чек-лист"),
               articles=[{"title": "Ремонт котла: чек-лист перед вызовом мастера", "url": "https://shop.ru/blog/remont"}])
     c = card(r, "диваны с доставкой")
     assert c["decision"] == "update" and c["nearest"]["url"] == "https://shop.ru/a"
-    c = card(r, "диваны с доставкой по городу")  # информационная тема против страницы: намерение может отличаться
+    c = card(r, "кровати и матрасы в наличии")  # информационная тема против страницы: намерение может отличаться
     assert c["decision"] == "check" and c["nearest"]["kind"] == "page"
-    assert card(r, "кровати и матрасы")["decision"] == "refuse"
     c = card(r, "ремонт котла")
     assert c["decision"] == "update" and c["nearest"]["kind"] == "article"
     assert all(t["decision"] != "new" for t in r["topics"])
+    assert card(build(topic("кровати и матрасы", intent="покупка", asset="")), "кровати и матрасы")["decision"] == "refuse"
 
 
 def test_without_full_page_list_new_topic_needs_check():
@@ -255,3 +254,12 @@ def test_site_plan_keeps_page_index_only_for_crawled_pages():
     plan, _ = plan_of(good_site())
     urls = {p["url"] for p in plan["pages"]}
     assert "https://shop.ru/a" in urls and all(set(p) == {"url", "title", "h1"} for p in plan["pages"])
+
+
+def test_close_queries_go_to_human_like_article_ci():
+    r = build(topic("установка бойлера косвенного нагрева", asset="схема", demand=demand(500)),
+              topic("установка бойлера косвенного нагрева своими руками", asset="чек-лист"))
+    assert card(r, "установка бойлера косвенного нагрева")["decision"] == "new"
+    c = card(r, "установка бойлера косвенного нагрева своими руками")
+    assert c["decision"] == "check" and "похожа на тему" in c["decision_reason"]
+    assert len(r["month_plan"]["topics"]) == 1

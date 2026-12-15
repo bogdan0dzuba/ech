@@ -29,6 +29,7 @@ import {
   type HealthStatus,
   type SiteHealth,
   type SitePlanState,
+  type AdminStrategyTopics,
   type StrategyDecision,
   type StrategyPriority,
   type StrategyState,
@@ -948,6 +949,20 @@ export function normalizeStrategy(raw: unknown): StrategyState {
   };
 }
 
+export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
+  const r = asObj(raw);
+  const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
+  const m = r.month_articles;
+  return {
+    site: strOrNull(r.site),
+    topic_set: ts
+      ? { source: str(ts.source), generator: strOrNull(ts.generator), count: count(ts.count), imported_at: strOrNull(ts.imported_at), brief_sha: str(ts.brief_sha) }
+      : null,
+    month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
+    brief_sha: str(r.brief_sha),
+  };
+}
+
 export function normalizeSitePlan(raw: unknown): SitePlanState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -1058,10 +1073,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; index?: unknown; field?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
+        if (typeof j.index === "number" && Number.isInteger(j.index) && j.index >= 0) data.index = j.index;
+        if (typeof j.field === "string" && j.field.length <= 40) data.field = j.field;
       } catch {
         /* тело не JSON: остается код по статусу */
       }
@@ -1284,6 +1301,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     resumeClientPublishing: async (clientId: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/resume`);
     },
+    getClientStrategyTopics: async (clientId: string) =>
+      normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
+    importClientStrategyTopics: async (clientId: string, body: unknown) =>
+      normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
+    setClientStrategyMonth: async (clientId: string, value: number | null) =>
+      normalizeAdminStrategyTopics(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-month`, { month_articles: value })),
     getClientBriefPublic: async (clientId: string) =>
       normalizeBriefPublic(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/brief-public`)),
     approveClientBriefPublic: async (clientId: string, sha: string) =>

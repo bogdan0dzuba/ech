@@ -1,4 +1,4 @@
-"""Стратегия продвижения сайта клиента: правила сборки (Issue #452, решение 103, docs/STRATEGY.md).
+"""Стратегия продвижения сайта клиента: правила сборки (Issue #452, docs/STRATEGY.md).
 
 Чистые функции: сети, базы и моделей здесь нет. Кандидаты тем приходят снаружи набором тем (validate_topic_set), все
 остальное считается правилами: ключ темы против словоформ, регионов и «цена/стоимость», дубли со своими страницами и
@@ -303,6 +303,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     pages, page_status, pages_checked = _own_pages(plan_row, articles)
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
+    kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
     raw = list(topic_set.get("topics") or []) if topic_set else []
     brief_match = bool(topic_set) and topic_set.get("brief_sha") == brief_sha
     # дубль оставляет тему с большим спросом: сначала обходим по спросу (нет данных в конце), порядок набора внутри
@@ -326,7 +327,14 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
             card["decision"], card["decision_reason"] = "refuse", "дубль темы «%s» (словоформа, город или «цена»)" % first["query"]
         else:
             seen[key] = len(topics_out)
-            _decide(card, stems, pages, page_status, pages_checked)
+            similar = next((o for o, o_stems in kept if query_norm.jaccard(stems, o_stems) >= query_norm.SIMILARITY), None)
+            if similar is not None:
+                # как query-similar в проверке статей: близкие запросы разводит человек, а не правило (приемка PR 465)
+                card["decision"] = "check"
+                card["decision_reason"] = "похожа на тему «%s» (сходство запросов): решает человек, одна это статья или две" % similar["query"]
+            else:
+                _decide(card, stems, pages, page_status, pages_checked)
+            kept.append((card, stems))
         veto = vetoes.get(key) if key else None
         if veto is not None:
             card["vetoed"] = {"reason": veto.get("reason") or None, "at": veto.get("rejected_at")}

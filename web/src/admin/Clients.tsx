@@ -3,6 +3,7 @@ import { useApi } from "../api/context";
 import type { AdminClient } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import BriefPublicPanel from "./BriefPublic";
+import StrategyTopicsPanel from "./StrategyTopics";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { DeletionRequests } from "./DeletionRequests";
 import { aiKeyErrorText, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
@@ -27,6 +28,7 @@ export default function Clients() {
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
   const [briefFor, setBriefFor] = useState<{ id: string; name: string } | null>(null);
+  const [strategyFor, setStrategyFor] = useState<{ id: string; name: string } | null>(null);
   async function setPause(id: string, pause: boolean) {
     setPauseBusy(id);
     setOpenError(null);
@@ -88,6 +90,7 @@ export default function Clients() {
                 <th>Публикации</th>
                 <th>Кабинет</th>
                 <th>Облачный бриф</th>
+                <th>Стратегия</th>
               </tr>
             </thead>
             <tbody>
@@ -149,6 +152,11 @@ export default function Clients() {
                         Открыть
                       </button>
                     </td>
+                    <td>
+                      <button className="btn sm" onClick={() => setStrategyFor({ id: c.id, name: c.name })}>
+                        Набор тем
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
@@ -157,6 +165,7 @@ export default function Clients() {
         </div>
       )}
       {briefFor && <BriefPublicPanel key={briefFor.id} clientId={briefFor.id} name={briefFor.name} onClose={() => setBriefFor(null)} />}
+      {strategyFor && <StrategyTopicsPanel key={strategyFor.id} clientId={strategyFor.id} name={strategyFor.name} onClose={() => setStrategyFor(null)} />}
       <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>
           Назад

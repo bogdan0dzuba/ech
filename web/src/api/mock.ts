@@ -67,6 +67,7 @@ import {
   type SiteHealth,
   type OptimizationPlan,
   type SitePlanState,
+  type AdminStrategyTopics,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -536,6 +537,8 @@ let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Rec
   vetoes: {},
   builtVetoes: "",
 };
+
+let demoAdminStrategy: AdminStrategyTopics = { site: "https://ventprom.example", topic_set: null, month_articles: null, brief_sha: "d".repeat(64) };
 
 function demoTopics(): StrategyTopic[] {
   const base = (over: Partial<StrategyTopic>): StrategyTopic => ({
@@ -1694,6 +1697,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async resumeClientPublishing(): Promise<void> {
       await delay(100);
+    },
+    // Набор тем стратегии (Issue #452): в демо набор проверяется только на JSON и список тем.
+    async getClientStrategyTopics(): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(100);
+      return demoAdminStrategy;
+    },
+    async importClientStrategyTopics(_id: string, body: unknown): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(150);
+      const topics = body && typeof body === "object" && Array.isArray((body as { topics?: unknown }).topics) ? (body as { topics: unknown[] }).topics : null;
+      if (!topics || topics.length === 0) throw new ApiRequestError("no_topics", 422, { field: "topics" });
+      demoAdminStrategy = { ...demoAdminStrategy, topic_set: { source: "manual", generator: null, count: topics.length, imported_at: new Date().toISOString(), brief_sha: demoAdminStrategy.brief_sha } };
+      return demoAdminStrategy;
+    },
+    async setClientStrategyMonth(_id: string, value: number | null): Promise<AdminStrategyTopics> {
+      needAdmin();
+      await delay(100);
+      demoAdminStrategy = { ...demoAdminStrategy, month_articles: value };
+      return demoAdminStrategy;
     },
     // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
     async getClientBriefPublic(): Promise<BriefPublic> {

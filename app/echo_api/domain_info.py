@@ -30,10 +30,12 @@ MAX_ZONE_STEPS = 4  # сколько имен вверх от домена пр�
 MAX_NS = 8
 DNS_BUDGET = 8.0  # секунд на все вопросы DNS одной пробы; после этого остальное «нет данных»
 DNS_TIMEOUT = 2.0  # секунд на один ответ резолвера (UDP; TCP только при обрезанном ответе)
-# Первые метки составных зон (co.uk, com.ru, msk.ru): ответ NS у такого имени про зону целиком, а не про домен клиента
-COMPOUND_FIRST_LABELS = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "mil", "nom", "msk", "spb"})
+# Первые метки составных зон (co.uk, com.ru, msk.ru, pp.ru): ответ NS у такого имени про зону целиком, а не про домен клиента
+COMPOUND_FIRST_LABELS = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "mil", "nom", "msk", "spb", "pp"})
 
-CHECKED = "2026-12-15"  # дата сверки всех записей таблицы с открытыми справками провайдеров
+# Дата получения исследования ChatGPT для Issue #498 (15.12.2026), из него взята вся таблица. Это не проверка живых
+# доменов: записи на реальных доменах не сверялись. Поле NsRule.checked хранит именно эту дату.
+CHECKED = "2026-12-15"
 
 
 class NsRule(NamedTuple):
@@ -49,13 +51,14 @@ def _rule(provider, kind, name, source, legacy=False):
     return NsRule(provider, kind, name, legacy, CHECKED, source)
 
 
-# Таблица сверена 15.12.2026 по открытым справкам (без входа в кабинеты). Живых записей на реальных доменах не проверяли.
+# Источник таблицы: исследование ChatGPT в Issue #498 от 15.12.2026 по открытым справкам провайдеров (без входа в
+# кабинеты). Живыми доменами не сверялось.
 _BEGET = "https://beget.com/ru/kb/how-to/domains/izmenenie-ns-serverov-dlya-domennogo-imeni"
 # ns1/ns2.beget.ru встречаются только в примере старого API: без дополнительной проверки не учитываем (unknown).
 _TIMEWEB = "https://timeweb.com/ru/docs/domeny/resursnye-zapisi-domena-dns-zapisi/nastrojka-dns-zapisej/ns/"
 _REGRU = "https://help.reg.ru/support/dns-servery-i-nastroyka-zony/nastroyka-resursnykh-zapisey-dns/"
 _SELECTEL = "https://docs.selectel.ru/dns-hosting/about-dns/"
-# Старые ns1-4.selectel.ru по документации прекращают работу 01.12.2026: legacy, клиенту показывать предупреждение.
+# Старые ns1-4.selectel.ru по документации Selectel отключены с 01.12.2026: признак legacy, на их работу не рассчитывать.
 _YANDEX = "https://www.yandex.ru/support/yandex-360/business/admin/ru/domains/register/delegate"
 _CLOUDFLARE = "https://developers.cloudflare.com/dns/nameservers/"
 # RU-CENTER: семейство nic.ru только предварительный признак, точный список по справке не найден: правил нет.
@@ -127,7 +130,7 @@ def classify(ns_names):
     return providers.pop(), any(rule.legacy for rule in rules)
 
 
-REASONS = ("dns_unavailable", "zone_not_found", "compound_zone")
+REASONS = ("dns_unavailable", "zone_not_found", "zone_step_limit", "compound_zone")
 
 
 def clean_view(raw):
@@ -159,17 +162,29 @@ def _view(provider, ns=(), zone=None, legacy=False, reason=None, dc=None):
 
 class Lookup:
     """Вопросы DNS одной пробы с общим сроком. query(name, rtype) -> список Answer или None (ни один резолвер не ответил,
-    срок вышел или сбой): None это «нет данных», а не «записи нет»."""
+    срок вышел или сбой): None это «нет данных», а не «записи нет». Срок общий; restart() дает следующему этапу свежий срок
+    (поддомен блога проверяется после скачивания сайта, и ожидание сайта не должно съедать срок DNS).
+    Предел одного обмена с резолвером (атрибут timeout у клиента DNS) берется из остатка срока: на вопрос уходит UDP и
+    TCP к каждому серверу, поэтому остаток делится на число обменов и один вопрос не выходит за срок."""
 
     def __init__(self, resolver, clock=time.monotonic, budget=DNS_BUDGET):
         self.resolver = resolver
         self.clock = clock
+        self.budget = budget
         self.deadline = clock() + budget
+        self.base_timeout = getattr(resolver, "timeout", None)
         self.asked = 0
 
+    def restart(self):
+        self.deadline = self.clock() + self.budget
+
     def query(self, name, rtype):
-        if self.clock() >= self.deadline:
+        left = self.deadline - self.clock()
+        if left <= 0:
             return None
+        if isinstance(self.base_timeout, (int, float)):
+            exchanges = 2 * max(1, len(getattr(self.resolver, "servers", ()) or ()))  # UDP и TCP на каждый сервер
+            self.resolver.timeout = max(0.05, min(self.base_timeout, left / exchanges))
         self.asked += 1
         try:
             results = self.resolver.lookup(name, rtype)
@@ -195,8 +210,9 @@ def _ns_of(answers):
 
 def find_zone(host, lookup):
     """Ближайший предок домена (включая сам домен), у которого есть NS: поднимаемся по меткам, не больше
-    MAX_ZONE_STEPS имен, имя из одной метки (ru) не спрашиваем. -> (zone, ns, reason): reason задан, если зона не найдена
-    ("dns_unavailable", "zone_not_found", "compound_zone")."""
+    MAX_ZONE_STEPS имен, имя из одной метки (ru) не спрашиваем. -> (zone, ns, reason): reason задан, если зона не найдена:
+    "dns_unavailable", "zone_not_found" (все имена до зоны из одной метки проверены, NS нет), "zone_step_limit" (уперлись
+    в предел шагов раньше, чем дошли до конца: это «нет данных», а не «зоны нет»), "compound_zone"."""
     labels = host.split(".")
     for step in range(min(MAX_ZONE_STEPS, len(labels) - 1)):
         name = ".".join(labels[step:])
@@ -209,6 +225,8 @@ def find_zone(host, lookup):
         if name.count(".") == 1 and name.split(".")[0] in COMPOUND_FIRST_LABELS:
             return None, [], "compound_zone"  # co.uk, com.ru: зона целиком, не домен клиента
         return name, ns, None
+    if len(labels) - 1 > MAX_ZONE_STEPS:
+        return None, [], "zone_step_limit"
     return None, [], "zone_not_found"
 
 
@@ -261,6 +279,7 @@ class Discovery:
         wildcard-запись и «blog» ничего не доказывает (тогда «нет данных»). Сайт по этому адресу не открывается."""
         if self.domain["reason"] == "dns_unavailable":
             return "no_data", None
+        self.lookup.restart()  # свой срок: до этого шла загрузка сайта
         base = self.domain["zone"] or self.host
         name = "blog." + base
         answers = self.lookup.query(name, "A")

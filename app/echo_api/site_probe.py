@@ -48,6 +48,8 @@ LIMIT_JSON = 256 * 1024
 MAX_SITEMAPS = 3
 BLOG_SEGMENTS = ('blog', 'news', 'stati', 'articles')  # первая часть пути, по которой узнаем раздел блога
 BLOG_LINK_TEXTS = ('блог', 'blog')
+# первые части пути, при которых ссылка с текстом «Блог» считается блогом (к четырем выше по пути; /careers с текстом «Блог» нет)
+BLOG_TEXT_SEGMENTS = BLOG_SEGMENTS + ('blogs', 'novosti', 'journal', 'zhurnal')
 MAX_LINKS = 2000  # ссылок главной и адресов карты сайта, которые разбираем при поиске блога
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 
@@ -895,11 +897,14 @@ class _Anchors(html.parser.HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.links = []
+        self.overflow = False  # ссылок больше MAX_LINKS: часть страницы не просмотрена
         self._href = None
         self._text = []
 
     def handle_starttag(self, tag, attrs):
-        if tag == 'a' and len(self.links) < MAX_LINKS:
+        if tag == 'a' and len(self.links) >= MAX_LINKS:
+            self.overflow = True
+        elif tag == 'a':
             self._href = dict((k.lower(), v or '') for k, v in attrs).get('href')
             self._text = []
 
@@ -917,7 +922,8 @@ def _blog_url(address, base, hosts, by_text=False):
     """Адрес раздела блога из адреса со страницы сайта. Только запись строки: по нему мы НЕ ходим. Условия: адрес
     разбирается parse_url (http или https, обычные порты, доменное имя, не IP), имя входит в домен сайта (сам домен или
     его поддомен по границе точки), первая часть пути из BLOG_SEGMENTS. Чужой домен, внутренний адрес и IP отбрасываются.
-    by_text: ссылка с текстом «Блог» ведет на любой путь, кроме главной страницы самого сайта."""
+    by_text: ссылка с текстом «Блог» принимается, если первая часть пути из BLOG_TEXT_SEGMENTS или это поддомен blog.;
+    иначе слабый признак, и адрес не берется (текст «Блог» на ссылке /careers блогом не делает)."""
     try:
         scheme, host, _port, path = parse_url(urllib.parse.urljoin(base, address.strip()))
     except ProbeError:
@@ -927,13 +933,16 @@ def _blog_url(address, base, hosts, by_text=False):
     segments = [part for part in path.split('?', 1)[0].split('/') if part]
     if segments and segments[0].lower() in BLOG_SEGMENTS:
         return '%s://%s/%s/' % (scheme, host, segments[0].lower())
-    if by_text and (segments or domain_info.strip_www(host) not in hosts):
+    if by_text and segments and segments[0].lower() in BLOG_TEXT_SEGMENTS:
+        return '%s://%s/%s/' % (scheme, host, segments[0].lower())
+    if by_text and host.startswith('blog.') and domain_info.strip_www(host) not in hosts:
         return ('%s://%s%s' % (scheme, host, path.split('?', 1)[0]))[:300]
     return None
 
 
 def find_blog_link(text, base, hosts):
-    """Ссылка на блог на главной: сначала по пути (/blog/, /news/, /stati/, /articles/), потом по тексту «Блог»."""
+    """Ссылка на блог на главной: сначала по пути (/blog/, /news/, /stati/, /articles/), потом по тексту «Блог».
+    -> (адрес или None, просмотрено ли все): ссылок больше MAX_LINKS, непросмотренная часть не позволяет сказать «нет»."""
     parser = _Anchors()
     try:
         parser.feed(text)
@@ -944,30 +953,32 @@ def find_blog_link(text, base, hosts):
     for href, label in parser.links:
         found = _blog_url(href, base, hosts)
         if found:
-            return found
+            return found, True
         if label.lower() in BLOG_LINK_TEXTS:
             by_text.append(href)
     for href in by_text:
         found = _blog_url(href, base, hosts, by_text=True)
         if found:
-            return found
-    return None
+            return found, True
+    return None, not parser.overflow
 
 
 def find_blog_in_sitemap(text, base, hosts):
-    """Раздел блога среди адресов страниц карты сайта (urlset): первый адрес с путем /blog/, /news/ и так далее."""
+    """Раздел блога среди адресов страниц карты сайта (urlset): первый адрес с путем /blog/, /news/ и так далее.
+    -> (адрес или None, просмотрено ли все): адресов больше MAX_LINKS, непросмотренная часть не позволяет сказать «нет»."""
     for count, match in enumerate(re.finditer(r'<(?:\w+:)?loc[^>]*>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)', text, re.I)):
         if count >= MAX_LINKS:
-            break
+            return None, False
         found = _blog_url(match.group(1), base, hosts)
         if found:
-            return found
-    return None
+            return found, True
+    return None, True
 
 
 def _wp_posts(fetcher, origin):
     """Единственный новый запрос к сайту при поиске блога: /wp-json/wp/v2/posts?per_page=1 (через ту же защиту).
-    True: ответ JSON-список записей; False: ответ получен, это не блог WordPress (404, не список); None: не удалось
+    True: ответ JSON-список с записями (пустой список не доказательство: интерфейс есть у любого WordPress); False: ответ
+    получен, записей нет или это не WordPress (404, не список, пустой список); None: не удалось
     проверить (сбой запроса, 401 и 403: интерфейс закрыт плагином, про блог это ничего не говорит, ответ 5xx)."""
     try:
         response = fetcher.get(origin + '/wp-json/wp/v2/posts?per_page=1', LIMIT_JSON)
@@ -979,10 +990,11 @@ def _wp_posts(fetcher, origin):
         return None
     body = response.text.lstrip()
     try:
-        return isinstance(json.loads(body), list)
+        data = json.loads(body)
+        return isinstance(data, list) and len(data) > 0
     except (ValueError, RecursionError):
-        # ответ обрезан по лимиту, но начинается как список: это список (одна запись может быть большой)
-        return True if response.truncated and body.startswith('[') else False
+        # ответ обрезан по лимиту, но начинается как непустой список (одна запись может быть большой)
+        return bool(response.truncated and re.match(r'\[\s*[^\]\s]', body))
 
 
 def _blog(fetcher, page, text, engine, sitemap, hints, discovery, hosts):
@@ -991,14 +1003,18 @@ def _blog(fetcher, page, text, engine, sitemap, hints, discovery, hosts):
     удалась и ничего не найдено: нет данных, а не «нет»). url: адрес раздела блога или None (у WordPress без ссылки)."""
     complete = not page.truncated
     reason = 'главная прочитана не полностью' if page.truncated else None
-    url = find_blog_link(text, page.url, hosts)
+    url, seen_all = find_blog_link(text, page.url, hosts)
     if url:
         return {'status': 'found', 'url': url, 'via': 'link'}
+    if not seen_all:
+        complete, reason = False, reason or 'на главной слишком много ссылок: часть не просмотрена'
     sitemap_text = hints.get('text')
     if sitemap_text:
-        url = find_blog_in_sitemap(sitemap_text, page.url, hosts)
+        url, seen_all = find_blog_in_sitemap(sitemap_text, page.url, hosts)
         if url:
             return {'status': 'found', 'url': url, 'via': 'sitemap'}
+        if not seen_all:
+            complete, reason = False, reason or 'в карте сайта слишком много адресов: часть не просмотрена'
     if sitemap.get('status') != 'ok' or hints.get('truncated') or hints.get('kind') == 'index':
         complete, reason = False, reason or 'карта сайта прочитана не полностью'
     if engine == 'wordpress':

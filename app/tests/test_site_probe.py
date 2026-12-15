@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from test_domain_info import FakeDns, ns_records
 
@@ -763,13 +764,21 @@ class BlogTests(ProbeCase):
             self.home(html('<a href="%s">x</a>' % href))
             self.assertEqual(self.discover()['blog']['url'], expected, href)
 
-    def test_blog_link_by_text(self):
-        self.home(html('<a href="/company/b">Блог</a>'))
-        self.assertEqual(self.discover()['blog']['url'], 'http://site.test/company/b')
-        self.home(html('<a href="/">Blog</a><a href="/x">Каталог</a>'))  # «Blog» на саму главную: не блог
-        self.assertNotEqual(self.discover()['blog']['status'], 'found')
+    def test_blog_link_by_text_needs_blog_like_path_or_subdomain(self):
+        self.home(html('<a href="/journal/2026/x">Блог</a>'))
+        self.assertEqual(self.discover()['blog']['url'], 'http://site.test/journal/')
+        self.home(html('<a href="/novosti/">Blog</a>'))
+        self.assertEqual(self.discover()['blog']['url'], 'http://site.test/novosti/')
         self.home(html('<a href="https://blog.site.test/">Блог</a>'))
         self.assertEqual(self.discover()['blog']['url'], 'https://blog.site.test/')
+        self.home(html('<a href="https://blog.site.test/archive/2">Блог</a>'))
+        self.assertEqual(self.discover()['blog']['url'], 'https://blog.site.test/archive/2')
+
+    def test_blog_link_by_text_to_other_path_is_weak_not_found(self):
+        for body in ('<a href="/careers">Блог</a>', '<a href="/company/b">Блог</a>', '<a href="/">Blog</a><a href="/x">Каталог</a>',
+                     '<a href="https://site.test/">Блог</a>', '<a href="https://www.site.test/">Блог</a>'):
+            self.home(html(body))
+            self.assertEqual(self.discover()['blog']['status'], 'none', body)
 
     def test_blog_link_to_other_domain_is_ignored(self):
         self.home(html('<a href="https://evil.example/blog/">Блог</a><a href="https://site.test.evil.example/blog/">x</a>'
@@ -827,10 +836,20 @@ class BlogTests(ProbeCase):
         self.assertEqual(result['blog'], {'status': 'found', 'url': None, 'via': 'wp_json'})
         self.assertEqual(self.wp_posts_requests(), ['/wp-json/wp/v2/posts?per_page=1'])
 
-    def test_wordpress_empty_list_is_still_a_list(self):
+    def test_wordpress_empty_list_is_not_evidence(self):
+        """Интерфейс записей есть у любого WordPress: пустой список блога не доказывает, решают другие признаки."""
         self.home(html(WP_HOME))
-        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (200, {'Content-Type': 'application/json'}, '[]')
-        self.assertEqual(self.discover()['blog']['status'], 'found')
+        for body in ('[]', ' [ ] ', '[\n]'):
+            self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (200, {'Content-Type': 'application/json'}, body)
+            self.assertEqual(self.discover()['blog']['status'], 'none', body)
+        self.home(html(WP_HOME + '<a href="/blog/">Блог</a>'))
+        self.assertEqual(self.discover()['blog'], {'status': 'found', 'url': 'http://site.test/blog/', 'via': 'link'})
+
+    def test_wordpress_truncated_empty_looking_list_is_not_evidence(self):
+        self.home(html(WP_HOME))
+        self.site.routes[('site.test', '/wp-json/wp/v2/posts?per_page=1')] = (
+            200, {'Content-Type': 'application/json'}, '[' + ' ' * (sp.LIMIT_JSON + 10) + ']')
+        self.assertEqual(self.discover()['blog']['status'], 'none')
 
     def test_wordpress_rest_not_a_list_is_not_blog(self):
         self.home(html(WP_HOME))
@@ -927,6 +946,32 @@ class BlogTests(ProbeCase):
         self.site.routes.pop(('site.test', '/sitemap.xml'))
         self.home(html('<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))
         self.assertEqual(self.discover()['blog']['status'], 'no_data')  # главная прочитана не полностью
+
+    def test_link_limit_makes_check_incomplete(self):
+        """Ссылок на главной больше предела: непросмотренную часть нельзя выдать за «блога нет»."""
+        links = ''.join('<a href="/p%d">Страница</a>' % i for i in range(30))
+        with mock.patch.object(sp, 'MAX_LINKS', 20):
+            self.home(html(links))
+            self.assertEqual(self.discover()['blog']['status'], 'no_data')
+            self.home(html(links[:len('<a href="/p0">Страница</a>') * 10]))  # в пределе: полная проверка
+            self.assertEqual(self.discover()['blog']['status'], 'none')
+            self.home(html('<a href="/blog/">x</a>' + links))  # найденное до предела остается найденным
+            self.assertEqual(self.discover()['blog']['status'], 'found')
+            self.home(html(links + '<a href="/blog/">x</a>'))  # за пределом не видно: no_data, не none
+            self.assertEqual(self.discover()['blog']['status'], 'no_data')
+
+    def test_sitemap_limit_makes_check_incomplete(self):
+        self.home(html(PLAIN))
+        route = ('site.test', '/sitemap.xml')
+        pages = ''.join('<url><loc>https://site.test/p%d</loc></url>' % i for i in range(30))
+        with mock.patch.object(sp, 'MAX_LINKS', 20):
+            self.site.routes[route] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % pages)
+            self.assertEqual(self.discover()['blog']['status'], 'no_data')
+            self.site.routes[route] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % pages[:len(pages) // 3])
+            self.assertEqual(self.discover()['blog']['status'], 'none')
+            blog = '<url><loc>https://site.test/blog/a</loc></url>'
+            self.site.routes[route] = (200, {'Content-Type': 'application/xml'}, SITEMAP_URLSET % (blog + pages))
+            self.assertEqual(self.discover()['blog']['url'], 'https://site.test/blog/')
 
     def test_blog_found_in_truncated_page_is_still_found(self):
         self.home(html('<a href="/blog/">Блог</a>' + '<p>x</p>' * (sp.LIMIT_PAGE // 8 + 100)))

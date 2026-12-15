@@ -271,7 +271,7 @@ export interface SiteProbe {
 
 /**
  * provider: держатель серверов имен зоны домена; unknown: не определили (не ошибка), no_data: DNS не ответил или зона
- * не найдена (reason). ns: имена серверов; legacy: старые серверы Selectel (отключаются 01.12.2026).
+ * не найдена (reason). ns: имена серверов; legacy: старые серверы Selectel (по документации Selectel отключены с 01.12.2026, на их работу не рассчитывать).
  * domain_connect: запись _domainconnect у зоны; value: узел API провайдера, по нему мы не ходим.
  */
 export interface ProbeDomain {
@@ -281,7 +281,7 @@ export interface ProbeDomain {
   ns: string[];
   zone: string | null;
   legacy: boolean;
-  reason: "dns_unavailable" | "zone_not_found" | "compound_zone" | null;
+  reason: "dns_unavailable" | "zone_not_found" | "zone_step_limit" | "compound_zone" | null;
   domain_connect: { status: "found" | "not_found" | "no_data"; value: string | null };
 }
 

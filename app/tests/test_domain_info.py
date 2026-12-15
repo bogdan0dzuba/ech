@@ -63,6 +63,11 @@ def test_known_providers(names, provider):
     assert di.classify(list(names)) == (provider, False)
 
 
+def test_selectel_legacy_rules_are_marked():
+    legacy = {rule.name for rule in di.NS_TABLE if rule.legacy}
+    assert legacy == {"ns1.selectel.ru", "ns2.selectel.ru", "ns3.selectel.ru", "ns4.selectel.ru"}
+
+
 def test_every_table_rule_has_check_date_and_source():
     for rule in di.NS_TABLE:
         assert rule.checked == "2026-12-15"
@@ -144,11 +149,15 @@ def test_alias_answer_is_not_a_zone():
 def test_at_most_four_steps_and_never_a_single_label():
     dns = FakeDns({})
     zone, ns, reason = di.find_zone("a.b.c.d.e.example.ru", di.Lookup(dns))
-    assert (zone, ns, reason) == (None, [], "zone_not_found")
+    assert (zone, ns, reason) == (None, [], "zone_step_limit")  # уперлись в предел: это не «зоны нет»
     assert [c[0] for c in dns.calls] == ["a.b.c.d.e.example.ru", "b.c.d.e.example.ru", "c.d.e.example.ru", "d.e.example.ru"]
     dns = FakeDns({})
     di.find_zone("example.ru", di.Lookup(dns))
     assert [c[0] for c in dns.calls] == ["example.ru"]  # ru не спрашиваем
+    dns = FakeDns({})
+    # все имена до зоны из одной метки проверены и пусты: зоны нет (шагов хватило ровно)
+    assert di.find_zone("c.d.example.ru", di.Lookup(dns))[2] == "zone_not_found"
+    assert [c[0] for c in dns.calls] == ["c.d.example.ru", "d.example.ru", "example.ru"]
     dns = FakeDns({})
     assert di.find_zone("localhost", di.Lookup(dns))[2] == "zone_not_found" and dns.calls == []
 
@@ -160,6 +169,11 @@ def test_compound_zone_is_not_guessed():
     assert view["domain_connect"] == {"status": "no_data", "value": None}
     view, _ = run({("com.ru", "NS"): BEGET}, host="example.com.ru")
     assert view["provider"] == "no_data" and view["reason"] == "compound_zone"
+    view, _ = run({("pp.ru", "NS"): BEGET}, host="example.pp.ru")  # явные составные зоны РФ
+    assert view["provider"] == "no_data" and view["reason"] == "compound_zone"
+    for zone in ("spb.ru", "msk.ru"):
+        view, _ = run({(zone, "NS"): BEGET}, host="shop.example." + zone)
+        assert view["reason"] == "compound_zone", zone
     # а настоящий домен второго уровня внутри составной зоны определяется
     view, _ = run({("example.co.uk", "NS"): BEGET}, host="example.co.uk")
     assert view["provider"] == "beget" and view["zone"] == "example.co.uk"
@@ -356,3 +370,69 @@ def test_clean_view_validates_and_defaults_to_no_data():
             "reason": None, "domain_connect": {"status": "found", "value": "api.example.com"}}
     assert di.clean_view(good) == good
     assert di.clean_view(dict(good, provider="beget"))["legacy"] is False  # legacy только у Selectel
+
+
+# ---- срок DNS ----
+
+
+def test_blog_subdomain_gets_fresh_budget_after_slow_site():
+    """Сайт скачивался дольше срока DNS: поддомен все равно проверяется, а не получает «время вышло»."""
+    now = [0.0]
+    dns = FakeDns({("example.ru", "NS"): BEGET, ("blog.example.ru", "A"): [d.Record("A", "93.184.216.34")]})
+    discovery = di.Discovery("example.ru", dns, clock=lambda: now[0])
+    now[0] = 30.0  # проба сайта заняла 30 секунд
+    assert discovery.blog_subdomain() == ("found", "https://blog.example.ru/")
+    assert ("blog.example.ru", "A") in dns.calls
+    # свежий срок не бесконечный: внутри самой проверки он тоже кончается
+    lookup = di.Lookup(dns, clock=lambda: now[0], budget=1.0)
+    now[0] += 2.0
+    assert lookup.query("x.example.ru", "A") is None
+
+
+class TimedDns(FakeDns):
+    """Клиент DNS с атрибутами timeout и servers, как у blog_dns.Resolver; запоминает предел на момент вопроса."""
+
+    def __init__(self, table=None, timeout=2.0):
+        super().__init__(table)
+        self.timeout = timeout
+        self.seen = []
+
+    def lookup(self, name, rtype):
+        self.seen.append(self.timeout)
+        return super().lookup(name, rtype)
+
+
+def test_one_question_never_exceeds_remaining_budget():
+    now = [0.0]
+    dns = TimedDns({("example.ru", "NS"): BEGET}, timeout=2.0)
+    lookup = di.Lookup(dns, clock=lambda: now[0], budget=8.0)
+    lookup.query("example.ru", "NS")
+    assert dns.seen[-1] == 2.0  # запаса хватает: обычный предел
+    now[0] = 6.0  # осталось 2 секунды на 4 обмена (UDP и TCP на два сервера)
+    lookup.query("example.ru", "NS")
+    assert dns.seen[-1] <= 0.5 + 1e-9
+    assert dns.seen[-1] * 4 <= 2.0 + 1e-9
+    now[0] = 7.99
+    lookup.query("example.ru", "NS")
+    assert dns.seen[-1] == 0.05  # нижняя граница: не ноль и не отрицательный
+    assert dns.timeout != 2.0 and lookup.base_timeout == 2.0  # исходный предел запомнен, в вопросы идет остаток
+
+
+def test_real_resolver_timeout_is_bounded_per_exchange():
+    seen = []
+
+    def udp(server, payload, timeout):
+        seen.append(timeout)
+        raise OSError("нет ответа")
+
+    resolver = d.Resolver(SERVERS, timeout=2.0, udp=udp, tcp=udp, rng=random.Random(1))
+    now = [0.0]
+    lookup = di.Lookup(resolver, clock=lambda: now[0], budget=1.0)
+    assert lookup.query("example.ru", "NS") is None
+    assert seen and max(seen) <= 0.25 + 1e-9  # 1 с на 4 обмена
+
+
+def test_clean_view_keeps_known_reasons_only():
+    for reason in ("dns_unavailable", "zone_not_found", "zone_step_limit", "compound_zone"):
+        assert di.clean_view({"provider": "no_data", "reason": reason})["reason"] == reason
+    assert di.clean_view({"provider": "no_data", "reason": "other"})["reason"] is None

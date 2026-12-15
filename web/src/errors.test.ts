@@ -79,11 +79,15 @@ describe("коды привязки ресурса аналитики (Issue #49
       ["resource_mismatch", 422, /относится к другому сайту/],
       ["resource_in_other_project", 409, /уже подключен к другому вашему сайту/],
       ["resource_unverifiable", 409, /Не удалось проверить принадлежность, попробуйте через минуту/],
+      ["ga4_not_granted", 409, /^Доступ к Google Analytics не выдан\. Откройте «Подключения» и дайте доступ заново, отметив Analytics\.$/],
     ];
     for (const [code, status, re] of cases) {
       expect(errorText(new ApiRequestError(code, status))).toMatch(re);
       expect(googleErrorText(new ApiRequestError(code, status))).toMatch(re);
-      expect(errorText(new ApiRequestError(code, status))).not.toMatch(/[ёЁ]|DNS|CMS|TXT|resource_/);
+      expect(errorText(new ApiRequestError(code, status))).not.toMatch(/[ёЁ]|DNS|CMS|TXT|resource_|ga4_|API|токен/i);
     }
+    // постоянная причина не обещает «через минуту»: повтор не поможет, нужно выдать доступ заново
+    expect(errorText(new ApiRequestError("ga4_not_granted", 409))).not.toMatch(/через минуту/);
+    expect(errorText(new ApiRequestError("resource_unverifiable", 409))).toMatch(/через минуту/);
   });
 });

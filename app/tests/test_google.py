@@ -66,6 +66,9 @@ class FakeGoogleApi:
         ]
         self.gsc_error = self.ga_error = None
         self.tokens = []
+        # точечное чтение одного ресурса (Issue #494): {property_id: потоки или код ошибки ApiError}; нет записи: сбой
+        self.point = {}
+        self.point_calls = []
 
     def gsc_sites(self, token):
         self.tokens.append(token)
@@ -78,6 +81,14 @@ class FakeGoogleApi:
         if self.ga_error:
             raise ApiError(self.ga_error)
         return [dict(p) for p in self.props]
+
+    def ga4_property(self, token, property_id):
+        self.tokens.append(token)
+        self.point_calls.append(property_id)
+        got = self.point.get(property_id, "unavailable")
+        if isinstance(got, str):
+            raise ApiError(got)
+        return {"property_id": property_id, "name": "", "account": "", "streams": [dict(x) for x in got]}
 
 
 @pytest.fixture
@@ -239,6 +250,65 @@ def test_api_parsing_lists_and_limits():
     assert props[0]["streams"] == [{"measurement_id": "G-ABC1234", "uri": "https://example.ru"},
                                    {"measurement_id": None, "uri": "https://y.ru"}]
     assert props[1]["streams"] is None  # не прочитали: это «нет данных», не «потоков нет»
+
+
+def test_ga4_property_reads_one_resource_with_the_same_parser_and_maps_404():
+    """Точечное чтение (Issue #494): один запрос потоков, тот же разбор; 404 не путается с сетевым сбоем."""
+    seen = []
+
+    def request(method, url, headers, body=None):
+        seen.append((method, url))
+        if url == ga.GA_STREAMS % "111":
+            return {"dataStreams": [
+                {"type": "WEB_DATA_STREAM", "webStreamData": {"measurementId": "G-ABC1234", "defaultUri": "https://example.ru"}},
+                {"type": "ANDROID_APP_DATA_STREAM"},
+                {"type": "WEB_DATA_STREAM", "webStreamData": {"measurementId": "<b>", "defaultUri": "https://y.ru"}}]}
+        if url == ga.GA_STREAMS % "222":
+            raise ApiError("forbidden", 403)
+        if url == ga.GA_STREAMS % "333":
+            raise ApiError("unavailable", 404)
+        if url == ga.GA_STREAMS % "444":
+            raise ApiError("unavailable", 503)
+        raise AssertionError(url)
+
+    api = GoogleApi(request=request)
+    assert api.ga4_property("T", "111") == {"property_id": "111", "name": "", "account": "", "streams": [
+        {"measurement_id": "G-ABC1234", "uri": "https://example.ru"}, {"measurement_id": None, "uri": "https://y.ru"}]}
+    assert seen == [("GET", ga.GA_STREAMS % "111")]  # ровно один запрос, без списка
+    for pid, code in (("222", "forbidden"), ("333", "not_found"), ("444", "unavailable")):
+        with pytest.raises(ApiError) as e:
+            api.ga4_property("T", pid)
+        assert e.value.code == code, pid
+    for bad in ("../1", "1 2", "properties/1"):
+        with pytest.raises(ApiError) as e:
+            api.ga4_property("T", bad)
+        assert e.value.code == "bad_id"
+    assert len(seen) == 4  # неверный номер ушел до запроса
+
+
+def test_http_error_carries_status_and_404_stays_unavailable_for_the_rest(monkeypatch):
+    """_http передает статус ответа; общий код 404 остается unavailable (коды списка и сбора чисел не меняются), а
+    точечное чтение ресурса различает его по статусу (not_found). Тело ответа и токен в ошибку не попадают."""
+    def raising(code):
+        def opener(req, timeout=20):
+            body = io.BytesIO(b'{"error": {"message": "SECRET-BODY"}}')
+            raise urllib.error.HTTPError(req.full_url, code, "x", {}, body)
+        return opener
+
+    for code, expected in ((404, "unavailable"), (403, "forbidden"), (401, "token_rejected"), (503, "unavailable")):
+        monkeypatch.setattr(ga._OPENER, "open", raising(code))
+        with pytest.raises(ApiError) as e:
+            ga._http("GET", ga.GA_STREAMS % "1", {"Authorization": "Bearer SECRET-TOKEN"})
+        assert (e.value.code, e.value.status) == (expected, code)
+        assert "SECRET" not in str(e.value) and e.value.__cause__ is None
+    monkeypatch.setattr(ga._OPENER, "open", raising(404))
+    with pytest.raises(ApiError) as e:
+        GoogleApi().ga4_property("SECRET-TOKEN", "1")
+    assert e.value.code == "not_found" and "SECRET" not in str(e.value)
+    with pytest.raises(ApiError) as e:
+        GoogleApi().ga4_properties("SECRET-TOKEN")
+    assert e.value.code == "unavailable"  # список: 404 прежний код
+    assert ApiError("x").status is None
 
 
 def test_api_totals_and_no_data():

@@ -19,7 +19,9 @@ Google (прочитано 14.12.2026) и НЕ проверены на живо�
 - forbidden: прочий 403 (например, нет доступа к выбранному сайту или ресурсу);
 - проверка живости токена (check, token_health.py, Issue #334): запрос чтения по каждому выданному праву, итог ok,
   token_rejected, app_unavailable или unavailable;
-- rate_limited (429), unavailable (сеть, 5xx, неожиданный ответ), bad_id (неверный идентификатор в запросе).
+- rate_limited (429), unavailable (сеть, 5xx, неожиданный ответ), bad_id (неверный идентификатор в запросе);
+- not_found: только у точечного чтения ресурса GA4 (ga4_property): 404 «такого ресурса нет» (Issue #494). В остальных
+  вызовах 404 остается unavailable: коды списка и сбора чисел не меняются.
 """
 import http.client
 import json
@@ -55,11 +57,12 @@ _APP_REASONS = {"SERVICE_DISABLED", "accessNotConfigured", "API_DISABLED", "CONS
 
 
 class ApiError(RuntimeError):
-    """code: см. описание модуля. Без тел ответов и токенов."""
+    """code: см. описание модуля. status: HTTP-статус ответа Google (None: сети не было). Без тел ответов и токенов."""
 
-    def __init__(self, code):
+    def __init__(self, code, status=None):
         super().__init__(code)
         self.code = code
+        self.status = status
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,7 +119,7 @@ def _http(method, url, headers, body=None):
         except (OSError, http.client.HTTPException):
             raw = b""
         e.close()
-        raise ApiError(error_code(status, raw)) from None
+        raise ApiError(error_code(status, raw), status) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
     if not isinstance(parsed, dict):
@@ -252,6 +255,20 @@ class GoogleApi:
                     raise
                 p["streams"] = None
         return props
+
+    def ga4_property(self, token, property_id):
+        """Один ресурс GA4 точечно (Issue #494): один запрос потоков данных, тот же разбор, что у списка (ga4_streams).
+        Чтение потоков и есть проверка доступа: ресурса нет у клиента, если Google отвечает 403 (forbidden) или 404
+        (not_found). Элемент как у ga4_properties; name и account пусты (точечный запрос их не читает), streams всегда
+        список. Прочие ApiError (token_rejected, unavailable, rate_limited, scope_missing,
+        app_unavailable) пробрасываются: это не ответ о принадлежности."""
+        try:
+            streams = self.ga4_streams(token, property_id)
+        except ApiError as e:
+            if e.status == 404:
+                raise ApiError("not_found", 404) from None
+            raise
+        return {"property_id": property_id, "name": "", "account": "", "streams": streams}
 
     def ga4_streams(self, token, property_id):
         if not valid_property(property_id):

@@ -202,14 +202,17 @@ def discover(
 
 def _verify_property(db, cur, gateway, api, property_id, url):
     """Ресурс GA4 подходит к сайту url, иначе HTTPException. Ресурсы берутся с токена Google клиента (как в discover).
-    409 not_connected: Google не подключен; 409 resource_unverifiable: списка или потоков нет (Google недоступен, токен
-    отвергнут, права GA4 нет, потоки не читались, ресурсов больше предела): нет данных не равно «не подходит»,
-    сохраненное значение не трогается; 422 resource_mismatch: ресурса нет у клиента или его потоки другого сайта."""
+    409 not_connected: Google не подключен; 409 ga4_not_granted: клиент не дал право на GA4 (постоянная причина, нужно
+    выдать доступ заново); 409 resource_unverifiable: данных нет по временной причине (Google недоступен, токен
+    отвергнут, потоки не прочитались): нет данных не равно «не подходит», сохраненное значение не трогается;
+    422 resource_mismatch: ресурса нет у клиента или его потоки другого сайта.
+    Ресурс вне списка (список обрезан MAX_ITEMS) или с непрочитанными потоками (после MAX_STREAM_LOOKUPS, медленный
+    Google) проверяется одним точечным запросом его потоков (api.ga4_property, Issue #494); discover его не делает."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
     if g.GA4_SCOPE not in set(conn.scopes.split()):
-        raise HTTPException(409, "resource_unverifiable")
+        raise HTTPException(409, "ga4_not_granted")
     try:
         token, _ = connections.access(db, conn, gateway)
         items = api.ga4_properties(token)
@@ -218,11 +221,21 @@ def _verify_property(db, cur, gateway, api, property_id, url):
     except (connections.TemporaryError, y.OAuthError, crypto.CryptoError, ga.ApiError):
         raise HTTPException(409, "resource_unverifiable") from None
     found = next((p for p in items if p["property_id"] == property_id), None)
-    if found is None:
-        # список обрезан пределом: ресурс мог остаться за ним, это «нет данных», а не «чужой»
-        full = len(items) >= ga.MAX_ITEMS
-        raise HTTPException(409 if full else 422, "resource_unverifiable" if full else "resource_mismatch")
-    fits = resource_match.ga4_fits(found, url, resource_match.probe_ga4_ids(db, cur.client.id, url))
+    # список обрезан пределом: ресурс мог остаться за ним, это «нет данных», а не «чужой»
+    if found is None and len(items) < ga.MAX_ITEMS:
+        raise HTTPException(422, "resource_mismatch")
+    probe_ids = resource_match.probe_ga4_ids(db, cur.client.id, url)
+    fits = None if found is None else resource_match.ga4_fits(found, url, probe_ids)
+    if fits is None:
+        try:
+            found = api.ga4_property(token, property_id)
+        except ga.ApiError as e:
+            # 403 (нет доступа к этому ресурсу) и 404 (такого ресурса нет): ресурса нет у клиента; прочее это не ответ о
+            # принадлежности (сеть, 5xx, 429, токен, право или приложение): нет данных
+            if e.code in ("forbidden", "not_found"):
+                raise HTTPException(422, "resource_mismatch") from None
+            raise HTTPException(409, "resource_unverifiable") from None
+        fits = resource_match.ga4_fits(found, url, probe_ids)
     if fits is None:
         raise HTTPException(409, "resource_unverifiable")
     if not fits:
@@ -272,8 +285,9 @@ def put_site_google(
     """Выбрать сайт Search Console и ресурс GA4. Непереданное поле не меняется, пустая строка или null снимает выбор.
     Сайт Search Console должен относиться к сайту клиента (тот же домен; свойство домена покрывает поддомены).
     Новый или другой ресурс GA4 тоже должен подходить к сайту (resource_match, Issue #494): 422 resource_mismatch,
-    409 resource_in_other_project (уже в другом проекте этого аккаунта), 409 not_connected и resource_unverifiable
-    (сверить не с чем). Тот же ресурс, что уже сохранен, не сверяется: прежний выбор молча не снимается."""
+    409 resource_in_other_project (уже в другом проекте этого аккаунта), 409 not_connected, ga4_not_granted (нет права
+    GA4) и resource_unverifiable (сверить не с чем). Тот же ресурс, что уже сохранен, не сверяется: прежний выбор молча
+    не снимается."""
     site = _site(db, cur.client.id)
     if site is None:
         raise HTTPException(409, "no_site")

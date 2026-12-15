@@ -159,6 +159,8 @@ export function errorText(e: unknown): string {
     if (e.code === "resource_mismatch") return "Этот ресурс относится к другому сайту. Выберите подходящий из списка.";
     if (e.code === "resource_in_other_project") return "Этот ресурс уже подключен к другому вашему сайту. Выберите другой ресурс или сначала отключите его в том проекте.";
     if (e.code === "resource_unverifiable") return "Не удалось проверить принадлежность, попробуйте через минуту.";
+    // Постоянная причина (Issue #494): у подключения Google нет права на Analytics, повтор через минуту не поможет.
+    if (e.code === "ga4_not_granted") return "Доступ к Google Analytics не выдан. Откройте «Подключения» и дайте доступ заново, отметив Analytics.";
     if (e.code === "yandex_bad_reply") return "Яндекс ответил неожиданно. Повторите позже или напишите нам.";
     if (e.code === "not_connected") return "Яндекс еще не подключен. Подключите его в настройках.";
     if (e.code === "reconnect_needed") return "Доступ к Яндексу нужно выдать заново. Подключите его в настройках.";

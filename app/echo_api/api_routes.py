@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, connections, crypto, mfa, site_check, wp_credentials
+from echo_api import access, connections, crypto, google_oauth, mfa, site_check, wp_credentials
 from echo_api import auth_service as svc
 from echo_api import brief as brief_svc
 from echo_api import support as support_mod
@@ -20,6 +20,7 @@ from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_c
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
+from echo_api.google_api import gsc_matches
 from echo_api.models import Client, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -83,6 +84,8 @@ def _site_view(site):
         "engine": site.engine,
         "metrika_counter_id": None if site.metrika_counter_id is None else str(site.metrika_counter_id),
         "webmaster_host_id": site.webmaster_host_id,
+        "gsc_site_url": site.gsc_site_url,  # Google (Issue #332): null = не выбрано
+        "ga4_property_id": site.ga4_property_id,
     }
 
 
@@ -93,6 +96,7 @@ def _site(db, client_id):
 @router.get("/me")
 def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Форма ответа совпадает с типом Me в web/src/api/types.ts."""
+    google = connections.get(db, cur.client.id, provider=connections.GOOGLE)
     return {
         "user": {
             "id": str(cur.user.id),
@@ -108,7 +112,14 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "admin_mfa": mfa.status(db, cur.user, cur.session),
         "membership_role": "member" if cur.role == "support" else cur.role,
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
-        "connections": connections.summary(connections.get(db, cur.client.id)),
+        "connections": connections.summary(connections.get(db, cur.client.id), google),
+        "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
+        # какие сервисы Google предлагаем сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+        "google_offered": list(google_oauth.offered() or ()) if google_oauth.configured() else [],
+        # возможности по фактически выданным правам; нет подключения или оно отключено: все false
+        "google_capabilities": google_oauth.capabilities(
+            google.scopes if google is not None and google.status != "revoked" else None
+        ),
         "site": _site_view(_site(db, cur.client.id)),
     }
 
@@ -279,6 +290,12 @@ def put_site(body: SiteBody, cur: Current = Depends(owner), db: Session = Depend
     # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
+    if site.url != url:
+        # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
+        if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):
+            site.gsc_site_url = None
+        if host_of(site.url) != host_of(url):
+            site.ga4_property_id = None
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     site.url, site.engine = url, body.engine

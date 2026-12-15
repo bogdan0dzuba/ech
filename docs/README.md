@@ -21,6 +21,7 @@
 | Запуск кабинета на сервере | [LAUNCH-CABINET.md](LAUNCH-CABINET.md) | процедура |
 | Живые проверки кабинета после выката | [LIVE-CHECKS-CABINET.md](LIVE-CHECKS-CABINET.md) | чек-лист |
 | Готовность к первому клиенту: блокеры, решения владельца, критерии запуска | [FIRST-CLIENT.md](FIRST-CLIENT.md) | чек-лист |
+| Подключение Лиды (lida-ai.ru): путь клиента с одним сайтом, что готово, перенос аккаунта | [CONNECT-LIDA.md](CONNECT-LIDA.md) | инструкция |
 | Координация сессий, проверки по SHA (решение 58) | [COORDINATION.md](COORDINATION.md) | правила |
 | Руководство координатора | [COORDINATOR.md](COORDINATOR.md) | процедура |
 | Файлы старого окружения: что потеряно | [MISSING-FILES.md](MISSING-FILES.md) | справка |
@@ -32,6 +33,7 @@
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
+| Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |
 | SEO-интеграции (Яндекс, Google, IndexNow) | [SEO-INTEGRATIONS.md](SEO-INTEGRATIONS.md) | справка |
 | Бесплатный аудит с лендинга (открытый API) | [AUDIT-PUBLIC.md](AUDIT-PUBLIC.md) | спецификация |
 | Бесплатный аудит: видимость в нейросетях (каркас, платный режим выключен) | [AUDIT-AI.md](AUDIT-AI.md) | проект решения |

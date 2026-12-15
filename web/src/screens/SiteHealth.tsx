@@ -35,7 +35,7 @@ function SourceCard({ s }: { s: HealthSource }) {
       {needsConnectLink(s) && (
         <div>
           <Link className="btn sm" to="/connect">
-            Открыть «Интеграции»
+            Открыть «Подключения»
           </Link>
         </div>
       )}

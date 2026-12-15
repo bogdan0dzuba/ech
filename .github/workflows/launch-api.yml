@@ -99,7 +99,7 @@ jobs:
               [[ "$RESTORED_DB" =~ ^[a-z][a-z0-9_]{2,40}$ && "$RESTORED_DB" != echo && "$RESTORED_DB" != postgres && "$RESTORED_DB" != template* ]] || { echo "::error::restored_db: имя восстановленной базы (не echo)"; exit 1; }
               ssh $SSH_OPTS echo "$ctl backup-token-check $RESTORED_DB" ;;
             # проверка восстановления боевой копии на сервере (решение 75): enable создает ключ проверки и включает второго получателя age
-            # (решение владельца), disable уничтожает ключ; drill выполняет проверку сразу (по расписанию: backup-drill.yml)
+            # (решает координатор, решение 98), disable уничтожает ключ; drill выполняет проверку сразу (по расписанию: backup-drill.yml)
             backup-drill)         ssh $SSH_OPTS echo "$ctl backup-drill" ;;
             backup-drill-enable)  ssh $SSH_OPTS echo "$ctl backup-drill-enable" ;;
             backup-drill-disable) ssh $SSH_OPTS echo "$ctl backup-drill-disable" ;;

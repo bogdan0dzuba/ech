@@ -18,8 +18,8 @@ const baseMe: Me = {
   site: null,
 };
 const discover: DiscoverResponse = {
-  metrika: { status: "ok", items: [{ id: "111", name: "Сайт ВентПром", site: "ventprom.example", suggested: true }] },
-  webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true, suggested: true }] },
+  metrika: { status: "ok", items: [{ id: "111", name: "Сайт ВентПром", site: "ventprom.example", suggested: true, fits: true, in_other_project: null, selected: false }] },
+  webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true, suggested: true, fits: true, selected: false }] },
 };
 
 function Where() {
@@ -138,7 +138,7 @@ describe("экран «Подключения»", () => {
     await screen.findByRole("heading", { name: "Яндекс Вебмастер" });
     expect(screen.queryByRole("list", { name: "Шаги подключения" })).toBeNull(); // вне помощника полосы шагов нет
     await waitFor(() => expect((screen.getByRole("radio", { name: /ventprom\.example/ }) as HTMLInputElement).checked).toBe(true));
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: "https:ventprom.example:443" }));
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     expect(where()).toBe("/connect");

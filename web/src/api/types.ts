@@ -143,6 +143,10 @@ export interface TotpVerifyResult {
   recovery_left: number;
 }
 
+/** Проект этого же аккаунта, в котором ресурс уже подключен (Issue #494). */
+export interface OtherProject {
+  name: string;
+}
 export interface MetrikaCounter {
   id: string;
   name: string;
@@ -150,6 +154,12 @@ export interface MetrikaCounter {
   site: string;
   /** Сервер отметил: совпадает с сайтом клиента. Необязательное поле. */
   suggested?: boolean;
+  /** Подходит к сайту клиента (домен, зеркало или номер в коде главной; Issue #494). false: относится к другому сайту. */
+  fits?: boolean;
+  /** Счетчик уже подключен в другом проекте этого же аккаунта. */
+  in_other_project?: OtherProject | null;
+  /** Это счетчик, уже выбранный в проекте. */
+  selected?: boolean;
 }
 export interface WebmasterHost {
   id: string;
@@ -157,6 +167,10 @@ export interface WebmasterHost {
   verified: boolean;
   /** Сервер отметил: совпадает с сайтом клиента. Необязательное поле. */
   suggested?: boolean;
+  /** Подходит к сайту клиента (Issue #494). false: другой сайт. */
+  fits?: boolean;
+  /** Это сайт, уже выбранный в проекте. */
+  selected?: boolean;
 }
 /** Каждый источник отвечает отдельно: сбой одного не прячет другой. error: код (token_rejected, unavailable), не текст. */
 export type SourceResult<T> =
@@ -178,6 +192,8 @@ export interface GscSite {
   verified: boolean;
   /** Сервер отметил: подходит к сайту клиента (тот же домен, свойство домена покрывает поддомены). */
   suggested?: boolean;
+  /** Подходит к сайту клиента (Issue #494). false: другой сайт. */
+  fits?: boolean;
   /** Это сайт, уже выбранный клиентом. */
   selected?: boolean;
 }
@@ -192,6 +208,10 @@ export interface Ga4Property {
   account: string;
   streams: Ga4Stream[] | null;
   suggested?: boolean;
+  /** Подходит к сайту клиента (Issue #494). false: другой сайт; null: проверить не удалось (потоки не прочитались). */
+  fits?: boolean | null;
+  /** Ресурс уже подключен в другом проекте этого же аккаунта. */
+  in_other_project?: OtherProject | null;
   selected?: boolean;
 }
 /**

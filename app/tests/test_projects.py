@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in, state_of
+from helpers import ORIGIN, count, sign_in, state_of
 from notify_support import web_user
 from sqlalchemy import func, select
 
@@ -349,3 +349,29 @@ def test_member_cannot_connect_to_a_project_where_they_are_only_a_member(web, db
     db.commit()
     assert web.post("/api/connections/yandex/start", headers=at(shared)).json() == {"error": "owner_only"}
     assert web.post("/api/connections/yandex/start", headers=at(own)).status_code == 200
+
+
+def test_connecting_a_yandex_id_that_is_a_login_of_another_account_merges_nothing(web, db, gw):
+    """Яндекс ID для аналитики сайта может быть входом другого аккаунта: подключение ничего не объединяет, не меняет
+    вход ни у одного из двух людей и не трогает подключение чужого аккаунта."""
+    sign_in(web)
+    first = me(web)["client"]["id"]
+    second = new(web)["id"]
+    petr = web_user(gw, "2002", "petr")
+    petr_me = me(petr)
+    petr_conn = {str(c.client_id): (c.provider_uid, c.status) for c in db.scalars(select(Connection))}
+    people = {u.yandex_login: (u.id, u.yandex_uid) for u in db.scalars(select(AppUser))}
+    gw.info = y.YandexUser("2002", "petr", "Петр")  # тот же Яндекс ID, которым Петр входит в свой аккаунт
+    state = state_of(connect_start(web, at(second)))
+    assert callback(web, state) == {"connected": ["1"]}
+    db.expire_all()
+    assert {u.yandex_login: (u.id, u.yandex_uid) for u in db.scalars(select(AppUser))} == people  # аккаунты те же
+    assert count(db, AppUser) == 2 and count(db, Client) == 3
+    assert me(web, at(second))["user"]["yandex_login"] == "ivan"  # вход Ивана не изменился
+    assert me(web)["user"]["id"] != petr_me["user"]["id"]
+    assert me(petr)["client"]["id"] == petr_me["client"]["id"] and me(petr)["user"]["yandex_login"] == "petr"
+    got = {str(c.client_id): (c.provider_uid, c.status) for c in db.scalars(select(Connection))}
+    assert got[second] == ("2002", "active")  # подключение сайта Ивана на Яндекс ID Петра
+    assert got[first] == ("1001", "active")
+    assert all(got[k] == v for k, v in petr_conn.items() if k not in (first, second))  # подключение Петра цело
+    assert db.scalar(select(func.count()).select_from(Membership)) == 3

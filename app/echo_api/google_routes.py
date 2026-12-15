@@ -20,7 +20,7 @@ from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, _site_view, owner
-from echo_api.auth_routes import SESSION_COOKIE, put_cookie
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.google_api import GoogleApi, get_google_api
@@ -67,6 +67,14 @@ def callback(
     return result
 
 
+def _peek_project(state: str):
+    """id проекта из ref в state до проверки подписи: только чтобы выбрать проект; проверку делает check_state."""
+    ref = _peek_ref(state)
+    if ref is None or not ref.startswith(g.REF_PREFIX):
+        return None
+    return ref[len(g.REF_PREFIX):]
+
+
 def _finish(request, query, nonce, db, settings, gateway) -> Response:
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
@@ -74,7 +82,10 @@ def _finish(request, query, nonce, db, settings, gateway) -> Response:
     if found is None:
         return _back(settings, "session_expired")
     user, sess, _ = found
-    membership = svc.client_for_user(db, user)
+    # проект (сайт) берем из ref подписанного state, как в подключении Яндекса: не «самый старый», а тот,
+    # из которого человек нажал «Подключить». Подпись и совпадение ref проверяет check_state ниже.
+    wanted = _peek_project(query.get("state", ""))
+    membership = None if wanted is None else svc.client_for_user(db, user, wanted)
     if membership is None or membership[1] != "owner":
         return _back(settings, "oauth_failed")
     client = membership[0]

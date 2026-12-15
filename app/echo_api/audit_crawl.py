@@ -184,6 +184,7 @@ class PageParser(html.parser.HTMLParser):
         self._ld = None
         self.microdata = False
         self.links = []
+        self.links_cut = False  # ссылок больше MAX_LINKS_PER_PAGE: остальные не прочитаны
         self.tel = self.mail = False
         self.words = 0
         self.lang = None
@@ -214,6 +215,8 @@ class PageParser(html.parser.HTMLParser):
                 self.mail = True
             elif len(self.links) < MAX_LINKS_PER_PAGE:
                 self.links.append(href)
+            else:
+                self.links_cut = True
         if tag == "script" and "ld+json" in a.get("type", "").lower():
             self._ld = []
         if "itemscope" in a or a.get("itemtype", "").startswith(("http://schema.org", "https://schema.org")):
@@ -314,7 +317,7 @@ def parse_page(url, response):
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
         "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
         "lang": (parser.lang or "").strip()[:35] or None,
-        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
+        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links, "links_cut": parser.links_cut,
     }
 
 
@@ -573,6 +576,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             continue
         page = parse_page(response.url, response)
         links = page.pop("links")
+        if page.pop("links_cut") or response.truncated:
+            if response.status < 400:
+                dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
         targets = []
         if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
             seen_targets = set()

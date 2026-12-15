@@ -436,3 +436,66 @@ def test_network_errors_in_row_still_stop_crawl():
     assert crawl["stop"] == "errors"
     card, res = _one("ремонт газового котла", plan, intent="обучение")
     assert res["pages"]["status"] == "partial" and card["decision"] == "check"
+
+
+# ---------------------------------------------------------------- приемка «сломай» PR 465, дельта cf844d3 (N4, N5)
+# Сквозные проверки: настоящий обход (поддельный сайт) -> план оптимизации -> стратегия.
+
+def _strategy_pages(plan):
+    card, res = _one("ремонт газового котла", plan, intent="обучение")
+    return res["pages"]["status"], card["decision"]
+
+
+def test_links_over_list_limit_are_counted_end_to_end(monkeypatch):
+    """Ссылка, не взятая из-за предела списка адресов, считается ровно один раз и делает индекс неполным."""
+    from echo_api import audit_crawl as ac
+    from test_site_plan import HOME, ORG, html
+    monkeypatch.setattr(ac, "MAX_SITEMAP_URLS", 3)
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=["/a", "/b", "/c"], ld=ORG, canonical=HOME))}), max_pages=3)
+    assert crawl["stop"] is None and crawl["links_dropped"] == 1 and plan["crawl"]["links_dropped"] == 1
+    assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_many_links_on_page_are_counted_end_to_end():
+    """N4: ссылок на странице больше 300 (мега-меню): остальные не прочитаны, индекс неполный."""
+    from test_site_plan import HOME, ORG, html
+    links = ["/a", "/b"] + ["#m%d" % i for i in range(300)] + ["/kotly"]
+    plan, crawl = plan_of(good_site(**{HOME: (200, html(links=links, ld=ORG, canonical=HOME)),
+                                       "https://shop.ru/kotly": (200, html(title="Ремонт газового котла"))}))
+    assert crawl["links_dropped"] >= 1
+    assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_truncated_page_is_counted_end_to_end():
+    """N5: страница больше предела чтения (обрезана): ссылки после обреза не видны, индекс неполный."""
+    from test_site_plan import HOME
+
+    from echo_api.site_probe import Response
+
+    class Cut:
+        def __init__(self, site):
+            self.site = site
+
+        def __call__(self, url, limit):
+            r = self.site(url, limit)
+            if url == HOME:
+                return Response(r.url, r.status, r.headers, r.body, True, r.chain, r.elapsed_ms)
+            return r
+
+    plan, crawl = plan_of(Cut(good_site()))
+    assert crawl["links_dropped"] >= 1
+    assert _strategy_pages(plan) == ("partial", "check")
+
+
+def test_sitemap_state_from_real_crawl():
+    """Карта прочитана с ошибкой: partial; карты нет по ответу пробы: none (индекс полный); проба карты без данных:
+    не none (неизвестно, есть ли карта)."""
+    from test_site_plan import probe
+    plan, _ = plan_of(good_site(**{"https://shop.ru/sitemap.xml": (500, "")}))
+    assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
+    plan, _ = plan_of(good_site(), probe_result=probe(sitemap={"status": "ok", "exists": False, "url": None, "entries": 0}))
+    assert plan["crawl"]["sitemap"] == "none" and _strategy_pages(plan) == ("ok", "new")
+    plan, _ = plan_of(good_site(), probe_result=probe(sitemap={"status": "no_data"}))
+    assert plan["crawl"]["sitemap"] == "partial" and _strategy_pages(plan) == ("partial", "check")
+    plan, _ = plan_of(good_site())
+    assert plan["crawl"]["sitemap"] == "complete" and _strategy_pages(plan) == ("ok", "new")

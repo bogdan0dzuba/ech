@@ -184,3 +184,26 @@ describe("настройки: выход со всех устройств", () =
     expect(screen.getByRole("button", { name: "Да, выйти везде" }).hasAttribute("disabled")).toBe(false);
   });
 });
+
+describe("настройки: подсказка про Google при отказе слияния аккаунтов", () => {
+  beforeEach(() => {
+    assign.mockReset();
+    Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+  });
+
+  it("возврат ?link_error=merge_needs_support: при настроенном Google совет «сначала отключите Google»", async () => {
+    await show({ ...yandexUser, google_available: true }, "/settings?link_error=merge_needs_support");
+    await waitFor(() => expect(screen.getByText(/сначала отключите его/)).toBeTruthy());
+  });
+
+  it("Google в кабинете нет: совета нет", async () => {
+    await show(yandexUser, "/settings?link_error=merge_needs_support");
+    await waitFor(() => expect(screen.getByText(/объединим вручную/)).toBeTruthy());
+    expect(screen.queryByText(/Google/)).toBeNull();
+  });
+
+  it("карточка Google стоит в настройках, когда Google настроен", async () => {
+    await show({ ...yandexUser, google_available: true });
+    expect(screen.getByRole("heading", { name: "Google: Search Console и GA4" })).toBeTruthy();
+  });
+});

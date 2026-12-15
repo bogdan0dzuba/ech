@@ -1,0 +1,514 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../api/context";
+import { ApiRequestError } from "../api/types";
+import type { Ga4Property, GoogleDiscoverResponse, GoogleSiteInput, GoogleSource, GscSite } from "../api/types";
+import { beginGoogleConnect } from "../auth/login";
+import { useMe, useSession } from "../auth/session";
+import { googleErrorText } from "../errors";
+import { GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleGrants, googlePartialText, googleReasonText, googleSourceErrorText, gscLabel } from "../google";
+import { isOwner } from "../roles";
+import { hostOf } from "../wizard";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
+import { CONNECTION_STATUS } from "../ui/status";
+
+/** Кнопка «Подключить Google»: уводит на согласие Google. Показывать только при `Me.google_available` или когда подключение уже есть. */
+function useGoogleConnect() {
+  const api = useApi();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Назад из Google браузер может вернуть страницу из кэша: кнопка не должна остаться заблокированной.
+  useEffect(() => {
+    const back = (e: PageTransitionEvent) => e.persisted && setBusy(false);
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, []);
+  async function start() {
+    setBusy(true);
+    setError(null);
+    try {
+      await beginGoogleConnect(api);
+    } catch (e) {
+      setError(googleErrorText(e));
+      setBusy(false);
+    }
+  }
+  return { busy, error, start };
+}
+
+/** Подсказка про выданные права: честно, что выдано, а что нет. */
+function GrantList({ conn }: { conn: ReturnType<typeof google> }) {
+  const g = googleGrants(conn);
+  const word = (v: boolean | null) => (v === null ? "нет данных" : v ? "доступ выдан" : "доступ не выдан");
+  return (
+    <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+      <li>Search Console: {word(g.gsc)}</li>
+      <li>GA4: {word(g.ga4)}</li>
+    </ul>
+  );
+}
+
+/** Карточка Google в настройках: состояние, выданные права, выбор, подключение и отключение. Без Google на сервере и без подключения карточки нет. */
+export function GoogleCard() {
+  const api = useApi();
+  const me = useMe();
+  const { refresh } = useSession();
+  const g = google(me);
+  const owner = isOwner(me);
+  const connect = useGoogleConnect();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
+  const active = googleActive(g);
+  if (!me.google_available && !active && !unconfirmed) return null;
+  const st = CONNECTION_STATUS[g?.status ?? "not_connected"];
+  const partial = googlePartialText(g);
+  const site = me.site;
+
+  async function revoke() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.revokeGoogle();
+      // Токены уже стерты: итог показываем сразу, даже если перечитать состояние не получится.
+      setConfirm(false);
+      setUnconfirmed(!r.google_revoked);
+      if (r.google_revoked) toast(GOOGLE_REVOKE_OK);
+    } catch (e) {
+      setError(googleErrorText(e));
+      setBusy(false);
+      return;
+    }
+    // Отключено: сбой перечитывания состояния не должен выглядеть как сбой отключения.
+    try {
+      await refresh();
+    } catch {
+      toast("Google отключен. Обновите страницу, чтобы увидеть новое состояние.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card stack" aria-labelledby="g-h">
+      <div className="panel-title">
+        <h2 id="g-h">Google: Search Console и GA4</h2>
+        <Badge tone={st.tone}>{st.label}</Badge>
+      </div>
+      <p className="small muted">Доступ только на чтение, по желанию: работа начинается и без него. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      {active && (
+        <>
+          <GrantList conn={g} />
+          <p className="small muted">
+            Сайт Search Console: {site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : "не выбран"}. Ресурс GA4: {site?.ga4_property_id ?? "не выбран"}. Обновлено: {fmtDate(g?.updated_at)}.
+          </p>
+        </>
+      )}
+      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason)}</Banner>}
+      {partial && <Banner kind="info">{partial}</Banner>}
+      {unconfirmed && g?.status !== "connected" && g?.status !== "action_required" && (
+        <Banner kind="warn">
+          {GOOGLE_REVOKE_UNCONFIRMED}{" "}
+          <a href={GOOGLE_PERMISSIONS_URL} target="_blank" rel="noopener noreferrer">
+            Открыть доступы в аккаунте Google
+          </a>
+          .
+        </Banner>
+      )}
+      {active && <p className="xs faint">Пока Google подключен, он может помешать объединить этот аккаунт с другим: если сервис откажет в объединении, сначала отключите Google.</p>}
+      {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
+      {owner && !me.google_available && g?.status === "action_required" && <Banner kind="info">Подключение Google сейчас недоступно: заново подключить пока нельзя.</Banner>}
+      {!owner && <Banner kind="info">Google подключает и отключает только владелец клиента.</Banner>}
+      {owner && !confirm && (
+        <div className="row">
+          {g?.status === "connected" && (
+            <Link className="btn" to="/connect?step=google">
+              Выбрать сайт и ресурс
+            </Link>
+          )}
+          {me.google_available && g?.status !== "connected" && (
+            <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start()}>
+              {connect.busy ? "Переходим в Google…" : active ? "Подключить Google заново" : "Подключить Google"}
+            </button>
+          )}
+          {active && (
+            <button className="btn danger" onClick={() => setConfirm(true)}>
+              Отключить Google
+            </button>
+          )}
+        </div>
+      )}
+      {confirm && (
+        <Banner kind="warn">
+          <b>Отключить Google?</b> Мы сотрем сохраненные токены у нас и попросим Google отозвать доступ Echo AI. Подключить заново можно в любой момент.
+          <span className="row" style={{ marginTop: 10 }}>
+            <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
+              {busy ? "Отключаем…" : "Да, отключить"}
+            </button>
+            <button className="btn ghost sm" onClick={() => setConfirm(false)} disabled={busy}>
+              Не отключать
+            </button>
+          </span>
+        </Banner>
+      )}
+    </section>
+  );
+}
+
+type DiscoverState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "failed"; message: string; code: string }
+  | { status: "ready"; data: GoogleDiscoverResponse; /** Повтор не удался (например 429), показан прежний список. */ staleNote: string | null };
+
+export type GoogleDiscover = { state: DiscoverState; retry: () => void };
+
+/**
+ * Поиск сайтов Search Console и ресурсов GA4: один раз на мастер (хук живет в мастере, а не в шаге), повтор по кнопке.
+ * Последний удачный ответ не теряется: сервер пускает один поиск в 15 секунд (429), тогда остается прежний список с подсказкой.
+ */
+export function useGoogleDiscover(enabled: boolean, siteKey: string | null = null): GoogleDiscover {
+  const api = useApi();
+  const [state, setState] = useState<DiscoverState>({ status: "idle" });
+  const started = useRef(false);
+  const keyRef = useRef(siteKey);
+  const seq = useRef(0);
+  const run = useCallback(() => {
+    const mine = ++seq.current;
+    setState((s) => (s.status === "ready" ? s : { status: "loading" }));
+    api.discoverGoogle().then(
+      (data) => {
+        if (mine !== seq.current) return;
+        setState({ status: "ready", data, staleNote: null });
+      },
+      (e) => {
+        if (mine !== seq.current) return;
+        const message = googleErrorText(e);
+        const code = e instanceof ApiRequestError ? e.code : "";
+        // Подключение нужно выдать заново: прежний список уже недействителен, показываем состояние сбоя с кнопкой подключения.
+        const dead = code === "reconnect_needed" || code === "not_connected";
+        setState((s) => (s.status === "ready" && !dead ? { ...s, staleNote: message } : { status: "failed", message, code }));
+      },
+    );
+  }, [api]);
+  // Адрес сайта сменился (например, на шаге «Сайт»): список, отметки «Совпадает» и предвыбор прежнего домена не показываем, ищем заново.
+  useEffect(() => {
+    if (keyRef.current !== siteKey) {
+      keyRef.current = siteKey;
+      started.current = false;
+      seq.current++;
+      setState({ status: "idle" });
+    }
+  }, [siteKey]);
+  useEffect(() => {
+    if (enabled && !started.current) {
+      started.current = true;
+      run();
+    }
+  }, [enabled, siteKey, run]);
+  return { state, retry: run };
+}
+
+/**
+ * Что выбрано заранее: уже сохраненное (даже если его нет в списке нового доступа: молча его не снимаем, радио при этом
+ * ничем не отмечено, а снять можно явно), иначе подходящее к сайту (одно), иначе ничего.
+ */
+export function initialPick<T>(items: T[], saved: string | null, id: (x: T) => string, eligible: (x: T) => boolean, suggested: (x: T) => boolean): string | null {
+  if (saved) return saved;
+  const s = items.filter((x) => eligible(x) && suggested(x));
+  return s.length === 1 ? id(s[0]) : null;
+}
+
+function PickBlock<T>({
+  result,
+  legend,
+  name,
+  none,
+  notGranted,
+  items,
+  id,
+  value,
+  onPick,
+  disabledFor,
+  render,
+  saved,
+  savedLabel,
+  onClear,
+  clearing,
+}: {
+  result: GoogleSource<T>;
+  legend: string;
+  name: string;
+  none: React.ReactNode;
+  notGranted: React.ReactNode;
+  items: T[];
+  id: (x: T) => string;
+  value: string | null;
+  onPick: (v: string | null) => void;
+  disabledFor?: (x: T) => boolean;
+  render: (x: T) => React.ReactNode;
+  /** Выбор, уже сохраненный в кабинете. */
+  saved: string | null;
+  savedLabel?: (v: string) => string;
+  onClear: () => void;
+  clearing: boolean;
+}) {
+  const savedRow = saved && result.status !== "ok" && (
+    <div className="row-between">
+      <span className="small">Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b></span>
+      <button type="button" className="btn sm ghost" disabled={clearing} onClick={onClear}>
+        {clearing ? "Снимаем…" : "Снять выбор"}
+      </button>
+    </div>
+  );
+  if (result.status === "not_granted")
+    return (
+      <div className="stack">
+        <b>{legend}</b>
+        <Banner kind="info">{notGranted}</Banner>
+        {savedRow}
+      </div>
+    );
+  if (result.status === "error")
+    return (
+      <div className="stack">
+        <b>{legend}</b>
+        <Banner kind="crit">{googleSourceErrorText(result.error)}</Banner>
+        {savedRow}
+      </div>
+    );
+  if (result.status === "none")
+    return (
+      <div className="stack">
+        <b>{legend}</b>
+        <Banner kind="info">{none}</Banner>
+        {savedRow}
+      </div>
+    );
+  const missing = saved !== null && !items.some((x) => id(x) === saved);
+  return (
+    <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
+      <legend className="label" style={{ marginBottom: 8 }}>
+        {legend}
+      </legend>
+      {missing && (
+        <Banner kind="warn">
+          Раньше выбрано <b>{saved}</b>, но на этом доступе Google такого нет. Выберите из списка или оставьте без выбора.
+        </Banner>
+      )}
+      {items.map((x) => (
+        <label key={id(x)}>
+          <input type="radio" name={name} checked={value === id(x)} disabled={disabledFor?.(x)} onChange={() => onPick(id(x))} />
+          <span className="grow">{render(x)}</span>
+        </label>
+      ))}
+      <label>
+        <input type="radio" name={name} checked={value === null} onChange={() => onPick(null)} />
+        <span className="grow">Не выбирать</span>
+      </label>
+    </fieldset>
+  );
+}
+
+const sameDomain = <Badge tone="ok">Совпадает с вашим сайтом</Badge>;
+
+function GscRow({ s }: { s: GscSite }) {
+  const label = gscLabel(s.site_url);
+  return (
+    <>
+      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Права подтверждены</Badge> : <Badge tone="warn">Права не подтверждены</Badge>} {s.suggested && sameDomain}
+      <div className="sub">{label.kind}</div>
+      {!s.verified && <div className="sub">Выбрать нельзя, пока в Search Console не подтверждены права на сайт.</div>}
+      {s.verified && s.suggested === false && <div className="sub">Другой домен, к вашему сайту не относится: выбрать нельзя.</div>}
+    </>
+  );
+}
+
+function Ga4Row({ p }: { p: Ga4Property }) {
+  const hosts = p.streams?.map((x) => hostOf(x.uri)).filter(Boolean) ?? [];
+  return (
+    <>
+      <b>{p.name || "Без названия"}</b> <span className="mono xs muted">№ {p.property_id}</span> {p.suggested && sameDomain}
+      <div className="sub">
+        {p.account ? `Аккаунт: ${p.account}. ` : ""}
+        {p.streams === null ? "Адреса веб-потоков не читали: совпадение с вашим сайтом неизвестно." : hosts.length > 0 ? `Веб-поток: ${hosts.join(", ")}` : "Веб-потоков нет."}
+      </div>
+    </>
+  );
+}
+
+/** Шаг мастера «Google»: подключение и выбор сайта Search Console и ресурса GA4 раздельно. Необязательный. */
+export function GoogleStep({
+  onNext,
+  onBack,
+  onSkip,
+  discover,
+  guided = true,
+}: {
+  onNext: () => void;
+  onBack: () => void;
+  /** Пропуск с пометкой «пропущено» (экран «Подключения»). Без него «Пропустить» просто идет дальше. */
+  onSkip?: () => void;
+  discover: GoogleDiscover;
+  /** Помощник по шагам ведет дальше; открытый напрямую шаг сохраняет и возвращает на экран «Подключения». */
+  guided?: boolean;
+}) {
+  const api = useApi();
+  const me = useMe();
+  const { refresh } = useSession();
+  const g = google(me);
+  const connected = g?.status === "connected";
+  const connect = useGoogleConnect();
+  const { state, retry } = discover;
+  const [gscPick, setGscPick] = useState<string | null | undefined>(undefined);
+  const [gaPick, setGaPick] = useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [clearing, setClearing] = useState<"gsc" | "ga4" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const savedGsc = me.site?.gsc_site_url ?? null;
+  const savedGa = me.site?.ga4_property_id ?? null;
+  const data = state.status === "ready" ? state.data : null;
+  const gscItems = data?.search_console.status === "ok" ? data.search_console.items : [];
+  const gaItems = data?.analytics.status === "ok" ? data.analytics.items : [];
+  // Подходящее к сайту выбираем заранее, пока у клиента нет ни одного сохраненного выбора Google: иначе снятый им ресурс вернулся бы при следующем заходе.
+  const fresh = savedGsc === null && savedGa === null;
+  const gscValue = gscPick !== undefined ? gscPick : initialPick(gscItems, savedGsc, (x) => x.site_url, (x) => x.verified, (x) => fresh && x.suggested === true);
+  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaItems, savedGa, (x) => x.property_id, () => true, (x) => fresh && x.suggested === true);
+
+  // Только то, что изменилось и что мы сами видели в списке: сервис без ответа или без права выбор не трогает.
+  const body: GoogleSiteInput = {};
+  if (data?.search_console.status === "ok" && gscValue !== savedGsc) body.gsc_site_url = gscValue;
+  if (data?.analytics.status === "ok" && gaValue !== savedGa) body.ga4_property_id = gaValue;
+  const changed = Object.keys(body).length > 0;
+
+  async function saveAndNext() {
+    setBusy(true);
+    setError(null);
+    try {
+      if (changed) {
+        await api.saveGoogleSite(body);
+        await refresh();
+      }
+      onNext();
+    } catch (e) {
+      setError(googleErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearSaved(which: "gsc" | "ga4") {
+    setClearing(which);
+    setError(null);
+    try {
+      await api.saveGoogleSite(which === "gsc" ? { gsc_site_url: null } : { ga4_property_id: null });
+      await refresh();
+    } catch (e) {
+      setError(googleErrorText(e));
+    } finally {
+      setClearing(null);
+    }
+  }
+
+  const partial = googlePartialText(g);
+  const needConnect = !g || g.status === "revoked" || g.status === "not_connected" || g.status === "action_required" || g.status === "error";
+  const canConnect = me.google_available === true;
+
+  return (
+    <section className="card stack" aria-labelledby="sg">
+      <div className="panel-title">
+        <h2 id="sg" style={{ fontSize: 18 }}>
+          Google: Search Console и GA4
+        </h2>
+        <Badge plain>По желанию</Badge>
+      </div>
+      <p className="muted">Необязательный шаг: работа начинается и без Google. Доступ только на чтение. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+
+      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason)}</Banner>}
+      {needConnect && canConnect && (
+        <div className="row">
+          <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start()}>
+            {connect.busy ? "Переходим в Google…" : g?.status === "action_required" || g?.status === "error" ? "Подключить Google заново" : "Подключить Google"}
+          </button>
+        </div>
+      )}
+      {needConnect && !canConnect && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
+      {partial && <Banner kind="info">{partial}</Banner>}
+
+      {connected && state.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты Search Console и ресурсы GA4 на вашем доступе" />}
+      {connected && state.status === "failed" && (
+        <>
+          <ErrorState title="Не удалось найти сайты и ресурсы" hint={state.message} onRetry={retry} />
+          {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && (
+            <div className="row">
+              <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start()}>
+                Подключить Google заново
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {connected && data && (
+        <>
+          {state.status === "ready" && state.staleNote && <Banner kind="info">{state.staleNote}</Banner>}
+          <PickBlock<GscSite>
+            result={data.search_console}
+            legend="Сайт в Search Console"
+            name="Сайт в Search Console"
+            none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
+            notGranted={<>Доступ к Search Console вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
+            items={gscItems}
+            id={(x) => x.site_url}
+            value={gscValue}
+            onPick={setGscPick}
+            disabledFor={(x) => !x.verified || x.suggested === false}
+            render={(x) => <GscRow s={x} />}
+            saved={savedGsc}
+            savedLabel={(v) => gscLabel(v).title}
+            onClear={() => void clearSaved("gsc")}
+            clearing={clearing === "gsc"}
+          />
+          <PickBlock<Ga4Property>
+            result={data.analytics}
+            legend="Ресурс в GA4"
+            name="Ресурс в GA4"
+            none={<>В GA4 на этом аккаунте Google ресурсов нет.</>}
+            notGranted={<>Доступ к GA4 вы не выдали. Чтобы добавить его, подключите Google заново и отметьте это право.</>}
+            items={gaItems}
+            id={(x) => x.property_id}
+            value={gaValue}
+            onPick={setGaPick}
+            render={(x) => <Ga4Row p={x} />}
+            saved={savedGa}
+            onClear={() => void clearSaved("ga4")}
+            clearing={clearing === "ga4"}
+          />
+          {(data.search_console.status === "error" || data.analytics.status === "error") && (
+            <div className="row">
+              <button className="btn" onClick={retry}>
+                Повторить поиск
+              </button>
+            </div>
+          )}
+          <p className="hint">Сайт Search Console и ресурс GA4 выбираются отдельно: можно выбрать один из двух или ничего. Выбор можно снять здесь в любой момент.</p>
+        </>
+      )}
+
+      {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
+      <div className="row">
+        <button className="btn primary" disabled={busy} onClick={() => void saveAndNext()}>
+          {busy ? "Сохраняем…" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
+        </button>
+        <button className="btn ghost" disabled={busy} onClick={onSkip ?? onNext}>
+          Пропустить, подключу позже
+        </button>
+        <button className="btn ghost" disabled={busy} onClick={onBack}>
+          {guided ? "Назад" : "К подключениям"}
+        </button>
+      </div>
+    </section>
+  );
+}

@@ -1,4 +1,4 @@
-"""Результаты по вышедшей статье (Issue #453, решение 123): сборщик Search Console по страницам, состояние в поиске
+"""Результаты по вышедшей статье (Issue #453, решение 126): сборщик Search Console по страницам, состояние в поиске
 Яндекса и ответ GET /api/published/results. Google и Яндекс не вызываются: gateway и API подменены."""
 from datetime import UTC, date, datetime, timedelta
 

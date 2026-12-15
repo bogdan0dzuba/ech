@@ -207,6 +207,16 @@ describe("второй фактор добровольный (решение 93)
     expect(await screen.findByText(/Не подключено. Вход без кода/)).toBeTruthy();
   });
 
+  it("отключение, когда приложение уже снято в другой сессии: понятный текст", async () => {
+    const enrolledState = state({ enrolled: true, session_verified: true, recovery_left: 10, fresh_until: FUTURE() });
+    const totpDisable = vi.fn().mockRejectedValue(new ApiRequestError("totp_not_enrolled", 409));
+    openAdmin({ me: vi.fn().mockResolvedValue(me("ok")), totpState: vi.fn().mockResolvedValue(enrolledState), totpDisable }, "/admin/security");
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить" }));
+    await userEvent.type(screen.getByLabelText("Код из приложения или код восстановления"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Отключить приложение" }));
+    expect(await screen.findByText("Приложение уже отключено.")).toBeTruthy();
+  });
+
   it("плашка подтверждения у админа без приложения: новый вход вместо поля кода", async () => {
     const totpVerify = vi.fn();
     render(

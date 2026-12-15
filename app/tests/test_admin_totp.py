@@ -619,3 +619,12 @@ def test_disable_then_enable_again_asks_code_elsewhere(owner, gw, db, monkeypatc
     assert third.get("/api/admin/ai-keys").status_code == 200
     for c in (owner, second):
         assert c.get("/api/admin/ai-keys").json() == {"error": "totp_required"}
+
+
+def test_disable_rejects_replayed_code(owner, gw, db):
+    """Код, уже принятый в verify или confirm, повторно в disable не проходит (last_step): подсмотренный код не
+    снимает приложение (приемка «сломай» PR 424)."""
+    secret, _ = enroll(owner)  # шаг FROZEN_CLOCK занят подтверждением
+    r = owner.post("/api/account/totp/disable", json={"code": code_now(secret)}, headers=H)
+    assert r.json()["error"] == "bad_code"
+    assert db.scalar(select(UserTotp.confirmed_at)) is not None

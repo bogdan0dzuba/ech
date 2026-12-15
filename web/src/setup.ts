@@ -64,7 +64,7 @@ function googleSteps(me: Me): SetupStep[] {
   };
   return [
     make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`),
-    make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс ${site?.ga4_property_id ?? ""}`),
+    make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`),
   ];
 }
 

@@ -182,7 +182,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Показатели поиска и посещаемости из Google: числа Search Console и GA4 выводятся в «Здоровье сайта» после подключения Google и выбора сайта и ресурса; позиции и трафик мы не обещаем. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
+      about: "Показатели поиска и посещаемости из Google: числа Search Console и GA4 собираются раз в сутки и выводятся в «Здоровье сайта» после подключения Google и выбора сайта и ресурса; позиции и трафик мы не обещаем. Доступ только на чтение, по желанию. Это не вход в кабинет через Google.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,
@@ -224,24 +224,39 @@ function googleState(me: Me): { state: ConnState; note: string } {
   if (st === "error") return { state: "error", note: "Ошибка подключения Google: попробуйте подключить заново" };
   if (st !== "connected") return { state: "not_connected", note: me.google_available ? "Google не подключен" : "Подключение Google сейчас недоступно" };
   const site = me.site;
-  const chosen: string[] = [];
-  if (site?.gsc_site_url) chosen.push(`Search Console: сайт ${gscLabel(site.gsc_site_url).title}`);
-  if (site?.ga4_property_id) chosen.push(`GA4: ресурс №${site.ga4_property_id}`);
   // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
   const offers = googleAvailable(me);
   const partial = googlePartialText(g, googleOffers(me));
   const { gsc, ga4 } = googleGrants(g);
+  // Выбор считается, только если право не снято: после переподключения с меньшим набором прав прежний выбор остается в базе, но данные по нему не собираются.
+  const chosen: string[] = [];
+  const stale: string[] = [];
+  if (site?.gsc_site_url) {
+    const text = `Search Console: сайт ${gscLabel(site.gsc_site_url).title}`;
+    if (gsc === false) stale.push(`${text} выбран, но доступ не выдан`);
+    else chosen.push(text);
+  }
+  if (site?.ga4_property_id) {
+    const text = `GA4: ресурс №${site.ga4_property_id}`;
+    if (ga4 === false) stale.push(`${text} выбран, но доступ не выдан`);
+    else chosen.push(text);
+  }
   if (chosen.length > 0) {
-    // Право выдано и сервис предлагается, но выбрана только половина: подключено остается (второй сервис по желанию), но действие видно.
+    // Выбрана только половина, а право на вторую выдано (offers уже включает выданное, решение 103, п. 2): остается «Подключено», второй сервис по желанию, но действие видно.
+    // Призыв только владельцу и без имени кнопки: заметка видна и на главной, где кнопок карточки нет.
+    const owner = me.membership_role === "owner";
+    const hint = (what: string) => (owner ? `${what}, выбрать можно в «Подключениях», шаг Google` : what);
     const missing: string[] = [];
-    if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push("GA4: ресурс не выбран, выберите его кнопкой «Изменить»");
-    if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: сайт не выбран, выберите его кнопкой «Изменить»");
-    return { state: "connected", note: [chosen.join("; "), ...missing, partial].filter(Boolean).join(". ") };
+    if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4 && ga4 === true) missing.push(hint("GA4: ресурс не выбран"));
+    if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push(hint("Search Console: сайт не выбран"));
+    return { state: "connected", note: [chosen.join("; "), ...missing, ...stale, partial].filter(Boolean).join(". ") };
   }
   // Выбирать осталось только то, что сервер предлагает: «ресурс GA4» при Search Console без GA4 не зовем.
   const what = offers.gsc && offers.ga4 ? "сайт и ресурс" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
-  return { state: "in_progress", note: `Google подключен, осталось выбрать ${what}${partial ? `. ${partial}` : ""}` };
+  // Есть выбор без права: просить «выбрать» нечего, нужен повторный вход с нужным правом.
+  if (stale.length > 0) return { state: "in_progress", note: ["Google подключен", ...stale, "Подключите Google заново и отметьте это право"].join(". ") };
+  return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, ...stale, partial].filter(Boolean).join(". ") };
 }
 
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined): { state: ConnState; note: string } {

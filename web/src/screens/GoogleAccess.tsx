@@ -534,6 +534,7 @@ export function GoogleStep({
             onPick={setGaPick}
             render={(x) => <Ga4Row p={x} />}
             saved={savedGa}
+            savedLabel={(v) => `№${v}`}
             onClear={() => void clearSaved("ga4")}
             clearing={clearing === "ga4"}
           />

@@ -328,7 +328,7 @@ describe("шаг мастера «Google»", () => {
     });
     await screen.findByText(/Доступ к GA4 вы не выдали/);
     expect(screen.getByText(/Выдан доступ только к Search Console/)).toBeTruthy();
-    expect(screen.getByText("999")).toBeTruthy();
+    expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("radio", { name: /^ventprom\.example/ }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
@@ -355,7 +355,7 @@ describe("шаг мастера «Google»", () => {
     const me = withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"], site: { ...site, ga4_property_id: "999" } });
     const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_offered", items: [] } })) });
     await screen.findByText(/Пока подключаем только Search Console/);
-    expect(screen.getByText("999")).toBeTruthy();
+    expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Снять выбор" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ ga4_property_id: null }));
   });

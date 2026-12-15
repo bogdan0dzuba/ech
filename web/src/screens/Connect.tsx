@@ -17,7 +17,7 @@ import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
-import { google, googleVisible, gscLabel } from "../google";
+import { google, googleGrants, googleVisible, gscLabel } from "../google";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 
@@ -187,10 +187,14 @@ function GoogleLines({ me }: { me: Me }) {
   const g = google(me);
   const on = g?.status === "connected" || g?.status === "action_required" || g?.status === "error";
   const site = me.site;
+  // Выбор сервиса, право на который снято, не считаем подключенным (как в карточке «Подключений»).
+  const { gsc, ga4 } = googleGrants(g);
+  const gscNote = site?.gsc_site_url && gsc === false ? `сайт ${gscLabel(site.gsc_site_url).title} выбран, но доступ не выдан` : site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : "сайт не выбран";
+  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "ресурс не выбран";
   return (
     <>
-      <li>Search Console: {on && site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : on ? "сайт не выбран" : "не подключен"}</li>
-      <li>GA4: {on && site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : on ? "ресурс не выбран" : "не подключен"}</li>
+      <li>Search Console: {on ? gscNote : "не подключен"}</li>
+      <li>GA4: {on ? ga4Note : "не подключен"}</li>
     </>
   );
 }
@@ -253,7 +257,8 @@ function ConnectWizard() {
   if (me.site) done.add("site");
   if (me.site?.metrika_counter_id) done.add("metrika");
   if (me.site?.webmaster_host_id) done.add("webmaster");
-  if (me.site?.gsc_site_url || me.site?.ga4_property_id) done.add("google");
+  const grants = googleGrants(google(me));
+  if ((me.site?.gsc_site_url && grants.gsc !== false) || (me.site?.ga4_property_id && grants.ga4 !== false)) done.add("google");
 
   async function save(next: { url?: string; engine?: Engine; counter?: string | null; host?: string | null }, to: StepId) {
     setBusy(true);

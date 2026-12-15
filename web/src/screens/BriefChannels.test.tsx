@@ -6,7 +6,7 @@ import Brief from "./Brief";
 
 const pub: BriefPublic = {
   text: "# Облачный бриф\n", sha: "abc123def456", full_sha: "a".repeat(64), findings: [], missing: [], ready: true, approved: false,
-  approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2,
+  approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2, path: null,
 };
 
 function open(saved: string, saveBrief = vi.fn().mockImplementation(async (p) => ({ data: p, updated_at: "2026-12-15T10:00:00Z" }))) {

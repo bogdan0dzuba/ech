@@ -1380,6 +1380,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       return Array.from({ length: 10 }, (_, i) => `demo${i}-codes`);
     },
+    async totpDisable(code: string): Promise<void> {
+      await delay(80);
+      if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
+    },
     async cancelAdminInvite(inviteId: string) {
       needFresh();
       await delay();

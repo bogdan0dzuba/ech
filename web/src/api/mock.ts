@@ -4,7 +4,8 @@
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
 // Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
 //   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
-//   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении).
+//   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
+//   gsc (сервер предлагает только Search Console, как при ECHO_GOOGLE_SCOPES=gsc: google_offered ["gsc"], GA4 в discover not_offered).
 // Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
 // Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
 // Ключи ИИ (админка) работают только в сценарии admin; остальные получают 403 admin_only.
@@ -59,6 +60,7 @@ import {
   type Connection,
   type DiscoverResponse,
   type Ga4Property,
+  type GoogleCapabilities,
   type GoogleDiscoverResponse,
   type GoogleSiteInput,
   type GscSite,
@@ -127,8 +129,8 @@ let wpAccess: WordPressAccess = WP_EMPTY;
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 /** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
-type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed";
-const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed"];
+type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
 
 interface State {
   signedIn: boolean;
@@ -161,6 +163,12 @@ interface State {
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
+  /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  extraProjects: { id: string; name: string; site_url: string | null }[];
+  /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
+  currentProject: string;
+  /** Переименованный первый проект. */
+  projectNames?: { c1?: string };
 }
 /** Строка сайта в демо: автоматика (auto) или ручная публикация (manual); textShown закрывает возврат автоматике. */
 interface MockManual { mode: "auto" | "manual"; published: boolean; url: string | null; at: string | null; textShown: boolean }
@@ -669,6 +677,8 @@ function initial(scenario: MockScenario): State {
     notifyBot: { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW },
     notifyChats: notifyChatsInitial(scenario),
     notifyPending: null,
+    extraProjects: [],
+    currentProject: "c1",
   };
 }
 
@@ -693,12 +703,20 @@ function discoverFor(s: MockScenario): DiscoverResponse {
   };
 }
 
+/** Возможности по выданным правам (как /api/me на сервере): ступень 2 пока всегда false. */
+function googleCapabilities(g: Connection | null): GoogleCapabilities {
+  const live = g !== null && (g.status === "connected" || g.status === "action_required");
+  return { gsc_read: live && g.scopes.includes(GSC_SCOPE), ga4_read: live && g.scopes.includes(GA4_SCOPE), gsc_write: false, site_verify: false, ga4_edit: false };
+}
+
 const googleHost = (u: string) => u.replace(/^sc-domain:/, "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#:].*$/, "").toLowerCase();
 
 /** Демо-ответ Google на сайте клиента: свойство домена, адрес-префикс, неподтвержденный сайт; ресурсы GA4 с потоками и без. */
 function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): GoogleDiscoverResponse {
   const wanted = site ? googleHost(site.url) : "";
   const has = (scope: string) => g.scopes.includes(scope);
+  // Сервер предлагает только Search Console: GA4 без выданного права отвечает not_offered (не not_granted и не ошибка), как при ECHO_GOOGLE_SCOPES=gsc.
+  const ga4Off: GoogleDiscoverResponse["analytics"] = { status: "not_offered", items: [] };
   if (mode === "empty") {
     return { search_console: has(GSC_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] }, analytics: has(GA4_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] } };
   }
@@ -720,7 +738,10 @@ function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): 
   const search_console: GoogleDiscoverResponse["search_console"] = !has(GSC_SCOPE)
     ? { status: "not_granted", items: [] }
     : { status: "ok", items: [sc("sc-domain:ventprom.example", true), sc("https://old-ventprom.example/", true), sc("https://unverified.example/", false)] };
-  const analytics: GoogleDiscoverResponse["analytics"] = !has(GA4_SCOPE)
+  // как сервер (_search/_skipped): not_offered только без права на GA4; выданное раньше читается и при настройке `gsc`
+  const analytics: GoogleDiscoverResponse["analytics"] = mode === "gsc" && !has(GA4_SCOPE)
+    ? ga4Off
+    : !has(GA4_SCOPE)
     ? { status: "not_granted", items: [] }
     : mode === "failing"
       ? { status: "error", error: "unavailable", items: [] }
@@ -818,6 +839,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.notifyBot ??= { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW };
   state.notifyChats ??= notifyChatsInitial(state.scenario);
   state.notifyPending ??= null;
+  state.extraProjects ??= [];
+  state.currentProject ??= "c1";
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
   state.google ??= null;
@@ -1060,19 +1083,73 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
+      const main = { id: "c1", name: state.projectNames?.c1 ?? "ВентПром", site_url: state.site?.url ?? null };
+      const all = [main, ...state.extraProjects];
+      const now = all.find((p) => p.id === state.currentProject) ?? main;
+      const role = state.scenario === "member" ? "member" : "owner";
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
-        client: { id: "c1", name: "ВентПром", slug: "ventprom" },
+        client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id },
+        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
         google_available: state.googleMode !== "off",
-        site: state.site,
+        google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
+        google_capabilities: googleCapabilities(state.google),
+        site: now.id === "c1" ? state.site : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
         admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
       };
+    },
+    async listProjects() {
+      need();
+      await delay(80);
+      const me = (await this.me()) as Me;
+      return { projects: me.projects ?? [], current: me.client.id, limit: 10 };
+    },
+    async createProject(input) {
+      need();
+      await delay(120);
+      const name = input.name.trim();
+      if (!name || name.length > 200) throw new ApiRequestError("bad_name", 422);
+      if (state.extraProjects.length >= 9) throw new ApiRequestError("project_limit", 409);
+      const site_url = input.site_url?.trim() ? "https://" + input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase() : null;
+      const taken = [state.site?.url, ...state.extraProjects.map((p) => p.site_url)];
+      if (site_url && taken.includes(site_url)) throw new ApiRequestError("project_exists", 409);
+      const project = { id: `p${state.extraProjects.length + 2}`, name, site_url };
+      state.extraProjects.push(project);
+      state.currentProject = project.id;
+      save();
+      return { id: project.id, name, slug: project.id, role: "owner" as const, site_url, current: true };
+    },
+    async selectProject(id) {
+      need();
+      await delay(60);
+      const me = (await this.me()) as Me;
+      const found = (me.projects ?? []).find((p) => p.id === id);
+      if (!found) throw new ApiRequestError("project_not_found", 404);
+      state.currentProject = id;
+      save();
+      return { ...found, current: true };
+    },
+    async renameProject(id, name) {
+      need();
+      await delay(80);
+      const clean = name.trim();
+      if (!clean || clean.length > 200) throw new ApiRequestError("bad_name", 422);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (id === "c1") (state.projectNames ??= {}).c1 = clean;
+      else {
+        const p = state.extraProjects.find((x) => x.id === id);
+        if (!p) throw new ApiRequestError("project_not_found", 404);
+        p.name = clean;
+      }
+      save();
+      const me = (await this.me()) as Me;
+      return (me.projects ?? []).find((p) => p.id === id) as NonNullable<Me["projects"]>[number];
     },
     async logout() {
       await delay(80);
@@ -1237,7 +1314,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       // Демо: Google «выдал» права сразу, возврат на кабинет с ?connected=google (или с отказом).
       if (state.googleMode === "denied") return `${location.origin}/?connect_error=denied&provider=google`;
-      const scopes = state.googleMode === "partial" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
+      const scopes = state.googleMode === "partial" || state.googleMode === "gsc" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
       state.google = { provider: "google", status: "connected", scopes, updated_at: NOW, reason: null, checked_at: null };
       save();
       return `${location.origin}/?connected=google`;

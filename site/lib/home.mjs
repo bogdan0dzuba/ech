@@ -295,6 +295,17 @@ ${featureSwitch('kontent', 'Возможности контента', CONTENT, {
 ${howBlock()}
 </div></section>
 
+<section id="google" class="sec"><div class="wrap narrow">
+<header class="sec-head"><p class="eyebrow">Подключение Google</p><h2>Search Console и Google Analytics: только чтение</h2><p class="muted">Подключение необязательно: работа начинается и без него. Яндекс Вебмастер и Метрика подключаются так же, по желанию.</p></header>
+<ul class="check">
+<li><b>Что подключаем.</b> Google Search Console (показы, клики и позиции вашего сайта в Google) и Google Analytics 4 (сеансы и пользователи). Можно выдать доступ к одному сервису из двух.</li>
+<li><b>Какой доступ.</b> Только на чтение (webmasters.readonly и analytics.readonly). Менять настройки сайта и аналитики, добавлять пользователей и удалять данные мы не можем. Вход в кабинет через Google мы не делаем, имя, почту и профиль Google не запрашиваем.</li>
+<li><b>Зачем нужны данные.</b> Чтобы показывать в вашем кабинете и отчете, какие сайт и ресурс подключены и как вы выглядите в поиске Google, с источником и датой у каждого числа. Больше ни для чего данные Google мы не используем.</li>
+<li><b>Как отключить.</b> В кабинете, «Настройки», кнопка «Отключить Google»: мы стираем токены и отзываем доступ у Google. Отозвать доступ можно и самому на <a href="https://myaccount.google.com/permissions" rel="noopener">myaccount.google.com/permissions</a>.</li>
+</ul>
+<p class="small faint">Использование и передача информации, полученной от Google API, соответствует <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Политике в отношении пользовательских данных в сервисах Google API</a>, включая требования Limited Use. Подробнее: <a href="/politika-konfidencialnosti/">политика конфиденциальности</a>.</p>
+</div></section>
+
 <section id="dlya-kogo" class="sec sec-alt"><div class="wrap">
 <div class="sec-intro sec-intro-row"><h2>Кто пользуется Echo AI</h2></div>
 ${rolesBlock()}

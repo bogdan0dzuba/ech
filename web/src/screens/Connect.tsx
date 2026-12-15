@@ -559,7 +559,7 @@ function ConnectWizard() {
             key={hostOf(me.site.url)}
             discover={googleDiscover}
             guided={guided}
-            onNext={() => advance("access")}
+            onNext={(saved) => advance("access", saved ? "Сохранено" : "Ничего не изменилось")}
             onSkip={() => skip("google", "access")}
             onBack={() => (guided ? go("webmaster") : leave())}
           />

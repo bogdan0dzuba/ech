@@ -34,10 +34,27 @@ const WP_REASONS: Record<string, string> = {
   site_changed: "Адрес сайта в кабинете изменился, старый доступ удален. Подключите заново.",
   client: "Доступ отключен вами.",
   no_site: "Сначала укажите адрес сайта на шаге «Сайт».",
+  project_exists: "Этот сайт уже добавлен в вашем аккаунте под другим названием.",
   not_connected: "Доступ к WordPress не подключен.",
   rate_limited: "Проверять можно не чаще раза в 10 секунд. Повторите чуть позже.",
   busy: "Сейчас идет много проверок. Повторите через 10 секунд.",
 };
+
+/** Проекты (решение 107): свои коды сервера, остальное как в errorText. */
+const PROJECT_ERRORS: Record<string, string> = {
+  project_limit: "Достигнут предел сайтов в одном аккаунте (10 сайтов, где вы владелец).",
+  project_exists: "Этот сайт у вас уже добавлен.",
+  bad_name: "Название сайта: от 1 до 200 знаков без служебных символов.",
+  bad_url: "Адрес сайта не подходит: нужен домен, например example.ru (без IP-адреса и внутренних имен).",
+  project_not_found: "Этот сайт вам недоступен. Выберите другой.",
+  owner_only: "Название сайта меняет только его владелец.",
+  support_forbidden: "В режиме поддержки сайты не переключаются.",
+};
+
+export function projectErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(PROJECT_ERRORS, e.code)) return PROJECT_ERRORS[e.code];
+  return errorText(e);
+}
 
 /** Текст причины (поле reason) доступа к WordPress. Незнакомый код показываем как есть, без догадок. */
 export function wordpressReasonText(code: string | null): string | null {

@@ -11,6 +11,7 @@ BLOCK=$(sed -n '/^  set-public)$/,/^    if \[\[ "\$name" == ECHO_SIGNUP_ALLOWLIS
 grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$ETC/api-public.env"' <<< "$BLOCK" || fail "ветка set-public изменилась: проверьте подмену install"
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
 grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
+grep -q 'ECHO_ADMIN_INVITE_MAIL' <<< "$STATUS" || fail "в status нет ECHO_ADMIN_INVITE_MAIL"
 # shellcheck disable=SC2034  # ETC читают выполняемые через eval ветки
 ETC=$T/etc; mkdir "$ETC"
 log() { echo "log: $*" >> "$T/log"; }
@@ -79,4 +80,27 @@ grep -qxF 'ECHO_GOOGLE_SCOPES: задан' <<< "$out" || fail "status: недо�
 grep -qxF 'прочих строк: 1' <<< "$out" || fail "status: счетчик прочих строк: $out"
 printf 'ECHO_EMAIL_LOGIN=off\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_GOOGLE_SCOPES: не задан' <<< "$out" || fail "status без строки: $out"
+# 6. ECHO_ADMIN_INVITE_MAIL (Issue 469): только on и off, остальные строки файла не меняются, status показывает значение
+rm -f "$F"; : > "$T/log"
+setpub ECHO_ADMIN_INVITE_MAIL on >/dev/null || fail "on отвергнуто"
+[[ "$(cat "$F")" == "ECHO_ADMIN_INVITE_MAIL=on" ]] || fail "файл после on: $(cat "$F")"
+grep -qxF 'log: set-public: ECHO_ADMIN_INVITE_MAIL=on' "$T/log" || fail "нет строки журнала для on: $(cat "$T/log")"
+printf 'ECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=fake-a\nECHO_ADMIN_INVITE_MAIL=on\nECHO_GOOGLE_SCOPES=gsc\n' > "$F"
+setpub ECHO_ADMIN_INVITE_MAIL off >/dev/null || fail "off отвергнуто"
+[[ "$(cat "$F")" == $'ECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=fake-a\nECHO_GOOGLE_SCOPES=gsc\nECHO_ADMIN_INVITE_MAIL=off' ]] || fail "замена задела другие строки или дублирует: $(cat "$F")"
+before=$(cat "$F")
+for bad in '' ON On true 1 yes 'on ' ' on' 'on,off' 'enabled' 'off;on'; do
+  if out=$(setpub ECHO_ADMIN_INVITE_MAIL "$bad"); then fail "принято значение «$bad»: $out"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа для «$bad»"
+done
+setpub ECHO_SIGNUP closed >/dev/null || fail "ECHO_SIGNUP closed отвергнуто"
+grep -qxF 'ECHO_ADMIN_INVITE_MAIL=off' "$F" || fail "запись ECHO_SIGNUP затронула ECHO_ADMIN_INVITE_MAIL"
+printf 'ECHO_ADMIN_INVITE_MAIL=on\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_ADMIN_INVITE_MAIL: on' <<< "$out" || fail "status: on не показан: $out"
+grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_ADMIN_INVITE_MAIL посчитан как прочая строка: $out"
+printf 'ECHO_ADMIN_INVITE_MAIL=fakevalue98\n' > "$F"; out=$(status)
+grep -q fakevalue98 <<< "$out" && fail "status напечатал недопустимое значение"
+grep -qxF 'ECHO_ADMIN_INVITE_MAIL: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
+printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out" || fail "status без строки: $out"
 echo "echo-ctl set-public: все проверки прошли"

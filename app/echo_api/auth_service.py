@@ -129,7 +129,12 @@ def _slug_free(db: Session, slug: str) -> bool:
 
 
 def _adopt_owner_client(db: Session, user: AppUser):
-    """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз)."""
+    """Владелец вошел до того, как задан логин владельца: его пустой клиент становится «Echo AI» (один раз).
+
+    Только у человека с единственным проектом: при нескольких (решение 107) пустой проект это осознанно созданный
+    «Новый проект», и переименовывать его в Echo AI нельзя."""
+    if len(db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()) != 1:
+        return
     found = db.execute(
         select(Client)
         .join(Membership, Membership.client_id == Client.id)
@@ -495,7 +500,7 @@ def client_for_user(db: Session, user: AppUser, requested=None):
         select(Client, Membership.role)
         .join(Membership, Membership.client_id == Client.id)
         .where(Membership.user_id == user.id)
-        .order_by(Client.created_at)
+        .order_by(Client.created_at, Client.id)
     ).all()
     for client, role in rows:
         if requested is None or str(client.id) == str(requested):

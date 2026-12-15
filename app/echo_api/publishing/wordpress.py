@@ -92,6 +92,37 @@ class AccessReport:
     excessive_caps: tuple = ()
 
 
+EDIT_FIELDS = ("title", "excerpt")
+_MARKER_RE = re.compile(r"<!-- ref:[0-9a-f]{24} -->")
+
+
+@dataclass(frozen=True)
+class PostState:
+    """Что адаптер прочитал о записи (Issue #365). Текста статьи здесь нет: только хеш, чтобы заметить его изменение."""
+    post_id: int
+    status: str
+    type: str
+    link: str
+    slug: str
+    modified: str          # modified_gmt записи: меняется при любой правке
+    title: str             # сырое значение (context=edit)
+    excerpt: str
+    content_sha256: str
+    has_marker: bool       # в теле есть наш HTML-комментарий <!-- ref:<токен> -->: запись создана публикатором Echo AI
+    categories: tuple
+    author: int
+
+
+class EditError(RuntimeError):
+    """Чтение или правка записи не удались. code: blocked, resolve, tls, network (запрос не ушел), no_reply (запрос мог дойти),
+    auth, forbidden, not_found, rate_limited, server, unexpected. sent: запрос на запись мог дойти до сайта (исход неизвестен).
+    Текст без паролей, адресов и тел ответов сайта."""
+
+    def __init__(self, code, sent=False):
+        super().__init__(code)
+        self.code, self.sent = code, sent
+
+
 class _Blocked(Exception):
     """Адрес не прошел проверку (внутренний, схема, порт): запрос не отправлялся."""
 
@@ -383,6 +414,37 @@ class WordPressAdapter:
         return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
 
 
+    # --- чтение и правка записи, опубликованной нами (Issue #365, решение 103) --------------------------------------
+
+    def read_post(self, post_id, deadline=None):
+        """Один GET записи с правами автора (context=edit). Ничего не меняет. Бросает EditError."""
+        if not isinstance(post_id, int) or isinstance(post_id, bool) or post_id <= 0:
+            raise ValueError("post_id: положительное целое")
+        err = None
+        try:
+            status, _, raw = self._request("GET", "/posts/%d" % post_id, params={"context": "edit"}, deadline=deadline)
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e)
+        if err is not None:
+            raise err
+        return _post_state(_edit_json(status, raw, write=False))
+
+    def update_post(self, post_id, field, value, deadline=None):
+        """Записать одно поле (title или excerpt) в запись. Другие поля адаптер не отправляет никогда. Возвращает состояние
+        из ответа сайта (проверка после правки отдельным read_post). EditError.sent=True: запрос мог дойти до сайта."""
+        if not isinstance(post_id, int) or isinstance(post_id, bool) or post_id <= 0:
+            raise ValueError("post_id: положительное целое")
+        if field not in EDIT_FIELDS or not isinstance(value, str):
+            raise ValueError("поле правки: title или excerpt")
+        err = None
+        try:
+            status, _, raw = self._request("POST", "/posts/%d" % post_id, payload={field: value}, deadline=deadline)
+        except Exception as e:
+            err = _edit_net_error(e, write=True)
+        if err is not None:
+            raise err
+        return _post_state(_edit_json(status, raw, write=True), write=True)
+
     # --- пароль приложения: подтверждение и отзыв (решение 76) ---------------------------------------------------
 
     def introspect(self, deadline=None):
@@ -492,3 +554,58 @@ def _post_result(status, headers, raw):
         raise Rejected("площадка перенаправляет запрос: укажите точный адрес сайта (HTTP %d)" % status)
     code = _code(raw)
     raise Rejected("площадка отказала (HTTP %d%s)" % (status, ", " + code if code else ""))
+
+
+def _edit_net_error(e, write=False):
+    if isinstance(e, _Blocked):
+        return EditError("blocked")
+    if isinstance(e, _NoResolve):
+        return EditError("resolve")
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+        return EditError("tls" if _ssl_cause(e) else "network")  # соединения не было: запрос не ушел
+    return EditError("no_reply", sent=write)  # таймаут, обрыв после отправки
+
+
+def _edit_json(status, raw, write):
+    if status in (200, 201):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise EditError("unexpected", sent=write) from None
+        return data
+    if status == 401:
+        raise EditError("auth")
+    if status == 403:
+        raise EditError("forbidden")
+    if status == 404:
+        raise EditError("not_found")
+    if status == 429:
+        raise EditError("rate_limited")
+    if status >= 500 or status == 408 or status < 200:
+        raise EditError("server", sent=write)
+    raise EditError("unexpected", sent=write)
+
+
+def _raw(node):
+    value = node.get("raw") if isinstance(node, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _post_state(d, write=False):
+    """Разбор записи в context=edit. Любое отклонение формы это EditError: неполный ответ за состояние не принимаем."""
+    try:
+        title, excerpt, content = _raw(d.get("title")), _raw(d.get("excerpt")), _raw(d.get("content"))
+        cats = d.get("categories")
+        ok = (isinstance(d.get("id"), int) and not isinstance(d.get("id"), bool) and title is not None
+              and excerpt is not None and content is not None and isinstance(d.get("status"), str)
+              and isinstance(d.get("modified_gmt"), str) and isinstance(d.get("link"), str)
+              and isinstance(d.get("slug"), str) and isinstance(d.get("type"), str) and isinstance(d.get("author"), int)
+              and isinstance(cats, list) and all(isinstance(c, int) for c in cats))
+    except AttributeError:
+        ok = False
+    if not ok:
+        raise EditError("unexpected", sent=write)
+    return PostState(post_id=d["id"], status=d["status"], type=d["type"], link=d["link"], slug=d["slug"],
+                     modified=d["modified_gmt"][:40], title=title, excerpt=excerpt,
+                     content_sha256=hashlib.sha256(content.encode("utf-8", "replace")).hexdigest(),
+                     has_marker=bool(_MARKER_RE.search(content)), categories=tuple(sorted(cats)), author=d["author"])

@@ -23,11 +23,13 @@ from echo_api import (
     deletion_routes,
     email_routes,
     finance_routes,
+    manual_routes,
     mfa_routes,
     notify_routes,
     publisher_guard_routes,
     publishing_routes,
     site_health_routes,
+    site_plan_routes,
     support_routes,
     team_routes,
     webmaster_routes,
@@ -105,9 +107,11 @@ app.include_router(deletion_routes.router)  # заявка на удаление
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
+app.include_router(manual_routes.router)  # ручная публикация и вышедшие материалы (Issue #317)
 app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
+app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin

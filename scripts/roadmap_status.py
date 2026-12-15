@@ -45,6 +45,8 @@ GATES = ["first", "commercial", "full"]
 GATE_RU = {"first": "первый платный клиент", "commercial": "коммерческий запуск", "full": "полная концепция"}
 GATE_SHORT = {"first": "1", "commercial": "2", "full": "3"}
 KINDS = {"app", "ops", "ci", "owner"}
+# Сценарии выпуска: у пункта без поля scenario общая обязательная часть, иначе только своя ветка.
+SCENARIOS = {"manual": "ручной путь (публикация из кабинета)", "auto": "автоматический путь (WordPress и таймер публикатора)"}
 WORKFLOWS = [
     ("deploy.yml", "Выкат"),
     ("live-checks.yml", "Живые проверки без входа"),
@@ -84,6 +86,9 @@ def validate(data: dict) -> list[str]:
         ids.add(iid)
         if it.get("gate") not in GATES:
             errors.append(f"{iid}: gate должен быть одним из {GATES}")
+        sc = it.get("scenario")
+        if sc is not None and not (isinstance(sc, str) and sc in SCENARIOS):
+            errors.append(f"{iid}: scenario должен быть одним из {sorted(SCENARIOS)}")
         if it.get("kind") not in KINDS:
             errors.append(f"{iid}: kind должен быть одним из {sorted(KINDS)}")
         size = it.get("size")
@@ -108,10 +113,15 @@ def validate(data: dict) -> list[str]:
                 errors.append(f"{iid}: у ручной отметки нужно доказательство (evidence)")
             if man.get("level") == "verified" and it.get("kind") != "owner" and not HEX40.match(str(man.get("sha", ""))):
                 errors.append(f"{iid}: у отметки «проверено» нужен sha релиза или коммита main, на котором проверено (40 hex)")
+    by_id_all = {it.get("id"): it for it in items}
     for it in items:
         for d in it.get("depends", []):
             if d not in ids:
                 errors.append(f"{it['id']}: зависимость {d} не найдена")
+                continue
+            sd, si_ = by_id_all[d].get("scenario"), it.get("scenario")
+            if sd is not None and sd != si_:
+                errors.append(f"{it['id']}: зависимость {d} из сценария {sd} недопустима: общий пункт или другая ветка не могут зависеть от ветки сценария")
     # циклы зависимостей
     graph = {it["id"]: it.get("depends", []) for it in items}
     state: dict[str, int] = {}
@@ -305,34 +315,55 @@ def compute(data: dict, snap: dict) -> dict:
     def agent_days(sel: list[dict]) -> float:
         return round(sum(remaining(it, st[it["id"]]["level"]) for it in sel if it["kind"] != "owner"), 1)
 
-    memo: dict[str, tuple[float, list[str]]] = {}
+    def in_scn(it: dict, scn: str | None) -> bool:
+        # scn None: все пункты (общая сводка); иначе общая часть и своя ветка сценария
+        return scn is None or it.get("scenario") in (None, scn)
 
-    def path(iid: str) -> tuple[float, list[str]]:
-        if iid in memo:
-            return memo[iid]
+    memo: dict[tuple[str | None, str], tuple[float, list[str]]] = {}
+
+    def path(iid: str, scn: str | None = None) -> tuple[float, list[str]]:
+        key = (scn, iid)
+        if key in memo:
+            return memo[key]
         it = by_id[iid]
         lv = st[iid]["level"]
         if is_done(it, lv):
-            memo[iid] = (0.0, [])
-            return memo[iid]
+            memo[key] = (0.0, [])
+            return memo[key]
         own = 0.5 if it["kind"] == "owner" else remaining(it, lv)
         best: tuple[float, list[str]] = (0.0, [])
         for d in it.get("depends", []):
-            c = path(d)
+            if not in_scn(by_id[d], scn):
+                continue
+            c = path(d, scn)
             if c[0] > best[0]:
                 best = c
-        memo[iid] = (round(own + best[0], 2), best[1] + [iid])
-        return memo[iid]
+        memo[key] = (round(own + best[0], 2), best[1] + [iid])
+        return memo[key]
 
     milestones = {}
     for g in GATES:
         sel = [it for it in items if it["gate"] in gate_set(g)]
         crit = max((path(it["id"]) for it in sel), key=lambda x: x[0], default=(0.0, []))
+        scenarios = {}
+        for sc in SCENARIOS:
+            ssel = [it for it in sel if in_scn(it, sc)]
+            sc_crit = max((path(it["id"], sc) for it in ssel), key=lambda x: x[0], default=(0.0, []))
+            scenarios[sc] = {
+                "pct": pct(ssel),
+                "agent_days": agent_days(ssel),
+                "critical_days": sc_crit[0],
+                "critical": sc_crit[1],
+                "owner_open": [it["id"] for it in ssel if it["kind"] == "owner" and not is_done(it, st[it["id"]]["level"])],
+                "count": len(ssel),
+                "done": sum(1 for it in ssel if is_done(it, st[it["id"]]["level"])),
+            }
         milestones[g] = {
             "pct": pct(sel),
             "agent_days": agent_days(sel),
             "critical_days": crit[0],
             "critical": crit[1],
+            "scenarios": scenarios,
             "owner_open": [it["id"] for it in sel if it["kind"] == "owner" and not is_done(it, st[it["id"]]["level"])],
             "count": len(sel),
             "done": sum(1 for it in sel if is_done(it, st[it["id"]]["level"])),
@@ -429,14 +460,20 @@ def render(data: dict, snap: dict, res: dict) -> str:
         cells = " | ".join(str(b["counts"][lv] or "") for lv in LEVELS)
         out.append(f"| {b['id']} {b['title']} | **{b['pct']:.0f}%** | {fp} | {cells} | {b['agent_days']} |")
     out.append("")
-    crit = res["milestones"]["first"]["critical"]
     out.append("### Критический путь до первого платного клиента")
     out.append("")
-    if crit:
-        out.append(" -> ".join(f"{i} {clean(by_id[i]['title'], 60)} ({LEVEL_RU[st[i]['level']]})" for i in crit))
-    else:
-        out.append("Нет незавершенных пунктов.")
+    out.append("Считается отдельно для каждого сценария выпуска: общая обязательная часть плюс своя ветка. Общий пункт карты считается и там, и там.")
     out.append("")
+    for sc, label in SCENARIOS.items():
+        m = res["milestones"]["first"]["scenarios"][sc]
+        crit = m["critical"]
+        out.append(f"**{label[0].upper()}{label[1:]}**: {m['pct']:.0f}%, осталось {m['critical_days']} дн. по цепочке, пунктов {m['done']} из {m['count']}")
+        out.append("")
+        if crit:
+            out.append(" -> ".join(f"{i} {clean(by_id[i]['title'], 60)} ({LEVEL_RU[st[i]['level']]})" for i in crit))
+        else:
+            out.append("Нет незавершенных пунктов.")
+        out.append("")
     out.append("### Можно начинать сейчас (зависимости выполнены, параллельно)")
     out.append("")
     for iid in res["startable"]:

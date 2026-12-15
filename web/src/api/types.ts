@@ -1530,6 +1530,11 @@ export interface Api {
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
   saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess>;
+  /**
+   * POST /api/connections/wordpress/authorize (только владелец): сервер находит на сайте страницу «Разрешить» WordPress
+   * и отдает ее адрес; кабинет переводит туда браузер. Ошибка no_authorize: на сайте этот способ выключен, остается ручной ввод.
+   */
+  authorizeWordPress(input?: { path?: string }): Promise<{ authorize_url: string }>;
   /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
   checkWordPressAccess(): Promise<WordPressAccess>;
   /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */

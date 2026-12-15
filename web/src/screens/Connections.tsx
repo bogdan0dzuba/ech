@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
-import { firstOpenService, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, summary, useSkipped } from "../connections";
+import { type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped } from "../connections";
 import { errorText } from "../errors";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
-import { Badge, Banner, PageHead, toast } from "../ui/kit";
+import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 
@@ -63,13 +63,55 @@ function primaryLabel(v: ServiceView): string {
   }
 }
 
-/** Куда вернуть фокус после действия: кнопка карточки по `data-act` или заголовок карточки. */
-type FocusReq = { id: ServiceId | "yandex"; act: "skip" | "unskip" | "disconnect" | "confirm" | "heading" };
+/** Куда вернуть фокус после действия: кнопка «⋯», кнопка подтверждения или заголовок строки. */
+type FocusReq = { id: ServiceId | "yandex"; act: "more" | "confirm" | "heading" };
+
+/** Строка списка: сервис из serviceViews или доступ к Яндексу, который строится из me.connections. */
+interface RowModel {
+  id: ServiceId | "yandex";
+  title: string;
+  about: string;
+  state: ConnState;
+  note: string;
+  badge: { label: string; tone?: Tone };
+  v?: ServiceView;
+}
+
+const CHECK = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5 12l5 5L20 7" />
+  </svg>
+);
+const BANG = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 6v8M12 18h.01" />
+  </svg>
+);
+const DOTS = (
+  <svg className="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <circle cx="5" cy="12" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <circle cx="19" cy="12" r="1.6" />
+  </svg>
+);
+
+/** Состояние строки «Доступ к Яндексу» по ответу сервера: те же слова, что у Метрики и Вебмастера. */
+function yandexState(status: string | undefined): { state: ConnState; note: string } {
+  if (status === "connected") return { state: "connected", note: "Яндекс ID подключен" };
+  if (status === "action_required") return { state: "action_required", note: "Доступ к Яндексу перестал работать: подключите Яндекс заново" };
+  if (status === "revoked") return { state: "action_required", note: "Доступ к Яндексу отозван: подключите Яндекс заново" };
+  if (status === "error") return { state: "error", note: "Ошибка подключения Яндекса: попробуйте подключить заново" };
+  return { state: "not_connected", note: "Яндекс ID не подключен" };
+}
+
+const YANDEX_ABOUT = "Один доступ на Метрику и Вебмастер, только чтение. Отозвать можно в «Настройках».";
 
 /**
- * Экран «Подключения» (Issue #437, решение 101): все сервисы на одном экране, подключать можно в любом порядке,
- * любой сервис можно пропустить и вернуться к нему позже. Пошаговый мастер остается помощником по кнопке «Пройти по шагам».
- * Состояние каждой карточки берется из ответов сервера; пометка «пропущено» только выбор клиента в этом браузере.
+ * Экран «Подключения» (Issue #437, решение 101): список шагов и есть мастер. Одна строка на сервис, текущий шаг раскрыт
+ * (первый с проблемой, иначе первый не подключенный и не пропущенный) и несет единственную синюю кнопку; остальные строки
+ * компактные, действие у них ссылкой, вторичное («Пропустить», «Отключить») в меню «⋯». Любую строку можно открыть напрямую,
+ * сервис можно пропустить и вернуться позже. Кнопка раскрытого шага ведет в помощник по шагам (guided=1), который продолжает со следующего.
+ * Состояние каждой строки берется из ответов сервера; пометка «пропущено» только выбор клиента в этом браузере.
  */
 export function Connections() {
   const api = useApi();
@@ -82,11 +124,9 @@ export function Connections() {
   const [confirming, setConfirming] = useState<ServiceId | null>(null);
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Форма адреса сайта раскрыта не больше чем в одной карточке: на пустом экране не четыре одинаковых поля.
-  const [siteFormFor, setSiteFormFor] = useState<ServiceId | null>(null);
   const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
 
-  // После действия нажатая кнопка исчезает или меняется: фокус ставим на парную кнопку или на заголовок карточки (WCAG 2.4.3).
+  // После действия нажатая кнопка исчезает или меняется: фокус ставим на парную кнопку или на заголовок строки (WCAG 2.4.3).
   useLayoutEffect(() => {
     if (!focusReq) return;
     const root = document.querySelector<HTMLElement>(`[data-service="${focusReq.id}"]`);
@@ -96,18 +136,37 @@ export function Connections() {
   }, [focusReq]);
 
   const views = serviceViews(me, skipped, { wordpress: me.site && isWp ? wordpress : undefined, blog: me.site && !isWp ? blog : undefined });
-  const sum = summary(views);
-  const first = firstOpenService(views);
-  const guideTo = `/connect?step=${first ?? (skipped.has("access") ? "done" : "access")}&guided=1`;
 
   const ya = yandex(me);
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const yaConnect = () => void beginConnect(api).catch((e) => setError(errorText(e)));
+  const yaBase = yandexState(ya?.status);
+  // Яндекс нужен только Метрике и Вебмастеру: если клиент отложил обе, отложен и доступ, иначе он навсегда остался бы текущим шагом.
+  const yaSkipped = yaBase.state === "not_connected" && ["metrika", "webmaster"].every((id) => views.find((v) => v.id === id)?.state === "skipped");
+  const yaRow: RowModel = yaSkipped
+    ? { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, state: "skipped", note: "Пропущено вместе с Метрикой и Вебмастером", badge: STATE_LABEL.skipped }
+    : { id: "yandex", title: "Доступ к Яндексу", about: YANDEX_ABOUT, ...yaBase, badge: yaStatus };
+  const rows: RowModel[] = views.map((v) => ({ id: v.id, title: v.title, about: v.about, state: v.state, note: v.note, badge: STATE_LABEL[v.state], v }));
+  rows.splice(1, 0, yaRow); // порядок шагов: сайт, доступ к Яндексу, Метрика, Вебмастер, ...
+
+  const isBad = (r: RowModel) => r.state === "action_required" || r.state === "error";
+  let cur = rows.findIndex(isBad);
+  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
+  // Метрика и Вебмастер с проблемой из-за доступа к Яндексу чинятся одним переподключением: в сводке это одно действие.
+  const viaYa = (r: RowModel) => isBad(yaRow) && (r.id === "metrika" || r.id === "webmaster");
+  const bad = rows.filter((r) => isBad(r) && !viaYa(r)).length;
+  const connected = rows.filter((r) => r.state === "connected").length;
+  const skippedN = rows.filter((r) => r.state === "skipped").length;
+  // «Нет данных» (кабинет не видит, выдан ли доступ) не подключено и не долг клиента: в сводке называем отдельно, не прячем.
+  const noDataN = rows.filter((r) => r.state === "no_data").length;
+  const tail = `${skippedN ? `, пропущено: ${skippedN}` : ""}${noDataN ? `, нет данных: ${noDataN}` : ""}`;
+  const allDone = connected + skippedN + noDataN === rows.length;
+  const title = bad ? `Нужно действие: ${bad}` : allDone ? `${noDataN ? "Шаги пройдены" : "Все подключено"}${tail}` : `Подключено ${connected} из ${rows.length}${tail}`;
 
   function mark(v: ServiceView, on: boolean) {
     if (!setSkipped(me.client.id, v.id, on)) toast("Браузер не дал запомнить пометку: после закрытия страницы она пропадет");
     else toast(on ? `Пропущено: ${v.title}. Вернуться можно в любой момент` : `Возвращено в список: ${v.title}`);
-    setFocusReq({ id: v.id, act: on ? "unskip" : "skip" });
+    setFocusReq({ id: v.id, act: "more" });
   }
 
   async function disconnect(id: "metrika" | "webmaster") {
@@ -135,155 +194,254 @@ export function Connections() {
 
   return (
     <>
-      <PageHead
-        title="Подключения"
-        sub={`Подключайте в любом порядке, пропускайте и возвращайтесь позже. Подключено: ${sum.connected} из ${sum.total}${sum.skipped ? `, пропущено: ${sum.skipped}` : ""}. Пароли в кабинет не вводятся, доступ к Яндексу только на чтение.`}
-      >
-        <Link className="btn" to={guideTo}>
-          Пройти по шагам
-        </Link>
-      </PageHead>
+      <PageHead title="Подключения" sub="Пройдите шаги по порядку или откройте любой. Шаг можно пропустить и вернуться позже. Пароли в кабинет не вводятся, доступ только на чтение." />
       {error && <Banner kind="crit">{error}</Banner>}
-      <div className="wizard">
-        <section className="card stack" aria-labelledby="c-yandex" data-service="yandex">
-          <div className="row-between">
-            <div style={{ flex: "1 1 240px", minWidth: 0 }}>
-              <h2 id="c-yandex" data-heading tabIndex={-1} style={{ fontSize: 18 }}>
-                Доступ к Яндексу
-              </h2>
-              <p className="small muted">Один доступ на Метрику и Вебмастер. Отозвать его можно в любой момент в «Настройках».</p>
+      <div className="cx-wrap">
+        <section className="card stack" aria-labelledby="c-summary">
+          <div className="cx-sum">
+            <h2 id="c-summary">{title}</h2>
+            <div className="progress" aria-hidden="true">
+              {rows.map((r, i) => (
+                <span key={r.id} className={r.state === "connected" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
+              ))}
             </div>
-            <Badge tone={yaStatus.tone}>{yaStatus.label}</Badge>
           </div>
-          {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-          {ya?.status !== "connected" && (
-            <div className="row">
-              <button className="btn primary" onClick={yaConnect}>
-                {ya && ya.status !== "not_connected" ? "Подключить заново" : "Подключить Яндекс"}
-              </button>
-            </div>
-          )}
+          <ol className="list cx-list">
+            {rows.map((r, i) => (
+              <ServiceRow
+                key={r.id}
+                row={r}
+                index={i}
+                open={i === cur}
+                needsHint={r.id === "yandex" && needsYandexHint(me)}
+                reconnect={Boolean(ya && ya.status !== "not_connected")}
+                confirming={r.v ? confirming === r.v.id : false}
+                busy={r.v ? busy === r.v.id : false}
+                onRetry={r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
+                onYandex={yaConnect}
+                onSiteSaved={() => setFocusReq({ id: "site", act: "heading" })}
+                onSkip={(on) => r.v && mark(r.v, on)}
+                onAskDisconnect={() => {
+                  if (!r.v) return;
+                  setConfirming(r.v.id);
+                  setFocusReq({ id: r.v.id, act: "confirm" });
+                }}
+                onCancel={() => {
+                  if (!r.v) return;
+                  setConfirming(null);
+                  setFocusReq({ id: r.v.id, act: "more" });
+                }}
+                onDisconnect={() => r.v && void disconnect(r.v.id as "metrika" | "webmaster")}
+              />
+            ))}
+          </ol>
         </section>
-
-        {views.map((v) => (
-          <ServiceCard
-            key={v.id}
-            v={v}
-            confirming={confirming === v.id}
-            busy={busy === v.id}
-            onRetry={v.id === "access" && wordpress.status === "failed" ? wordpress.retry : v.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
-            siteFormOpen={siteFormFor === v.id}
-            onOpenSiteForm={() => setSiteFormFor(v.id)}
-            onSiteSaved={() => {
-              setSiteFormFor(null);
-              setFocusReq({ id: "site", act: "heading" });
-            }}
-            onSkip={(on) => mark(v, on)}
-            onAskDisconnect={() => {
-              setConfirming(v.id);
-              setFocusReq({ id: v.id, act: "confirm" });
-            }}
-            onCancel={() => {
-              setConfirming(null);
-              setFocusReq({ id: v.id, act: "disconnect" });
-            }}
-            onDisconnect={() => void disconnect(v.id as "metrika" | "webmaster")}
-          />
-        ))}
       </div>
     </>
   );
 }
 
-function ServiceCard({
-  v,
+/** Куда ведет синяя кнопка раскрытого шага: помощник продолжит со следующего шага; блог живет в «Настройках». */
+function guidedTarget(id: ServiceId): string {
+  return id === "blog" ? TARGET.blog : `${TARGET[id].split("?")[0]}?step=${id}&guided=1`;
+}
+
+function ServiceRow({
+  row,
+  index,
+  open,
+  needsHint,
+  reconnect,
   confirming,
   busy,
   onRetry,
-  siteFormOpen,
-  onOpenSiteForm,
+  onYandex,
   onSiteSaved,
   onSkip,
   onAskDisconnect,
   onCancel,
   onDisconnect,
 }: {
-  v: ServiceView;
+  row: RowModel;
+  index: number;
+  open: boolean;
+  needsHint: boolean;
+  reconnect: boolean;
   confirming: boolean;
   busy: boolean;
   onRetry?: () => void;
-  siteFormOpen: boolean;
-  onOpenSiteForm: () => void;
+  onYandex: () => void;
   onSiteSaved: () => void;
   onSkip: (on: boolean) => void;
   onAskDisconnect: () => void;
   onCancel: () => void;
   onDisconnect: () => void;
 }) {
-  const label = STATE_LABEL[v.state];
-  const isSkipped = v.state === "skipped";
-  const canSkip = v.skippable && !isSkipped && (v.state === "not_connected" || v.state === "in_progress" || v.state === "no_data");
+  const { v, state } = row;
+  const isSkipped = state === "skipped";
+  const canSkip = Boolean(v?.skippable) && !isSkipped && (state === "not_connected" || state === "in_progress" || state === "no_data");
   // «Отключить» только у подключенного: при «нужно действие» главное дело это исправить подключение.
-  const canDisconnect = v.canDisconnect && v.state === "connected";
-  const heading = `c-${v.id}`;
-  return (
-    <section className="card stack" aria-labelledby={heading} data-service={v.id} data-state={v.state}>
-      <div className="row-between">
-        <div style={{ flex: "1 1 240px", minWidth: 0 }}>
-          <h2 id={heading} data-heading tabIndex={-1} style={{ fontSize: 18 }}>
-            {v.title}
-          </h2>
-          <p className="small muted">{v.about}</p>
+  const canDisconnect = Boolean(v?.canDisconnect) && state === "connected";
+  const hasMenu = canSkip || isSkipped || canDisconnect;
+  const heading = `c-${row.id}`;
+  const popId = useId();
+  const [menu, setMenu] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+
+  // Меню «⋯»: Escape и клик снаружи закрывают, Escape возвращает фокус на кнопку; стрелки ходят по пунктам.
+  useEffect(() => {
+    if (!menu) return;
+    pop.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    const onDown = (e: MouseEvent) => {
+      if (!pop.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenu(false);
+        btn.current?.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const items = [...(pop.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+        if (items.length === 0) return;
+        e.preventDefault();
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+      } else if (e.key === "Tab") setMenu(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+  const pick = (fn: () => void) => () => {
+    setMenu(false);
+    fn();
+  };
+
+  const icon =
+    state === "connected" ? (
+      <span className="cx-ico ok" aria-hidden="true">
+        {CHECK}
+      </span>
+    ) : state === "action_required" ? (
+      <span className="cx-ico warn" aria-hidden="true">
+        {BANG}
+      </span>
+    ) : state === "error" ? (
+      <span className="cx-ico crit" aria-hidden="true">
+        {BANG}
+      </span>
+    ) : (
+      <span className={`cx-ico${open ? " cur" : ""}`} aria-hidden="true">
+        {index + 1}
+      </span>
+    );
+
+  let action: React.ReactNode = null;
+  if (!open) {
+    if (row.id === "yandex") {
+      if (state !== "connected")
+        action = (
+          <button className="cx-link" onClick={onYandex}>
+            {reconnect ? "Подключить заново" : "Подключить"}
+          </button>
+        );
+    } else if (v) {
+      action = (
+        <Link className="cx-link" to={TARGET[v.id]}>
+          {primaryLabel(v)}
+        </Link>
+      );
+    }
+  }
+
+  let body: React.ReactNode = null;
+  if (open && row.id === "yandex") {
+    body = (
+      <>
+        {needsHint && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+        <div className="row">
+          <button className="btn primary" onClick={onYandex}>
+            {reconnect ? "Подключить заново" : "Подключить Яндекс"}
+          </button>
         </div>
-        <Badge tone={label.tone}>{label.label}</Badge>
-      </div>
-      {v.note && (
-        <p className="small" style={{ overflowWrap: "anywhere" }}>
-          {v.note}
-        </p>
-      )}
-      {v.needsSite && !isSkipped && siteFormOpen && <QuickSite autoFocus onSaved={onSiteSaved} />}
-      <div className="row">
-        {v.needsSite ? (
-          !siteFormOpen &&
-          !isSkipped && (
-            <button className="btn primary" onClick={onOpenSiteForm}>
-              Указать сайт здесь
-            </button>
-          )
-        ) : (
-          <Link className="btn primary" to={TARGET[v.id]}>
+      </>
+    );
+  } else if (open && v) {
+    body =
+      v.id === "site" && state === "not_connected" ? (
+        <QuickSite hint={false} onSaved={onSiteSaved} />
+      ) : (
+        <div className="row">
+          <Link className="btn primary" to={guidedTarget(v.id)}>
             {primaryLabel(v)}
           </Link>
-        )}
-        {v.needsSite && isSkipped && (
-          <Link className="btn" to={TARGET.site}>
-            Указать сайт
-          </Link>
-        )}
+          {canSkip && (
+            <button className="btn ghost" onClick={() => onSkip(true)}>
+              Пропустить
+            </button>
+          )}
+        </div>
+      );
+  }
+
+  return (
+    <li className={`cx-row${open ? " is-open" : ""}`} data-service={row.id} data-state={state}>
+      {icon}
+      <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
+        {row.title}
+      </h3>
+      {!open && row.note && (
+        <p className="cx-note" title={row.note}>
+          {row.note}
+        </p>
+      )}
+      <span className={`badge ${row.badge.tone ?? ""} st-${state}`}>{row.badge.label}</span>
+      <span className="cx-act">
+        {action}
         {onRetry && (
-          <button className="btn" onClick={onRetry}>
+          <button className="cx-link cx-retry" onClick={onRetry}>
             Повторить
           </button>
         )}
-        {canSkip && (
-          <button className="btn ghost" data-act="skip" onClick={() => onSkip(true)}>
-            Пропустить
-          </button>
+        {hasMenu && (
+          <span className="cx-menu">
+            <button ref={btn} className="btn ghost cx-more" data-act="more" aria-label={`Еще: ${row.title}`} aria-haspopup="menu" aria-expanded={menu} aria-controls={menu ? popId : undefined} onClick={() => setMenu((x) => !x)}>
+              {DOTS}
+            </button>
+            {menu && (
+              <div className="pop cx-pop" id={popId} role="menu" ref={pop}>
+                {canSkip && (
+                  <button className="it" role="menuitem" onClick={pick(() => onSkip(true))}>
+                    Пропустить
+                  </button>
+                )}
+                {isSkipped && (
+                  <button className="it" role="menuitem" onClick={pick(() => onSkip(false))}>
+                    Не пропускать
+                  </button>
+                )}
+                {canDisconnect && !confirming && (
+                  <button className="it" role="menuitem" onClick={pick(onAskDisconnect)}>
+                    Отключить
+                  </button>
+                )}
+              </div>
+            )}
+          </span>
         )}
-        {isSkipped && (
-          <button className="btn ghost" data-act="unskip" onClick={() => onSkip(false)}>
-            Не пропускать
-          </button>
-        )}
-        {canDisconnect && !confirming && (
-          <button className="btn ghost" data-act="disconnect" onClick={onAskDisconnect}>
-            Отключить
-          </button>
-        )}
-      </div>
-      {confirming && (
-        <div className="stack" role="group" aria-label={`Отключить: ${v.title}`}>
+      </span>
+      {open && (
+        <div className="cx-body">
+          <p className="now">{row.note}</p>
+          <p className="about">{row.about}</p>
+          {body}
+        </div>
+      )}
+      {confirming && v && (
+        <div className="cx-body stack" role="group" aria-label={`Отключить: ${v.title}`}>
           <p className="small">
             {v.id === "metrika" ? "Мы перестанем читать выбранный счетчик." : "Мы перестанем читать выбранный сайт в Вебмастере."} Доступ к Яндексу остается, его можно отозвать в «Настройках».
           </p>
@@ -297,6 +455,6 @@ function ServiceCard({
           </div>
         </div>
       )}
-    </section>
+    </li>
   );
 }

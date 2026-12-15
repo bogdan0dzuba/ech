@@ -56,7 +56,7 @@ def test_schema_check_is_not_an_assert():
 
 def test_every_field_classified_and_export_list_is_explicit():
     assert set(brief_svc.FIELD_CLASS) == set(brief_svc.FIELDS)
-    assert brief_svc.CLOUD_FIELDS == {k for k, _ in brief_svc.PUBLIC_SECTIONS}
+    assert brief_svc.CLOUD_FIELDS == {k for k, _ in brief_svc.PUBLIC_SECTIONS} | set(brief_svc.PUBLIC_SETTINGS)
     assert brief_svc.PII_FIELDS == {"contact_name", "contact_phone", "contact_email"}
     assert not brief_svc.CLOUD_FIELDS & brief_svc.PII_FIELDS
 
@@ -113,20 +113,21 @@ def test_export_writes_journal_with_schema_recipient_and_approver(web, db, gw, m
     assert r.status_code == 200 and r.json()["schema_version"] == brief_svc.EXPORT_SCHEMA_VERSION
     (row,) = db.scalars(select(BriefExport)).all()
     slug = db.scalar(text("SELECT slug FROM client WHERE id = :i"), {"i": cid})
-    assert row.client_ref == cid and str(row.client_id) == cid and row.sha == sha and row.schema_version == 1
+    assert row.client_ref == cid and str(row.client_id) == cid and row.sha == sha
+    assert row.schema_version == brief_svc.EXPORT_SCHEMA_VERSION
     assert row.fields == ["company", "services", "experience", "regions"]  # только непустые поля export, без значений
     assert row.recipient == "ech-content" and row.path == f"content/{slug}/brief-public.md"
     assert row.approved_by is not None and row.approved_by == row.exported_by and row.approved_at <= row.exported_at
     assert row.copy_deleted_at is None
     j = journal(admin, cid)
-    assert j["outstanding"] == 1 and j["schema_version"] == 1 and {x["id"] for x in j["recipients"]} == {"ech-content",
-                                                                                                         "ech"}
+    assert j["outstanding"] == 1 and j["schema_version"] == brief_svc.EXPORT_SCHEMA_VERSION
+    assert {x["id"] for x in j["recipients"]} == {"ech-content", "ech"}
     (item,) = j["items"]
     assert item["sha"] == sha[:12] and item["recipient"] == "ech-content" and item["fields"] == row.fields
     body = str(j)
     assert "Работаем" not in body and "Петр" not in body and "ivan" not in body  # ни текста брифа, ни логинов
     audit = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "brief.export")).one()
-    assert audit == {"sha": sha, "recipient": "ech-content", "schema": 1}
+    assert audit == {"sha": sha, "recipient": "ech-content", "schema": brief_svc.EXPORT_SCHEMA_VERSION}
 
 
 def test_recipient_is_required_and_from_list(web, db, gw, monkeypatch):

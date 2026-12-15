@@ -167,11 +167,15 @@ export const BRIEF_FIELDS = [
   "banned_words",
   "facts",
   "goal",
+  "channels",
   "contact_name",
   "contact_phone",
   "contact_email",
 ] as const;
 export type BriefField = (typeof BRIEF_FIELDS)[number];
+/** Каналы публикации помимо сайта (Issue #327, решение 103): те же коды, что в app/echo_api/brief.py (CHANNELS) и scripts/check_articles.py. Сайт есть всегда. */
+export const BRIEF_CHANNELS = ["tg", "max", "vk", "ok", "dzen"] as const;
+export type BriefChannel = (typeof BRIEF_CHANNELS)[number];
 export type BriefData = Partial<Record<BriefField, string>>;
 export interface Brief {
   data: BriefData;

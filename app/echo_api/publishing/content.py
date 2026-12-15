@@ -9,15 +9,16 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+from urllib.parse import urlsplit
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api.models import Article, ArticleVariant, AuditLog, Client, Publication, Site
 
 from . import restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
-from .marker import ARTICLE_URL_MARK, channel_key, render_variant, sha256_text
+from .marker import ARTICLE_URL_MARK, channel_key, host_belongs, render_variant, sha256_text
 
 LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -405,40 +406,198 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
     return bool(done)
 
 
-def manual_text(db: Session, client_id, publication_id, *, secret: bytes) -> str:
-    """Текст для кнопки «Скопировать текст» ручного канала: тот же, что ушел бы автоматически (раздел 14.6)."""
+class ManualError(ContentError):
+    """Ручная публикация отказала: code идет в ответ кабинета, текст ошибки только для журнала и тестов."""
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ManualMaterial:
+    """Что человек копирует и от чего зависит отметка «вышло»: для сайта это согласованный html статьи, для канала
+    вариант с подставленной ссылкой (раздел 14.6). sha256 пишется в published_sha256."""
+    publication_id: uuid.UUID
+    article_id: uuid.UUID
+    channel: str
+    title: str
+    meta_description: str
+    body: str
+    sha256: str
+
+
+MANUAL_ROW_CHANNELS = ("site",) + MANUAL_CHANNELS
+MAX_MANUAL_URL = 990
+
+
+def clean_manual_url(url) -> str:
+    """Адрес вышедшего материала: только https, имя хоста, без логина и пароля, без пробелов и управляющих знаков.
+    Ссылка потом показывается клиенту как гиперссылка, поэтому схема javascript: и подобное отсекаются здесь."""
+    if not isinstance(url, str) or not (4 <= len(url) <= MAX_MANUAL_URL) or re.search(r"[\s\x00-\x1f\x7f]", url):
+        raise ManualError("invalid_url", "нужен https-адрес поста")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        _ = parts.port  # неверный порт поднимает ValueError
+    except ValueError:
+        raise ManualError("invalid_url", "адрес не разобран") from None
+    if parts.scheme != "https" or not host or "." not in host or parts.username is not None \
+            or parts.password is not None:
+        raise ManualError("invalid_url", "нужен https-адрес поста без логина и пароля")
+    return url
+
+
+def client_paused(db: Session, client_id) -> bool:
+    client = db.get(Client, client_id, populate_existing=True)
+    return client is None or client.publishing_paused_at is not None
+
+
+def _manual_row(db: Session, client_id, publication_id):
     pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
-                                              Publication.mode == "manual"))
+                                              Publication.channel.in_(MANUAL_ROW_CHANNELS))
+                    .execution_options(populate_existing=True))
     if pub is None:
-        raise ContentError("нет ручной строки канала")
+        raise ManualError("not_found", "нет строки ручной публикации")
+    art = db.scalar(select(Article).where(Article.id == pub.article_id, Article.client_id == client_id)
+                    .execution_options(populate_existing=True))
+    if art is None:
+        raise ManualError("not_found", "нет статьи")
+    return pub, art
+
+
+def article_ready(art: Article) -> None:
+    """Те же условия статьи, что у публикатора (`_work_filter`): согласована именно эта версия, статью не сняли."""
+    if art.withdrawn_at is not None:
+        raise ManualError("withdrawn", "статья снята")
+    if art.status != "approved" or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256:
+        raise ManualError("not_approved", "статья не согласована")
+
+
+def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None) -> ManualMaterial:
+    """Текст для кнопки «Скопировать текст»: ровно тот, что ушел бы автоматически (раздел 14.6). Отказ при паузе клиента
+    проверяется здесь, в коде, а не только скрытием кнопки. Строка сайта показывает текст, только если ее взяли на ручную
+    публикацию (`take_manual`): иначе ее заберет публикатор и выйдет дубль."""
+    pub, art = _manual_row(db, client_id, publication_id)
+    if pub.mode != "manual":
+        raise ManualError("not_manual", "строка публикуется автоматически")
+    if client_paused(db, client_id):
+        raise ManualError("paused", "публикации клиента на паузе")
+    if pub.status != "pending":
+        raise ManualError("not_pending", "строка уже не ждет публикации")
+    article_ready(art)
+    if pub.channel == "site":
+        if sha256_text(art.html) != art.html_sha256:
+            raise ManualError("text_changed", "текст статьи изменен мимо импорта")
+        return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, art.html, art.html_sha256)
     var = db.get(ArticleVariant, pub.variant_id)
     site = db.scalar(select(Publication).where(Publication.article_id == pub.article_id, Publication.channel == "site"))
     site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
     if var is None or var.approved_sha256 is None or var.approved_sha256 != var.content_sha256:
-        raise ContentError("вариант не согласован")
+        raise ManualError("variant_not_approved", "вариант не согласован")
     if sha256_text(var.body) != var.body_sha256:
-        raise ContentError("текст варианта изменен мимо импорта")
+        raise ManualError("text_changed", "текст варианта изменен мимо импорта")
     if site is None or site.status != "published" or not site.url:
-        raise ContentError("статья на сайте еще не вышла")
-    return render_variant(var.body, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
-                          channel=pub.channel, secret=secret)
+        raise ManualError("site_not_published", "статья на сайте еще не вышла")
+    if secret is None:
+        raise ManualError("secret_missing", "у кабинета нет ECHO_MARKER_SECRET")
+    try:
+        body = render_variant(var.body, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
+                              channel=pub.channel, secret=secret)
+    except ValueError as e:  # VariantError: нет метки или адрес статьи не на сайте клиента
+        raise ManualError("variant_invalid", str(e)) from None
+    return ManualMaterial(pub.id, art.id, pub.channel, art.title, art.meta_description, body, sha256_text(body))
+
+
+def manual_text(db: Session, client_id, publication_id, *, secret: bytes | None = None) -> str:
+    return manual_material(db, client_id, publication_id, secret=secret).body
+
+
+def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime,
+                     secret: bytes | None) -> ManualMaterial:
+    """Выдача текста человеку с записью в журнал: после выдачи строку сайта нельзя вернуть автоматике (`release_manual`),
+    потому что текст мог уйти на сайт."""
+    if role not in ("client", "admin"):
+        raise ManualError("forbidden", "копирует человек")
+    lock_client(db, client_id)
+    material = manual_material(db, client_id, publication_id, secret=secret)
+    audit(db, client_id, "manual_text_shown", role=role, user_id=user_id, object_id=publication_id, now=now,
+          channel=material.channel)
+    return material
+
+
+def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime) -> bool:
+    """Строка сайта переходит на ручную публикацию: публикатор берет только `mode = 'auto'`, поэтому дубль невозможен.
+    Только пока пост не мог выйти: pending без признаков попытки в неизвестность и без проверки после восстановления."""
+    if role not in ("client", "admin"):
+        raise ManualError("forbidden", "решает человек")
+    lock_client(db, client_id)
+    pub, art = _manual_row(db, client_id, publication_id)
+    if pub.channel != "site":
+        raise ManualError("not_site", "каналы MAX, ВКонтакте, Одноклассники и Дзен ручные всегда")
+    if client_paused(db, client_id):
+        raise ManualError("paused", "публикации клиента на паузе")
+    if pub.mode == "manual":
+        return False
+    article_ready(art)
+    done = db.execute(
+        update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                  Publication.channel == "site", Publication.mode == "auto",
+                                  Publication.status == "pending", Publication.maybe_posted.is_(False),
+                                  Publication.restore_check.is_(False), Publication.reconcile_first.is_(False))
+        .values(mode="manual", last_reason="human:manual_taken", updated_at=now)
+    ).rowcount
+    if not done:
+        raise ManualError("not_takeable", "пост по этой строке мог выйти или идет попытка")
+    audit(db, client_id, "manual_taken", role=role, user_id=user_id, object_id=publication_id, now=now)
+    return True
+
+
+def release_manual(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime) -> bool:
+    """Вернуть строку сайта публикатору. Только пока текст не выдавался (нет записи manual_text_shown): иначе человек
+    мог уже вставить его на сайт, и автоматика выпустила бы второй экземпляр."""
+    if role not in ("client", "admin"):
+        raise ManualError("forbidden", "решает человек")
+    lock_client(db, client_id)
+    pub, _ = _manual_row(db, client_id, publication_id)
+    if pub.channel != "site":
+        raise ManualError("not_site", "каналы MAX, ВКонтакте, Одноклассники и Дзен ручные всегда")
+    shown = db.scalar(select(func.count()).select_from(AuditLog).where(
+        AuditLog.client_id == client_id, AuditLog.action == "manual_text_shown",
+        AuditLog.object_id == str(publication_id)))
+    if shown:
+        raise ManualError("text_shown", "текст уже выдавался: вернуть автоматике нельзя")
+    done = db.execute(
+        update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
+                                  Publication.channel == "site", Publication.mode == "manual",
+                                  Publication.status == "pending")
+        .values(mode="auto", last_reason="human:manual_released", updated_at=now)
+    ).rowcount
+    if done:
+        audit(db, client_id, "manual_released", role=role, user_id=user_id, object_id=publication_id, now=now)
+    return bool(done)
 
 
 def mark_manual_published(db: Session, client_id, publication_id, *, url: str, user_id, role: str, now: datetime,
-                          secret: bytes) -> bool:
-    """«Вышло» в ручном канале: человек сам опубликовал скопированный текст и вставил адрес поста."""
+                          secret: bytes | None = None) -> bool:
+    """«Вышло»: человек сам опубликовал скопированный текст и вставил адрес. Для сайта адрес на сайте клиента или его
+    поддомене, для канала на площадке. Пауза клиента и согласование проверяются здесь же, под блокировкой клиента."""
     if role not in ("client", "admin"):
-        raise ContentError("отмечает человек")
-    if not re.fullmatch(r"https://[^\s]{4,990}", url or ""):
-        raise ContentError("нужен https-адрес поста")
+        raise ManualError("forbidden", "отмечает человек")
+    url = clean_manual_url(url)
     lock_client(db, client_id)
-    text_ = manual_text(db, client_id, publication_id, secret=secret)
+    material = manual_material(db, client_id, publication_id, secret=secret)
+    if material.channel == "site":
+        site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
+        if not host_belongs(url, site_url):
+            raise ManualError("foreign_host", "адрес статьи не на сайте клиента")
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.mode == "manual", Publication.status == "pending")
-        .values(status="published", url=url, published_sha256=sha256_text(text_), published_at=now,
+        .values(status="published", url=url, published_sha256=material.sha256, published_at=now,
                 attempt_started_at=now, last_reason="human:manual", updated_at=now)
     ).rowcount
     if done:
-        audit(db, client_id, "manual_published", role=role, user_id=user_id, object_id=publication_id, now=now)
+        audit(db, client_id, "manual_published", role=role, user_id=user_id, object_id=publication_id, now=now,
+              channel=material.channel)
     return bool(done)

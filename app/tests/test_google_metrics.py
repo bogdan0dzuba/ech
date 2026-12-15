@@ -609,6 +609,8 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     ran = []
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: ran.append(1) or Counter(ok=2))
+    monkeypatch.setattr("echo_api.metrika_collect.run", lambda *a, **k: Counter())  # числа Яндекса (решение 118)
+    monkeypatch.setattr("echo_api.webmaster_collect.run", lambda *a, **k: Counter())
     assert token_health.main() == 0 and ran == [1]
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)

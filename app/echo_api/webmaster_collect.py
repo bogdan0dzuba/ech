@@ -1,6 +1,6 @@
 """Сборщик Яндекс Вебмастера клиентов (Issue #36, решение 117): `python -m echo_api.webmaster_collect [--client SLUG]
-[--force]`. Один прогон, расписания в коде нет: таймер включается отдельным решением (docs/CABINET.md, раздел «Сборщик
-Вебмастера»).
+[--force]`. Один прогон по команде; раз в сутки запускается из token_health.main (таймер echo-token-health, решение 118;
+работает, только если таймер включен: Issue #511). Описание: docs/CABINET.md, раздел «Сборщик Вебмастера».
 
 Что делает для клиента с активным подключением Яндекса, выбранным и подтвержденным сайтом Вебмастера:
 - indexing: статей опубликовано, из них в поиске, не в поиске дольше 14 дней, страниц сайта в поиске;
@@ -411,15 +411,20 @@ def eligible(db: Session, only_slug: str | None = None):
     return out
 
 
-def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=False) -> Counter:
-    """Один прогон по клиентам. factory: sessionmaker. Возвращает счетчики итогов (без данных клиентов)."""
+def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=False,
+        deadline: float | None = None) -> Counter:
+    """Один прогон по клиентам. factory: sessionmaker. Возвращает счетчики итогов (без данных клиентов).
+
+    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (запуск из token_health делит один
+    срок службы с проверкой токенов и другими сборщиками); без него RUN_DEADLINE от начала прогона."""
     clock = clock or (lambda: datetime.now(UTC))
     counts = Counter()
     with factory() as db:
         todo = eligible(db, only_slug)
     started = time.monotonic()
+    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
     for n, (client_id, host_id, url) in enumerate(todo):
-        if time.monotonic() - started > RUN_DEADLINE:
+        if time.monotonic() > stop_at:
             counts["not_checked"] = len(todo) - n
             break
         try:
@@ -453,7 +458,12 @@ def main(argv=None) -> int:
         log.error("Сбор Вебмастера упал: %s", type(e).__name__)
         return 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "клиентов нет"))
-    return 1 if counts["key_unavailable"] or counts["error"] or counts["not_checked"] else 0
+    return 1 if failed(counts) else 0
+
+
+def failed(counts: Counter) -> bool:
+    """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются)."""
+    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"])
 
 
 if __name__ == "__main__":

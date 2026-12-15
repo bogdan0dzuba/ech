@@ -27,7 +27,8 @@
   пропускается (needs_action) или идет со свежим токеном;
 - токены, тела ответов Яндекса и адреса сайтов в журнал не пишутся: только id клиента и код исхода.
 
-Расписание (таймер systemd) этим модулем не включается: unit-файлы в ops/ отдельным PR (root-код, две приемки).
+Раз в сутки запускается из `token_health.main` (тот же таймер echo-token-health, решение 118, unit-файлы не менялись);
+собственного таймера нет.
 """
 import hashlib
 import logging
@@ -214,14 +215,18 @@ def due_clients(factory) -> list:
         return list(db.scalars(query).all())
 
 
-def run(factory, gateway, api) -> Counter:
+def run(factory, gateway, api, deadline: float | None = None) -> Counter:
     """Один прогон по всем клиентам. Возвращает счетчики исходов (без данных клиентов). Сбой одного клиента не
-    останавливает остальных; недоступный ключ шифрования останавливает прогон (key_unavailable)."""
+    останавливает остальных; недоступный ключ шифрования останавливает прогон (key_unavailable).
+
+    deadline: момент time.monotonic(), после которого новых клиентов не начинаем (запуск из token_health делит один
+    срок службы с проверкой токенов и сборщиком Google); без него RUN_DEADLINE от начала прогона."""
     counts = Counter()
     ids = due_clients(factory)
     started = time.monotonic()
+    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
     for n, client_id in enumerate(ids):
-        if time.monotonic() - started > RUN_DEADLINE:
+        if time.monotonic() > stop_at:
             counts["not_collected"] = len(ids) - n
             break
         try:
@@ -238,7 +243,8 @@ def run(factory, gateway, api) -> Counter:
 
 
 # исходы, которые поднимают код выхода 1: сбой у нас или прогон не дошел до всех клиентов. Предохранитель по доле
-# (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен PR таймера и оповещений.
+# (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
+# оповещение о сбое прогона шлет token_health (решение 118).
 FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period")
 
 

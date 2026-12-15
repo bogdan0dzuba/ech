@@ -266,6 +266,8 @@ export interface BriefPublic {
   deletion_pending: boolean;
   /** Версия схемы выгрузки (состав и порядок разделов, решение 87); null: сервер не прислал. */
   schema_version: number | null;
+  /** Куда сохранить выгруженный файл: content/<slug клиента>/brief-public.md (Issue #320); null: сервер не прислал. */
+  path: string | null;
 }
 
 /** Получатель выгрузки облачного брифа (решение 87): только из списка сервера, значения по умолчанию нет. */

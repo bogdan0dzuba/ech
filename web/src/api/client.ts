@@ -273,6 +273,7 @@ export function normalizeBriefPublic(raw: unknown): BriefPublic {
     exported_at: strOrNull(r.exported_at),
     deletion_pending: r.deletion_pending === true, // только строгое true; нет данных не открывает выгрузку, сервер все равно ответит 409
     schema_version: typeof r.schema_version === "number" ? r.schema_version : null,
+    path: typeof r.path === "string" && /^content\/[a-z0-9][a-z0-9-]*\/brief-public\.md$/.test(r.path) ? r.path : null,
   };
 }
 

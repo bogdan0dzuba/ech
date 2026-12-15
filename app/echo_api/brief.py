@@ -336,6 +336,9 @@ def public_state(db: Session, client_id, row: Brief | None = None) -> dict:
         "exported_at": row.exported_at.isoformat() if row and row.exported_at else None,
         "deletion_pending": deletion_pending(db, client_id),
         "schema_version": EXPORT_SCHEMA_VERSION,
+        # куда класть выгруженный файл: каталог статей клиента это его slug в базе; генерация и импорт статей находят
+        # клиента по этому имени (Issue #320). Читаемый slug задается до выгрузки брифа (Issue #457), потом не меняется
+        "path": f"content/{db.scalar(select(Client.slug).where(Client.id == client_id))}/brief-public.md",
     }
 
 

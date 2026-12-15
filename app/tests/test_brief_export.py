@@ -117,6 +117,7 @@ def test_export_writes_journal_with_schema_recipient_and_approver(web, db, gw, m
     assert row.schema_version == brief_svc.EXPORT_SCHEMA_VERSION
     assert row.fields == ["company", "services", "experience", "regions"]  # только непустые поля export, без значений
     assert row.recipient == "ech-content" and row.path == f"content/{slug}/brief-public.md"
+    assert r.json()["path"] == row.path  # экран выгрузки показывает точный каталог клиента (Issue #320)
     assert row.approved_by is not None and row.approved_by == row.exported_by and row.approved_at <= row.exported_at
     assert row.copy_deleted_at is None
     j = journal(admin, cid)

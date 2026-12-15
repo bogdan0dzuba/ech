@@ -170,7 +170,7 @@ export function googleErrorText(e: unknown): string {
 
 /** Ошибки блога на поддомене (/api/blog). Коды блога показываем словами, остальные отдаем общему разбору. */
 const BLOG_ERRORS: Record<string, string> = {
-  bad_host: "Имя поддомена не подходит: нужна одна метка латиницей (например blog) или полное имя вида blog.ваш-сайт.ru. Корень сайта, www и адрес с косой чертой нельзя.",
+  bad_host: "Имя поддомена не подходит: нужно одно слово латиницей (например blog) или полное имя вида blog.ваш-сайт.ru. Корень сайта, www и адрес с косой чертой нельзя.",
   host_not_subdomain: "Поддомен должен принадлежать вашему сайту: имя должно заканчиваться адресом сайта, указанным на первом шаге.",
   host_reserved: "Этот домен занят самим Echo AI. Выберите поддомен своего сайта.",
   host_taken: "Это имя уже подтвердил другой клиент. Выберите другое имя поддомена или напишите нам, если домен ваш.",
@@ -182,7 +182,7 @@ const BLOG_ERRORS: Record<string, string> = {
 };
 export function blogErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
-    if (e.code === "rate_limited") return "Проверку DNS уже запускали несколько секунд назад. Подождите 10 секунд и повторите.";
+    if (e.code === "rate_limited") return "Проверку уже запускали несколько секунд назад. Подождите 10 секунд и повторите.";
     if (BLOG_ERRORS[e.code]) return BLOG_ERRORS[e.code];
   }
   return errorText(e);

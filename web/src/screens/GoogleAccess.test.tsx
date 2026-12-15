@@ -269,10 +269,10 @@ describe("шаг мастера «Google»", () => {
   it("подходящие сайт и ресурс выбраны заранее; неподтвержденный сайт выбрать нельзя; потоки «не читали» не выдаются за «нет»", async () => {
     await show(step(), withConn());
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    expect((screen.getByRole("radio", { name: /^ventprom\.example.*Права подтверждены/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole("radio", { name: /unverified\.example/ }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByText(/Адреса веб-потоков не читали/)).toBeTruthy();
+    expect(screen.getByText(/Адрес сайта в этом ресурсе не смотрели/)).toBeTruthy();
     expect(screen.getAllByRole("radio", { name: "Не выбирать" })).toHaveLength(2);
   });
 

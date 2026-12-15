@@ -501,16 +501,25 @@ class YmylSpecialist(Base):
             self.r.art(meta=card(ymyl="медицина"))
             self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
 
+    REFUSALS = ("нету", "никто", "никого", "без специалиста", "отсутствие", "unknown", "позже", "потом", "role",
+                "Role", "роль", "уточним позже", "будет позже", "роль без имени", "(роль)", "«роль»",
+                "еще нет", "ещё нет", "специалиста нет", "врача нет", "в штате нет", "временно отсутствует", "роли нет",
+                "ищем", "требуется", "ожидается", "назначим позже", "появится позже", "позднее", "уточняем", "TBA", "tbd",
+                "pending", "not yet", "nobody", "no one", "later", "missing", "vacant", "N/A", "n/a", "вакансия",
+                "например практикующий врач", "например, практикующий врач")
+    ROLES = ("невролог", "нейрохирург", "Nurse", "практикующий врач", "врач-терапевт (кандидат наук)",
+             "Потомственный ветеринар", "Позвоночный хирург", "Роль: врач", "Роль — врач-терапевт", "N.D. naturopath",
+             "Role: nurse", "Безопасность труда: инженер", "Нотариус")
+
     def test_more_stopwords_and_prompt_fragments_do_not_count(self):
-        for line in ("Специалист: нету", "Специалист: никто", "Специалист: без специалиста", "Специалист: отсутствие",
-                     "Специалист: unknown", "Специалист: позже", "Специалист: уточним позже", "Специалист: будет позже",
-                     "Специалист: роль без имени", "Специалист: (роль)", "Специалист: «роль»"):
-            self.r.client("acme", BRIEF + "\n" + line + "\n")
+        for value in self.REFUSALS:
+            self.assertFalse(ca.is_role(value), value)
+            self.r.client("acme", BRIEF + "\nСпециалист: " + value + "\n")
             self.r.art(meta=card(ymyl="медицина"))
-            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], line)
+            self.assertEqual(codes(self.r.run()), ["ymyl-specialist"], value)
 
     def test_real_roles_pass(self):
-        for role in ("невролог", "нейрохирург", "Nurse", "практикующий врач", "врач-терапевт (кандидат наук)"):
+        for role in self.ROLES:
             self.assertTrue(ca.is_role(role), role)
             self.r.client("acme", BRIEF + "\nСпециалист: " + role + "\n")
             self.r.art(meta=card(ymyl="медицина"))
@@ -786,6 +795,8 @@ class InputChange(Base):
         refresh = [x for x in f if x.code == "refresh-needed"]
         self.assertEqual(len(refresh), 1)
         self.assertIn("[price]", refresh[0].message)
+        self.assertIn("создать задачу обновления", refresh[0].message)
+        self.assertNotIn("Специалист", refresh[0].message)
         self.assertEqual(ca.main(["--content", str(self.r.content), "--today", "2026-12-10"]), 1)  # полный запуск все равно блок
 
     def test_published_with_future_date_is_future_release(self):

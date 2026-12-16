@@ -2480,6 +2480,8 @@ export interface AdminRepoFormatSuggestion {
     workflows_read: number | null;
     workflows_total: number | null;
     any_branch_workflows: string[];
+    /** Файлы сборки, запуск которых сервер не разобрал (предупреждение workflow_filter_unparsed). */
+    unparsed_workflows: string[];
   };
 }
 

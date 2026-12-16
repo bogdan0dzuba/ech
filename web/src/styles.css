@@ -515,3 +515,27 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .help-q summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 500; }
 .help-q[open] { padding-bottom: 6px; }
 .help-msg { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; min-height: 200px; }
+
+/* Шаги с записями домена и «Скопировать для ИИ» (Issue #669): шаги отдельными блоками с номером, запись как в панели. */
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.step { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; display: grid; gap: 12px; min-width: 0; }
+.step-head { display: flex; gap: 12px; align-items: center; }
+.step-num { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
+.dns-rec { border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 12px 14px; display: grid; gap: 10px; background: var(--surface-2); min-width: 0; }
+.dns-fields { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 14px; margin: 0; align-items: start; }
+.dns-fields dt { color: var(--muted); padding-top: 7px; }
+.dns-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dns-val { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; }
+.dns-val .mono { overflow-wrap: anywhere; min-width: 0; }
+.dns-val .copy-btn { margin-left: 0; flex: none; }
+.dns-type { display: inline-block; padding: 4px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.dns-hint { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--surface); }
+.dns-hint.warn { background: var(--warn-soft); }
+.dns-hint.crit { background: var(--crit-soft); }
+.ai-task { border: 1.5px dashed var(--accent); background: var(--accent-soft); border-radius: var(--r); padding: 14px 16px; display: grid; gap: 10px; min-width: 0; }
+.ai-task-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.ai-task-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; max-height: 320px; overflow: auto; }
+@media (max-width: 520px) { .dns-fields { grid-template-columns: 1fr; gap: 4px; } .dns-fields dt { padding-top: 6px; } .step { padding: 14px; } }
+.field-note { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); }
+.field-note.warn { background: var(--warn-soft); }
+.field-note span { min-width: 0; overflow-wrap: anywhere; }

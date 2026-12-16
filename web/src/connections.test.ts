@@ -48,7 +48,7 @@ describe("состояния сервисов на экране «Подключ
   });
 
   it.each([
-    ["needs_confirm", "action_required", /Нужно подтвердить права на сайт в Вебмастере/],
+    ["needs_confirm", "action_required", /Нет доступа к данным сайта в Вебмастере/],
     ["host_missing", "action_required", /нет в Вебмастере/],
     ["checking", "in_progress", /проверяет права/],
     ["unavailable", "no_data", /не ответил/],
@@ -204,6 +204,12 @@ describe("состояния сервисов на экране «Подключ
     // выдан GA4, но не выбран: и переподключение ради Search Console, и невыбранный ресурс
     expect(staleGsc.note).toContain("GA4: ресурс не выбран, выбрать можно в «Подключениях», шаг Google");
     expect(staleGsc.note).toContain("отметьте оба права");
+    // выдан только GA4, сервер предлагает только Search Console: «подключите заново» отнимет GA4 (Issue #561), так не советуем
+    const lossy = gv(me({ site: site({ gsc_site_url: "a.ru" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GA4_SCOPE] })] }));
+    expect(lossy.note).toContain("только вместо GA4");
+    expect(lossy.note).toContain("GA4 перестанет собираться");
+    expect(lossy.note).not.toContain("Подключите Google заново");
+    expect(lossy.note).not.toContain("отметьте");
     const staleGa = gv(me({ site: site({ ga4_property_id: "123456" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(staleGa.state).toBe("in_progress");
     expect(staleGa.note).toContain("GA4: ресурс №123456 выбран, но доступ не выдан");

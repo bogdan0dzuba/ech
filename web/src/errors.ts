@@ -250,6 +250,8 @@ const GOOGLE_ERRORS: Record<string, string> = {
   host_mismatch: "Выбранный сайт Search Console не совпадает с адресом вашего сайта. Выберите сайт с тем же адресом.",
   bad_gsc_site: "Этот адрес сайта Search Console не подходит. Выберите сайт из списка.",
   bad_property: "Этот номер ресурса GA4 не подходит. Выберите ресурс из списка.",
+  // Ресурс чужого сайта или ресурса нет у клиента (опечатка в номере): сервер отвечает одним кодом (Issue #704)
+  resource_mismatch: "Этот ресурс не подходит: он относится к другому сайту или его нет среди ресурсов вашего аккаунта Google. Проверьте номер или выберите подходящий из списка.",
 };
 export function googleErrorText(e: unknown): string {
   if (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(GOOGLE_ERRORS, e.code)) return GOOGLE_ERRORS[e.code];

@@ -36,7 +36,7 @@ export const isFit = (x: ResourceFlags) => resourceKind(x) === "fit";
 export interface ResourceSplit<T> {
   /** Видны сразу: подходящие и занятые другим проектом; выбранное раньше, но непроверяемое. */
   list: T[];
-  /** Выбираются из `list`: подходящие, не занятые, прошедшие условие экрана. */
+  /** Выбираются из `list`: подходящие, не занятые, прошедшие условие экрана (и выбранные раньше непроверенные при checkUncheckedOnSave). */
   pickable: T[];
   /** За ссылкой «Показать другие ресурсы»: чужие и непроверяемые, не выбранные раньше. */
   hidden: T[];
@@ -44,25 +44,40 @@ export interface ResourceSplit<T> {
   stale: T[];
   /** Единственный подходящий: предвыбирается, клиент нажимает «Все верно». */
   sole: T | null;
+  /**
+   * Не прочитаны потоки (GA4: сервер проверяет не больше 20 ресурсов за поиск), только при opts.checkUncheckedOnSave: видны в списке
+   * отдельной группой и выбираются без предвыбора; принадлежность сайту сервер проверит при сохранении (точечно, Issue #704).
+   */
+  tryable: T[];
+}
+
+export interface SplitOptions {
+  /** Непроверенные не выбранные раньше ресурсы не прячутся, а идут в `tryable`: выбор проверит сервер при сохранении; выбранный раньше остается выбираемым. */
+  checkUncheckedOnSave?: boolean;
 }
 
 /**
  * Разбор списка ресурсов. isSaved: ресурс уже сохранен в проекте (помимо флага `selected` сервера).
  * canPick: дополнительное условие экрана (сайт Вебмастера подтвержден).
  */
-export function splitResources<T extends ResourceFlags>(items: readonly T[], isSaved: (x: T) => boolean = () => false, canPick: (x: T) => boolean = () => true): ResourceSplit<T> {
+export function splitResources<T extends ResourceFlags>(items: readonly T[], isSaved: (x: T) => boolean = () => false, canPick: (x: T) => boolean = () => true, opts: SplitOptions = {}): ResourceSplit<T> {
   const list: T[] = [];
+  const tryable: T[] = [];
   const hidden: T[] = [];
   const stale: T[] = [];
   for (const x of items) {
     const kind = resourceKind(x);
-    const saved = x.selected === true || isSaved(x);
+    // Флаг selected из ответа поиска может устареть (клиент снял выбор, а ответ в памяти страницы прежний): при checkUncheckedOnSave
+    // непроверенному ресурсу верим только сохраненному в проекте (isSaved), иначе он оказался бы в списке невыбираемым.
+    const saved = isSaved(x) || (x.selected === true && !(opts.checkUncheckedOnSave === true && kind === "unchecked"));
     if (kind === "foreign") (saved ? stale : hidden).push(x);
-    else if (kind === "unchecked" && !saved) hidden.push(x);
+    else if (kind === "unchecked" && !saved) (opts.checkUncheckedOnSave ? tryable : hidden).push(x);
     else list.push(x);
   }
-  const pickable = list.filter((x) => isFit(x) && canPick(x));
-  return { list, pickable, hidden, stale, sole: pickable.length === 1 ? pickable[0] : null };
+  // Выбранный раньше непроверенный ресурс при checkUncheckedOnSave уже прошел проверку сервера при сохранении: он остается выбранным и выбираемым.
+  const trusted = (x: T) => opts.checkUncheckedOnSave === true && resourceKind(x) === "unchecked" && isSaved(x);
+  const pickable = list.filter((x) => (isFit(x) || trusted(x)) && canPick(x));
+  return { list, pickable, hidden, stale, tryable, sole: pickable.length === 1 ? pickable[0] : null };
 }
 
 /** Подпись ссылки, раскрывающей скрытое. */
@@ -70,5 +85,18 @@ export const showOthersLabel = (n: number) => `Показать другие р�
 export const hideOthersLabel = "Скрыть другие ресурсы";
 /** Одна строка над раскрытым списком (docs/CONNECT-AUTO.md, 4.2). */
 export const OTHERS_NOTE = "относятся к другому сайту";
+/** Заголовок группы ресурсов, у которых адрес сайта не читали (GA4, ресурсов больше предела проверки). */
+export const TRYABLE_TITLE = "Ресурсы, у которых адрес сайта мы не проверили";
+export const TRYABLE_NOTE =
+  "Адрес сайта мы прочитали не у всех ресурсов GA4: за один поиск их проверяется ограниченное число, или Google ответил медленно. Найдите нужный в списке или введите его номер ниже: мы проверим его при сохранении. Если ресурс окажется от другого сайта, он не сохранится.";
+export const tryableNote = "проверим при сохранении";
 export const UNCHECKED_NOTE = "не удалось проверить, относится ли ресурс к вашему сайту";
 export const inOtherProjectNote = (p: OtherProject) => `уже подключен в проекте «${p.name}»`;
+
+/** Длина списка ресурсов, при которой сервер считает его обрезанным (google_api.MAX_ITEMS): отсутствие в нем ресурса ничего не доказывает. */
+export const LIST_CUT_AT = 100;
+
+/** Выбранный раньше ресурс отсутствует в обрезанном списке (на аккаунте больше LIST_CUT_AT ресурсов, выбор сделан номером): он есть, просто не показан. */
+export function savedOutsideCutList<T>(items: readonly T[], saved: string | null, idOf: (x: T) => string): boolean {
+  return saved !== null && items.length >= LIST_CUT_AT && !items.some((x) => idOf(x) === saved);
+}

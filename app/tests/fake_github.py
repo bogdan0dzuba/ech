@@ -36,6 +36,7 @@ class FakeGitHub:
         self.fail_after = []  # то же, но запрос исполняется, а ответ заменяется (GitHub принял, ответ потерян)
         self.calls = []
         self.expiration = None
+        self.tree_truncated = False  # ответ дерева с truncated (очень большой репозиторий)
 
     # ---------- служебное ----------
     def _sha(self):
@@ -131,6 +132,13 @@ class FakeGitHub:
             if name not in self.branches:
                 return httpx.Response(404, json={"message": "Not Found"})
             return httpx.Response(200, json={"object": {"sha": self.branches[name]["head"]}})
+        m = re.fullmatch(r"/git/trees/(.+)", rest)
+        if m and method == "GET":  # дерево ветки (предложение формата, этап 4а): только файлы
+            br = self.branches.get(unquote(m.group(1)))
+            if br is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in sorted(br["files"])],
+                                             "truncated": self.tree_truncated})
         if rest == "/git/refs" and method == "POST":
             name = body["ref"][len("refs/heads/"):]
             if name in self.branches:

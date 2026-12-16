@@ -37,7 +37,7 @@ export default function Help() {
   const me = useMe();
   const api = useApi();
   const [params] = useSearchParams();
-  const { topic, from } = resolveTopic(params);
+  const { topic, from } = resolveTopic(params, me.site?.engine);
   const skipped = useSkipped(me.client.id);
   // Состояние доступа к сайту и блога дает только сервер, как на экране «Подключения»: без ответа это «загружаем» или «нет данных».
   const isWp = me.site?.engine === "wordpress";

@@ -4,7 +4,6 @@ import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { CONTACT_URL } from "../config";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { errorText, sourceErrorText } from "../errors";
@@ -12,7 +11,8 @@ import { WebmasterVerify } from "./WebmasterVerify";
 import { WordPressAccess } from "./WordPressAccess";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
-import { setSkipped, useSkipped, type ServiceId } from "../connections";
+import { publishingLine, setSkipped, useSkipped, type Extras, type ServiceId } from "../connections";
+import { BlogCard } from "./BlogCard";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
@@ -35,7 +35,8 @@ const ALL_STEPS = [
 ] as const;
 type StepId = (typeof ALL_STEPS)[number]["id"];
 /** Шага «Google» нет, пока Google не настроен на сервере и не подключен: ни кнопки, ни «скоро». */
-const stepsFor = (showGoogle: boolean) => ALL_STEPS.filter((s) => s.id !== "google" || showGoogle);
+const stepsFor = (showGoogle: boolean, otherEngine = false) =>
+  ALL_STEPS.filter((s) => s.id !== "google" || showGoogle).map((s) => (s.id === "access" && otherEngine ? { ...s, title: "Статьи" } : s));
 
 const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "other", "unknown"];
 
@@ -115,17 +116,18 @@ function useStoredProbe(site: Me["site"]) {
 }
 
 /** Полоса шагов помощника: любой шаг открывается по клику, порядок не обязателен (Issue #437). */
-function Stepper({ current, done, skipped, steps, onGo }: { current: StepId; done: Set<StepId>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; onGo: (s: StepId) => void }) {
+function Stepper({ current, done, skipped, steps, accessKey, onGo }: { current: StepId; done: Set<StepId>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; accessKey: ServiceId; onGo: (s: StepId) => void }) {
+  const isSkipped = (id: StepId) => skipped.has((id === "access" ? accessKey : id) as ServiceId);
   return (
     <ol className="wiz-steps" aria-label="Шаги подключения">
       {steps.map((s) => (
-        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : skipped.has(s.id as ServiceId) ? "skip" : ""}>
+        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : isSkipped(s.id) ? "skip" : ""}>
           <button
             type="button"
             className="wiz-step-btn"
             onClick={() => onGo(s.id)}
             aria-current={s.id === current ? "step" : undefined}
-            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : skipped.has(s.id as ServiceId) ? ", пропущено" : ""}`}
+            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : isSkipped(s.id) ? ", пропущено" : ""}`}
           >
             <span>{s.title}</span>
           </button>
@@ -281,7 +283,9 @@ function ConnectWizard() {
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
-  const steps = stepsFor(showGoogle);
+  // Сайт не на WordPress: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
+  const otherEngine = Boolean(me.site) && me.site?.engine !== "wordpress";
+  const steps = stepsFor(showGoogle, otherEngine);
   const asked = params.get("step") as StepId | null;
   const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
   // «Пройти по шагам» (guided=1): помощник ведет дальше. Без него шаг открыт напрямую и после сохранения возвращает на экран «Подключения».
@@ -300,6 +304,25 @@ function ConnectWizard() {
     advance(next, "Пропущено. Вернуться можно на экране «Подключения»");
   };
   const leave = () => nav("/connect");
+  // Итог мастера называет способ публикации; ответ сервера нужен только на последнем шаге.
+  const isWp = me.site?.engine === "wordpress";
+  const [extras, setExtras] = useState<Extras>({});
+  useEffect(() => {
+    if (step !== "done" || !me.site) return;
+    let alive = true;
+    const set = (k: "wordpress" | "blog") => (r: Extras[typeof k]) => alive && setExtras((x) => ({ ...x, [k]: r }));
+    if (isWp) {
+      setExtras({ wordpress: { status: "loading" } });
+      api.getWordPressAccess().then((d) => set("wordpress")({ status: "ready", data: d }), () => set("wordpress")({ status: "failed" }));
+    } else {
+      setExtras({ blog: { status: "loading" } });
+      api.getBlog().then((d) => set("blog")({ status: "ready", data: d }), () => set("blog")({ status: "failed" }));
+    }
+    return () => {
+      alive = false;
+    };
+  }, [step, isWp, me.site, api]);
+  const publishing = publishingLine(me, extras, skipped);
 
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
@@ -432,7 +455,7 @@ function ConnectWizard() {
         </Link>
       </PageHead>
       <div className="wizard">
-        {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} onGo={go} />}
+        {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} accessKey={otherEngine ? "blog" : "access"} onGo={go} />}
 
         {!yaOk && (step === "metrika" || step === "webmaster") && (
           <Banner kind="warn">
@@ -689,7 +712,7 @@ function ConnectWizard() {
             engine={me.site.engine}
             guided={guided}
             onNext={() => advance("done", "Готово")}
-            onSkip={() => skip("access", "done")}
+            onSkip={() => skip(me.site?.engine === "wordpress" ? "access" : "blog", "done")}
             onBack={() => (guided ? go(afterWebmaster === "google" ? "google" : "webmaster") : leave())}
           />
         )}
@@ -704,6 +727,7 @@ function ConnectWizard() {
               <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена"}</li>
               <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? (webmasterHostName(me.site.webmaster_host_id) ?? "сайт выбран") : skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен"}</li>
               {showGoogle && <GoogleLines me={me} />}
+              <li>{publishing}</li>
             </ul>
             <div className="row">
               <button
@@ -793,54 +817,35 @@ function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict
   return null;
 }
 
+/** «для Тильды», «на Битриксе»: падежи для текста шага «Доступ». Другие движки без названия. */
+const FOR_ENGINE: Partial<Record<Engine, { gen: string; prep: string }>> = {
+  wordpress: { gen: "WordPress", prep: "WordPress" },
+  tilda: { gen: "Тильды", prep: "Тильде" },
+  bitrix: { gen: "Битрикса", prep: "Битриксе" },
+};
+
 function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
   const guide = engine ? accessGuideFor(engine) : null;
+  if (engine !== "wordpress") return <BlogStep engine={engine} guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
   return (
     <section className="card stack" aria-labelledby="s4">
       <h2 id="s4" style={{ fontSize: 18 }}>
         Доступ к сайту для публикации
       </h2>
       <p className="muted">
-        Чтобы публиковать утвержденные вами статьи, нам нужен доступ к блогу сайта.{" "}
-        {engine === "wordpress" ? (
-          <>Для WordPress вы выдаете отдельный пароль приложения, он хранится у нас в зашифрованном виде.</>
-        ) : (
-          <>
-            <b>Пароли сюда не вводятся</b>: инструкция покажет, как выдать ограниченный доступ в самой системе сайта.
-          </>
-        )}
+        Чтобы публиковать утвержденные вами статьи, нам нужен доступ к блогу сайта. Для WordPress вы выдаете отдельный пароль приложения, он хранится у нас в зашифрованном виде.
       </p>
-      {engine && engine !== "unknown" && engine !== "other" && (
-        <p className="small">
-          Движок вашего сайта: <b>{ENGINE_LABEL[engine]}</b>. Если это не так, исправьте на первом шаге.
-        </p>
-      )}
-      {guide ? (
+      <p className="small">
+        Движок вашего сайта: <b>{ENGINE_LABEL.wordpress}</b>. Если это не так, исправьте на первом шаге.
+      </p>
+      {guide && (
         <p>
           <Link className="btn" to={guideUrl(guide)}>
-            {engine === "other" ? "Инструкция: блог на поддомене" : `Инструкция для ${engine ? ENGINE_LABEL[engine] : ""}`}
+            Инструкция для WordPress
           </Link>
-          {engine === "other" && (
-            <>
-              {" "}
-              Название адреса блога и что указать там, где управляется ваш домен, мы пришлем:{" "}
-              <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
-                напишите нам
-              </a>
-              .
-            </>
-          )}
         </p>
-      ) : (
-        <Banner kind="info">
-          {engine === "unknown" ? "Для вашего случая готовой инструкции нет. " : "Сначала укажите движок сайта на первом шаге. "}
-          <a href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
-            Напишите нам
-          </a>
-          , подскажем, как выдать доступ.
-        </Banner>
       )}
-      {engine === "wordpress" ? <WordPressAccess /> : <p className="hint">Кабинет пока не проверяет, выдан ли доступ: этот шаг отмечается у нас вручную.</p>}
+      <WordPressAccess />
       <div className="row">
         <button className="btn primary" onClick={onNext}>
           {guided ? "Понятно, дальше" : "Понятно"}
@@ -853,5 +858,65 @@ function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine
         </button>
       </div>
     </section>
+  );
+}
+
+/**
+ * Шаг «Доступ» у сайта не на WordPress (Тильда, Битрикс, другое, «не знаю»), Issue #567: доступа в сайт нет, пароли не нужны.
+ * Статьи выходят в блоге на поддомене клиента, поэтому шаг объясняет это простыми словами и сразу ведет к блогу (карточка та же, что в «Настройках»).
+ */
+function BlogStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
+  // Для «не знаю» отдельной инструкции нет, но блог подходит любому сайту: ведем в общую инструкцию про поддомен.
+  const guide = (engine ? accessGuideFor(engine) : null) ?? GUIDE.blogSubdomain;
+  const name = engine ? FOR_ENGINE[engine] : undefined;
+  const owner = isOwner(useMe());
+  return (
+    <>
+      <section className="card stack" aria-labelledby="s4">
+        <h2 id="s4" style={{ fontSize: 18 }}>
+          Как будут выходить статьи
+        </h2>
+        <p className="muted">
+          {name ? `Для сайта на ${name.prep}` : "Для вашего сайта"} мы не заходим в сайт, и пароли у вас не просим. Статьи выходят в блоге на отдельном адресе вашего домена, например <b>blog.ваш-сайт.ru</b>: страницы блога раздаем мы.
+        </p>
+        <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+          <li>{owner ? "Вы выбираете название адреса блога (одно слово, например blog) и нажимаете «Подключить блог» ниже." : "Владелец проекта выбирает название адреса блога (одно слово, например blog) и подключает блог ниже."}</li>
+          <li>Добавляете одну или две записи, которые покажет кабинет, там, где вы управляете своим доменом. Кабинет проверит их сам.</li>
+          <li>Статья выходит в блоге только после вашего согласования. Ссылку «Блог» на основном сайте добавляете вы.</li>
+        </ol>
+        {engine === "unknown" && (
+          <p className="small">
+            Вы не знаете, на чем сделан сайт: это не мешает, блог на своем адресе подходит любому сайту. Если узнаете, поправьте движок на первом шаге.
+          </p>
+        )}
+        {name && (
+          <p className="small">
+            Движок вашего сайта: <b>{ENGINE_LABEL[engine as Engine]}</b>. Если это не так, исправьте на первом шаге.
+          </p>
+        )}
+        {guide && (
+          <p>
+            <Link className="btn" to={guideUrl(guide)}>
+              {name ? `Инструкция для ${name.gen}` : "Инструкция: блог на поддомене"}
+            </Link>
+          </p>
+        )}
+      </section>
+      <BlogCard />
+      <section className="card stack" aria-label="Дальше">
+        <div className="row">
+          <button className="btn primary" onClick={onNext}>
+            {guided ? "Дальше" : "Готово"}
+          </button>
+          <button className="btn ghost" onClick={onSkip}>
+            Пропустить, подключу позже
+          </button>
+          <button className="btn ghost" onClick={onBack}>
+            {guided ? "Назад" : "К подключениям"}
+          </button>
+        </div>
+        <p className="small muted">Пока блог не подключен, статьи в вашем блоге не выйдут. Подключить его можно позже, на экране «Подключения».</p>
+      </section>
+    </>
   );
 }

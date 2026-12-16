@@ -1,5 +1,5 @@
 // Повторное открытие шагов «Метрика» и «Вебмастер»: найденное не пропадает за сбой 429 (Issue #576, найдено в E2E #558).
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -8,6 +8,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { Api, DiscoverResponse, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import { putDiscover } from "../discoverCache";
 import Connect from "./Connect";
 
 const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null as string | null, webmaster_host_id: null as string | null, gsc_site_url: null, ga4_property_id: null };
@@ -104,10 +105,37 @@ describe("повторное открытие шага подключения", 
   });
 
   it("раньше ничего не находили и сервер ответил 429: сбой с понятным текстом, как и было", async () => {
-    const discover = vi.fn().mockRejectedValue(limited());
-    await show("/connect?step=metrika", discover);
-    await screen.findByText("Не удалось найти счетчики");
-    expect(screen.getByText(/Поиск уже запускали пару секунд назад/)).toBeTruthy();
+    // Issue #578: сначала один автоповтор через 16 секунд, и только повторный отказ показывается как сбой
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const discover = vi.fn().mockRejectedValue(limited());
+      await show("/connect?step=metrika", discover);
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText("Не удалось найти счетчики")).toBeNull();
+      await vi.advanceTimersByTimeAsync(16500);
+      await screen.findByText("Не удалось найти счетчики");
+      expect(screen.getByText(/Поиск уже запускали пару секунд назад/)).toBeTruthy();
+      expect(discover).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("после смены аккаунта ответ прежнего аккаунта не показываем даже при 429: ключ кэша другой, ждем автоповтор (Issue #578)", async () => {
+    putDiscover("yandex", "c|2026-12-15T07:00:00Z|https://ventprom.example", found); // прежнее подключение
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const discover = vi.fn().mockRejectedValueOnce(limited()).mockResolvedValue({ ...found, metrika: { status: "none", items: [] } });
+      await show("/connect?step=metrika", discover);
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("radio", { name: /Сайт ВентПром/ })).toBeNull();
+      expect(screen.queryByText(/Показываем результат прошлого поиска/)).toBeNull();
+      await vi.advanceTimersByTimeAsync(16500);
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("radio", { name: /Сайт ВентПром/ })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("обновление страницы: ответ берется из вкладки, а не из памяти страницы", async () => {

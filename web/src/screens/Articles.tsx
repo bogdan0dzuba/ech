@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import type { ArticleStatus } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { ARTICLE_STATUS, articleDateCaption } from "../ui/status";
+import { articleBadge, articleDateCaption } from "../ui/status";
 
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
@@ -46,14 +46,14 @@ export default function Articles() {
       ) : (
         <ul className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {shown.map((a) => {
-            const st = ARTICLE_STATUS[a.status];
+            const st = articleBadge(a.status, a.publish_target);
             return (
               <li key={a.id}>
                 <Link className="list-item row-link" to={`/articles/${a.id}`}>
                   <div className="grow">
                     <div className="title">{a.title}</div>
                     <div className="small muted">
-                      {articleDateCaption(a.status, a.publish_at, fmtDate) ?? `Обновлена: ${fmtDate(a.updated_at)}`}
+                      {articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}
                     </div>
                   </div>
                   <Badge tone={st.tone}>{st.label}</Badge>

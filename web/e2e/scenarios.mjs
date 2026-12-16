@@ -464,6 +464,14 @@ export const scenarios = {
     await page.getByText(/код: strannyj/).waitFor();
     await go("/?connected=1");
     await page.getByText(/Яндекс подключен\. Теперь/).waitFor();
+    // Подключали с шага мастера (Issue #577): возврат на тот же шаг, а не на «Обзор»
+    await start("connected", "/connect?step=metrika&guided=1");
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.evaluate(() => sessionStorage.setItem("echo.connect.return.v1", JSON.stringify({ provider: "yandex", path: "/connect?step=metrika&guided=1", at: Date.now() })));
+    await go("/?connected=1");
+    await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();
+    await page.getByText("Яндекс подключен.", { exact: true }).waitFor();
+    check(page.url().includes("/connect?step=metrika") && !page.url().includes("connected="), "возврат на шаг мастера, параметры убраны из адреса");
   },
 
   async adminKeys({ page, check, go, noOverflow, noYo, shot }) {
@@ -812,6 +820,10 @@ export const scenarios = {
     await start("connected", "/articles/a6");
     await page.getByRole("heading", { name: /Как проверить вентиляцию склада/ }).waitFor();
     await page.getByRole("heading", { name: "Публикация статьи" }).waitFor();
+    // Площадки нет (Issue #574): честное состояние и ссылка на шаг «Доступ», даты «Выйдет» нет
+    await page.getByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/).waitFor();
+    check(await page.getByRole("link", { name: "Подключить доступ к сайту" }).isVisible(), "у статьи без площадки есть кнопка на шаг «Доступ»");
+    check((await page.getByText(/Выйдет:/).count()) === 0, "без площадки дата «Выйдет» не показывается");
     await noOverflow("карточка согласованной статьи");
     await noYo("карточка согласованной статьи");
     await shot("17-manual-auto");

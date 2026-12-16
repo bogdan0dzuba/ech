@@ -86,6 +86,7 @@ import {
   type SiteEditState,
   type SitePlanState,
   type AdminStrategyTopics,
+  type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageMonth,
@@ -631,6 +632,25 @@ let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Rec
   approvedVersion: null,
   vetoes: {},
   builtVetoes: "",
+};
+
+// демо: выдуманные запросы, не данные клиента (Issue #679)
+const demoWebmasterQueries: AdminWebmasterQueries = {
+  status: "ok",
+  reason: null,
+  reason_text: null,
+  period_from: "2026-11-16",
+  period_to: "2026-12-13",
+  fetched_at: "2026-12-16T05:10:00Z",
+  stale: false,
+  total: 3,
+  dropped_pii: 0,
+  enabled: true,
+  rows: [
+    { query: "кухонный уголок", shows: 320, clicks: 14, position: 6.2 },
+    { query: "шкаф купе на заказ", shows: 110, clicks: null, position: 9.4 },
+    { query: "диван раскладной", shows: 40, clicks: 1, position: 12.1 },
+  ],
 };
 
 let demoAdminStrategy: AdminStrategyTopics = {
@@ -2359,6 +2379,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
     },
     // Набор тем стратегии (Issue #452): в демо набор проверяется только на JSON и список тем.
+    async getClientWebmasterQueries(): Promise<AdminWebmasterQueries> {
+      needAdmin();
+      await delay(100);
+      return demoWebmasterQueries;
+    },
     async getClientStrategyTopics(): Promise<AdminStrategyTopics> {
       needAdmin();
       await delay(100);

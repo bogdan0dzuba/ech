@@ -37,6 +37,7 @@ import {
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyTopics,
+  type AdminWebmasterQueries,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -1255,6 +1256,28 @@ export function normalizePackageHistory(raw: unknown): { items: PackageHistoryIt
   return { items, total: intOr0(r.total) };
 }
 
+export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQueries {
+  const r = asObj(raw);
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const rows = (Array.isArray(r.rows) ? r.rows : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x) && typeof x.query === "string" && num(x.shows) !== null)
+    .map((x) => ({ query: x.query as string, shows: num(x.shows) as number, clicks: num(x.clicks), position: num(x.position) }));
+  const status = r.status === "ok" || r.status === "empty" || r.status === "error" ? r.status : "no_data";
+  return {
+    status,
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    period_from: strOrNull(r.period_from),
+    period_to: strOrNull(r.period_to),
+    fetched_at: strOrNull(r.fetched_at),
+    stale: r.stale === true,
+    total: num(r.total),
+    dropped_pii: num(r.dropped_pii) ?? 0,
+    enabled: r.enabled === true,
+    rows,
+  };
+}
+
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
   const r = asObj(raw);
   const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
@@ -1738,6 +1761,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getClientStrategyTopics: async (clientId: string) =>
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
+    getClientWebmasterQueries: async (clientId: string) =>
+      normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
     setClientStrategyMonth: async (clientId: string, value: number | null) =>

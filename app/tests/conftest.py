@@ -21,7 +21,8 @@ TABLES = (
     "site_edit_event, site_edit, site_edit_setting, article_result, "
     "site_metric_history, service_package, service_plan, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
-    "site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, client"
+    "wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, "
+    "client"
 )
 
 

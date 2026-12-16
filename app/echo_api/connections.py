@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.models import ArticleResult, Connection, Site, SiteMetric, SiteMetricHistory, now
+from echo_api.models import ArticleResult, Connection, Site, SiteMetric, SiteMetricHistory, WmQuery, now
 
 PROVIDER = "yandex"
 GOOGLE = "google"
@@ -295,7 +295,10 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
     Google (Issue #502): в той же транзакции стираются данные Google проекта (erase_google_data), даже если
     подключения уже нет или оно отозвано (остаток данных, повторное отключение). Сначала UPDATE строки подключения:
     он берет ее блокировку, а сборщик чисел Google пишет под той же блокировкой (google_metrics.guard) и после
-    отзыва не пишет, поэтому числа, полученные до отключения, не появятся после него."""
+    отзыва не пишет, поэтому числа, полученные до отключения, не появятся после него.
+
+    Яндекс (Issue #679): стираются популярные запросы Вебмастера (wm_query); числа «Здоровья сайта» остаются, как
+    раньше (итоги по сайту без запросов)."""
     result = db.execute(
         update(Connection)
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
@@ -306,6 +309,10 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
     )
     if provider == GOOGLE:
         erase_google_data(db, client_id)
+    else:
+        # популярные запросы Вебмастера (Issue #679) стираются при отключении Яндекса; сборщик пишет снимок под
+        # блокировкой строки подключения (webmaster_queries.record), поэтому после отзыва снимок не появится
+        db.execute(delete(WmQuery).where(WmQuery.client_id == client_id))
     db.commit()
     return result.rowcount == 1
 

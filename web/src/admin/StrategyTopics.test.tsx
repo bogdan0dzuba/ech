@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeAdminStrategyTopics, normalizeGenerationInput } from "../api/client";
+import { normalizeAdminStrategyTopics, normalizeAdminWebmasterQueries, normalizeGenerationInput } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AdminStrategyTopics, type Api, type GenerationInputPreview } from "../api/types";
 import * as ledger from "./ledger";
@@ -35,6 +35,7 @@ const view = (over: Partial<AdminStrategyTopics> = {}): AdminStrategyTopics => (
 function open(over: Record<string, unknown> = {}) {
   const api: Record<string, ReturnType<typeof vi.fn>> = {
     getClientStrategyTopics: vi.fn().mockResolvedValue(view()),
+    getClientWebmasterQueries: vi.fn().mockResolvedValue(normalizeAdminWebmasterQueries({ status: "no_data", reason: "disabled" })),
     importClientStrategyTopics: vi.fn().mockResolvedValue(view({ topic_set: { source: "manual", generator: null, count: 2, imported_at: "2026-12-15T10:00:00Z", brief_sha: "a".repeat(64) } })),
     setClientStrategyMonth: vi.fn().mockResolvedValue(view({ month_articles: 4 })),
     ...over,

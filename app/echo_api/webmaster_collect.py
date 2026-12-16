@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import article_results as ar
 from echo_api import connections as conns
-from echo_api import crypto
+from echo_api import crypto, service_hold
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
 from echo_api import webmaster_sitemap as sm
@@ -581,6 +581,9 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
         if time.monotonic() > stop_at:
             counts["not_checked"] = len(todo) - n
             break
+        if service_hold.held_in(factory, client_id, service_hold.FULL):  # полная ступень остановки (#627): сбора нет
+            counts["service_hold"] += 1
+            continue
         try:
             budget = Budget(CLIENT_LIMIT, hard_stop)
             ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force, budget).run()

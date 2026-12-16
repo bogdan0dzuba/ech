@@ -184,6 +184,7 @@ SUPER_ONLY = {
     ("/api/admin/brief-exports/{export_id}/copy-deleted", "POST"),  # копия брифа удалена у получателя (Issue #371)
     ("/api/admin/deletion-requests/{request_id}/approve", "POST"),  # решение по заявке на удаление данных (Issue #195)
     ("/api/admin/deletion-requests/{request_id}/decline", "POST"),
+    ("/api/admin/deletion-requests/{request_id}/reopen", "POST"),  # возврат одобренной заявки в рассмотрение (#627)
     # запрет публикатора после восстановления базы (Issue #373, решение 86): состояние, включение, снятие
     ("/api/admin/publisher/guard", "GET"), ("/api/admin/publisher/guard/hold", "POST"),
     ("/api/admin/publisher/guard/release", "POST"),

@@ -12,7 +12,7 @@ from echo_api import yandex_oauth as y
 from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinAccount, FinTransaction
 from echo_api.main import app
-from echo_api.models import AppUser, PlatformAuditLog
+from echo_api.models import AppUser, Client, PlatformAuditLog
 
 H = {"Origin": ORIGIN}
 TODAY = date(2026, 12, 11)
@@ -371,3 +371,23 @@ def test_void_reason_rejects_bidi(boss, petr):
     p = add(boss, cid(petr)).json()
     r = boss.post(f"/api/admin/finance/payments/{p['id']}/void", json={"reason": "ошибка\u202e"}, headers=H)
     assert r.json() == {"error": "invalid_reason"}
+
+
+def test_leaving_closed_is_super_admin_only(boss, petr, db, gw):
+    """Снятие closed снимает полную остановку клиента (service_hold, #627, 4.2): админу с разделом finance нельзя."""
+    target = cid(petr)
+    r = boss.post(f"/api/admin/finance/clients/{target}/status", json={"status": "closed"}, headers=H)
+    assert r.status_code == 200
+    olga = person(gw, "3003", "olga", "code-2")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    oid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
+    r = olga.post(f"/api/admin/finance/clients/{target}/status", json={"status": "active"}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    assert db.scalar(select(Client.status).where(Client.id == target)) == "closed"
+    # в closed админ перевести может (это усиливает остановку), из closed только владелец
+    other = cid(boss)
+    r = olga.post(f"/api/admin/finance/clients/{other}/status", json={"status": "closed"}, headers=H)
+    assert r.status_code == 200
+    r = boss.post(f"/api/admin/finance/clients/{target}/status", json={"status": "active"}, headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "active"

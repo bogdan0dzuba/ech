@@ -31,7 +31,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from echo_api import blog as blog_mod
-from echo_api import site_probe
+from echo_api import service_hold, site_probe
 from echo_api.indexnow import Change, Reservation, SiteKey, post_indexnow, submit
 from echo_api.indexnow import plan as plan_changes
 from echo_api.models import Client, ClientBlog, IndexnowSubmission, Site, now
@@ -171,6 +171,9 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         client = db.get(Client, blog.client_id)
         if client is None or client.publishing_paused_at is not None:
             counts["paused"] += 1
+            return
+        if service_hold.service_hold(db, client.id, t) is not None:  # заявка на удаление, статус клиента (#627)
+            counts["service_hold"] += 1
             return
         if blog_mod.issues(blog, db.scalar(select(Site).where(Site.client_id == client.id))):
             counts["blocked"] += 1

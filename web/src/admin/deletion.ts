@@ -1,5 +1,5 @@
 // Тексты и правила блока «Заявки на удаление данных» в админке (Issue #195, решение 79). Без React и без сети.
-import { ApiRequestError } from "../api/types";
+import { ApiRequestError, type HoldProcess } from "../api/types";
 import { aiKeyErrorText } from "./aiKeys";
 import { REAUTH_TEXT } from "./totp";
 
@@ -17,7 +17,7 @@ export function deletionAdminErrorText(e: unknown): string {
       case "invalid_reason":
         return "В причине есть недопустимые символы.";
       case "bad_transition":
-        return "Заявка уже рассмотрена или отозвана клиентом. Обновите список.";
+        return "Заявка уже в другом состоянии: рассмотрена, отозвана клиентом или еще не одобрена. Обновите список.";
       case "client_gone":
         return "Клиента уже нет в базе: решение по заявке не нужно.";
       case "not_found":
@@ -26,3 +26,30 @@ export function deletionAdminErrorText(e: unknown): string {
   }
   return aiKeyErrorText(e);
 }
+
+/** Подписи процессов, которые останавливает service_hold (Issue #627, docs/DATA-DELETION.md, раздел 4.1). Коды закрытый список сервера. */
+export const HOLD_PROCESS: Record<HoldProcess, string> = {
+  publisher: "публикация статей",
+  site_edit: "правки сайта",
+  indexnow: "IndexNow",
+  generation: "выгрузка плана и брифа для генерации",
+  import: "импорт статей",
+  metrika: "сбор Метрики",
+  webmaster: "сбор Вебмастера",
+  google: "сбор Google",
+  article_results: "результаты статей",
+  token_health: "проверка токенов",
+  notify: "сводки в Telegram",
+};
+
+/** Причина остановки словами для оператора; неизвестный код показывается как есть кодом, а не выдумывается. */
+export const HOLD_REASON: Record<string, string> = {
+  deletion_request: "заявка на удаление ждет решения",
+  deletion_overdue: "заявка без решения дольше срока ответа",
+  deletion_approved: "заявка одобрена, исполнения еще не было",
+  closed: "клиент закрыт",
+  suspended: "клиент приостановлен",
+  deleted: "клиент удален",
+};
+
+export const holdList = (items: HoldProcess[]): string => (items.length ? items.map((p) => HOLD_PROCESS[p]).join(", ") : "ничего");

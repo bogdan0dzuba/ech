@@ -126,9 +126,10 @@ let pausedAt: PublishingState["paused"] = null;
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
+const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0 },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0 },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null },
 ];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
@@ -1401,7 +1402,32 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (demoAdminDeletions[i].status !== "new") throw new ApiRequestError("bad_transition", 409);
       if (decision === "decline" && !note.trim()) throw new ApiRequestError("reason_required", 400);
       await delay(120);
-      demoAdminDeletions[i] = { ...demoAdminDeletions[i], status: decision === "approve" ? "approved" : "declined", decided_at: NOW, note: note.trim() || null };
+      const approved = decision === "approve";
+      demoAdminDeletions[i] = {
+        ...demoAdminDeletions[i],
+        status: approved ? "approved" : "declined",
+        decided_at: NOW,
+        note: note.trim() || null,
+        overdue_from: null,
+        decision_due_on: approved ? demoAdminDeletions[i].decision_due_on : null,
+        hold: approved ? { reason: "deletion_approved", level: "full", stopped: [...ALL_HOLD], running: [] } : null,
+      };
+      return demoAdminDeletions[i];
+    },
+    async reopenDeletion(id: string): Promise<AdminDeletion> {
+      needFresh();
+      const i = demoAdminDeletions.findIndex((d) => d.id === id);
+      if (i < 0) throw new ApiRequestError("not_found", 404);
+      if (demoAdminDeletions[i].status !== "approved") throw new ApiRequestError("bad_transition", 409);
+      await delay(120);
+      demoAdminDeletions[i] = {
+        ...demoAdminDeletions[i],
+        status: "new",
+        decided_at: null,
+        note: null,
+        overdue_from: "2026-12-26",
+        hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] },
+      };
       return demoAdminDeletions[i];
     },
     async startSupport(): Promise<void> {

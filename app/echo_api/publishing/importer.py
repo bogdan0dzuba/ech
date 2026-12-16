@@ -33,6 +33,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from echo_api import service_hold
 from echo_api.models import BriefExport, Client
 
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
@@ -48,6 +49,7 @@ from .marker import ARTICLE_URL_MARK
 from .mdrender import render_markdown
 
 MAX_FILE = 1_000_000
+HOLD_REASON = "service_hold"  # код отчета при остановке клиента (#627): без текста статьи; код выхода не меняет
 # как scripts/check_articles.py: управляющие и скрытые разделители строк (Python splitlines режет по ним, GitHub и blog.mjs нет)
 BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]|\r(?!\n)")  # одиночный CR blog.mjs не принимает
 MOSCOW = timezone(timedelta(hours=3))
@@ -318,10 +320,14 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
         raise ContentError("--pr только для одного файла статьи: номер записался бы всем статьям каталога")
     with sessions() as db:
         client_id = db.scalar(select(Client.id).where(Client.slug == client_slug))
+        held = client_id is not None and service_hold.service_hold(db, client_id) is not None
     if client_id is None:
         raise ContentError("клиента нет в базе")
-    dups = _duplicate_slugs(client_root)
     reports = []
+    if held:  # остановка по заявке на удаление и статусу клиента (#627): файлы не разбираются, текста в отчете нет
+        return [FileReport(path.relative_to(client_root).as_posix() if client_root in path.parents else path.name,
+                           "skipped", HOLD_REASON) for path in article_files(root)]
+    dups = _duplicate_slugs(client_root)
     for path in article_files(root):
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
@@ -337,6 +343,10 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
         try:
             with sessions() as db:
                 _lock_client_slug(db, client_id, client_slug)
+                if service_hold.service_hold(db, client_id) is not None:  # остановка наступила во время импорта
+                    db.rollback()
+                    reports.append(FileReport(rel, "skipped", HOLD_REASON, parsed.slug))
+                    continue
                 if parsed.status == "draft":
                     result = withdraw_article(db, client_id, parsed.slug, now=now)
                 else:

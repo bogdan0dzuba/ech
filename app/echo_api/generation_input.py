@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, pii
+from echo_api import client_slug, pii, service_hold
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -61,6 +61,8 @@ MESSAGES = {
     "pii_found": "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
     "not_approved_brief": "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
     "deletion_pending": "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
+    "service_hold": "Обслуживание клиента остановлено (заявка на удаление данных или статус аккаунта): план и бриф для "
+                    "генерации не выгружаются.",
 }
 BRIEF_ERRORS = {"no_brief": "no_brief", "stale": "brief_stale", "incomplete": "incomplete", "pii_found": "pii_found",
                 "not_approved": "not_approved_brief", "deletion_pending": "deletion_pending"}
@@ -167,6 +169,11 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
 
 def prepare(db: Session, client: Client) -> dict:
     """Что войдет в выгрузку (без ymyl и без брифа) или GenerationError с причиной."""
+    reason = service_hold.service_hold(db, client.id)
+    if reason is not None and not brief_mod.deletion_pending(db, client.id):
+        # приостановка, закрытие, удаление (#627): задания для генерации не собираются. Заявка на удаление отказывает
+        # на шаге брифа своим кодом deletion_pending (решение 79): тот же результат, прежний код сохранен
+        raise GenerationError("service_hold", hold=reason)
     plan = svc.approved_plan(db, client.id)
     if plan["status"] != "ok":
         raise GenerationError(plan["reason"])

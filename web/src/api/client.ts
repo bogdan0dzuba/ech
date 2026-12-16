@@ -37,6 +37,11 @@ import {
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyTopics,
+  type PackageHistoryItem,
+  type PackageInfo,
+  type PackageReason,
+  type PackageView,
+  type ServicePlan,
   type StrategyPageIndex,
   type StrategyReview,
   type GenerationInputPreview,
@@ -77,6 +82,8 @@ import {
   type AdminClientList,
   type AdminDeletion,
   type AdminDeletionList,
+  type HoldProcess,
+  type DeletionHold,
   type DeletionState,
   type DeletionStatus,
   type ClientPayment,
@@ -854,6 +861,24 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     note: strOrNull(r.note),
     client_ref: strOrNull(r.client_ref),
     brief_copies: countOr0(r.brief_copies),
+    overdue_from: strOrNull(r.overdue_from),
+    decision_due_on: strOrNull(r.decision_due_on),
+    hold: normalizeHold(r.hold),
+  };
+}
+
+const HOLD_PROCESSES: readonly HoldProcess[] = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"];
+const holdProcesses = (v: unknown): HoldProcess[] => (Array.isArray(v) ? v.filter((x): x is HoldProcess => HOLD_PROCESSES.includes(x as HoldProcess)) : []);
+
+/** Блок остановки у действующей заявки. Неизвестные коды процессов отбрасываются: на экран идут только подписи из закрытого списка. */
+export function normalizeHold(raw: unknown): DeletionHold | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    reason: strOrNull(r.reason),
+    level: r.level === "light" || r.level === "full" ? r.level : null,
+    stopped: holdProcesses(r.stopped),
+    running: holdProcesses(r.running),
   };
 }
 
@@ -1150,6 +1175,86 @@ export function normalizeStrategy(raw: unknown): StrategyState {
   };
 }
 
+const nonNegOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+const intOr0 = (v: unknown): number => nonNegOrNull(v) ?? 0;
+const PACKAGE_REASONS: PackageReason[] = [
+  "waiting_client_approval",
+  "waiting_site_merge",
+  "publication_problem",
+  "approved_in_queue",
+  "no_articles_prepared",
+  "publishing_paused",
+  "publishing_paused_client",
+  "revision_requested",
+  "no_publish_target",
+];
+
+export function normalizePlans(raw: unknown): ServicePlan[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x))
+    .map((p) => ({ id: str(p.id), title: str(p.title), articles_per_month: intOr0(p.articles_per_month), term_months: intOr0(p.term_months), active: p.active === true }));
+}
+
+function packageInfo(raw: unknown): PackageInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    ...(typeof r.id === "string" ? { id: r.id } : {}),
+    title: str(r.title),
+    articles_per_month: intOr0(r.articles_per_month),
+    term_months: intOr0(r.term_months),
+    started_on: str(r.started_on),
+    opening_balance: intOr0(r.opening_balance),
+    closed: r.closed === true,
+    closed_reason: strOrNull(r.closed_reason),
+    plan_id: strOrNull(r.plan_id),
+    ...(typeof r.closed_at === "string" ? { closed_at: r.closed_at } : {}),
+  };
+}
+
+/** Пакет услуги: неверное число или состояние не превращаем в ноль, у месяца без данных остается null. */
+export function normalizePackageView(raw: unknown): PackageView {
+  const r = asObj(raw);
+  const objs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+  const t = r.totals && typeof r.totals === "object" && !Array.isArray(r.totals) ? (r.totals as Record<string, unknown>) : null;
+  const a = r.after_term && typeof r.after_term === "object" && !Array.isArray(r.after_term) ? (r.after_term as Record<string, unknown>) : null;
+  const p = r.pipeline && typeof r.pipeline === "object" && !Array.isArray(r.pipeline) ? (r.pipeline as Record<string, unknown>) : null;
+  return {
+    package: packageInfo(r.package),
+    ends_on: strOrNull(r.ends_on),
+    months: objs(r.months).map((m) => ({
+      n: intOr0(m.n),
+      from: str(m.from),
+      to: str(m.to),
+      state: m.state === "past" || m.state === "current" ? m.state : "future",
+      paid: intOr0(m.paid),
+      carried_in: nonNegOrNull(m.carried_in),
+      due: nonNegOrNull(m.due),
+      prepared: nonNegOrNull(m.prepared),
+      approved: nonNegOrNull(m.approved),
+      published: nonNegOrNull(m.published),
+      shortfall: nonNegOrNull(m.shortfall),
+      carried_out: nonNegOrNull(m.carried_out),
+    })),
+    totals: t && nonNegOrNull(t.paid) !== null && nonNegOrNull(t.obligation) !== null
+      ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), remaining: nonNegOrNull(t.remaining) }
+      : null,
+    after_term: a && nonNegOrNull(a.remaining) !== null ? { from: str(a.from), remaining_at_end: intOr0(a.remaining_at_end), published_after: intOr0(a.published_after), remaining: intOr0(a.remaining) } : null,
+    pipeline: p ? { waiting_client: intOr0(p.waiting_client), revision: intOr0(p.revision), awaiting_site_merge: intOr0(p.awaiting_site_merge), publish_problem: intOr0(p.publish_problem), queued: intOr0(p.queued) } : null,
+    reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
+    previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
+    plans: normalizePlans(r.plans),
+  };
+}
+
+export function normalizePackageHistory(raw: unknown): { items: PackageHistoryItem[]; total: number } {
+  const r = asObj(raw);
+  const items = (Array.isArray(r.items) ? r.items : [])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x))
+    .map((i) => ({ title: str(i.title), url: strOrNull(i.url), published_at: str(i.published_at), package: strOrNull(i.package), month: nonNegOrNull(i.month), after_term: i.after_term === true }));
+  return { items, total: intOr0(r.total) };
+}
+
 export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics {
   const r = asObj(raw);
   const ts = r.topic_set && typeof r.topic_set === "object" && !Array.isArray(r.topic_set) ? (r.topic_set as Record<string, unknown>) : null;
@@ -1160,6 +1265,8 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
       ? { source: str(ts.source), generator: strOrNull(ts.generator), count: count(ts.count), imported_at: strOrNull(ts.imported_at), brief_sha: str(ts.brief_sha) }
       : null,
     month_articles: typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 60 ? m : null,
+    month_articles_manual: typeof r.month_articles_manual === "number" && Number.isInteger(r.month_articles_manual) && r.month_articles_manual >= 1 && r.month_articles_manual <= 60 ? r.month_articles_manual : null,
+    month_articles_source: r.month_articles_source === "package" || r.month_articles_source === "manual" ? r.month_articles_source : "none",
     brief_sha: str(r.brief_sha),
     review: adminReview(r.review),
   };
@@ -1434,6 +1541,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
     decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>
       normalizeAdminDeletion(await must<unknown>("POST", `/api/admin/deletion-requests/${encodeURIComponent(id)}/${decision}`, { note })),
+    reopenDeletion: async (id: string) =>
+      normalizeAdminDeletion(await must<unknown>("POST", `/api/admin/deletion-requests/${encodeURIComponent(id)}/reopen`)),
     startSupport: async (clientId: string, reason: string) => {
       await call("POST", "/api/support/start", { client_id: clientId, reason });
     },
@@ -1471,6 +1580,20 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
     getStrategy: async () => normalizeStrategy(await must<unknown>("GET", "/api/strategy")),
+    getPackage: async () => normalizePackageView(await must<unknown>("GET", "/api/package")),
+    getPackageHistory: async (limit = 50, offset = 0) =>
+      normalizePackageHistory(await must<unknown>("GET", `/api/package/history?limit=${limit}&offset=${offset}`)),
+    listTariffs: async () => normalizePlans(asObj(await must<unknown>("GET", "/api/admin/tariffs")).plans),
+    createTariff: async (body: { title: string; articles_per_month: number; term_months: number }) =>
+      normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
+    updateTariff: async (id: string, body: Record<string, unknown>) =>
+      normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
+    getClientPackage: async (clientId: string) =>
+      normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
+    assignClientPackage: async (clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }) =>
+      normalizePackageView(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/package`, body)),
+    endClientPackage: async (clientId: string) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/end`)),
     buildStrategy: async () => normalizeStrategy(await must<unknown>("POST", "/api/strategy")),
     rejectStrategyTopic: async (key: string, reason: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/reject", { key, reason })),

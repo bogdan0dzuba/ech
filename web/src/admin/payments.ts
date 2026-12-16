@@ -89,6 +89,8 @@ export function paymentErrorText(e: unknown): string {
     switch (e.code) {
       case "section_closed":
         return "Раздел «ДДС и финансы» вам не открыт. Его открывает суперадмин в «Команде».";
+      case "super_admin_only":
+        return "Вернуть клиента из статуса «Закрыт» может только суперадмин: он снимает полную остановку по заявке на удаление.";
       case "invalid_amount":
         return "Сумма: больше нуля, в рублях, не больше двух знаков после запятой.";
       case "invalid_currency":

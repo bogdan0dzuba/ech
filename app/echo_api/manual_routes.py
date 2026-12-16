@@ -74,6 +74,7 @@ def _row(db: Session, client_id, art: Article, pub: Publication, secret: bytes |
         try:
             c.article_ready(art)
             c.site_ready(db, client_id, art)
+            c.require_serving(db, client_id)
             can_take = not c.client_paused(db, client_id)
         except c.ManualError as e:
             reason = e.code

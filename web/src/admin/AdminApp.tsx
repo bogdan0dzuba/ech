@@ -12,6 +12,7 @@ import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } 
 import Leads from "./Leads";
 import NotifyBot from "./NotifyBot";
 import Payments, { Reconciliation } from "./Payments";
+import { Tariffs } from "./ServicePackage";
 import Team from "./Team";
 import { Security, TotpGate } from "./Totp";
 
@@ -77,6 +78,7 @@ const FINANCE_TABS = [
   { to: "/admin/finance/settings", label: "Настройки", end: false },
   { to: "/admin/finance/payments", label: "Оплаты клиентов", end: false },
   { to: "/admin/finance/reconciliation", label: "Сверка оплат", end: false },
+  { to: "/admin/finance/tariffs", label: "Тарифы", end: false },
 ];
 
 /** «Финансы» с вкладками; раздел «finance» проверяет Gate, данные решает сервер на каждом запросе. */
@@ -168,6 +170,7 @@ export default function AdminApp() {
         <Route path="settings" element={<FinanceSettings />} />
         <Route path="payments/*" element={<Payments />} />
         <Route path="reconciliation" element={<Reconciliation />} />
+        <Route path="tariffs" element={<Tariffs />} />
         <Route path="*" element={<Navigate to="/admin/finance" replace />} />
       </Route>
       <Route path="*" element={<Navigate to="/admin" replace />} />

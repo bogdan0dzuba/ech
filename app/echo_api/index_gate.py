@@ -24,6 +24,8 @@ Telegram (как оповещения публикатора, решение 93)
 умолчанию из кейса Лиды: 60% от 20 страниц; это внутренняя мера, не требование поисковиков.
 В тексте оповещения только slug клиента и числа (Telegram зарубежный сервис, 152-ФЗ; echo_api.alerts).
 Запускается из token_health после сборщиков чисел (тот же суточный таймер) и отдельно: `python -m echo_api.index_gate`.
+Клиент под остановкой обслуживания (service_hold, #627, любая ступень) не считается и оповещений не получает: выпуск у
+него и так стоит; итог и неотправленное оповещение остаются до снятия остановки.
 """
 import logging
 import sys
@@ -36,6 +38,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import article_results as ar
 from echo_api import connections as conns
+from echo_api import service_hold as sh
 from echo_api.models import ArticleResult, Client, IndexGate, now
 
 log = logging.getLogger("echo_api.index_gate")
@@ -149,7 +152,8 @@ def send_alerts(factory, send: Callable[[str], bool], counts: Counter) -> None:
         todo = db.execute(
             select(IndexGate.client_id, Client.slug, Client.publishing_paused_at.is_not(None))
             .join(Client, Client.id == IndexGate.client_id)
-            .where(IndexGate.alert_pending.is_(True), IndexGate.enabled.is_(True))
+            .where(IndexGate.alert_pending.is_(True), IndexGate.enabled.is_(True),
+                   sh.not_held(IndexGate.client_id, sh.LIGHT))  # остановленному клиенту оповещение ждет снятия
             .order_by(IndexGate.evaluated_at.nulls_first(), IndexGate.client_id)).all()
         db.rollback()
     for client_id, slug, paused in todo:
@@ -195,6 +199,10 @@ def run(factory, send: Callable[[str], bool] | None = None, at: datetime | None 
             for client_id in ids:
                 try:
                     with factory() as db:
+                        if sh.is_held(db, client_id, sh.LIGHT, at):  # остановка клиента (#627): выпуск и так стоит
+                            counts["held"] += 1
+                            db.rollback()
+                            continue
                         gate = evaluate(db, client_id, at=at)
                         if gate is not None:
                             counts[gate.state] += 1

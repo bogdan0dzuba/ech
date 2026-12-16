@@ -357,3 +357,19 @@ def test_budget_constants_fit_the_service_timeout():
     unit = types.SimpleNamespace(timeout=30 * 60)
     assert token_health.METRICS_DEADLINE < token_health.HARD_STOP
     assert token_health.HARD_STOP + 25 + 120 <= unit.timeout  # запас на оповещения и выход: две минуты
+
+
+def test_histories_are_skipped_when_client_time_is_out_and_source_is_finished(web, db, gw, clock):
+    """Issue #607: после предела клиента историй свежести не просим, источник indexing дозавершается без них."""
+    cid, _ = setup_client(web, db, gw)
+
+    class Api(FakeWm):
+        def webmaster_summary(self, token, host_id):
+            clock.tick(cb.CLIENT_LIMIT + 1)
+            return super().webmaster_summary(token, host_id)
+
+    api = Api()
+    counts = collect(gw, api, fetch=FakeSite())
+    assert metric(db, cid, "indexing").status == "ok" and metric(db, cid, "indexing").period_to is None
+    assert counts["history_skipped_timeout"] == 1
+    assert "history_in_search" not in api.names() and "history_indexing" not in api.names()

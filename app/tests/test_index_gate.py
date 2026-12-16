@@ -351,3 +351,17 @@ def test_token_health_step_alerts_team_and_reports_failures(db, cid, monkeypatch
     sent.clear()
     assert token_health._index_gate(session_factory) is True
     assert sent and "калитки индексации упал (ZeroDivisionError)" in sent[0]
+
+
+def test_held_client_is_not_evaluated_and_alert_waits(db, cid):
+    many(db, cid, 20, 0)
+    enable(db, cid)  # закрыта, оповещение поставлено
+    db.execute(text("UPDATE client SET status = 'suspended' WHERE id = :c"), {"c": cid})  # остановка (#627)
+    db.commit()
+    sent = Sent()
+    counts = run(sent)
+    assert counts["held"] == 1 and sent.texts == [] and gate(db, cid).alert_pending is True
+    db.execute(text("UPDATE client SET status = 'active' WHERE id = :c"), {"c": cid})
+    db.commit()
+    run(sent)
+    assert len(sent.texts) == 1 and gate(db, cid).alert_pending is False

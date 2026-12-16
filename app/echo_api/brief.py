@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import pii
+from echo_api import pii, service_hold
 from echo_api.models import Brief, BriefExport, Client, DeletionRequest, Site, now
 
 FIELDS = (
@@ -399,6 +399,8 @@ def export_public(db: Session, client_id, sha: str, user_id=None, recipient: str
     row = _locked(db, client_id)
     if deletion_pending(db, client_id):
         raise BriefError("deletion_pending")
+    if service_hold.service_hold(db, client_id) is not None:  # suspended, closed, deleted (#627): выгрузка закрыта
+        raise BriefError("service_hold")
     slug = db.scalar(select(Client.slug).where(Client.id == client_id))
     if recipient == "ech" and slug not in PUBLIC_REPO_CLIENTS:
         raise BriefError("recipient_not_allowed")  # бриф внешнего клиента в публичный репозиторий не уходит

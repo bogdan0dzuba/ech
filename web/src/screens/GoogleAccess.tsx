@@ -12,7 +12,7 @@ import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_RE
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
-import { resourceKind, splitResources, TRYABLE_NOTE, TRYABLE_TITLE, tryableNote, type ResourceFlags } from "../resources";
+import { resourceKind, splitResources, LIST_CUT_AT, TRYABLE_NOTE, TRYABLE_TITLE, tryableNote, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { GoogleSetup, googleNeeds } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -320,7 +320,8 @@ function PickBlock<T extends ResourceFlags>({
   items: T[];
   id: (x: T) => string;
   value: string | null;
-  onPick: (v: string | null) => void;
+  /** undefined: вернуть выбор по умолчанию (сохраненный или единственный подходящий). */
+  onPick: (v: string | null | undefined) => void;
   /** Дополнительное условие выбора (сайт подтвержден в Search Console). */
   canPick?: (x: T) => boolean;
   staleWhat: (x: T) => React.ReactNode;
@@ -337,6 +338,14 @@ function PickBlock<T extends ResourceFlags>({
 }) {
   const [manual, setManual] = useState("");
   const manualDomId = useId();
+  const manualId = manualPropertyId(manual);
+  const splitNow = splitResources(items, (x) => id(x) === saved, canPick, { checkUncheckedOnSave: checkOnSave });
+  // Выбор, которого на экране больше нет (после «Проверить снова» ресурс стал чужим или пропал), не остается невидимо в силе: возвращаем выбор по умолчанию.
+  // Введенный вручную номер и сохраненное значение исключения.
+  const shown = new Set([...splitNow.pickable, ...splitNow.tryable].map(id));
+  useEffect(() => {
+    if (result.status === "ok" && value !== null && value !== saved && value !== manualId && !shown.has(value)) onPick(undefined);
+  });
   const savedRow = saved && result.status !== "ok" && (
     <div className="row-between">
       <span className="small">Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b></span>
@@ -377,10 +386,10 @@ function PickBlock<T extends ResourceFlags>({
         {savedRow}
       </div>
     );
-  const missing = saved !== null && !items.some((x) => id(x) === saved);
+  // Список длины LIST_CUT_AT обрезан: отсутствие в нем сохраненного ресурса (в том числе выбранного по номеру) ничего не доказывает.
+  const missing = saved !== null && !items.some((x) => id(x) === saved) && items.length < LIST_CUT_AT;
   // Только подходящее к сайту (Issue #494): остальное за ссылкой, не выбирается; выбранное раньше и не подходящее не снимаем молча.
-  const split = splitResources(items, (x) => id(x) === saved, canPick, { checkUncheckedOnSave: checkOnSave });
-  const manualId = manualPropertyId(manual);
+  const split = splitNow;
   return (
     <div className="stack">
       {missing && (
@@ -403,13 +412,13 @@ function PickBlock<T extends ResourceFlags>({
           </legend>
           {split.list.length === 0 && <Banner kind="info">{noFit}</Banner>}
           {split.list.map((x) => {
-            const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
+            const pickable = split.pickable.includes(x);
             return (
               <label key={id(x)}>
                 <input type="radio" name={name} checked={value === id(x)} disabled={!pickable} onChange={() => onPick(id(x))} />
                 <span className="grow">
                   {render(x)}
-                  <ResourceNote x={x} />
+                  {!pickable && <ResourceNote x={x} />}
                 </span>
               </label>
             );
@@ -439,9 +448,9 @@ function PickBlock<T extends ResourceFlags>({
                     const v = e.target.value;
                     setManual(v);
                     const pid = manualPropertyId(v);
-                    // Введенный номер стал нечитаемым: прежний введенный выбор не остается тихо в силе, возвращаем сохраненный.
+                    // Введенный номер стал нечитаемым: прежний введенный выбор не остается тихо в силе, возвращаем выбор по умолчанию.
                     if (pid) onPick(pid);
-                    else if (manualId !== null && value === manualId) onPick(saved);
+                    else if (manualId !== null && value === manualId) onPick(undefined);
                   }}
                   autoComplete="off"
                   spellCheck={false}

@@ -36,7 +36,7 @@ export const isFit = (x: ResourceFlags) => resourceKind(x) === "fit";
 export interface ResourceSplit<T> {
   /** Видны сразу: подходящие и занятые другим проектом; выбранное раньше, но непроверяемое. */
   list: T[];
-  /** Выбираются из `list`: подходящие, не занятые, прошедшие условие экрана. */
+  /** Выбираются из `list`: подходящие, не занятые, прошедшие условие экрана (и выбранные раньше непроверенные при checkUncheckedOnSave). */
   pickable: T[];
   /** За ссылкой «Показать другие ресурсы»: чужие и непроверяемые, не выбранные раньше. */
   hidden: T[];
@@ -52,7 +52,7 @@ export interface ResourceSplit<T> {
 }
 
 export interface SplitOptions {
-  /** Непроверенные не выбранные раньше ресурсы не прячутся, а идут в `tryable`: выбор проверит сервер при сохранении. */
+  /** Непроверенные не выбранные раньше ресурсы не прячутся, а идут в `tryable`: выбор проверит сервер при сохранении; выбранный раньше остается выбираемым. */
   checkUncheckedOnSave?: boolean;
 }
 
@@ -72,7 +72,9 @@ export function splitResources<T extends ResourceFlags>(items: readonly T[], isS
     else if (kind === "unchecked" && !saved) (opts.checkUncheckedOnSave ? tryable : hidden).push(x);
     else list.push(x);
   }
-  const pickable = list.filter((x) => isFit(x) && canPick(x));
+  // Выбранный раньше непроверенный ресурс при checkUncheckedOnSave уже прошел проверку сервера при сохранении: он остается выбранным и выбираемым.
+  const trusted = (x: T) => opts.checkUncheckedOnSave === true && resourceKind(x) === "unchecked" && (x.selected === true || isSaved(x));
+  const pickable = list.filter((x) => (isFit(x) || trusted(x)) && canPick(x));
   return { list, pickable, hidden, stale, tryable, sole: pickable.length === 1 ? pickable[0] : null };
 }
 
@@ -88,3 +90,6 @@ export const TRYABLE_NOTE =
 export const tryableNote = "проверим при сохранении";
 export const UNCHECKED_NOTE = "не удалось проверить, относится ли ресурс к вашему сайту";
 export const inOtherProjectNote = (p: OtherProject) => `уже подключен в проекте «${p.name}»`;
+
+/** Длина списка ресурсов, при которой сервер считает его обрезанным (google_api.MAX_ITEMS): отсутствие в нем ресурса ничего не доказывает. */
+export const LIST_CUT_AT = 100;

@@ -169,6 +169,12 @@ describe("набор прав сервера (google_offered)", () => {
     // тот же состав прав, но сервер предлагает оба: честно «частично»
     expect(googleReturnNotice(withG({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] })).text).toContain("частично");
   });
+  it("возврат из Google: выдан только GA4, предлагается Search Console: без «подключите заново», честно «только вместо GA4» (Issue #561)", () => {
+    const n = googleReturnNotice(withG({ scopes: [GA4_SCOPE] }, { google_offered: ["gsc"] }));
+    expect(n.text).toContain("только вместо GA4");
+    expect(n.text).not.toContain("подключите Google заново");
+    expect(n.text).not.toContain("отметьте");
+  });
   it("«нужно действие» при выключенном Google на сервере: прямо говорим, что подключить заново нельзя, отключить можно в настройках", () => {
     const n = googleReconnectNotice(withG({ status: "action_required", reason: "refresh_rejected" }, { google_available: false }));
     expect(n?.canReconnect).toBe(false);

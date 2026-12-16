@@ -82,6 +82,7 @@ def test_constants_fit_memory():
     assert BODY_BUDGET * 24 + 200 * MIB < 1024 * MIB
     assert DEFAULT_LIMIT <= SOURCE_BUDGET < BODY_BUDGET and ANON_BUDGET < BODY_BUDGET
     # анонимные доли вложены друг в друга: тело, источник, сеть, весь анонимный бюджет; места вошедшим остается больше
+    assert ANON_BUDGET == 4 * MIB and ANON_LIMIT == 64 * 1024 and ANON_NET_BUDGET == MIB  # числа решения 737
     assert ANON_LIMIT <= ANON_SOURCE_BUDGET <= ANON_NET_BUDGET <= ANON_BUDGET <= BODY_BUDGET // 2
     assert BIG_BUDGET == IMPORT_LIMIT  # свой пул выписки на один запрос
     # общий бюджет без выписки; выписка читается в память целиком (около 2 x 12 МиБ), множитель разбора JSON к ней

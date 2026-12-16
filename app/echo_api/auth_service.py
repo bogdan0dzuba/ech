@@ -24,6 +24,7 @@ from echo_api.models import (
     UserSession,
     now,
 )
+from echo_api.source_limit import KNOWN_MAX
 from echo_api.source_limit import sessions as known_sessions
 
 TOUCH_EVERY = timedelta(hours=1)
@@ -452,7 +453,8 @@ def create_session(db: Session, user: AppUser, settings: Settings) -> str:
         )
     )
     db.commit()
-    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id)
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id,
+                        ttl=settings.session_days * 86400)
     return raw
 
 
@@ -479,32 +481,37 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
     if user is None or user.disabled_at is not None:
         known_sessions.forget(raw)
         return None
-    # приоритет в ограничителях запросов и бюджете тел (Issue #715): слой ASGI в базу не ходит,
-    # а сверяет cookie с этим набором
-    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id)
     touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
     if touched:
         sess.last_seen_at = current
         sess.expires_at = min(current + timedelta(days=settings.session_days), hard_limit)
         db.commit()
+    # приоритет в ограничителях запросов и бюджете тел (Issue #715): слой ASGI в базу не ходит, а сверяет cookie с
+    # набором живых сессий; срок записи равен сроку сессии
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"), user_id=user.id,
+                        ttl=max(1.0, (min(_aware(sess.expires_at), hard_limit) - current).total_seconds()))
     return user, sess, touched
 
 
-def peek_session(raw: str):
-    """Проверка cookie без побочных эффектов для слоя ограничителя запросов (Issue #715): (администратор ли, id
-    пользователя) или None. Те же условия, что у `user_for_session`, но ничего не продлевает и не удаляет."""
+def load_sessions(limit: int = KNOWN_MAX) -> int:
+    """Занести в набор `source_limit.sessions` все живые сессии (при запуске службы; Issue #715): не просроченные, не
+    старше абсолютного срока, у не отключенных людей. Берутся самые свежие по последнему запросу, не больше limit.
+    Возвращает число записей. Ничего не продлевает и не удаляет."""
+    current = now()
     with session_factory()() as db:
-        sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw)))
-        if sess is None:
-            return None
-        current = now()
-        hard_limit = _aware(sess.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)
-        if _aware(sess.expires_at) <= current or hard_limit <= current:
-            return None
-        user = db.get(AppUser, sess.user_id)
-        if user is None or user.disabled_at is not None:
-            return None
-        return user.platform_role in ("admin", "super_admin"), user.id
+        rows = db.execute(
+            select(UserSession.token_hash, UserSession.expires_at, UserSession.created_at, UserSession.user_id,
+                   AppUser.platform_role)
+            .join(AppUser, AppUser.id == UserSession.user_id)
+            .where(UserSession.expires_at > current,
+                   UserSession.created_at > current - timedelta(days=ABSOLUTE_SESSION_DAYS),
+                   AppUser.disabled_at.is_(None))
+            .order_by(UserSession.last_seen_at.desc()).limit(limit)).all()
+    for token_hash, expires_at, created_at, user_id, role in reversed(rows):  # самые свежие в конец набора
+        left = min(_aware(expires_at), _aware(created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)) - current
+        known_sessions.mark_hash(bytes(token_hash), admin=role in ("admin", "super_admin"), user_id=user_id,
+                                 ttl=max(1.0, left.total_seconds()))
+    return len(rows)
 
 
 def seconds_left(sess: UserSession) -> int:

@@ -5,8 +5,7 @@ echo_api/source_limit.py: ступени и лимиты, источник (IPv4
 import asyncio
 import json
 import logging
-import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -334,102 +333,7 @@ def test_app_priority_flows_into_the_stack_for_signed_in_people(client, db):
     assert client.get("/api/me", headers=H).status_code == 200
 
 
-# ------------------------------------------------------------------ проверка сессии по базе (приемка «сломай» PR 737)
-
-def make_verified(verifier, limits=(3, 5, 7), **kw):
-    clock = Clock()
-    app_ = Echo()
-    layer = RateLimit(app_, counters=Counters(clock=clock, **kw), limits=limits, clock=clock, verifier=verifier)
-    return layer, app_, clock
-
-
-def test_session_missing_from_the_set_is_checked_in_the_base_once_and_keeps_priority_under_flood():
-    """С1: после перезапуска или через 10 минут без запросов человек с живой сессией не теряет приоритет."""
-    calls = []
-
-    def verifier(raw):
-        calls.append(raw)
-        return (raw == "boss", 42) if raw in ("boss", "user-cookie") else None
-
-    layer, _, _ = make_verified(verifier)
-    for _ in range(40):
-        fire(layer, scope())  # поток анонимных запросов с того же адреса
-    assert fire(layer, scope())[0] == 429
-    assert [fire(layer, scope(cookie="user-cookie"))[0] for _ in range(8)] == [200] * 7 + [429]
-    assert calls == ["user-cookie"]  # база спрошена один раз, дальше сессия в наборе
-    assert sl.sessions.kind("user-cookie") == "user"
-    fire(layer, scope(cookie="boss"))
-    assert sl.sessions.kind("boss") == "admin"
-
-
-def test_forged_cookie_is_checked_and_stays_anonymous_and_failures_are_limited(monkeypatch):
-    monkeypatch.setattr(sl, "VERIFY_FAIL_LIMIT", 3)
-    calls = []
-
-    def verifier(raw):
-        calls.append(raw)
-        return None
-
-    layer, _, _ = make_verified(verifier, limits=(100, 100, 100))
-    for i in range(10):
-        fire(layer, scope(cookie="forged-%d" % i))
-    assert len(calls) == 3  # дальше с этого источника база не спрашивается
-    assert sl.sessions.kind("forged-0") is None
-    # успешные проверки бюджет неудач не тратят: человек с живой сессией проходит и при исчерпанном бюджете другого
-    other, _, _ = make_verified(lambda raw: (False, 1))
-    for i in range(50):
-        fire(other, scope(cookie="ok-%d" % i, ip="198.51.100.%d" % i))
-    assert all(sl.sessions.kind("ok-%d" % i) == "user" for i in range(50))
-
-
-def test_slow_or_failing_base_makes_the_person_anonymous_not_an_error(monkeypatch):
-    monkeypatch.setattr(sl, "VERIFY_TIMEOUT", 0.05)
-
-    def slow(raw):
-        time.sleep(0.4)
-        return (False, 1)
-
-    def broken(raw):
-        raise RuntimeError("база недоступна")
-
-    for verifier in (slow, broken):
-        sl.sessions.clear()
-        layer, app_, _ = make_verified(verifier)
-        assert fire(layer, scope(cookie="c"))[0] == 200 and app_.calls == 1
-        assert sl.sessions.kind("c") is None
-    time.sleep(0.5)
-
-
-def test_parallel_checks_are_bounded_by_the_gate():
-    layer, _, _ = make_verified(lambda raw: (False, 1))
-    for _ in range(sl.VERIFY_PARALLEL):
-        assert layer._gate.acquire(blocking=False)
-    assert layer._verify_sync("x") is False  # все места заняты: не проверяем, но и не считаем неудачей
-    sl.sessions.clear()
-    assert fire(layer, scope(cookie="x"))[0] == 200 and sl.sessions.kind("x") is None
-    assert layer.counters.peek(("203.0.113.1", "verify_fail"), 1) is None
-    for _ in range(sl.VERIFY_PARALLEL):
-        layer._gate.release()
-
-
-def test_statement_upload_of_admin_is_not_lost_after_restart_but_other_people_get_413():
-    from echo_api.body_limit import IMPORT_LIMIT, BodyLimit
-    big = b"x" * (2 * 1024 * 1024)
-
-    def run(verifier, cookie):
-        sl.sessions.clear()
-        clock, app_ = Clock(), Echo()
-        layer = RateLimit(BodyLimit(app_), counters=Counters(clock=clock), clock=clock, verifier=verifier)
-        sc = scope("POST", "/api/admin/finance/imports", cookie=cookie)
-        sc["headers"].append((b"content-length", str(len(big)).encode()))
-        return fire(layer, sc, [(big, False)])[0]
-
-    assert IMPORT_LIMIT > len(big)
-    assert run(lambda raw: (True, 1), "adm") == 200  # набор пуст (перезапуск): администратор проверен по базе
-    assert run(lambda raw: (False, 1), "usr") == 413
-    assert run(None, "adm") == 413  # без проверки по базе набор пуст: приоритета нет
-    assert run(lambda raw: None, "forged") == 413
-
+# ------------------------------------------------------------------ набор живых сессий (приемки «сломай» PR 737)
 
 def test_signed_in_person_on_open_paths_keeps_the_small_tier():
     layer, _, _ = make(limits=(3, 5, 700))
@@ -475,18 +379,6 @@ def test_sessions_forget_user_drops_all_sessions_of_one_person_and_index_stays_c
     assert not s._by_user and not s._items
 
 
-def test_app_priority_survives_empty_set_under_anonymous_flood(client, db):
-    """С1 на приложении целиком: набор очищен (перезапуск), анонимный поток с того же адреса исчерпал лимит, человек с
-    живой сессией проходит, а с выдуманным cookie нет."""
-    sign_in(client)
-    assert client.get("/api/me", headers=H).status_code == 200
-    sl.sessions.clear()
-    for _ in range(sl.LIMIT_ANON):
-        sl.shared_counters.hit(("", "anon"), sl.LIMIT_ANON)
-    assert client.get("/api/me", headers=H).status_code == 200
-    assert client.get("/api/me", headers={**H, "cookie": "echo_session=forged"}).status_code == 429
-
-
 def test_app_logout_all_and_disable_drop_priority_at_once(client, db):
     sign_in(client)
     cookie = client.cookies.get("echo_session")
@@ -513,29 +405,142 @@ def test_app_expired_and_unknown_sessions_lose_priority_when_the_app_checks_them
     assert sl.sessions.kind("ghost") is None
 
 
-def test_peek_session_has_no_side_effects_and_follows_the_same_rules(client, db):
-    from datetime import timedelta
+def _session_rows(db, **kw):
+    """Живая сессия в базе (вход прямо в таблицу): возвращает (cookie, id пользователя)."""
+    import secrets as _secrets
 
-    from echo_api.auth_service import peek_session
+    from echo_api.auth_service import hash_token
+    from echo_api.models import UserSession
+    user = db.query(AppUser).first()
+    raw = _secrets.token_urlsafe(16)
+    now_ = datetime.now(timezone.utc)
+    db.add(UserSession(user_id=user.id, token_hash=hash_token(raw), created_at=kw.get("created", now_),
+                       last_seen_at=kw.get("seen", now_), expires_at=kw.get("expires", now_ + timedelta(days=30))))
+    db.commit()
+    return raw, user.id
+
+
+def test_load_sessions_takes_only_live_sessions_with_their_own_term(client, db):
+    """Запуск службы: набор заполняется живыми сессиями с их сроком; просроченные, старше 90 дней и сессии
+    отключенного человека не попадают. Ничего не продлевается и не удаляется."""
+    from echo_api.auth_service import load_sessions
+    from echo_api.models import UserSession
+    sign_in(client)
+    user = db.query(AppUser).first()
+    live, uid = _session_rows(db)
+    expired, _ = _session_rows(db, expires=datetime.now(timezone.utc) - timedelta(seconds=5))
+    old, _ = _session_rows(db, created=datetime.now(timezone.utc) - timedelta(days=91))
+    before = db.query(UserSession).count()
+    sl.sessions.clear()
+    assert load_sessions() == 2  # живая и вход из sign_in
+    assert sl.sessions.kind(live) == "user" and sl.sessions.kind(expired) is None and sl.sessions.kind(old) is None
+    assert sl.sessions.kind(client.cookies.get("echo_session")) == "user"
+    key = sl.sessions._key(live)
+    assert 29 * 86400 < sl.sessions._items[key][1] - sl.sessions.clock() <= 30 * 86400  # срок самой сессии, не 10 минут
+    assert db.query(UserSession).count() == before
+    user.disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    sl.sessions.clear()
+    assert load_sessions() == 0
+    user.disabled_at = None
+    user.platform_role = "admin"
+    db.commit()
+    assert load_sessions() == 2 and sl.sessions.kind(live) == "admin"
+    sl.sessions.clear()
+    assert load_sessions(limit=1) == 1  # не больше limit
+
+
+def test_flood_of_forged_cookies_costs_no_base_and_keeps_priority_of_a_live_session(client, db, monkeypatch):
+    """С1 и С3 приемки PR 737: с того же адреса поток выдуманных cookie исчерпывает анонимный лимит, но человек с
+    живой сессией проходит, а отказанные запросы в базу не ходят."""
+    from echo_api import database
+    sign_in(client)
+    assert client.get("/api/me", headers=H).status_code == 200
+    sl.sessions.clear()
+    from echo_api.auth_service import load_sessions
+    load_sessions()  # как после запуска службы
+    opened = []
+    real = database.session_factory
+    monkeypatch.setattr(database, "session_factory", lambda: (opened.append(1), real())[1])
+    codes = [client.get("/auth/methods", headers={**H, "cookie": "echo_session=forged-%d" % i}).status_code
+             for i in range(sl.LIMIT_ANON + 50)]
+    assert codes.count(429) >= 50
+    refused = len(opened)
+    for i in range(200):
+        assert client.get("/auth/methods", headers={**H, "cookie": "echo_session=more-%d" % i}).status_code == 429
+    assert len(opened) == refused  # отказанные запросы базу не трогают
+    assert client.get("/api/me", headers=H).status_code == 200  # живая сессия из набора проходит
+
+
+def test_session_not_in_the_set_is_anonymous_until_the_app_checks_it(client, db):
+    """Набор не загрузился (или сессию создал другой процесс): человек анонимный, но первый же запрос, дошедший до
+    проверки сессии приложением, возвращает ему приоритет."""
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    sl.sessions.clear()
+    assert sl.session_kind({"headers": [(b"cookie", b"echo_session=" + cookie.encode())]}) is None
+    assert client.get("/api/me", headers=H).status_code == 200
+    assert sl.sessions.kind(cookie) == "user"
+
+
+def test_app_marks_the_session_until_its_own_expiry_and_extends_it(client, db):
     from echo_api.models import UserSession
     sign_in(client)
     cookie = client.cookies.get("echo_session")
-    sess = db.query(UserSession).one()
-    before = (sess.expires_at, sess.last_seen_at)
-    found = peek_session(cookie)
-    assert found is not None and found[0] is False
-    db.refresh(sess)
-    assert (sess.expires_at, sess.last_seen_at) == before  # ничего не продлено
-    assert peek_session("forged") is None
-    db.execute(update(UserSession).values(created_at=datetime.now(timezone.utc) - timedelta(days=91)))
+    left = sl.sessions._items[sl.sessions._key(cookie)][1] - sl.sessions.clock()
+    assert left > 20 * 86400  # срок сессии (дни), а не 10 минут
+    sl.sessions.clear()
+    db.execute(update(UserSession).values(expires_at=datetime.now(timezone.utc) + timedelta(hours=5),
+                                          last_seen_at=datetime.now(timezone.utc)))
     db.commit()
-    assert peek_session(cookie) is None  # абсолютный срок сессии вышел
-    db.execute(update(UserSession).values(created_at=datetime.now(timezone.utc),
-                                          expires_at=datetime.now(timezone.utc) - timedelta(seconds=5)))
+    assert client.get("/api/me", headers=H).status_code == 200
+    left = sl.sessions._items[sl.sessions._key(cookie)][1] - sl.sessions.clock()
+    assert 4 * 3600 < left <= 5 * 3600 + 5  # срок записи равен сроку сессии в базе
+
+
+def test_statement_upload_of_a_loaded_admin_passes_right_after_restart():
+    from echo_api.body_limit import BodyLimit
+    big = b"x" * (2 * 1024 * 1024)
+
+    def run(cookie, mark):
+        sl.sessions.clear()
+        if mark:
+            sl.sessions.mark(cookie, admin=True, user_id=1, ttl=3600)
+        clock, app_ = Clock(), Echo()
+        layer = RateLimit(BodyLimit(app_), counters=Counters(clock=clock), clock=clock)
+        sc = scope("POST", "/api/admin/finance/imports", cookie=cookie)
+        sc["headers"].append((b"content-length", str(len(big)).encode()))
+        return fire(layer, sc, [(big, False)])[0]
+
+    assert run("adm", True) == 200   # администратор из набора (загружен при запуске): выписка проходит
+    assert run("adm", False) == 413  # нет в наборе: обычный предел 1 МиБ
+    assert run("forged", False) == 413
+
+
+def test_lifespan_loads_sessions_and_a_failing_base_does_not_stop_the_service(client, db, monkeypatch):
+    from echo_api import main
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    sl.sessions.clear()
+    with TestClient(app):  # запуск службы: набор заполняется из базы
+        assert sl.sessions.kind(cookie) == "user"
+    sl.sessions.clear()
+
+    def broken():
+        raise RuntimeError("база недоступна")
+
+    monkeypatch.setattr(main, "load_sessions", broken)
+    with TestClient(app) as c:
+        assert c.get("/health").status_code == 200  # служба поднялась
+    assert sl.sessions.kind(cookie) is None
+
+
+def test_dropping_a_merged_account_drops_priority_of_its_sessions(client, db):
+    from echo_api.auth_service import _drop_account
+    sign_in(client)
+    user = db.query(AppUser).first()
+    cookie = client.cookies.get("echo_session")
+    assert sl.sessions.kind(cookie) == "user"
+    _drop_account(db, user)
     db.commit()
-    assert peek_session(cookie) is None
-    db.execute(update(UserSession).values(expires_at=datetime.now(timezone.utc) + timedelta(days=1)))
-    db.execute(update(AppUser).values(disabled_at=datetime.now(timezone.utc)))
-    db.commit()
-    assert peek_session(cookie) is None
-    assert db.query(UserSession).count() == 1  # просроченную peek не удаляет
+    assert sl.sessions.kind(cookie) is None

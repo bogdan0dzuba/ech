@@ -1,10 +1,12 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
@@ -52,7 +54,7 @@ from echo_api import (
     webmaster_routes,
     wp_routes,
 )
-from echo_api.auth_service import peek_session
+from echo_api.auth_service import load_sessions
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
@@ -63,7 +65,19 @@ from echo_api.notify import webhook as notify_webhook
 from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
-app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app):
+    """При запуске набор живых сессий ограничителя заполняется из базы (Issue #715), иначе после каждого выката люди с
+    сессией считались бы анонимными. Сбой базы не останавливает службу: сессии вернутся по первому запросу каждой."""
+    try:
+        loaded = await run_in_threadpool(load_sessions)
+        logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
+    except Exception:
+        logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
+    yield
+
+
+app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -121,7 +135,7 @@ class SplitCORS:
 app.add_middleware(BodyLimit)
 # Ограничитель запросов по адресу (Issue #715): снаружи предела тела (отказ раньше чтения тела), внутри CORS
 # (429 с заголовками).
-app.add_middleware(RateLimit, verifier=peek_session)
+app.add_middleware(RateLimit)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)

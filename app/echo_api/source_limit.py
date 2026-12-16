@@ -26,23 +26,23 @@
 счетчик), IPv4-адрес в записи IPv6 (::ffff:a.b.c.d) как IPv4. Нет адреса или он не разобран: общая корзина на
 все такие запросы.
 
-Проверенная сессия. Сессию, которую приложение проверило по базе (`auth_service.user_for_session`, выдача сессии),
-оно записывает в `sessions` (по SHA-256 значения cookie, не по самому значению, с видом, id пользователя и сроком 10
-минут после последней проверки); слой сверяет с этим набором cookie запроса. Нет в наборе (после перезапуска службы,
-через 10 минут без запросов): слой один раз спрашивает базу через `verifier` (`auth_service.peek_session`, без побочных
-эффектов), в пуле потоков, не дольше VERIFY_TIMEOUT, не больше VERIFY_PARALLEL проверок одновременно; база недоступна
-или медленна: запрос идет как анонимный. Неудачные проверки считаются на источник (VERIFY_FAIL_LIMIT в минуту), успешные
-нет: поток выдуманных cookie с общего адреса не лишает человека с живой сессией приоритета (приемка PR 737, С1).
-Выдуманный cookie приоритета не получает. Выход, отключение, снятие роли и удаление аккаунта убирают все сессии
-человека (`forget_user`). Набор живет в памяти одного процесса (служба одна). Тот же набор дает BodyLimit приоритет
-бюджета тел вошедшим и отдельный пул выписки банка администраторам.
+Живые сессии. Слой в базу не ходит. Набор `sessions` содержит все живые сессии (SHA-256 значения cookie, вид user или
+admin, id пользователя, срок самой сессии): при запуске службы его заполняет `auth_service.load_sessions` из базы, новые
+сессии заносит `create_session`, срок продлевает проверка сессии приложением (`user_for_session`), а выход, отклоненная
+или просроченная сессия, выход на всех устройствах, отключение, снятие роли и удаление аккаунта убирают запись
+(`forget`, `forget_user`). Cookie, которого в наборе нет, не живая сессия: выдуманные cookie ничего не стоят атакующему
+и ничего не дают (ни приоритета, ни обращения к базе: приемка PR 737, С1 и С3). Набор в памяти одного процесса (служба
+одна); сессию, закрытую вне службы (команда сброса TOTP на сервере), он держит до ее срока или до первого запроса с ней
+(приложение ее отклонит и уберет): доступа это не дает, права проверяет база на каждом запросе. Не загрузилось при
+запуске (база недоступна): люди без записи считаются анонимными, пока приложение не проверит их сессию. Больше
+KNOWN_MAX живых сессий: загружаются самые свежие по последнему запросу. Тот же набор дает BodyLimit приоритет бюджета
+тел вошедшим и отдельный пул выписки банка администраторам.
 
 Журнал: ни адресов, ни cookie (журнал Actions публичный). Первый отказ виден сразу, дальше не чаще раза в минуту
 строка «ограничитель запросов: отказов: N» (счет с прошлой строки).
 Счетчики в памяти одного процесса; число ключей ограничено: самые старые вытесняются (их счетчик обнуляется, новые
 источники не блокируются).
 """
-import asyncio
 import hashlib
 import ipaddress
 import json
@@ -51,8 +51,6 @@ import threading
 import time
 from collections import OrderedDict
 from urllib.parse import urlencode
-
-from starlette.concurrency import run_in_threadpool
 
 from echo_api.config import get_settings
 
@@ -65,11 +63,8 @@ LIMIT_ANON = 300
 LIMIT_USER = 1500
 NET_FACTOR = 8             # лимит сети IPv6 /48 в числе лимитов одной /64
 MAX_KEYS = 50_000          # пар (источник, ступень) в памяти: ~200 байт каждая
-KNOWN_TTL = 600            # секунд приоритета после последней проверки сессии
-KNOWN_MAX = 20_000
-VERIFY_FAIL_LIMIT = 4 * LIMIT_ANON  # неудачных проверок по базе в минуту на источник, дальше cookie считается чужим
-VERIFY_PARALLEL = 8        # проверок сессии по базе одновременно во всем процессе
-VERIFY_TIMEOUT = 2.0       # секунд ожидания базы: дольше человек считается анонимным
+KNOWN_TTL = 600            # секунд записи по умолчанию (приложение ставит срок самой сессии)
+KNOWN_MAX = 100_000        # живых сессий в памяти: ~200 байт каждая
 EXEMPT_PATHS = ("/health",)
 OPEN_PREFIXES = ("/auth/", "/public/")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -136,13 +131,16 @@ class Sessions:
                 if not keys:
                     del self._by_user[found[2]]
 
-    def mark(self, raw: str | None, admin: bool = False, user_id=None) -> None:
-        if not raw:
-            return
-        key, now = self._key(raw), self.clock()
+    def mark(self, raw: str | None, admin: bool = False, user_id=None, ttl: float | None = None) -> None:
+        if raw:
+            self.mark_hash(self._key(raw), admin, user_id, ttl)
+
+    def mark_hash(self, key: bytes, admin: bool = False, user_id=None, ttl: float | None = None) -> None:
+        """Запись по SHA-256 значения cookie (так сессии хранит база). ttl: секунд до конца сессии."""
+        now = self.clock()
         with self._lock:
             self._drop(key)  # заново в конец: порядок = давность последней проверки
-            self._items[key] = ("admin" if admin else "user", now + self.ttl, user_id)
+            self._items[key] = ("admin" if admin else "user", now + (self.ttl if ttl is None else ttl), user_id)
             if user_id is not None:
                 self._by_user.setdefault(user_id, set()).add(key)
             while len(self._items) > self.cap:
@@ -238,16 +236,11 @@ shared_counters = Counters()  # общие счетчики процесса: с
 
 class RateLimit:
     def __init__(self, app, counters: Counters | None = None, limits: tuple = (LIMIT_ANON_OPEN, LIMIT_ANON, LIMIT_USER),
-                 clock=time.monotonic, verifier=None):
-        """verifier(raw) -> (admin: bool, user_id) | None: проверка cookie по базе без побочных эффектов (синхронная,
-        идет в пуле потоков). Нужна для сессии, которой нет в `sessions`: после перезапуска службы и через 10 минут
-        без запросов человека с живой сессией слой иначе принимал бы за анонимного."""
+                 clock=time.monotonic):
         self.app = app
         self.counters = counters if counters is not None else shared_counters
         self.limit_anon_open, self.limit_anon, self.limit_user = limits
         self.clock = clock
-        self.verifier = verifier
-        self._gate = threading.Semaphore(VERIFY_PARALLEL)
         self._rejected, self._since = 0, None
 
     def tier(self, scope, signed: bool) -> tuple[str, int]:
@@ -259,42 +252,12 @@ class RateLimit:
             return ("user_open", self.limit_anon_open) if open_write else ("user", self.limit_user)
         return ("anon_open", self.limit_anon_open) if open_write else ("anon", self.limit_anon)
 
-    def _verify_sync(self, raw: str):
-        if not self._gate.acquire(blocking=False):  # база занята проверками: этого человека не проверяем
-            return False
-        try:
-            return self.verifier(raw)
-        finally:
-            self._gate.release()
-
-    async def _known(self, scope, source: str) -> bool:
-        """Есть ли у запроса проверенная сессия. Нет в наборе: один раз спросить базу (число неудач на источник и число
-        проверок одновременно ограничены, ответ базы ждем не дольше VERIFY_TIMEOUT)."""
-        raw = session_cookie(scope)
-        if not raw:
-            return False
-        if sessions.kind(raw):
-            return True
-        if self.verifier is None or self.counters.peek((source, "verify_fail"), VERIFY_FAIL_LIMIT) is not None:
-            return False
-        try:
-            found = await asyncio.wait_for(run_in_threadpool(self._verify_sync, raw), VERIFY_TIMEOUT)
-        except Exception:  # база недоступна или медленна: человек считается анонимным, запрос пойдет дальше
-            return False
-        if found is False:
-            return False
-        if found is None:
-            self.counters.bump((source, "verify_fail"))
-            return False
-        sessions.mark(raw, admin=found[0], user_id=found[1])
-        return True
-
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("path") in EXEMPT_PATHS:
             await self.app(scope, receive, send)
             return
         source = scope_source(scope)
-        tier, limit = self.tier(scope, await self._known(scope, source))
+        tier, limit = self.tier(scope, bool(session_kind(scope)))
         net = network48(source)
         net_key = (net, "net48:" + tier)  # свой ключ ступени: адрес сети /48 совпадает с адресом первой /64 внутри нее
         # сначала сеть без записи, потом своя /64, и только принятый запрос считается в сети: отказанные запросы не

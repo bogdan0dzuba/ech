@@ -25,6 +25,8 @@ FORMAT = {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
           "url": "https://%s/blog/{slug}/" % SITE_HOST,
           "fields": {"title": "title", "description": "description", "date": "pubDate"}}
 VERSION = repo_access.CONSENT_VERSION
+NO_AUTO_MERGE = {"auto_merge": False, "auto_merge_outdated": False,
+                 "auto_merge_version": repo_access.AUTO_MERGE_VERSION}
 
 
 class Remote:
@@ -97,7 +99,7 @@ def test_get_empty_state_has_only_consent_version_and_no_cache(web, remote):
     owner_with_site(web)
     r = web.get(URL)
     assert r.status_code == 200
-    assert r.json() == {"status": "none", "reason": None, "consent_version": VERSION}
+    assert r.json() == {"status": "none", "reason": None, "consent_version": VERSION, **NO_AUTO_MERGE}
     assert "no-store" in r.headers["cache-control"]
 
 
@@ -448,7 +450,7 @@ def test_changing_site_host_erases_access_and_format(web, db, remote):
     assert stored.status == "revoked" and stored.reason == "site_changed" and stored.token_enc is None
     assert stored.format is None and stored.format_confirmed_at is None
     j = web.get(URL).json()
-    assert j == {"status": "none", "reason": "site_changed", "consent_version": VERSION}
+    assert j == {"status": "none", "reason": "site_changed", "consent_version": VERSION, **NO_AUTO_MERGE}
 
 
 def test_changing_engine_only_keeps_access(web, db, remote):
@@ -463,7 +465,7 @@ def test_other_client_sees_nothing_and_cannot_touch_ours(web, db, remote, gw):
     connect(web)
     other = web_user(gw, "2002", "petr")
     other.put("/api/site", json={"url": "petr.example", "engine": "static"}, headers=H)
-    assert other.get(URL).json() == {"status": "none", "reason": None, "consent_version": VERSION}
+    assert other.get(URL).json() == {"status": "none", "reason": None, "consent_version": VERSION, **NO_AUTO_MERGE}
     assert other.post(URL + "/check", headers=H).status_code == 409
     assert other.delete(URL, headers=H).status_code == 409
     assert row(db).status == "active"
@@ -606,6 +608,9 @@ def test_site_target_for_static_site_without_access_asks_for_repository(web, db,
     # причина не говорит, слит ли PR: «неизвестно», а не «открыт» (PR мог быть слит после 7 суток ожидания)
     ("pr_open_7d", None), ("pr_open_14d", None), ("restore_awaiting", None), ("awaiting_no_access_7d", None),
     ("follow_failing: network", None), ("", None),
+    # автослияние (Issue #755)
+    ("auto_merge_wait", False), ("auto_merge_refused", False), ("auto_merge_edited", False), ("auto_merged", True),
+    ("auto_merge_failed", None),
 ])
 def test_pr_merged_flag_follows_only_reasons_that_know_it(web, db, remote, reason, merged):
     owner_with_site(web)
@@ -704,3 +709,103 @@ def test_consent_text_is_pinned_to_its_version():
     sent = re.search(r'export const CONSENT_VERSION = "([^"]+)"', m.group(1))
     assert sent and sent.group(1) == repo_access.CONSENT_VERSION, "версия в repoAccess.ts и на сервере разные"
     assert CONSENT_TEXT_SHA.get(repo_access.CONSENT_VERSION) == digest, "текст согласия изменен: поднимите версию"
+
+
+# ---- автослияние по согласию клиента и повторное согласие (Issue #755) -----------------------------------------------
+
+AM = URL + "/auto-merge"
+
+
+def test_auto_merge_consent_on_off_and_journal(web, db, remote):
+    from echo_api.models import AuditLog
+
+    owner_with_site(web)
+    connect(web)
+    assert web.get(URL).json()["auto_merge"] is False  # по умолчанию выключено
+    r = web.put(AM, json={"enabled": True, "consent_version": "2000-01-01.1"}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "consent_outdated"})
+    r = web.put(AM, json={"enabled": True}, headers=H)  # без версии текста не включается
+    assert (r.status_code, r.json()) == (409, {"error": "consent_outdated"})
+    r = web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    assert r.status_code == 200 and r.json()["auto_merge"] is True and r.headers["cache-control"] == "no-store"
+    assert row(db).auto_merge_version == repo_access.AUTO_MERGE_VERSION
+    r = web.put(AM, json={"enabled": False}, headers=H)
+    assert r.status_code == 200 and r.json()["auto_merge"] is False
+    assert row(db).auto_merge_at is None and row(db).auto_merge_version is None
+    journal = [a.detail for a in db.scalars(select(AuditLog).where(AuditLog.action == "repo.auto_merge")
+                                            .order_by(AuditLog.id))]
+    assert journal == [{"enabled": True, "was": False, "version": repo_access.AUTO_MERGE_VERSION},
+                       {"enabled": False, "was": True, "version": None}]
+
+
+def test_auto_merge_needs_access_and_owner_and_no_hold(web, db, remote):
+    owner_with_site(web)
+    r = web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "not_connected"})
+    connect(web)
+    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    r = web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
+    assert web.put(AM, json={"enabled": False}, headers=H).status_code == 200  # выключить можно всегда
+    r = web.put(AM, json={"enabled": True, "extra": 1}, headers=H)
+    assert r.status_code == 422
+
+
+def test_auto_merge_cleared_on_other_repo_and_disconnect(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    unlimit(db)
+    connect(web)  # тот же репозиторий, новый ключ: согласие остается
+    assert web.get(URL).json()["auto_merge"] is True
+    remote.gh.repo = remote.gh.full_name = "acme-web/other"
+    unlimit(db)
+    assert connect(web, repo="acme-web/other").status_code == 200
+    assert web.get(URL).json()["auto_merge"] is False  # согласие дано для прежнего репозитория
+    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    web.delete(URL, headers=H)
+    r = row(db)
+    assert r.status == "revoked" and r.auto_merge_at is None and r.auto_merge_version is None
+
+
+def test_outdated_consent_is_visible_and_reconfirmed_without_new_key(web, db, remote):
+    """Приемка PR 779, Н3: клиент видит, что текст согласия обновился, и подтверждает его без нового ключа."""
+    from echo_api.models import AuditLog
+
+    owner_with_site(web)
+    connect(web)
+    assert web.get(URL).json()["consent_current"] is True
+    db.execute(text("UPDATE audit_log SET detail = jsonb_set(detail, '{consent_version}', '\"2026-12-16.3\"') "
+                    "WHERE action = 'repo.connect'"))
+    db.commit()
+    assert web.get(URL).json()["consent_current"] is False
+    calls = len(remote.gh.calls)
+    r = web.post(URL + "/consent", json={"consent": True, "consent_version": "2026-12-16.3"}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "consent_outdated"})
+    r = web.post(URL + "/consent", json={"consent": False, "consent_version": VERSION}, headers=H)
+    assert (r.status_code, r.json()) == (422, {"error": "consent_required"})
+    r = web.post(URL + "/consent", json={"consent": True, "consent_version": VERSION}, headers=H)
+    assert r.status_code == 200 and r.json()["consent_current"] is True
+    assert db.scalar(select(AuditLog.detail).where(AuditLog.action == "repo.consent")) == {"consent_version": VERSION}
+    assert len(remote.gh.calls) == calls  # GitHub для подтверждения не нужен
+
+
+def test_auto_merge_text_is_pinned_to_its_version():
+    import hashlib
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "web" / "src" / "repoAccess.ts"
+    m = re.search(r"// auto-merge-text:begin.*?\n(.*?)// auto-merge-text:end", src.read_text(encoding="utf-8"), re.S)
+    assert m, "в repoAccess.ts нет блока auto-merge-text"
+    sent = re.search(r'export const AUTO_MERGE_VERSION = "([^"]+)"', m.group(1))
+    assert sent and sent.group(1) == repo_access.AUTO_MERGE_VERSION, "версия в repoAccess.ts и на сервере разные"
+    assert AUTO_MERGE_TEXT_SHA.get(repo_access.AUTO_MERGE_VERSION) == hashlib.sha256(m.group(1).encode()).hexdigest(), \
+        "текст согласия на автослияние изменен: поднимите версию"
+
+
+AUTO_MERGE_TEXT_SHA = {
+    "2026-12-16.1": "962cf59b3e919de71bd52b613ce36726ace3a1bcdc3395a58e93a1a6dd949522",
+}

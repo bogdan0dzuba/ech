@@ -354,6 +354,8 @@ def _scalar(value: str) -> str:
         return _unquote(value)
     if any(ch in value for ch in "[]{}'\"") or value.endswith(","):
         raise FilterUnparsed
+    if value.startswith("&") or re.fullmatch(r"\*[A-Za-z0-9_-]+", value):
+        raise FilterUnparsed  # якорь или ссылка YAML (`*br`): значение в другом месте файла, а не шаблон (#781)
     return value
 
 
@@ -444,7 +446,7 @@ def push_filters(text: str) -> dict[str, list[str]] | None:
                     close(key, rest)
             elif rest:
                 filters[key].append(_scalar(rest))
-        elif key and indent > key_indent:
+        elif key and (indent > key_indent or (indent == key_indent and s.startswith("- "))):  # пункты и на отступе ключа (#781)
             if s.startswith("- "):
                 filters[key].append(_scalar(s[2:]))
             elif s.startswith("["):  # список на строке после ключа

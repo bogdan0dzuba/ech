@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type RepoAccess as Access } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION } from "../repoAccess";
+import { AUTO_MERGE_LABEL, AUTO_MERGE_VERSION, CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION } from "../repoAccess";
 import { RepoAccess } from "./RepoAccess";
 
 // Доступ к репозиторию сайта в кабинете (решение 131, Issue #589, этап 3): токен не хранится на экране, согласие обязательно,
@@ -22,7 +22,7 @@ const owner: Me = {
 };
 const member: Me = { ...owner, membership_role: "member" };
 const VERSION = CONSENT_VERSION;
-const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: VERSION };
+const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION };
 const noFormat: Access = { ...none, status: "no_format", repo: "acme/site", token_mask: "…A1A1", expires_at: "2027-06-01T00:00:00Z", checked_at: "2026-12-14T10:00:00Z" };
 const active: Access = { ...noFormat, status: "active", format: { dir: "src/content/blog", url: "https://a.ru/blog/{slug}/" } };
 const TOKEN = "github_pat_" + "A1".repeat(20);
@@ -271,4 +271,56 @@ describe("проверка при отказе записи", () => {
     expect(await screen.findByText(/запись не подтверждена/)).toBeTruthy();
     expect(screen.queryByText("Проверили: доступ читается.")).toBeNull();
   });
+
+  it("автослияние выключено по умолчанию: включается только с отдельным согласием и версией текста", async () => {
+    const on = { ...active, auto_merge: true };
+    const set = vi.fn().mockResolvedValue(on);
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(active), setRepoAutoMerge: set });
+    await screen.findByText("Выключено: запросы со статьями сливаете вы.");
+    await userEvent.click(screen.getByRole("button", { name: "Включить" }));
+    const go = screen.getByRole("button", { name: "Включить автоматическое слияние" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    await userEvent.click(screen.getByLabelText(AUTO_MERGE_LABEL));
+    await userEvent.click(go);
+    expect(set).toHaveBeenCalledWith(true, AUTO_MERGE_VERSION);
+    await screen.findByText(/Включено: мы сами сливаем/);
+  });
+
+  it("автослияние выключается одним нажатием", async () => {
+    const set = vi.fn().mockResolvedValue(active);
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, auto_merge: true }), setRepoAutoMerge: set });
+    await userEvent.click(await screen.findByRole("button", { name: "Выключить" }));
+    expect(set).toHaveBeenCalledWith(false);
+    await screen.findByText(/Следующие запросы будут ждать вашего слияния/);
+  });
+
+  it("автослияние: страница со старым текстом не включает, а просит обновить; участник только видит", async () => {
+    const set = vi.fn();
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, auto_merge_version: "2099-01-01.1" }), setRepoAutoMerge: set });
+    await userEvent.click(await screen.findByRole("button", { name: "Включить" }));
+    expect(screen.queryByRole("button", { name: "Включить автоматическое слияние" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Обновить страницу" }).length).toBeGreaterThan(0);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("автослияние у участника не меняется, устаревшее согласие видно", async () => {
+    await show(member, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, auto_merge_outdated: true }) });
+    await screen.findByText(/Текст согласия на автоматическое слияние обновился/);
+    expect(screen.queryByRole("button", { name: "Включить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Подтвердить новый текст" })).toBeNull();
+  });
+
+  it("текст согласия обновился: владелец подтверждает его без нового токена", async () => {
+    const again = vi.fn().mockResolvedValue(active);
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, consent_current: false }), reconfirmRepoConsent: again });
+    await screen.findByText(/Текст согласия обновился после того, как вы сохранили доступ/);
+    const btn = screen.getAllByRole("button", { name: "Подтвердить новый текст" })[0] as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    await userEvent.click(screen.getAllByLabelText(CONSENT_LABEL)[0]);
+    await userEvent.click(btn);
+    expect(again).toHaveBeenCalledWith(CONSENT_VERSION);
+    await screen.findByText("Новый текст согласия подтвержден.");
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+  });
 });
+

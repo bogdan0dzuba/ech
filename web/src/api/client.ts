@@ -920,6 +920,11 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     checked_at: strOrNull(r.checked_at),
     format: f ? { dir: strOrNull(f.dir), url: strOrNull(f.url) } : null,
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+    // нет поля: считаем подтвержденным (старый сервер), иначе кабинет просил бы подтвердить то, чего сервер не знает
+    consent_current: status === "none" ? true : r.consent_current !== false,
+    auto_merge: status !== "none" && r.auto_merge === true,
+    auto_merge_outdated: status !== "none" && r.auto_merge_outdated === true,
+    auto_merge_version: typeof r.auto_merge_version === "string" ? r.auto_merge_version : "",
   };
 }
 
@@ -2091,6 +2096,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
       return { remote_revoked: r.remote_revoked === true };
     },
+    reconfirmRepoConsent: async (consentVersion: string) =>
+      normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
+    setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
+      normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

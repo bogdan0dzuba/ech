@@ -142,6 +142,17 @@ class FollowResult:
     base_fragment: str = ""
 
 
+@dataclass(frozen=True)
+class MergeResult:
+    """Итог автослияния (Issue #755). merged: GitHub слил PR. Иначе code: not_open (PR уже не открыт, решает follow),
+    edited (в PR не только наши коммиты с меткой или не только наш файл, сменили базу: сливать не нам), pending
+    (GitHub еще считает, можно ли слить), conflict, sha_changed (вершина сменилась между чтением и слиянием), refused
+    (отказ GitHub: правила ветки, обязательные проверки, одобрение), forbidden (у ключа нет права слить), no_method
+    (в репозитории выключены все способы слияния)."""
+    merged: bool
+    code: str = ""
+
+
 class GitHubClient:
     """Тонкий клиент REST. Токен хранится только в заголовке клиента httpx; repr его не показывает."""
 
@@ -281,7 +292,7 @@ class RepoChannel:
     max_open = MAX_OPEN_PRS
 
     def __init__(self, client: GitHubClient, fmt: RepoFormat, *, marker_secret: bytes, live_check=None,
-                 on_access_problem=None):
+                 on_access_problem=None, auto_merge: bool = False):
         """live_check(url) -> ok | not_found | not_ready | mismatch (live_page.check без заголовка): до первого PR раунда
         адрес статьи должен быть свободен. on_access_problem(reason): доступ клиента в needs_action (LiveSource)."""
         if not isinstance(marker_secret, bytes) or len(marker_secret) < 32:
@@ -292,9 +303,85 @@ class RepoChannel:
         self._secret = marker_secret
         self._live = live_check
         self._on_access = on_access_problem or (lambda reason: None)
+        self.auto_merge = auto_merge  # клиент разрешил автослияние (снимок при открытии; публикатор перечитывает)
+        self._repo_data = None  # ответ GET репозитория из последнего _base (способы слияния)
 
     def target(self) -> str:
         return repo_target(self._repo, self._fmt.dir)
+
+    # ---------- автослияние по согласию клиента (Issue #755) ----------
+    def merge(self, item: Outgoing, external_id: str, expected_blob: str) -> MergeResult:
+        """Слить свой открытый PR статьи: только если в нем одни наши коммиты с меткой раунда, ровно наш файл и база это
+        ветка по умолчанию; слияние с `sha` прочитанной вершины (правка владельца между чтением и слиянием дает
+        sha_changed, а не слияние чужого) и только если файл статьи в вершине PR тот, что записали мы (expected_blob,
+        blob SHA из строки публикации): метку коммита владелец видит и может повторить, содержимое файла нет. Решать,
+        можно ли сливать (согласие, пауза, срок), должен вызывающий.
+        Сбой сети или доступа: ReconcileError (как у follow)."""
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", external_id or ""):
+            raise ReconcileError("repo: номер PR в строке не годится")
+        if not _slug_ok(item.slug):
+            raise ReconcileError("repo: slug")
+        number = int(external_id)
+        branch = branch_for(item.slug, item.repo_round)
+        path = self._fmt.path(item.slug)
+        mark = mark_for(self._secret, item.key, item.repo_round)
+        self._gh.restart_budget()
+        try:
+            base_branch, _ = self._base()
+            repo = self._repo_data or {}
+            r = self._gh.call("GET", self._gh.repo_path("/pulls/%d" % number))
+            self._raise_for(r, "pull")
+            pr = r.data if isinstance(r.data, dict) else {}
+            head = pr.get("head") or {}
+            if head.get("ref") != branch or ((head.get("repo") or {}).get("full_name") or "").lower() != self._repo.lower():
+                raise ReconcileError("repo: PR под этим номером из другой ветки")
+            if _pr_state(pr) != PR_OPEN:
+                return MergeResult(False, "not_open")
+            head_sha = head.get("sha")
+            if not isinstance(head_sha, str) or not SHA_RE.match(head_sha):
+                raise ReconcileError("repo: вершина PR не читается")
+            if (pr.get("base") or {}).get("ref") != base_branch:
+                return MergeResult(False, "edited")
+            commits = self._pr_commits(number)
+            if (not commits or len(commits) >= MAX_PR_COMMITS or not all(_has_mark(cm, mark) for cm in commits)
+                    or (commits[-1] or {}).get("sha") != head_sha):
+                return MergeResult(False, "edited")  # владелец добавил свой коммит: сливает он сам
+            if self._pr_files(number) != [path]:
+                return MergeResult(False, "edited")
+            current = self._contents(path, head_sha)
+            if not SHA_RE.match(expected_blob or "") or not current or current.get("sha") != expected_blob:
+                return MergeResult(False, "edited")  # в вершине не наш текст статьи
+            mergeable = pr.get("mergeable")
+            if mergeable is None:
+                return MergeResult(False, "pending")
+            if mergeable is not True:
+                return MergeResult(False, "conflict")
+            method = next((m for m, key in (("merge", "allow_merge_commit"), ("squash", "allow_squash_merge"),
+                                            ("rebase", "allow_rebase_merge")) if repo.get(key) is not False), None)
+            if method is None:
+                return MergeResult(False, "no_method")
+            body = {"sha": head_sha, "merge_method": method}
+            if method == "squash":  # одним коммитом: метка раунда остается в истории ветки по умолчанию (сверка)
+                body["commit_title"] = _one_line(item.title)[:200] or item.slug
+                body["commit_message"] = mark_line(mark)
+            m = self._gh.call("PUT", self._gh.repo_path("/pulls/%d/merge" % number), body=body)
+            if m.status == 200 and isinstance(m.data, dict) and m.data.get("merged") is True:
+                return MergeResult(True)
+            if m.status == 409:
+                return MergeResult(False, "sha_changed")
+            if m.status in (405, 422):
+                return MergeResult(False, "refused")  # правила ветки, проверки, одобрение, «не сливается»
+            if m.status == 403:
+                return MergeResult(False, "forbidden")  # нет права слить: доступ к остальному не ломаем
+            self._raise_for(m, "merge")
+            raise ReconcileError("repo: слияние: неожиданный ответ GitHub %d" % m.status)
+        except (_Transport, _Limited):
+            raise ReconcileError("repo: GitHub недоступен") from None
+        except AccessProblem as e:
+            self._access_problem(e.reason)
+            raise ReconcileError("repo: доступ (%s)" % e.reason) from None
+        except Rejected as e:
+            raise ReconcileError(str(e)[:200]) from None
 
     def ready(self) -> str:
         return ""
@@ -362,6 +449,7 @@ class RepoChannel:
         r = self._gh.call("GET", self._gh.repo_path())
         self._raise_for(r, "repo")
         data = r.data if isinstance(r.data, dict) else {}
+        self._repo_data = data
         if (data.get("full_name") or "").lower() != self._repo.lower():
             raise AccessProblem("repo_moved", "repo")
         branch = data.get("default_branch")

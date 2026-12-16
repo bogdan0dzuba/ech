@@ -95,7 +95,12 @@ LIVE_SLOW = timedelta(hours=1)
 LIVE_ALERT = timedelta(hours=48)  # слит, страницы нет: «возможно, сборка сайта упала», needs_human, проверки раз в 6 часов
 LIVE_RARE = timedelta(hours=6)
 LIVE_MAX = timedelta(days=7)  # слит или без доступа, страницы нет 7 суток: failed
-OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting")
+# автослияние по согласию клиента (Issue #755): не раньше AUTO_MERGE_AFTER от открытия PR (окно, чтобы владелец сайта
+# успел посмотреть или закрыть), не больше MERGE_TRIES отказов GitHub на раунд, затем решает человек
+AUTO_MERGE_AFTER = timedelta(hours=1)
+MERGE_TRIES = 3
+AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_failed")
+OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting") + AUTO_MERGE_REASONS
 AWAITING_ALERTS = {
     "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
     "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
@@ -107,6 +112,8 @@ AWAITING_ALERTS = {
     "owner_edited": "статья вышла с правками владельца сайта (не согласованная версия)",
     "awaiting_no_access_7d": "доступа к репозиторию нет, страница за 7 суток не появилась",
     "restore_awaiting": "база восстановлена из копии, сверка нашла PR статьи; проверьте, что он один",
+    "auto_merge_failed": "GitHub %d раза отказал в автослиянии PR статьи (правила ветки, проверки, конфликт или права): "
+                         "слейте вручную или разберитесь с правилами" % MERGE_TRIES,
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 
 
@@ -653,6 +660,55 @@ class Publisher:
         self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, last_reason="awaiting_no_access")
         report.add("follow_no_access")
 
+    def _merge_allowed(self, client_id, now) -> bool:
+        """Перед каждым слиянием заново: согласие клиента действует (выключение действует сразу), клиент не на паузе и
+        не под остановкой обслуживания, нет запрета после восстановления. Слияние это выпуск статьи, а проверка
+        ожидающих идет и при паузе, и при запрете (только чтение)."""
+        from echo_api import repo_access  # здесь, а не наверху: модуль доступа тянет шифрование и формат
+        with self._sessions() as db:
+            client = db.get(Client, client_id)
+            if client is None or client.publishing_paused_at is not None:
+                return False
+            if service_hold.service_hold(db, client_id, now) is not None or restore_guard.is_held(db):
+                return False
+            return repo_access.auto_merge_on(repo_access.get(db, client_id))
+
+    def _auto_merge(self, pub, adapter, item, now, report) -> tuple[bool, str | None, dict]:
+        """Автослияние открытого PR (Issue #755). (шаг закончен, причина для строки, поля для записи). Отказы GitHub
+        считаются в merge_tries; на MERGE_TRIES строка получает needs_human и оповещение, дальше сливает человек."""
+        if not getattr(adapter, "auto_merge", False) or not hasattr(adapter, "merge"):
+            return False, None, {}
+        tries = pub.merge_tries or 0
+        if tries >= MERGE_TRIES:  # отказались или владелец правил PR: причина остается видна
+            keep = pub.last_reason if pub.last_reason in AUTO_MERGE_REASONS else None
+            return False, keep, {}
+        if now - (pub.attempt_started_at or now) < AUTO_MERGE_AFTER:
+            return False, "auto_merge_wait", {}
+        if not self._merge_allowed(pub.client_id, now):
+            return False, None, {}
+        try:
+            res = adapter.merge(item, pub.external_id or "", pub.repo_blob_sha or "")
+        except Exception as e:  # сеть или доступ: строка ждет, решит следующая проверка (сбои follow считает follow)
+            report.add("auto_merge_error:" + type(e).__name__)
+            return False, None, {}
+        if res.merged:
+            ok = self._set_awaiting(pub, now, reconcile_after=now, reconcile_errors=0, last_reason="auto_merged")
+            report.add("auto_merged" if ok else "follow_stale_row")
+            if ok:
+                self._audit(pub.client_id, "publication_auto_merged", pub.id, now, pr=(pub.external_id or "")[:20])
+            return True, None, {}
+        report.add("auto_merge_" + res.code)
+        if res.code in ("not_open", "pending"):
+            return False, None, {}
+        if res.code == "edited":  # владелец правил PR: сливает он сам, оповещения нет
+            return False, "auto_merge_edited", {"merge_tries": MERGE_TRIES}
+        tries += 1
+        if tries >= MERGE_TRIES:
+            self._awaiting_to(pub, now, report, "awaiting", "auto_merge_failed", needs_human=True, merge_tries=tries,
+                              reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+            return True, None, {}
+        return False, "auto_merge_refused", {"merge_tries": tries}
+
     def _follow_one(self, pub, art, adapter, item, now, report) -> None:
         try:
             fr = adapter.follow(item, pub.external_id or "")
@@ -670,15 +726,21 @@ class Publisher:
             self._awaiting_to(pub, now, report, "failed", "pr_closed_unmerged", needs_human=True, maybe_posted=False)
             return
         if fr.state != PR_MERGED:
+            done, note, extra = self._auto_merge(pub, adapter, item, now, report)
+            if done:
+                return
             age = now - started
             if age >= PR_OPEN_MAX:
                 self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
             elif age >= PR_OPEN_ALERT and not pub.needs_human:
                 self._awaiting_to(pub, now, report, "awaiting", "pr_open_7d", needs_human=True,
-                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0, **extra)
             else:
-                self._set_awaiting(pub, now, reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0,
-                                   last_reason="pr_open_7d" if pub.needs_human else "awaiting_merge")
+                step = FOLLOW_OPEN
+                if note == "auto_merge_wait":  # окно до слияния кончается раньше обычной проверки
+                    step = max(min(FOLLOW_OPEN, started + AUTO_MERGE_AFTER - now), timedelta(minutes=1))
+                self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
+                                   last_reason=note or ("pr_open_7d" if pub.needs_human else "awaiting_merge"), **extra)
                 report.add("follow_open")
             return
         if not fr.files_ok:  # в слитом PR есть чужие файлы: под видом статьи слито что-то еще, решает человек

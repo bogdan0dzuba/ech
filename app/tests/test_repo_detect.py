@@ -238,6 +238,9 @@ def test_push_workflows(text, default, ours):
     # Н1: push внутри фильтра другого события не событие; ключ в кавычках
     ("on:\n  pull_request:\n    branches: [push]\n", [], []),
     ("on:\n  push:\n    'branches': [main]\n", ["w.yml"], []),
+    # пункты на отступе ключа (#781)
+    ("on:\n  push:\n    branches:\n    - main\n    - 'echo/**'\n", ["w.yml"], ["w.yml"]),
+    ("on:\n  push:\n    branches:\n    - main\n    paths:\n    - 'src/**'\n", ["w.yml"], []),
     # закрывающая скобка на отдельной строке, запятая после последнего пункта, CRLF
     ("on:\r\n  push:\r\n    branches: [\r\n      main,\r\n    ]\r\n", ["w.yml"], []),
 ])
@@ -260,6 +263,9 @@ def test_push_workflows_multiline(text, default, ours):
     "on:\n  push:\n    branches: [src/[a-z]*]\n",  # скобки без кавычек
     "on:\n  push:\n    branches:\n      main\n",  # значение без `- ` на строке после ключа
     "on:\n  push: {branches: [main]}\n",
+    # ссылка и якорь YAML (#781)
+    "on:\n  pull_request:\n    branches: &br ['**']\n  push:\n    branches: *br\n",
+    "on:\n  push:\n    branches:\n      - *br\n",
 ])
 def test_push_workflows_unparsed(text):
     unparsed = []

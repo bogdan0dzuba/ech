@@ -31,6 +31,9 @@ PROVIDER = "github"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
 CONSENT_VERSION = "2026-12-16.4"
+# версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
+# согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст)
+AUTO_MERGE_VERSION = "2026-12-16.1"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -109,10 +112,11 @@ def _audit(db: Session, client_id, user_id, action: str, role: str = "client", *
 
 
 def consent_version(db: Session, client_id) -> str | None:
-    """Версия текста согласия, с которым сохранен нынешний доступ: из последней записи журнала `repo.connect`
-    (отдельного поля в таблице нет, решение 736). None: записи нет или в ней нет версии (тогда считать устаревшей)."""
+    """Версия текста согласия, с которым сохранен нынешний доступ: из последней записи журнала `repo.connect` или
+    `repo.consent` (повторное подтверждение без нового ключа; отдельного поля в таблице нет, решение 736). None:
+    записи нет или в ней нет версии (тогда считать устаревшей)."""
     detail = db.scalar(select(AuditLog.detail)
-                       .where(AuditLog.client_id == client_id, AuditLog.action == "repo.connect")
+                       .where(AuditLog.client_id == client_id, AuditLog.action.in_(("repo.connect", "repo.consent")))
                        .order_by(AuditLog.id.desc()).limit(1))
     value = detail.get("consent_version") if isinstance(detail, dict) else None
     return value if isinstance(value, str) else None
@@ -218,6 +222,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.token_expires_at = report.expires_at
     if not same_repo:
         row.format, row.format_confirmed_at = None, None
+        row.auto_merge_at, row.auto_merge_version = None, None  # согласие на автослияние дано для прежнего репозитория
     row.status, row.reason = "active", None
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
@@ -359,7 +364,7 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
 def _erase(db: Session, row: RepoAccess, reason: str) -> None:
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
-        base_branch=None, revoked_at=now(), updated_at=now()))
+        base_branch=None, auto_merge_at=None, auto_merge_version=None, revoked_at=now(), updated_at=now()))
 
 
 def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
@@ -384,6 +389,7 @@ class Loaded:
     token: str
     repo: str
     fmt: RepoFormat
+    auto_merge: bool = False  # клиент разрешил сливать свои PR статей (действующая версия текста, Issue #755)
 
 
 def state(db: Session, client_id) -> str:
@@ -411,7 +417,52 @@ def load(db: Session, client_id) -> Loaded | None:
     row = get(db, client_id)
     site = site_of(db, client_id)
     fmt = RepoFormat.parse(row.format, site.url)
-    return Loaded(_decrypt(row), row.repo, fmt)
+    return Loaded(_decrypt(row), row.repo, fmt, auto_merge=auto_merge_on(row))
+
+
+def reconfirm_consent(db: Session, client_id, user_id, version: str) -> RepoAccess:
+    """Клиент подтверждает новый текст согласия для уже сохраненного доступа, без нового ключа (приемка PR 779, Н3).
+    ConnectError: not_connected 409, consent_outdated 409 (кабинет открыт со старым текстом)."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("not_connected", 409)
+    if version != CONSENT_VERSION:
+        db.rollback()
+        raise ConnectError("consent_outdated", 409)
+    row.consented_at = row.updated_at = now()
+    _audit(db, client_id, user_id, "repo.consent", consent_version=CONSENT_VERSION)
+    db.commit()
+    return row
+
+
+def auto_merge_on(row: RepoAccess | None) -> bool:
+    """Автослияние действует: доступ не отключен и согласие дано с нынешней версией текста."""
+    return (row is not None and row.status != "revoked" and row.auto_merge_at is not None
+            and row.auto_merge_version == AUTO_MERGE_VERSION)
+
+
+def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str | None = None) -> RepoAccess:
+    """Включить (с версией текста согласия из кабинета) или выключить автослияние PR статей (Issue #755).
+    ConnectError: not_connected 409 (доступа нет), consent_outdated 409 (кабинет открыт со старым текстом).
+    Выключение действует сразу: публикатор читает флаг перед каждым слиянием."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("not_connected", 409)
+    if enabled and version != AUTO_MERGE_VERSION:
+        db.rollback()
+        raise ConnectError("consent_outdated", 409)
+    was = auto_merge_on(row)
+    if enabled:
+        row.auto_merge_at, row.auto_merge_version = now(), AUTO_MERGE_VERSION
+    else:
+        row.auto_merge_at, row.auto_merge_version = None, None
+    row.updated_at = now()
+    _audit(db, client_id, user_id, "repo.auto_merge", enabled=enabled, was=was,
+           version=AUTO_MERGE_VERSION if enabled else None)
+    db.commit()
+    return row
 
 
 def rewrap_all(db: Session) -> tuple[int, int]:
@@ -436,10 +487,17 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
-def view(row: RepoAccess | None, client_state: str) -> dict:
-    """Для кабинета: без токена, только маска."""
+def view(row: RepoAccess | None, client_state: str, consented: str | None = None) -> dict:
+    """Для кабинета: без токена, только маска. consented: версия согласия нынешнего доступа (consent_version):
+    отличается от CONSENT_VERSION, значит клиент подтверждает новый текст (consent_current false)."""
     if row is None or row.status == "revoked":
-        return {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION}
+        return {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION,
+                "auto_merge": False, "auto_merge_outdated": False, "auto_merge_version": AUTO_MERGE_VERSION}
     return {"status": client_state, "reason": row.reason, "repo": row.repo, "token_mask": "…" + (row.token_last4 or ""),
             "expires_at": _iso(row.token_expires_at), "checked_at": _iso(row.checked_at),
-            "format": row.format if row.format_confirmed_at else None, "consent_version": CONSENT_VERSION}
+            "format": row.format if row.format_confirmed_at else None, "consent_version": CONSENT_VERSION,
+            "consent_current": consented == CONSENT_VERSION,
+            # автослияние: действует ли, и было ли согласие с прежним текстом (тогда клиент подтверждает заново)
+            "auto_merge": auto_merge_on(row),
+            "auto_merge_outdated": row.auto_merge_at is not None and row.auto_merge_version != AUTO_MERGE_VERSION,
+            "auto_merge_version": AUTO_MERGE_VERSION}

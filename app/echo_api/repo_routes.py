@@ -30,7 +30,7 @@ def _error(code: str, status: int = 422) -> JSONResponse:
 
 
 def _view(db: Session, client_id) -> dict:
-    return ra.view(ra.get(db, client_id), ra.state(db, client_id))
+    return ra.view(ra.get(db, client_id), ra.state(db, client_id), ra.consent_version(db, client_id))
 
 
 class AccessBody(BaseModel):
@@ -74,6 +74,44 @@ def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     if transient is not None:
         body["problem"] = transient
     return _reply(body)
+
+
+class ConsentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    consent: StrictBool
+    consent_version: StrictStr = Field(max_length=32)
+
+
+@router.post("/consent")
+def post_consent(body: ConsentBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Подтвердить новый текст согласия для сохраненного доступа без нового ключа (текст обновился после сохранения)."""
+    if not body.consent:
+        return _error("consent_required")
+    try:
+        ra.reconfirm_consent(db, cur.client.id, cur.user.id, body.consent_version)
+    except ra.ConnectError as e:
+        return _error(e.code, e.status)
+    return _reply(_view(db, cur.client.id))
+
+
+class AutoMergeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+    consent_version: StrictStr | None = Field(default=None, max_length=32)
+
+
+@router.put("/auto-merge")
+def put_auto_merge(body: AutoMergeBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Согласие «сливать статьи автоматически» (Issue #755): включение с версией текста из кабинета, выключение
+    одним запросом. Под остановкой обслуживания включить нельзя, выключить можно всегда."""
+    if body.enabled and service_hold.is_held(db, cur.client.id, service_hold.FULL):
+        db.rollback()
+        return _error("service_hold", 409)
+    try:
+        ra.set_auto_merge(db, cur.client.id, cur.user.id, body.enabled, body.consent_version)
+    except ra.ConnectError as e:
+        return _error(e.code, e.status)
+    return _reply(_view(db, cur.client.id))
 
 
 @router.delete("")

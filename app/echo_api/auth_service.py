@@ -24,6 +24,7 @@ from echo_api.models import (
     UserSession,
     now,
 )
+from echo_api.source_limit import sessions as known_sessions
 
 TOUCH_EVERY = timedelta(hours=1)
 ABSOLUTE_SESSION_DAYS = 90  # скользящее продление не дольше этого срока от создания сессии
@@ -461,16 +462,22 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
         return None
     sess = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(raw)))
     if sess is None:
+        known_sessions.forget(raw)
         return None
     current = now()
     hard_limit = _aware(sess.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)
     if _aware(sess.expires_at) <= current or hard_limit <= current:
         db.delete(sess)
         db.commit()
+        known_sessions.forget(raw)
         return None
     user = db.get(AppUser, sess.user_id)
     if user is None or user.disabled_at is not None:
+        known_sessions.forget(raw)
         return None
+    # приоритет в ограничителях запросов и бюджете тел (Issue #715): слой ASGI в базу не ходит,
+    # а сверяет cookie с этим набором
+    known_sessions.mark(raw, admin=user.platform_role in ("admin", "super_admin"))
     touched = current - _aware(sess.last_seen_at) > TOUCH_EVERY
     if touched:
         sess.last_seen_at = current
@@ -488,6 +495,7 @@ def end_session(db: Session, raw: str | None):
     if raw:
         db.execute(delete(UserSession).where(UserSession.token_hash == hash_token(raw)))
         db.commit()
+        known_sessions.forget(raw)
 
 
 def client_for_user(db: Session, user: AppUser, requested=None):

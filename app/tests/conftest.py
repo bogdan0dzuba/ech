@@ -154,6 +154,17 @@ def pytest_unconfigure(config):
 
 
 @pytest.fixture(autouse=True)
+def clean_limits():
+    """Счетчики ограничителя запросов и набор проверенных сессий живут в памяти процесса (Issue #715): каждый тест
+    начинает с пустых, иначе быстрые тесты одного процесса складывались бы в один адрес «testclient»."""
+    from echo_api import source_limit
+
+    source_limit.shared_counters.reset()
+    source_limit.sessions.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def mfa_passed(request, monkeypatch):
     """Тесты, написанные до Issue #64, проверяют роли, разделы и свежесть входа, а не второй фактор: для них код
     TOTP считается введенным. Сама проверка кода (и то, что каждый маршрут админки ее требует) проверяется в

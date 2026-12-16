@@ -58,6 +58,7 @@ from echo_api.finance import ledger_routes as finance_ledger_routes
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.finance import payment_routes as finance_payment_routes
 from echo_api.notify import webhook as notify_webhook
+from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
 app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -116,6 +117,9 @@ class SplitCORS:
 
 # Предел размера тела (A2-02): внутри CORS, чтобы ответ 413 получал заголовки CORS; снаружи охраны Origin.
 app.add_middleware(BodyLimit)
+# Ограничитель запросов по адресу (Issue #715): снаружи предела тела (отказ раньше чтения тела), внутри CORS
+# (429 с заголовками).
+app.add_middleware(RateLimit)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)

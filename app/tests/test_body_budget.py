@@ -7,7 +7,16 @@ import json
 
 import pytest
 
-from echo_api.body_limit import BODY_BUDGET, DEFAULT_LIMIT, IMPORT_LIMIT, SOURCE_BUDGET, BodyLimit
+from echo_api.body_limit import (
+    ANON_BUDGET,
+    BIG_BUDGET,
+    BODY_BUDGET,
+    DEFAULT_LIMIT,
+    IMPORT_LIMIT,
+    SOURCE_BUDGET,
+    BodyLimit,
+)
+from echo_api.source_limit import sessions
 
 MIB = 1024 * 1024
 
@@ -35,8 +44,10 @@ class Gate:
         await send({"type": "http.response.body", "body": b"ok"})
 
 
-def scope(method="POST", path="/x", length=None, ip="203.0.113.1"):
+def scope(method="POST", path="/x", length=None, ip="203.0.113.1", cookie=None):
     headers = [] if length is None else [(b"content-length", str(length).encode())]
+    if cookie:
+        headers.append((b"cookie", b"echo_session=" + cookie.encode()))
     return {"type": "http", "method": method, "path": path, "headers": headers, "client": (ip, 40000)}
 
 
@@ -66,7 +77,11 @@ async def tick():
 def test_constants_fit_memory():
     # Худший разбор JSON (x24) бюджета плюс база службы должен оставаться ниже MemoryMax=1G в ops/echo-api.service.
     assert BODY_BUDGET * 24 + 200 * MIB < 1024 * MIB
-    assert DEFAULT_LIMIT <= SOURCE_BUDGET < BODY_BUDGET and IMPORT_LIMIT <= BODY_BUDGET
+    assert DEFAULT_LIMIT <= SOURCE_BUDGET < ANON_BUDGET < BODY_BUDGET
+    assert BIG_BUDGET == IMPORT_LIMIT  # свой пул выписки на один запрос
+    # общий бюджет без выписки; выписка читается в память целиком (около 2 x 12 МиБ), множитель разбора JSON к ней
+    # не относится
+    assert (BODY_BUDGET * 24 + 3 * IMPORT_LIMIT) + 200 * MIB < 1024 * MIB
 
 
 def test_one_source_cannot_take_more_than_its_share():
@@ -83,7 +98,7 @@ def test_one_source_cannot_take_more_than_its_share():
         assert gate.entered == 4  # другой адрес проходит
         gate.release.set()
         assert [(await t)[0] for t in held + [other]] == [200] * 4
-        assert layer.pool.in_flight == 0 and layer.pool.by_source == {} and layer.pool.requests == {}
+        assert layer.pool.in_flight == 0 and layer.pool.by_source == {}
     asyncio.run(asyncio.wait_for(go(), 5))
 
 
@@ -110,7 +125,9 @@ def test_declared_length_without_body_takes_no_place():
     async def go():
         gate = Gate()
         layer = BodyLimit(gate, default=1000, overrides={("POST", "/big"): 8000}, budget=3000, source_budget=1000)
-        idle = [asyncio.create_task(call(layer, scope(path="/big", length=8000, ip="192.0.2.1"), hang=True))]
+        sessions.mark("adm", admin=True)
+        idle = [asyncio.create_task(call(layer, scope(path="/big", length=8000, ip="192.0.2.1", cookie="adm"),
+                                         hang=True))]
         idle += [asyncio.create_task(call(layer, scope(length=1000, ip="192.0.2.2"), hang=True)) for _ in range(4)]
         await tick()
         assert layer.pool.in_flight == 0
@@ -122,44 +139,95 @@ def test_declared_length_without_body_takes_no_place():
         for t in idle:
             t.cancel()
         await asyncio.gather(*idle, return_exceptions=True)
-        assert layer.pool.in_flight == 0 and layer.pool.requests == {}
-    asyncio.run(asyncio.wait_for(go(), 5))
-
-
-def test_single_request_of_address_may_exceed_share_up_to_its_limit():
-    async def go():
-        gate = Gate()
-        gate.release.set()
-        layer = BodyLimit(gate, overrides={("POST", "/api/admin/finance/imports"): IMPORT_LIMIT})
-        status, _, _ = await call(layer, scope(path="/api/admin/finance/imports", length=IMPORT_LIMIT),
-                                  b"x" * IMPORT_LIMIT)
-        assert status == 200 and layer.pool.in_flight == 0  # выписка 12 МиБ больше доли адреса, но одна проходит
-    asyncio.run(asyncio.wait_for(go(), 5))
-
-
-def test_large_request_beside_another_of_same_address_is_limited_by_share():
-    async def go():
-        gate = Gate()
-        layer = BodyLimit(gate, default=1000, overrides={("POST", "/big"): 8000}, budget=20_000, source_budget=1000)
-        held = asyncio.create_task(call(layer, scope(length=500), b"x" * 500))
-        await tick()
-        assert (await call(layer, scope(path="/big", length=8000), b"x" * 8000))[0] == 503
-        gate.release.set()
-        assert (await held)[0] == 200
-    asyncio.run(asyncio.wait_for(go(), 5))
-
-
-def test_large_single_request_can_still_be_refused_by_total_budget():
-    async def go():
-        gate = Gate()
-        layer = BodyLimit(gate, default=1000, overrides={("POST", "/big"): 8000}, budget=10_000, source_budget=1000)
-        held = [asyncio.create_task(call(layer, scope(length=1000, ip=f"192.0.2.{i}"), b"x" * 1000))
-                for i in range(3)]
-        await tick()
-        assert (await call(layer, scope(path="/big", length=8000, ip="198.51.100.1"), b"x" * 8000))[0] == 503
-        gate.release.set()
-        [await t for t in held]
         assert layer.pool.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_statement_of_admin_goes_through_its_own_pool_beside_a_full_general_budget():
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, overrides={("POST", "/big"): 8000}, budget=3000, source_budget=1000,
+                          anon_budget=3000, big_budget=8000)
+        sessions.mark("adm", admin=True)
+        held = [asyncio.create_task(call(layer, scope(length=1000, ip=f"192.0.2.{i}"), b"x" * 1000)) for i in range(3)]
+        await tick()
+        assert (await call(layer, scope(length=10, ip="192.0.2.99"), b"x" * 10))[0] == 503  # общий бюджет полон
+        big = asyncio.create_task(call(layer, scope(path="/big", length=8000, cookie="adm"), b"x" * 8000))
+        await tick()
+        assert gate.entered == 4  # выписка администратора прошла мимо общего бюджета и своей доли адреса
+        assert layer.big.in_flight == 8000 and layer.pool.in_flight == 3000
+        # вторая выписка одновременно: пул на один запрос
+        status, body, headers = await call(layer, scope(path="/big", length=8000, ip="198.51.100.5", cookie="adm"),
+                                           b"x" * 8000)
+        assert status == 503 and json.loads(body) == {"error": "server_busy"}
+        gate.release.set()
+        assert [(await t)[0] for t in held + [big]] == [200] * 4
+        assert layer.big.in_flight == 0 and layer.pool.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_statement_of_everyone_else_is_limited_to_the_common_limit_and_common_budget():
+    async def go():
+        gate = Gate()
+        gate.release.set()
+        layer = BodyLimit(gate, default=1000, overrides={("POST", "/big"): 8000}, budget=3000, source_budget=1000)
+        sessions.mark("usr", admin=False)
+        for cookie in (None, "usr", "forged-cookie"):
+            status, body, _ = await call(layer, scope(path="/big", length=8000, cookie=cookie), b"x" * 8000)
+            assert status == 413, cookie  # 16 МиБ «выписок» от посторонних общий бюджет закрыть не могут
+        assert layer.pool.in_flight == 0 and layer.big.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_real_statement_size_passes_for_admin_through_production_constants():
+    async def go():
+        gate = Gate()
+        gate.release.set()
+        sessions.mark("adm", admin=True)
+        layer = BodyLimit(gate)
+        status, _, _ = await call(layer, scope(path="/api/admin/finance/imports", length=IMPORT_LIMIT, cookie="adm"),
+                                  b"x" * IMPORT_LIMIT)
+        assert status == 200 and layer.big.in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_anonymous_requests_cannot_take_the_part_reserved_for_signed_in_people():
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, budget=4000, source_budget=1000, anon_budget=2000)
+        sessions.mark("usr", admin=False)
+        anons = [asyncio.create_task(call(layer, scope(length=1000, ip=f"192.0.2.{i}"), b"x" * 1000)) for i in range(2)]
+        await tick()
+        assert (await call(layer, scope(length=10, ip="192.0.2.50"), b"x" * 10))[0] == 503  # анонимная половина занята
+        assert layer.pool.anon_in_flight == 2000
+        # выдуманный cookie приоритета не дает
+        assert (await call(layer, scope(length=10, ip="192.0.2.51", cookie="forged"), b"x" * 10))[0] == 503
+        signed = [asyncio.create_task(call(layer, scope(length=1000, ip=f"198.51.100.{i}", cookie="usr"), b"x" * 1000))
+                  for i in range(2)]
+        await tick()
+        assert gate.entered == 4  # люди с сессией заняли свою половину
+        late = await call(layer, scope(length=10, ip="198.51.100.77", cookie="usr"), b"x" * 10)
+        assert late[0] == 503  # общий бюджет
+        gate.release.set()
+        assert [(await t)[0] for t in anons + signed] == [200] * 4
+        assert layer.pool.in_flight == 0 and layer.pool.anon_in_flight == 0
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_ipv6_share_is_counted_per_64_network():
+    async def go():
+        gate = Gate()
+        layer = BodyLimit(gate, default=1000, budget=10_000, source_budget=2000)
+        held = [asyncio.create_task(call(layer, scope(length=1000, ip=f"2001:db8:1:2::{i:x}"), b"x" * 1000))
+                for i in range(1, 3)]
+        await tick()
+        # еще два адреса той же /64 и IPv4-запись ::ffff:...: общая доля сети занята
+        assert (await call(layer, scope(length=10, ip="2001:db8:1:2:ffff::9"), b"x" * 10))[0] == 503
+        other_net = asyncio.create_task(call(layer, scope(length=1000, ip="2001:db8:1:3::1"), b"x" * 1000))
+        await tick()
+        assert gate.entered == 3  # соседняя /64 это другой источник
+        gate.release.set()
+        [await t for t in held + [other_net]]
     asyncio.run(asyncio.wait_for(go(), 5))
 
 
@@ -171,7 +239,7 @@ def test_place_is_released_when_app_fails():
         layer = BodyLimit(gate, default=1000, budget=1000, source_budget=1000)
         with pytest.raises(RuntimeError):
             await call(layer, scope(length=1000), b"x" * 1000)
-        assert layer.pool.in_flight == 0 and layer.pool.by_source == {} and layer.pool.requests == {}
+        assert layer.pool.in_flight == 0 and layer.pool.by_source == {}
         gate.fail = False
         assert (await call(layer, scope(length=1000), b"x" * 1000))[0] == 200
     asyncio.run(asyncio.wait_for(go(), 5))

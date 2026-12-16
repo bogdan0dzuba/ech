@@ -110,7 +110,7 @@ const DOMAIN_REASON: Record<NonNullable<ProbeDomain["reason"]>, string> = {
   too_many_ns: "у домена слишком много серверов имен",
 };
 
-const notChecked = (id: FoundRowId, title: string): FoundRow => ({ id, title, status: "unknown", label: LABEL.not_checked, text: "Эту проверку для вашего сайта еще не запускали: нажмите «Проверить сайт заново»." });
+const notChecked = (id: FoundRowId, title: string): FoundRow => ({ id, title, status: "unknown", label: LABEL.not_checked, text: "" });
 
 function domainRow(probe: SiteProbe): FoundRow {
   const title = "Домен";

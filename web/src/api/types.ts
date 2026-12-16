@@ -1016,7 +1016,7 @@ export interface AdminClient {
 export type BaselineListState = "no_site" | "late" | "none" | "draft" | "sealed" | "unknown";
 export interface AdminClientBaseline {
   state: BaselineListState;
-  /** Строки сайта с согласованной статьей, которые публикатор взял бы сейчас, но держит срез (0, если срез не мешает). */
+  /** Строки сайта с согласованной статьей, которые можно выпускать сейчас (публикатором или вручную), но держит срез (0, если срез не мешает). */
   waiting: number;
 }
 export type BaselineSource = "indexing" | "search" | "goals" | "speed";
@@ -1137,6 +1137,59 @@ export interface AdminDeletionList {
   /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль и свежий вход). */
   can_decide: boolean;
   items: AdminDeletion[];
+}
+
+/** Канал публикации в списке «Ждет решения» (закрытый список сервера). */
+export type AttentionChannel = "site" | "tg" | "max" | "vk" | "ok" | "dzen";
+export type AttentionPublicationStatus = "unknown" | "failed" | "awaiting";
+export type AttentionAction = "published" | "not_published" | "failed" | "retry" | "retry_confirmed";
+export type AttentionOutcome = "published" | "not_published" | "failed";
+
+/** Публикация, которая ждет решения человека (Issue #621, решение 150). */
+export interface AdminAttentionPublication {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_slug: string;
+  site_url: string | null;
+  article_id: string;
+  article_slug: string;
+  title: string;
+  channel: AttentionChannel;
+  status: AttentionPublicationStatus;
+  /** Код причины от публикатора, может содержать подробности: показывается как есть. */
+  reason: string;
+  needs_human: boolean;
+  maybe_posted: boolean;
+  attempts: number;
+  attempt_started_at: string | null;
+  updated_at: string;
+  /** Известный публикатору адрес (PR репозитория сайта или пост). */
+  url: string | null;
+  actions: AttentionAction[];
+}
+
+/** Статья, которую клиент вернул на правки или отклонил. */
+export interface AdminAttentionArticle {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_slug: string;
+  slug: string;
+  title: string;
+  status: "revision_requested" | "rejected";
+  comment: string;
+  /** Виды найденных в комментарии персональных данных (пусто: не найдены). */
+  comment_pii: string[];
+  content_sha256: string;
+  updated_at: string;
+}
+
+export interface AdminAttention {
+  publications: AdminAttentionPublication[];
+  articles: AdminAttentionArticle[];
+  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number };
+  limit: number;
 }
 
 export interface AdminClientList {
@@ -1787,6 +1840,18 @@ export interface Api {
   withdrawDeletion(): Promise<DeletionState>;
   /** GET /api/admin/deletion-requests (раздел clients). */
   listDeletionRequests(status?: DeletionStatus): Promise<AdminDeletionList>;
+  /** GET /api/admin/publications/attention (раздел clients): публикации, исход которых неясен или не вышел, и статьи на правках и отказах клиента. */
+  listAttention(): Promise<AdminAttention>;
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients, свежий вход 10 минут): человек решает исход.
+   * published (адрес https на сайте клиента или площадке канала), not_published (только confirmed=true), failed.
+   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
+   */
+  decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
+  /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
+  retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
+  /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин со свежим входом: super_admin_only, reauth_required; 409 service_hold). */
+  downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
   /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин со свежим входом): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
@@ -1984,6 +2049,10 @@ export interface Api {
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
   /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
   exportClientGenerationInput(clientId: string, ymyl: Record<string, string>, planSha: string): Promise<Blob>;
+  /** GET /api/admin/clients/{id}/topics-input (раздел «Клиенты»): вход треда набора тем (Issue #516), до плана; журнал не пишется. */
+  getClientTopicsInput(clientId: string): Promise<TopicsInputPreview>;
+  /** POST .../topics-input (только super_admin со свежим входом): архив content/<slug>/ (brief-public.md, site-pages.tsv); brief_sha просмотра; выгрузка брифа пишется в журнал. 409 с кодом и причиной. */
+  exportClientTopicsInput(clientId: string, briefSha: string): Promise<Blob>;
   /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
   getClientBriefExports(clientId: string): Promise<BriefExports>;
   /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
@@ -2200,6 +2269,17 @@ export interface GenerationInputPreview {
   plan_sha: string;
   ymyl_values: string[];
   brief: { ready: boolean; approved: boolean };
+  /** Страниц сайта в site-pages.tsv. */
+  pages: number;
+}
+
+/** Вход треда набора тем (Issue #516, docs/CONTENT-GENERATION.md, раздел 2б): облачный бриф и свои страницы сайта, до плана. */
+export interface TopicsInputPreview {
+  slug: string;
+  /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
+  blocked: { code: string; message: string } | null;
+  /** Полный sha256 облачного брифа: уходит в POST, другой бриф: 409 brief_stale. */
+  brief: { ready: boolean; approved: boolean; full_sha: string; deletion_pending: boolean };
   /** Страниц сайта в site-pages.tsv. */
   pages: number;
 }

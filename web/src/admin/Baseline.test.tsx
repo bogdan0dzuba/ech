@@ -50,6 +50,7 @@ describe("Исходный срез (админка, Issue #625)", () => {
     expect(baselineBadge({ state: "late", waiting: 0 }).label).toBe("Поздно: сайт уже менялся");
     expect(baselineBadge({ state: "no_site", waiting: 1 })).toEqual({ label: "Нет сайта, ждут статей: 1", tone: "crit" });
     expect(baselineBadge({ state: "unknown", waiting: 0 }).label).toBe("Нет данных");
+    expect(baselineBadge({ state: "unknown", waiting: 2 })).toEqual({ label: "Нет данных, ждут статей: 2", tone: "crit" });
     expect(normalizeClientBaseline(undefined)).toEqual({ state: "unknown", waiting: 0 }); // нет данных не значит «не нужен»
     expect(normalizeClientBaseline({ state: "draft", waiting: -3 })).toEqual({ state: "draft", waiting: 0 });
   });

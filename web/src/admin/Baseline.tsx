@@ -63,7 +63,7 @@ export function baselineBadge(b: AdminClientBaseline): { label: string; tone?: "
     case "no_site":
       return b.waiting > 0 ? { label: `Нет сайта${wait}`, tone: "crit" } : { label: "Нет сайта" };
     default:
-      return { label: "Нет данных" };
+      return b.waiting > 0 ? { label: `Нет данных${wait}`, tone: "crit" } : { label: "Нет данных" };
   }
 }
 

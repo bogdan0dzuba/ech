@@ -1,0 +1,260 @@
+import { useState } from "react";
+import { useApi } from "../api/context";
+import type { AdminAttentionArticle, AdminAttentionPublication, AttentionOutcome } from "../api/types";
+import { useMe } from "../auth/session";
+import { Badge, Banner, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import {
+  ARTICLE_STATUS,
+  attentionErrorText,
+  CHANNEL_LABEL,
+  CONFIRM_NOT_PUBLISHED,
+  CONFIRM_RETRY,
+  PII_NOTE,
+  PUBLICATION_STATUS,
+  safeHttpsUrl,
+} from "./attention";
+import { saveBlob } from "./ledger";
+import { ActionError } from "./Totp";
+
+type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" };
+
+function ExtLink({ href, children }: { href: string | null; children: string }) {
+  const safe = safeHttpsUrl(href);
+  if (!safe) return null;
+  return (
+    <a href={safe} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
+/**
+ * «Ждет решения» (Issue #621, решение 147): публикации, исход которых неясен или не вышел, и статьи, которые клиент
+ * вернул на правки или отклонил. Список видит раздел «Клиенты»; решение требует свежего входа, проверку делает сервер.
+ */
+export default function Attention() {
+  const api = useApi();
+  const me = useMe();
+  const [version, setVersion] = useState(0);
+  const q = useAsync(() => api.listAttention(), [api, version]);
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const [url, setUrl] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const isSuper = me.platform_role === "super_admin";
+
+  async function run(fn: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      setAsking(null);
+      setUrl("");
+      setChecked(false);
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError(attentionErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const decide = (p: AdminAttentionPublication, outcome: AttentionOutcome, confirmed = false) =>
+    run(() => api.decidePublication(p.client_id, p.id, outcome, outcome === "published" && url.trim() ? url.trim() : undefined, confirmed || undefined));
+  const retry = (p: AdminAttentionPublication, confirmed = false) => run(() => api.retryPublication(p.client_id, p.id, confirmed || undefined));
+  const download = (a: AdminAttentionArticle) => run(async () => saveBlob(await api.downloadRevisions(a.client_id), `revisions-${a.client_slug || a.client_id}.md`));
+
+  const ask = (id: string, kind: Asking["kind"], prefill = "") => {
+    setAsking({ id, kind });
+    setUrl(prefill);
+    setChecked(false);
+    setError(null);
+  };
+
+  if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем список" />;
+  if (q.status === "error") return <Banner kind="crit">Список не загрузился: {attentionErrorText(q.error)}</Banner>;
+  const { publications, articles } = q.data;
+  // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
+  const urlOk = safeHttpsUrl(url.trim()) !== null;
+
+  return (
+    <div className="stack">
+      <PageHead
+        title="Ждет решения"
+        sub="Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат."
+      />
+      <ActionError error={error} onReauthDone={() => setError(null)} />
+      {publications.length === 0 && articles.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
+      {publications.length > 0 && (
+        <section className="card stack" aria-labelledby="att-pub-h">
+          <div className="panel-title">
+            <h2 id="att-pub-h">Публикации</h2>
+            <Badge tone="warn">{publications.length}</Badge>
+          </div>
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr>
+                  <th>Клиент</th>
+                  <th>Статья</th>
+                  <th>Канал</th>
+                  <th>Статус</th>
+                  <th>С какого времени</th>
+                  <th>Решение</th>
+                </tr>
+              </thead>
+              <tbody>
+                {publications.map((p) => {
+                  const st = PUBLICATION_STATUS[p.status];
+                  const has = (a: AdminAttentionPublication["actions"][number]) => p.actions.includes(a);
+                  const here = asking?.id === p.id ? asking : null;
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        {p.client_name}
+                        <div className="xs">
+                          <ExtLink href={p.site_url}>Открыть сайт</ExtLink>
+                        </div>
+                      </td>
+                      <td>
+                        {p.title}
+                        <div className="xs muted">{p.article_slug}</div>
+                      </td>
+                      <td>{CHANNEL_LABEL[p.channel]}</td>
+                      <td>
+                        <Badge tone={st.tone}>{st.label}</Badge>
+                        {p.reason && <div className="xs muted">{p.reason}</div>}
+                        <div className="xs">
+                          <ExtLink href={p.url}>Открыть публикацию</ExtLink>
+                        </div>
+                      </td>
+                      <td className="nowrap">{fmtDate(p.attempt_started_at ?? p.updated_at)}</td>
+                      <td>
+                        {!here && (
+                          <span className="row">
+                            {has("published") && (
+                              <button className="btn sm" disabled={busy} onClick={() => ask(p.id, "published")}>
+                                Вышла
+                              </button>
+                            )}
+                            {has("not_published") && (
+                              <button className="btn sm" disabled={busy} onClick={() => ask(p.id, "not_published")}>
+                                Не вышла
+                              </button>
+                            )}
+                            {has("failed") && (
+                              <button className="btn sm" disabled={busy} onClick={() => void decide(p, "failed")}>
+                                Не выйдет
+                              </button>
+                            )}
+                            {has("retry") && (
+                              <button className="btn sm" disabled={busy} onClick={() => void retry(p)}>
+                                Повторить
+                              </button>
+                            )}
+                            {has("retry_confirmed") && (
+                              <button className="btn sm" disabled={busy} onClick={() => ask(p.id, "retry_confirmed")}>
+                                Повторить
+                              </button>
+                            )}
+                          </span>
+                        )}
+                        {here?.kind === "published" && (
+                          <span className="stack">
+                            <label className="xs" htmlFor={`att-url-${p.id}`}>Адрес вышедшей статьи (https)</label>
+                            <input id={`att-url-${p.id}`} value={url} maxLength={990} onChange={(e) => setUrl(e.target.value)} />
+                            {!urlOk && <span className="xs">Адрес должен начинаться с https://</span>}
+                            <span className="row">
+                              <button className="btn primary sm" disabled={busy || !urlOk} onClick={() => void decide(p, "published")}>
+                                {busy ? "Сохраняем…" : "Отметить вышедшей"}
+                              </button>
+                              <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(null)}>Отмена</button>
+                            </span>
+                          </span>
+                        )}
+                        {(here?.kind === "not_published" || here?.kind === "retry_confirmed") && (
+                          <span className="stack">
+                            <label className="xs">
+                              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />{" "}
+                              {here.kind === "not_published" ? CONFIRM_NOT_PUBLISHED : CONFIRM_RETRY}
+                            </label>
+                            <span className="row">
+                              <button
+                                className="btn primary sm"
+                                disabled={busy || !checked}
+                                onClick={() => void (here.kind === "not_published" ? decide(p, "not_published", true) : retry(p, true))}
+                              >
+                                {busy ? "Сохраняем…" : here.kind === "not_published" ? "Подтвердить: не вышла" : "Подтвердить повтор"}
+                              </button>
+                              <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(null)}>Отмена</button>
+                            </span>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {articles.length > 0 && (
+        <section className="card stack" aria-labelledby="att-art-h">
+          <div className="panel-title">
+            <h2 id="att-art-h">Правки и отказы клиентов</h2>
+            <Badge tone="warn">{articles.length}</Badge>
+          </div>
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr>
+                  <th>Клиент</th>
+                  <th>Статья</th>
+                  <th>Статус</th>
+                  <th>Комментарий клиента</th>
+                  <th>Для автора</th>
+                </tr>
+              </thead>
+              <tbody>
+                {articles.map((a) => {
+                  const st = ARTICLE_STATUS[a.status];
+                  return (
+                    <tr key={a.id}>
+                      <td>{a.client_name}</td>
+                      <td>
+                        {a.title}
+                        <div className="xs muted">{a.slug}</div>
+                      </td>
+                      <td>
+                        <Badge tone={st.tone}>{st.label}</Badge>
+                        <div className="xs muted">{fmtDate(a.updated_at)}</div>
+                      </td>
+                      <td>
+                        <div style={{ whiteSpace: "pre-wrap" }}>{a.comment}</div>
+                        {a.comment_pii.length > 0 && (
+                          <div className="xs">
+                            <Badge tone="warn">{PII_NOTE}</Badge>
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {isSuper && (
+                          <button className="btn sm" disabled={busy} onClick={() => void download(a)}>
+                            Скачать правки для автора
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

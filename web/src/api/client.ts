@@ -80,6 +80,13 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientList,
+  type AdminAttention,
+  type AdminAttentionArticle,
+  type AdminAttentionPublication,
+  type AttentionAction,
+  type AttentionChannel,
+  type AttentionOutcome,
+  type AttentionPublicationStatus,
   type AdminDeletion,
   type AdminDeletionList,
   type HoldProcess,
@@ -893,6 +900,77 @@ export function normalizeAdminDeletionList(raw: unknown): AdminDeletionList {
   };
 }
 
+const ATTENTION_CHANNELS: readonly AttentionChannel[] = ["site", "tg", "max", "vk", "ok", "dzen"];
+const ATTENTION_STATUSES: readonly AttentionPublicationStatus[] = ["unknown", "failed", "awaiting"];
+const ATTENTION_ACTIONS: readonly AttentionAction[] = ["published", "not_published", "failed", "retry", "retry_confirmed"];
+
+/** Строка «Ждет решения»: неизвестный канал или статус отбрасывает всю строку, неизвестные действия по одному. */
+function normalizeAttentionPublication(raw: unknown): AdminAttentionPublication | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (typeof r.id !== "string" || !r.id || typeof r.client_id !== "string" || !r.client_id) return null;
+  if (!ATTENTION_CHANNELS.includes(r.channel as AttentionChannel) || !ATTENTION_STATUSES.includes(r.status as AttentionPublicationStatus)) return null;
+  return {
+    id: r.id,
+    client_id: r.client_id,
+    client_name: str(r.client_name),
+    client_slug: str(r.client_slug),
+    site_url: strOrNull(r.site_url),
+    article_id: str(r.article_id),
+    article_slug: str(r.article_slug),
+    title: str(r.title),
+    channel: r.channel as AttentionChannel,
+    status: r.status as AttentionPublicationStatus,
+    reason: str(r.reason),
+    needs_human: r.needs_human === true,
+    maybe_posted: r.maybe_posted === true,
+    attempts: countOr0(r.attempts),
+    attempt_started_at: strOrNull(r.attempt_started_at),
+    updated_at: str(r.updated_at),
+    url: strOrNull(r.url),
+    actions: Array.isArray(r.actions) ? r.actions.filter((a): a is AttentionAction => ATTENTION_ACTIONS.includes(a as AttentionAction)) : [],
+  };
+}
+
+function normalizeAttentionArticle(raw: unknown): AdminAttentionArticle | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (typeof r.id !== "string" || !r.id || typeof r.client_id !== "string" || !r.client_id) return null;
+  if (r.status !== "revision_requested" && r.status !== "rejected") return null;
+  return {
+    id: r.id,
+    client_id: r.client_id,
+    client_name: str(r.client_name),
+    client_slug: str(r.client_slug),
+    slug: str(r.slug),
+    title: str(r.title),
+    status: r.status,
+    comment: str(r.comment),
+    comment_pii: Array.isArray(r.comment_pii) ? r.comment_pii.filter((x): x is string => typeof x === "string") : [],
+    content_sha256: str(r.content_sha256),
+    updated_at: str(r.updated_at),
+  };
+}
+
+export function normalizeAdminAttention(raw: unknown): AdminAttention {
+  const r = asObj(raw);
+  const c = asObj(r.counts);
+  const nonNull = <T,>(x: T | null): x is T => x !== null;
+  return {
+    publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
+    articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    counts: {
+      unknown: countOr0(c.unknown),
+      unknown_needs_human: countOr0(c.unknown_needs_human),
+      failed: countOr0(c.failed),
+      awaiting_needs_human: countOr0(c.awaiting_needs_human),
+      revision_requested: countOr0(c.revision_requested),
+      rejected: countOr0(c.rejected),
+    },
+    limit: countOr0(r.limit),
+  };
+}
+
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
@@ -1537,6 +1615,24 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
     withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
+    listAttention: async () => normalizeAdminAttention(await must<unknown>("GET", "/api/admin/publications/attention")),
+    decidePublication: async (clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean) => {
+      const r = asObj(
+        await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/decision`, {
+          outcome,
+          ...(url ? { url } : {}),
+          ...(confirmed ? { confirmed: true } : {}),
+        }),
+      );
+      return { status: str(r.status) };
+    },
+    retryPublication: async (clientId: string, publicationId: string, confirmed?: boolean) => {
+      const r = asObj(
+        await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/retry`, confirmed ? { confirmed: true } : {}),
+      );
+      return { status: str(r.status) };
+    },
+    downloadRevisions: async (clientId: string) => (await raw("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>
       normalizeAdminDeletionList(await must<unknown>("GET", `/api/admin/deletion-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`)),
     decideDeletion: async (id: string, decision: "approve" | "decline", note: string) =>

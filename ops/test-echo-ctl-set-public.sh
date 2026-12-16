@@ -115,10 +115,10 @@ grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out" || fail "status �
 # 7. Issue 636: каждый выключатель перечня ставится допустимым значением, показывается в status и снимается unset-public
 declare -A good=( [ECHO_ADMIN_INVITE_MAIL]=on [ECHO_AI_PROBE_MODE]=off [ECHO_BLOG_CNAME]=on [ECHO_BLOG_IP]=203.0.113.7
   [ECHO_CONSENT_VERSION]=2026-12-20 [ECHO_DNS_RESOLVERS]='1.1.1.1,8.8.8.8' [ECHO_EMAIL_LOGIN]=off [ECHO_GOOGLE_SCOPES]=gsc
-  [ECHO_INDEXNOW]=1 [ECHO_SITE_AUTO_PLAN]=off )
+  [ECHO_INDEXNOW]=1 [ECHO_SITE_AUTO_PLAN]=off [ECHO_WM_QUERIES]=1 [ECHO_YANDEX_ARTICLE_SEARCH]=on )
 declare -A bad=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='live' [ECHO_BLOG_CNAME]='1' [ECHO_BLOG_IP]='256.1.1.1'
   [ECHO_CONSENT_VERSION]='2026-13-01' [ECHO_DNS_RESOLVERS]='1.1.1.1,8.8.8.8,9.9.9.9,1.0.0.1,8.8.4.4' [ECHO_EMAIL_LOGIN]='OFF'
-  [ECHO_GOOGLE_SCOPES]='ga4' [ECHO_INDEXNOW]='on' [ECHO_SITE_AUTO_PLAN]='no' )
+  [ECHO_GOOGLE_SCOPES]='ga4' [ECHO_INDEXNOW]='on' [ECHO_SITE_AUTO_PLAN]='no' [ECHO_WM_QUERIES]='on' [ECHO_YANDEX_ARTICLE_SEARCH]='1' )
 names=$(awk '{ print $1 }' <<< "$PUBLIC_SWITCHES")
 [[ "$(sort <<< "$names")" == "$(printf '%s\n' "${!good[@]}" | sort)" ]] || fail "тест не покрывает перечень: $names"
 for n in $names; do

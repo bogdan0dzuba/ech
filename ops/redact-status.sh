@@ -24,7 +24,9 @@ ECHO_DNS_RESOLVERS (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-
 ECHO_EMAIL_LOGIN on|off
 ECHO_GOOGLE_SCOPES gsc|gsc,ga4
 ECHO_INDEXNOW 1|0
-ECHO_SITE_AUTO_PLAN on|off'
+ECHO_SITE_AUTO_PLAN on|off
+ECHO_WM_QUERIES 1|0
+ECHO_YANDEX_ARTICLE_SEARCH on|off'
 # END PUBLIC_SWITCHES
 awk -v switches="$PUBLIC_SWITCHES" '
   BEGIN { k = split(switches, L, "\n"); for (i = 1; i <= k; i++) { split(L[i], p, " "); rule[p[1]] = "^(" p[2] ")$" } }

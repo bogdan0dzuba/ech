@@ -22,10 +22,10 @@ on:
       public_name:
         description: 'set-public, unset-public: ECHO_SIGNUP или выключатель из перечня PUBLIC_SWITCHES (ops/echo-ctl; логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
-        options: [ECHO_SIGNUP, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_BLOG_IP, ECHO_CONSENT_VERSION, ECHO_DNS_RESOLVERS, ECHO_EMAIL_LOGIN, ECHO_GOOGLE_SCOPES, ECHO_INDEXNOW, ECHO_SITE_AUTO_PLAN]
+        options: [ECHO_SIGNUP, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_BLOG_IP, ECHO_CONSENT_VERSION, ECHO_DNS_RESOLVERS, ECHO_EMAIL_LOGIN, ECHO_GOOGLE_SCOPES, ECHO_INDEXNOW, ECHO_SITE_AUTO_PLAN, ECHO_WM_QUERIES, ECHO_YANDEX_ARTICLE_SEARCH]
         required: false
       public_value:
-        description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW 1 или 0; ECHO_AI_PROBE_MODE только off; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
+        description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW и ECHO_WM_QUERIES 1 или 0; ECHO_AI_PROBE_MODE только off; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
         options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', '1', '0']
         required: false

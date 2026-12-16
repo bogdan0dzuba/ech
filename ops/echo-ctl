@@ -63,10 +63,11 @@ EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 # Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
 # имя и допустимые значения (расширенное регулярное выражение на всю строку, точка только как [.], без повторов {n}: mawk
 # на раннере их во вложенных группах не разбирает). Новый выключатель
-# ECHO_* добавляется сюда в том же PR, что и сам флаг (решение 159). Тот же перечень буква в букву: ops/redact-status.sh
+# ECHO_* добавляется сюда в том же PR, что и сам флаг (решение 160). Тот же перечень буква в букву: ops/redact-status.sh
 # (фильтр журнала) и варианты public_name в .github/workflows/launch-api.yml; сверяет ops/test-echo-ctl-set-public.sh.
 # ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST (логины) и ECHO_SUPERADMIN_YANDEX_LOGIN сюда не входят: у них свои правила ниже.
-# ECHO_AI_PROBE_MODE только off: live тратит деньги и включается отдельным PR по решению владельца о бюджете.
+# Флаг, включение которого относится к пяти случаям обращения к владельцу (решение 98: расходы, юридическое, необратимое,
+# например ECHO_AI_PROBE_MODE=live или удаление данных клиента), входит в перечень только с выключающим значением.
 # BEGIN PUBLIC_SWITCHES
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
 ECHO_AI_PROBE_MODE off
@@ -77,7 +78,9 @@ ECHO_DNS_RESOLVERS (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.](25[0-5]|2[0-
 ECHO_EMAIL_LOGIN on|off
 ECHO_GOOGLE_SCOPES gsc|gsc,ga4
 ECHO_INDEXNOW 1|0
-ECHO_SITE_AUTO_PLAN on|off'
+ECHO_SITE_AUTO_PLAN on|off
+ECHO_WM_QUERIES 1|0
+ECHO_YANDEX_ARTICLE_SEARCH on|off'
 # END PUBLIC_SWITCHES
 switch_rule() { awk -v n="$1" '$1 == n { print $2; f = 1 } END { exit !f }' <<< "$PUBLIC_SWITCHES"; }   # правило имени или код 1
 switch_value_ok() { local re; re=$(switch_rule "$1") || return 1; [[ "$2" =~ ^($re)$ ]]; }

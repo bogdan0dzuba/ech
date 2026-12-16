@@ -70,6 +70,9 @@ DELETION_RULES: dict[str, Rule] = {
     "ai_probe_run": Rule(DELETE, "Б", "замеры нейросетей"),
     "ai_probe_answer": Rule(DELETE, "Б", "ответы нейросетей"),
     "ai_probe_spend": Rule(DELETE, "Б", "расходы на замеры клиента"),
+    # пакет услуги (Issue #601, миграция 0054): копия условий тарифа и остаток статей; деньги и метка продукта
+    # остаются в оплатах (группа И), договорные документы и их срок решает юрист (вопрос В2)
+    "service_package": Rule(DELETE, "Б", "пакет услуги: условия и учет статей"),
     # В. Бриф
     "brief": Rule(DELETE, "В", "бриф"),
     "brief_export": Rule(ANONYMIZE, "В", "журнал выгрузок брифа: путь файла со slug"),
@@ -109,6 +112,7 @@ DELETION_RULES: dict[str, Rule] = {
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
     "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
+    "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
 }
 
 # Порядок удаления строк клиента: таблица раньше таблиц, на которые она ссылается (тест по метаданным).
@@ -116,7 +120,8 @@ DELETION_RULES: dict[str, Rule] = {
 DELETE_ORDER: tuple[str, ...] = (
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "audit_log", "audit_report", "brief",
     "client_blog", "connection", "finance.fin_counterparty_rule", "indexnow_submission", "membership",
-    "notify_link_code", "notify_message", "repo_access", "site_baseline_item", "site_edit_event", "site_edit_setting",
+    "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
+    "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe", "strategy",
     "strategy_topic_review", "strategy_topic_veto", "support_session", "wm_sync", "wp_credential",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",

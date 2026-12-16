@@ -23,6 +23,7 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast } fro
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
+import { getDiscover, isYandexDiscover, putDiscover, withSelected } from "../discoverCache";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },
@@ -38,27 +39,61 @@ const stepsFor = (showGoogle: boolean) => ALL_STEPS.filter((s) => s.id !== "goog
 
 const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "other", "unknown"];
 
-type DiscoverState = { status: "idle" } | { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: DiscoverResponse };
+type DiscoverState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "failed"; message: string }
+  | { status: "ready"; data: DiscoverResponse; /** Новый поиск не пустили (429): показан прежний результат. */ staleNote: string | null };
 
-/** Поиск счетчиков и сайтов на токене клиента. Запрашивается один раз на мастер, повтор по кнопке. */
-function useDiscover(enabled: boolean) {
+/** Подсказка над прежним результатом, когда сервер просит подождать между поисками (Issue #576). */
+const STALE_NOTE = "Показываем результат прошлого поиска. Новый можно запустить через 15 секунд.";
+
+/**
+ * Поиск счетчиков и сайтов на токене клиента. Запрашивается один раз на мастер, повтор по кнопке. Прежний ответ помнится во вкладке
+ * (src/discoverCache.ts): моложе 15 секунд показываем без запроса, при 429 остается прежний список, а не сбой (Issue #576).
+ * cacheKey: клиент, подключение, сайт; отметку «выбрано» пересчитываем по сайту проекта.
+ */
+function useDiscover(enabled: boolean, cacheKey: string, site: Me["site"]) {
   const api = useApi();
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
-  const run = useCallback(() => {
-    setState({ status: "loading" });
-    api.discover().then(
-      (data) => setState({ status: "ready", data }),
-      (e) => setState({ status: "failed", message: errorText(e) }),
-    );
-  }, [api]);
+  const keyRef = useRef(cacheKey);
+  keyRef.current = cacheKey;
+  const siteRef = useRef(site);
+  siteRef.current = site;
+  const seq = useRef(0);
+  const run = useCallback(
+    (force: boolean) => {
+      const mine = ++seq.current;
+      const hit = getDiscover<DiscoverResponse>("yandex", keyRef.current, isYandexDiscover);
+      if (!force && hit?.fresh) {
+        setState({ status: "ready", data: withSelected(hit.data, siteRef.current), staleNote: null });
+        return;
+      }
+      setState({ status: "loading" });
+      api.discover().then(
+        (data) => {
+          if (mine !== seq.current) return;
+          putDiscover("yandex", keyRef.current, data);
+          setState({ status: "ready", data, staleNote: null });
+        },
+        (e) => {
+          if (mine !== seq.current) return;
+          const prev = e instanceof ApiRequestError && e.code === "rate_limited" ? getDiscover<DiscoverResponse>("yandex", keyRef.current, isYandexDiscover) : null;
+          setState(prev ? { status: "ready", data: withSelected(prev.data, siteRef.current), staleNote: STALE_NOTE } : { status: "failed", message: errorText(e) });
+        },
+      );
+    },
+    [api],
+  );
   useEffect(() => {
     if (enabled && !started.current) {
       started.current = true;
-      run();
+      run(false);
     }
   }, [enabled, run]);
-  return { state, retry: run };
+  const retry = useCallback(() => run(true), [run]);
+  return { state, retry };
 }
 
 /** Последняя проба сайта: с сервера при открытии мастера (не проверять сайт заново при каждом заходе). */
@@ -268,7 +303,7 @@ function ConnectWizard() {
 
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
-  const { state: disc, retry } = useDiscover(Boolean(me.site) && yaOk && (step === "metrika" || step === "webmaster"));
+  const { state: disc, retry } = useDiscover(Boolean(me.site) && yaOk && (step === "metrika" || step === "webmaster"), `${me.client.id}|${ya?.updated_at ?? ""}|${me.site?.url ?? ""}`, me.site);
   const googleDiscover = useGoogleDiscover(Boolean(me.site) && showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
   const [url, setUrl] = useState(me.site?.url ?? "");
@@ -494,6 +529,7 @@ function ConnectWizard() {
             {disc.status === "failed" && <ErrorState title="Не удалось найти счетчики" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (
               <>
+                {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 <MetrikaVerdictBanner verdict={mv} probe={siteProbe} />
                 <ResourceBlock
                   result={disc.data.metrika}
@@ -563,6 +599,7 @@ function ConnectWizard() {
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (
               <>
+                {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />
                 <ResourceBlock
                   result={disc.data.webmaster}

@@ -478,24 +478,42 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalledWith(false);
   });
 
-  it("повторный вход в шаг сразу после сохранения и 429: показан прежний список с подсказкой, а не сбой", async () => {
+  function Remount({ onClickLabel }: { onClickLabel: string }) {
+    const [k, setK] = useState(0);
+    return (
+      <>
+        <button onClick={() => setK((v) => v + 1)}>{onClickLabel}</button>
+        <Wizard key={k} g />
+      </>
+    );
+  }
+
+  it("повторный вход в шаг в пределах 15 секунд: прежний список без нового запроса и без сбоя (Issue #576)", async () => {
     const discoverGoogle = vi.fn().mockResolvedValueOnce(discover()).mockRejectedValueOnce(new ApiRequestError("rate_limited", 429));
-    function Remount() {
-      const [k, setK] = useState(0);
-      return (
-        <>
-          <button onClick={() => setK((v) => v + 1)}>зайти заново</button>
-          <Wizard key={k} g />
-        </>
-      );
-    }
-    await show(<Remount />, withConn(), { discoverGoogle });
+    await show(<Remount onClickLabel="зайти заново" />, withConn(), { discoverGoogle });
     await screen.findByRole("radio", { name: /ВентПром, сайт/ });
     await userEvent.click(screen.getByRole("button", { name: "зайти заново" }));
-    await screen.findByText(/Подождите несколько секунд и повторите/);
-    expect(screen.getByRole("radio", { name: /ВентПром, сайт/ })).toBeTruthy();
+    await screen.findByRole("radio", { name: /ВентПром, сайт/ });
     expect(screen.queryByText("Не удалось найти сайты и ресурсы")).toBeNull();
-    expect(discoverGoogle).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Подождите несколько секунд и повторите/)).toBeNull();
+    expect(discoverGoogle).toHaveBeenCalledTimes(1);
+  });
+
+  it("повторный вход позже 15 секунд и 429: показан прежний список с подсказкой, а не сбой", async () => {
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(discover()).mockRejectedValueOnce(new ApiRequestError("rate_limited", 429));
+    await show(<Remount onClickLabel="зайти заново" />, withConn(), { discoverGoogle });
+    await screen.findByRole("radio", { name: /ВентПром, сайт/ });
+    const real = Date.now();
+    const spy = vi.spyOn(Date, "now").mockReturnValue(real + 20_000);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "зайти заново" }));
+      await screen.findByText(/Подождите несколько секунд и повторите/);
+      expect(screen.getByRole("radio", { name: /ВентПром, сайт/ })).toBeTruthy();
+      expect(screen.queryByText("Не удалось найти сайты и ресурсы")).toBeNull();
+      expect(discoverGoogle).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("сбой одного сервиса не прячет другой; сбой нашего приложения не просит переподключать", async () => {

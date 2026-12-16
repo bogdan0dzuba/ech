@@ -12,6 +12,7 @@ const AUTH_ERRORS: Record<string, string> = {
   state_invalid: "Вход не завершился: ссылка устарела. Нажмите кнопку еще раз.",
   state_expired: "Вход не завершился: ссылка устарела. Нажмите кнопку еще раз.",
   account_disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
+  too_many_requests: "С вашего адреса слишком много запросов. Подождите минуту и нажмите кнопку входа еще раз.",
 };
 
 /** Коды ошибок и причин доступа к WordPress (PUT/POST /api/connections/wordpress, поле reason). */
@@ -178,6 +179,7 @@ export function errorText(e: unknown): string {
     if (e.code === "owner_only") return "Подключение и сайт меняет только владелец клиента. Попросите его выполнить это действие.";
     if (e.code === "yandex_unavailable") return "Яндекс сейчас не отвечает. Ваше подключение не изменилось: повторите через минуту.";
     if (e.code === "storage_unavailable") return "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже или напишите нам.";
+    if (e.code === "too_many_requests") return `С вашего адреса слишком много запросов. Повторите через ${waitText(e.data.retry_after ?? 60)}.`;
     if (e.code === "rate_limited") return "Поиск уже запускали пару секунд назад. Подождите 15 секунд и повторите.";
     if (e.code === "webmaster_rate_limited") return "Вебмастер уже запрашивали несколько секунд назад. Подождите 10 секунд и повторите.";
     if (e.code === "yandex_rate_limited") return "Яндекс просит подождать: слишком много запросов. Повторите позже.";
@@ -332,6 +334,8 @@ export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}):
         return "Код больше не действует: он истек, уже использован, попытки кончились, или письмо запрошено в другом браузере. Запросите новый код.";
       case "rate_limited":
         return e.data.retry_after !== undefined ? `Слишком часто. Повторите через ${waitText(e.data.retry_after)}.` : "Слишком часто. Повторите через минуту.";
+      case "too_many_requests":
+        return `С вашего адреса слишком много запросов. Повторите через ${waitText(e.data.retry_after ?? 60)}.`;
       case "email_login_disabled":
         return "Вход по почте сейчас выключен. Войдите через Яндекс ID.";
       case "signup_closed":

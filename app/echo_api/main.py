@@ -43,6 +43,7 @@ from echo_api import (
     webmaster_routes,
     wp_routes,
 )
+from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
 from echo_api.finance import ledger_routes as finance_ledger_routes
@@ -105,6 +106,8 @@ class SplitCORS:
         await (self.public if is_public else self.cabinet)(scope, receive, send)
 
 
+# Предел размера тела (A2-02): внутри CORS, чтобы ответ 413 получал заголовки CORS; снаружи охраны Origin.
+app.add_middleware(BodyLimit)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)

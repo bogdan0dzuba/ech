@@ -41,10 +41,12 @@ async function show(meOver: Me = me) {
 describe("обзор и пропущенные подключения (Issue #437)", () => {
   beforeEach(() => window.localStorage.clear());
 
-  it("пропущенные Метрика и Вебмастер названы в подзаголовке и не считаются «осталось»", async () => {
+  it("пропущенные Метрика и Вебмастер помечены в списке шагов и не считаются «осталось»", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["metrika","webmaster"]');
     await show();
-    expect(screen.getByText(/Пропущено: 2, подключить можно позже/)).toBeTruthy();
+    // Шапка зависит от загрузки анкеты: ждем итог после ее загрузки (без данных остается только блог: getBlog в тесте нет),
+    // потом проверяем, что пропущенное не попало в «осталось».
+    await screen.findByText("Нет данных по шагам: 1.");
     expect(screen.queryByText(/Осталось шагов до запуска/)).toBeNull();
     expect(screen.getAllByText("Пропущено").length).toBeGreaterThanOrEqual(2);
   });

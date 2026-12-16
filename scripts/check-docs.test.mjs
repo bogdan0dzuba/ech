@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkAll, AGENTS_MAX_BYTES } from './check-docs.mjs';
+import { checkAll, decisionGaps, AGENTS_MAX_BYTES } from './check-docs.mjs';
 
 const DECISIONS = '# Принятые решения\n\n1. a\n2. b\n3. c\n';
 
@@ -64,9 +64,24 @@ test('дубль номера решения падает', () => {
   assert.match(e[0], /номер решения 2 уже занят/);
 });
 
-test('пропуск номера и нарушение порядка падают, известный пропуск 40 допустим', () => {
-  assert.match(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' }))[0], /пропущен номер решения 3/);
-  assert.match(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n3. c\n2. b\n' })).join('\n'), /порядок|пропущен/);
+test('пропуск номера не ошибка, а предупреждение; нарушение порядка падает', () => {
+  // У2 docs/REVIEW-TIERS.md: назначенный номер ждет свой PR, пропуск допустим
+  assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n2. b\n4. d\n' })), []);
+  assert.deepEqual(decisionGaps(repo({ 'docs/DECISIONS.md': '1. a\n2. b\n5. d\n' })), [
+    'docs/DECISIONS.md:3: пропущен номер решения 3 (перед 5), ждет PR или освобожден',
+    'docs/DECISIONS.md:3: пропущен номер решения 4 (перед 5), ждет PR или освобожден',
+  ]);
+  assert.match(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n3. c\n2. b\n' })).join('\n'), /3: номер 2 идет после 3: нарушен порядок/);
+  assert.match(checkAll(repo({ 'docs/DECISIONS.md': '1. a\n5. c\n4. b\n' })).join('\n'), /нарушен порядок/);
   const ok = Array.from({ length: 42 }, (_, i) => i + 1).filter((n) => n !== 40).map((n) => `${n}. x`).join('\n');
   assert.deepEqual(checkAll(repo({ 'docs/DECISIONS.md': ok + '\n' })), []);
+  assert.deepEqual(decisionGaps(repo({ 'docs/DECISIONS.md': ok + '\n' })), []);
+});
+
+test('дубль и пропуск вместе: дубль ошибка, пропуск предупреждение', () => {
+  const root = repo({ 'docs/DECISIONS.md': '1. a\n3. b\n3. c\n' });
+  const e = checkAll(root);
+  assert.equal(e.length, 1);
+  assert.match(e[0], /номер решения 3 уже занят строкой 2/);
+  assert.deepEqual(decisionGaps(root), ['docs/DECISIONS.md:2: пропущен номер решения 2 (перед 3), ждет PR или освобожден']);
 });

@@ -6,8 +6,10 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const AGENTS_MAX_BYTES = 24 * 1024;
-// Номера, пропущенные в docs/DECISIONS.md исторически (номер 40 не занимали).
+// Номера, пропущенные в docs/DECISIONS.md исторически (номер 40 не занимали): о них не предупреждаем.
 export const KNOWN_GAPS = new Set([40]);
+// Пропуск номера решения не ошибка (docs/REVIEW-TIERS.md, У2: назначенный номер не меняется, пропуск из-за
+// задержанного PR допустим), а предупреждение: номер может ждать еще не влитый PR. Ошибки только дубль и порядок.
 // Правило о букве «ё» само называет букву в кавычках-«ёлочках»: такое упоминание допустимо.
 const YO_MENTION = /«[ёЁ]»/g;
 
@@ -71,15 +73,20 @@ export function checkAgentsSize(root) {
     : [];
 }
 
-export function checkDecisions(root) {
+function decisionNumbers(root) {
   const p = join(root, 'docs', 'DECISIONS.md');
   if (!existsSync(p)) return [];
-  const errors = [];
   const nums = [];
   readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
     const m = /^(\d+)\.\s/.exec(l);
     if (m) nums.push([Number(m[1]), i + 1]);
   });
+  return nums;
+}
+
+export function checkDecisions(root) {
+  const nums = decisionNumbers(root);
+  const errors = [];
   const seen = new Map();
   for (const [n, line] of nums) {
     if (seen.has(n)) errors.push(`docs/DECISIONS.md:${line}: номер решения ${n} уже занят строкой ${seen.get(n)}`);
@@ -88,13 +95,27 @@ export function checkDecisions(root) {
   let prev = 0;
   for (const [n, line] of nums) {
     if (seen.get(n) !== line) continue;
-    for (let k = prev + 1; k < n; k++) {
-      if (!KNOWN_GAPS.has(k)) errors.push(`docs/DECISIONS.md:${line}: пропущен номер решения ${k} (перед ${n})`);
-    }
     if (n < prev) errors.push(`docs/DECISIONS.md:${line}: номер ${n} идет после ${prev}: нарушен порядок`);
     prev = Math.max(prev, n);
   }
   return errors;
+}
+
+// Пропущенные номера (кроме KNOWN_GAPS): предупреждения, код выхода не меняют.
+export function decisionGaps(root) {
+  const nums = decisionNumbers(root);
+  const first = new Map();
+  for (const [n, line] of nums) if (!first.has(n)) first.set(n, line);
+  const warnings = [];
+  let prev = 0;
+  for (const [n, line] of nums) {
+    if (first.get(n) !== line) continue;
+    for (let k = prev + 1; k < n; k++) {
+      if (!KNOWN_GAPS.has(k)) warnings.push(`docs/DECISIONS.md:${line}: пропущен номер решения ${k} (перед ${n}), ждет PR или освобожден`);
+    }
+    prev = Math.max(prev, n);
+  }
+  return warnings;
 }
 
 export function checkAll(root) {
@@ -110,6 +131,8 @@ export function checkAll(root) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
   const errors = checkAll(root);
+  // предупреждения в журнал и аннотацией GitHub, без ошибки
+  for (const w of decisionGaps(root)) console.log(`::warning::${w}`);
   if (errors.length) {
     console.error(errors.join('\n'));
     console.error(`Нарушений: ${errors.length}`);

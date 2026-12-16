@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeAdminStrategyTopics, normalizeGenerationInput } from "../api/client";
+import { normalizeAdminStrategyTopics, normalizeGenerationInput, normalizeTopicsInput } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AdminStrategyTopics, type Api, type GenerationInputPreview } from "../api/types";
 import * as ledger from "./ledger";
-import StrategyTopicsPanel, { generationErrorText, strategyTopicsErrorText } from "./StrategyTopics";
+import StrategyTopicsPanel, { generationErrorText, strategyTopicsErrorText, topicsInputErrorText } from "./StrategyTopics";
 
 const preview = (over: Partial<GenerationInputPreview> = {}): GenerationInputPreview => ({
   slug: "shop-ru",
@@ -111,6 +111,50 @@ describe("Набор тем стратегии (админка)", () => {
     expect(normalizeAdminStrategyTopics({ month_articles: 0, brief_sha: "x" }).month_articles).toBeNull();
     expect(normalizeAdminStrategyTopics({ month_articles: 5 }).month_articles).toBe(5);
     expect(strategyTopicsErrorText(new ApiRequestError("brief_mismatch", 409))).toContain("brief_sha не совпал");
+  });
+
+  describe("Выгрузить вход для набора тем (Issue #516)", () => {
+    beforeEach(() => vi.restoreAllMocks());
+    const input = { slug: "shop-ru", blocked: null, brief: { ready: true, approved: true, full_sha: "b".repeat(64), deletion_pending: false }, pages: 3 };
+
+    it("кнопка показывает состав архива, архив уходит с brief_sha просмотра", async () => {
+      const save = vi.spyOn(ledger, "saveBlob").mockImplementation(() => {});
+      const blob = new Blob(["zip"]);
+      const api = open({ getClientTopicsInput: vi.fn().mockResolvedValue(input), exportClientTopicsInput: vi.fn().mockResolvedValue(blob) });
+      fireEvent.click(await screen.findByRole("button", { name: "Выгрузить вход для набора тем" }));
+      expect(await screen.findByText(/site-pages.tsv \(3 страниц/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Скачать вход" }));
+      await waitFor(() => expect(save).toHaveBeenCalledWith(blob, "topics-input-shop-ru.zip"));
+      expect(api.exportClientTopicsInput).toHaveBeenCalledWith("c1", "b".repeat(64));
+      expect(screen.getByText(/Передайте его треду набора тем/)).toBeTruthy();
+    });
+
+    it("отказ закрывает скачивание; нет страниц: предупреждение", async () => {
+      open({ getClientTopicsInput: vi.fn().mockResolvedValue({ ...input, pages: 0, blocked: { code: "not_approved_brief", message: "Нет одобренного облачного брифа" } }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Выгрузить вход для набора тем" }));
+      expect(await screen.findByText("Нет одобренного облачного брифа")).toBeTruthy();
+      expect(screen.getByText(/списка страниц нет/)).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Скачать вход" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("бриф сменился после просмотра: текст и повторный просмотр", async () => {
+      vi.spyOn(ledger, "saveBlob").mockImplementation(() => {});
+      const get = vi.fn().mockResolvedValue(input);
+      open({ getClientTopicsInput: get, exportClientTopicsInput: vi.fn().mockRejectedValue(new ApiRequestError("brief_stale", 409)) });
+      fireEvent.click(await screen.findByRole("button", { name: "Выгрузить вход для набора тем" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Скачать вход" }));
+      expect(await screen.findByText(/откройте выгрузку заново/)).toBeTruthy();
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    });
+
+    it("тексты отказов и нормализация ответа", () => {
+      expect(topicsInputErrorText(new ApiRequestError("slug_random", 409))).toContain("переименуйте");
+      expect(topicsInputErrorText(new ApiRequestError("public_client", 409))).toContain("#440");
+      expect(topicsInputErrorText(new ApiRequestError("not_approved_brief", 409))).toContain("одобренного облачного брифа");
+      expect(topicsInputErrorText(new ApiRequestError("super_admin_only", 403))).toContain("владелец");
+      const n = normalizeTopicsInput({ slug: "a", blocked: { code: "x", message: "m" }, brief: { ready: true, approved: "да", full_sha: 5 }, pages: 1.5 });
+      expect(n).toEqual({ slug: "a", blocked: { code: "x", message: "m" }, brief: { ready: true, approved: false, full_sha: "", deletion_pending: false }, pages: 0 });
+    });
   });
 
   describe("Выгрузить для генерации (Issue #514)", () => {

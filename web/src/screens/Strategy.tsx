@@ -7,7 +7,7 @@ import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { DECISION, fmtNumber, generationText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+import { DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -25,8 +25,12 @@ function Demand({ t }: { t: StrategyTopic }) {
   );
 }
 
-/** compact: таблица плана месяца для владельца бизнеса (тема, польза, что предлагаем). Полная карточка темы в «Все темы по группам». */
-function TopicRow({ t, owner, act, compact = false }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean }) {
+type PagesState = { status: string; checked: number };
+
+/** compact: таблица плана месяца для владельца бизнеса (тема, польза, что предлагаем). Полная карточка темы в «Все темы по группам».
+ * pages: состояние списка страниц сайта (r.pages). Без полного списка «не нашли» было бы догадкой: «нет данных» (E2E #558).
+ * Не передано: «нет данных» (отказ в безопасную сторону). */
+function TopicRow({ t, owner, act, compact = false, pages }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean; pages?: PagesState }) {
   const api = useApi();
   const p = PRIORITY[t.priority];
   const d = DECISION[t.decision];
@@ -52,7 +56,7 @@ function TopicRow({ t, owner, act, compact = false }: { t: StrategyTopic; owner:
             )}
           </>
         ) : (
-          <span className="muted">не нашли</span>
+          <span className="muted">{nearestMissingText(pages)}</span>
         )}
       </td>
       )}
@@ -111,7 +115,7 @@ function TopicRow({ t, owner, act, compact = false }: { t: StrategyTopic; owner:
   );
 }
 
-function TopicTable({ topics, owner, act, label, compact = false }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean }) {
+function TopicTable({ topics, owner, act, label, compact = false, pages }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean; pages?: PagesState }) {
   return (
     <div className="table-wrap">
       <table className="t" aria-label={label}>
@@ -128,7 +132,7 @@ function TopicTable({ topics, owner, act, label, compact = false }: { topics: St
         </thead>
         <tbody>
           {topics.map((t) => (
-            <TopicRow key={t.key || t.query} t={t} owner={owner} act={act} compact={compact} />
+            <TopicRow key={t.key || t.query} t={t} owner={owner} act={act} compact={compact} pages={pages} />
           ))}
         </tbody>
       </table>
@@ -246,7 +250,7 @@ function Body({ data, owner, act }: { data: StrategyState; owner: boolean; act: 
                 <strong>{c.name}</strong> {c.priority ? <Badge tone={PRIORITY[c.priority].tone}>{PRIORITY[c.priority].label}</Badge> : null}{" "}
                 <span className="muted">{c.reason}</span>
               </p>
-              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} />
+              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} pages={r.pages} />
             </div>
           ))}
         </div>

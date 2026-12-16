@@ -38,6 +38,9 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
   const [showErrors, setShowErrors] = useState(false);
 
   const dirty = def.fields.some((f) => (draft[f.id] ?? "") !== (saved[f.id] ?? ""));
+  // Ни одно поле раздела не сохранено: «Сохранено» у пустого раздела вводило в заблуждение (E2E #558).
+  // У каналов пустое поле законный выбор «только сайт», поэтому там пометка «Только сайт».
+  const empty = def.fields.every((f) => !(saved[f.id] ?? "").trim());
   const pii: Partial<Record<BriefField, string[]>> = {};
   for (const f of def.fields) if (f.where === "cloud") pii[f.id] = piiFindings(draft[f.id] ?? "");
   const hasPii = Object.values(pii).some((x) => x && x.length > 0);
@@ -98,7 +101,7 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
     <section className="card brief-part" aria-labelledby={`b-${def.id}`}>
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id={`b-${def.id}`}>{def.title}</h2>
-        {dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : <Badge plain>Сохранено</Badge>}
+        {dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : empty ? <Badge plain>{def.id === "channels" ? "Только сайт" : "Не заполнено"}</Badge> : <Badge plain>Сохранено</Badge>}
       </div>
       <p className="small muted">{def.lead}</p>
       {restored && dirty && (

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import type { Ga4Property, GoogleDiscoverResponse, GscSite } from "../api/types";
 import { guideUrl } from "../guides";
 import { gscLabel } from "../google";
-import { isFit, resourceKind, splitResources } from "../resources";
+import { isFit, resourceKind, savedOutsideCutList, splitResources } from "../resources";
 import { gscDomain, gscRecordName, googleAiTask, parseGaId, parseGscToken } from "../setupTasks";
 import { CopyForAi } from "./CopyForAi";
 import { DnsRecordCard } from "./DnsRecordCard";
@@ -29,7 +29,7 @@ export function googleNeeds(data: GoogleDiscoverResponse, saved: { gsc: string |
   const scFit = scItems.filter(isFit);
   const scVerified = scFit.some((x) => x.verified);
   // те же правила, что у списка выбора в GoogleAccess (checkUncheckedOnSave): устаревшему selected у непроверенного ресурса не верим
-  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4, () => true, { checkUncheckedOnSave: true }).list.length > 0;
+  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4, () => true, { checkUncheckedOnSave: true }).list.length > 0 || savedOutsideCutList(gaItems, saved.ga4, (x) => x.property_id);
   const gaOpen = (ga.status === "none" || ga.status === "ok") && !gaListed;
   // Непроверенный ресурс может оказаться ресурсом этого сайта: «не найден» тут неправда, а новый ресурс разрезал бы статистику.
   const ga4: Ga4Need = gaOpen ? (gaItems.some((x) => resourceKind(x) === "unchecked") ? "unchecked" : "missing") : null;

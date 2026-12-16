@@ -376,6 +376,26 @@ describe("шаг мастера «Google»", () => {
     await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items } })) });
     await screen.findByText(/Ресурс в GA4/);
     expect(screen.queryByText(/на этом доступе Google такого нет/)).toBeNull();
+    // выбор виден и снимается явно; призывов «выберите» и «добавьте по шагам ниже» нет (приемка PR 732 на 170ef12, О1)
+    expect(document.querySelector("[data-cut-saved]")?.textContent).toContain("№424242");
+    expect(screen.queryByText(/Автоматически подобрать ресурс/)).toBeNull();
+    expect(screen.queryByText(/Подходящего ресурса нет: добавьте его по шагам ниже/)).toBeNull();
+    expect([...document.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).not.toContain("ga4-unchecked");
+    expect(document.querySelector("[data-check-account]")).toBeNull();
+  });
+
+  it("список обрезан (100): 20 чужих и 80 непроверенных, сохранен номер вне списка: он виден, а группа непроверенных не зовет выбрать заново, «Снять выбор» работает", async () => {
+    const items = Array.from({ length: 100 }, (_, i) => i < 20
+      ? { property_id: String(1000 + i), name: `Чужой ${i}`, account: "A", streams: [{ measurement_id: `G-X${i}AAAA`, uri: `https://other${i}.example` }], suggested: false, fits: false as boolean | null, in_other_project: null, selected: false }
+      : { property_id: String(1000 + i), name: `Не прочитан ${i}`, account: "A", streams: null, suggested: false, fits: null as boolean | null, in_other_project: null, selected: false });
+    const me = withConn({}, { site: { ...site, ga4_property_id: "424242" } });
+    const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items } })) });
+    await screen.findByText(/Ресурс в GA4/);
+    const row = document.querySelector("[data-cut-saved]") as HTMLElement;
+    expect(row.textContent).toContain("№424242");
+    expect(screen.queryByText(/Автоматически подобрать ресурс/)).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Снять выбор" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ ga4_property_id: null }));
   });
 
   it("сохраненный непроверенный ресурс остается выбранным и выбираемым, без «не удалось проверить» и «другого аккаунта» (приемка PR 732, О3)", async () => {

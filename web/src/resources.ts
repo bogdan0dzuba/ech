@@ -95,3 +95,8 @@ export const inOtherProjectNote = (p: OtherProject) => `уже подключе�
 
 /** Длина списка ресурсов, при которой сервер считает его обрезанным (google_api.MAX_ITEMS): отсутствие в нем ресурса ничего не доказывает. */
 export const LIST_CUT_AT = 100;
+
+/** Выбранный раньше ресурс отсутствует в обрезанном списке (на аккаунте больше LIST_CUT_AT ресурсов, выбор сделан номером): он есть, просто не показан. */
+export function savedOutsideCutList<T>(items: readonly T[], saved: string | null, idOf: (x: T) => string): boolean {
+  return saved !== null && items.length >= LIST_CUT_AT && !items.some((x) => idOf(x) === saved);
+}

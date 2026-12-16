@@ -12,7 +12,7 @@ import { GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_RE
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
-import { resourceKind, splitResources, LIST_CUT_AT, TRYABLE_NOTE, TRYABLE_TITLE, tryableNote, type ResourceFlags } from "../resources";
+import { resourceKind, splitResources, LIST_CUT_AT, savedOutsideCutList, TRYABLE_NOTE, TRYABLE_TITLE, tryableNote, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { GoogleSetup, googleNeeds } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
@@ -392,6 +392,7 @@ function PickBlock<T extends ResourceFlags>({
     );
   // Список длины LIST_CUT_AT обрезан: отсутствие в нем сохраненного ресурса (в том числе выбранного по номеру) ничего не доказывает.
   const missing = saved !== null && !items.some((x) => id(x) === saved) && items.length < LIST_CUT_AT;
+  const cutSaved = savedOutsideCutList(items, saved, id);
   // Только подходящее к сайту (Issue #494): остальное за ссылкой, не выбирается; выбранное раньше и не подходящее не снимаем молча.
   const split = splitNow;
   return (
@@ -401,20 +402,30 @@ function PickBlock<T extends ResourceFlags>({
           Раньше выбрано <b>{saved}</b>, но на этом доступе Google такого нет. Выберите из списка или оставьте без выбора.
         </Banner>
       )}
+      {cutSaved && saved !== null && (
+        <div className="row-between" data-cut-saved>
+          <span className="small">
+            Сейчас выбрано: <b>{savedLabel ? savedLabel(saved) : saved}</b>. В показанном списке его нет: Google отдает первые {LIST_CUT_AT} ресурсов, выбор принят при сохранении.
+          </span>
+          <button type="button" className="btn sm ghost" disabled={clearing} onClick={onClear}>
+            {clearing ? "Снимаем…" : "Снять выбор"}
+          </button>
+        </div>
+      )}
       {split.stale.map((x) => (
         <StaleChoice key={id(x)} what={staleWhat(x)} replacement={split.sole ? { label: replaceLabel(split.sole), onReplace: () => onPick(id(split.sole!)) } : null} none={staleNone} onClear={onClear} clearing={clearing} />
       ))}
       {split.list.length === 0 && split.tryable.length === 0 ? (
         <>
           <b>{legend}</b>
-          <Banner kind="info">{noFit}</Banner>
+          {!cutSaved && <Banner kind="info">{noFit}</Banner>}
         </>
       ) : (
         <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
           <legend className="label" style={{ marginBottom: 8 }}>
             {legend}
           </legend>
-          {split.list.length === 0 && <Banner kind="info">{noFit}</Banner>}
+          {split.list.length === 0 && !cutSaved && <Banner kind="info">{noFit}</Banner>}
           {split.list.map((x) => {
             const pickable = split.pickable.includes(x);
             return (
@@ -555,7 +566,7 @@ export function GoogleStep({
 
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
   const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
-  const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0 && gaSplit.tryable.length === 0);
+  const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0 && gaSplit.tryable.length === 0 && !savedOutsideCutList(gaItems, savedGa, (x) => x.property_id));
   const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && gaNoFit;
   const gaUnchecked = data !== null && googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 === "unchecked";
 

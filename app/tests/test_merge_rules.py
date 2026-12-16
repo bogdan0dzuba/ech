@@ -2,7 +2,7 @@
 
 Список связей берется из метаданных SQLAlchemy: новая таблица с внешним ключом на client без правила в
 auth_service.MERGE_RULES (или finance_db.MERGE_BLOCKING_TABLES) роняет тест, а не пропадает молча при слиянии."""
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -105,7 +105,8 @@ def refused(r, db):
 def test_deletion_request_of_any_status_blocks_drop(web, box, db, status):  # noqa: F811
     """Решение 79: заявка, даже решенная, привязана к клиенту через SET NULL: такого клиента слияние не удаляет."""
     r = _merge_with_other_client(web, box, db, lambda cid: db.add(
-        DeletionRequest(client_id=cid, client_ref=str(cid), status=status)))
+        DeletionRequest(client_id=cid, client_ref=str(cid), status=status,
+                        executed_at=datetime.now(UTC) if status == "done" else None)))
     refused(r, db)
     assert db.scalar(select(DeletionRequest.client_id)) is not None
 

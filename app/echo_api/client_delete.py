@@ -1,0 +1,543 @@
+"""Исполнение одобренной заявки на удаление данных клиента (Issue #627, PR 2 плана; docs/DATA-DELETION.md, разделы
+5.1-5.4; решение 139).
+
+    python -m echo_api.client_delete revoke CLIENT_REF      # только если одобрение было при выключенном флаге
+    python -m echo_api.client_delete dry-run CLIENT_REF
+    python -m echo_api.client_delete apply CLIENT_REF --backup-at ISO [--overdue]
+    python -m echo_api.client_delete verify CLIENT_REF
+
+CLIENT_REF это id клиента (deletion_request.client_ref). Вывод без значений: только таблицы, числа строк, даты и
+коды; ни имен, ни почт, ни slug, ни адресов.
+
+ВЫКЛЮЧЕНО ПО УМОЛЧАНИЮ. `apply` и отзыв доступов при одобрении работают только при ECHO_CLIENT_DELETE_APPLY=1
+(execution_enabled). Решение владельца 16.12.2026: до юридической проверки (вопросы В1-В10, раздел 9) исполнение на
+сервере не включается; сухой прогон и проверка работают всегда (только чтение).
+
+Что проверяет `apply` до первого изменения:
+1. заявка approved, клиент существует и еще не заглушка;
+2. окно исполнения (раздел 5.1): не раньше 7 дней после одобрения и не позже 25-го дня от подачи; если 7 дней после
+   одобрения выходят за 25-й день, исполнение разрешено сразу; после 25-го дня только с --overdue (просрочка в акте);
+3. свежая копия базы: --backup-at не старше часа (копию делает и проверяет обертка echo-ctl, PR 3 плана; сам Python
+   копию проверить не может);
+4. сухой прогон того же часа: числа строк совпадают с планом, записанным dry-run (иначе отказ: данные менялись).
+
+Отзыв внешних доступов (deletion_revoke) идет при одобрении; если флаг тогда был выключен, его делает команда
+`revoke` до сухого прогона, а `apply` без отзыва отказывает (revoke_required).
+Шаги `apply`: одна транзакция под блокировкой строки клиента (новые строки клиента ждут ее и не появятся посреди
+удаления): выгрузка журнала для акта, удаление строк по DELETE_ORDER, удаление людей без других клиентов,
+обезличивание журналов, заглушка клиента, заявка done с датой исполнения, запись deletion.executed. Акт и выгрузка
+журнала шифруются ключом владельца (age, получатель ECHO_DELETION_AGE_RECIPIENT) до фиксации транзакции, открытый
+текст на диск не пишется. Файлы клиента на диске (каталог клиента, блог), доставка с purge, внешний реестр и сценарий
+Actions делают PR 3 и 4 плана.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.orm import Session
+
+from echo_api import access
+from echo_api.database import Base
+from echo_api.deletion_revoke import Gateways, needs_retry, revoke_all
+from echo_api.deletion_rules import DELETE, DELETE_ORDER, DELETION_RULES, PERSON, PERSON_ORDER
+from echo_api.models import (
+    AppUser,
+    AuditLog,
+    BriefExport,
+    Client,
+    DeletionRequest,
+    Membership,
+    PlatformAuditLog,
+    SupportSession,
+)
+
+FLAG_ENV = "ECHO_CLIENT_DELETE_APPLY"
+RECIPIENT_ENV = "ECHO_DELETION_AGE_RECIPIENT"
+ACTS_DIR_ENV = "ECHO_DELETION_ACTS_DIR"
+PLANS_DIR_ENV = "ECHO_DELETION_PLANS_DIR"
+AGE_BIN_ENV = "ECHO_AGE_BIN"
+DEFAULT_ACTS_DIR = "/var/lib/echo/admin/deletion-acts"
+DEFAULT_PLANS_DIR = "/var/lib/echo/admin/deletion-plans"
+
+WAIT_AFTER_APPROVAL = timedelta(days=7)  # окно на возврат заявки super_admin (раздел 5.1)
+LAST_DAY = timedelta(days=25)  # позже только с --overdue
+LEGAL_DAYS = timedelta(days=30)  # срок ст. 21 152-ФЗ по прочтению раздела 2 (вопрос В1)
+FRESH = timedelta(hours=1)  # сухой прогон и копия не старше часа
+# число строк этих таблиц меняется само (вход, коды из письма) и в сверку с планом не входит
+VOLATILE = ("user_session", "email_challenge")
+_RECIPIENT = re.compile(r"age1[0-9a-z]{58}")
+STUB_PREFIX = "deleted-"
+
+
+class DeleteError(RuntimeError):
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(code if not detail else "%s: %s" % (code, detail))
+        self.code, self.detail = code, detail
+
+
+def execution_enabled() -> bool:
+    """Флаг исполнения: строго «1». Выключен на сервере до юридической проверки (раздел 9)."""
+    return os.getenv(FLAG_ENV, "") == "1"
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.astimezone(UTC).isoformat() if value else None
+
+
+# ------------------------------------------------------------------ заявка и окно
+
+
+def approved_request(db: Session, client_ref: str, lock: bool = False) -> DeletionRequest:
+    query = select(DeletionRequest).where(DeletionRequest.client_ref == client_ref,
+                                          DeletionRequest.status == "approved")
+    row = db.scalar(query.with_for_update() if lock else query)
+    if row is None:
+        raise DeleteError("not_approved", "нет одобренной заявки для этого клиента")
+    if row.client_id is None:
+        raise DeleteError("client_gone", "клиента заявки нет в базе")
+    return row
+
+
+def window(req: DeletionRequest) -> tuple[datetime, datetime]:
+    """(начало, последний день без --overdue). Окно не бывает пустым (раздел 5.1, шаг 2)."""
+    last = req.created_at + LAST_DAY
+    start = req.decided_at + WAIT_AFTER_APPROVAL
+    if start > last:
+        start = req.decided_at
+    return start, last
+
+
+def check_window(req: DeletionRequest, at: datetime, overdue: bool) -> dict:
+    start, last = window(req)
+    if at < start:
+        raise DeleteError("window_not_open", "исполнение не раньше %s" % _iso(start))
+    late = at > last
+    if late and not overdue:
+        raise DeleteError("overdue_flag_required", "прошел 25-й день от подачи: подтвердите просрочку --overdue")
+    over = (at - (req.created_at + LEGAL_DAYS)).total_seconds()
+    days_over = max(0, math.ceil(over / 86400))
+    return {"window_start": _iso(start), "last_day": _iso(last), "after_25th_day": late,
+            "days_after_submission": (at - req.created_at).days, "days_over_30": days_over}
+
+
+# ------------------------------------------------------------------ люди и счет строк
+
+
+@dataclass
+class People:
+    delete: list = field(default_factory=list)  # id людей, которые удаляются целиком
+    membership_only: int = 0  # состоят в других клиентах или админы: уходит только членство
+    emails: list = field(default_factory=list)
+    identities: list = field(default_factory=list)
+
+
+def people(db: Session, client_id) -> People:
+    """Человек удаляется целиком, только если он обычный клиент (не админ) и не состоит в других клиентах."""
+    out = People()
+    members = db.scalars(select(Membership.user_id).where(Membership.client_id == client_id)
+                         .order_by(Membership.user_id)).all()
+    for uid in members:
+        user = db.get(AppUser, uid)
+        others = db.scalar(select(func.count()).select_from(Membership).where(
+            Membership.user_id == uid, Membership.client_id != client_id))
+        if user is None or user.platform_role != "client" or others:
+            out.membership_only += 1
+            continue
+        out.delete.append(uid)
+        if user.email:
+            out.emails.append(user.email)
+            ident = access.identity_of(user.email)
+            if ident:
+                out.identities.append(ident)
+        if user.yandex_login:
+            ident = access.identity_of(user.yandex_login)
+            if ident:
+                out.identities.append(ident)
+    out.identities = sorted(set(out.identities))
+    return out
+
+
+def _table(name: str):
+    return Base.metadata.tables[name]
+
+
+_AUDIT_MATCH = "(object_id = :cid OR detail->>'client_id' = :cid)"
+
+
+def _platform_rows(db: Session, client_id) -> int:
+    return db.scalar(text("SELECT count(*) FROM platform_audit_log WHERE " + _AUDIT_MATCH), {"cid": str(client_id)})
+
+
+def _person_where(name: str, ppl: People):
+    t = _table(name)
+    if name == "app_user":
+        return t.c.id.in_(ppl.delete)
+    if name == "email_challenge":
+        return (t.c.user_id.in_(ppl.delete)) | (t.c.email.in_(ppl.emails))
+    if name == "access_grant":
+        return t.c.identity.in_(ppl.identities)
+    return t.c.user_id.in_(ppl.delete)
+
+
+def counts(db: Session, req: DeletionRequest, ppl: People | None = None) -> dict:
+    """Число строк по каждой таблице, которой коснется исполнение. Только числа."""
+    cid = req.client_id
+    ppl = ppl or people(db, cid)
+    tables = {}
+    for name in DELETE_ORDER:
+        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_table(name).c.client_id == cid))
+    for name in PERSON_ORDER:
+        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_person_where(name, ppl)))
+    tables["client"] = 1
+    tables["brief_export"] = db.scalar(select(func.count()).select_from(BriefExport).where(
+        BriefExport.client_ref == req.client_ref))
+    tables["platform_audit_log"] = _platform_rows(db, cid)
+    tables["deletion_request"] = db.scalar(select(func.count()).select_from(DeletionRequest).where(
+        (DeletionRequest.client_id == cid) | (DeletionRequest.client_ref == req.client_ref)))
+    for name in ("finance.client_payment", "finance.fin_transaction"):
+        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_table(name).c.client_id == cid))
+    return {"tables": tables, "people": {"delete": len(ppl.delete), "membership_only": ppl.membership_only}}
+
+
+def _stable(plan_counts: dict) -> dict:
+    tables = {k: v for k, v in plan_counts["tables"].items() if k not in VOLATILE}
+    return {"tables": tables, "people": plan_counts["people"]}
+
+
+# ------------------------------------------------------------------ план сухого прогона
+
+
+def _plans_dir() -> Path:
+    return Path(os.getenv(PLANS_DIR_ENV, DEFAULT_PLANS_DIR))
+
+
+def _private_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def dry_run(db: Session, client_ref: str, at: datetime | None = None, save: bool = True) -> dict:
+    """Только чтение базы. Пишет план (числа, без значений) для сверки в apply того же часа."""
+    at = at or datetime.now(UTC)
+    req = approved_request(db, client_ref)
+    client = db.get(Client, req.client_id)
+    if client is None or client.status == "deleted":
+        raise DeleteError("already_deleted", "клиент уже заглушка")
+    plan = {"schema": 1, "request_id": str(req.id), "client_ref": client_ref, "made_at": _iso(at),
+            "counts": counts(db, req), "window": dict(zip(("start", "last_day"), map(_iso, window(req)))),
+            "revoked": bool(req.revoke_state), "execution_enabled": execution_enabled()}
+    db.rollback()
+    if save:
+        path = _private_dir(_plans_dir()) / ("%s.json" % req.id)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(plan, ensure_ascii=False, sort_keys=True))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    return plan
+
+
+def load_plan(req: DeletionRequest, at: datetime) -> dict:
+    path = _plans_dir() / ("%s.json" % req.id)
+    try:
+        plan = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise DeleteError("no_plan", "сначала dry-run") from None
+    made = datetime.fromisoformat(plan.get("made_at", ""))
+    if plan.get("request_id") != str(req.id) or not (at - FRESH <= made <= at + timedelta(minutes=1)):
+        raise DeleteError("plan_stale", "сухой прогон старше часа или от другой заявки: повторите dry-run")
+    return plan
+
+
+# ------------------------------------------------------------------ акт
+
+
+def journal(db: Session, client_id) -> list:
+    """Выгрузка журнала для акта (приказ 179): вид события, дата, роль; без текстов, причин и id людей."""
+    rows = [{"source": "audit_log", "action": a, "at": _iso(t), "role": r} for a, t, r in db.execute(
+        select(AuditLog.action, AuditLog.created_at, AuditLog.actor_role).where(AuditLog.client_id == client_id)
+        .order_by(AuditLog.created_at, AuditLog.id))]
+    rows += [{"source": "support_session", "action": "support.view", "at": _iso(c), "ended_at": _iso(e),
+              "role": "admin"} for c, e in db.execute(
+        select(SupportSession.created_at, SupportSession.ended_at).where(SupportSession.client_id == client_id)
+        .order_by(SupportSession.created_at))]
+    return rows
+
+
+def act_text(act: dict) -> str:
+    """Акт для подписи (текст). Форму и подпись решает владелец (вопрос В5)."""
+    lines = [
+        "АКТ об уничтожении персональных данных (проект формы, вопрос В5 docs/DATA-DELETION.md)",
+        "",
+        "Заявка: %s" % act["request_id"],
+        "Клиент (client_ref): %s" % act["client_ref"],
+        "Субъект: %s" % act["subject"]["note"],
+        "Причина: заявка владельца клиента на удаление данных",
+        "Подана: %s; одобрена: %s; исполнена: %s" % (act["submitted_at"], act["approved_at"], act["executed_at"]),
+        "Дней от подачи: %s; сверх 30 дней: %s; после 25-го дня: %s" % (
+            act["timing"]["days_after_submission"], act["timing"]["days_over_30"],
+            "да" if act["timing"]["after_25th_day"] else "нет"),
+        "Исполнитель: %s" % act["executor"],
+        "",
+        "Уничтоженные и обезличенные данные (категории без значений, число записей):",
+    ]
+    for item in act["categories"]:
+        lines.append("- [%s] %s: %s, записей %d" % (item["group"], item["what"], item["action"], item["rows"]))
+    lines += ["", "Люди: удалено аккаунтов %d, только членство %d" % (act["people"]["delete"],
+                                                                     act["people"]["membership_only"]),
+              "", "Отзыв внешних доступов (%s):" % (act["revoked_at"] or "не было")]
+    for key, value in sorted((act["revoke"] or {}).items()):
+        lines.append("- %s: %s" % (key, json.dumps(value, ensure_ascii=False, sort_keys=True)))
+    lines += ["", "Способ: удаление и обезличивание записей базы данных одной транзакцией; отзыв доступов у внешних "
+                  "сервисов; файлы на диске, копии и внешние места: отдельными шагами (docs/DATA-DELETION.md, "
+                  "разделы 5.2, 6, 7, 8).",
+              "", "Выгрузка из журнала регистрации событий: %d записей (в машинном акте)." % len(act["journal"]),
+              "", "Подпись: ____________________   Дата: ____________"]
+    return "\n".join(lines) + "\n"
+
+
+def _age(recipient: str, data: bytes, out: Path) -> None:
+    subprocess.run([os.getenv(AGE_BIN_ENV, "age"), "-r", recipient, "-o", str(out)], input=data, check=True,
+                   timeout=60, capture_output=True)
+
+
+def seal_act(act: dict, recipient: str, acts_dir: Path) -> list:
+    """Зашифровать акт (JSON и текст) ключом владельца во временные файлы рядом с итоговыми. Открытый текст
+    на диск не пишется: идет в age через stdin. Возвращает [(временный путь, итоговый путь)]."""
+    _private_dir(acts_dir)
+    stamp = act["executed_at"][:19].replace(":", "").replace("-", "")
+    base = "act-%s-%s" % (act["request_id"], stamp)
+    out = []
+    try:
+        for suffix, payload in ((".json.age", json.dumps(act, ensure_ascii=False, sort_keys=True, indent=1)),
+                                (".txt.age", act_text(act))):
+            final = acts_dir / (base + suffix)
+            fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=acts_dir)
+            os.close(fd)
+            out.append((Path(tmp), final))
+            _age(recipient, payload.encode("utf-8"), Path(tmp))
+            os.chmod(tmp, 0o600)
+    except Exception:
+        for tmp, _ in out:
+            Path(tmp).unlink(missing_ok=True)
+        raise
+    return out
+
+
+# ------------------------------------------------------------------ исполнение
+
+
+def _stub_slug(client_id) -> str:
+    return STUB_PREFIX + hashlib.sha256(str(client_id).encode()).hexdigest()[:8]
+
+
+def _old_slugs(db: Session, client: Client) -> list:
+    """Текущий и прежние slug клиента (журнал переименований client.slug): их убираем из путей журнала выгрузок."""
+    slugs = {client.slug}
+    for detail in db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "client.slug",
+                                                                    PlatformAuditLog.object_id == str(client.id))):
+        for key in ("old", "new"):
+            value = (detail or {}).get(key)
+            if isinstance(value, str) and value:
+                slugs.add(value)
+    return sorted(slugs, key=len, reverse=True)
+
+
+def _scrub_path(path: str, slugs: list, stub: str) -> str:
+    for slug in slugs:
+        path = re.sub(r"(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])" % re.escape(slug), stub, path)
+    return path
+
+
+def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = False, at: datetime | None = None,
+          recipient: str | None = None, acts_dir: Path | None = None) -> dict:
+    if not execution_enabled():
+        raise DeleteError("disabled", "исполнение выключено (%s не 1): решение владельца 16.12.2026" % FLAG_ENV)
+    at = at or datetime.now(UTC)
+    recipient = recipient if recipient is not None else os.getenv(RECIPIENT_ENV, "")
+    if not _RECIPIENT.fullmatch(recipient or ""):
+        raise DeleteError("no_recipient", "нужен открытый ключ владельца age в %s" % RECIPIENT_ENV)
+    acts_dir = acts_dir or Path(os.getenv(ACTS_DIR_ENV, DEFAULT_ACTS_DIR))
+    if not (at - FRESH <= backup_at <= at + timedelta(minutes=1)):
+        raise DeleteError("backup_stale", "копия базы старше часа или в будущем: сначала свежая проверенная копия")
+
+    req = approved_request(db, client_ref)
+    timing = check_window(req, at, overdue)
+    if needs_retry(req.revoke_state):  # отзыв меняет строки клиента: он идет до сухого прогона, отдельной командой
+        db.rollback()
+        raise DeleteError("revoke_required", "сначала revoke (одобрение было при выключенном флаге), затем dry-run")
+    plan = load_plan(req, at)
+    request_id = req.id
+
+    # одна транзакция: строка клиента под FOR UPDATE, новые строки клиента ждут ее
+    client = db.scalar(select(Client).where(Client.id == req.client_id).with_for_update())
+    req = approved_request(db, client_ref, lock=True)
+    if client is None or client.status == "deleted":
+        db.rollback()
+        raise DeleteError("already_deleted", "клиент уже заглушка")
+    cid = client.id
+    ppl = people(db, cid)
+    now_counts = counts(db, req, ppl)
+    if _stable(now_counts) != _stable(plan["counts"]):
+        db.rollback()
+        raise DeleteError("plan_mismatch", "числа строк изменились после сухого прогона: повторите dry-run")
+    events = journal(db, cid)
+    slugs = _old_slugs(db, client)
+    stub = _stub_slug(cid)
+
+    done = {}
+    for name in DELETE_ORDER:
+        t = _table(name)
+        done[name] = db.execute(delete(t).where(t.c.client_id == cid)).rowcount
+    for name in PERSON_ORDER:
+        done[name] = db.execute(delete(_table(name)).where(_person_where(name, ppl))).rowcount
+    for name in DELETE_ORDER + tuple(n for n in PERSON_ORDER if n not in VOLATILE):
+        if done[name] != now_counts["tables"][name]:
+            db.rollback()
+            raise DeleteError("cascade_mismatch", "таблица %s: удалено не столько, сколько посчитано" % name)
+
+    for row in db.scalars(select(BriefExport).where(BriefExport.client_ref == client_ref)):
+        row.path = _scrub_path(row.path, slugs, stub)
+    done["brief_export"] = now_counts["tables"]["brief_export"]
+    done["platform_audit_log"] = db.execute(
+        text("UPDATE platform_audit_log SET detail = '{}'::jsonb WHERE " + _AUDIT_MATCH), {"cid": str(cid)}).rowcount
+    done["deletion_request"] = db.execute(update(DeletionRequest).where(
+        (DeletionRequest.client_id == cid) | (DeletionRequest.client_ref == client_ref)).values(note=None)).rowcount
+    req.status, req.executed_at = "done", at
+    client.name = "Клиент удален %s" % at.astimezone(UTC).date().isoformat()
+    client.slug = stub
+    client.status, client.status_changed_at = "deleted", at
+    client.publishing_paused_at = client.publishing_paused_reason = None
+    client.publishing_paused_by = client.publishing_paused_role = None
+    client.strategy_month_articles = None
+    done["client"] = 1
+    db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="deletion.executed",
+                            object_id=client_ref, detail={"request_id": str(request_id)}))
+
+    categories = []
+    for name, n in sorted(done.items(), key=lambda kv: (DELETION_RULES[kv[0]].group, kv[0])):
+        r = DELETION_RULES[name]
+        categories.append({"table": name, "group": r.group, "what": r.what,
+                           "action": "удалено" if r.action in (DELETE, PERSON) else "обезличено", "rows": n})
+    act = {"schema": 1, "kind": "deletion_act", "request_id": str(request_id), "client_ref": client_ref,
+           "subject": {"client_ref": client_ref, "note": "идентификатор субъекта в акте назовет юрист (вопрос В5); "
+                       "до ответа только client_ref"},
+           "submitted_at": _iso(req.created_at), "approved_at": _iso(req.decided_at), "executed_at": _iso(at),
+           "timing": timing, "executor": "оператор платформы командой client_delete по разрешению владельца",
+           "categories": categories, "people": {"delete": len(ppl.delete), "membership_only": ppl.membership_only},
+           "kept": {"finance.client_payment": now_counts["tables"]["finance.client_payment"],
+                    "finance.fin_transaction": now_counts["tables"]["finance.fin_transaction"]},
+           "revoked_at": _iso(req.revoked_at), "revoke": req.revoke_state,
+           "journal": events + [{"source": "platform_audit_log", "action": "deletion.executed", "at": _iso(at),
+                                 "role": "system"}]}
+    sealed = []
+    try:
+        sealed = seal_act(act, recipient, acts_dir)
+        db.commit()
+    except Exception:
+        db.rollback()
+        for tmp, _ in sealed:
+            tmp.unlink(missing_ok=True)
+        raise
+    files = []
+    for tmp, final in sealed:
+        os.replace(tmp, final)
+        data = final.read_bytes()
+        files.append({"name": final.name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    return {"request_id": str(request_id), "executed_at": _iso(at), "tables": done, "files": files,
+            "residual": residual(db, cid), "timing": timing}
+
+
+def revoke(db: Session, client_ref: str, gw: Gateways | None = None, at: datetime | None = None) -> dict:
+    """Шаг 1 раздела 5.2: отзыв внешних доступов, если одобрение было при выключенном флаге. До сухого прогона:
+    отзыв пишет журнал клиента и отвязывает чаты, после него план другой."""
+    if not execution_enabled():
+        raise DeleteError("disabled", "исполнение выключено (%s не 1): решение владельца 16.12.2026" % FLAG_ENV)
+    req = approved_request(db, client_ref)
+    request_id = req.id
+    db.rollback()
+    return revoke_all(db, request_id, gw, at=at)
+
+
+def residual(db: Session, client_id) -> dict:
+    """Строки клиента, оставшиеся после исполнения в таблицах с правилом delete (должно быть пусто).
+    Проверка по client_id заглушки: проверка «нет client_ref в базе» неверна, id заглушки равен client_ref."""
+    out = {}
+    for name in DELETE_ORDER:
+        n = db.scalar(select(func.count()).select_from(_table(name)).where(_table(name).c.client_id == client_id))
+        if n:
+            out[name] = n
+    db.rollback()
+    return out
+
+
+def verify(db: Session, client_ref: str) -> dict:
+    """После исполнения: заглушка на месте, заявка done, строк клиента в таблицах delete нет."""
+    try:
+        cid = uuid.UUID(client_ref)
+    except ValueError:
+        raise DeleteError("bad_ref", "client_ref не id клиента") from None
+    client = db.get(Client, cid)
+    done = db.scalar(select(func.count()).select_from(DeletionRequest).where(
+        DeletionRequest.client_ref == client_ref, DeletionRequest.status == "done"))
+    out = {"stub": bool(client is not None and client.status == "deleted" and client.slug.startswith(STUB_PREFIX)),
+           "done_requests": done, "residual": residual(db, cid)}
+    out["ok"] = out["stub"] and done > 0 and not out["residual"]
+    return out
+
+
+# ------------------------------------------------------------------ командная строка
+
+
+def _print(kind: str, data: dict) -> None:
+    print("%s: %s" % (kind, json.dumps(data, ensure_ascii=False, sort_keys=True)))
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m echo_api.client_delete")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("revoke", "dry-run", "apply", "verify"):
+        p = sub.add_parser(name)
+        p.add_argument("client_ref")
+        if name == "apply":
+            p.add_argument("--backup-at", required=True, help="время проверенной копии базы (ISO 8601 с поясом)")
+            p.add_argument("--overdue", action="store_true", help="подтвердить исполнение после 25-го дня")
+    args = parser.parse_args(argv)
+    from echo_api.database import session_factory
+
+    db = session_factory()()
+    try:
+        if args.cmd == "revoke":
+            _print("revoke", revoke(db, args.client_ref))
+        elif args.cmd == "dry-run":
+            _print("dry-run", dry_run(db, args.client_ref))
+        elif args.cmd == "verify":
+            result = verify(db, args.client_ref)
+            _print("verify", result)
+            return 0 if result["ok"] else 1
+        else:
+            backup_at = datetime.fromisoformat(args.backup_at)
+            if backup_at.tzinfo is None:
+                raise DeleteError("bad_backup_at", "время копии с часовым поясом")
+            _print("apply", apply(db, args.client_ref, backup_at=backup_at, overdue=args.overdue))
+        return 0
+    except DeleteError as e:
+        print("client_delete: отказ %s" % e, file=sys.stderr)
+        return 2
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

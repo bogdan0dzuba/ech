@@ -1,0 +1,469 @@
+"""Исполнение удаления данных клиента (Issue #627, PR 2 плана, docs/DATA-DELETION.md, разделы 3 и 5, решение 139).
+
+Таблица правил по метаданным, порядок без каскада, сухой прогон, исполнение под флагом, окно, сверка с планом,
+заглушка, люди, обезличивание журналов, акт только шифротекстом, отзыв доступов при одобрении. Реальных данных нет:
+все строки создает тест в одноразовой базе.
+"""
+import json
+import subprocess
+import uuid
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from helpers import ORIGIN, sign_in
+from sqlalchemy import func, select
+
+from echo_api import client_delete as cd
+from echo_api import crypto
+from echo_api import deletion_routes as dr
+from echo_api.database import Base
+from echo_api.deletion_revoke import Gateways
+from echo_api.deletion_rules import (
+    ACTIONS,
+    DELETE,
+    DELETE_ORDER,
+    DELETION_RULES,
+    KEEP_FINANCE,
+    KEEP_PROOF,
+    NOT_CLIENT_DATA,
+    PERSON,
+    PERSON_ORDER,
+)
+from echo_api.finance.models import ClientPayment
+from echo_api.main import app
+from echo_api.models import (
+    AccessGrant,
+    AppUser,
+    AuditLog,
+    Brief,
+    BriefExport,
+    Client,
+    Connection,
+    Consent,
+    DeletionRequest,
+    EmailChallenge,
+    Membership,
+    NotifyChat,
+    PlatformAuditLog,
+    Site,
+    SupportSession,
+    UserSession,
+)
+
+H = {"Origin": ORIGIN}
+
+
+def _all_tables():
+    """Все таблицы моделей: echo_api.main импортирует все модули с моделями (как в test_merge_rules)."""
+    return Base.metadata.tables
+
+
+# ------------------------------------------------------------------ таблица правил по метаданным
+
+
+def test_deletion_rules_cover_every_table():
+    """Новая таблица без правила роняет тест: данные клиента не могут молча пережить исполнение."""
+    tables = set(_all_tables())
+    assert tables - set(DELETION_RULES) == set(), "нет правила удаления (echo_api/deletion_rules.py)"
+    assert set(DELETION_RULES) - tables == set(), "правило для несуществующей таблицы"
+    assert all(r.action in ACTIONS and r.group and r.what for r in DELETION_RULES.values())
+
+
+def test_delete_order_is_explicit_and_children_first():
+    tables = _all_tables()
+    deletes = {n for n, r in DELETION_RULES.items() if r.action == DELETE}
+    assert set(DELETE_ORDER) == deletes and len(DELETE_ORDER) == len(deletes)
+    for name in DELETE_ORDER:
+        assert "client_id" in tables[name].c, name
+    pos = {n: i for i, n in enumerate(DELETE_ORDER)}
+    for name in DELETE_ORDER:
+        for fk in tables[name].foreign_keys:
+            parent = fk.column.table.fullname
+            if parent in pos and parent != name:
+                assert pos[name] < pos[parent], "%s должна удаляться раньше %s (иначе каскад)" % (name, parent)
+    persons = {n for n, r in DELETION_RULES.items() if r.action == PERSON}
+    assert set(PERSON_ORDER) == persons and PERSON_ORDER[-1] == "app_user"
+
+
+def test_every_cascade_reference_has_a_deliberate_rule():
+    """Каскад на клиента: строки обязаны удаляться явно (иначе они остались бы у заглушки). Каскад на человека:
+    данные человека, членство, вход поддержки или служебная таблица админов. RESTRICT только у денег."""
+    for name, t in _all_tables().items():
+        for fk in t.foreign_keys:
+            target = fk.column.table.name
+            rule = DELETION_RULES[name].action
+            if target == "client" and fk.ondelete == "CASCADE":
+                assert rule == DELETE, name
+            if target == "client" and fk.ondelete == "RESTRICT":
+                assert rule == KEEP_FINANCE, name
+            if target == "app_user" and fk.ondelete == "CASCADE":
+                assert rule in (PERSON, DELETE, NOT_CLIENT_DATA), name
+    assert DELETION_RULES["deletion_request"].action == KEEP_PROOF
+
+
+# ------------------------------------------------------------------ мир для исполнения
+
+AT = datetime(2026, 12, 20, 10, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def world(db, tmp_path, monkeypatch):
+    """Клиент A (удаляется) и сосед B. У A владелец (только в A), участник, который состоит и в B, данные во многих
+    таблицах, оплата; одобренная заявка: подана 10 дней назад, одобрена 8 дней назад (окно открыто)."""
+    a = Client(name="Иван Петров ИП", slug="ivan-petrov")
+    b = Client(name="Сосед", slug="sosed")
+    owner = AppUser(email="ivan@example.com", display_name="Иван Петров")
+    both = AppUser(email="maria@example.com", display_name="Мария")
+    admin = AppUser(email="admin@echo.test", display_name="Админ", platform_role="admin")
+    db.add_all([a, b, owner, both, admin])
+    db.flush()
+    db.add_all([Membership(user_id=owner.id, client_id=a.id, role="owner"),
+                Membership(user_id=both.id, client_id=a.id, role="member"),
+                Membership(user_id=both.id, client_id=b.id, role="owner")])
+    for c in (a, b):
+        db.add_all([Site(client_id=c.id, url="https://%s.ru" % c.slug), Brief(client_id=c.id, data={"x": c.slug}),
+                    AuditLog(client_id=c.id, actor_role="client", action="brief.save"),
+                    SupportSession(admin_user_id=admin.id, client_id=c.id,
+                                   token_hash=uuid.uuid4().bytes * 2, reason="причина %s" % c.slug,
+                                   expires_at=AT, ended_at=AT - timedelta(days=1)),
+                    NotifyChat(client_id=c.id, tg_chat_id=-100 if c is a else -200, chat_type="group")])
+        db.add(BriefExport(client_id=c.id, client_ref=str(c.id), sha="0" * 64, schema_version=1, fields=["name"],
+                           recipient="ech-content", path="content/%s/brief-public.md" % c.slug))
+        db.add(PlatformAuditLog(actor_role="admin", action="support.start", object_id=str(c.id),
+                                detail={"reason": "текст %s" % c.slug}))
+        db.add(PlatformAuditLog(actor_role="admin", action="payment.create", object_id=str(uuid.uuid4()),
+                                detail={"client_id": str(c.id), "overlap": False}))
+        db.add(ClientPayment(client_id=c.id, amount_minor=150000, paid_on=date(2026, 12, 1),
+                             period_from=date(2026, 12, 1), period_to=date(2026, 12, 31), note="оплата"))
+    db.add(PlatformAuditLog(actor_role="admin", action="client.slug", object_id=str(a.id),
+                            detail={"old": "old-slug", "new": "ivan-petrov"}))
+    db.add(BriefExport(client_id=a.id, client_ref=str(a.id), sha="1" * 64, schema_version=1, fields=["name"],
+                       recipient="ech", path="content/old-slug/brief-public.md"))
+    db.add_all([Consent(user_id=owner.id, kind="pd", version="1"), Consent(user_id=both.id, kind="pd", version="1"),
+                UserSession(user_id=owner.id, token_hash=uuid.uuid4().bytes * 2, expires_at=AT),
+                AccessGrant(kind="signup", identity="email:ivan@example.com"),
+                AccessGrant(kind="signup", identity="email:maria@example.com"),
+                EmailChallenge(purpose="login", email="ivan@example.com", flow_hash=uuid.uuid4().bytes * 2,
+                               code_hash=b"c" * 32, ip_hash=b"i" * 16, expires_at=AT)])
+    db.add(Connection(client_id=a.id, provider="yandex", provider_uid="1", status="active",
+                      access_token_enc=crypto.encrypt("ya-token", a.id, "yandex", "access")))
+    req = DeletionRequest(client_id=a.id, client_ref=str(a.id), requested_by=owner.id, status="approved",
+                          created_at=AT - timedelta(days=10), decided_at=AT - timedelta(days=8), note="заметкаадмина")
+    db.add(req)
+    db.add(DeletionRequest(client_id=a.id, client_ref=str(a.id), status="declined", note="причина отказа",
+                           created_at=AT - timedelta(days=40), decided_at=AT - timedelta(days=39)))
+    db.commit()
+    key = tmp_path / "owner.key"
+    subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+    recipient = subprocess.run(["age-keygen", "-y", str(key)], check=True, capture_output=True, text=True).stdout
+    monkeypatch.setenv(cd.PLANS_DIR_ENV, str(tmp_path / "plans"))
+    monkeypatch.setenv(cd.ACTS_DIR_ENV, str(tmp_path / "acts"))
+    monkeypatch.setenv(cd.RECIPIENT_ENV, recipient.strip())
+    monkeypatch.setenv(cd.FLAG_ENV, "1")
+    return {"a": a.id, "b": b.id, "owner": owner.id, "both": both.id, "req": req.id, "key": key,
+            "acts": tmp_path / "acts", "ref": str(a.id)}
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.left = []
+
+    def call(self, method, payload):
+        from echo_api.telegram_publisher import OK, Reply
+        self.left.append((method, payload["chat_id"]))
+        return Reply(OK, result=True)
+
+
+def gw():
+    return Gateways(google=object(), wordpress=object(), repo=object(), telegram=FakeTelegram())
+
+
+def run_apply(db, w, **kw):
+    if not db.get(DeletionRequest, w["req"]).revoke_state:
+        cd.revoke(db, w["ref"], gw=kw.pop("gw", gw()), at=AT - timedelta(minutes=6))
+    cd.dry_run(db, w["ref"], at=AT - timedelta(minutes=5))
+    return cd.apply(db, w["ref"], backup_at=AT - timedelta(minutes=10), at=AT, **kw)
+
+
+def n(db, model, **where):
+    q = select(func.count()).select_from(model)
+    for k, v in where.items():
+        q = q.where(getattr(model, k) == v)
+    return db.scalar(q)
+
+
+def decrypt(w, path):
+    return subprocess.run(["age", "-d", "-i", str(w["key"]), str(path)], check=True, capture_output=True).stdout
+
+
+# ------------------------------------------------------------------ сухой прогон
+
+
+def test_dry_run_counts_only_and_changes_nothing(db, world, tmp_path):
+    plan = cd.dry_run(db, world["ref"], at=AT)
+    t = plan["counts"]["tables"]
+    assert t["site"] == 1 and t["brief"] == 1 and t["audit_log"] == 1 and t["support_session"] == 1
+    assert t["membership"] == 2 and t["app_user"] == 1 and t["consent"] == 1 and t["access_grant"] == 1
+    assert t["brief_export"] == 2 and t["platform_audit_log"] == 3 and t["deletion_request"] == 2
+    assert t["finance.client_payment"] == 1
+    assert plan["counts"]["people"] == {"delete": 1, "membership_only": 1}
+    text = json.dumps(plan, ensure_ascii=False) + (tmp_path / "plans" / ("%s.json" % world["req"])).read_text()
+    for secret in ("ivan", "Иван", "maria", "example.com", "petrov", "old-slug"):
+        assert secret not in text
+    db.expire_all()
+    assert n(db, Site) == 2 and n(db, AppUser) == 3 and db.get(Client, world["a"]).status is None
+
+
+# ------------------------------------------------------------------ исполнение
+
+
+def test_apply_is_off_without_flag(db, world, monkeypatch):
+    monkeypatch.delenv(cd.FLAG_ENV)
+    with pytest.raises(cd.DeleteError) as e:
+        run_apply(db, world)
+    assert e.value.code == "disabled"
+    monkeypatch.setenv(cd.FLAG_ENV, "true")  # только «1»
+    with pytest.raises(cd.DeleteError):
+        run_apply(db, world)
+    db.expire_all()
+    assert n(db, Site) == 2 and n(db, Connection) == 1
+
+
+def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
+    out = run_apply(db, world)
+    db.expire_all()
+    a, b = world["a"], world["b"]
+    for model in (Site, Brief, AuditLog, SupportSession, NotifyChat, Connection, Membership):
+        assert n(db, model, client_id=a) == 0, model
+        assert model is Connection or n(db, model, client_id=b) >= 1, model  # сосед не тронут
+    assert out["residual"] == {} and out["tables"]["site"] == 1
+    stub = db.get(Client, a)
+    assert stub.status == "deleted" and stub.slug.startswith("deleted-") and "Иван" not in stub.name
+    assert db.get(AppUser, world["owner"]) is None  # владелец был только в A
+    assert db.get(AppUser, world["both"]) is not None  # участник состоит в B: уходит только членство в A
+    assert n(db, Membership, user_id=world["both"], client_id=b) == 1
+    assert n(db, Consent) == 1 and n(db, UserSession) == 0 and n(db, EmailChallenge) == 0
+    assert db.scalars(select(AccessGrant.identity)).all() == ["email:maria@example.com"]
+    assert n(db, ClientPayment, client_id=a) == 1 and n(db, ClientPayment, client_id=b) == 1  # деньги хранятся
+    paths = dict(db.execute(select(BriefExport.sha, BriefExport.path).where(BriefExport.client_ref == str(a))).all())
+    assert all("ivan-petrov" not in p and "old-slug" not in p and stub.slug in p for p in paths.values())
+    assert db.scalar(select(BriefExport.path).where(BriefExport.client_id == b)) == "content/sosed/brief-public.md"
+    pal = db.scalars(select(PlatformAuditLog).order_by(PlatformAuditLog.id)).all()
+    kept = [r for r in pal if r.detail and r.action != "deletion.executed"]
+    assert len(kept) == 2 and all(r.object_id == str(b) or r.detail.get("client_id") == str(b) for r in kept)
+    assert len([r for r in pal if r.detail == {}]) == 3  # три записи о клиенте A: подробности стерты
+    executed = [r for r in pal if r.action == "deletion.executed"]
+    assert len(executed) == 1 and executed[0].object_id == str(a)
+    assert executed[0].detail == {"request_id": str(world["req"])}
+    req = db.get(DeletionRequest, world["req"])
+    assert req.status == "done" and req.executed_at == AT and req.note is None
+    assert all(r.note is None for r in db.scalars(select(DeletionRequest).where(DeletionRequest.client_id == a)))
+    assert cd.verify(db, str(a))["ok"] is True
+
+
+def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):
+    out = run_apply(db, world)
+    files = sorted(world["acts"].iterdir())
+    assert [f.name for f in files] == sorted(x["name"] for x in out["files"])
+    assert all(f.name.endswith(".age") for f in files)
+    for f in files:
+        raw = f.read_bytes()
+        assert raw.startswith(b"age-encryption.org/v1") and b"ivan" not in raw
+        assert (f.stat().st_mode & 0o777) == 0o600
+    assert (world["acts"].stat().st_mode & 0o777) == 0o700
+    act = json.loads(decrypt(world, next(f for f in files if f.name.endswith(".json.age"))))
+    plain = decrypt(world, next(f for f in files if f.name.endswith(".txt.age"))).decode()
+    assert act["request_id"] == str(world["req"]) and act["client_ref"] == world["ref"]
+    assert {c["table"]: c["rows"] for c in act["categories"]}["site"] == 1
+    assert [e["action"] for e in act["journal"]] == ["brief.save", "notify.unlink", "deletion.revoke",
+                                                      "support.view", "deletion.executed"]
+    assert act["revoke"]["yandex"] == "erased_client_must_revoke" and act["revoke"]["telegram"]["left"] == 1
+    assert "АКТ" in plain and str(world["req"]) in plain
+    for text in (json.dumps(act, ensure_ascii=False), plain):
+        for secret in ("ivan", "Иван", "maria", "example.com", "petrov", "old-slug", "причина", "заметкаадмина"):
+            assert secret not in text, secret
+
+
+def test_apply_twice_is_refused(db, world):
+    run_apply(db, world)
+    with pytest.raises(cd.DeleteError) as e:
+        run_apply(db, world)
+    assert e.value.code == "not_approved"
+
+
+@pytest.mark.parametrize("approved_days_ago, submitted_days_ago, overdue, code", [
+    (3, 10, False, "window_not_open"),  # 7 дней после одобрения еще не прошли
+    (8, 27, False, "overdue_flag_required"),  # после 25-го дня только с --overdue
+])
+def test_window_refusals(db, world, approved_days_ago, submitted_days_ago, overdue, code):
+    req = db.get(DeletionRequest, world["req"])
+    req.created_at, req.decided_at = AT - timedelta(days=submitted_days_ago), AT - timedelta(days=approved_days_ago)
+    db.commit()
+    with pytest.raises(cd.DeleteError) as e:
+        run_apply(db, world, overdue=overdue)
+    assert e.value.code == code
+    db.expire_all()
+    assert n(db, Site, client_id=world["a"]) == 1
+
+
+def test_window_never_empty_and_overdue_is_recorded(db, world):
+    req = db.get(DeletionRequest, world["req"])
+    # одобрена на 24-й день: 7 дней вышли бы за 25-й, исполнение разрешено сразу
+    req.created_at, req.decided_at = AT - timedelta(days=24, hours=1), AT - timedelta(hours=1)
+    db.commit()
+    assert cd.window(req)[0] == req.decided_at
+    assert run_apply(db, world)["timing"]["after_25th_day"] is False
+
+
+def test_overdue_with_flag(db, world):
+    req = db.get(DeletionRequest, world["req"])
+    req.created_at, req.decided_at = AT - timedelta(days=32), AT - timedelta(days=20)
+    db.commit()
+    timing = run_apply(db, world, overdue=True)["timing"]
+    assert timing["after_25th_day"] is True and timing["days_over_30"] == 2
+
+
+def test_plan_backup_and_recipient_are_required(db, world, monkeypatch):
+    with pytest.raises(cd.DeleteError) as e:  # одобрено при выключенном флаге: сначала отзыв
+        cd.apply(db, world["ref"], backup_at=AT, at=AT)
+    assert e.value.code == "revoke_required"
+    cd.revoke(db, world["ref"], gw=gw(), at=AT)
+    with pytest.raises(cd.DeleteError) as e:  # нет сухого прогона
+        cd.apply(db, world["ref"], backup_at=AT, at=AT)
+    assert e.value.code == "no_plan"
+    cd.dry_run(db, world["ref"], at=AT - timedelta(hours=2))
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT, at=AT)
+    assert e.value.code == "plan_stale"
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT - timedelta(hours=2), at=AT)
+    assert e.value.code == "backup_stale"
+    monkeypatch.setenv(cd.RECIPIENT_ENV, "not-a-key")
+    with pytest.raises(cd.DeleteError) as e:
+        run_apply(db, world)
+    assert e.value.code == "no_recipient"
+    db.expire_all()
+    assert n(db, Site, client_id=world["a"]) == 1
+
+
+def test_rows_added_after_dry_run_refuse_apply(db, world):
+    cd.revoke(db, world["ref"], gw=gw(), at=AT)
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
+    db.add(AuditLog(client_id=world["a"], actor_role="system", action="late.write"))
+    db.commit()
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT, at=AT)
+    assert e.value.code == "plan_mismatch"
+    db.expire_all()
+    assert n(db, AuditLog, client_id=world["a"], action="late.write") == 1 and db.get(Client, world["a"]).status is None
+
+
+def test_encryption_failure_rolls_back_everything(db, world, monkeypatch):
+    monkeypatch.setenv(cd.AGE_BIN_ENV, "/bin/false")
+    with pytest.raises(subprocess.CalledProcessError):
+        run_apply(db, world)
+    db.expire_all()
+    assert n(db, Site, client_id=world["a"]) == 1 and db.get(AppUser, world["owner"]) is not None
+    assert db.get(DeletionRequest, world["req"]).status == "approved"
+    assert list(world["acts"].iterdir()) == []  # ни акта, ни временных файлов
+
+
+def test_cli_prints_no_values(db, world, capsys):
+    assert cd.main(["dry-run", world["ref"]]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("dry-run: ") and "ivan" not in out and "example" not in out
+    assert cd.main(["apply", world["ref"], "--backup-at", "2026-12-20T10:00:00"]) == 2  # время без пояса
+
+
+# ------------------------------------------------------------------ отзыв доступов при одобрении
+
+
+@pytest.fixture
+def boss(web, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    return web
+
+
+def _new_request(db):
+    c = Client(name="Клиент", slug="klient")
+    db.add(c)
+    db.flush()
+    db.add(Connection(client_id=c.id, provider="google", provider_uid="g", status="active",
+                      refresh_token_enc=crypto.encrypt("g-refresh", c.id, "google", "refresh")))
+    db.add(NotifyChat(client_id=c.id, tg_chat_id=-300, chat_type="supergroup"))
+    db.add(NotifyChat(client_id=c.id, tg_chat_id=77, chat_type="private"))
+    req = DeletionRequest(client_id=c.id, client_ref=str(c.id), status="new")
+    db.add(req)
+    db.commit()
+    return c.id, req.id
+
+
+class FakeGoogle:
+    def __init__(self):
+        self.revoked = []
+
+    def revoke(self, token):
+        self.revoked.append(token)
+        return True
+
+
+def test_approve_without_flag_is_only_a_mark(boss, db, monkeypatch):
+    monkeypatch.delenv(cd.FLAG_ENV, raising=False)
+    cid, rid = _new_request(db)
+    r = boss.post("/api/admin/deletion-requests/%s/approve" % rid, json={}, headers=H)
+    assert r.status_code == 200 and r.json()["revoke_state"] is None and r.json()["revoked_at"] is None
+    db.expire_all()
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid))
+    assert conn.status == "active" and conn.refresh_token_enc is not None
+
+
+def test_approve_with_flag_revokes_external_access(boss, db, monkeypatch):
+    monkeypatch.setenv(cd.FLAG_ENV, "1")
+    google, tg = FakeGoogle(), FakeTelegram()
+    app.dependency_overrides[dr.get_revoke_gateways] = lambda: Gateways(google=google, telegram=tg)
+    try:
+        cid, rid = _new_request(db)
+        r = boss.post("/api/admin/deletion-requests/%s/approve" % rid, json={}, headers=H)
+    finally:
+        app.dependency_overrides.pop(dr.get_revoke_gateways, None)
+    assert r.status_code == 200, r.text
+    state = r.json()["revoke_state"]
+    assert state == {"google": "revoked", "yandex": "none", "wordpress": "none", "repo": "none",
+                     "telegram": {"left": 1, "failed": 0, "private": 1}}
+    assert google.revoked == ["g-refresh"] and tg.left == [("leaveChat", -300)]
+    db.expire_all()
+    conn = db.scalar(select(Connection).where(Connection.client_id == cid))
+    assert conn.status == "revoked" and conn.refresh_token_enc is None
+    assert {c.status for c in db.scalars(select(NotifyChat).where(NotifyChat.client_id == cid))} == {"unlinked"}
+    assert "g-refresh" not in r.text and "-300" not in r.text
+
+
+def test_revoke_failure_keeps_approval(boss, db, monkeypatch):
+    monkeypatch.setenv(cd.FLAG_ENV, "1")
+
+    def broken(*a, **kw):
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(dr, "revoke_all", broken)
+    cid, rid = _new_request(db)
+    r = boss.post("/api/admin/deletion-requests/%s/approve" % rid, json={}, headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["revoke_state"] is None
+
+
+# ------------------------------------------------------------------ заглушка на экране денег
+
+
+def test_stub_status_cannot_be_changed_by_finance(boss, db):
+    c = Client(name="Клиент удален", slug="deleted-00000000", status="deleted")
+    db.add(c)
+    db.commit()
+    r = boss.post("/api/admin/finance/clients/%s/status" % c.id, json={"status": "active"}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "client_deleted"}
+    r = boss.post("/api/admin/finance/clients/%s/payments" % c.id, headers=H, json={
+        "amount_minor": 100, "currency": "RUB", "paid_on": "2026-12-01", "period_from": "2026-12-01",
+        "period_to": "2026-12-31", "note": ""})
+    assert r.status_code == 409 and r.json() == {"error": "client_deleted"}
+    db.expire_all()
+    assert db.get(Client, c.id).status == "deleted"
+

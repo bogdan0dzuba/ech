@@ -234,6 +234,9 @@ def set_status(client_id: str, body: StatusIn, admin: Admin = Depends(require_fi
     if body.status not in pay.STATUSES:
         raise HTTPException(400, "invalid_status")
     client = _client(db, client_id, lock=True)
+    if client.status == "deleted":  # заглушку после исполнения удаления (Issue #627) экран денег не меняет
+        db.rollback()
+        raise HTTPException(409, "client_deleted")
     if client.status == body.status:
         db.rollback()
         raise HTTPException(409, "status_unchanged")
@@ -265,6 +268,9 @@ def create_payment(client_id: str, body: PaymentIn, admin: Admin = Depends(requi
     if _CONTROL.search(note) or _unsafe(note, "\n\t"):
         raise HTTPException(400, "invalid_note")
     client = _client(db, client_id, lock=True)  # параллельный ввод одному клиенту идет по очереди
+    if client.status == "deleted":  # новых оплат у удаленного клиента нет; прежние хранятся (группа И)
+        db.rollback()
+        raise HTTPException(409, "client_deleted")
     tx = _transaction_for(db, body.fin_transaction_id, client.id) if body.fin_transaction_id else None
     overlap = list(db.scalars(select(ClientPayment).where(
         ClientPayment.client_id == client.id, ClientPayment.voided_at.is_(None),

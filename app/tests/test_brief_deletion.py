@@ -7,7 +7,7 @@ from helpers import sign_in  # noqa: F401  (фикстуры web, gw, db бер�
 from sqlalchemy import select
 from test_brief_public import FULL, H, admin_and_client, exp, put, url
 
-from echo_api.models import AuditLog, Brief, DeletionRequest
+from echo_api.models import AuditLog, Brief, DeletionRequest, now
 
 DEL = "/api/me/deletion-request"
 ADMIN_DEL = "/api/admin/deletion-requests"
@@ -103,7 +103,7 @@ def test_done_request_keeps_it_closed(web, db, gw, monkeypatch):
     """Исполнение идет по шагам: пока строка клиента с брифом есть, done не открывает выгрузку (приемка PR 369)."""
     admin, petr, cid = admin_and_client(web, gw, monkeypatch)
     sha = ready(admin, petr, cid)
-    db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="done"))
+    db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="done", executed_at=now()))
     db.commit()
     assert admin.get(url(cid)).json()["deletion_pending"] is True
     assert_closed(admin, cid, sha)
@@ -119,7 +119,7 @@ def test_other_clients_request_does_not_close_this_client(web, db, gw, monkeypat
     db.add(other)
     db.flush()
     db.add(DeletionRequest(client_id=other.id, client_ref=str(other.id), status="new"))
-    db.add(DeletionRequest(client_id=None, client_ref="gone-client", status="done"))
+    db.add(DeletionRequest(client_id=None, client_ref="gone-client", status="done", executed_at=now()))
     db.commit()
     assert admin.get(url(cid)).json()["deletion_pending"] is False
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).status_code == 200

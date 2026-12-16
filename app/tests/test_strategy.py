@@ -257,7 +257,7 @@ def test_plan_sha_follows_cards():
 def test_site_plan_keeps_page_index_only_for_crawled_pages():
     plan, _ = plan_of(good_site())
     urls = {p["url"] for p in plan["pages"]}
-    assert "https://shop.ru/a" in urls and all(set(p) == {"url", "title", "h1"} for p in plan["pages"])
+    assert "https://shop.ru/a" in urls and all(set(p) == {"url", "title", "h1", "noindex"} for p in plan["pages"])
 
 
 def test_close_queries_go_to_human_like_article_ci():
@@ -303,12 +303,16 @@ def test_plan_without_unreadable_field_is_partial():
     assert res["pages"]["status"] == "partial" and card["decision"] == "check"
 
 
-def test_noindex_page_not_in_index():
-    """M28: закрытая от индексации страница не попадает в индекс своих страниц."""
+def test_noindex_page_is_own_page_with_mark():
+    """Issue #624 (A9-02): закрытая от индексации страница своя: она в индексе с отметкой noindex, и тема под ее запрос
+    не становится новой статьей (раньше, M28, такая страница из индекса выпадала, а сайт под noindex целиком давал
+    пустой индекс)."""
     plan, _ = plan_of(good_site(**{"https://shop.ru/b": (200, "<html><head><title>Кровати и матрасы в наличии</title>"
                                                                "<meta name=robots content=noindex></head><body>x</body></html>")}))
-    assert "https://shop.ru/b" not in [p["url"] for p in plan["pages"]]
-    assert "https://shop.ru/a" in [p["url"] for p in plan["pages"]]
+    by_url = {p["url"]: p for p in plan["pages"]}
+    assert by_url["https://shop.ru/b"]["noindex"] is True and by_url["https://shop.ru/a"]["noindex"] is False
+    c, _ = _one("кровати и матрасы", plan)
+    assert c["decision"] == "update" and c["nearest"]["url"] == "https://shop.ru/b" and c["nearest"]["noindex"] is True
 
 
 def test_index_titles_are_one_line():

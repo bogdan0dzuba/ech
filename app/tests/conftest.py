@@ -17,7 +17,7 @@ TABLES = (
     "wp_credential, repo_access, publication, article_variant, article, audit_log, deletion_request, brief_export, "
     "consent, membership, "
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
-    "strategy_topic_veto, strategy, strategy_topic_set, "
+    "strategy_topic_review, strategy_topic_veto, strategy, strategy_topic_set, site_index_page, site_index, "
     "site_edit_event, site_edit, site_edit_setting, article_result, "
     "site_metric_history, "
     "site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, client"

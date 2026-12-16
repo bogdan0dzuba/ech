@@ -447,16 +447,21 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
 def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget) -> dict:
     budget.check()
     got = api.webmaster_search_history(token, host_id, first, last)
-    if any(got.get(name) is None for name in ya.SEARCH_INDICATORS):
-        # показателя нет в ответе целиком: это «нет данных» (непонятный ответ), а не «проверено, чисел нет» по всем
-        # дням: ничего не пишется, диапазон читается снова в следующий запуск
-        raise ya.ApiError("bad_response")
-    shows = got["TOTAL_SHOWS"]
-    if shows and (not got["TOTAL_CLICKS"] or (not got["AVG_SHOW_POSITION"] and any(v > 0 for v in shows.values()))):
-        # показы есть, а у кликов (или у позиции при ненулевых показах) ни одной точки: показатель пропал целиком,
-        # это тоже непонятный ответ, а не дни без кликов (иначе полгода дней легли бы без кликов и не перечитывались)
-        raise ya.ApiError("bad_response")
+    if not search_history_whole(got):
+        raise ya.ApiError("bad_response")  # ничего не пишется, диапазон читается снова в следующий запуск
     return days_from_search_history(got, first, last, all_days=True)
+
+
+def search_history_whole(got: dict) -> bool:
+    """Ответ истории Вебмастера годится для чисел одного дня (решение 148, п. 3). Одна проверка для задания дня и
+    для сборщика Вебмастера. Нет: показателя нет в ответе целиком, или показы есть, а у кликов (или у позиции при
+    ненулевых показах) ни одной точки. Это непонятный ответ («нет данных»), а не дни без кликов: такие дни не
+    пишутся, иначе легли бы без кликов и задание их не перечитывало бы."""
+    if any(got.get(name) is None for name in ya.SEARCH_INDICATORS):
+        return False
+    shows = got["TOTAL_SHOWS"]
+    return not (shows and (not got["TOTAL_CLICKS"]
+                           or (not got["AVG_SHOW_POSITION"] and any(v > 0 for v in shows.values()))))
 
 
 def days_from_search_history(got: dict, first: date, last: date, all_days: bool = False) -> dict:

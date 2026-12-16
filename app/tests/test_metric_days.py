@@ -406,6 +406,33 @@ def test_webmaster_collector_writes_observed_days_from_same_answer(web, db, gw):
     assert [n for n in api.names() if n == "history"] == ["history"]  # тот же один вызов истории
 
 
+@pytest.mark.parametrize("broken", [{"TOTAL_CLICKS": None}, {"TOTAL_CLICKS": {}}, {"AVG_SHOW_POSITION": {}}])
+def test_webmaster_collector_skips_days_when_indicator_lost_whole(web, db, gw, broken):
+    # С7 приемки PR 681: та же проверка, что в задании дня (md.search_history_whole); окно сборщик пишет как раньше
+    from test_webmaster_collect import FakeSite, FakeWm, setup_client
+
+    from echo_api import webmaster_collect as wc
+
+    class Lost(FakeWm):
+        def webmaster_search_history(self, token, host_id, date_from, date_to):
+            return {**super().webmaster_search_history(token, host_id, date_from, date_to), **broken}
+
+    cid, _ = setup_client(web, db, gw)
+    wc.run(session_factory(), gw, Lost(), fetch=FakeSite())
+    assert days_rows(db, cid, "search") == {}
+    assert db.scalar(select(SiteMetric).where(SiteMetric.client_id == cid, SiteMetric.source == "search")) is not None
+
+
+def test_search_history_whole_is_one_rule():
+    full = {"TOTAL_SHOWS": {"2026-12-01": 5}, "TOTAL_CLICKS": {"2026-12-01": 1}, "AVG_SHOW_POSITION": {"2026-12-01": 3}}
+    assert md.search_history_whole(full)
+    assert md.search_history_whole({"TOTAL_SHOWS": {}, "TOTAL_CLICKS": {}, "AVG_SHOW_POSITION": {}})  # чисел нет
+    assert md.search_history_whole({**full, "TOTAL_SHOWS": {"2026-12-01": 0}, "AVG_SHOW_POSITION": {}})  # без показов
+    assert not md.search_history_whole({**full, "TOTAL_CLICKS": None})
+    assert not md.search_history_whole({**full, "TOTAL_CLICKS": {}})
+    assert not md.search_history_whole({**full, "AVG_SHOW_POSITION": {}})
+
+
 def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatch):
     from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)

@@ -355,10 +355,12 @@ class ClientRun:
         data = {"impressions": round(impressions), "clicks": None if clicks_sum is None else round(clicks_sum),
                 "avg_position": position}
         # числа одного дня из того же ответа (Issue #643, metric_days): без лишнего вызова, только присланные дни,
-        # пишутся после того, как легло окно (отдельной транзакцией: сбой их записи окно не отменяет)
-        per_day = md.days_from_search_history(got, begin, end)
-        self._after = lambda: md.remember_days_safely(self.factory, self.client_id, "search", self.subject, per_day,
-                                                      "observed", self.clock())
+        # пишутся после того, как легло окно (отдельной транзакцией: сбой их записи окно не отменяет); непонятный
+        # ответ (показатель пропал целиком, md.search_history_whole) дней не пишет, их догрузит задание дня
+        if md.search_history_whole(got):
+            per_day = md.days_from_search_history(got, begin, end)
+            self._after = lambda: md.remember_days_safely(self.factory, self.client_id, "search", self.subject,
+                                                          per_day, "observed", self.clock())
         # период только по дням, которые Яндекс прислал: последние дни бывают неполными или не пришедшими, а
         # отсутствующий день нулем не считаем (подпись «28 дней» над суммой за меньшее число дней была бы ложной)
         first, last = min(days), max(days)

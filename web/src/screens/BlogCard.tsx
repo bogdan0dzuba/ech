@@ -163,7 +163,12 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
  * публиковать по API (Тильда, Битрикс и др.). Состояние читается из нашей базы, DNS проверяется только по кнопке.
  * Нет данных = «нет данных»: проверка, на которую DNS не ответил, не считается ни успехом, ни отказом.
  */
-export function BlogCard() {
+/**
+ * onlyIfEnabled: клиент ответил «В разделе моего сайта» (решение 768), а блог на поддомене остался включенным. Карточка
+ * видна только в этом случае, с объяснением и открытыми настройками, чтобы блог можно было выключить: пока он включен,
+ * публикатор ждет (place_conflict), а не ставит статью на два адреса.
+ */
+export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } = {}) {
   const api = useApi();
   const owner = isOwner(useMe());
   const [view, setView] = useState<BlogView | null>(null);
@@ -180,7 +185,7 @@ export function BlogCard() {
   const [hostTried, setHostTried] = useState(false);
   // Имя подставляется само (suggested_host), поле открывается по «Другой адрес» или при ошибке; настройки подключенного блога свернуты.
   const [editHost, setEditHost] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(onlyIfEnabled);
   const hostRef = useRef<HTMLInputElement>(null);
 
   const fill = (v: BlogView) => {
@@ -305,12 +310,22 @@ export function BlogCard() {
     </div>
   );
 
+  if (onlyIfEnabled && !(view?.configured && view.enabled)) return null;
+
   return (
-    <section className="card stack" aria-labelledby="blog-h">
+    <section className="card stack" aria-labelledby="blog-h" data-blog-leftover={onlyIfEnabled ? "" : undefined}>
       <div className="panel-title">
         <h2 id="blog-h">Блог на вашем поддомене</h2>
         {view && <Badge tone={STATE[view.state].tone}>{STATE[view.state].label}</Badge>}
       </div>
+      {onlyIfEnabled && view?.state === "ready" && (
+        <Banner kind="warn">
+          Вы ответили, что статьи выходят в разделе сайта, а блог на поддомене еще работает. Пока он работает, статьи ждут, чтобы одна статья не вышла на двух адресах. Выключите блог в «Настройках блога» ниже или поменяйте ответ.
+        </Banner>
+      )}
+      {onlyIfEnabled && view && view.state !== "ready" && (
+        <p className="small muted">Блог на поддомене начат, но не подключен: статьям он не мешает, они выходят в разделе сайта. Если блог не нужен, выключите его в «Настройках блога» ниже.</p>
+      )}
       {error && <Banner kind="crit">{error}</Banner>}
       {!view && !error && <p className="small muted">Загружаем…</p>}
       {view && (

@@ -109,7 +109,7 @@ export function Connections() {
   const me = useMe();
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
-  const kind = publishKind(me.site?.engine);
+  const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");

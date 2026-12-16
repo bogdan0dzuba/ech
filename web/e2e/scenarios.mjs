@@ -198,9 +198,52 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Как будут выходить статьи" }).waitFor();
-    check(await page.getByText(/это не мешает, блог на своем адресе подходит любому сайту/).isVisible(), "для «не знаю» сказано, что это не мешает");
-    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "для «не знаю» есть инструкция про блог на поддомене");
+    check(await page.getByText(/Вы не знаете, на чем сделан сайт: это не мешает/).isVisible(), "для «не знаю» сказано, что это не мешает");
+    // решение 768: сначала вопрос «где выходят статьи», поддомен и записи домена по умолчанию не предлагаются
+    check(await page.getByRole("group", { name: "Где будут выходить статьи?" }).isVisible(), "сначала вопрос, где выходят статьи");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается до ответа");
+    check((await page.getByRole("button", { name: "Скопировать для ИИ" }).count()) === 0, "задания про записи домена до ответа нет");
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
+    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "после ответа «поддомен» для «не знаю» есть инструкция про блог на поддомене");
     check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
+  },
+
+  // Решение 768: блог в разделе сайта (как у Лиды, /blog/): сначала вопрос, подсказка по проверке сайта, без записей домена.
+  async blogSection({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("fresh", "/connect?step=site&guided=1");
+    await page.locator("#site-url").fill("https://cloudflare.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
+    await go("/connect?step=access&guided=1");
+    await page.getByRole("group", { name: "Где будут выходить статьи?" }).waitFor();
+    const path = page.getByRole("radio", { name: /В разделе моего сайта/ });
+    await page.waitForFunction(() => document.querySelector("#blog-place-url") !== null);
+    check(await path.isChecked(), "проверка сайта нашла /blog/: раздел отмечен");
+    check((await page.getByLabel("Адрес раздела, где выходят статьи").inputValue()) === "https://cloudflare.example/blog/", "адрес раздела подставлен");
+    check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается");
+    await noOverflow(page, "вопрос о блоге");
+    await noYo(page, "вопрос о блоге");
+    await shot("blog-section-ask");
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
+    await page.getByText(/Статьи будут выходить в разделе/).waitFor();
+    check((await page.getByText(/blog\.cloudflare\.example/).count()) === 0, "после ответа «раздел» поддомена нет");
+    check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
+    await page.getByText("Показать текст задания").click();
+    const task = await page.locator(".ai-task-text").first().innerText();
+    check(task.includes("Задание: размещать статьи Echo AI в разделе https://cloudflare.example/blog/"), "задание для ИИ про раздел /blog/");
+    check(!/CNAME|TXT|A-запис/.test(task), "в задании нет записей домена");
+    await noOverflow(page, "раздел сайта");
+    await noYo(page, "раздел сайта");
+    await shot("blog-section-manual");
+    await page.getByRole("button", { name: "Да, сайт из репозитория GitHub" }).click();
+    await page.getByText(/статья приходит в ваш репозиторий запросом на слияние/).waitFor();
+    check(await page.getByText(/в раздел https:\/\/cloudflare\.example\/blog\//).first().isVisible(), "у сайта из GitHub назван раздел");
+    await noOverflow(page, "раздел через репозиторий");
+    await shot("blog-section-repo");
   },
 
   // Issue #669: записи домена шагами «как в панели», состояние у каждой записи и «Скопировать для ИИ».
@@ -212,6 +255,9 @@ export const scenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).first().waitFor();
     await go("/connect?step=access&guided=1");
+    // решение 768: блог на поддомене только по ответу клиента
+    await page.getByRole("radio", { name: /На поддомене/ }).check();
+    await page.getByRole("button", { name: "Сохранить ответ" }).click();
     await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
     // Случай владельца: в поле вставлен адрес с путем. Подсказка у поля и видна на экране (на телефоне тоже), запрос не уходит.
     await page.getByRole("button", { name: "Другой адрес" }).click();

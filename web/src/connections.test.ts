@@ -134,12 +134,32 @@ describe("состояния сервисов на экране «Подключ
   });
 
   it("строка блога говорит, что доступ в сайт и пароли не нужны (Issue #567)", () => {
-    expect(by(me({ site: site({ engine: "tilda" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
+    expect(by(me({ site: site({ engine: "tilda", blog_place: "subdomain" }) })).blog.about).toMatch(/доступ в сайт и пароли не нужны/);
+  });
+
+  it("без ответа «где выходят статьи» строка блога просит ответить, а не показывает состояние блога (решение 768)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: null }) });
+    const v = by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog;
+    expect(v.state).toBe("not_connected");
+    expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
+  });
+
+  it("раздел сайта при включенном блоге на поддомене: «нужно действие», статьи ждут (решение 768)", () => {
+    const m = me({ site: site({ engine: "tilda", blog_place: "path", blog_url: "https://ventprom.example/blog/" }) });
+    expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.state).toBe("error");
+    expect(by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog.note).toMatch(/блог на поддомене еще работает/);
+    expect(by(m, none, { blog: blog("disabled") }).blog.state).toBe("connected");
+    // начатый, но не подтвержденный или сломанный блог публикатор не использует: статьи не ждут, «ставите вы»
+    for (const st of ["unverified", "blocked"] as const) {
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.state).toBe("connected");
+      expect(by(m, none, { blog: blog(st, "blog.ventprom.example") }).blog.note).toMatch(/статьи ставите вы/);
+    }
+    expect(by(m, none, { blog: blog("not_configured") }).blog.note).toMatch(/Раздел https:\/\/ventprom\.example\/blog\/: статьи ставите вы/);
   });
 
   it("блог: только для сайтов не на WordPress; состояния по ответу сервера", () => {
     expect(by(me({ site: site() })).blog).toBeUndefined();
-    const m = me({ site: site({ engine: "tilda" }) });
+    const m = me({ site: site({ engine: "tilda", blog_place: "subdomain" }) });
     expect(by(m).blog.state).toBe("loading");
     expect(by(m, none, { blog: { status: "failed" } }).blog.state).toBe("no_data");
     expect(by(m, none, { blog: blog("not_configured") }).blog.state).toBe("not_connected");
@@ -345,7 +365,7 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
     expect(publishingLine(m, { wordpress: wp("not_connected") }, none)).toMatch(/доступ пока не выдан/);
   });
   it("блог: нет ответа это «нет данных»", () => {
-    const m = me({ site: site({ engine: "bitrix" }) });
+    const m = me({ site: site({ engine: "bitrix", blog_place: "subdomain" }) });
     expect(publishingLine(m, { blog: { status: "loading" } }, none)).toBe("Статьи: состояние блога: нет данных");
     expect(publishingLine(m, { blog: { status: "failed" } }, none)).toBe("Статьи: состояние блога: нет данных");
   });

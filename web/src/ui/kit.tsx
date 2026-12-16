@@ -11,15 +11,18 @@ export function plural(n: number, one: string, few: string, many: string) {
   return `${n} ${w}`;
 }
 
-/** Дата ISO в вид 08.12.2026. Нет данных = «нет данных», не ноль и не пусто. */
-/** Текст как предложение: с заглавной буквы и с точкой в конце. Для причин с сервера внутри наших фраз (Issue #569). */
+/**
+ * Текст как предложение: с точкой в конце и с заглавной буквы, если он начинается с русского слова. Для причин с сервера
+ * внутри наших фраз (Issue #569). Латиницу не трогаем: «robots.txt» не становится «Robots.txt».
+ */
 export function sentence(text: string): string {
   const t = text.trim();
   if (!t) return t;
-  const head = t[0].toUpperCase() + t.slice(1);
+  const head = /^[а-яё]/.test(t) ? t[0].toUpperCase() + t.slice(1) : t;
   return /[.!?]$/.test(head) ? head : `${head}.`;
 }
 
+/** Дата ISO в вид 08.12.2026. Нет данных = «нет данных», не ноль и не пусто. */
 export function fmtDate(iso: string | null | undefined) {
   if (!iso) return "нет данных";
   const d = new Date(iso);

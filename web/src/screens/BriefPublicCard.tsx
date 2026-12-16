@@ -37,7 +37,7 @@ export default function BriefPublicCard({ version }: { version: string | null })
         {v.ready ? <Badge tone="ok">Готов</Badge> : <Badge tone="warn">Не готов</Badge>}
       </div>
       <p className="small muted">
-        Только этот текст уходит ИИ-автору, контакты в него не входят. Перед первой выгрузкой его проверяем мы.
+        Только этот текст уходит ИИ-автору, контакты в него не входят. Каждую версию перед выгрузкой проверяем мы.
       </p>
       {problems.length > 0 && (
         <Banner kind="warn">
@@ -61,7 +61,7 @@ export default function BriefPublicCard({ version }: { version: string | null })
       </details>
       {briefChangedAfterExport(v) && (
         <Banner kind="info">
-          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по прежней версии ({v.exported_sha}). Правки начнут действовать после следующей выгрузки.
+          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по прежней версии ({v.exported_sha}). Правки начнут действовать после нашей проверки и выгрузки.
         </Banner>
       )}
       <details>

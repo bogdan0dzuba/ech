@@ -5,7 +5,7 @@ import { ApiProvider } from "../api/context";
 import { normalizeSiteHealth } from "../api/client";
 import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
 import SiteHealthScreen from "./SiteHealth";
-import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText } from "./siteHealth";
+import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText, setupReason } from "./siteHealth";
 
 const src = (over: Partial<HealthSource> = {}): HealthSource => ({
   key: "search",
@@ -100,9 +100,59 @@ describe("Здоровье сайта", () => {
     const off = (key: string, title: string) => src({ key, title, status: "not_connected", items: [], observed_at: null, period: null });
     show(health([off("search", "Показы и клики в Яндексе"), off("goals", "Цели и визиты"), gsc({ status: "no_data", reason: "google_not_connected", items: [], observed_at: null, period: null }), src({ key: "speed", title: "Скорость главной страницы", origin: "PageSpeed" })]));
     const card = await screen.findByRole("region", { name: "Нет данных" });
-    expect(within(card).getByText("Причина: Яндекс не подключен, Google не подключен.")).toBeTruthy();
+    expect(within(card).getByText("Причина: Яндекс не подключен.")).toBeTruthy();
+    // один источник Google без подключения остается своим блоком в разделе «Google», в верхнюю карточку не уходит
+    expect(within(card).queryByText(/Google/)).toBeNull();
+    expect(screen.getByRole("article", { name: "Показы и клики в Google" })).toBeTruthy();
     expect(within(screen.getByRole("article", { name: "Скорость главной страницы" })).getByText("Данные свежие")).toBeTruthy();
     expect(screen.queryByRole("article", { name: "Цели и визиты" })).toBeNull();
+  });
+
+  it("Яндекс с данными, Google не подключен: нет «Нет данных» наверху, Google своей карточкой в разделе «Google» по желанию", async () => {
+    const off = (key: string, title: string) => gsc({ key, title, status: "no_data", reason: "google_not_connected", items: [], observed_at: null, period: null });
+    show(health([src(), off("google_search", "Показы и клики в Google"), off("google_genai", "Генеративный поиск Google"), off("google_traffic", "Визиты по данным Google Analytics 4")]));
+    const group = await screen.findByRole("region", { name: "Google" });
+    expect(screen.queryByRole("region", { name: "Нет данных" })).toBeNull();
+    expect(group.textContent).toMatch(/по желанию/);
+    const card = within(group).getByRole("region", { name: "Google не подключен" });
+    expect(within(card).getByText(/Показы и клики в Google, Генеративный поиск Google, Визиты по данным Google Analytics 4/)).toBeTruthy();
+    expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
+    expect(within(screen.getByRole("article", { name: "Показы и клики в Яндексе" })).getByText("Данные свежие")).toBeTruthy();
+    // карточка Google стоит после блоков Яндекса
+    const yandex = screen.getByRole("article", { name: "Показы и клики в Яндексе" });
+    expect(yandex.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("в карточку «Нет данных» не попадают сбой, нужное действие, другие причины и источники с датой или числами", async () => {
+    const empty = { items: [], observed_at: null, period: null };
+    const miss = (key: string, title: string) => src({ key, title, status: "no_data", reason: "site_missing", ...empty });
+    const own: HealthSource[] = [
+      src({ key: "goals", title: "Сбой без чисел", status: "error", reason: "yandex_unavailable", ...empty }),
+      src({ key: "connection", title: "Нужно действие", status: "action_required", reason: "refresh_rejected", ...empty }),
+      src({ key: "webmaster", title: "Сайт Вебмастера не выбран", status: "no_data", reason: "host_not_selected", ...empty }),
+      gsc({ key: "google_search", title: "Google без строк", status: "no_data", reason: "google_no_rows", ...empty }),
+      src({ key: "indexing", title: "Без сайта, но с датой", status: "no_data", reason: "site_missing", items: [], observed_at: "2026-12-04T03:00:00Z", period: null }),
+      src({ key: "sitemap", title: "Не подключен, но с числами", status: "not_connected", reason: null, observed_at: null, period: null }),
+    ];
+    show(health([miss("probe", "Проверка сайта"), miss("search", "Показы и клики в Яндексе"), ...own]));
+    const card = await screen.findByRole("region", { name: "Нет данных" });
+    for (const s of own) {
+      expect(within(card).queryByText(new RegExp(s.title))).toBeNull();
+      expect(screen.getByRole("article", { name: s.title })).toBeTruthy();
+    }
+  });
+
+  it("setupReason: только нет сайта, Яндекса или Google, без чисел и даты", () => {
+    const empty = { items: [], observed_at: null };
+    expect(setupReason({ status: "no_data", reason: "site_missing", ...empty })).toBe("site_missing");
+    expect(setupReason({ status: "not_connected", reason: null, ...empty })).toBe("not_connected");
+    expect(setupReason({ status: "no_data", reason: "google_not_connected", ...empty })).toBe("google_not_connected");
+    for (const reason of ["host_not_selected", "google_no_rows", "support_hidden", "subject_changed", "not_collected_yet", "google_scope_not_granted"])
+      expect(setupReason({ status: "no_data", reason, ...empty }), reason).toBeNull();
+    for (const status of ["error", "action_required", "stale", "pending", "ok"] as const)
+      expect(setupReason({ status, reason: "site_missing", ...empty }), status).toBeNull();
+    expect(setupReason({ status: "no_data", reason: "site_missing", items: [], observed_at: "2026-12-04T03:00:00Z" })).toBeNull();
+    expect(setupReason({ status: "not_connected", reason: null, items: src().items, observed_at: null })).toBeNull();
   });
 
   it("ошибка загрузки показывает сообщение", async () => {

@@ -44,13 +44,13 @@ function SourceCard({ s }: { s: HealthSource }) {
 }
 
 /** Источники, которые ждут подключения, одной карточкой вместо одинакового блока на каждый (Issue #569). */
-function SetupCard({ sources }: { sources: HealthSource[] }) {
+function SetupCard({ sources, id, title, why = true }: { sources: HealthSource[]; id: string; title: string; why?: boolean }) {
   return (
-    <section className="card stack" aria-labelledby="health-setup" data-group="setup">
+    <section className="card stack" aria-labelledby={id} data-group="setup">
       <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id="health-setup">Нет данных</h2>
+        <h2 id={id}>{title}</h2>
       </div>
-      <p className="small">Причина: {setupText(sources)}.</p>
+      {why && <p className="small">Причина: {setupText(sources)}.</p>}
       <p className="small muted">{sources.map((s) => s.title).join(", ")}.</p>
       <div>
         <Link className="btn sm" to="/connect">
@@ -61,14 +61,21 @@ function SetupCard({ sources }: { sources: HealthSource[] }) {
   );
 }
 
+/** Google без подключения: это по желанию (решение 110), поэтому такие источники собираются в разделе «Google», а не наверху. */
+const googleOptional = (s: HealthSource) => isGoogleSource(s.key) && setupReason(s) === "google_not_connected";
+
 export default function SiteHealth() {
   const api = useApi();
   const res = useAsync(() => api.getSiteHealth(), [api]);
   const all = res.status === "ready" ? res.data.sources : [];
   // Два и больше источника без данных только из-за неподключенного: одна карточка. Один такой остается своим блоком.
-  const waiting = all.filter((s) => setupReason(s));
+  // Нет сайта или Яндекса: карточка наверху. Не подключен только Google: своя карточка в разделе «Google».
+  const waiting = all.filter((s) => setupReason(s) && !googleOptional(s));
+  const googleWaiting = all.filter(googleOptional);
   const grouped = waiting.length >= 2;
-  const shown = grouped ? all.filter((s) => !setupReason(s)) : all;
+  const googleGrouped = googleWaiting.length >= 2;
+  const hidden = new Set([...(grouped ? waiting : []), ...(googleGrouped ? googleWaiting : [])]);
+  const shown = all.filter((s) => !hidden.has(s));
   const google = shown.filter((s) => isGoogleSource(s.key));
   return (
     <>
@@ -84,7 +91,7 @@ export default function SiteHealth() {
             {res.data.site ? `Сайт: ${res.data.site}. ` : ""}
             Позиции: в Яндексе из Вебмастера, в Google из Search Console. Выдачу сами не снимаем, позиции не обещаем.
           </p>
-          {grouped && <SetupCard sources={waiting} />}
+          {grouped && <SetupCard sources={waiting} id="health-setup" title="Нет данных" />}
           <div className="health-grid">
             {shown
               .filter((s) => !isGoogleSource(s.key))
@@ -92,17 +99,20 @@ export default function SiteHealth() {
                 <SourceCard key={s.key} s={s} />
               ))}
           </div>
-          {google.length > 0 && (
+          {(google.length > 0 || googleGrouped) && (
             <section className="stack" aria-labelledby="health-google-group" data-group="google">
               <h2 id="health-google-group">Google</h2>
               <p className="small muted">
                 Отдельно от Яндекса: числа не складываются. Подключать по желанию.
               </p>
-              <div className="health-grid">
-                {google.map((s) => (
-                  <SourceCard key={s.key} s={s} />
-                ))}
-              </div>
+              {googleGrouped && <SetupCard sources={googleWaiting} id="health-google-setup" title="Google не подключен" why={false} />}
+              {google.length > 0 && (
+                <div className="health-grid">
+                  {google.map((s) => (
+                    <SourceCard key={s.key} s={s} />
+                  ))}
+                </div>
+              )}
             </section>
           )}
         </div>

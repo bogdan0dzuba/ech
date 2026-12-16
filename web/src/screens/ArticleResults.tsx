@@ -54,7 +54,7 @@ export default function ArticleResults({ item, google, minAge }: { item: Publish
         </ul>
       )}
       <div className="small muted">
-        Числа из Google Search Console{fetched ? `, получены ${fmtDate(fetched)}` : ""}. По Яндексу только, есть ли страница в поиске. Это наблюдение, а не вывод о причине.
+        Числа из Google Search Console{fetched ? `, получены ${fmtDate(fetched)}` : ""}. По Яндексу видно только, есть ли страница в поиске. Это наблюдение, а не вывод о причине.
       </div>
       {shown.length > 0 && (
         <div className="small">

@@ -208,6 +208,22 @@ def ready(db, fake, **post):
     return cid, pid, p, edit
 
 
+# ---------- сверка ссылки записи с ссылкой публикации ----------
+
+@pytest.mark.parametrize("a,b,same", [
+    ("https://client.example/x/", "https://client.example/x", True),
+    ("https://CLIENT.example/x/", "https://client.example/x/", True),
+    ("http://client.example/x/", "http://client.example/x/", False),   # только https, даже если обе ссылки одинаковы
+    ("http://client.example/x/", "https://client.example/x/", False),
+    ("https://client.example:8443/x/", "https://client.example/x/", False),
+    ("https://other.example/x/", "https://client.example/x/", False),
+    ("https://client.example/x/?p=1", "https://client.example/x/", False),
+    ("", "https://client.example/x/", False),
+])
+def test_same_url_requires_https_host_port_path(a, b, same):
+    assert se._same_url(a, b) is same
+
+
 # ---------- адаптер: чтение и правка одной записи ----------
 
 def make_adapter(fake):

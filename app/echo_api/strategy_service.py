@@ -20,6 +20,7 @@ from echo_api.models import (
     AuditLog,
     Brief,
     Client,
+    PlatformAuditLog,
     Publication,
     Site,
     SitePlan,
@@ -235,6 +236,35 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
     return out
 
 
+def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
+    """Видимое клиенту состояние согласованного плана (Issue #548): `waiting` (план согласован, выгрузки этого плана
+    еще не было) или `handed` (последняя выгрузка клиента относится к этому плану, `handed_at` = ее дата).
+    Выгрузка пишется в журнал платформы действием `strategy.generation_export` с `plan_sha`; журнал клиенту не
+    показывается, наружу идет только состояние и дата. Берется именно последняя выгрузка клиента, а не любая с тем же
+    `plan_sha`: хеш плана не содержит номера версии, и после возврата к прежнему плану в ech-content лежит другой план.
+    None, когда передать нельзя, пока что-то не изменится не по вине админа: план не согласован или устарел (сменились
+    адрес сайта или облачный бриф), в плане не осталось тем (все отклонены), заявка на удаление, собственный клиент
+    Echo AI (выгрузки нет). Одно правило с выгрузкой: `generation_input.prepare`; `slug_random` (адрес папки еще не
+    переименован) и состояние облачного брифа решает админ, клиенту остается «ждет»."""
+    if row.approved_sha is None or row.approved_sha != row.plan_sha:
+        return None
+    from echo_api import generation_input as gen  # модули ссылаются друг на друга
+    client = db.get(Client, client_id)
+    try:
+        gen.prepare(db, client)
+    except gen.GenerationError as exc:
+        if exc.code != "slug_random":
+            return None
+    if brief_mod.public_state(db, client_id)["deletion_pending"]:
+        return None
+    last = db.execute(select(PlatformAuditLog.created_at, PlatformAuditLog.detail).where(
+        PlatformAuditLog.action == "strategy.generation_export", PlatformAuditLog.object_id == str(client_id))
+        .order_by(PlatformAuditLog.created_at.desc(), PlatformAuditLog.id.desc()).limit(1)).first()
+    if last is not None and (last.detail or {}).get("plan_sha") == row.plan_sha:
+        return {"state": "handed", "handed_at": _iso(last.created_at)}
+    return {"state": "waiting", "handed_at": None}
+
+
 def view(db: Session, client_id) -> dict:
     site = site_of(db, client_id)
     out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
@@ -260,6 +290,7 @@ def view(db: Session, client_id) -> dict:
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,
                            "result": result, "plan_sha": row.plan_sha, "approved_at": _iso(row.approved_at),
                            "approved": row.approved_sha is not None and row.approved_sha == row.plan_sha}
+        out["strategy"]["generation"] = _generation_state(db, client_id, row)
         out["stale"] = _stale(db, row, site, ts, vetoes)
     return out
 

@@ -10,6 +10,7 @@ import importlib.util
 import io
 import pathlib
 import sys
+import uuid
 import zipfile
 from datetime import timedelta
 
@@ -22,6 +23,7 @@ from test_strategy_api import admin_import, client_of, setup_site, sign_boss, t,
 
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
+from echo_api import strategy_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PlatformAuditLog, SiteMetric, SitePlan, now
@@ -689,3 +691,103 @@ def test_skipped_count_in_platform_journal(web, db, gw, monkeypatch):
     assert export(boss, cid).status_code == 200
     d = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "strategy.generation_export"))
     assert d["topics"] == 2 and d["skipped"] == 1
+
+
+def gen_state(web):
+    return web.get("/api/strategy").json()["strategy"]["generation"]
+
+
+def test_client_sees_plan_waiting_then_handed_to_generation(web, db, gw, monkeypatch):
+    """Issue #548: «ждет» до выгрузки архива и «передан» с датой после; журнал платформы клиенту не раскрывается."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}
+    assert files_of(export(boss, cid))
+    g = gen_state(web)
+    row = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "strategy.generation_export")).one()
+    assert g["state"] == "handed" and g["handed_at"].startswith(row.created_at.strftime("%Y-%m-%dT%H:%M"))
+    assert "plan_sha" not in str(web.get("/api/strategy").json()["strategy"]["generation"])
+    # новая версия без согласования: состояния нет
+    web.post("/api/strategy", headers=H)
+    assert gen_state(web) is None
+
+
+def test_unapproved_plan_has_no_generation_state(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = setup_site(web, db)
+    boss = sign_boss(gw, monkeypatch)
+    assert admin_import(boss, cid, topics_body(db, cid, t("кухонный уголок", demand=3000))).status_code == 201
+    assert web.post("/api/strategy", headers=H).json()["strategy"]["generation"] is None
+
+
+def test_generation_state_hidden_after_brief_changed(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert gen_state(web)["state"] == "waiting"
+    web.put("/api/brief", json={"data": {"services": "Только кровати"}}, headers=H)
+    d = web.get("/api/strategy").json()
+    assert "brief_changed" in d["stale"] and d["strategy"]["generation"] is None
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "brief_changed"
+
+
+def test_generation_state_hidden_when_all_topics_vetoed(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    for tp in svc.approved_plan(db, cid)["topics"]:
+        web.post("/api/strategy/topics/reject", json={"key": tp["key"]}, headers=H)
+    db.expire_all()
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "no_topics"
+    assert gen_state(web) is None
+
+
+def test_generation_state_hidden_on_deletion_request(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    db.commit()
+    assert gen_state(web) is None
+
+
+def test_own_client_has_no_generation_state(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert gen_state(web)["state"] == "waiting"
+    monkeypatch.setattr(brief_mod, "PUBLIC_REPO_CLIENTS", frozenset({"shop-ru"}))
+    s = web.get("/api/strategy").json()["strategy"]
+    assert s["approved"] is True and s["generation"] is None
+
+
+def test_foreign_client_export_with_same_plan_sha_is_not_counted(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    sha = web.get("/api/strategy").json()["strategy"]["plan_sha"]
+    other = uuid.uuid4()
+    db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="strategy.generation_export",
+                            object_id=str(other), detail={"plan_sha": sha}))
+    db.commit()
+    assert gen_state(web)["state"] == "waiting"
+
+
+def test_handed_state_follows_the_latest_export_not_an_older_one_with_same_hash(web, db, gw, monkeypatch):
+    """Приемка PR 564 (С2): v1 выгружен, v2 (другой потолок) выгружен, потолок вернули, v3 с хешем v1 не выгружался."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    month = "/api/admin/clients/%s/strategy-month" % cid
+    sha1 = web.get("/api/strategy").json()["strategy"]["plan_sha"]
+    assert files_of(export(boss, cid)) and gen_state(web)["state"] == "handed"
+    boss.put(month, json={"month_articles": 1}, headers=H)
+    s2 = web.post("/api/strategy", headers=H).json()["strategy"]
+    assert s2["plan_sha"] != sha1
+    assert web.post("/api/strategy/approve", json={"version": s2["version"], "plan_sha": s2["plan_sha"]}, headers=H).status_code == 200
+    assert gen_state(web)["state"] == "waiting"
+    assert files_of(export(boss, cid)) and gen_state(web)["state"] == "handed"
+    boss.put(month, json={"month_articles": 5}, headers=H)
+    s3 = web.post("/api/strategy", headers=H).json()["strategy"]
+    assert s3["plan_sha"] == sha1 and s3["version"] == 3
+    assert web.post("/api/strategy/approve", json={"version": 3, "plan_sha": sha1}, headers=H).status_code == 200
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}
+
+
+def test_random_slug_keeps_waiting_but_not_when_all_topics_vetoed(web, db, gw, monkeypatch):
+    """Приемка PR 564 (С3): у клиента с папкой c-xxxxxxxx передача ждет переименования (состояние «ждет»), но не при пустом плане."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None, with_brief=False)
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "slug_random"
+    for tp in svc.approved_plan(db, cid)["topics"]:
+        web.post("/api/strategy/topics/reject", json={"key": tp["key"]}, headers=H)
+    db.expire_all()
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "no_topics"
+    assert gen_state(web) is None

@@ -668,6 +668,7 @@ function demoStrategy(site: string | null): StrategyState {
       plan_sha: `demo-${d.version}`,
       approved: d.approvedVersion === d.version,
       approved_at: d.approvedVersion === d.version ? NOW : null,
+      generation: d.approvedVersion === d.version ? { state: "waiting", handed_at: null } : null,
       result: {
         built_at: NOW,
         site_url: site,
@@ -1089,7 +1090,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     const url = state.site?.url ?? null;
     const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
     if (!blog)
-      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, ownership: { verified: false, verified_at: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
+      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, primary_records: "a_txt", ownership: { verified: false, verified_at: null, method: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
     const seen = blog.checks > 0;
     return {
       configured: true,
@@ -1101,8 +1102,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       description: blog.description,
       metrika_id: blog.metrika_id,
       indexable: blog.indexable,
-      records: { a: { type: "A", name: blog.host, value: "159.194.252.11" }, txt: { type: "TXT", name: `_echo-blog.${blog.host}`, value: "echo-blog-verify=0123456789abcdef0123456789abcdef" } },
-      ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null },
+      records: {
+        cname: { type: "CNAME", name: blog.host, value: "0123456789abcdef0123456789abcdef.b.echo-ai.tech." },
+        a: { type: "A", name: blog.host, value: "159.194.252.11" },
+        txt: { type: "TXT", name: `_echo-blog.${blog.host}`, value: "echo-blog-verify=0123456789abcdef0123456789abcdef" },
+      },
+      primary_records: "cname",
+      ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null, method: blog.verified ? "cname" : null },
       dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
       issues: [],
     };

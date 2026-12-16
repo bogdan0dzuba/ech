@@ -300,7 +300,7 @@ function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnS
     case "ready":
       return { state: "connected", note: v.host ? `Домен ${v.host} подтвержден` : "Домен подтвержден" };
     case "unverified":
-      return { state: "in_progress", note: "Ждем подтверждения домена: добавьте две записи у компании, где управляется ваш домен, и нажмите «Проверить запись»" };
+      return { state: "in_progress", note: "Ждем подтверждения домена: добавьте запись из кабинета у компании, где управляется ваш домен, и нажмите «Проверить запись»" };
     case "blocked":
       return { state: "error", note: "Блог не запускается: нужно исправить записи домена или адрес сайта" };
     case "disabled":

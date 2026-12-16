@@ -129,6 +129,36 @@ describe("Стратегия продвижения", () => {
     expect(api.approveStrategy).toHaveBeenCalledWith(2, "abc");
   });
 
+  it("согласованный план: ждет передачи в подготовку статей, без обещания, что статьи уже пишутся", async () => {
+    const base = state();
+    show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "waiting", handed_at: null } } }) });
+    const note = await screen.findByText(/ждет передачи в подготовку статей/);
+    expect(note.textContent).toMatch(/статьи по нему не пишутся/);
+    expect(note.textContent).not.toMatch(/готовятся статьи/);
+    expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+  });
+
+  it("план передан: дата и что дальше", async () => {
+    const base = state();
+    show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "handed", handed_at: "2026-12-16T09:00:00Z" } } }) });
+    expect((await screen.findByText(/План передан в подготовку статей/)).textContent).toMatch(/согласуете каждую перед выходом/);
+    expect(screen.getByText(/передан в подготовку статей 16\.12\.2026/)).toBeTruthy();
+  });
+
+  it("согласованный план без состояния передачи: только факт согласования, без обещаний", async () => {
+    const base = state();
+    show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: null } }) });
+    const note = await screen.findByText(/согласован 15\.12\.2026/);
+    expect(note.textContent).not.toMatch(/ждет передачи|передан|ничего не нужно/);
+  });
+
+  it("нормализация: «передан» только по явному ответу, иначе ждет", () => {
+    const raw = (g: unknown) => ({ ...state(), strategy: { ...state().strategy!, approved: true, generation: g } });
+    expect(normalizeStrategy(raw({ state: "handed", handed_at: "2026-12-16T09:00:00Z" })).strategy?.generation?.state).toBe("handed");
+    expect(normalizeStrategy(raw({ state: "что-то новое", handed_at: "2026-12-16T09:00:00Z" })).strategy?.generation).toEqual({ state: "waiting", handed_at: null });
+    expect(normalizeStrategy(raw(undefined)).strategy?.generation).toBeNull();
+  });
+
   it("участник только читает", async () => {
     show({}, "member");
     await screen.findByRole("table", { name: "План месяца" });

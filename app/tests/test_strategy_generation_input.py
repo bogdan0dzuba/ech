@@ -779,3 +779,15 @@ def test_handed_state_follows_the_latest_export_not_an_older_one_with_same_hash(
     assert s3["plan_sha"] == sha1 and s3["version"] == 3
     assert web.post("/api/strategy/approve", json={"version": 3, "plan_sha": sha1}, headers=H).status_code == 200
     assert gen_state(web) == {"state": "waiting", "handed_at": None}
+
+
+def test_random_slug_keeps_waiting_but_not_when_all_topics_vetoed(web, db, gw, monkeypatch):
+    """Приемка PR 564 (С3): у клиента с папкой c-xxxxxxxx передача ждет переименования (состояние «ждет»), но не при пустом плане."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None, with_brief=False)
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "slug_random"
+    for tp in svc.approved_plan(db, cid)["topics"]:
+        web.post("/api/strategy/topics/reject", json={"key": tp["key"]}, headers=H)
+    db.expire_all()
+    assert boss.get(url(cid)).json()["blocked"]["code"] == "no_topics"
+    assert gen_state(web) is None

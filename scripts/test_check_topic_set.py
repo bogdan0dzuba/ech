@@ -1,0 +1,138 @@
+"""Проверка набора тем тредом (Issue #516, check_topic_set.py): те же отказы, что у сервера, и замечания правил."""
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_topic_set as cts  # noqa: E402
+
+BRIEF = "# Облачный бриф\n\ndomain: shop.ru\n\n## Услуги\nДиваны и кровати\n".encode()
+SHA = hashlib.sha256(BRIEF).hexdigest()
+PAGES = [("https://shop.ru/divany", "Диваны с доставкой по Москве", "Диваны с доставкой")]
+
+
+def topic(query, asset="таблица размеров по брифу", intent="покупка", **extra):
+    return {"cluster": "Мебель", "query": query, "intent": intent, "asset": asset, "reason": "услуга из брифа", **extra}
+
+
+def body(*topics, source="model", sha=SHA):
+    return json.dumps({"source": source, "generator": "тред", "brief_sha": sha, "topics": list(topics)},
+                      ensure_ascii=False).encode()
+
+
+class Check(unittest.TestCase):
+    def run_check(self, raw, brief=BRIEF, pages=PAGES, manual=False, articles=()):
+        return cts.check(raw, brief, list(pages), manual, list(articles))
+
+    def test_good_set_passes(self):
+        errors, notes, clean = self.run_check(body(topic("кухонный уголок"), topic("шкаф купе на заказ")))
+        self.assertEqual(errors, [])
+        self.assertEqual(notes, [])
+        self.assertEqual(len(clean["topics"]), 2)
+
+    def test_server_validator_refusals_are_errors(self):
+        cases = [
+            (b"{", "JSON"),
+            (body(topic("x", intent="продажа")), "намерение"),
+            (body(topic("кухонный уголок", demand={"count": 1})), "спрос"),
+            (body(), "нет тем"),
+            (b'{"source": "model", "extra": 1}', "формат"),
+            (body(topic("")), "обязательно"),
+            (body(topic("а" * 201)), "длиннее"),
+        ]
+        for raw, word in cases:
+            errors, _, _ = self.run_check(raw)
+            self.assertEqual(len(errors), 1, raw)
+            self.assertIn(word, errors[0][2], raw)
+
+    def test_too_large_body(self):
+        errors, _, _ = self.run_check(b" " * (512 * 1024 + 1))
+        self.assertIn("КБ", errors[0][2])
+
+    def test_brief_sha_must_match_file(self):
+        errors, _, _ = self.run_check(body(topic("кухонный уголок"), sha="f" * 64))
+        self.assertEqual([e[1] for e in errors], ["brief_sha"])
+        errors, _, _ = self.run_check(body(topic("кухонный уголок")), brief=None)
+        self.assertIn("brief-public.md", errors[0][2])
+
+    def test_manual_source_needs_flag(self):
+        raw = body(topic("кухонный уголок"), source="manual")
+        self.assertEqual([e[1] for e in self.run_check(raw)[0]], ["source"])
+        self.assertEqual(self.run_check(raw, manual=True)[0], [])
+
+    def test_pii_in_query_or_asset_is_error(self):
+        for t in (topic("кухонный уголок звоните +7 912 345-67-89"), topic("кухонный уголок", asset="пишите ivan@example.org")):
+            errors, _, _ = self.run_check(body(t))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("персональные", errors[0][2])
+
+    def test_notes_predict_server_rules(self):
+        raw = body(topic("кухонный уголок"), topic("кухонный уголок цена"), topic("диваны с доставкой"),
+                   topic("стул", asset=""), topic("и в на"))
+        errors, notes, _ = self.run_check(raw, pages=PAGES)
+        self.assertEqual(errors, [])
+        by = {(n, f): text for n, f, text in notes}
+        self.assertIn("повторяет тему 1", by[(2, "query")])
+        self.assertIn("https://shop.ru/divany", by[(3, "query")])
+        self.assertIn("актива", by[(4, "asset")])
+        self.assertIn("значимых слов", by[(5, "query")])
+
+    def test_no_pages_is_one_general_note(self):
+        _, notes, _ = self.run_check(body(topic("кухонный уголок")), pages=())
+        self.assertEqual(len(notes), 1)
+        self.assertIsNone(notes[0][0])
+        self.assertIn("нужна проверка", notes[0][2])
+
+    def test_short_asset_and_own_article(self):
+        raw = body(topic("кухонный уголок", asset="схема"), topic("шкаф купе на заказ"))
+        _, notes, _ = self.run_check(raw, articles=[("2026-12/01-shkaf.md", "Шкаф купе на заказ: таблица размеров")])
+        by = {(n, f): text for n, f, text in notes}
+        self.assertIn("короче 10", by[(1, "asset")])
+        self.assertIn("2026-12/01-shkaf.md", by[(2, "query")])
+
+    def test_read_articles_takes_titles_of_month_dirs_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d)
+            (c / "2026-12" / "channels").mkdir(parents=True)
+            (c / "topics").mkdir()
+            (c / "2026-12" / "01-a.md").write_text('---\ntitle: "Шкаф купе: размеры"\ndate: 2026-12-20\n---\nтекст\n', encoding="utf-8")
+            (c / "2026-12" / "02-b.md").write_text("без front matter\n", encoding="utf-8")
+            (c / "2026-12" / "channels" / "01-a.vc.md").write_text("---\ntitle: Вариант\n---\n", encoding="utf-8")
+            (c / "topics" / "x.md").write_text("---\ntitle: Не статья\n---\n", encoding="utf-8")
+            self.assertEqual(cts.read_articles(c), [("2026-12/01-a.md", "Шкаф купе: размеры")])
+            self.assertEqual(cts.read_articles(c / "none"), [])
+
+    def test_read_pages_skips_comments(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "site-pages.tsv"
+            p.write_text("# url\ttitle\th1\nhttps://a.ru/x\tA\tB\n\nhttps://a.ru/y\n", encoding="utf-8")
+            self.assertEqual(cts.read_pages(p), [("https://a.ru/x", "A", "B"), ("https://a.ru/y", "", "")])
+            self.assertEqual(cts.read_pages(Path(d) / "none.tsv"), [])
+
+
+class Cli(unittest.TestCase):
+    def test_exit_codes_and_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            inp = Path(d) / "content" / "shop-ru"
+            inp.mkdir(parents=True)
+            (inp / "brief-public.md").write_bytes(BRIEF)
+            (inp / "site-pages.tsv").write_text("# url\ttitle\th1\n", encoding="utf-8")
+            good, bad = Path(d) / "good.json", Path(d) / "bad.json"
+            good.write_bytes(body(topic("кухонный уголок")))
+            bad.write_bytes(body(topic("кухонный уголок"), sha="0" * 64))
+            cmd = [sys.executable, "-E", "-s", str(HERE / "check_topic_set.py"), "--input", str(inp), "--set"]
+            ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("можно загружать", ok.stdout)
+            no = subprocess.run(cmd + [str(bad)], capture_output=True, text=True)
+            self.assertEqual(no.returncode, 1)
+            self.assertIn("brief_sha", no.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

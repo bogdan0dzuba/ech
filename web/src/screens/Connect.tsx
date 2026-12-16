@@ -16,7 +16,7 @@ import { BlogCard } from "./BlogCard";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
-import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
+import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, yandex } from "../setup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { googleReturnText, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
@@ -468,6 +468,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
   const mv = metrikaVerdict(siteProbe, metrikaRes, siteHost);
   const wv = webmasterVerdict(disc.status === "ready" ? disc.data.webmaster : null, siteHost);
+  // Последняя проверка или сбор не подтвердили права на сайт (Issue #454): кнопка «Проверить права» нужна, даже если в списке сайт отмечен подтвержденным.
+  const rights = me.site?.webmaster_rights;
+  const rightsProblem = rights && rights !== "ok" ? rights : null;
   // Выбирается заранее только единственный подходящий и ничем не занятый (Issue #494); сохранение только по кнопке «Все верно».
   const savedCounter = me.site?.metrika_counter_id ?? null;
   const savedHost = me.site?.webmaster_host_id ?? null;
@@ -668,6 +671,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s3" style={{ fontSize: 18 }}>
               Яндекс Вебмастер
             </h2>
+            {rightsProblem && <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
             {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (
@@ -720,7 +724,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     </button>
                   </div>
                 )}
-                {(wv.kind === "absent" || wv.kind === "unverified") && me.site && (
+                {(wv.kind === "absent" || wv.kind === "unverified" || rightsProblem) && me.site && (
                   <WebmasterVerify
                     onVerified={() => {
                       void refresh();

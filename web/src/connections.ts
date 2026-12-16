@@ -5,7 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, WordPressAccess } from "./api/types";
 import { google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, gscLabel } from "./google";
-import { yandex } from "./setup";
+import { WEBMASTER_RIGHTS, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
@@ -132,6 +132,20 @@ function viaYandex(me: Me, picked: boolean): { state: ConnState; note: string } 
   return { state: "not_connected", note: me.site ? "Нужен доступ к Яндексу: подключите Яндекс ID" : "Нужны доступ к Яндексу и адрес сайта" };
 }
 
+/**
+ * Вебмастер: сайт выбран и Яндекс подключен, но «подключено» только если права на сайт не опровергнуты последней проверкой
+ * и последним сбором (site.webmaster_rights, Issue #454). Отказ читать сайт клиент должен увидеть здесь, а не узнать по пустым числам.
+ * Нет данных о правах (null) ничего не меняет: утверждать «не подтверждено» без ответа сервера нельзя.
+ */
+export function webmasterState(me: Me, base: { state: ConnState; note: string }): { state: ConnState; note: string } {
+  const rights = me.site?.webmaster_rights;
+  if (base.state !== "connected" || !rights || rights === "ok") return base;
+  const note = WEBMASTER_RIGHTS[rights].note;
+  if (rights === "checking") return { state: "in_progress", note };
+  if (rights === "unavailable") return { state: "no_data", note };
+  return { state: "action_required", note };
+}
+
 /** Клиент отложил сервис: так показываем только то, что еще не подключено (подключенное и проблемное не прячем). */
 function withSkip(id: ServiceId, v: { state: ConnState; note: string }, skipped: ReadonlySet<ServiceId>) {
   if (skipped.has(id) && (v.state === "not_connected" || v.state === "no_data" || v.state === "in_progress")) {
@@ -167,7 +181,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     canDisconnect: Boolean(site?.metrika_counter_id),
   });
 
-  const webmaster = viaYandex(me, Boolean(site?.webmaster_host_id));
+  const webmaster = webmasterState(me, viaYandex(me, Boolean(site?.webmaster_host_id)));
   const wk = withSkip("webmaster", { state: webmaster.state, note: webmaster.note || webmasterHostName(site?.webmaster_host_id) || "Сайт выбран" }, skipped);
   out.push({
     id: "webmaster",

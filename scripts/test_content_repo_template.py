@@ -582,7 +582,25 @@ class GenBranchTemplate(unittest.TestCase):
         on = self.code.split("\non:\n")[1].split("\npermissions:")[0]
         self.assertRegex(on, r"(?m)^  pull_request:\s*$")
         self.assertNotIn("paths", on)
-        self.assertNotIn("branches", on)
+        self.assertNotIn("branches", on.split("\n  push:")[0])  # ветки только у push (main)
+
+    def test_push_to_main_is_a_signal_with_range_border(self):
+        """Issue #618: прямой пуш и слияние мимо проверки в main получают проверку (сигнал владельцу; сервер защищает доставка ech)."""
+        on = self.code.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertRegex(on, r"(?m)^  push:\n    branches: \[main\]\s*$")
+        self.assertNotIn("paths", on)
+        base = self.code.split("      - name: Основа сравнения")[1].split("\n      - name:")[0]
+        self.assertIn("BEFORE: ${{ github.event.before }}", base)
+        self.assertNotIn("${{", base.split("run: |")[1])               # значения событий только через env
+        self.assertIn("0000000000000000000000000000000000000000", base)  # новая ветка: все дерево, а не ошибка
+        rng = self.code.split("      - name: Диапазон main")[1].split("\n      - name:")[0]
+        self.assertIn("github.event_name == 'push'", rng)
+        self.assertIn('python3 -I ech/scripts/check_content_range.py --repo . --base "$BASE"', rng)
+        self.assertIn("[ -f ech/scripts/check_content_range.py ] ||", rng)
+        self.assertNotIn("--counts-only", rng)                          # журнал закрытый: здесь нужны подробности
+        self.assertIn('--base "$BASE"', self.code.split("check_articles.py")[1])
+        self.assertLess(self.code.index("Основа сравнения"), self.code.index("Диапазон main"))
+        self.assertLess(self.code.index("path: ech"), self.code.index("Диапазон main"))
 
     def test_step_after_python_setup_after_ech_checkout_before_checker(self):
         self.assertLess(self.code.index("path: ech"), self.code.index("Граница клиента"))

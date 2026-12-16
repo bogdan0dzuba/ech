@@ -554,7 +554,11 @@ def test_not_verified_by_yandex_is_skipped_and_state_is_not_written(web, db, gw,
     assert api.names() == ["host_verified"] and site.calls == []  # ни чисел, ни чтения карты
     row = site_row(db, cid)
     assert row.wm_state == old and row.wm_checked_at is None  # «нет данных» не становится ни «подтвержден», ни датой
-    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 0
+    # отказ запомнен кодом сбоя в трех источниках (по нему кабинет не покажет «подключено»), чисел нет
+    for source in ("indexing", "search", "diagnostics"):
+        m = metric(db, cid, source)
+        assert (m.status, m.error, m.data, m.subject) == ("error", "forbidden", None, "https:example.ru:443")
+    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 3
 
 
 def test_answer_without_the_flag_is_no_data(web, db, gw):
@@ -568,13 +572,39 @@ def test_answer_without_the_flag_is_no_data(web, db, gw):
 
 def test_rights_read_failure_skips_client_without_failing_the_run(web, db, gw):
     cid, _ = setup_client(web, db, gw, wm_state=None)
-    for code in ("unavailable", "host_not_found", "forbidden", "bad_response"):
+    for code, saved in (("unavailable", "yandex_unavailable"), ("host_not_found", "not_found"),
+                        ("forbidden", "forbidden"), ("bad_response", "bad_response")):
         api = FakeWm()
         api.fail["host_verified"] = ApiError(code)
         counts = collect(gw, api)
         assert counts["rights_" + code] == 1 and api.names() == ["host_verified"] and not wc.failed(counts)
         assert site_row(db, cid).wm_state is None
-    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 0
+        # отказ запомнен кодом сбоя в трех источниках, чисел нет (кабинет по коду скажет клиенту, что делать)
+        for source in ("indexing", "search", "diagnostics"):
+            m = metric(db, cid, source)
+            assert (m.status, m.error, m.data) == ("error", saved, None), (code, source)
+    assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 3
+
+
+def test_rights_refusal_keeps_earlier_numbers_and_sends_client_to_the_back_of_the_queue(web, db, gw):
+    """Прежние числа и их дата остаются (решение 78); попытка пишется, поэтому такой клиент уходит в конец отбора."""
+    cid, _ = setup_client(web, db, gw, wm_state="VERIFICATION_FAILED")
+    db.execute(text("UPDATE site SET wm_checked_at = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    api = FakeWm()
+    assert collect(gw, api, clock=lambda: now() - timedelta(hours=2))["rights_verified"] == 1
+    db.expire_all()
+    before = metric(db, cid, "indexing")
+    assert before.status == "ok"
+    kept, fetched, attempted = dict(before.data), before.fetched_at, before.attempted_at
+    db.execute(text("UPDATE site SET wm_state = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("forbidden")
+    collect(gw, api, force=True)
+    after = metric(db, cid, "indexing")
+    assert (after.status, after.error, after.data, after.fetched_at) == ("error", "forbidden", kept, fetched)
+    assert after.attempted_at > attempted
 
 
 def test_rights_read_rate_limit_waits_and_rejected_token_stops(web, db, gw):
@@ -653,7 +683,9 @@ def test_rights_are_read_only_for_own_client_with_own_token(web, db, gw):
     assert reads == {("TOKEN-AAAA", HOST), ("TOKEN-BBBB", "https:shop.ru:443")}
     assert {c[1] for c in api.calls if c[0] == "summary"} == {"TOKEN-AAAA"}  # числа только у подтвержденного
     assert site_row(db, cid_a).wm_state == "VERIFIED" and site_row(db, cid_b).wm_state is None
-    assert metric(db, cid_b, "search") is None
+    other = metric(db, cid_b, "search")  # у второго клиента числа не собраны, отказ запомнен только у него
+    assert (other.status, other.error, other.data) == ("error", "forbidden", None)
+    assert metric(db, cid_a, "search").status == "ok"
 
 
 def test_skips_revoked_and_needs_action_connection(web, db, gw):
@@ -1375,3 +1407,30 @@ def test_history_days_before_the_window_are_ignored_and_all_zero_history_has_no_
     assert counts["history_in_search_no_real_days"] == 1 and counts["history_indexing_no_real_days"] == 1
     assert metric(db, cid, "indexing").period_to is None
     assert health_of(web)["indexing"]["status"] == "ok"  # по дате сбора, как раньше: даты у нас нет, выдумывать нельзя
+
+
+def test_previous_real_date_survives_error_row_and_failed_histories(web, db, gw):
+    """Цепочка: застывшая история, сбой сводки (строка error), затем сбой обеих историй: дата и «устарело» остаются."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_ago = {"in_search": 40, "indexing": 40}
+    collect(gw, api)
+    api.fail["summary"] = ApiError("unavailable")
+    collect(gw, api, force=True)
+    assert metric(db, cid, "indexing").status == "error" and metric(db, cid, "indexing").period_to == midnight_ago(40)
+    api.fail.pop("summary")
+    api.fail["history_in_search"] = ApiError("unavailable")
+    api.fail["history_indexing"] = ApiError("unavailable")
+    collect(gw, api, force=True)
+    row = metric(db, cid, "indexing")
+    assert row.status == "ok" and row.period_to == midnight_ago(40)  # дата не потеряна, свежим источник не стал
+    assert health_of(web)["indexing"]["status"] == "stale"
+
+
+def test_history_token_rejected_stops_the_client(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["history_indexing"] = ApiError("token_rejected")
+    counts = collect(gw, api)
+    assert counts["stopped_token_rejected"] == 1
+    assert "history" not in api.names() and "diagnostics" not in api.names()

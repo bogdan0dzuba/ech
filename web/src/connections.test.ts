@@ -47,6 +47,36 @@ describe("состояния сервисов на экране «Подключ
     expect(v.metrika.canDisconnect).toBe(false);
   });
 
+  it.each([
+    ["needs_confirm", "action_required", /Нужно подтвердить права на сайт в Вебмастере/],
+    ["host_missing", "action_required", /нет в Вебмастере/],
+    ["checking", "in_progress", /проверяет права/],
+    ["unavailable", "no_data", /не ответил/],
+  ] as const)("права на сайт %s: Вебмастер не «Подключено» (Issue #454)", (rights, state, note) => {
+    const v = by(me({ connections: [ya()], site: site({ webmaster_host_id: "https:lida-ai.ru:443", webmaster_rights: rights }) }));
+    expect(v.webmaster.state).toBe(state);
+    expect(v.webmaster.note).toMatch(note);
+    expect(v.webmaster.canDisconnect).toBe(true); // выбранный сайт по-прежнему можно отключить
+  });
+
+  it("права подтверждены или нет данных о правах: Вебмастер подключен как раньше", () => {
+    for (const rights of ["ok", null, undefined] as const) {
+      const v = by(me({ connections: [ya()], site: site({ webmaster_host_id: "https:lida-ai.ru:443", webmaster_rights: rights }) }));
+      expect(v.webmaster.state).toBe("connected");
+      expect(v.webmaster.note).toBe("lida-ai.ru");
+    }
+  });
+
+  it("проблема с доступом к Яндексу главнее прав на сайт; без выбранного сайта права не показываются", () => {
+    expect(by(me({ connections: [ya("revoked")], site: site({ webmaster_host_id: "h", webmaster_rights: "needs_confirm" }) })).webmaster.note).toMatch(/подключите Яндекс заново/);
+    expect(by(me({ connections: [ya()], site: site({ webmaster_rights: "needs_confirm" }) })).webmaster.state).toBe("in_progress"); // сайт не выбран
+  });
+
+  it("отложенный Вебмастер с проблемой прав не прячется под «Пропущено»", () => {
+    const m = me({ connections: [ya()], site: site({ webmaster_host_id: "h", webmaster_rights: "needs_confirm" }) });
+    expect(by(m, new Set<ServiceId>(["webmaster"])).webmaster.state).toBe("action_required");
+  });
+
   it("Метрика подключена без Вебмастера: Вебмастер в процессе, Метрика подключена", () => {
     const v = by(me({ connections: [ya()], site: site({ metrika_counter_id: "123" }) }));
     expect(v.metrika.state).toBe("connected");

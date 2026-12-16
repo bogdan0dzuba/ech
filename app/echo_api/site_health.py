@@ -16,9 +16,9 @@
 import logging
 import math
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -26,7 +26,7 @@ from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import site_check
 from echo_api import webmaster as wm
-from echo_api.models import Site, SiteMetric, WmSync, now
+from echo_api.models import Site, SiteMetric, SiteMetricHistory, WmSync, now
 
 log = logging.getLogger("echo_api.site_health")
 
@@ -239,6 +239,57 @@ def _not_newer(moment: datetime):
     return func.greatest(SiteMetric.attempted_at, SiteMetric.fetched_at) <= moment
 
 
+# История по дням (Issue #602, решение 136 предв.): строка site_metric_history на клиента, источник, объект и день.
+MSK = timezone(timedelta(hours=3))  # день ряда по Москве, как окно Метрики (metrika_collect.MSK)
+# срок хранения истории: «с начала сотрудничества» (решение владельца 16.12) и догрузка прошлых данных (Search Console
+# до 16 месяцев) плюс срок услуги; около 7 строк в сутки на клиента
+HISTORY_DAYS = 1100
+
+
+def history_day(period_to: datetime | None, fetched_at: datetime) -> date:
+    """День точки ряда: последний день окна чисел (у источников с периодом), иначе день получения чисел; по Москве.
+    Края окон сборщиков (полночь UTC у Вебмастера и Google, 23:59:59 по Москве у Метрики) дают свою календарную дату."""
+    return (period_to or fetched_at).astimezone(MSK).date()
+
+
+def history_grain(source: str) -> str:
+    """Что за точку дает сбор источника: сумму за окно сборщика (источники с периодом) или состояние на день."""
+    return "window" if SOURCES[source].get("period") else "snapshot"
+
+
+def _remember(db: Session, values: dict) -> None:
+    """Добавить точку истории (вызывается из record после того, как запись site_metric легла, в той же транзакции).
+    Два сбора за один день: остается более поздний по fetched_at. Тут же очистка строк этого клиента и источника
+    старше HISTORY_DAYS (по индексу уникальности, не больше сотен строк). Сбой здесь не отменяет запись нынешних
+    чисел: вызывающий откатывает только точку сохранения истории."""
+    # у источника без периода (indexing) period_to это дата последнего реального наблюдения (Issue #607), а не день
+    # точки: точка снимка датируется днем получения, иначе застывшая история затирала бы одну давнюю точку
+    day = history_day(values["period_to"] if SOURCES[values["source"]].get("period") else None, values["fetched_at"])
+    row = {k: values[k] for k in ("client_id", "source", "subject", "data", "period_from", "period_to", "fetched_at")}
+    row.update(day=day, grain=history_grain(values["source"]), origin="observed")
+    db.execute(insert(SiteMetricHistory).values(**row).on_conflict_do_update(
+        constraint="uq_site_metric_history_day",
+        set_={k: row[k] for k in ("data", "period_from", "period_to", "fetched_at", "origin")},
+        # наблюденное заменяет догруженное за тот же день всегда, наблюденное наблюденное только более поздним сбором
+        where=(SiteMetricHistory.origin == "backfilled") | (SiteMetricHistory.fetched_at <= row["fetched_at"])))
+    cutoff = now().astimezone(MSK).date() - timedelta(days=HISTORY_DAYS)
+    db.execute(delete(SiteMetricHistory).where(SiteMetricHistory.client_id == values["client_id"],
+                                               SiteMetricHistory.source == values["source"],
+                                               SiteMetricHistory.day < cutoff))
+
+
+def _remember_safely(db: Session, values: dict) -> None:
+    """История не должна мешать нынешним числам: ошибка записи точки откатывает только ее (вложенная точка
+    сохранения), в журнал идут имя источника и класс ошибки, без значений (решение 110)."""
+    inner = db.begin_nested()
+    try:
+        _remember(db, values)
+        inner.commit()
+    except Exception:  # noqa: BLE001 - точка истории не должна ронять запись чисел сборщика
+        inner.rollback()
+        log.warning("история чисел: точка %s не записана (%s)", values["source"], type(sys.exc_info()[1]).__name__)
+
+
 def _finish(db: Session, savepoint, written: bool) -> bool:
     """Записано: фиксируем сессию. Отброшено: возврат к точке сохранения, чтобы не держать блокировку строки
     (INSERT ... ON CONFLICT блокирует строку, даже если условие обновления ложно); остальное в сессии не трогаем."""
@@ -254,6 +305,8 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
            period_to: datetime | None = None, fetched_at: datetime | None = None,
            attempted_at: datetime | None = None) -> bool:
     """Записать свежие числа источника (заменяет прежние целиком). Вызывает сборщик, не клиент.
+    Легшая запись добавляет и точку истории по дням (site_metric_history, Issue #602): одна точка записи для всех
+    сборщиков, сами сборщики про историю не знают.
 
     subject: объект измерения (см. subject_of), приводится к общему виду. Время только с поясом (datetime).
     fetched_at: когда получены числа; attempted_at: когда начался прогон (по умолчанию fetched_at, не позже него).
@@ -295,6 +348,8 @@ def record(db: Session, client_id, source: str, subject: str, data: dict, period
         set_={k: v for k, v in values.items() if k not in ("client_id", "source")},
         where=_not_newer(started)).returning(SiteMetric.client_id))
     written = result.first() is not None  # строка вернулась: запись легла (не отброшена как более старая)
+    if written:
+        _remember_safely(db, values)  # история по дням (Issue #602): в той же транзакции, сбой ее не отменяет запись
     return _finish(db, savepoint, written)
 
 
@@ -437,7 +492,7 @@ def _connection_source(conn) -> dict:
                    items=item)
 
 
-def _webmaster_source(site: Site | None, conn) -> dict:
+def _webmaster_source(site: Site | None, conn, rights: str | None = None) -> dict:
     title, origin = "Права на сайт в Вебмастере", "Яндекс Вебмастер"
     if site is None:
         return _source("webmaster", title, origin, "no_data", reason="site_missing")
@@ -449,6 +504,14 @@ def _webmaster_source(site: Site | None, conn) -> dict:
     state = v["state"]
     if v["host_mismatch"]:
         return _source("webmaster", title, origin, "action_required", reason="host_mismatch")
+    # последний сбор не смог читать сайт: «подтвержден» не утверждаем; своя причина проверки (not_started, failed)
+    # точнее общего отказа, а «сайта нет в Вебмастере» точнее любой
+    if rights == "host_missing" or (rights == "needs_confirm" and state not in ("not_started", "failed")):
+        return _source("webmaster", title, origin, "action_required",
+                       reason="verification_needed" if rights == "needs_confirm" else "host_not_found",
+                       observed_at=v["checked_at"])
+    if rights == "unavailable" and state != "yandex_error":
+        return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=v["checked_at"])
     if state is None:
         return _source("webmaster", title, origin, "no_data", reason="not_checked_yet")
     observed = v["checked_at"]
@@ -466,6 +529,45 @@ def _webmaster_source(site: Site | None, conn) -> dict:
     if state == "checking":
         return _source("webmaster", title, origin, "pending", reason="verification_running", observed_at=observed)
     return _source("webmaster", title, origin, "error", reason="yandex_error", observed_at=observed)
+
+
+# Права на сайт в Вебмастере по последнему сбору (Issue #454, решение 132). Прогон клиента сначала читает права; отказ
+# (403, сайта нет в Вебмастере, Яндекс не ответил) сборщик пишет в строки трех источников Вебмастера кодом сбоя. Отсюда
+# кабинет берет честное состояние строки «Яндекс Вебмастер»: «Подключено» при отказе читать сайт было бы ложью.
+WM_SOURCES = ("indexing", "search", "diagnostics")
+# код сбоя сбора -> состояние прав в кабинете; порядок = что важнее показать, если у источников разные сбои
+RIGHTS_FAILURES = {"forbidden": "needs_confirm", "not_found": "host_missing", "yandex_unavailable": "unavailable"}
+# состояние, которое клиент или Яндекс выставил при проверке (wm.view) -> состояние прав в кабинете
+RIGHTS_BY_STATE = {"verified": "ok", "not_started": "needs_confirm", "failed": "needs_confirm", "checking": "checking",
+                   "yandex_error": "unavailable"}
+
+
+def webmaster_rights(db: Session, site: Site | None) -> str | None:
+    """Состояние прав на выбранный сайт Вебмастера для кабинета: ok, needs_confirm (права не подтверждены или Яндекс
+    не дал читать сайт), host_missing (сайта нет в Вебмастере), checking (Яндекс проверяет), unavailable (Яндекс не
+    ответил). None: нет данных (сайт Вебмастера не выбран, чужой сайт или проверки еще не было), ничего не утверждаем.
+    Свежее побеждает: отказ последнего сбора важнее прежнего «подтвержден», а нажатая позже проверка в кабинете
+    важнее прежнего отказа (она записывает wm_checked_at)."""
+    if site is None or not site.webmaster_host_id:
+        return None
+    view = wm.view(site)
+    if view["host_mismatch"]:
+        return None
+    subject = norm_subject(site.webmaster_host_id)
+    rows = db.scalars(select(SiteMetric).where(
+        SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
+        SiteMetric.subject == subject)).all()
+    checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
+    # «Яндекс не ответил» значит отказ проверки прав. У сайта с подтвержденными правами проверки в сборе нет
+    # (rights() возвращает True до вызова Яндекса), поэтому там это сбой обычного чтения чисел: на права не влияет.
+    verified = site.wm_state == "VERIFIED"
+    seen = {r.error for r in rows
+            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)
+            and not (verified and r.error == "yandex_unavailable")}
+    for code, state in RIGHTS_FAILURES.items():
+        if code in seen:
+            return state
+    return RIGHTS_BY_STATE.get(view["state"])
 
 
 # что значит неудачное чтение карты на сайте клиента: (статус источника, причина)
@@ -575,24 +677,36 @@ def _google_no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, commo
                    note="Последняя проверка Google (%s) строк не вернула: показаны прежние числа с их датой." % checked)
 
 
-def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
+def gate(key: str, site: Site | None, conn, gconn=None) -> dict | None:
+    """Ответ источника, если его числа показывать нельзя (нет сайта, нет подключения или права, не выбран объект);
+    None = можно читать числа. Одно правило для «Здоровья сайта» и для истории по дням (metric_history)."""
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
     if site is None:
         return _source(key, title, origin, "no_data", reason="site_missing")
     needs = spec["needs"]
-    yandex = needs in ("webmaster", "metrika")
-    google = needs in GOOGLE_NEEDS
-    if google:
+    if needs in GOOGLE_NEEDS:
         closed = _google_gate(key, spec, site, gconn)
         if closed is not None:
             return closed
-    if yandex and (conn is None or conn.status == "revoked"):
+    if needs in ("webmaster", "metrika") and (conn is None or conn.status == "revoked"):
         return _source(key, title, origin, "not_connected")
     if needs == "webmaster" and not site.webmaster_host_id:
         return _source(key, title, origin, "no_data", reason="host_not_selected")
     if needs == "metrika" and not site.metrika_counter_id:
         return _source(key, title, origin, "no_data", reason="counter_not_selected")
+    return None
+
+
+def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
+    spec = SOURCES[key]
+    title, origin = spec["title"], spec["origin"]
+    closed = gate(key, site, conn, gconn)
+    if closed is not None:
+        return closed
+    needs = spec["needs"]
+    yandex = needs in ("webmaster", "metrika")
+    google = needs in GOOGLE_NEEDS
     row = db.get(SiteMetric, (client_id, key))
     if row is None:
         return _source(key, title, origin, "no_data", reason="not_collected_yet")
@@ -671,7 +785,7 @@ def build(db: Session, client_id) -> dict:
     makers = [
         ("probe", lambda: _probe_source(site, db, client_id)),
         ("connection", lambda: _connection_source(conn)),
-        ("webmaster", lambda: _webmaster_source(site, conn)),
+        ("webmaster", lambda: _webmaster_source(site, conn, webmaster_rights(db, site))),
         ("sitemap", lambda: _sitemap_source(db, client_id, site, conn)),
         *[(k, lambda k=k: stored(k)) for k in SOURCES],
     ]

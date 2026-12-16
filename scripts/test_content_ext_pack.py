@@ -374,5 +374,123 @@ class CleanupStep(unittest.TestCase):
         self.assertEqual(left, [])
 
 
+class RulesStep(unittest.TestCase):
+    """Шаг «Правила статей и граница клиента» (Issue #618) выполняется как есть, на настоящем git: закрытый репозиторий
+    подменяет локальный каталог через url.insteadOf, зависимости и правила берутся из этого checkout."""
+
+    BRIEF = "# Облачный бриф acme\nchannels: site\ndomain: acme.example\n"
+    GOOD = ("---\ntitle: x\ndate: 2026-12-30\nstatus: draft\n---\nтекст\n")  # нет полей карточки: блокирующие нарушения
+
+    @staticmethod
+    def script():
+        text = WORKFLOW.read_text(encoding="utf-8")
+        block = text.split("      - name: Правила статей и граница клиента")[1].split("\n      - name:")[0]
+        body = block.split("        run: |\n")[1]
+        return "\n".join(l[10:] if l.startswith(" " * 10) else l for l in body.splitlines()) + "\n"
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.src), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, msg="c"):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.src = Path(self.tmp.name) / "content-repo"
+        self.src.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        write(self.src, "content/acme/brief-public.md", self.BRIEF)
+        write(self.src, "content/acme/2026-12/01-old.md", self.GOOD)   # давний дефект: был до прошлого импорта
+        self.last = self.commit("base")
+
+    def run_step(self, tip, last, reimport="false"):
+        temp = Path(self.tmp.name) / "runner"
+        temp.mkdir(exist_ok=True)
+        summary = Path(self.tmp.name) / "summary.md"
+        env = {**os.environ, "TIP": tip, "LAST": last, "REIMPORT": reimport, "CONTENT_REPO": "test/content-repo",
+               "RUNNER_TEMP": str(temp), "GITHUB_STEP_SUMMARY": str(summary),
+               "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],  # python3 тот же, что у тестов (snowballstemmer)
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.src}.insteadOf",
+               "GIT_CONFIG_VALUE_0": "git@github.com:test/content-repo.git"}
+        r = subprocess.run(["bash", "-c", self.script()], cwd=REPO, env=env, capture_output=True, text=True)
+        return r, (summary.read_text(encoding="utf-8") if summary.exists() else "")
+
+    def test_old_defect_before_last_is_not_rechecked_new_clean_commit_passes(self):
+        write(self.src, "README.md", "x\n")
+        tip = self.commit()
+        r, summary = self.run_step(tip, self.last)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("от прошлого импортированного коммита", r.stdout)
+        self.assertIn("блокирующих 0", r.stdout)
+        self.assertIn("нарушений 0", summary)
+
+    def test_new_article_without_card_blocks_delivery_with_counters_only(self):
+        write(self.src, "content/acme/2026-12/02-new-secret-name.md", self.GOOD)
+        tip = self.commit()
+        r, summary = self.run_step(tip, self.last)
+        out = r.stdout + r.stderr + summary
+        self.assertEqual(r.returncode, 1, out)
+        self.assertRegex(r.stdout, r"блокирующих [1-9]\d*")
+        self.assertIn("не доставлен", r.stdout)
+        for secret in ("new-secret-name", "acme", "02-new", "card-field"):  # журнал публичный: ни имен, ни текста замечаний
+            self.assertNotIn(secret, out)
+
+    def test_client_border_violation_blocks_even_if_articles_pass(self):
+        os.symlink("../../x", self.src / "content/acme/2026-12/02-link.md")
+        tip = self.commit()
+        r, _ = self.run_step(tip, self.last)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("нарушений 1", r.stdout)
+        self.assertNotIn("02-link", r.stdout + r.stderr)
+
+    def test_reimport_and_unknown_last_check_whole_tree(self):
+        write(self.src, "README.md", "x\n")
+        tip = self.commit()
+        r, _ = self.run_step(tip, self.last, reimport="true")     # после восстановления базы: все дерево, давний дефект виден
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("все дерево", r.stdout)
+        r, _ = self.run_step(tip, "f" * 40)                       # прошлый коммит не предок (история переписана)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("все дерево", r.stdout)
+        r, _ = self.run_step(tip, "")                             # первого импорта еще не было
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_same_commit_as_last_has_nothing_to_check(self):
+        r, _ = self.run_step(self.last, self.last)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_checker_crash_is_closed_not_green(self):
+        write(self.src, "README.md", "x\n")
+        tip = self.commit()
+        env_bad = self.script().replace("scripts/check_articles.py", "scripts/no_such_checker.py")
+        temp = Path(self.tmp.name) / "runner2"
+        temp.mkdir()
+        env = {**os.environ, "TIP": tip, "LAST": self.last, "REIMPORT": "false", "CONTENT_REPO": "test/content-repo",
+               "RUNNER_TEMP": str(temp), "GITHUB_STEP_SUMMARY": str(Path(self.tmp.name) / "s.md"),
+               "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.src}.insteadOf",
+               "GIT_CONFIG_VALUE_0": "git@github.com:test/content-repo.git"}
+        r = subprocess.run(["bash", "-c", env_bad], cwd=REPO, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("не завершилась", r.stdout)
+
+    def test_step_is_before_pack_and_pack_needs_success(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertLess(text.index("id: mark"), text.index("id: rules"))
+        self.assertLess(text.index("id: rules"), text.index("id: pack"))
+        self.assertLess(text.index("python -m pip install --require-hashes -r scripts/requirements-articles.txt"), text.index("id: rules"))
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("continue-on-error", code)   # красный шаг останавливает упаковку, загрузку и импорт
+        pack = code.split("id: pack")[1].split("- name:")[0]
+        self.assertIn("steps.mark.outputs.run == '1'", pack)
+        self.assertNotIn("always()", code)
+        self.assertIn('echo "last=$last" >> "$GITHUB_OUTPUT"', code)
+
+
 if __name__ == "__main__":
     unittest.main()

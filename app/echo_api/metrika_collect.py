@@ -258,7 +258,7 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
     timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или
     sources_<код> (итоги записаны, разрез не собран по иной причине: подробность из traffic_sources.DETAILS или
-    код сбоя, например sources_totals_mismatch; Issue #759, подробность и в `echo-ctl numbers`).
+    код сбоя, например sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`).
     service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "service_hold"

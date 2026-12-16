@@ -15,8 +15,10 @@
 Хранение (site_traffic_day): только агрегаты по дням (день, группа, система ИИ, визиты, заявки), без адресов страниц и
 данных посетителей. Каждый сбор переписывает последние REFRESH_DAYS дней (поздние данные Метрики), первый сбор, смена
 счетчика или набора целей-заявок переписывает BACKFILL_DAYS дней из истории Метрики: так сразу есть окна 28 и 90 дней
-и прежние окна целиком для сравнения. Отчет принимается только полным: без выборки, сумма строк равна итогу отчета,
-не больше MAX_PAGES страниц; иначе дни не трогаются, а сбор записывается сбоем (прежние числа остаются).
+и прежние окна целиком для сравнения. Отчет принимается только полным: без выборки, сумма строк основы (день и
+источник визита) равна итогу отчета, строки со ссылающейся страницей не превышают основу (визиты без нее это остаток
+основы), не больше MAX_PAGES страниц на отчет; иначе дни не трогаются, а сбор записывается сбоем (прежние числа
+остаются).
 
 Чтение (`report`): окно 28 или 90 дней, заканчивающееся последним собранным днем, и прежнее окно той же длины целиком
 (окна не пересекаются). День без итоговой строки = окно неполное: числа окна null с причиной, ни нуля, ни частичной
@@ -53,12 +55,13 @@ WINDOWS = (28, 90)  # окна вкладки; «с начала работы» 
 # ссылающаяся страница ПЕРВАЯ: include_undefined действует только на первую группировку, а пустой бывает именно она
 # (прямой заход без ссылающейся страницы); дата и источник визита у визита определены всегда (Issue #759)
 DIMENSIONS = ["ym:s:referer", "ym:s:date", "ym:s:lastTrafficSource"]
+BASE_DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource"]  # основа: обе группировки у визита определены всегда
 # Подробность сбоя сбора (Issue #759): закрытый список кодов без значений, адресов и текстов (решение 110). Пишется
-# в site_traffic_state.error после основного кода через двоеточие («bad_response:totals_mismatch»), вкладка и API видят
+# в site_traffic_state.error после основного кода через двоеточие («bad_response:totals_less»), вкладка и API видят
 # только основной код (`unpack`), `echo-ctl numbers` и счетчики token-health-run показывают подробность. Кодов нет в
 # ERROR_CODES, поэтому основной код и подробность не путаются.
 SOURCE_DETAILS = ("fraction", "too_many_rows", "sampled", "no_totals", "bad_day", "day_out_of_range", "no_visits",
-                  "negative", "totals_mismatch")  # SourceError: отчет Метрики нельзя принять
+                  "negative", "totals_less", "totals_more", "referer_exceeds")  # SourceError: отчет нельзя принять
 # ответ Метрики: 400, иная ошибка 4xx, форма ответа; без цифр: ключи счетчика token-health-run только из a-z и _
 API_DETAILS = ("http_bad_request", "http_other", "shape")
 OUR_DETAILS = ("bad_metric", "bad_dimension", "bad_page", "bad_period", "bad_filter", "bad_counter")  # наш запрос
@@ -218,31 +221,31 @@ def _int(value) -> int:
     return value
 
 
-def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), budget=None) -> dict:
-    """Дни first..last по группам. Возвращает {"days": {день: {(группа, система): [визиты, заявки]}}, "leads": есть ли
-    заявки, "unknown_sources", "unknown_engines"}. lead_ids: цели-заявки, по которым сборщик уже посчитал итог (все
-    есть в счетчике); пусто = заявок нет. Сбой Яндекса поднимается как ApiError, неполный отчет как SourceError."""
-    check = budget.check if budget is not None else (lambda: None)
-    ids = lead_goals.normalize(list(lead_ids)) or []
-    metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
-    days = {first + timedelta(days=i): defaultdict(lambda: [0, 0]) for i in range((last - first).days + 1)}
-    sums, totals, unknown = [0] * len(metrics), [], {"unknown_source": 0, "unknown_engine": 0, "ai_ad": 0}
+def _read(api, token: str, counter: int, dims: list, metrics: list, first: date, last: date, days: dict,
+          check) -> tuple[list, list | None]:
+    """Все страницы одного отчета с группировками dims (referer, date, source по DIMENSIONS или date, source по
+    BASE_DIMENSIONS). Возвращает (строки (день, источник, ссылающаяся страница или None, значения), итог отчета).
+    Выборка, непонятный день и число отклоняются как SourceError; сверка суммы строк с итогом на вызывающем."""
+    rows, totals = [], None
     offset, page = 1, 0
     while True:
         page += 1
         if page > MAX_PAGES:
             raise SourceError("too_many_rows")
         check()
-        got = api.metrika_table(token, counter, DIMENSIONS, metrics, first, last, filters=METRIKA_NO_ROBOTS,
+        got = api.metrika_table(token, counter, dims, metrics, first, last, filters=METRIKA_NO_ROBOTS,
                                 offset=offset, limit=METRIKA_TABLE_LIMIT)
         if got["sampled"]:
             raise SourceError("sampled")  # числа по выборке не выдаем за точные
         if page == 1:
             totals = got["totals"]
-            if totals is None or totals[0] is None:
-                raise SourceError("no_totals")  # без итога отчета потерю строк не проверить
         for r in got["rows"]:
-            referer, when, source = r["dims"]  # порядок как в DIMENSIONS
+            if dims == DIMENSIONS:
+                referer, when, source = r["dims"]  # порядок как в DIMENSIONS
+                ref = referer["name"] or referer["id"]
+            else:
+                when, source = r["dims"]
+                ref = None
             text = when["name"] or when["id"] or ""
             if not _DAY.fullmatch(text):
                 raise SourceError("bad_day")
@@ -254,19 +257,56 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
             values = [_int(v) for v in r["values"]]
             if any(v < 0 for v in values):
                 raise SourceError("negative")
-            for i, v in enumerate(values):
-                sums[i] += v
-            bucket, system, flag = classify(source["id"], referer["name"] or referer["id"])
-            if flag:
-                unknown[flag] += 1
-            cell = days[day][(bucket, system)]
-            cell[0] += values[0]
-            cell[1] += sum(values[1:])
+            rows.append((day, source["id"], ref, values))
         offset += len(got["rows"])
         if not got["rows"] or offset > got["total_rows"]:
             break
-    if [_int(v) for v in totals] != sums:
-        raise SourceError("totals_mismatch")  # строки потерялись (группировка без значения и т. п.): отчет неполный
+    return rows, totals
+
+
+def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), budget=None) -> dict:
+    """Дни first..last по группам. Возвращает {"days": {день: {(группа, система): [визиты, заявки]}}, "leads": есть ли
+    заявки, "unknown_sources", "unknown_engines"}. lead_ids: цели-заявки, по которым сборщик уже посчитал итог (все
+    есть в счетчике); пусто = заявок нет. Сбой Яндекса поднимается как ApiError, неполный отчет как SourceError.
+
+    Два отчета (Issue #759: единый отчет с группировкой по ссылающейся странице у Лиды не сходился с итогом даже с
+    `include_undefined`, причина не установлена, подозрение: Метрика не отдает строки с пустой ссылающейся страницей):
+    основа по дню и источнику визита (обе группировки определены всегда), ее сумма обязана совпасть с итогом отчета;
+    отчет со ссылающейся страницей раскладывает основу, а визиты без страницы это остаток основы за вычетом строк со
+    страницей. Строк со страницей больше, чем в основе, быть не может (referer_exceeds). Направление расхождения основы
+    видно в коде (totals_less: строки потерялись, totals_more: задвоились)."""
+    check = budget.check if budget is not None else (lambda: None)
+    ids = lead_goals.normalize(list(lead_ids)) or []
+    metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
+    days = {first + timedelta(days=i): defaultdict(lambda: [0, 0]) for i in range((last - first).days + 1)}
+    unknown = {"unknown_source": 0, "unknown_engine": 0, "ai_ad": 0}
+    base, totals = _read(api, token, counter, BASE_DIMENSIONS, metrics, first, last, days, check)
+    if totals is None or totals[0] is None:
+        raise SourceError("no_totals")  # без итога отчета потерю строк не проверить
+    sums = [sum(v[i] for *_, v in base) for i in range(len(metrics))]
+    want = [_int(v) for v in totals]
+    if sums != want:  # строки основы потерялись или задвоились: отчет неполный, а в какую сторону, видно в коде
+        raise SourceError("totals_more" if any(s > w for s, w in zip(sums, want, strict=True)) else "totals_less")
+    left = defaultdict(lambda: [0] * len(metrics))  # остаток основы по (день, источник) без строк со страницей
+    for day, source, _, values in base:
+        for i, v in enumerate(values):
+            left[(day, source)][i] += v
+    pages, _ = _read(api, token, counter, DIMENSIONS, metrics, first, last, days, check)
+    rows = []
+    for day, source, ref, values in pages:
+        for i, v in enumerate(values):
+            left[(day, source)][i] -= v
+        rows.append((day, source, ref, values))
+    if any(v < 0 for rest in left.values() for v in rest):
+        raise SourceError("referer_exceeds")  # со страницей визитов больше, чем всего: отчеты не согласуются
+    rows += [(day, source, None, rest) for (day, source), rest in left.items() if any(rest)]
+    for day, source, ref, values in rows:
+        bucket, system, flag = classify(source, ref)
+        if flag:
+            unknown[flag] += 1
+        cell = days[day][(bucket, system)]
+        cell[0] += values[0]
+        cell[1] += sum(values[1:])
     return {"days": days, "leads": bool(ids), "unknown_sources": unknown["unknown_source"],
             "unknown_engines": unknown["unknown_engine"], "ai_ads": unknown["ai_ad"]}
 

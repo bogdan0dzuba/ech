@@ -190,9 +190,13 @@ def test_first_collect_backfills_days_and_report_splits_sources_once(db, gw, wor
     assert collect(gw, world, cid) == "ok"
     calls = table_calls(world)
     last = last_day()
-    assert len(calls) == 1 and calls[0][2]["date2"] == last.isoformat()
-    assert calls[0][2]["date1"] == (last - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
-    assert calls[0][2]["metrics"] == "ym:s:visits,ym:s:goal1reaches,ym:s:goal2reaches"  # цель 3 не заявка
+    # два отчета за один сбор: основа по дню и источнику, затем со ссылающейся страницей (Issue #759)
+    assert [c[2]["dimensions"] for c in calls] == ["ym:s:date,ym:s:lastTrafficSource",
+                                                   "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"]
+    for c in calls:
+        assert c[2]["date2"] == last.isoformat()
+        assert c[2]["date1"] == (last - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
+        assert c[2]["metrics"] == "ym:s:visits,ym:s:goal1reaches,ym:s:goal2reaches"  # цель 3 не заявка
     state = db.get(SiteTrafficState, cid)
     assert (state.status, state.error, state.subject, state.unknown_engines, state.ai_ads) == (
         "ok", None, "111", ts.BACKFILL_DAYS, ts.BACKFILL_DAYS)
@@ -272,8 +276,21 @@ def test_removed_goal_collects_visits_without_leads(db, gw, world):
     assert body["leads"] == "no_data" and line(body, "direct")["leads"] is None
 
 
-@pytest.mark.parametrize("change", ["mismatch", "sampled", "bad_day", "out_of_range", "fraction", "too_many",
-                                    "no_totals", "no_visits"])
+def odd_row(world, day_name, metrics, source="direct"):
+    """Подменить ответы Метрики одной строкой с нужным днем и показателями (в обоих отчетах: основа и со страницей)."""
+    real = world.table
+
+    def table(c_, p):
+        src = {"id": source}
+        dims = ([{"name": None}, {"name": day_name}, src] if p["dimensions"].startswith("ym:s:referer")
+                else [{"name": day_name}, src])
+        return dict(real(c_, p), data=[{"dimensions": dims, "metrics": metrics}])
+
+    world.table = table
+
+
+@pytest.mark.parametrize("change", ["more", "less", "sampled", "bad_day", "out_of_range", "fraction", "too_many",
+                                    "no_totals", "no_visits", "referer_exceeds"])
 def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, change, monkeypatch):
     cid = make_client(db, picked=[1])
     rows = every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS)
@@ -281,40 +298,39 @@ def test_incomplete_report_keeps_previous_days_and_goals_stay_ok(db, gw, world, 
     assert collect(gw, world, cid) == "ok"
     before = report(db, cid)
     c = world.counters[111]
-    if change == "mismatch":
-        c["table_totals"] = [1.0, 1.0]  # строки потерялись: сумма не сходится с итогом
+    if change == "more":
+        c["table_totals"] = [1.0, 1.0]  # итог основы меньше суммы ее строк
+    elif change == "less":
+        c["table_totals"] = [10.0 ** 7, 10.0 ** 7]  # строки основы потерялись: сумма меньше итога
     elif change == "sampled":
         c["table_sampled"] = True
     elif change == "bad_day":
-        c["table"] = [(d, s, r, v, g) for d, s, r, v, g in rows]
-        real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None}, {"name": "вчера"},
-                                                                            {"id": "direct"}], "metrics": [1.0, 0.0]}])
+        odd_row(world, "вчера", [1.0, 0.0])
     elif change == "out_of_range":
-        real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None}, {"name": "2001-01-01"},
-                                                                            {"id": "direct"}], "metrics": [1.0, 0.0]}])
+        odd_row(world, "2001-01-01", [1.0, 0.0])
     elif change == "fraction":
-        real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None},
-                                                                            {"name": last_day().isoformat()},
-                                                                            {"id": "direct"}],
-                                                             "metrics": [1.5, 0.0]}])
+        odd_row(world, last_day().isoformat(), [1.5, 0.0])
     elif change == "no_totals":
         real = world.table
         world.table = lambda c_, p: {k: v for k, v in real(c_, p).items() if k != "totals"}
     elif change == "no_visits":
+        odd_row(world, last_day().isoformat(), [None, 0.0])
+    elif change == "referer_exceeds":
         real = world.table
-        world.table = lambda c_, p: dict(real(c_, p), data=[{"dimensions": [{"name": None},
-                                                                            {"name": last_day().isoformat()},
-                                                                            {"id": "direct"}],
-                                                             "metrics": [None, 0.0]}])
+
+        def table(c_, p):  # со страницей визитов больше, чем всего в основе
+            got = real(c_, p)
+            if p["dimensions"].startswith("ym:s:referer"):
+                got["data"] = [dict(r, metrics=[v + 1000 for v in r["metrics"]]) for r in got["data"]]
+            return got
+
+        world.table = table
     else:
         monkeypatch.setattr(ts, "MAX_PAGES", 2)
         c["table_page"] = 1
-    detail = {"mismatch": "totals_mismatch", "sampled": "sampled", "bad_day": "bad_day",
+    detail = {"more": "totals_more", "less": "totals_less", "sampled": "sampled", "bad_day": "bad_day",
               "out_of_range": "day_out_of_range", "fraction": "fraction", "too_many": "too_many_rows",
-              "no_totals": "no_totals", "no_visits": "no_visits"}[change]
+              "no_totals": "no_totals", "no_visits": "no_visits", "referer_exceeds": "referer_exceeds"}[change]
     # итоги goals записаны, разрез отдельно; причина видна в счетчике сборщика и в состоянии (Issue #759)
     assert collect(gw, world, cid) == "sources_" + detail
     state = db.get(SiteTrafficState, cid)
@@ -343,6 +359,21 @@ def test_rows_without_referer_need_include_undefined(db, gw, world):
     got = api.metrika_table("TOKEN-A", 111, ts.DIMENSIONS, ["ym:s:visits"], last_day(), last_day(),
                             filters="ym:s:isRobot=='No'", include_undefined=False)
     assert got["totals"][0] > sum(r["values"][0] for r in got["rows"])
+
+
+def test_visits_without_referer_come_from_the_base_report_even_if_metrika_drops_them(db, gw, world):
+    """Метрика не отдает строки с пустой ссылающейся страницей (даже с include_undefined, живой сбой Лиды 16.12): визиты
+    без нее берутся остатком основы по дню и источнику, результат тот же, что у полного отчета (Issue #759)."""
+    full, dropped = make_client(db, 1, counter=111), make_client(db, 2, token="TOKEN-B", counter=222)
+    rows = every_day(ts.BACKFILL_DAYS, lambda d: DAY_ROWS)
+    world.add(111, "TOKEN-A", goals=[1], table=rows)
+    world.add(222, "TOKEN-B", goals=[1], table=rows, drop_undefined="always")
+    assert collect(gw, world, full) == "ok" and collect(gw, world, dropped) == "ok"
+    a, b = report(db, full), report(db, dropped)
+    assert a["rows"] == b["rows"] and a["ai"] == b["ai"] and a["total"] == b["total"]
+    assert line(b, "direct")["visits"] == 4 * 28 and b["status"] == "ok"
+    s1, s2 = db.get(SiteTrafficState, full), db.get(SiteTrafficState, dropped)
+    assert (s1.unknown_engines, s1.ai_ads) == (s2.unknown_engines, s2.ai_ads)
 
 
 @pytest.mark.parametrize("status,detail", [(400, "http_bad_request"), (418, "http_other"), (422, "http_other")])
@@ -396,8 +427,8 @@ def test_detail_codes_are_closed_short_and_fit_counter_keys():
         assert len("sources_" + d) <= 40
         for code in ("bad_response", "error"):
             assert len(ts.pack(code, d)) <= 32  # колонка error: String(32)
-    assert set(ts.SOURCE_DETAILS) == {c for c in re.findall(r'SourceError\("([a-z_]+)"\)',
-                                                           open(ts.__file__, encoding="utf-8").read())}
+    raised = set(re.findall(r'SourceError\("([a-z_]+)"\)', open(ts.__file__, encoding="utf-8").read()))
+    assert set(ts.SOURCE_DETAILS) == raised | {"totals_less", "totals_more"}  # эти два выбираются по направлению
 
 
 def test_pack_never_exceeds_the_column():
@@ -408,11 +439,11 @@ def test_pack_never_exceeds_the_column():
 
 
 def test_pack_unpack_keep_only_closed_values():
-    assert ts.pack("bad_response", "totals_mismatch") == "bad_response:totals_mismatch"
+    assert ts.pack("bad_response", "totals_less") == "bad_response:totals_less"
     assert ts.pack("rate_limited", None) == "rate_limited"
-    assert ts.pack("strange", "totals_mismatch") == "error:totals_mismatch"  # код вне списка становится error
+    assert ts.pack("strange", "totals_less") == "error:totals_less"  # код вне списка становится error
     assert ts.pack("bad_response", "free text") == "bad_response"  # подробность вне списка отбрасывается
-    assert ts.unpack("bad_response:totals_mismatch") == ("bad_response", "totals_mismatch")
+    assert ts.unpack("bad_response:totals_less") == ("bad_response", "totals_less")
     assert ts.unpack("timeout") == ("timeout", None)
     assert ts.unpack("SECRET:SECRET") == ("error", None) and ts.unpack("bad_response:SECRET") == ("bad_response", None)
     assert ts.unpack(None) == (None, None)
@@ -436,7 +467,7 @@ def test_pages_are_read_until_total_rows(db, gw, world):
     world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.REFRESH_DAYS, lambda d: DAY_ROWS[:2]), table_page=5)
     assert collect(gw, world, cid) == "ok"
     offsets = [int(c[2]["offset"]) for c in table_calls(world)]
-    assert offsets == [1, 6, 11]  # 14 строк по 5 на страницу
+    assert offsets[-3:] == [1, 6, 11]  # отчет со страницей: 14 строк по 5 на страницу (перед ним основа)
     assert db.get(SiteTrafficState, cid).status == "ok"
 
 
@@ -678,7 +709,7 @@ def test_values_and_addresses_are_not_logged(db, gw, world, caplog):
         ("referral", "https://secret-partner.example/page", 987654, {1: 4321})]))
     world.counters[111]["table_totals"] = [1.0, 1.0]
     with caplog.at_level(logging.DEBUG):
-        assert collect(gw, world, cid) == "sources_totals_mismatch"
+        assert collect(gw, world, cid) == "sources_totals_more"
     text = caplog.text
     assert "987654" not in text and "4321" not in text and "secret-partner" not in text and "TOKEN-A" not in text
 

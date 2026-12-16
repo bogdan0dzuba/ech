@@ -33,7 +33,6 @@ from .base import (
     Unknown,
 )
 
-
 BLOG_AWAITING = "awaiting"  # то же слово, что github_repo.AWAITING: публикатор переводит строку в awaiting
 
 

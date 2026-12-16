@@ -68,3 +68,13 @@ def test_hostile_links_sample_has_no_live_foreign_link(needle):
         assert 'href="https://evil.example' not in html and "evil.example\"" not in html
     else:
         assert 'src="https://tracker.example/pixel.png"' in html
+
+
+def test_safe_url_shared_probes():
+    """safe_url сервера и safeUrl генератора (site/lib/blog.mjs) отвечают одинаково на общем наборе проб (A10-03)."""
+    from echo_api.publishing.mdrender import safe_url
+
+    probes = json.loads((FIXTURES / "url-probes.json").read_text(encoding="utf-8"))["probes"]
+    assert len(probes) >= 20
+    for url, ok in probes:
+        assert safe_url(url) is ok, url

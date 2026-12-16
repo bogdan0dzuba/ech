@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic, renderClientBlog } from '../lib/client-blog.mjs';
-import { renderMarkdown } from '../lib/blog.mjs';
+import { renderMarkdown, safeUrl } from '../lib/blog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // Общие образцы (Issue #620): статьи, принятые настоящим импортом, в виде выгрузки сервера `echo-ctl blog-articles`
@@ -334,4 +334,10 @@ test('CLI: полный проход и повтор; ошибки дают ко
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /не задан --out/);
   rmSync(out, { recursive: true });
+});
+
+test('safeUrl отвечает как safe_url сервера на общих пробах (Issue #620, A10-03)', () => {
+  const { probes } = JSON.parse(readFileSync(join(root, 'test', 'fixtures', 'url-probes.json'), 'utf8'));
+  assert.ok(probes.length >= 20);
+  for (const [url, ok] of probes) assert.equal(safeUrl(url), ok, JSON.stringify(url));
 });

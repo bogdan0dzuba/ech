@@ -560,3 +560,34 @@ def test_start_date_survives_package_replacement_but_not_ended_package(web, db, 
     old.closed_reason = "ended"
     db.commit()
     assert md.start_date(db, client) == t - timedelta(days=10)  # пакет был снят: новый пакет это новое начало
+
+
+def test_webmaster_shows_without_any_click_points_is_bad_response(web, db, client, gw):
+    class EmptyClicks(FakeYandex):
+        def webmaster_search_history(self, token, host_id, first, last):
+            got = super().webmaster_search_history(token, host_id, first, last)
+            got["TOTAL_CLICKS"] = {}  # показатель есть, но без единой точки
+            return got
+
+    counts = run_client(db, client, gw, EmptyClicks())
+    assert counts["error_bad_response"] == 1 and days_rows(db, client, "search") == {}
+
+
+def test_package_replaced_before_its_start_gives_no_start_date(web, db, client):
+    from echo_api.models import ServicePackage
+    t = today()
+    db.add(ServicePackage(client_id=client, plan_title="A", articles_per_month=4, term_months=6,
+                          started_on=t - timedelta(days=60), closed_at=now() - timedelta(days=88),
+                          closed_reason="replaced", created_at=now() - timedelta(days=90)))
+    db.commit()
+    db.add(ServicePackage(client_id=client, plan_title="B", articles_per_month=4, term_months=6,
+                          started_on=t - timedelta(days=30), created_at=now() - timedelta(days=88)))
+    db.commit()
+    assert md.start_date(db, client) == t - timedelta(days=30)  # перенос старта: A так и не начинался
+
+
+def test_start_before_read_history_has_own_reason(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=40), end, lambda i: {"visits": 7})
+    got = md.periods(db, client, "goals", "start", start=end - timedelta(days=100))
+    assert (got["status"], got["reason"]) == ("no_data", "start_before_history")

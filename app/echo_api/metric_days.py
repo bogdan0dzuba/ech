@@ -266,7 +266,8 @@ def start_date(db: Session, client_id) -> date | None:
     """Дата начала сотрудничества: самое раннее начало в непрерывной цепочке пакетов услуги (#601), которая кончается
     открытым пакетом. Замена пакета (смена тарифа, closed_reason replaced) сотрудничество не прерывает: «с начала»
     остается от первого пакета цепочки; снятый пакет (ended) цепочку обрывает, новый пакет после него это новое начало.
-    Открытого пакета нет: None, ответ «нет данных» с причиной start_unknown."""
+    Пакет, замененный до своего начала (так админ переносит старт), даты не дает. Открытого пакета нет: None, ответ
+    «нет данных» с причиной start_unknown."""
     rows = list(db.scalars(select(ServicePackage).where(ServicePackage.client_id == client_id)
                            .order_by(ServicePackage.created_at.desc(), ServicePackage.started_on.desc())))
     if not rows or rows[0].closed_at is not None:
@@ -275,7 +276,9 @@ def start_date(db: Session, client_id) -> date | None:
     for pkg in rows[1:]:
         if pkg.closed_reason != "replaced":
             break
-        start = min(start, pkg.started_on)
+        if pkg.started_on <= sh._aware(pkg.closed_at).astimezone(sh.MSK).date():
+            start = min(start, pkg.started_on)  # замененный пакет успел начаться: сотрудничество шло с его даты
+        # пакет, замененный до своего начала (перенос старта), датой начала не считается, но цепочку не обрывает
     return start
 
 
@@ -312,6 +315,13 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
             return body
         if (last - start).days + 1 < START_MIN_DAYS:
             body["reason"] = "too_early"  # меньше 28 дней с начала: средний месяц из нескольких дней не строим
+            return body
+        oldest = db.scalar(select(SiteMetricHistory.day).where(
+            SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == key,
+            SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN)
+            .order_by(SiteMetricHistory.day.asc()).limit(1))
+        if oldest is not None and start < oldest:
+            body["reason"] = "start_before_history"  # начало раньше всей прочитанной истории (глубина догрузки)
             return body
         rows = _day_rows(db, client_id, key, subject, start, last)
         cur = _per_month(key, aggregate(key, rows, start, last, site))
@@ -440,6 +450,11 @@ def _search_days(api, token: str, host_id: str, first: date, last: date, budget:
     if any(got.get(name) is None for name in ya.SEARCH_INDICATORS):
         # показателя нет в ответе целиком: это «нет данных» (непонятный ответ), а не «проверено, чисел нет» по всем
         # дням: ничего не пишется, диапазон читается снова в следующий запуск
+        raise ya.ApiError("bad_response")
+    shows = got["TOTAL_SHOWS"]
+    if shows and (not got["TOTAL_CLICKS"] or (not got["AVG_SHOW_POSITION"] and any(v > 0 for v in shows.values()))):
+        # показы есть, а у кликов (или у позиции при ненулевых показах) ни одной точки: показатель пропал целиком,
+        # это тоже непонятный ответ, а не дни без кликов (иначе полгода дней легли бы без кликов и не перечитывались)
         raise ya.ApiError("bad_response")
     return days_from_search_history(got, first, last, all_days=True)
 

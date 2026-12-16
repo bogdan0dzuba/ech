@@ -454,6 +454,30 @@ describe("шаг мастера «Google»", () => {
     expect(screen.queryByText(/подключите Google заново и отметьте/)).toBeNull();
   });
 
+  it("устаревший selected у единственного непроверенного ресурса: под GA4 «Новый пока не создавайте», а не «добавьте по шагам ниже» (третья дельта-приемка PR 732, Д2)", async () => {
+    const d = discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items: [
+      { property_id: "1025", name: "Наш", account: "A", streams: null, suggested: false, fits: null, in_other_project: null, selected: true },
+    ] } });
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockResolvedValue(d) });
+    await screen.findByRole("radio", { name: /Наш/ });
+    expect(screen.queryByText(/Подходящего ресурса нет: добавьте его по шагам ниже/)).toBeNull();
+    expect([...document.querySelectorAll("[data-step]")].map((e) => e.getAttribute("data-step"))).toContain("ga4-unchecked");
+  });
+
+  it("группа непроверенных пропала и вернулась: введенный раньше номер в поле не всплывает", async () => {
+    const ga = (items: GoogleDiscoverResponse["analytics"]["items"]) => discover({ search_console: { status: "ok", items: [{ site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: false }] }, analytics: { status: "ok", items } });
+    const unchecked = { property_id: "222", name: "Другой", account: "Иной", streams: null, suggested: false, fits: null, in_other_project: null, selected: false };
+    const fit = { property_id: "111", name: "ВентПром, сайт", account: "ВентПром", streams: [{ measurement_id: "G-1", uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: null, selected: false };
+    const discoverGoogle = vi.fn().mockResolvedValueOnce(ga([fit, unchecked])).mockResolvedValueOnce(ga([fit])).mockResolvedValue(ga([fit, unchecked]));
+    await show(step(), withConn(), { discoverGoogle });
+    await userEvent.type(await screen.findByLabelText(/Номер нужного ресурса/), "777");
+    await userEvent.click(screen.getAllByRole("button", { name: "Проверить снова" })[0]);
+    await waitFor(() => expect(screen.queryByLabelText(/Номер нужного ресурса/)).toBeNull());
+    await userEvent.click(screen.getAllByRole("button", { name: "Проверить снова" })[0]);
+    const again = (await screen.findByLabelText(/Номер нужного ресурса/)) as HTMLInputElement;
+    expect(again.value).toBe("");
+  });
+
   it("пробелы вокруг номера отбрасываются", async () => {
     await show(step(), withConn());
     const input = (await screen.findByLabelText(/Номер нужного ресурса/)) as HTMLInputElement;

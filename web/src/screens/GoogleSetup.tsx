@@ -28,7 +28,8 @@ export function googleNeeds(data: GoogleDiscoverResponse, saved: { gsc: string |
   const gaItems: Ga4Property[] = ga.status === "ok" ? ga.items : [];
   const scFit = scItems.filter(isFit);
   const scVerified = scFit.some((x) => x.verified);
-  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4).list.length > 0;
+  // те же правила, что у списка выбора в GoogleAccess (checkUncheckedOnSave): устаревшему selected у непроверенного ресурса не верим
+  const gaListed = splitResources(gaItems, (x) => x.property_id === saved.ga4, () => true, { checkUncheckedOnSave: true }).list.length > 0;
   const gaOpen = (ga.status === "none" || ga.status === "ok") && !gaListed;
   // Непроверенный ресурс может оказаться ресурсом этого сайта: «не найден» тут неправда, а новый ресурс разрезал бы статистику.
   const ga4: Ga4Need = gaOpen ? (gaItems.some((x) => resourceKind(x) === "unchecked") ? "unchecked" : "missing") : null;

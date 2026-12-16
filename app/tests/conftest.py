@@ -18,7 +18,7 @@ TABLES = (
     "consent, membership, "
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
     "strategy_topic_review, strategy_topic_veto, strategy, strategy_topic_set, site_index_page, site_index, "
-    "site_edit_event, site_edit, site_edit_setting, index_gate, article_result, "
+    "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
     "site_traffic_day, site_traffic_state, "
     "site_metric_history, service_package, service_plan, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "

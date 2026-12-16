@@ -37,7 +37,7 @@ export default function BriefPublicCard({ version }: { version: string | null })
         {v.ready ? <Badge tone="ok">Готов</Badge> : <Badge tone="warn">Не готов</Badge>}
       </div>
       <p className="small muted">
-        Это весь текст, который уйдет ИИ-автору: только поля с пометкой «Читает ИИ-автор». Контакты сюда не входят. Перед первой выгрузкой текст просматривает владелец Echo AI.
+        Только этот текст уходит ИИ-автору, контакты в него не входят. Перед первой выгрузкой его просматривает владелец Echo AI.
       </p>
       {problems.length > 0 && (
         <Banner kind="warn">
@@ -48,6 +48,8 @@ export default function BriefPublicCard({ version }: { version: string | null })
           </ul>
         </Banner>
       )}
+      <details className="small">
+        <summary>Версия и выгрузка</summary>
       <dl className="small">
         <dt>Версия брифа</dt>
         <dd>{v.sha}</dd>
@@ -56,6 +58,7 @@ export default function BriefPublicCard({ version }: { version: string | null })
         <dt>Выгрузка</dt>
         <dd>{v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не выгружался"}</dd>
       </dl>
+      </details>
       {briefChangedAfterExport(v) && (
         <Banner kind="info">
           После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по версии {v.exported_sha}, текущая версия {v.sha}. Правки начнут действовать после новой выгрузки владельцем Echo AI.

@@ -59,3 +59,20 @@
 
 Откат: убрать `ECHO_TEST_SHARD` и матрицу (весь набор одной машиной `pytest -q -n 4 --dist loadfile`), убрать `--tmpfs` и шаг
 «Тестовая база без fsync». Набор тестов от этих мер не меняется.
+
+### Полный набор локально (приемки, авторы)
+
+Полный прогон на обычной базе на диске идет около 9 минут (`-n 4`) и около 30 минут подряд. Тот же набор на базе в памяти
+без fsync: около 3,5 минут. Одноразовый кластер для тестов (только тестовая база, не рабочая):
+
+```
+B=/usr/lib/postgresql/16/bin; D=/dev/shm/pgtest; mkdir -p $D && chown postgres $D
+su postgres -c "$B/initdb -D $D -U echo --auth=trust -E UTF8"
+su postgres -c "$B/pg_ctl -D $D -o '-p 5434 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200 -k /tmp' -l $D.log start"
+psql -h 127.0.0.1 -p 5434 -U echo -d postgres -c 'create database echo'
+cd app && export DATABASE_URL=postgresql+psycopg://echo@127.0.0.1:5434/echo ECHO_TESTS_ALLOW_TRUNCATE=1
+alembic upgrade head && pytest -q -n 4 --dist loadfile
+```
+
+Если зеленый CI на том же SHA уже прогнал весь набор, приемка может опираться на него и запускать тесты по своим находкам и мутации: полный
+локальный прогон повторяет то, что CI уже доказал на том же коде.

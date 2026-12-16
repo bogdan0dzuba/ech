@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, token-health-run, set-public, migrate, start-api, api-stop, verify-api, import-content]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, token-health-run, set-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -19,6 +19,19 @@ on:
         description: 'backup-token-check: имя базы, восстановленной командой echo-backup restore (например echo_restored); не echo'
         type: string
         required: false
+      publication:
+        description: 'publication-decide: КЛИЕНТ ПУБЛИКАЦИЯ (два UUID через пробел, из publisher-status). «Вышла» с адресом только в админке, «Ждет решения»'
+        type: string
+        required: false
+      decision:
+        description: 'publication-decide: failed (не выйдет), not_published (не вышла, повтор) или retry (повтор failed)'
+        type: choice
+        options: [failed, not_published, retry]
+        required: false
+      checked:
+        description: 'publication-decide: человек проверил площадку, поста нет (нужно для not_published и для retry, если прошлая попытка могла выйти)'
+        type: boolean
+        default: false
       public_name:
         description: 'set-public: только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES или ECHO_ADMIN_INVITE_MAIL (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
@@ -50,6 +63,9 @@ jobs:
       PUBLIC_NAME: ${{ inputs.public_name }}
       RESTORED_DB: ${{ inputs.restored_db }}
       PUBLIC_VALUE: ${{ inputs.public_value }}
+      PUBLICATION: ${{ inputs.publication }}
+      DECISION: ${{ inputs.decision }}
+      CHECKED: ${{ inputs.checked }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,6 +139,16 @@ jobs:
             # статьи текущего релиза в базу (код 3: статья уже в публикации, а файл изменен: нужен человек); реальных публикаций не делает
             import-content) ssh $SSH_OPTS echo "$ctl content-import $REL" ;;
             verify-api)    ops/check-api.sh "$REL" 1 ;;
+            # состояние публикатора и очередь «Ждет решения» (Issue 621): только счетчики, id и коды, без адресов и названий
+            publisher-status) ssh $SSH_OPTS echo "$ctl publisher-status" ;;
+            # решение по строке очереди без админки; аргументы проверяет и echo-ctl
+            publication-decide)
+              uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+              [[ "$PUBLICATION" =~ ^($uuid)\ ($uuid)$ ]] || { echo "::error::publication: КЛИЕНТ ПУБЛИКАЦИЯ, два UUID строчными через пробел"; exit 1; }
+              cid=${BASH_REMATCH[1]}; pid=${BASH_REMATCH[2]}
+              case "$DECISION" in failed|not_published|retry) ;; *) echo "::error::decision: failed, not_published или retry"; exit 1 ;; esac
+              if [[ "$CHECKED" == true ]]; then ok=yes; else ok=no; fi
+              ssh $SSH_OPTS echo "$ctl publication-decide $cid $pid $DECISION $ok" ;;
           esac
       - name: Проверка после запуска
         if: ${{ inputs.action == 'start-api' }}

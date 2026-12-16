@@ -976,6 +976,8 @@ function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engin
         </>
       )}
       {flow === "manual" && blogUrl && <ManualSection blogUrl={blogUrl} engineLabel={label} />}
+      {/* ответ «раздел сайта» при включенном блоге на поддомене: блог виден и выключаем, публикатор ждет (решение 768) */}
+      {site?.blog_place === "path" && <BlogCard onlyIfEnabled />}
       {flow === "blog" && (
         <>
           {site?.blog_place === "none" && (

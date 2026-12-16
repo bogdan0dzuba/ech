@@ -202,7 +202,9 @@ describe("шаг «Доступ» у сайта из репозитория GitH
     const task = await screen.findByText(/Задание: помочь владельцу выдать Echo AI доступ к репозиторию/);
     expect(task.textContent).toContain("Статьи будут выходить в разделе https://ventprom.example/blog/");
     expect(task.textContent).not.toMatch(/blog\.ventprom|A-запис|CNAME|TXT/);
-    expect(api.getBlog).not.toHaveBeenCalled();
+    // состояние блога читаем только чтобы показать включенный остаток (решение 768); не заводился: карточки нет
+    await waitFor(() => expect(api.getBlog).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
   });
   it("static, но клиент выбрал поддомен: блог на поддомене, без токена GitHub", async () => {
     await show(meWith("static", "subdomain"), "/connect?step=access");
@@ -262,8 +264,8 @@ describe("вопрос «Где будут выходить статьи?» (р�
     expect(screen.getByText(/Статьи выходят:/).textContent).toContain("в разделе вашего сайта https://ventprom.example/blog/");
     const task = screen.getByText(/Задание: размещать статьи Echo AI в разделе https:\/\/ventprom\.example\/blog\//);
     expect(task.textContent).not.toMatch(/blog\.ventprom|A-запис|CNAME|TXT|пароль приложения/);
+    await waitFor(() => expect(api.getBlog).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
-    expect(api.getBlog).not.toHaveBeenCalled();
   });
 
   it("раздел сайта: «Да, сайт из репозитория GitHub» сохраняет движок static", async () => {
@@ -284,6 +286,48 @@ describe("вопрос «Где будут выходить статьи?» (р�
     await show(meWith("tilda"), "/connect?step=access");
     await userEvent.click(await screen.findByRole("button", { name: "Изменить" }));
     expect((screen.getByRole("radio", { name: /На поддомене/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  const probeWith = (blog: Record<string, unknown>) => vi.fn().mockResolvedValue({ status: "ok", url: "https://ventprom.example", engine: "unknown", counters: { status: "not_in_html", ids: [] }, blog });
+  const checked = () => screen.getAllByRole("radio").filter((r) => (r as HTMLInputElement).checked);
+
+  it("проверка нашла блог на поддомене: ни один вариант не отмечен, сказано, что в чужой блог не публикуем", async () => {
+    await show(meWith("unknown", null), "/connect?step=access", { getProbe: probeWith({ status: "subdomain_found", url: "https://blog.ventprom.example/", via: "subdomain" }) });
+    expect(await screen.findByText(/Публиковать в ваш собственный блог на поддомене мы пока не умеем/)).toBeTruthy();
+    expect(screen.getByText(/например news\.ventprom\.example/)).toBeTruthy();
+    expect(checked()).toEqual([]);
+  });
+
+  it("проверка не нашла ссылки на блог: «Блога пока нет» не отмечается сам, только сведение", async () => {
+    await show(meWith("unknown", null), "/connect?step=access", { getProbe: probeWith({ status: "none", url: null, via: null }) });
+    expect(await screen.findByText(/Проверка сайта не нашла ссылки на блог/)).toBeTruthy();
+    expect(checked()).toEqual([]);
+  });
+
+  it("сайт из репозитория с ответом «на поддомене», а доступ к репозиторию остался: он виден, сказано, что статьи ждут", async () => {
+    await show(meWith("static", "subdomain"), "/connect?step=access", {
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "active", reason: null, repo: "o/r", token_mask: "…abcd", expires_at: null, checked_at: null, format: null, consent_version: CONSENT_VERSION }),
+    });
+    expect(await screen.findByText(/а доступ к репозиторию сайта еще подключен/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Отключить/ })).toBeTruthy();
+    await screen.findByRole("heading", { name: "Блог на вашем поддомене" });
+  });
+
+  it("раздел сайта, а блог на поддомене включен: карточка блога видна с объяснением и открытыми настройками", async () => {
+    await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example", ownership: { verified: true, verified_at: null, method: "cname" } })),
+    });
+    expect(await screen.findByText(/а блог на поддомене еще включен/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
+  });
+
+  it("раздел сайта, блог выключен или не заводился: карточки блога нет", async () => {
+    const api = await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: false, state: "disabled", host: "blog.ventprom.example" })),
+    });
+    await screen.findByText(/Статьи будут выходить в разделе/);
+    await waitFor(() => expect(api.getBlog).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
   });
 
   it("итог мастера без ответа просит ответить, а не подключить поддомен", async () => {

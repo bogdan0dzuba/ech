@@ -1734,6 +1734,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!state.site) throw new ApiRequestError("no_site", 409);
+      if (state.site.blog_place === "path") throw new ApiRequestError("place_path", 409);
       await delay(250);
       const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
       const raw = input.host.trim().toLowerCase();
@@ -1748,6 +1749,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!blog || !blog.enabled) throw new ApiRequestError("no_blog", 409);
+      if (state.site?.blog_place === "path") throw new ApiRequestError("place_path", 409);
       await delay(400);
       blog.checks += 1;
       if (blog.checks >= 2) blog.verified = true;
@@ -1883,6 +1885,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       if (!state.site) throw new ApiRequestError("no_site", 409);
       let blogUrl: string | null = null;
+      if (place !== "path" && repoAccess.status !== "none") throw new ApiRequestError("repo_active", 409);
       if (place === "path") {
         if (!url?.trim()) throw new ApiRequestError("blog_url_needed", 422);
         if (blog?.enabled && blog.verified) throw new ApiRequestError("blog_active", 409);
@@ -2137,6 +2140,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!state.site) throw new ApiRequestError("no_site", 422);
+      if (state.site.blog_place === "subdomain" || state.site.blog_place === "none") throw new ApiRequestError("place_blog", 409);
       await delay(250);
       if (!input.consent) throw new ApiRequestError("consent_required", 422);
       if (input.consent_version !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);

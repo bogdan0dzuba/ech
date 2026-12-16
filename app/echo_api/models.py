@@ -281,7 +281,9 @@ class Site(Base):
             name="ck_site_wm_state",
         ),
         CheckConstraint("blog_place IS NULL OR blog_place IN ('path', 'subdomain', 'none')", name="ck_site_blog_place"),
-        CheckConstraint("blog_url IS NULL OR blog_place = 'path'", name="ck_site_blog_url_path"),
+        # адрес раздела есть ровно у ответа path (решение 768): path без адреса кабинет показать не может
+        CheckConstraint("(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')",
+                        name="ck_site_blog_url_path"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))

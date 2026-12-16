@@ -53,6 +53,7 @@ export interface Need {
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */
 function blockedNote(a: ArticleSummary): string {
   const t = a.publish_target;
+  if (t?.reason === "place_conflict") return t.kind === "repo" ? "Ответ «на поддомене» спорит с подключенным репозиторием сайта: отключите доступ или поменяйте ответ. До этого статьи ждут." : "Ответ «в разделе сайта» спорит с включенным блогом на поддомене: выключите блог или поменяйте ответ. До этого статьи ждут.";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Не совпадает движок сайта и доступ: проверьте шаг «Сайт».";
   if (t?.kind === "repo") {
     return t.reason === "needs_attention"
@@ -66,6 +67,7 @@ function blockedNote(a: ArticleSummary): string {
 }
 
 function blockedLinkText(t: ArticleSummary["publish_target"]): string {
+  if (t?.reason === "place_conflict") return "Открыть «Как будут выходить статьи»";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
   if (t?.kind === "repo") return t.reason === "needs_attention" ? "Обновить токен репозитория" : "Подключить репозиторий сайта";
   if (t?.reason === "place_unknown") return "Ответить, где выходят статьи";

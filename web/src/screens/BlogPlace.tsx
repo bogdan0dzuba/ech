@@ -43,10 +43,12 @@ export function BlogPlaceQuestion() {
   // Подсказка пробы отмечает вариант, пока клиент сам ничего не выбрал и ответа нет (подсказка про чужой поддомен не отмечает).
   useEffect(() => {
     if (!probeRead || saved !== null || choice !== null || !hint) return;
+    // отмечаем только найденный раздел; «блога не нашли» проба говорит и о сайтах без ссылки на блог, поэтому это сведение,
+    // а не отметка (иначе один клик «Сохранить» снова вел бы к поддомену); блог на поддомене тоже только сведение
     if (hint.place === "path") {
       setChoice("path");
       if (!url && hint.url) setUrl(hint.url);
-    } else if (hint.place === "none") setChoice("none");
+    }
   }, [probeRead, saved, choice, hint, url]);
 
   if (!site) return null;
@@ -101,7 +103,7 @@ export function BlogPlaceQuestion() {
       : hint?.place === "subdomain" && hint.url
         ? `Проверка сайта нашла блог на ${hint.url}. Публиковать в ваш собственный блог на поддомене мы пока не умеем. Выберите «На поддомене» или «Блога пока нет» и в карточке блога укажите свободное имя, например ${ex.subdomain.replace(/^blog\./, "news.")}: такой блог ведем мы.`
         : hint?.place === "none"
-          ? "Проверка сайта блога не нашла. Если он есть, укажите, где."
+          ? "Проверка сайта не нашла ссылки на блог. Это не значит, что блога нет: выберите вариант сами."
           : null;
 
   return (
@@ -184,6 +186,7 @@ export function BlogPlaceCard() {
         <BlogPlaceQuestion />
       </section>
       {(place === "subdomain" || place === "none") && <BlogCard />}
+      {place === "path" && <BlogCard onlyIfEnabled />}
     </>
   );
 }

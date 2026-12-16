@@ -9,6 +9,11 @@
    определенного пробой (статический сайт проба видит как `unknown`).
 3. Иначе блог на поддомене (`blog.blog_channel_for`: включен, владение именем подтверждено, имя согласовано с адресом сайта).
 4. Иначе `None`: у публикатора это счетчик `no_adapter`, строки остаются в очереди.
+Ответ клиента «где выходят статьи» (решение 768, `site.blog_place`) не выбирает канал, а запрещает спорящий с ним:
+`place_conflict`. Репозиторий при ответе «На поддомене» или «Блога пока нет» и блог на поддомене при ответе «В разделе
+моего сайта» не используются (`None`, строки ждут), пока клиент не отключит лишний канал или не поменяет ответ. Кабинет
+такой ответ не принимает (409 `blog_active`, `repo_active`), а блог и репозиторий не подключает при спорящем ответе; правило
+здесь страхует от старой вкладки и гонки двух запросов.
 Если у клиента и WordPress, и блог, побеждает WordPress: это подключение по API в сам сайт клиента (решение 43: блог путь для
 сайтов без записи), поведение клиентов WordPress не меняется. Подключение WordPress в статусе `needs_action` (проверка
 доступа не прошла, возможно временно) блог НЕ заменяет: адаптера нет, строки ждут, а не уходят молча в другую площадку;
@@ -37,6 +42,17 @@ from .wordpress import WordPressAdapter
 CHANNEL_SITE = "site"
 
 
+def place_conflict(place: str | None, kind: str) -> bool:
+    """Одно правило для публикатора и кабинета (решение 768): действующий канал `kind` (repo, blog) спорит с ответом
+    клиента `place`. Раздел сайта (`path`) исключает блог на поддомене; поддомен и «блога нет» исключают репозиторий
+    сайта. WordPress ответ не меняет: у сайта на WordPress вопроса нет."""
+    return (kind == "blog" and place == "path") or (kind == "repo" and place in ("subdomain", "none"))
+
+
+def _place(db, client_id) -> str | None:
+    return db.scalar(select(Site.blog_place).where(Site.client_id == client_id))
+
+
 class LiveSource:
     """`get(db, client_id, channel)` для Publisher: адаптер канала или None."""
 
@@ -60,11 +76,16 @@ class LiveSource:
             # определился иначе (unknown, другой движок): тогда ждем, а не отправляем на поддомен
             return self._wordpress(db, client_id) if engine == "wordpress" else None
         repo_state = repo_access.state(db, client_id)
+        if repo_state != "none" and place_conflict(_place(db, client_id), "repo"):
+            return None  # клиент выбрал блог на поддомене, а доступ к репозиторию не отключен: ждем, PR не открываем
         if repo_state == "active":
             return self._repo(db, client_id)
         if repo_state != "none":  # needs_action, no_format: ждем человека, блог не подставляем
             return None
-        return blog_channel_for(db, client_id)
+        blog = blog_channel_for(db, client_id)
+        if blog is not None and place_conflict(_place(db, client_id), "blog"):
+            return None  # клиент ставит статьи в раздел сайта сам, а блог не выключен: дубль на двух адресах не делаем
+        return blog
 
     def _repo(self, db, client_id):
         loaded = repo_access.load(db, client_id)
@@ -109,7 +130,8 @@ def site_target(db, client_id) -> dict:
     доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла или доступ относится к другому адресу,
     format_pending: доступ к репозиторию есть, а формат статьи еще не подтвердил админ Echo AI (клиенту делать нечего), engine_unknown: подключение WordPress есть, а движок сайта не
     определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет; place_unknown:
-    клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент)."""
+    клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент;
+    place_conflict: подключенный канал kind спорит с ответом клиента, `place_conflict`, публикатор ждет)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     engine = site.engine if site is not None else None
     row = wp_credentials.get(db, client_id)
@@ -121,7 +143,10 @@ def site_target(db, client_id) -> dict:
         if row.status == "active" and wp_credentials.same_site(row.site_url, site.url):
             return {"ready": True, "kind": "wordpress", "reason": None}
         return {"ready": False, "kind": "wordpress", "reason": "needs_attention"}
+    place = site.blog_place if site is not None else None
     repo_state = repo_access.state(db, client_id)
+    if repo_state != "none" and place_conflict(place, "repo"):
+        return {"ready": False, "kind": "repo", "reason": "place_conflict"}
     if repo_state == "active":
         return {"ready": True, "kind": "repo", "reason": None}
     if repo_state == "no_format":  # доступ есть, формат статьи еще не подтвердил админ: клиенту делать нечего
@@ -129,9 +154,10 @@ def site_target(db, client_id) -> dict:
     if repo_state != "none":  # needs_action: то же, что у LiveSource.get
         return {"ready": False, "kind": "repo", "reason": "needs_attention"}
     if blog_channel_for(db, client_id) is not None:
+        if place_conflict(place, "blog"):
+            return {"ready": False, "kind": "blog", "reason": "place_conflict"}
         return {"ready": True, "kind": "blog", "reason": None}
     kind = {"wordpress": "wordpress", "static": "repo"}.get(engine, "blog")  # чем у этого сайта должен быть доступ
-    place = site.blog_place if site is not None else None
     if kind == "repo" and place in ("subdomain", "none"):
         kind = "blog"  # сайт из репозитория, но клиент выбрал блог на поддомене (решение 768)
     if kind == "blog" and site is not None:

@@ -48,12 +48,18 @@ def test_path_stores_canonical_section_address(web, db):
     ("lida-ai.ru/ru/articles/", "https://lida-ai.ru/ru/articles/"),
     ("HTTP://Lida-AI.ru/blog", "https://lida-ai.ru/blog/"),
     ("https://lida-ai.ru/%D0%B1%D0%BB%D0%BE%D0%B3/", "https://lida-ai.ru/%D0%B1%D0%BB%D0%BE%D0%B3/"),
+    ("/блог/", "https://lida-ai.ru/%D0%B1%D0%BB%D0%BE%D0%B3/"),  # кириллицу, набранную руками, кодируем сами
+    ("lida-ai.ru/блог", "https://lida-ai.ru/%D0%B1%D0%BB%D0%BE%D0%B3/"),
 ])
 def test_blog_path_url_accepts(raw, want):
     assert blog_path_url("https://lida-ai.ru", raw) == want
 
 
 @pytest.mark.parametrize("raw, code", [
+    ("/blog/%2e%2e/admin", "bad_blog_url"),  # «..» в кодированном виде
+    ("/blog%2f..%2fadmin", "bad_blog_url"),
+    ("/blog/%00", "bad_blog_url"),
+    ("/blog/%5c", "bad_blog_url"),
     ("", "bad_blog_url"),
     ("https://lida-ai.ru", "bad_blog_url"),  # корень сайта это не раздел
     ("https://lida-ai.ru/", "bad_blog_url"),
@@ -135,10 +141,14 @@ def test_other_site_host_resets_answer_same_host_keeps(web, db):
     assert (s.blog_place, s.blog_url) == (None, None)
 
 
-def test_db_rejects_url_without_path_place(db, web):
+@pytest.mark.parametrize("place, url", [
+    ("subdomain", "https://lida-ai.ru/blog/"), (None, "https://lida-ai.ru/blog/"), ("path", None),
+])
+def test_db_rejects_url_without_path_place(db, web, place, url):
+    """Адрес раздела есть ровно у ответа path: path без адреса кабинет показать не может."""
     cid = owner_with_site(web, db)
     s = site_of(db, cid)
-    s.blog_place, s.blog_url = "subdomain", "https://lida-ai.ru/blog/"
+    s.blog_place, s.blog_url = place, url
     with pytest.raises(Exception):
         db.commit()
     db.rollback()

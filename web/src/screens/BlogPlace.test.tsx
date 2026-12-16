@@ -51,6 +51,13 @@ describe("«Где выходят статьи» в настройках", () =>
     expect((await screen.findByText(/Статьи выходят:/)).textContent).toContain("https://lida-ai.ru/blog/");
     expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
   });
+  it("раздел сайта, а блог на поддомене включен: карточка блога видна, чтобы его выключить (решение 768)", async () => {
+    show(me({}, { blog_place: "path", blog_url: "https://lida-ai.ru/blog/" }), {
+      getBlog: vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.lida-ai.ru", suggested_host: null, site_url: "https://lida-ai.ru", description: "", metrika_id: null, indexable: true, issues: [], records: null, ownership: { verified: true }, dns: { status: null, problems: [] } }),
+    });
+    expect(await screen.findByText(/а блог на поддомене еще включен/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Выключить блог" })).toBeTruthy();
+  });
   it("поддомен: карточка блога на поддомене", async () => {
     show(me({}, { blog_place: "subdomain" }));
     await screen.findByRole("heading", { name: "Блог на вашем поддомене" });

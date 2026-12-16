@@ -29,7 +29,9 @@ def upgrade() -> None:
     op.add_column('site', sa.Column('blog_url', sa.String(length=300), nullable=True))
     op.create_check_constraint('ck_site_blog_place', 'site',
                                "blog_place IS NULL OR blog_place IN ('path', 'subdomain', 'none')")
-    op.create_check_constraint('ck_site_blog_url_path', 'site', "blog_url IS NULL OR blog_place = 'path'")
+    # адрес раздела есть ровно у ответа path: path без адреса кабинет показать не может
+    op.create_check_constraint('ck_site_blog_url_path', 'site',
+                               "(blog_url IS NOT NULL) = (blog_place IS NOT NULL AND blog_place = 'path')")
     # у кого блог на поддомене уже работает (домен подтвержден), ответ известен: вопрос ему не задаем и блог не прячем.
     # Неподтвержденная заявка ответом не считается: клиент мог завести ее только потому, что кабинет предлагал поддомен
     op.execute("UPDATE site SET blog_place = 'subdomain' WHERE blog_place IS NULL AND client_id IN "

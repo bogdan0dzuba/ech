@@ -334,6 +334,10 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   if (!me.site.blog_place) return { state: "not_connected", note: "Не выбрано, где выходят статьи: ответьте на один вопрос" };
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {
+    // блог на поддомене остался включенным: публикатор ждет, чтобы статья не вышла на двух адресах (place_conflict)
+    if (blog?.status === "ready" && ["ready", "unverified", "blocked"].includes(blog.data.state)) {
+      return { state: "error", note: "Вы ответили «в разделе сайта», а блог на поддомене еще включен: статьи ждут. Выключите блог или поменяйте ответ" };
+    }
     return { state: "connected", note: `Раздел ${me.site.blog_url ?? "сайта"}: статьи ставите вы и указываете адрес страницы` };
   }
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };

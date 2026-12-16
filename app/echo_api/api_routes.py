@@ -2,7 +2,7 @@
 import re
 from ipaddress import ip_address
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -496,7 +496,11 @@ def blog_path_url(site_url: str, raw: str) -> str:
         if host_of(value) != host_of(site_url):
             raise ValueError("blog_url_other_site")
         path = parts.path
-    if not _BLOG_PATH.match(path) or any(seg in (".", "..") for seg in path.split("/")) or len(path) > 200:
+    # путь кириллицей, набранный руками («/блог/»), кодируем сами, как браузер; остальные знаки проверяет выражение
+    path = "".join(quote(c, safe="") if ord(c) > 127 else c for c in path)
+    plain = unquote(path)  # «%2e%2e», «%2f» и «%00» проверяем в раскрытом виде
+    if (not _BLOG_PATH.match(path) or any(seg in (".", "..") for seg in plain.split("/"))
+            or any(ord(c) < 32 or c in "\\\x7f" for c in plain) or len(path) > 200):
         raise ValueError("bad_blog_url")
     return site_url.rstrip("/") + path.rstrip("/") + "/"
 
@@ -505,7 +509,9 @@ def blog_path_url(site_url: str, raw: str) -> str:
 def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Ответ клиента «где выходят статьи» (решение 768): раздел основного сайта (place=path, url обязателен), блог
     на поддомене, который ведем мы (subdomain), или блога нет (none). Сеть не вызывается. 409 no_site: сначала адрес
-    сайта; 409 blog_active (раздел сайта при включенном подтвержденном блоге на поддомене: сначала выключить блог);
+    сайта; 409 blog_active (раздел сайта при включенном подтвержденном блоге на поддомене: сначала выключить блог),
+    409 repo_active (поддомен или «блога нет» при подключенном доступе к репозиторию: сначала отключить доступ);
+    правило, какой канал действует при каком ответе, одно: publishing/live.py, place_conflict;
     422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
@@ -525,6 +531,9 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+    elif repo_access.state(db, cur.client.id) != "none":
+        # доступ к репозиторию сайта публикатор выбирает раньше блога: статьи продолжат уходить PR в репозиторий
+        raise HTTPException(409, "repo_active")
     site.blog_place, site.blog_url = body.place, blog_url
     site.updated_at = now()
     db.commit()

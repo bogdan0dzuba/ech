@@ -702,3 +702,14 @@ def test_consent_text_is_pinned_to_its_version():
     sent = re.search(r'export const CONSENT_VERSION = "([^"]+)"', m.group(1))
     assert sent and sent.group(1) == repo_access.CONSENT_VERSION, "версия в repoAccess.ts и на сервере разные"
     assert CONSENT_TEXT_SHA.get(repo_access.CONSENT_VERSION) == digest, "текст согласия изменен: поднимите версию"
+
+
+def test_connect_refused_when_client_answered_subdomain_or_no_blog(web, db, remote):
+    """Решение 768: при ответе «На поддомене» или «Блога пока нет» репозиторий не подключаем (статьи ушли бы PR)."""
+    owner_with_site(web)
+    assert web.put("/api/site/blog-place", json={"place": "none"}, headers=H).status_code == 200
+    r = connect(web)
+    assert r.status_code == 409 and r.json()["error"] == "place_blog"
+    assert saved_nothing(db)
+    assert web.put("/api/site/blog-place", json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
+    assert connect(web).status_code == 200

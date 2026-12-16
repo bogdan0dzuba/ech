@@ -219,9 +219,13 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 return "superseded"
             # разрезы по источнику визита (Issue #613): тот же токен, блокировка и предел времени; заявки только по
             # целям, по которым итог уже посчитан (все отмеченные есть в счетчике). Сбой разрезов итоги не меняет
-            sliced = ts.refresh(db, api, token, client_id, counter, last.date(),
-                                picked if numbers["leads"] is not None else (), started, budget)
-            return "sources_error" if sliced == "error" else "ok"
+            sliced, why = ts.refresh(db, api, token, client_id, counter, last.date(),
+                                     picked if numbers["leads"] is not None else (), started, budget)
+            if sliced == "ok":
+                return "ok"
+            # наша ошибка поднимает код выхода; остальные сбои разреза (Яндекс, отчет нельзя принять, предел времени)
+            # сбор не роняют, но в счетчиках видны с причиной (Issue #759: закрытый код, без значений)
+            return "sources_error" if sliced == "error" else "sources_" + (why or sliced)
         except crypto.KeyUnavailable:
             db.rollback()
             raise
@@ -252,7 +256,9 @@ def collect_client(factory, gateway, api, client_id, budget: Budget | None = Non
     прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
     Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
     bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
-    timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613).
+    timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или
+    sources_<код> (итоги записаны, разрез не собран по иной причине: подробность из traffic_sources.DETAILS или
+    код сбоя, например sources_totals_mismatch; Issue #759, подробность и в `echo-ctl numbers`).
     service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "service_hold"

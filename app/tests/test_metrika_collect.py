@@ -38,16 +38,19 @@ class World:
         self.gate = None  # (event входа, event выхода): остановить запрос на время теста гонки
 
     def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None, table=None,
-            table_page=None, table_totals=None, table_sampled=False):
+            table_page=None, table_totals=None, table_sampled=False, drop_undefined=False):
         """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
-        table_totals: подменить итоги отчета; table_sampled: отчет по выборке."""
+        table_totals: подменить итоги отчета; table_sampled: отчет по выборке; drop_undefined: как у Метрики без
+        параметра include_undefined=true строки с неопределенной ПЕРВОЙ группировкой в ответ не попадают, а итог
+        их содержит."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
                                   "table": list(table or []), "table_page": table_page,
-                                  "table_totals": table_totals, "table_sampled": table_sampled}
+                                  "table_totals": table_totals, "table_sampled": table_sampled,
+                                  "drop_undefined": drop_undefined}
 
     def request(self, method, url, headers, body=None):
         assert method == "GET" and body is None  # только чтение: ничего не создаем и не меняем
@@ -95,7 +98,7 @@ class World:
     def table(self, c, params):
         """Ответ отчета с группировками по строкам table: только дни периода, без роботов (фильтр обязателен)."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
-        assert params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource,ym:s:referer"
+        assert params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         rows = []
@@ -104,9 +107,12 @@ class World:
                 continue
             values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
                                         for m in names[1:]]
-            rows.append({"dimensions": [{"name": day.isoformat()}, {"id": source, "name": "Источник %s" % source},
-                                        {"name": referer, "id": None}], "metrics": values})
+            rows.append({"dimensions": [{"name": referer, "id": None}, {"name": day.isoformat()},
+                                        {"id": source, "name": "Источник %s" % source}], "metrics": values})
         totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
+        if c["drop_undefined"] and params.get("include_undefined") != "true":
+            first = lambda r: r["dimensions"][0]  # noqa: E731 - include_undefined действует только на первую группировку
+            rows = [r for r in rows if first(r).get("name") is not None or first(r).get("id") is not None]
         offset, limit = int(params["offset"]), int(params["limit"])
         page = c["table_page"] or limit
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
@@ -450,7 +456,8 @@ def test_sampled_robot_free_answer_is_not_presented_as_exact(db, gw, world):
         return status, data
 
     world.request = request
-    assert collect(gw, world, cid) == "ok"
+    # итоги записаны, а отчет с группировками тоже по выборке: разрез не принят, причина видна (Issue #759)
+    assert collect(gw, world, cid) == "sources_sampled"
     assert row(db, cid).data == nums(70, None, robots=None) | {"visits_no_robots": None}
 
 

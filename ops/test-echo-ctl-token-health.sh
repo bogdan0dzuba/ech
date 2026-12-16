@@ -65,6 +65,11 @@ for want in 'token-health-run: итог metrika (числа): clients=2, ok=2' '
             'token-health-run: итог Google (числа): подключений нет' 'token-health-run: итог результатов статей: нет работы'; do
   grep -qxF "$want" "$T/log" || fail "нет строки сборщика «$want»: $(cat "$T/log")"
 done
+# причина сбоя разреза по источнику визита (Issue #759): счетчик sources_<код> из a-z и _ проходит белый список; ключ с цифрой нет (поэтому в кодах цифр нет)
+JOURNAL=$'итог: ok=1\nитог metrika (числа): clients=2, ok=0, sources_totals_mismatch=2'; run >/dev/null
+grep -qxF 'token-health-run: итог metrika (числа): clients=2, ok=0, sources_totals_mismatch=2' "$T/log" || fail "счетчик причины сбоя разреза не напечатан: $(cat "$T/log")"
+JOURNAL=$'итог: ok=1\nитог metrika (числа): clients=2, sources_http_400=2'; run >/dev/null
+grep -qF 'итог metrika (числа): ' "$T/log" && fail "ключ с цифрой прошел белый список"
 JOURNAL=$'итог: ok=1\nитог webmaster (числа): клиентов нет'; run >/dev/null
 grep -qxF 'token-health-run: итог webmaster (числа): клиентов нет' "$T/log" || fail "нет «клиентов нет» у Вебмастера"
 grep -qF 'строки «итог metrika (числа)» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки Метрики"

@@ -22,6 +22,14 @@ VERSION = 1
 # намерения как в карточке статьи (CONTENT-QUALITY.md, scripts/check_articles.py INTENTS)
 INTENTS = {"обучение": "Узнать или научиться", "сравнение": "Сравнить и выбрать", "покупка": "Купить или заказать",
            "навигация": "Найти компанию или страницу"}
+YANDEX_POINTS = 1.0  # тема, по запросу которой сайт уже показывается в Яндексе (Issue #679)
+# средняя позиция не хуже: сайт уже на первой странице Яндекса по запросу темы, балла нет, а новая статья идет на
+# проверку человеку (тест допуска: нет близкой страницы под тот же запрос; приемка PR 699, С3)
+FIRST_PAGE = 10.0
+FIRST_PAGE_REASON = ("сайт уже на первой странице Яндекса по этому запросу (Вебмастер), хотя своей страницы под него "
+                     "не нашли: решает человек, писать ли отдельную статью")
+# им заменяется FIRST_PAGE_REASON в сохраненных версиях, когда данные Вебмастера стерты (webmaster_queries.erase)
+FIRST_PAGE_ERASED = "внешние данные о показах сайта стерты при отключении: решает человек, писать ли отдельную статью"
 INTENT_POINTS = {"сравнение": 1.0, "покупка": 1.0, "обучение": 0.5, "навигация": 0.0}
 # намерения, при которых совпадение со страницей сайта (не статьей) значит «обновить ее»; у остальных страница могла
 # быть страницей услуги под другое намерение: «нужна проверка» (приемка схемы, З2)
@@ -318,7 +326,22 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
     return pages, status, checked, why
 
 
-def _points(topic: dict, services: frozenset) -> tuple[float, list]:
+def _first_page(y: dict | None) -> bool:
+    return bool(y) and bool(y.get("shows")) and y.get("position") is not None and y["position"] <= FIRST_PAGE
+
+
+def _shown_text(y: dict, meta: dict) -> str:
+    period = ("%s..%s" % (meta.get("period_from"), meta.get("period_to")) if meta.get("period_from")
+              else "период не указан")
+    clicks = "клики: нет данных" if y.get("clicks") is None else "кликов %s" % "{:,}".format(y["clicks"]).replace(",", " ")
+    position = ("средняя позиция: нет данных" if y.get("position") is None
+                else "средняя позиция %s" % ("%.1f" % y["position"]).replace(".", ","))
+    head = "сайт уже на первой странице Яндекса" if _first_page(y) else "есть показы в Яндексе"
+    return "%s: показов %s, %s, %s (%s, запросов: %d, Вебмастер)" % (
+        head, "{:,}".format(y["shows"]).replace(",", " "), clicks, position, period, y["queries"])
+
+
+def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: dict | None = None) -> tuple[float, list]:
     reasons, score = [], 0.0
     d = topic.get("demand")
     if d is not None:
@@ -333,6 +356,13 @@ def _points(topic: dict, services: frozenset) -> tuple[float, list]:
     if services and topic["_stems"] & services:
         score += 1
         reasons.append("связана с услугами из анкеты")
+    if yandex is not None and yandex.get("shows"):
+        # сайт уже показывается по этому запросу (популярные запросы Вебмастера, Issue #679, решение 153 предв.):
+        # спрос подтвержден данными самого клиента; один балл, как связь с услугами, если сайт еще не на первой
+        # странице (там новая статья спорна: решение темы в build)
+        if not _first_page(yandex):
+            score += YANDEX_POINTS
+        reasons.append(_shown_text(yandex, meta or {}))
     return score, reasons
 
 
@@ -396,18 +426,21 @@ def _apply_review(card: dict, review: dict | None) -> None:
 def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | None, topic_set: dict | None,
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
           google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
-          reviews: dict | None = None) -> dict:
+          reviews: dict | None = None, yandex: dict | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
     month_articles: потолок статей в месяц из карточки клиента (не цель); page_index: индекс страниц сайта
-    (site_index.summary, Issue #624) или None; reviews: ключ темы -> решение человека {"decision", "reason", "at"}.
+    (site_index.summary, Issue #624) или None; reviews: ключ темы -> решение человека {"decision", "reason", "at"};
+    yandex: популярные запросы Вебмастера (webmaster_queries.by_key, Issue #679) или None («нет данных»).
     Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
     services = stemset(brief.get("services"))
     pages, page_status, pages_checked, why = _own_pages(plan_row, articles, page_index)
     reviews = reviews or {}
+    y_keys = (yandex or {}).get("keys") or {}
+    y_meta = (yandex or {}).get("meta") or {}
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
     kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
@@ -425,7 +458,9 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "demand": t.get("demand"), "nearest": None, "decision": None, "decision_reason": None,
                 "priority": None, "reasons": [], "vetoed": None, "page_check": page_status,
                 "pages_checked": pages_checked}
-        score, reasons = _points(t, services)
+        shown = y_keys.get(key) if key else None
+        card["yandex"] = None if shown is None else {k: shown.get(k) for k in ("shows", "clicks", "queries", "position")}
+        score, reasons = _points(t, services, shown, y_meta)
         card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score
         if not key:
             card["decision"], card["decision_reason"] = "refuse", "в запросе нет значимых слов"
@@ -441,6 +476,11 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 card["decision_reason"] = "похожа на тему «%s» (сходство запросов): решает человек, одна это статья или две" % similar["query"]
             else:
                 _decide(card, stems, pages, page_status, why)
+                if card["decision"] == "new" and _first_page(shown):
+                    # своей страницы в индексе не нашли, но Яндекс уже показывает сайт по этому запросу на первой
+                    # странице: страница, вероятно, есть; до решения человека (Issue #624) новая статья не допускается
+                    card["decision"] = "check"
+                    card["decision_reason"] = FIRST_PAGE_REASON
             kept.append((card, stems))
         _apply_review(card, reviews.get(key) if key else None)
         veto = vetoes.get(key) if key else None
@@ -487,6 +527,10 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
             "pages": {"status": page_status, "checked": pages_checked, "index": None if not page_index else {
                 k: page_index.get(k) for k in ("complete", "total", "sitemap", "sitemap_state", "cut", "read",
                                                "unreadable", "lost", "pending", "running", "finished_at")}},
+            "yandex_queries": {"status": "no_data"} if yandex is None else {
+                "status": y_meta.get("status"), "period_from": y_meta.get("period_from"),
+                "period_to": y_meta.get("period_to"), "fetched_at": y_meta.get("fetched_at"),
+                "count": y_meta.get("count"), "matched": sum(1 for c in topics_out if c.get("yandex"))},
             "clusters": cluster_list, "topics": topics_out,
             "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,

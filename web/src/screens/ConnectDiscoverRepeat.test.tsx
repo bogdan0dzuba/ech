@@ -1,0 +1,122 @@
+// Повторное открытие шагов «Метрика» и «Вебмастер»: найденное не пропадает за сбой 429 (Issue #576, найдено в E2E #558).
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError } from "../api/types";
+import type { Api, DiscoverResponse, Me } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import Connect from "./Connect";
+
+const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null as string | null, webmaster_host_id: null as string | null, gsc_site_url: null, ga4_property_id: null };
+const me: Me = {
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "ВентПром", slug: "v" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: "2026-12-16T07:00:00Z" }],
+  site,
+};
+const found: DiscoverResponse = {
+  metrika: { status: "ok", items: [{ id: "111", name: "Сайт ВентПром", site: "ventprom.example", suggested: true, fits: true, in_other_project: null, selected: false }] },
+  webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true, suggested: true, fits: true, selected: false }] },
+};
+const failedMetrika: DiscoverResponse = { metrika: { status: "error", error: "unavailable", items: [] }, webmaster: found.webmaster };
+
+function Ready() {
+  const { state } = useSession();
+  if (state.status !== "ready") return null;
+  return <Connect />;
+}
+function Reopen({ path }: { path: string }) {
+  const [k, setK] = useState(0);
+  return (
+    <>
+      <button onClick={() => setK((v) => v + 1)}>открыть шаг заново</button>
+      <MemoryRouter key={k} initialEntries={[path]}>
+        <Ready />
+      </MemoryRouter>
+    </>
+  );
+}
+async function show(path: string, discover: ReturnType<typeof vi.fn>) {
+  const api = {
+    me: vi.fn().mockResolvedValue(me),
+    getProbe: vi.fn().mockResolvedValue(null),
+    discover,
+    saveSite: vi.fn().mockResolvedValue(site),
+    getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+    getBlog: vi.fn().mockResolvedValue({ state: "none", host: null }),
+    webmasterStatus: vi.fn().mockResolvedValue(null),
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <Reopen path={path} />
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  await screen.findByRole("button", { name: "открыть шаг заново" });
+}
+const limited = () => new ApiRequestError("rate_limited", 429);
+
+describe("повторное открытие шага подключения", () => {
+  it.each([
+    ["metrika", /Сайт ВентПром/],
+    ["webmaster", /ventprom\.example/],
+  ])("шаг %s сразу после поиска: найденное показано без нового запроса, без 429", async (step, name) => {
+    const discover = vi.fn().mockResolvedValueOnce(found).mockRejectedValue(limited());
+    await show(`/connect?step=${step}`, discover);
+    await screen.findByRole("radio", { name });
+    await userEvent.click(screen.getByRole("button", { name: "открыть шаг заново" }));
+    await screen.findByRole("radio", { name });
+    expect(screen.queryByText(/Не удалось найти/)).toBeNull();
+    expect(screen.queryByText(/Поиск уже запускали/)).toBeNull();
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+
+  it("прошло больше 15 секунд и сервер ответил 429: прежний список с пояснением, а не «Не удалось найти»", async () => {
+    const discover = vi.fn().mockResolvedValueOnce(found).mockRejectedValueOnce(limited());
+    await show("/connect?step=metrika", discover);
+    await screen.findByRole("radio", { name: /Сайт ВентПром/ });
+    const real = Date.now();
+    const spy = vi.spyOn(Date, "now").mockReturnValue(real + 20_000);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "открыть шаг заново" }));
+      await screen.findByText(/Показываем результат прошлого поиска/);
+      expect(screen.getByRole("radio", { name: /Сайт ВентПром/ })).toBeTruthy();
+      expect(screen.queryByText(/Не удалось найти/)).toBeNull();
+      expect(discover).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("явное «Повторить поиск» идет на сервер даже сразу после поиска, а 429 при нем объяснен подсказкой", async () => {
+    const discover = vi.fn().mockResolvedValueOnce(failedMetrika).mockRejectedValueOnce(limited());
+    await show("/connect?step=metrika", discover);
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить поиск" }));
+    await screen.findByText(/Показываем результат прошлого поиска. Новый можно запустить через 15 секунд/);
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it("раньше ничего не находили и сервер ответил 429: сбой с понятным текстом, как и было", async () => {
+    const discover = vi.fn().mockRejectedValue(limited());
+    await show("/connect?step=metrika", discover);
+    await screen.findByText("Не удалось найти счетчики");
+    expect(screen.getByText(/Поиск уже запускали пару секунд назад/)).toBeTruthy();
+  });
+
+  it("обновление страницы: ответ берется из вкладки, а не из памяти страницы", async () => {
+    const discover = vi.fn().mockResolvedValueOnce(found).mockRejectedValue(limited());
+    await show("/connect?step=metrika", discover);
+    await screen.findByRole("radio", { name: /Сайт ВентПром/ });
+    const saved = Object.entries(sessionStorage).filter(([k]) => k.startsWith("echo.discover:"));
+    expect(saved).toHaveLength(1);
+    expect(saved[0][0]).toContain("c|2026-12-16T07:00:00Z|https://ventprom.example");
+    expect(saved[0][1]).not.toMatch(/token|secret/i);
+  });
+});

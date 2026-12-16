@@ -251,15 +251,17 @@ def test_support_mode_closes_projects_and_hides_the_list(web, gw, db, monkeypatc
     assert db.scalar(select(Client.id).where(Client.name == "Х")) is None
 
 
-def test_owner_login_does_not_rename_an_extra_project_to_echo_ai(ivan, db, gw):
-    """Владелец с двумя проектами: пустой проект это «Новый проект», а не заготовка под Echo AI (Issue #440)."""
+def test_owner_with_two_projects_keeps_their_names(ivan, db, gw, monkeypatch):
+    """Владелец платформы с двумя проектами: вход ничего не переименовывает и не добавляет сайт (решение 99, #440)."""
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
     new(ivan, "Лида", None)
-    user = db.get(AppUser, uid)
-    svc._adopt_owner_client(db, user)
-    db.commit()
-    names = {c.name for c, _ in projects.memberships(db, user)}
-    assert svc.OWN_NAME not in names and db.scalar(select(Client.id).where(Client.slug == svc.OWN_SLUG)) is None
+    before = sorted((c.name, c.slug) for c, _ in projects.memberships(db, db.get(AppUser, uid)))
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    ivan.post("/auth/logout", headers=H)
+    sign_in(ivan)
+    db.expire_all()
+    after = sorted((c.name, c.slug) for c, _ in projects.memberships(db, db.get(AppUser, uid)))
+    assert after == before and db.scalar(select(Client.id).where(Client.slug == "echo-ai")) is None
 
 
 def test_merge_with_two_projects_still_needs_support(web, db, gw):

@@ -357,13 +357,15 @@ case "$cmd" in
     (( rcs[0] <= 1 && rcs[1] == 0 )) || die "архив каталога клиентов не создан (tar=${rcs[0]}, age=${rcs[1]})"
     (( rcs[0] == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: файлы клиентов менялись во время копирования (tar код 1), копия может не содержать последние изменения"
     [[ -s "$fl" ]] || die "пустой файл копии каталога клиентов"
-    upload "$db" db; upload "$fl" files
-    # Манифест последним: пока его нет в хранилище, комплект не завершен, и проверка и восстановление его не принимают
+    # Манифест собирается и проверяется локально ДО отправки: комплект (база, файлы, манифест) готов на диске, и при недоступном хранилище
+    # он остается как локальная копия (prune_local). В хранилище манифест по-прежнему уходит ПОСЛЕДНИМ: пока его там нет, комплект не завершен,
+    # и проверка и восстановление его не принимают.
     vid=none; [[ -z "$VERIFY" ]] || vid=$(key_id "$VERIFY")
     printf '%s\n' "echo-backup-manifest 1" "set=$ts" "schema=$schema" "key_id=$(key_id "$RECIPIENT")" "verify_key_id=$vid" \
       "db=$(basename "$db")" "db_bytes=$(stat -c %s "$db")" "db_sha256=$(sha_of "$db")" "db_at=$db_at" \
       "files=$(basename "$fl")" "files_bytes=$(stat -c %s "$fl")" "files_sha256=$(sha_of "$fl")" "files_at=$files_at" "tar_code=$tar_code" > "$mf"
     read_manifest "$mf" || die "собранный манифест не прошел собственную проверку формата"
+    upload "$db" db; upload "$fl" files
     upload_last "$mf"
     prune_remote
     printf '%s db=%s files=%s db_sha256=%s set=%s manifest_sha256=%s\n' "$(date -u +%s)" "$(basename "$db")" "$(basename "$fl")" "$(sha_of "$db")" "$ts" "$(sha_of "$mf")" > "$DIR/last-ok.tmp"

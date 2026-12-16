@@ -25,6 +25,13 @@ class Template(unittest.TestCase):
         self.assertIn("^[0-9a-f]{40}$", self.code)
         self.assertIn("merge-base --is-ancestor HEAD origin/main", self.code)
 
+    def test_plain_names_have_no_colon_space(self):
+        # name: с ": " внутри без кавычек не разбирается как YAML, и GitHub не запускает проверку вовсе (повтор PR 6 ech-content)
+        for line in self.code.splitlines():
+            m = re.match(r"\s*(?:- )?name: (?![\"'])(.+)$", line)
+            if m:
+                self.assertNotIn(": ", m.group(1), line)
+
     def test_runs_this_checker_with_its_flags(self):
         m = re.search(r"python -I ech/scripts/check_articles\.py (.+)", self.code)
         self.assertIsNotNone(m)

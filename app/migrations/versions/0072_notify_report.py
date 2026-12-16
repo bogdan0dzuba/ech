@@ -27,6 +27,8 @@ NEW = "kinds <@ ARRAY['published', 'awaiting', 'connections', 'weekly_report']::
 
 
 def upgrade() -> None:
+    # destructive-ok: только расширение списка допустимых видов (weekly_report) в ck_notify_chat_kinds; существующие
+    # строки новой проверке удовлетворяют (старый набор входит в новый), прежний код видов отчета не пишет
     op.drop_constraint('ck_notify_chat_kinds', 'notify_chat', type_='check')
     op.create_check_constraint('ck_notify_chat_kinds', 'notify_chat', NEW)
     op.create_table(

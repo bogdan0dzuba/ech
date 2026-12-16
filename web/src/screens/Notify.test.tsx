@@ -41,6 +41,7 @@ const overview = (chats: NotifyChat[] = [chat()], over: Partial<NotifyOverview> 
     { kind: "published", available: true },
     { kind: "awaiting", available: true },
     { kind: "connections", available: true },
+    { kind: "weekly_report", available: true },
     { kind: "positions", available: false },
   ],
   max_chats: 5,
@@ -116,6 +117,20 @@ describe("экран «Уведомления»", () => {
     await userEvent.click(a.getByLabelText(/Подключения, которым нужно действие/));
     await userEvent.click(a.getByRole("button", { name: "Сохранить и разрешить" }));
     await waitFor(() => expect(patch).toHaveBeenCalledWith("n1", { kinds: ["connections"] }));
+  });
+
+  it("недельный отчет выключен по умолчанию, предупреждает про числа сайта и сохраняется отдельной галочкой", async () => {
+    const patch = vi.fn().mockResolvedValue(chat({ kinds: ["published", "weekly_report"] }));
+    await show({ notifyPatchChat: patch });
+    const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
+    const box = a.getByLabelText(/Недельный отчет по сайту/) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(a.getByText(/Числа всего сайта: показы и клики Яндекса, визиты, заявки/)).toBeTruthy();
+    expect(a.getByText(/Числа видят все участники чата/)).toBeTruthy();
+    expect(a.getByText(/В недельном отчете числа вашего сайта: показы, клики, визиты и заявки/)).toBeTruthy();
+    await userEvent.click(box);
+    await userEvent.click(a.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("n1", { kinds: ["published", "weekly_report"] }));
   });
 
   it("пауза и «Включить снова»", async () => {

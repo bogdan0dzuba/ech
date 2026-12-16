@@ -582,8 +582,10 @@ def test_site_row_taken_then_site_address_changed_needs_new_baseline(db):
 
 
 def test_published_list_marks_blog_rows(owner, db):
-    """Решение 120: строка, записанная в блог на поддомене, помечена `blog`: кабинет не обещает открытый адрес сразу."""
+    """Решение 120: строка блога на поддомене помечена `blog`. Issue #620: в «Вышедших» она только после живой проверки
+    страницы (до нее строка awaiting и в список не попадает)."""
     from test_publisher import SECRET, FakeClock, publisher
+    from test_publishing_blog import confirm
 
     from echo_api.models import ClientBlog, Site, now
     from echo_api.publishing.live import LiveSource
@@ -595,6 +597,8 @@ def test_published_list_marks_blog_rows(owner, db):
     db.commit()
     api_article(db, cl)
     publisher(LiveSource(SECRET), FakeClock(now())).run_once()
+    assert web.get("/api/published").json()["items"] == []  # передана в блог, страницы еще нет: не «вышла»
+    confirm(db)
     items = web.get("/api/published").json()["items"]
     assert len(items) == 1 and items[0]["blog"] is True and items[0]["manual"] is False
     assert items[0]["url"] == "https://blog.kuhni.ru/kak-vybrat/" and items[0]["host"] == "blog.kuhni.ru"

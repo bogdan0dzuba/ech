@@ -348,10 +348,14 @@ def test_blocks_inside_table_cells_stay_in_the_cell():
                                 "rows": [["A", "B"], ["в абзаце один два", "2 3"]]}]
 
 
-def test_images_are_visible_as_alt():
-    assert blocks_of('<p>до <img src="a.png" alt="Схема вентиляции"> после</p>') == [
-        {"type": "p", "text": "до [изображение: Схема вентиляции] после"}]
-    assert blocks_of('<p><img src="a.png"></p>') == [{"type": "p", "text": "[изображение без описания]"}]
+def test_images_are_visible_as_alt_with_address():
+    """Issue #620, A10-03: у картинки в карточке виден адрес (картинка с чужого хоста уходит на сайт и в блог)."""
+    assert blocks_of('<p>до <img src="https://tracker.example/pixel.png" alt="Схема вентиляции"> после</p>') == [
+        {"type": "p", "text": "до [изображение: Схема вентиляции, адрес https://tracker.example/pixel.png] после"}]
+    assert blocks_of('<p><img src="/a.png"></p>') == [{"type": "p", "text": "[изображение без описания, адрес /a.png]"}]
+    assert blocks_of('<p><img alt="x"></p>') == [{"type": "p", "text": "[изображение: x]"}]
+    long = "https://cdn.example/" + "a" * 400
+    assert blocks_of('<p><img src="%s" alt="x"></p>' % long)[0]["text"] == "[изображение: x, адрес %s]" % long[:200]
 
 
 def test_html_is_text_only():

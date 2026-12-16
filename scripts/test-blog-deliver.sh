@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Проверка scripts/blog-deliver.sh без сети и без сервера (Issue #323): ssh, curl и проверка DNS заменены заглушками,
-# «сервер» это каталоги во временной папке. Генератор site/client-blog.mjs настоящий (нужен npm ci в site/).
+# «сервер» это каталоги во временной папке, `echo-ctl blog-articles` отдает заготовленный JSON (html статей из базы, Issue #620).
+# Генератор site/client-blog.mjs настоящий (нужен npm ci в site/).
 # Главное свойство: журнал (stdout и stderr скрипта) не содержит ни имени клиента, ни slug, ни адреса сайта, ни имени
 # поддомена, ни номера счетчика (журнал Actions публичного репозитория, решение 83).
 set -Eeuo pipefail
@@ -20,7 +21,7 @@ shift
 echo "ssh: ${*:0:200}" >> "$STUB_LOG"
 if [[ "$1" == bash ]]; then shift; exec bash "$@"; fi
 if [[ -n "${STUB_CORRUPT:-}" && "$*" == *cat\ \>* ]]; then bash -c "$*"; echo x >> "$(sed -E "s/.*'(.*)'.*/\1/" <<<"$*")"; exit 0; fi
-if [[ -n "${STUB_SSH_DOWN:-}" && "$*" == tar* ]]; then exit 255; fi
+if [[ -n "${STUB_SSH_DOWN:-}" && "$*" == *blog-articles* ]]; then exit 255; fi
 exec bash -c "$*"
 STUB
 cat > "$T/bin/curl" <<'STUB'
@@ -36,17 +37,41 @@ echo "dnscheck: $*" >> "$STUB_LOG"
 echo "stub-dns-says: $*"   # в журнал это попасть не должно
 exit "${STUB_DNS_RC:-0}"
 STUB
+cat > "$T/bin/echoctl" <<'STUB'
+#!/usr/bin/env bash
+# echo-ctl blog-articles <клиент> на сервере: заготовленная выгрузка $ARTS_DIR/<клиент>.json, нет файла: блог не готов (код 3)
+echo "ctl: $*" >> "$STUB_LOG"
+[[ "$1" == blog-articles && $# -eq 2 ]] || exit 1
+echo "ctl-stderr-says: $2" >&2   # stderr echo-ctl (строки журнала) в журнал доставки попасть не должен
+if [[ -n "${STUB_CTL_RC:-}" ]]; then echo '{"schema":1,"state":"not_ready","reason":"disabled"}'; exit "$STUB_CTL_RC"; fi
+[[ -f "$ARTS_DIR/$2.json" ]] || { echo '{"schema":1,"state":"not_ready","reason":"no_blog"}'; exit 3; }
+cat "$ARTS_DIR/$2.json"
+STUB
 chmod +x "$T"/bin/*
-export PATH="$T/bin:$PATH" STUB_LOG="$T/log" BLOG_DNS_CHECK="$T/bin/dnscheck" BLOG_VERIFY_SLEEP=0 TZ=Europe/Moscow
+export PATH="$T/bin:$PATH" STUB_LOG="$T/log" BLOG_DNS_CHECK="$T/bin/dnscheck" BLOG_CTL="$T/bin/echoctl" BLOG_VERIFY_SLEEP=0 TZ=Europe/Moscow
 : > "$T/log"
 
-# «Сервер»: каталог импортированного снимка ech-content (EXT/<sha>/content/<клиент>) и каталог блогов
-SHAX=$(printf 'b%.0s' {1..40})
-EXT=$T/ext; export EXT_ROOT=$EXT CONTENT_SHA=$SHAX
-art() { echo "$EXT/$SHAX/content/${1:-kuhni}/2026-12"; }
-mkdir -p "$(art)"
-cp "$repo/site/test/fixtures/blog/01-primer-stati.md" "$(art)/01-primer-stati.md"
-sha=$(sha256sum "$(art)/01-primer-stati.md" | cut -d' ' -f1)
+# «Сервер»: выгрузки текстов статей по клиентам (как echo-ctl blog-articles) и каталог блогов
+ARTS_DIR=$T/arts; export ARTS_DIR; mkdir -p "$ARTS_DIR"
+# mkarts КЛИЕНТ slug:sha[:title] ...: выгрузка схемы 1 с html статьи; title «-» дает неисправную запись (пустой заголовок)
+mkarts() {
+  python3 -I - "$ARTS_DIR/$1.json" "$@" <<'PY'
+import json, sys
+import os
+path, client, specs = sys.argv[1], sys.argv[2], sys.argv[3:]
+items = []
+for spec in specs:
+    slug, sha, *rest = spec.split(":", 2)
+    title = rest[0] if rest else "Пример статьи блога клиента для проверки доставки на поддомен"
+    items.append({"slug": slug, "title": "" if title == "-" else title, "description": "Описание примера статьи.",
+                  "date": "2026-12-01", "html": "<p>Первый абзац примера статьи для проверки доставки блога.</p>", "sha256": sha})
+json.dump({"schema": 1, "state": "ready", "client_id": client, "items": items,
+           "skipped": int(os.environ.get("MKARTS_SKIPPED", "0"))}, open(path, "w", encoding="utf-8"),
+          ensure_ascii=False)
+PY
+}
+sha=$(printf primer | sha256sum | cut -d' ' -f1)
+mkarts kuhni "primer-stati:$sha"
 export REPO_ROOT=$repo
 B=$T/blogs; export BLOGS_ROOT=$B
 reset_blogs() { rm -rf "$B"; mkdir -p "$B"; chmod 2755 "$B"; : > "$T/log"; }
@@ -75,7 +100,7 @@ ok_map="{\"primer-stati\": \"$sha\"}"
 ready() { echo "ready:${1:-kuhni}:${2:-blog.kuhni.ru}:${3:-$ok_map}"; }
 no_leaks() {  # в журнале нет ничего из выгрузки, статей и ответов подпроцессов
   local w
-  for w in kuhni blog.kuhni ru other chuzhoj sekret Кухни 12345678 primer-stati stub-dns-says 159.194 'Блог ' 'ssh:' vtoraya novoe; do
+  for w in kuhni blog.kuhni ru other chuzhoj sekret Кухни 12345678 primer-stati stub-dns-says ctl-stderr-says 159.194 'Блог ' 'ssh:' 'ctl:' vtoraya novoe slomana 'Первый абзац'; do
     if grep -qiF -- "$w" "$T/out"; then cat "$T/out"; fail "в журнале есть «$w»"; fi
   done
 }
@@ -94,6 +119,8 @@ no_leaks
 perm=$(stat -c %a "$B/sites/kuhni/index.html" "$B/sites/kuhni"); [[ "$perm" =~ ^644[[:space:]]2?755$ ]] || fail "права $perm"
 grep -q 'dnscheck: --host blog.kuhni.ru --ip 159.194.252.11' "$T/log" || fail "DNS не проверялся до доставки"
 grep -q 'curl: .*https://blog.kuhni.ru/sitemap.xml' "$T/log" || fail "адрес не проверен снаружи"
+grep -q '^ctl: blog-articles kuhni$' "$T/log" || fail "статьи не взяты из базы сервера (echo-ctl blog-articles)"
+grep -q 'Первый абзац примера статьи' "$B/sites/kuhni/primer-stati/index.html" || fail "в странице нет html статьи из выгрузки"
 grep -q 'клиент 1: выложено, статей 1, адрес отвечает' "$T/out" || fail "нет строки о доставке"
 grep -q 'Итого: выложено 1,' "$T/out" || fail "нет итога"
 
@@ -108,7 +135,7 @@ mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
 grep -q 'primer-stati' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml после пустой карты"
 no_leaks
 deliver; [[ $rc -eq 0 ]] && grep -q 'без изменений, статей 0' "$T/out" || { cat "$T/out"; fail "повтор с пустой картой должен быть без изменений"; }
-cp "$(art)/01-primer-stati.md" "$(art)/02-vtoraya.md"
+mkarts kuhni "primer-stati:$sha" "vtoraya:$sha"
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"vtoraya\": \"$sha\"}")"; deliver
 [[ $rc -eq 0 && -s "$B/sites/kuhni/vtoraya/index.html" ]] || fail "вторая статья не выложена"
 other_sha=$(printf x | sha256sum | cut -d' ' -f1)
@@ -116,22 +143,37 @@ mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"
 [[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" && ! -e "$B/sites/kuhni/vtoraya" ]] || fail "снятая статья осталась на сервере"
 no_leaks
 grep -q 'vtoraya' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml"
-rm "$(art)/02-vtoraya.md"
+mkarts kuhni "primer-stati:$sha"
 
-# 2а0. Карта не пуста, а статей генератор не нашел: страницы НЕ затираются (хеш на сервере расходится или файла нет в снимке)
+# 2а0. Карта не пуста, а статей генератор не собрал: страницы НЕ затираются (статья сменилась между выгрузками или ее нет в выгрузке)
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой несхода карты"
 other_sha2=$(printf y | sha256sum | cut -d' ' -f1)
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$other_sha2\"}")"; deliver
 [[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" && -L "$B/hosts/blog.kuhni.ru" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" && ! grep -q 'выложена пустая страница' "$T/out" || { cat "$T/out"; fail "расхождение хеша затерло живой блог"; }
 no_leaks
-mv "$(art)/01-primer-stati.md" "$T/hold.md"; mkexport "$EXPORT" "$(ready)"; deliver
-mv "$T/hold.md" "$(art)/01-primer-stati.md"
-[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" || { cat "$T/out"; fail "пропавший файл статьи затер живой блог"; }
+mkarts kuhni; mkexport "$EXPORT" "$(ready)"; deliver
+mkarts kuhni "primer-stati:$sha"
+[[ $rc -eq 0 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'карта не сошлась со статьями 1' "$T/out" || { cat "$T/out"; fail "статья без текста в выгрузке затерла живой блог"; }
 no_leaks
 # 2а1. Новый блог с непустой картой без статей на сервере: как раньше, не выкладывается
-reset_blogs; mv "$(art)/01-primer-stati.md" "$T/hold.md"; mkexport "$EXPORT" "$(ready)"; deliver
-mv "$T/hold.md" "$(art)/01-primer-stati.md"
+reset_blogs; mkarts kuhni; mkexport "$EXPORT" "$(ready)"; deliver
+mkarts kuhni "primer-stati:$sha"
 [[ $rc -eq 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'не выкладываю' "$T/out" || { cat "$T/out"; fail "новый блог без статей на сервере выложен"; }
+
+# 2в. Неисправная запись выгрузки: пропущена со счетчиком, остальные статьи клиента вышли, запуск краснеет (нужна проверка)
+reset_blogs; mkarts kuhni "primer-stati:$sha" "slomana:$sha:-"
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"slomana\": \"$sha\"}")"; deliver
+[[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" && ! -e "$B/sites/kuhni/slomana" ]] && grep -q 'неисправных статей в выгрузке: 1' "$T/out" \
+  && grep -q 'неисправных статей 1,' "$T/out" && grep -q 'клиент 1: выложено, статей 1' "$T/out" || { cat "$T/out"; fail "неисправная статья остановила блог или не посчитана (код $rc)"; }
+no_leaks
+mkarts kuhni "primer-stati:$sha"
+
+# 2в1. Сервер не выгрузил статью (html в базе не сходится с хешем, skipped): остальные вышли, запуск краснеет (приемка PR 698, С2)
+reset_blogs; MKARTS_SKIPPED=1 mkarts kuhni "primer-stati:$sha"; mkexport "$EXPORT" "$(ready)"; deliver
+[[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'неисправных статей в выгрузке: 1' "$T/out" \
+  || { cat "$T/out"; fail "статья, которую сервер не выгрузил, не посчитана (код $rc)"; }
+no_leaks
+mkarts kuhni "primer-stati:$sha"
 
 # 2а. Блог, который доставка еще не выкладывала, с пустой картой не выкладывается совсем
 reset_blogs; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
@@ -213,8 +255,6 @@ python3 -I -c "import json;json.dump({'schema':2,'items':['x']},open('$EXPORT','
 echo '{' > "$EXPORT"; bad "не JSON"
 mkexport "$EXPORT" "$(ready)"
 python3 -I -c "import json;d=json.load(open('$EXPORT'));d['items'][0]['ip']='1.2.3;4';json.dump(d,open('$EXPORT','w'))"; bad "неверный адрес сервера"
-mkexport "$EXPORT" "$(ready)"
-CONTENT_SHA='../x' deliver; [[ $rc -ne 0 && ! -s "$T/log" ]] || fail "неверный CONTENT_SHA принят"
 
 # 8. Повреждение при загрузке: сервер отказывает, ничего не меняется
 reset_blogs; mkexport "$EXPORT" "$(ready)"; STUB_CORRUPT=1 deliver
@@ -236,19 +276,27 @@ reset_blogs; STUB_CURL=fail deliver
 [[ $rc -eq 1 && -s "$B/sites/kuhni/index.html" ]] && grep -q 'адрес не отвечает' "$T/out" || fail "сбой проверки снаружи не замечен"
 no_leaks
 
-# 11. Нет импортированных статей (CONTENT_SHA пуст) или каталога клиента на сервере: не выкладываем, но снимаем лишнее
-reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой «нет статей»"
+# 11. Блог перестал быть готовым между выгрузками (echo-ctl blog-articles код 3): не выкладываем, не ошибка, лишнее снимаем.
+# Сбой echo-ctl и обрыв канала: ошибка (код 1), прежний блог остается
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой «блог не готов»"
 mkexport "$EXPORT" "$(ready)" "disabled:vtoroj:blog.vtoroj.ru"
-CONTENT_SHA='' deliver; [[ $rc -eq 0 ]] && grep -q 'нет статей на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "пустой CONTENT_SHA: нет сообщения или блог снят"; }
+STUB_CTL_RC=3 deliver; [[ $rc -eq 0 ]] && grep -q 'тексты не готовы на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "код 3: нет сообщения или блог снят"; }
+no_leaks
 mkexport "$EXPORT" "$(ready kuhni2 blog.kuhni2.ru)"; deliver
-[[ $rc -eq 0 ]] && grep -q 'статей этого клиента на сервере нет' "$T/out" && [[ ! -e "$B/hosts/blog.kuhni.ru" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "нет каталога клиента: нет сообщения или лишнее не снято"; }
-STUB_SSH_DOWN=1 deliver; [[ $rc -eq 0 ]] && grep -q 'статей этого клиента на сервере нет' "$T/out" || fail "обрыв чтения статей принят за порядок"
+[[ $rc -eq 0 ]] && grep -q 'выгрузка текстов на сервере не готова' "$T/out" && [[ ! -e "$B/hosts/blog.kuhni.ru" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "нет выгрузки клиента: нет сообщения или лишнее не снято"; }
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver
+STUB_CTL_RC=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'статьи с сервера не получены' "$T/out" || { cat "$T/out"; fail "сбой echo-ctl принят за порядок"; }
+STUB_SSH_DOWN=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] || fail "обрыв чтения статей принят за порядок"
+no_leaks
 
-# 12. Ссылка в статьях на сервере: отказ до распаковки, ничего не выложено
+# 12. Выгрузка текстов не той схемы или чужого клиента: генератор останавливается, ничего не выложено
 reset_blogs; mkexport "$EXPORT" "$(ready)"
-ln -s /etc/passwd "$(art)/evil.md"; deliver
-[[ $rc -ne 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'недопустимые файлы' "$T/out" || { cat "$T/out"; fail "ссылка в статьях не остановила доставку"; }
-no_leaks; rm "$(art)/evil.md"
+python3 -I -c "import json;d=json.load(open('$ARTS_DIR/kuhni.json'));d['client_id']='chuzhoj';json.dump(d,open('$ARTS_DIR/kuhni.json','w'))"
+deliver; [[ $rc -ne 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'генератор остановился' "$T/out" || { cat "$T/out"; fail "выгрузка чужого клиента принята"; }
+no_leaks
+echo 'не JSON' > "$ARTS_DIR/kuhni.json"; deliver
+[[ $rc -ne 0 && ! -e "$B/sites/kuhni" ]] || fail "не JSON принят"
+mkarts kuhni "primer-stati:$sha"
 
 # 13. Рабочий каталог не создается: отказ без записи куда попало
 reset_blogs
@@ -256,7 +304,7 @@ mkdir -p "$T/nomk"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/nomk/mktemp"; c
 PATH="$T/nomk:$PATH" deliver; [[ $rc -ne 0 && ! -s "$T/log" ]] || fail "сбой mktemp принят"
 
 # 14а. Имя переходит от одного клиента к другому за один запуск (снятие идет до установки)
-for c in stroi tri; do mkdir -p "$(art $c)"; cp "$(art)/01-primer-stati.md" "$(art $c)/01-primer-stati.md"; done
+for c in stroi tri; do mkarts "$c" "primer-stati:$sha"; done
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед передачей имени"
 mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru" "$(ready stroi blog.kuhni.ru)"; deliver
 [[ $rc -eq 0 && "$(readlink "$B/hosts/blog.kuhni.ru")" == "../sites/stroi" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "имя не перешло к другому клиенту за один запуск (код $rc)"; }

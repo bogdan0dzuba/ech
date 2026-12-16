@@ -42,7 +42,7 @@ describe("вышедшие материалы", () => {
     expect(document.body.textContent).not.toMatch(/позици(я|и) [0-9]|трафик: [0-9]|клики [0-9]/i);
   });
 
-  it("блог на поддомене: честная подпись про выкладку, у обычной строки ее нет", async () => {
+  it("блог на поддомене: в «Вышедших» только после живой проверки страницы (Issue #620), подписи «откроется позже» нет", async () => {
     show({
       site_host: "v.example",
       items: [
@@ -51,7 +51,8 @@ describe("вышедшие материалы", () => {
       ],
     });
     expect(await screen.findByText("Статья в блоге")).toBeTruthy();
-    expect(screen.getAllByText(/Страница откроется после ближайшего обновления блога, обычно в течение часа/)).toHaveLength(1);
+    expect(screen.queryByText(/Страница откроется после ближайшего обновления блога/)).toBeNull();
+    expect(screen.getByText("https://blog.v.example/stat/")).toBeTruthy();
   });
 
   it("ошибка загрузки показана, список не выдуман", async () => {

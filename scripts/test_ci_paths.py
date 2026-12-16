@@ -15,15 +15,18 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+BOOTSTRAP = ROOT / ".github" / "workflows" / "bootstrap-check.yml"
+# bash -e: так GitHub запускает run без shell; bash -eo pipefail: при shell: bash. Решение не должно зависеть от этого.
+SHELLS = (["bash", "-e", "-c"], ["bash", "-eo", "pipefail", "-c"])
 
 
-def diff_script():
-    jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
-    return [s for s in jobs["changes"]["steps"] if s.get("id") == "diff"][0]["run"]
+def diff_script(wf=CI, job="changes"):
+    jobs = yaml.safe_load(wf.read_text(encoding="utf-8"))["jobs"]
+    return [s for s in jobs[job]["steps"] if s.get("id") == "diff"][0]["run"]
 
 
-def decide(files, event="pull_request", git_fails=False):
-    """Запуск шага с поддельным git; возвращает значение code из GITHUB_OUTPUT."""
+def decide(files, event="pull_request", git_fails=False, base="main", shell=SHELLS[0], wf=CI, key="code"):
+    """Запуск шага с поддельным git; возвращает значение code (или ops) из GITHUB_OUTPUT."""
     with tempfile.TemporaryDirectory() as d:
         fake = Path(d) / "git"
         listing = Path(d) / "files"
@@ -32,9 +35,10 @@ def decide(files, event="pull_request", git_fails=False):
         fake.chmod(0o755)
         out = Path(d) / "out"
         out.write_text("", encoding="utf-8")
-        env = dict(os.environ, PATH="%s:%s" % (d, os.environ["PATH"]), GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(out))
-        subprocess.run(["bash", "-e", "-c", diff_script()], env=env, check=True, capture_output=True)
-        vals = re.findall(r"^code=(\w+)$", out.read_text(encoding="utf-8"), re.M)
+        env = dict(os.environ, PATH="%s:%s" % (d, os.environ["PATH"]), GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(out),
+                   BASE_REF=base)
+        subprocess.run(shell + [diff_script(wf)], env=env, check=True, capture_output=True)
+        vals = re.findall(r"^%s=(\w+)$" % key, out.read_text(encoding="utf-8"), re.M)
         assert len(vals) == 1, vals
         return vals[0]
 
@@ -59,6 +63,59 @@ class DecideTests(unittest.TestCase):
 
     def test_quoted_odd_name_runs(self):
         self.assertEqual(decide(['"docs/\\321\\217.md"']), "true")
+
+    def test_base_not_main_runs(self):
+        """Стопка веток: база другая ветка, разница считается с ней, смена базы на main CI не перезапускает."""
+        self.assertEqual(decide(["docs/STATUS.md"], base="claude/other"), "true")
+        self.assertEqual(decide(["docs/STATUS.md"], base=""), "true")
+
+    def test_long_list_with_pipefail(self):
+        """grep -q в конвейере при pipefail давал SIGPIPE и ложное «только документы» на длинном списке."""
+        files = ["app/m%05d.py" % i for i in range(20000)] + ["docs/STATUS.md"]
+        for shell in SHELLS:
+            self.assertEqual(decide(files, shell=shell), "true", shell)
+            self.assertEqual(decide(["docs/STATUS.md"] + files, shell=shell), "true", shell)
+            self.assertEqual(decide(["docs/S%05d.md" % i for i in range(20000)], shell=shell), "false", shell)
+
+    def test_docs_decision_same_under_pipefail(self):
+        for files in (["docs/STATUS.md"], ["docs/ADMIN.md"], ["docs/STATUS.md", "app/x.py"]):
+            self.assertEqual(decide(files, shell=SHELLS[0]), decide(files, shell=SHELLS[1]), files)
+
+
+class BootstrapDecideTests(unittest.TestCase):
+    """Тот же класс ошибок в bootstrap-check.yml (задание changes, выход ops)."""
+
+    def ops(self, files, **kw):
+        return decide(files, wf=BOOTSTRAP, key="ops", **kw)
+
+    def test_ops_and_base(self):
+        self.assertEqual(self.ops(["docs/STATUS.md"]), "false")
+        self.assertEqual(self.ops(["ops/x.sh"]), "true")
+        self.assertEqual(self.ops(["docs/STATUS.md"], base="claude/other"), "true")
+        self.assertEqual(self.ops(["docs/STATUS.md"], event="workflow_dispatch"), "true")
+
+    def test_long_list_with_pipefail(self):
+        files = ["ops/m%05d.sh" % i for i in range(20000)]
+        for shell in SHELLS:
+            self.assertEqual(self.ops(files, shell=shell), "true", shell)
+
+
+class MatrixTests(unittest.TestCase):
+    """Число частей в ECHO_TEST_SHARD, E2E_SHARD и в сверке backend совпадает с матрицей: при «part: [1, 2]» и «/3»
+    треть набора молча не шла бы."""
+
+    def test_parts_match_matrix(self):
+        jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+        for job, var in (("backend-part", "ECHO_TEST_SHARD"), ("e2e-shard", "E2E_SHARD")):
+            parts = jobs[job]["strategy"]["matrix"]["part"]
+            envs = [st.get("env", {}).get(var) for st in jobs[job]["steps"] if var in st.get("env", {})]
+            self.assertEqual(len(envs), 1, job)
+            self.assertEqual(envs[0], "${{ matrix.part }}/%d" % len(parts), job)
+            self.assertEqual(parts, list(range(1, len(parts) + 1)), job)
+        n = len(jobs["backend-part"]["strategy"]["matrix"]["part"])
+        check = [st["run"] for st in jobs["backend"]["steps"] if "check_test_shards.py" in st.get("run", "")]
+        self.assertEqual(len(check), 1)
+        self.assertTrue(check[0].rstrip().endswith(" %d" % n), check[0])
 
 
 READ = re.compile(r"read_text|read_bytes|open\(|readFile|import |import\(|glob|\?raw|fetch\(")

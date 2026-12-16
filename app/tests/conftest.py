@@ -91,8 +91,8 @@ def _file_of(item):
 
 def pytest_collection_modifyitems(config, items):
     """Часть набора для одной машины CI (ECHO_TEST_SHARD=k/n, .github/workflows/ci.yml, задание backend-part).
-    Без переменной ничего не меняется. Итог части пишется в ECHO_TEST_SHARD_REPORT: итоговое задание backend
-    сверяет, что части вместе покрыли весь набор (scripts/check_test_shards.py)."""
+    Без переменной ничего не меняется. Итог части пишет pytest_collection_finish в ECHO_TEST_SHARD_REPORT: итоговое
+    задание backend сверяет, что части вместе покрыли весь набор (scripts/check_test_shards.py)."""
     spec = os.getenv("ECHO_TEST_SHARD")
     if not spec:
         return
@@ -105,15 +105,26 @@ def pytest_collection_modifyitems(config, items):
     drop = [it for it in items if owner[_file_of(it)] != k]
     if not keep:
         raise pytest.UsageError("ECHO_TEST_SHARD=%s: части не досталось тестов (всего %d)" % (spec, len(items)))
-    report = os.getenv("ECHO_TEST_SHARD_REPORT")
-    if report and getattr(config, "workerinput", {}).get("workerid", "gw0") == "gw0":
-        import json
-
-        with open(report, "w", encoding="utf-8") as fh:
-            json.dump({"shard": k, "of": n, "total": len(items),
-                       "files": {f: c for f, c in sorted(counts.items()) if owner[f] == k}}, fh, ensure_ascii=False)
+    config._echo_shard = (k, n, len(items))
     config.hook.pytest_deselected(items=drop)
     items[:] = keep
+
+
+def pytest_collection_finish(session):
+    """Отчет части пишется по окончательному списку тестов (после всех хуков отбора), а не по раскладке: если что-то
+    еще отберет тесты, сумма частей не сойдется с total, и итог backend будет красным."""
+    shard = getattr(session.config, "_echo_shard", None)
+    report = os.getenv("ECHO_TEST_SHARD_REPORT")
+    if not shard or not report or getattr(session.config, "workerinput", {}).get("workerid", "gw0") != "gw0":
+        return
+    import json
+
+    k, n, total = shard
+    files = {}
+    for item in session.items:
+        files[_file_of(item)] = files.get(_file_of(item), 0) + 1
+    with open(report, "w", encoding="utf-8") as fh:
+        json.dump({"shard": k, "of": n, "total": total, "files": dict(sorted(files.items()))}, fh, ensure_ascii=False)
 
 
 @event.listens_for(Engine, "checkin")

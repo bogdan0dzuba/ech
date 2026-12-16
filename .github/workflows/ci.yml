@@ -12,12 +12,13 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Что изменено в PR (Issue 490). code=false только если КАЖДЫЙ измененный файл это документ .md в docs/ или в корне
-  # и ни один из них не читается кодом тестов (список read_by_code, его сверяет scripts/test_ci_paths.py). Тогда
-  # тяжелые задания пропускаются, а обязательные итоговые проверки (backend, «Кабинет в браузере (демо-API)») зеленые.
-  # Пропуск отдельного задания (frontend) обязательная проверка тоже засчитывает как успех. Push в main, запуск
-  # не из PR, ошибка git и любое сомнение дают code=true: полная проверка. Выкат (scripts/wait-checks.sh) ждет
-  # проверок коммита main, а они всегда полные.
+  # Что изменено в PR (Issue 490). code=false только если база PR это main, КАЖДЫЙ измененный файл это документ .md
+  # в docs/ или в корне и ни один из них не читается кодом тестов (список read_by_code, его сверяет
+  # scripts/test_ci_paths.py). Тогда тяжелые задания пропускаются, а обязательные итоговые проверки (backend,
+  # «Кабинет в браузере (демо-API)») зеленые. Пропуск отдельного задания (frontend) обязательная проверка тоже
+  # засчитывает как успех. Push в main, запуск не из PR, база не main (стопка веток: смена базы на main не
+  # перезапускает CI), ошибка git и любое сомнение дают code=true: полная проверка. Выкат (scripts/wait-checks.sh)
+  # ждет проверок коммита main, а они всегда полные.
   changes:
     name: Что изменено
     runs-on: ubuntu-latest
@@ -30,9 +31,14 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: diff
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "Не PR: полная проверка"; exit 0
+          fi
+          if [ "$BASE_REF" != "main" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; echo "База PR «$BASE_REF», не main: полная проверка"; exit 0
           fi
           # Коммит слияния PR: первый родитель это main, второй это ветка PR. --no-renames: перенос файла показывает
           # и старый путь. Имена с необычными символами git выводит в кавычках, они не совпадут с шаблоном документов.
@@ -42,8 +48,10 @@ jobs:
           echo "Изменены файлы:"; echo "$files"
           # Документы, которые читает код тестов: их правка идет с полной проверкой.
           read_by_code='^docs/ADMIN\.md$'
-          if printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' | grep -q . \
-             || printf '%s\n' "$files" | grep -Eq "$read_by_code"; then
+          # Без досрочного выхода из конвейера (grep -q): при pipefail SIGPIPE первого grep дал бы ложное «только документы».
+          nondoc=$(printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' || true)
+          readdoc=$(printf '%s\n' "$files" | grep -E "$read_by_code" || true)
+          if [ -n "$nondoc" ] || [ -n "$readdoc" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"

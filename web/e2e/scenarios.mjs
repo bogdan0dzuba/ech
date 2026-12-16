@@ -190,8 +190,10 @@ export const scenarios = {
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/Для вашего случая готовой инструкции нет/).waitFor();
-    check(await page.getByRole("link", { name: "Напишите нам" }).isVisible(), "для «не знаю» инструкции нет, предложено написать нам");
+    await page.getByRole("heading", { name: "Как будут выходить статьи" }).waitFor();
+    check(await page.getByText(/это не мешает, блог на своем адресе подходит любому сайту/).isVisible(), "для «не знаю» сказано, что это не мешает");
+    check(await page.getByRole("link", { name: "Инструкция: блог на поддомене" }).isVisible(), "для «не знаю» есть инструкция про блог на поддомене");
+    check((await page.getByRole("link", { name: "Напишите нам" }).count()) === 0, "на шаге нет тупика «Напишите нам»");
   },
 
   async connectEmpty({ page, check, go, start }) {

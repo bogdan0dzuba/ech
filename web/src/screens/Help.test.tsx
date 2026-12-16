@@ -90,15 +90,25 @@ describe("Страница «Помощь»", () => {
     expect(label.parentElement?.textContent).toMatch(/Яндекс Метрика: нужно действие \(Доступ к Яндексу отозван/);
   });
 
+  it("Тильда на шаге «Доступ»: помощь про блог, без «ограниченного доступа» и строки «Доступ к сайту» (Issue #567)", async () => {
+    show(base, "/help?from=%2Fconnect%3Fstep%3Daccess");
+    await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
+    expect(screen.queryByText(/Дайте нам ограниченный доступ/)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Доступ к сайту для публикации" })).toBeNull();
+    const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
+    expect(msg.value).toContain("Где я: Блог на адресе вашего сайта");
+    expect(screen.getByRole("link", { name: /Открыть шаг «Как будут выходить статьи»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+  });
+
   it("готовое сообщение обновляется от пояснения клиента и копируется по кнопке", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    show(base, "/help?from=%2Fconnect%3Fstep%3Daccess");
+    show({ ...base, site: { ...base.site!, engine: "wordpress" as const } }, "/help?from=%2Fconnect%3Fstep%3Daccess");
     await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
     const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
     expect(msg.readOnly).toBe(true);
     expect(msg.value).toContain("Сайт: https://ventprom.example");
-    expect(msg.value).toContain("Движок: Тильда");
+    expect(msg.value).toContain("Движок: WordPress");
     expect(msg.value).toContain("Где я: Доступ к сайту для публикации (/connect?step=access)");
     await userEvent.type(screen.getByLabelText("Что не получается"), "Не открывается инструкция");
     expect(msg.value).toContain("Что не получается: Не открывается инструкция");
@@ -138,11 +148,11 @@ describe("Поле пояснения", () => {
     const note = (await screen.findByLabelText("Что не получается")) as HTMLTextAreaElement;
     expect(note.maxLength).toBe(1000);
   });
-  it("тема блога ведет в настройки, где карточка блога", async () => {
+  it("тема блога ведет на шаг «Как будут выходить статьи», где карточка блога (Issue #567)", async () => {
     show(base, "/help?topic=blog");
     await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
-    expect(screen.getByRole("link", { name: /Открыть «Настройки»/ }).getAttribute("href")).toBe("/settings");
-    expect(screen.getByText(/нажмите «Открыть настройки блога»/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Открыть шаг «Как будут выходить статьи»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+    expect(screen.queryByText(/Открыть настройки блога/)).toBeNull();
   });
 });
 

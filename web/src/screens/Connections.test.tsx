@@ -104,7 +104,7 @@ describe("экран «Подключения»", () => {
     for (const id of ["metrika", "webmaster", "access", "blog"]) {
       expect(card(id).classList.contains("is-open")).toBe(false);
       expect(within(card(id)).getByText(/сайт/, { selector: "p.cx-note" })).toBeTruthy();
-      expect(within(card(id)).getByRole("link").getAttribute("href")).toBe(id === "blog" ? "/settings" : `/connect?step=${id}`);
+      expect(within(card(id)).getByRole("link").getAttribute("href")).toBe(`/connect?step=${id === "blog" ? "access" : id}`);
       expect(within(card(id)).getByRole("button", { name: /^Еще: / })).toBeTruthy();
     }
         await userEvent.type(within(card("site")).getByLabelText("Адрес сайта"), "ventprom.example");
@@ -140,10 +140,10 @@ describe("экран «Подключения»", () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
     await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: null }) });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    // доступ для Тильды: нет данных (кабинет не видит), поэтому «все подключено» не говорим
-    expect(screen.queryByText(/^Все подключено/)).toBeNull();
-    expect(within(card("access")).getByText("Нет данных")).toBeTruthy();
+    // у Тильды доступа в сайт нет: строки «Доступ» нет, способ публикации это блог (Issue #567); отложенный блог не выдается за подключенный
+    expect(card("access")).toBeNull();
     await waitFor(() => expect(within(card("blog")).getByText("Пропущено")).toBeTruthy());
+    expect(screen.getByText("Все подключено, пропущено: 1")).toBeTruthy();
   });
 
   it("все подключено (WordPress): заголовок «Все подключено», раскрытых строк и синих кнопок нет", async () => {
@@ -388,13 +388,28 @@ describe("экран «Подключения»", () => {
     expect(card("yandex").classList.contains("is-open")).toBe(true);
   });
 
-  it("«Нет данных» не выдается за подключено и не держит сводку незавершенной", async () => {
+  it("Тильда: блог подтвержден, строки «Доступ» нет, сводка «Все подключено»", async () => {
     await show({ ...baseMe, site: { ...site, engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" } }, "/connect", {
       getBlog: vi.fn().mockResolvedValue({ configured: true, state: "ready", host: "blog.ventprom.example" }),
     });
-    expect(await screen.findByRole("heading", { name: /^Шаги пройдены.*нет данных: 1/, level: 2 })).toBeTruthy();
-    expect(card("access").dataset.state).toBe("no_data");
+    expect(await screen.findByRole("heading", { name: /^Все подключено/, level: 2 })).toBeTruthy();
+    expect(card("access")).toBeNull();
+    expect(within(card("blog")).getByText("Подключено")).toBeTruthy();
     expect(primaries()).toHaveLength(0);
+  });
+
+  it("Тильда: синяя кнопка раскрытой строки блога ведет в помощник на шаге «Доступ», а не на step=blog", async () => {
+    await show({ ...baseMe, site: { ...site, engine: "tilda", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
+    await waitFor(() => expect(card("blog").classList.contains("is-open")).toBe(true));
+    expect(within(card("blog")).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=access&guided=1");
+  });
+
+  it("Тильда: кнопка строки блога ведет на шаг «Доступ» (там блог), а не в настройки", async () => {
+    await show({ ...baseMe, site: { ...site, engine: "tilda" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }) });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    await waitFor(() => expect(within(card("blog")).getByText("Не подключено")).toBeTruthy());
+    expect(card("blog").querySelector("a[href^='/connect?step=access']")).toBeTruthy();
+    expect(card("blog").querySelector("a[href='/settings']")).toBeNull();
   });
 
   it("пока открыто подтверждение отключения, кнопки «⋯» нет, а не пустое меню", async () => {

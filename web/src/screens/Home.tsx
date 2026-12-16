@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
-import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type SetupStep } from "../setup";
+import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type BlogLoad, type SetupStep } from "../setup";
 import { serviceViews, STATE_LABEL as CONN_LABEL, summary, useSkipped } from "../connections";
 import { connectErrorText } from "../errors";
 import { googleConnectErrorText, googleOffers } from "../google";
@@ -69,7 +69,11 @@ export default function Home() {
   const articles = useAsync(() => api.listArticles(), [api]);
   // Нет ответа сервера по брифу (загрузка или сбой) = нет данных, а не «не заполнен».
   const skipped = useSkipped(me.client.id);
-  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped });
+  // Сайт не на WordPress: способ публикации это блог на поддомене, его состояние нужно шагу «Доступ». Нет ответа = «нет данных».
+  const blogNeeded = Boolean(me.site) && me.site?.engine !== "wordpress";
+  const blogRaw = useAsync(async () => (blogNeeded ? await api.getBlog() : null), [api, blogNeeded]);
+  const blog: BlogLoad | undefined = !blogNeeded ? undefined : blogRaw.status === "ready" && blogRaw.data ? { status: "ready", data: blogRaw.data } : blogRaw.status === "error" ? { status: "failed" } : { status: "loading" };
+  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog });
   const stepLinks = STEP_LINKS;
   const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
   // Блок «Подключения» только из /api/me: доступ WordPress и блог требуют отдельных ответов, их состояние на экране «Подключения».

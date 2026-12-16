@@ -41,11 +41,10 @@ const TARGET: Record<ServiceId, string> = {
   webmaster: "/connect?step=webmaster",
   google: "/connect?step=google",
   access: "/connect?step=access",
-  blog: "/settings",
+  blog: "/connect?step=access", // тот же шаг «Доступ»: у не-WordPress он показывает блог
 };
 
 function primaryLabel(v: ServiceView): string {
-  if (v.id === "blog") return "Открыть настройки блога";
   if (v.id === "site") return v.state === "connected" ? "Изменить" : "Указать сайт";
   switch (v.state) {
     case "connected":
@@ -241,9 +240,9 @@ export function Connections() {
   );
 }
 
-/** Куда ведет синяя кнопка раскрытого шага: помощник продолжит со следующего шага; блог живет в «Настройках». */
+/** Куда ведет синяя кнопка раскрытого шага: помощник продолжит со следующего шага. Блог открывается на шаге «Доступ» (access). */
 function guidedTarget(id: ServiceId): string {
-  return id === "blog" ? TARGET.blog : `${TARGET[id].split("?")[0]}?step=${id}&guided=1`;
+  return `${TARGET[id].split("?")[0]}?step=${id === "blog" ? "access" : id}&guided=1`;
 }
 
 function ServiceRow({

@@ -1,0 +1,71 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import type { Api, Engine, Me } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import Home from "./Home";
+
+// Issue #567: шаг «Доступ» на «Обзоре» у сайта не на WordPress берет состояние у блога, а не «навсегда нет данных».
+
+const meWith = (engine: Engine): Me => ({
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c1", name: "ВентПром", slug: "v" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }],
+  site: { url: "https://ventprom.example", engine, metrika_counter_id: null, webmaster_host_id: null },
+});
+function Ready() {
+  const { state } = useSession();
+  return state.status === "ready" ? <Home /> : null;
+}
+async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>) {
+  const api = {
+    me: vi.fn().mockResolvedValue(me),
+    getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
+    listArticles: vi.fn().mockResolvedValue([]),
+    getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
+    getBlog: getBlog ?? vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
+  };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Ready />
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  await screen.findByRole("heading", { name: /Здравствуйте/ });
+  return api;
+}
+
+describe("«Обзор»: шаг публикации у сайта не на WordPress", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it("запрашивает блог и показывает его состояние словами", async () => {
+    const api = await show(meWith("tilda"), vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }));
+    await waitFor(() => expect(screen.getByText("Блог blog.ventprom.example, домен подтвержден")).toBeTruthy());
+    expect(api.getBlog).toHaveBeenCalled();
+    expect(screen.getByText("Блог для публикации статей")).toBeTruthy();
+  });
+
+  it("блог не подключен: шаг «осталось», а не «нет данных»", async () => {
+    await show(meWith("bitrix"));
+    await waitFor(() => expect(screen.getByText("Подключите блог: так будут выходить статьи (доступ в сайт не нужен)")).toBeTruthy());
+  });
+
+  it("сбой ответа о блоге: «нет данных о состоянии блога», а не «проверяем» и не «не подключен»", async () => {
+    await show(meWith("unknown"), vi.fn().mockRejectedValue(new Error("500")));
+    await waitFor(() => expect(screen.getByText("Нет данных о состоянии блога")).toBeTruthy());
+    expect(screen.queryByText("Проверяем состояние блога")).toBeNull();
+  });
+
+  it("WordPress: блог не запрашивается", async () => {
+    const api = await show(meWith("wordpress"));
+    expect(api.getBlog).not.toHaveBeenCalled();
+    expect(screen.getByText("Доступ к сайту для публикации")).toBeTruthy();
+  });
+});

@@ -30,7 +30,7 @@ from echo_api.publishing.repo_format import FormatError, RepoFormat
 PROVIDER = "github"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-16.3"
+CONSENT_VERSION = "2026-12-16.4"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -271,13 +271,18 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
     return row, transient
 
 
-def set_format(db: Session, client_id, raw, admin_user_id) -> RepoAccess:
-    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет."""
+def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | None = None) -> RepoAccess:
+    """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет.
+    expected_repo: репозиторий, по которому админ составил формат (предложение, этап 4а); клиент мог сменить его
+    между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется."""
     site = site_of(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
         raise ConnectError("no_access", 409)
+    if expected_repo is not None and (row.repo or "").lower() != expected_repo.lower():
+        db.rollback()
+        raise ConnectError("repo_changed", 409)
     fmt = RepoFormat.parse(raw, site.url if site else "")
     row.format = fmt.to_json()
     row.format_confirmed_at = row.updated_at = now()

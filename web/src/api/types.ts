@@ -2235,6 +2235,12 @@ export interface Api {
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
   getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
+  /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
+  getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
+  /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
+  suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
+  /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
+  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
@@ -2346,6 +2352,8 @@ export interface ApiErrorData {
   /** Номер темы и поле при отказе загрузки набора тем стратегии (Issue #452). */
   index?: number;
   field?: string;
+  /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
+  detail?: string;
 }
 
 /** Тариф справочника (Issue #601): статей в месяц и срок; цен нет. */
@@ -2430,6 +2438,49 @@ export interface WebmasterQueryRow {
   shows: number;
   clicks: number | null;
   position: number | null;
+}
+
+/** Формат файла статьи в репозитории сайта (docs/SITE-REPO.md, раздел 3). Проверяет сервер. */
+export interface AdminRepoFormat {
+  generator: string;
+  dir: string;
+  file: string;
+  url: string;
+  fields: Record<string, string>;
+  date_format: string;
+  static: Record<string, string | number | boolean>;
+  body: string;
+}
+
+export interface AdminRepoAccess {
+  /** none: доступа нет; no_format: доступ есть, формат не подтвержден; active: статьи выходят; needs_action: доступ сломан */
+  status: "none" | "no_format" | "active" | "needs_action";
+  reason: string | null;
+  repo: string | null;
+  checked_at: string | null;
+  format: AdminRepoFormat | null;
+}
+
+export interface AdminRepoFormatSuggestion {
+  repo: string;
+  format: AdminRepoFormat | null;
+  /** коды предупреждений (тексты в admin/repoFormat.ts) */
+  warnings: string[];
+  evidence: {
+    branch: string | null;
+    dir: string | null;
+    dirs: { dir: string; count: number }[];
+    files: Record<string, number>;
+    samples: number | null;
+    unfilled_keys: string[];
+    /** null: адрес не проверялся (формат не предложен раньше) */
+    url_confirmed: boolean | null;
+    deploy_workflows: string[];
+    /** прочитано файлов workflow и всего их в репозитории (читаем не больше 10) */
+    workflows_read: number | null;
+    workflows_total: number | null;
+    any_branch_workflows: string[];
+  };
 }
 
 /** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */

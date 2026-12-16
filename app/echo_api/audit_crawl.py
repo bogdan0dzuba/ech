@@ -511,13 +511,16 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
         return _no_data("внутренняя ошибка обхода", "internal")
 
 
-def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False):
+def read_robots(fetch, scheme, home_host):
+    """robots.txt сайта: (правила, сведения для отчета, недоступен ли файл). Читается дважды при сбое: временная ошибка
+    не должна лишать отчет страниц. Недоступен (5xx, сбой соединения дважды): сайт закрыт для обхода (RFC 9309,
+    2.3.1.4). Общий для обхода и дочитывания индекса страниц (site_index, Issue #624)."""
     robots = {"status": "no_data"}
     rules = Rules("")
     unavailable = False
-    for attempt in range(2):  # robots.txt читается дважды при сбое: временная ошибка не должна лишать отчет страниц
+    for _attempt in range(2):
         try:
-            r = fetch("%s://%s/robots.txt" % (home.split("://")[0], home_host), site_probe.LIMIT_ROBOTS)
+            r = fetch("%s://%s/robots.txt" % (scheme, home_host), site_probe.LIMIT_ROBOTS)
         except ProbeError:
             unavailable = True
             continue
@@ -530,6 +533,11 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         elif r.status < 500:  # 404, 410, прочие 4xx и страница-заглушка вместо файла: ограничений нет (RFC 9309, 2.3.1.3)
             robots = {"status": "ok", "exists": False, "ai": {"blocked": []}}
         break
+    return rules, robots, unavailable
+
+
+def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False):
+    rules, robots, unavailable = read_robots(fetch, home.split("://")[0], home_host)
     if unavailable:
         # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой соединения): сайт считается закрытым для обхода
         return _no_data("robots.txt сайта недоступен (ошибка сервера или сбой), по правилам роботов страницы не проверялись", "robots")
@@ -600,12 +608,12 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             link_base = urllib.parse.urljoin(response.url, link_base) if link_base else response.url
         except ValueError:
             link_base = response.url
-        if page.pop("links_cut") or response.truncated:
-            if response.status < 400:
-                dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
-        targets = []
+        partial = bool(page.pop("links_cut") or response.truncated)
+        if partial and response.status < 400:
+            dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
+        targets, cut = [], set()
         if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
-            seen_targets, cut = set(), set()
+            seen_targets = set()
             for href in links:
                 n = normalize(link_base, href, hosts, home_host, cut=cut)
                 if n and n not in seen_targets:
@@ -614,6 +622,10 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             dropped += len(cut)  # свои адреса за пределами глубины или числа параметров: не проверены
         if detail:
             page["links"] = targets[:MAX_DETAIL_LINKS]
+            # своих ссылок не видно (индекс страниц, Issue #624): глубже предела пути и часть страницы или ссылок за
+            # пределом чтения; ссылки с запросом это варианты страниц, индекс их не берет
+            page["links_lost"] = (sum(1 for c in cut if "?" not in c) + (1 if partial and response.status < 400 else 0)
+                                  + max(0, len(targets) - MAX_DETAIL_LINKS))
             page["redirects"] = len(response.chain)
             if response.url != url:
                 page["requested"] = url

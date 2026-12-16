@@ -1,7 +1,7 @@
 """Стратегия продвижения сайта в кабинете (Issue #452, решение по docs/STRATEGY.md): чтение, сборка версии, отклонение
 и возврат темы, согласование плана месяца.
 
-GET видят все участники проекта и админ в режиме «поддержка» (только чтение). Менять может только владелец проекта
+GET видят все участники проекта и админ в режиме «поддержка» (только чтение, без чисел Google: решение 110, п. 4). Менять может только владелец проекта
 (зависимость owner). Проект выбирается в current (членство человека), каждая выборка ограничена клиентом и его сайтом.
 """
 from fastapi import APIRouter, Depends
@@ -34,13 +34,15 @@ def _fail(db: Session, exc: svc.StrategyError) -> JSONResponse:
     return JSONResponse({"error": exc.code}, status_code=exc.status, headers=NO_STORE)
 
 
-def _ok(db: Session, client_id, status: int = 200) -> JSONResponse:
-    return JSONResponse(svc.view(db, client_id), status_code=status, headers=NO_STORE)
+def _ok(db: Session, cur: Current, status: int = 200) -> JSONResponse:
+    # режим «поддержка»: числа Google в «Текущем состоянии» не показываются, как в «Здоровье сайта» (решение 110, п. 4)
+    return JSONResponse(svc.view(db, cur.client.id, hide_google=cur.support is not None), status_code=status,
+                        headers=NO_STORE)
 
 
 @router.get("")
 def get_strategy(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return _ok(db, cur.client.id)
+    return _ok(db, cur)
 
 
 @router.post("")
@@ -50,7 +52,7 @@ def build_strategy(cur: Current = Depends(owner), db: Session = Depends(get_db))
         db.commit()
     except svc.StrategyError as exc:
         return _fail(db, exc)
-    return _ok(db, cur.client.id, 201)
+    return _ok(db, cur, 201)
 
 
 @router.post("/topics/reject")
@@ -60,7 +62,7 @@ def reject_topic(body: TopicIn, cur: Current = Depends(owner), db: Session = Dep
         db.commit()
     except svc.StrategyError as exc:
         return _fail(db, exc)
-    return _ok(db, cur.client.id)
+    return _ok(db, cur)
 
 
 @router.post("/topics/restore")
@@ -70,7 +72,7 @@ def restore_topic(body: TopicIn, cur: Current = Depends(owner), db: Session = De
         db.commit()
     except svc.StrategyError as exc:
         return _fail(db, exc)
-    return _ok(db, cur.client.id)
+    return _ok(db, cur)
 
 
 @router.post("/approve")
@@ -80,4 +82,4 @@ def approve_plan(body: ApproveIn, cur: Current = Depends(owner), db: Session = D
         db.commit()
     except svc.StrategyError as exc:
         return _fail(db, exc)
-    return _ok(db, cur.client.id)
+    return _ok(db, cur)

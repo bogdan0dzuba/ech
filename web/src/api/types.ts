@@ -1467,15 +1467,40 @@ export interface StrategyTopic {
   asset: string | null;
   reason_external: string | null;
   demand: StrategyDemand | null;
-  nearest: { url: string | null; slug: string | null; title: string | null; kind: string } | null;
+  /** noindex: ближайшая своя страница закрыта от индексации (Issue #624): она все равно своя. */
+  nearest: { url: string | null; slug: string | null; title: string | null; kind: string; noindex?: boolean } | null;
   decision: StrategyDecision;
   decision_reason: string;
+  /** Что ответило правило до решения человека Echo AI (Issue #624); у версий до этой правки нет. */
+  rule_decision?: StrategyDecision;
+  /** Решение человека Echo AI по теме: «новая» вместо «нужна проверка» или «отказ» с причиной. applied: изменило итог. */
+  review?: StrategyReview | null;
   priority: StrategyPriority;
   reasons: string[];
   /** Отклонена клиентом сейчас (после сборки тоже). */
   vetoed_now: { reason: string | null; at: string | null } | null;
   page_check: string;
   pages_checked: number;
+}
+export interface StrategyReview {
+  decision: "new" | "refuse";
+  reason: string | null;
+  at: string | null;
+  applied: boolean;
+}
+/** Индекс страниц сайта по карте сайта (Issue #624): полный, когда карта прочитана целиком и по каждому адресу есть ответ. */
+export interface StrategyPageIndex {
+  complete: boolean;
+  total: number;
+  read: number;
+  unreadable: number;
+  pending: number;
+  sitemap_state: string | null;
+  running: boolean;
+  /** Своих ссылок на прочитанных страницах не видно (страница прочитана не вся или адрес глубже предела). */
+  lost?: number;
+  /** Адресов больше предела списка. */
+  cut?: boolean;
 }
 export interface StrategyStateItem {
   key: string;
@@ -1492,7 +1517,7 @@ export interface StrategyResult {
   goals: Record<string, { label: string; value: string | null; reason: string | null }>;
   state: StrategyStateItem[];
   site_actions: { status: string; reason: string | null; built_at: string | null; items: { id: string; title: string; priority: string; count: number; of: number }[] };
-  pages: { status: string; checked: number };
+  pages: { status: string; checked: number; index: StrategyPageIndex | null };
   clusters: { name: string; priority: StrategyPriority | null; topics: string[]; admitted: number; reason: string }[];
   topics: StrategyTopic[];
   month_plan: { status: string; reason: string | null; month_articles: number | null; topics: string[] };
@@ -1821,6 +1846,10 @@ export interface Api {
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */
   setClientStrategyMonth(clientId: string, value: number | null): Promise<AdminStrategyTopics>;
+  /** POST .../strategy-reviews: решение человека по теме последней версии (Issue #624). 409 not_check, 422 reason_required. */
+  reviewClientStrategyTopic(clientId: string, key: string, decision: "new" | "refuse", reason: string): Promise<AdminStrategyTopics>;
+  /** POST .../strategy-reviews/remove: снять решение, тема возвращается к решению правила. */
+  unreviewClientStrategyTopic(clientId: string, key: string): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/generation-input (раздел «Клиенты»): что войдет в выгрузку для генерации статей (Issue #514); журнал не пишется. */
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
   /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
@@ -1929,6 +1958,26 @@ export interface AdminStrategyTopics {
   month_articles: number | null;
   /** Полный sha256 текущего облачного брифа: набор должен нести это значение. */
   brief_sha: string;
+  /** Темы последней версии, где решает человек, и индекс страниц сайта (Issue #624). */
+  review: AdminStrategyReview;
+}
+
+export interface AdminStrategyReviewTopic {
+  key: string;
+  query: string;
+  cluster: string;
+  decision: StrategyDecision;
+  rule_decision: StrategyDecision;
+  decision_reason: string;
+  nearest: { url: string | null; title: string | null } | null;
+  review: { decision: "new" | "refuse"; reason: string | null; at: string | null } | null;
+}
+
+export interface AdminStrategyReview {
+  version: number | null;
+  stale: string[];
+  topics: AdminStrategyReviewTopic[];
+  pages: StrategyPageIndex | null;
 }
 
 /** Выгрузка согласованного плана стратегии во вход генерации (Issue #514, docs/STRATEGY.md, раздел 6б). */

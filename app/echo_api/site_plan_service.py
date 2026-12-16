@@ -21,7 +21,16 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import audit_crawl, audit_service, site_edit, site_health, site_plan, site_probe
+from echo_api import (
+    audit_crawl,
+    audit_service,
+    site_edit,
+    site_health,
+    site_index,
+    site_index_service,
+    site_plan,
+    site_probe,
+)
 from echo_api.database import session_factory
 from echo_api.models import Site, SitePlan
 from echo_api.yandex_api import host_of
@@ -46,6 +55,15 @@ class Tools:
     @staticmethod
     def crawl(result: dict) -> dict:
         return audit_crawl.crawl(result, detail=True)
+
+    @staticmethod
+    def reader(home_host: str, scheme: str):
+        """Чтение адресов индекса страниц (Issue #624): тот же Fetcher, что у обхода, только свой сайт."""
+        return site_index.Reader(audit_crawl.default_fetch(home_host), scheme, home_host)
+
+    @staticmethod
+    def index_runner():
+        return site_index_service.get_runner()
 
 
 def get_tools() -> Tools:
@@ -127,11 +145,12 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     return Claim("run", slot=slot)
 
 
-def store(db: Session, client_id, slot, plan: dict) -> None:
-    """Записать результат, только если слот все еще наш (позже занявший слот не затирается)."""
-    db.execute(update(SitePlan).where(SitePlan.client_id == client_id, SitePlan.started_at == slot)
-               .values(result=plan, finished_at=func.now(), running=False))
+def store(db: Session, client_id, slot, plan: dict) -> bool:
+    """Записать результат, только если слот все еще наш (позже занявший слот не затирается). False: слот уже не наш."""
+    done = db.execute(update(SitePlan).where(SitePlan.client_id == client_id, SitePlan.started_at == slot)
+                      .values(result=plan, finished_at=func.now(), running=False)).rowcount
     db.commit()
+    return bool(done)
 
 
 def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
@@ -161,13 +180,17 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
         except Exception:  # noqa: BLE001 - причину в ответ не отдаем, в журнал только тип ошибки
             log.warning("план оптимизации не собран (%s)", type(sys.exc_info()[1]).__name__)
             plan = site_plan.failed(url, "Внутренняя ошибка проверки, повторите позже")
+        stored = False
         try:
             with session_factory()() as db:
-                store(db, client_id, slot, plan)
+                stored = store(db, client_id, slot, plan)
         except Exception:  # noqa: BLE001 - результат не лег в базу: пишем честное «нет данных», проверка не остается «идущей»
             log.warning("план оптимизации: результат не записан, пишу «нет данных» (%s)", type(sys.exc_info()[1]).__name__)
             with session_factory()() as db:
                 store(db, client_id, slot, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже"))
+        if stored and isinstance(plan, dict) and plan.get("status") == "ok":
+            # индекс страниц для стратегии (Issue #624): список адресов и дочитывание отдельным проходом
+            site_index_service.after_plan(client_id, url, probe, crawl, tools)
     except Exception:  # noqa: BLE001 - последняя страховка потока: слот освободит STALE_SECONDS
         log.warning("план оптимизации: результат не записан (%s)", type(sys.exc_info()[1]).__name__)
     finally:

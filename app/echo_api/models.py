@@ -2249,7 +2249,7 @@ class WeeklySignal(Base):
     rules_version: Mapped[int] = mapped_column(SmallInteger)
     built_at: Mapped[datetime] = _ts()
 class ArticleWindow(Base):
-    """Вклад статей за период (Issue #604, B14.8, миграция 0063): строка на клиента, источник и период. Вариант
+    """Вклад статей за период (Issue #604, B14.8, миграция 0065): строка на клиента, источник и период. Вариант
     «Статьи Echo AI» блока результатов: сумма по адресам наших вышедших статей и итог сайта на той же основе (доля).
 
     source: google_search (показы и клики Search Console по страницам, сайт aggregationType byPage) или metrika

@@ -54,10 +54,7 @@ export default function ArticleResults({ item, google, minAge }: { item: Publish
         </ul>
       )}
       <div className="small muted">
-        Источник чисел: Google Search Console{fetched ? `, получено ${fmtDate(fetched)}` : ""}. Яндекс не отдает показы и клики по странице, по Яндексу только состояние в поиске.
-      </div>
-      <div className="small muted">
-        Это наблюдение, а не вывод о причине: на числа влияют спрос, сезон, обновления поиска и изменения сайта.
+        Числа из Google Search Console{fetched ? `, получены ${fmtDate(fetched)}` : ""}. По Яндексу видно только, есть ли страница в поиске. Это наблюдение, а не вывод о причине.
       </div>
       {shown.length > 0 && (
         <div className="small">

@@ -244,7 +244,7 @@ def test_broken_links_name_the_pages_that_link_to_them():
                         "https://shop.ru/a": (200, html(title="Диваны с доставкой по Москве", links=["/missing"]))})
     plan, _ = plan_of(site)
     row = item(plan, "broken_links")
-    assert row["priority"] == "high" and row["count"] == 1 and row["where"] == ["/missing (код 404) ← /, /a"]
+    assert row["priority"] == "high" and row["count"] == 1 and row["where"] == ["/missing (страницы нет, код 404), ссылки с /, /a"]
     assert "page_status" not in ids(plan)  # заменен пунктом «битые ссылки»
     assert "Внешние ссылки не проверяются" in row["what"]
 

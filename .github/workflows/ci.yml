@@ -139,7 +139,7 @@ jobs:
         # тест шаблона закрытого репозитория импортирует check_articles.py, ему нужна snowballstemmer
         run: |
           python -m pip install --require-hashes -r scripts/requirements-articles.txt
-          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_generate_articles)
+          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_generate_articles)
           if [ "$EVENT" = pull_request ]; then
             python -I scripts/check_public_content.py --commits "origin/${BASE_REF}"
           else

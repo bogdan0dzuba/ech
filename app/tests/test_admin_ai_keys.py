@@ -144,6 +144,8 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
               ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
+              ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
+              ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
               # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
               ("/api/admin/clients/{client_id}/generation-input", "GET")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит

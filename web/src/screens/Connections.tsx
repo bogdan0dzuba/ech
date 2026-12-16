@@ -193,7 +193,7 @@ export function Connections() {
 
   return (
     <>
-      <PageHead title="Подключения" sub="Пароли в кабинет не вводятся, доступ только на чтение." />
+      <PageHead title="Подключения" sub="Основные пароли мы не просим. Доступ к сервисам аналитики только на чтение." />
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="cx-wrap">
         <section className="card stack" aria-labelledby="c-summary">

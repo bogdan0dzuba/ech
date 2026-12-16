@@ -409,7 +409,8 @@ export const scenarios = {
     // Заголовок одинаковый у загрузки и готового экрана: ждем само поле формы.
     await page.locator("#f-company").waitFor();
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
-    check((await page.getByText("Читает ИИ-автор").count()) >= 8, "облачные поля помечены");
+    check((await page.getByText("Читает ИИ-автор", { exact: true }).count()) === 0, "у облачных полей нет метки на каждом поле");
+    check(await page.getByText(/Все поля, кроме контактов, читает ИИ-автор/).isVisible(), "облачные поля названы в подзаголовке");
     await noOverflow("бриф");
     await noYo("бриф");
     await shot("10-brief");

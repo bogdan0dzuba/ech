@@ -18,6 +18,16 @@ import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./Resourc
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 
+/** Подробности о данных Google для тех, кто хочет знать больше: под раскрытием, чтобы шаг читался одной строкой. */
+function GoogleMore() {
+  return (
+    <details className="small muted">
+      <summary>Подробнее</summary>
+      <p>Это отдельный доступ к данным, а не вход в кабинет через Google. {GOOGLE_NOW}</p>
+    </details>
+  );
+}
+
 /** Ссылка на политику конфиденциальности рядом с подключением Google: открывается в новой вкладке. */
 function GooglePolicyLink() {
   return (
@@ -118,7 +128,8 @@ export function GoogleCard() {
         <h2 id="g-h">Google: Search Console и GA4</h2>
         <Badge tone={st.tone}>{st.label}</Badge>
       </div>
-      <p className="small muted">Доступ только на чтение, по желанию: работа начинается и без него. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      <p className="small muted">По желанию. Доступ только на чтение, это не вход в кабинет.</p>
+      <GoogleMore />
       <GooglePolicyLink />
       {active && (
         <>
@@ -530,7 +541,8 @@ export function GoogleStep({
         </h2>
         <Badge plain>По желанию</Badge>
       </div>
-      <p className="muted">Необязательный шаг: работа начинается и без Google. Доступ только на чтение. Это не вход в кабинет через Google, а отдельный доступ к данным. {GOOGLE_NOW}</p>
+      <p className="muted">Доступ только на чтение, это не вход в кабинет.</p>
+      <GoogleMore />
       <GooglePolicyLink />
 
       {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}

@@ -103,7 +103,10 @@ describe("Стратегия продвижения", () => {
     const search = document.querySelector('[data-source="search"]') as HTMLElement;
     expect(search.textContent).toContain("нет данных: данные еще не собирались");
     expect((document.querySelector('[data-source="gsc"]') as HTMLElement).textContent).toContain("не подключено");
-    const row = screen.getByRole("table", { name: "План месяца" }).querySelector('[data-topic="калькулятор котл"]') as HTMLElement;
+    // План месяца короткий (тема, польза, что предлагаем); спрос и своя страница в полной таблице группы.
+    const plan = screen.getByRole("table", { name: "План месяца" });
+    expect(within(plan).queryByRole("columnheader", { name: "Сколько ищут" })).toBeNull();
+    const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
     expect(within(row).getByText("нет данных")).toBeTruthy();
     expect(within(row).queryByText(/^0/)).toBeNull();
     expect(screen.getByTestId("goals").textContent).toContain("Цель продвижения: нет данных");
@@ -117,7 +120,9 @@ describe("Стратегия продвижения", () => {
     const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
     expect(row.dataset.decision).toBe("update");
     expect(within(row).getByText("Обновить свою страницу")).toBeTruthy();
-    expect(within(row).getByText("https://shop.ru/a")).toBeTruthy();
+    expect(within(row).queryByText("https://shop.ru/a")).toBeNull();
+    const full = document.querySelector('table[aria-label^="Кластер"] [data-topic="диван"]') as HTMLElement;
+    expect(within(full).getByText("https://shop.ru/a")).toBeTruthy();
   });
 
   it("владелец отклоняет тему и согласует план; участник не видит кнопок", async () => {

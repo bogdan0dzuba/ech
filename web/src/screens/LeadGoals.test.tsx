@@ -60,6 +60,13 @@ describe("заявки на сайте: выбор целей Метрики", (
     expect(screen.queryByRole("button", { name: "Выбрать цели" })).toBeNull();
   });
 
+  it("участнику команды без счетчика не предлагает идти в «Подключения»", async () => {
+    show({ ...base, membership_role: "member", site: { ...base.site!, metrika_counter_id: null } });
+    await screen.findByRole("heading", { name: "Заявки на сайте" });
+    expect(screen.getByText(/Счетчик и цели заявок выбирает владелец клиента/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "«Подключения»" })).toBeNull();
+  });
+
   it("пока ничего не выбрано, пишет «цели не выбраны», а не число; список целей не запрашивается без кнопки", async () => {
     const api = show(base);
     await screen.findByRole("heading", { name: "Заявки на сайте" });

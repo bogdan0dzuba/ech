@@ -96,12 +96,23 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
   return (
     <nav className="nav" aria-label="Разделы кабинета">
-      {CLIENT_NAV.map((it) => (
-        <NavLink key={it.to} to={it.to} end={it.end} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
-          {it.icon}
-          {it.label}
-        </NavLink>
-      ))}
+      {CLIENT_NAV.map((it) => {
+        // Пункт подсвечен и на адресах своих вкладок (also), например «Уведомления» у «Настроек».
+        const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
+        return (
+          <NavLink
+            key={it.to}
+            to={it.to}
+            end={it.end}
+            onClick={onNavigate}
+            aria-current={onTab ? "page" : undefined}
+            className={({ isActive }) => (isActive || onTab ? "active" : "")}
+          >
+            {it.icon}
+            {it.label}
+          </NavLink>
+        );
+      })}
       {SOON_NAV.map((it) => (
         <div key={it.label} className="nav-soon">
           {it.icon}

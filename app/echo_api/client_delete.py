@@ -50,7 +50,16 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways, needs_retry, revoke_all
-from echo_api.deletion_rules import DELETE, DELETE_ORDER, DELETION_RULES, PERSON, PERSON_ORDER
+from echo_api.deletion_rules import (
+    DELETE,
+    DELETE_ORDER,
+    DELETION_RULES,
+    FINANCE_DELETE,
+    KEEP_FINANCE,
+    PERSON,
+    PERSON_ORDER,
+)
+from echo_api.finance import finance_db
 from echo_api.models import (
     AppUser,
     AuditLog,
@@ -205,8 +214,7 @@ def counts(db: Session, req: DeletionRequest, ppl: People | None = None) -> dict
     tables["platform_audit_log"] = _platform_rows(db, cid)
     tables["deletion_request"] = db.scalar(select(func.count()).select_from(DeletionRequest).where(
         (DeletionRequest.client_id == cid) | (DeletionRequest.client_ref == req.client_ref)))
-    for name in ("finance.client_payment", "finance.fin_transaction"):
-        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_table(name).c.client_id == cid))
+    tables.update(finance_db.client_deletion_counts(db, cid))  # хранимые деньги и удаляемые правила плательщика
     return {"tables": tables, "people": {"delete": len(ppl.delete), "membership_only": ppl.membership_only}}
 
 
@@ -400,9 +408,11 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     for name in DELETE_ORDER:
         t = _table(name)
         done[name] = db.execute(delete(t).where(t.c.client_id == cid)).rowcount
+    done.update({name: 0 for name in FINANCE_DELETE})
+    done[FINANCE_DELETE[0]] = finance_db.delete_client_counterparty_rules(db, cid)
     for name in PERSON_ORDER:
         done[name] = db.execute(delete(_table(name)).where(_person_where(name, ppl))).rowcount
-    for name in DELETE_ORDER + tuple(n for n in PERSON_ORDER if n not in VOLATILE):
+    for name in DELETE_ORDER + FINANCE_DELETE + tuple(n for n in PERSON_ORDER if n not in VOLATILE):
         if done[name] != now_counts["tables"][name]:
             db.rollback()
             raise DeleteError("cascade_mismatch", "таблица %s: удалено не столько, сколько посчитано" % name)
@@ -436,8 +446,8 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
            "submitted_at": _iso(req.created_at), "approved_at": _iso(req.decided_at), "executed_at": _iso(at),
            "timing": timing, "executor": "оператор платформы командой client_delete по разрешению владельца",
            "categories": categories, "people": {"delete": len(ppl.delete), "membership_only": ppl.membership_only},
-           "kept": {"finance.client_payment": now_counts["tables"]["finance.client_payment"],
-                    "finance.fin_transaction": now_counts["tables"]["finance.fin_transaction"]},
+           "kept": {name: n for name, n in now_counts["tables"].items()
+                    if DELETION_RULES[name].action == KEEP_FINANCE},
            "revoked_at": _iso(req.revoked_at), "revoke": req.revoke_state,
            "journal": events + [{"source": "platform_audit_log", "action": "deletion.executed", "at": _iso(at),
                                  "role": "system"}]}

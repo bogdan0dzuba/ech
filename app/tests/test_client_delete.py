@@ -23,13 +23,14 @@ from echo_api.deletion_rules import (
     DELETE,
     DELETE_ORDER,
     DELETION_RULES,
+    FINANCE_DELETE,
     KEEP_FINANCE,
     KEEP_PROOF,
     NOT_CLIENT_DATA,
     PERSON,
     PERSON_ORDER,
 )
-from echo_api.finance.models import ClientPayment
+from echo_api.finance.models import ClientPayment, FinCounterpartyRule
 from echo_api.main import app
 from echo_api.models import (
     AccessGrant,
@@ -72,8 +73,10 @@ def test_deletion_rules_cover_every_table():
 def test_delete_order_is_explicit_and_children_first():
     tables = _all_tables()
     deletes = {n for n, r in DELETION_RULES.items() if r.action == DELETE}
-    assert set(DELETE_ORDER) == deletes and len(DELETE_ORDER) == len(deletes)
-    for name in DELETE_ORDER:
+    assert set(DELETE_ORDER) | set(FINANCE_DELETE) == deletes
+    assert len(DELETE_ORDER) + len(FINANCE_DELETE) == len(deletes)
+    assert not set(DELETE_ORDER) & set(FINANCE_DELETE) and all(n.startswith("finance.") for n in FINANCE_DELETE)
+    for name in DELETE_ORDER + FINANCE_DELETE:
         assert "client_id" in tables[name].c, name
     pos = {n: i for i, n in enumerate(DELETE_ORDER)}
     for name in DELETE_ORDER:
@@ -133,6 +136,7 @@ def world(db, tmp_path, monkeypatch):
                                 detail={"reason": "текст %s" % c.slug}))
         db.add(PlatformAuditLog(actor_role="admin", action="payment.create", object_id=str(uuid.uuid4()),
                                 detail={"client_id": str(c.id), "overlap": False}))
+        db.add(FinCounterpartyRule(client_id=c.id, match_inn="7700000000", match_name="ООО %s" % c.slug))
         db.add(ClientPayment(client_id=c.id, amount_minor=150000, paid_on=date(2026, 12, 1),
                              period_from=date(2026, 12, 1), period_to=date(2026, 12, 31), note="оплата"))
     db.add(PlatformAuditLog(actor_role="admin", action="client.slug", object_id=str(a.id),
@@ -205,7 +209,7 @@ def test_dry_run_counts_only_and_changes_nothing(db, world, tmp_path):
     assert t["site"] == 1 and t["brief"] == 1 and t["audit_log"] == 1 and t["support_session"] == 1
     assert t["membership"] == 2 and t["app_user"] == 1 and t["consent"] == 1 and t["access_grant"] == 1
     assert t["brief_export"] == 2 and t["platform_audit_log"] == 3 and t["deletion_request"] == 2
-    assert t["finance.client_payment"] == 1
+    assert t["finance.client_payment"] == 1 and t["finance.fin_counterparty_rule"] == 1
     assert plan["counts"]["people"] == {"delete": 1, "membership_only": 1}
     text = json.dumps(plan, ensure_ascii=False) + (tmp_path / "plans" / ("%s.json" % world["req"])).read_text()
     for secret in ("ivan", "Иван", "maria", "example.com", "petrov", "old-slug"):
@@ -245,6 +249,7 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert n(db, Consent) == 1 and n(db, UserSession) == 0 and n(db, EmailChallenge) == 0
     assert db.scalars(select(AccessGrant.identity)).all() == ["email:maria@example.com"]
     assert n(db, ClientPayment, client_id=a) == 1 and n(db, ClientPayment, client_id=b) == 1  # деньги хранятся
+    assert n(db, FinCounterpartyRule, client_id=a) == 0 and n(db, FinCounterpartyRule, client_id=b) == 1
     paths = dict(db.execute(select(BriefExport.sha, BriefExport.path).where(BriefExport.client_ref == str(a))).all())
     assert all("ivan-petrov" not in p and "old-slug" not in p and stub.slug in p for p in paths.values())
     assert db.scalar(select(BriefExport.path).where(BriefExport.client_id == b)) == "content/sosed/brief-public.md"

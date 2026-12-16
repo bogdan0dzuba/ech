@@ -17,6 +17,8 @@ test_deletion_rules_cover_every_table падает на новой таблиц�
 """
 from dataclasses import dataclass
 
+from echo_api.finance.finance_db import DELETION_RULES_FINANCE
+
 DELETE = "delete"
 PERSON = "person"
 ANONYMIZE = "anonymize"
@@ -96,30 +98,29 @@ DELETION_RULES: dict[str, Rule] = {
     "audit_log": Rule(DELETE, "Ж", "журнал действий клиента"),
     "support_session": Rule(DELETE, "Ж", "входы поддержки в кабинет"),
     "deletion_request": Rule(KEEP_PROOF, "Ж", "заявка на удаление: даты и статус остаются, пометка стирается"),
-    # И. Деньги (обязательное хранение, ссылка на заглушку клиента)
-    "finance.client_payment": Rule(KEEP_FINANCE, "И", "оплаты клиента"),
-    "finance.fin_transaction": Rule(KEEP_FINANCE, "И", "банковские операции"),
-    "finance.fin_import": Rule(KEEP_FINANCE, "И", "загрузки выписок"),
-    "finance.fin_counterparty_rule": Rule(DELETE, "И", "правила сопоставления плательщика с клиентом"),
+    # И. Деньги (обязательное хранение, ссылка на заглушку клиента) и служебные таблицы finance: правила в
+    # finance_db.DELETION_RULES_FINANCE (доступ к схеме finance только через finance_db, docs/ADMIN.md, раздел 3)
     # К. Служебные таблицы без данных клиента
     "admin_access": Rule(NOT_CLIENT_DATA, "К", "разделы админов"),
     "platform_secret": Rule(NOT_CLIENT_DATA, "К", "ключи платформы"),
     "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
     "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
-    "finance.fin_account": Rule(NOT_CLIENT_DATA, "К", "счета компании"),
-    "finance.fin_balance_check": Rule(NOT_CLIENT_DATA, "К", "сверки остатков"),
-    "finance.fin_category": Rule(NOT_CLIENT_DATA, "К", "статьи учета"),
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
     "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
     "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
 }
 
-# Порядок удаления строк клиента: таблица раньше таблиц, на которые она ссылается (тест по метаданным).
+DELETION_RULES.update({name: Rule(*rule) for name, rule in DELETION_RULES_FINANCE.items()})
+# таблицы finance с правилом delete: их строки удаляет finance_db.delete_client_counterparty_rules
+FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINANCE.items() if r[0] == DELETE))
+
+# Порядок удаления строк клиента в схеме public (правила сопоставления в finance удаляет finance_db): таблица
+# раньше таблиц, на которые она ссылается (тест по метаданным).
 # journal (audit_log, support_session) выгружается в акт до первого удаления: порядок внутри одной транзакции.
 DELETE_ORDER: tuple[str, ...] = (
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "audit_log", "audit_report", "brief",
-    "client_blog", "connection", "finance.fin_counterparty_rule", "indexnow_submission", "membership",
+    "client_blog", "connection", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
     "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe", "strategy",

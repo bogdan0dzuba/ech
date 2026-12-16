@@ -3,7 +3,8 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 from helpers import FakeGateway
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 
 from echo_api.gateway import get_gateway
 from echo_api.main import app
@@ -28,6 +29,58 @@ GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_p
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
+    _worker_database(config)
+
+
+def _worker_database(config):
+    """Параллельный запуск (pytest -n, pytest-xdist): у каждого воркера своя база, копия мигрированной базы из
+    DATABASE_URL (CREATE DATABASE ... TEMPLATE). Тесты очищают таблицы и держат advisory-блокировки в базе, в общей
+    базе воркеры мешали бы друг другу. Без -n (и в мастер-процессе xdist) ничего не меняется. Как и фикстура db,
+    работает только при ECHO_TESTS_ALLOW_TRUNCATE=1: чужую базу копировать и удалять нельзя."""
+    worker = getattr(config, "workerinput", {}).get("workerid")
+    base = os.getenv("DATABASE_URL")
+    if not worker or not base or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
+        return
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    url = make_url(base)
+    name = "%s_%s" % (url.database, worker)
+    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as c:
+        c.execute(text("SELECT pg_advisory_lock(7351001)"))  # копии из одного шаблона по очереди
+        try:
+            c.execute(text('DROP DATABASE IF EXISTS "%s" WITH (FORCE)' % name))
+            c.execute(text('CREATE DATABASE "%s" TEMPLATE "%s"' % (name, url.database)))
+        finally:
+            c.execute(text("SELECT pg_advisory_unlock(7351001)"))
+    admin.dispose()
+    os.environ["DATABASE_URL"] = url.set(database=name).render_as_string(hide_password=False)
+    config._echo_worker_db = (url.set(database="postgres"), name)
+
+
+@event.listens_for(Engine, "checkin")
+def _reset_session_settings(dbapi_connection, connection_record):
+    """Соединение возвращается в пул без сессионных настроек (SET lock_timeout и т.п.): иначе настройка одного теста
+    случайно действует на другой, а порядок файлов при -n другой, чем подряд (приемка PR 594)."""
+    try:
+        with dbapi_connection.cursor() as cur:
+            cur.execute("RESET ALL")
+        dbapi_connection.commit()
+    except Exception:
+        pass  # закрытое или оборванное соединение пул отбросит сам
+
+
+def pytest_unconfigure(config):
+    target = getattr(config, "_echo_worker_db", None)
+    if not target:
+        return
+    from sqlalchemy import create_engine
+
+    admin = create_engine(target[0], isolation_level="AUTOCOMMIT")
+    with admin.connect() as c:
+        c.execute(text('DROP DATABASE IF EXISTS "%s" WITH (FORCE)' % target[1]))
+    admin.dispose()
 
 
 @pytest.fixture(autouse=True)

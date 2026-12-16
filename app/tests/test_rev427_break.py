@@ -33,7 +33,8 @@ def _api(answer):
 def _advisory(conn):
     return conn.execute(text(
         "SELECT l.pid, a.state FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
-        "WHERE l.locktype = 'advisory' AND l.classid = :ns AND l.granted"), {"ns": mc.LOCK_NS}).all()
+        "WHERE l.locktype = 'advisory' AND l.classid = :ns AND l.granted "
+        "AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"), {"ns": mc.LOCK_NS}).all()
 
 
 # ---- подделка ответа Метрики ------------------------------------------------------------------------------------

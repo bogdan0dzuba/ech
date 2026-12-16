@@ -10,7 +10,7 @@ on:
         options: [plan, apply, check]
         default: plan
       names:
-        description: "Поддомены через запятую, без зоны (например app,api)"
+        description: "Поддомены через запятую, без зоны (например app,api); также *.b и для check проверочное имя вроде probe-0001.b"
         type: string
         required: true
       ip:

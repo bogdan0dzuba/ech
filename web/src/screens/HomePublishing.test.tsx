@@ -113,4 +113,53 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     expect(document.querySelectorAll("[data-service]")).toHaveLength(0);
     expect(screen.getByRole("link", { name: "Все подключения" }).getAttribute("href")).toBe("/connect");
   });
+
+  it("доступ WordPress пропущен, статей нет: не «все пройдены», шапка и «Нужно от вас» говорят, что статьи не будут выходить", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["access"]');
+    show(api({ listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    await screen.findByText("Статьи не будут выходить: пропущен шаг «Доступ к сайту для публикации».");
+    expect(screen.queryByText(/Все обязательные шаги запуска пройдены/)).toBeNull();
+    const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
+    expect(within(need).getByText("Доступ к сайту для публикации")).toBeTruthy();
+    expect(within(need).getByText(/статьи на сайт не выйдут/)).toBeTruthy();
+    expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("Пропущено")).toBeTruthy();
+  });
+
+  it("сбой ответа о доступе при пропуске: одно утверждение «Пропущено», без «нет данных»", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["access"]');
+    show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    await screen.findByText("Статьи не будут выходить: пропущен шаг «Доступ к сайту для публикации».");
+    expect(screen.queryByText(/Нет данных/)).toBeNull();
+    expect(screen.queryByText("Состояние доступа получить не удалось")).toBeNull();
+  });
+
+  it("блог пропущен у сайта не на WordPress: то же, шаг блога", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    show(api({ me: vi.fn().mockResolvedValue(tilda), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    await screen.findByText("Статьи не будут выходить: пропущен шаг «Блог для публикации статей».");
+    expect(screen.getByRole("heading", { name: "Нужно от вас" })).toBeTruthy();
+  });
+
+  it("метка шага блога у сайта не на WordPress из строки «Блог» на «Подключениях»: «В процессе», пока домен ждет проверки", async () => {
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: "blog.lida.example" }), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    await waitFor(() => expect(within(document.querySelector('[data-step="access"]') as HTMLElement).getByText("В процессе")).toBeTruthy());
+  });
+
+  it("ответ о доступе еще идет: шапка «Загружаем…» и блока «Нужно от вас» нет (не мигает шагом без данных)", async () => {
+    show(api({ getWordPressAccess: vi.fn(() => new Promise(() => {})), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    await screen.findByText("Загружаем…", { selector: "p, div, span" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
+    expect(screen.queryByText(/Нет данных/)).toBeNull();
+  });
+
+  it("ответ о блоге еще идет: так же", async () => {
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn(() => new Promise(() => {})), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    await screen.findByRole("heading", { name: /Здравствуйте/ });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
+  });
 });

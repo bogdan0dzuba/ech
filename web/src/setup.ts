@@ -87,14 +87,20 @@ export type BlogLoad = { status: "loading" } | { status: "failed" } | { status: 
  */
 function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
+  // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
+  const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
+  const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
+  if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
   const v = blog.data;
   if (v.state === "ready") return { state: "done", note: v.host ? `Блог ${v.host}, домен подтвержден` : "Блог подключен, домен подтвержден" };
-  if (v.state === "unverified") return { state: "todo", note: "Блог ждет подтверждения домена: добавьте запись и нажмите «Проверить запись»" };
   if (v.state === "blocked") return { state: "attention", note: "Блог не запускается: нужно исправить записи домена или адрес сайта" };
-  if (skipped?.has("blog") || skipped?.has("access")) return { state: "skipped", note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
+  if (isSkipped) return skippedStep;
+  if (v.state === "unverified") return { state: "todo", note: "Блог ждет подтверждения домена: добавьте запись и нажмите «Проверить запись»" };
   return { state: "todo", note: "Подключите блог: так будут выходить статьи (доступ в сайт не нужен)" };
 }
+
+const SKIPPED_PUBLISHING_WP: Pick<SetupStep, "state" | "note"> = { state: "skipped", note: "Пропущено, статьи на сайт не выйдут: подключить можно позже" };
 
 /** Ответ сервера о доступе WordPress (GET /api/connections/wordpress): loading и failed дают «нет данных», не «не выдан». */
 export type WordPressLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: WordPressAccess };
@@ -106,10 +112,11 @@ export type WordPressLoad = { status: "loading" } | { status: "failed" } | { sta
  */
 function wordpressStep(wp: WordPressLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
   if (!wp || wp.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
-  if (wp.status === "failed") return { state: "unknown", note: "Состояние доступа получить не удалось" };
+  // Пропуск прячет «нет данных» так же, как строка «Подключений» (withSkip): одно утверждение на экране, а не четыре.
+  if (wp.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_WP : { state: "unknown", note: "Состояние доступа получить не удалось" };
   if (wp.data.status === "connected") return { state: "done", note: "Пароль приложения WordPress сохранен" };
   if (wp.data.status === "action_required") return { state: "attention", note: "Доступ к WordPress перестал работать: проверьте или выдайте заново. Пока он не работает, статьи на сайт не выйдут" };
-  if (skipped?.has("access")) return { state: "skipped", note: "Пропущено, статьи на сайт не выйдут: подключить можно позже" };
+  if (skipped?.has("access")) return SKIPPED_PUBLISHING_WP;
   return { state: "todo", note: "Пароль приложения WordPress не выдан: без него статьи на сайт не выйдут" };
 }
 

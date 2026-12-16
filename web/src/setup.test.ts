@@ -215,7 +215,11 @@ describe("шаг «Доступ» у сайта не на WordPress: состо�
     expect(step(tilda, blog("not_configured")).state).toBe("todo");
     expect(step(tilda, blog("disabled")).state).toBe("todo");
     expect(step(tilda, blog("not_configured"), new Set(["blog"])).state).toBe("skipped");
-    expect(step(tilda, blog("unverified"), new Set(["blog"])).state).toBe("todo");
+    // Как строка «Блог» на «Подключениях» (withSkip, Issue #568): пропуск прячет «ждет подтверждения», а «блог не запускается» нет.
+    expect(step(tilda, blog("unverified"), new Set(["blog"])).state).toBe("skipped");
+    expect(step(tilda, blog("blocked"), new Set(["blog"])).state).toBe("attention");
+    expect(step(tilda, { status: "failed" }, new Set(["blog"])).state).toBe("skipped");
+    expect(step(tilda, { status: "loading" }, new Set(["blog"])).state).toBe("unknown");
     // пометка прежней версии («access») у сайта не на WordPress тоже пропуск блога
     expect(step(tilda, blog("not_configured"), new Set(["access"])).state).toBe("skipped");
   });
@@ -248,6 +252,9 @@ describe("шаг «Доступ» у WordPress по ответу сервера 
     expect(access(ready("not_connected"), skipped).state).toBe("skipped");
     expect(access(ready("not_connected"), skipped).note).toMatch(/не выйдут/);
     expect(access(ready("action_required"), skipped).state).toBe("attention");
+    // сбой ответа при пропуске: «пропущено», как строка «Подключений», а не «нет данных» рядом с меткой «Пропущено»
+    expect(access({ status: "failed" }, skipped).state).toBe("skipped");
+    expect(access({ status: "loading" }, skipped).state).toBe("unknown");
   });
   it("без сайта шаг «не сделано», как строка «Подключений»", () => {
     expect(computeSteps(base, { briefFilled: true }).find((s) => s.id === "access")!.state).toBe("todo");

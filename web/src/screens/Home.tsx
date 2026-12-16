@@ -75,10 +75,11 @@ export default function Home() {
   const viewOf = (id: SetupStep["id"]) => (id === "site" || id === "metrika" || id === "webmaster" ? views.find((v) => v.id === id) : id === "access" ? views.find((v) => v.id === (isWp || !me.site ? "access" : "blog")) : undefined);
   const badgeOf = (st: SetupStep) => {
     const v = viewOf(st.id);
-    return v && st.state !== "not_offered" ? CONN_LABEL[v.state] : STATE_LABEL[st.state];
+    // Пропущенное шагом так и называется: у блога пропуск может стоять на старой пометке «access», которую строка «Блог» не читает.
+    return v && st.state !== "not_offered" && st.state !== "skipped" ? CONN_LABEL[v.state] : STATE_LABEL[st.state];
   };
   const pending = briefLoading || (Boolean(me.site) && (isWp ? wordpress.status === "loading" : blogRaw.status === "loading"));
-  const need = needFromYou(steps, articles, briefLoading);
+  const need = needFromYou(steps, articles, pending);
   const sum = connectionsSummary(me, views);
   const waiting = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : null;
   const blocked = blockedArticles(articles).length;

@@ -54,17 +54,28 @@ function blockedNote(a: ArticleSummary): string {
   return "Нет доступа к сайту. Выдайте доступ WordPress, и статьи встанут в очередь публикации.";
 }
 
+function blockedLinkText(t: ArticleSummary["publish_target"]): string {
+  if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
+  if (t?.reason === "needs_attention") return "Обновить доступ к сайту";
+  return t?.kind === "blog" ? "Подключить блог" : "Подключить доступ к сайту";
+}
+
+/** Шаг публикации (доступ WordPress или блог на поддомене) отмечен «пропущено»: без него статьи не выйдут (Issue #568). */
+const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "skipped";
+
 /**
  * Одно главное действие по порядку важности:
  * 1) утвержденные статьи не выходят (клиент уже сказал «да», а статьи стоят);
  * 2) нужно действие: доступ отозван или сломан (обязательные раньше);
  * 3) обязательный шаг не сделан;
  * 4) статьи ждут решения клиента;
- * 5) обязательный шаг без данных (бриф или доступ не загрузились): просим открыть и проверить, не утверждаем «не сделано»;
- * 6) шаг по желанию не сделан.
- * null: от клиента ничего не нужно. Пока грузится бриф или статьи, решение не принимаем (loading), чтобы не мигнуть шагом по желанию.
+ * 5) пропущен шаг публикации (доступ к сайту или блог): статьи не будут выходить, хотя клиент мог об этом забыть;
+ * 6) обязательный шаг без данных (ответ не получен): просим открыть и проверить, не утверждаем «не сделано»;
+ * 7) шаг по желанию не сделан.
+ * null: от клиента ничего не нужно. Пока идут ответы (статьи, бриф, доступ или блог: pending), после известных «нужно действие»
+ * и «не сделано» решения не принимаем (loading): шапка в это время пишет «Загружаем…», блок не должен ее опережать.
  */
-export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, briefLoading: boolean): Need | null | "loading" {
+export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean): Need | null | "loading" {
   const blocked = blockedArticles(articles);
   if (blocked.length > 0) {
     const first = blocked[0];
@@ -74,7 +85,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, briefLoa
       title: `${n} ${plural(n, "утвержденная статья не выйдет", "утвержденные статьи не выйдут", "утвержденных статей не выйдут")}`,
       note: blockedNote(first),
       link: first.publish_target ? publishBlockLink(first.publish_target) : "/connect?step=access",
-      linkText: first.publish_target?.reason === "engine_unknown" || first.publish_target?.reason === "engine_changed" ? "Открыть шаг «Сайт»" : first.publish_target?.kind === "blog" ? "Подключить блог" : "Подключить доступ к сайту",
+      linkText: blockedLinkText(first.publish_target),
     };
   }
   const step = (s: SetupStep | undefined): Need | null =>
@@ -84,11 +95,13 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, briefLoa
   if (attention) return attention;
   const todo = step(pick((x) => !x.optional && x.state === "todo"));
   if (todo) return todo;
-  if (articles.status === "loading" || briefLoading) return "loading";
+  if (articles.status === "loading" || pending) return "loading";
   const review = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
   if (review > 0) {
     return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
   }
+  const skippedPublishing = step(pick(isSkippedPublishing));
+  if (skippedPublishing) return skippedPublishing;
   const unknown = step(pick((x) => !x.optional && x.state === "unknown" && Boolean(STEP_LINKS[x.id])));
   if (unknown) return unknown;
   return step(pick((x) => Boolean(x.optional) && x.state === "todo"));
@@ -96,7 +109,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, briefLoa
 
 /**
  * Шапка «Обзора». «Все обязательные шаги запуска пройдены» только когда это известно: ни одного обязательного шага без данных,
- * статьи загружены и ни одна утвержденная не стоит без площадки. Шаги без данных называются по имени, не числом.
+ * шаг публикации не пропущен, статьи загружены и ни одна утвержденная не стоит без площадки. Шаги без данных называются по имени, не числом.
  * pending: еще идут ответы (бриф, доступ, блог); пока известного «не сделано» нет, пишем «Загружаем…», а не «нет данных».
  */
 export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: boolean): string {
@@ -107,6 +120,9 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   const parts: string[] = [];
   if (blocked > 0) parts.push(`Утвержденные статьи не выходят: ${blocked}.`);
   if (left.length > 0) parts.push(`Осталось шагов до запуска: ${left.length} (${left.map((s) => s.title).join(", ")}).`);
+  // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
+  const skippedPub = steps.find(isSkippedPublishing);
+  if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
   if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";
   if (unknown.length > 0 && !pending) parts.push(`Нет данных: ${unknown.map((s) => s.title).join(", ")}.`);
   if (articles.status === "failed") parts.push("Нет данных о статьях.");

@@ -317,6 +317,10 @@ ISOLATION = {
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
     # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка
     "strategy": ROUTE, "strategy_topic_veto": ROUTE, "strategy_topic_set": ROUTE + " (чтение); загрузка: " + ADMIN,
+    # решения Echo AI по темам и индекс страниц сайта (Issue #624): кабинет читает через стратегию по current
+    "strategy_topic_review": ROUTE + " (чтение через стратегию); решение: " + ADMIN,
+    "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
+    "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
     "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",

@@ -46,7 +46,7 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
         { key: "gsc", title: "Показы и клики в Google", origin: "Google", status: "not_connected", reason: null, observed_at: null, items: [] },
       ],
       site_actions: { status: "no_data", reason: "plan_missing", built_at: null, items: [] },
-      pages: { status: "ok", checked: 12 },
+      pages: { status: "ok", checked: 12, index: null },
       clusters: [{ name: "Котлы", priority: "medium", topics: topics.map((t) => t.key), admitted: 1, reason: "допущено тем: 1 из 1" }],
       topics,
       month_plan: planKeys.length
@@ -215,5 +215,18 @@ describe("normalizeStrategy", () => {
   it("тексты: устаревание и ошибки", () => {
     expect(staleText(["site_changed", "x"])).toBe("сменился адрес сайта, изменились входные данные");
     expect(strategyErrorText(new ApiRequestError("stale", 409))).toContain("Соберите стратегию заново");
+  });
+});
+
+describe("список страниц и решения Echo AI (Issue #624)", () => {
+  it("пишет, сколько адресов карты сайта прочитано", async () => {
+    const { pagesText, staleText, noDataText } = await import("./strategy");
+    expect(pagesText({ status: "ok", checked: 431, index: null })).toBe("");
+    expect(pagesText({ status: "partial", checked: 100, index: { complete: false, total: 431, read: 100, unreadable: 0, pending: 331, sitemap_state: "complete", running: false } })).toMatch(
+      /прочитано 100 из 431, остальное прочитает следующий запуск плана/,
+    );
+    expect(pagesText({ status: "none", checked: 0, index: null })).toBe("список страниц сайта не получен");
+    expect(staleText(["reviews_changed", "index_changed"])).toBe("Echo AI принял решение по теме, дочитан список страниц сайта");
+    expect(noDataText("google_not_connected")).toBe("Google не подключен");
   });
 });

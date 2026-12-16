@@ -507,6 +507,55 @@ class SitePlan(Base):
     result: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
+class SiteIndex(Base):
+    """Индекс страниц сайта для стратегии (Issue #624, A9-02, решение 137 предв.): состояние, одна строка на клиента.
+    Список адресов (targets) кладет запуск плана оптимизации: адреса карты сайта целиком (первые sitemap_count), затем
+    страницы обхода и их ссылки без запроса. Дочитывание (site_index_service) запрашивает адреса без ответа постранично,
+    между запусками; ответы лежат в site_index_page. Относится к адресу site_url: смена адреса сайта начинает индекс
+    заново. Сайт только читается, текста страниц нет."""
+
+    __tablename__ = "site_index"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_index_site"),
+        CheckConstraint("sitemap_state IN ('complete', 'partial', 'none')", name="ck_site_index_sitemap"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    site_url: Mapped[str] = mapped_column(String(255))
+    targets: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    sitemap_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sitemap_state: Mapped[str] = mapped_column(String(16))
+    targets_cut: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # список обрезан пределом
+    updated_at: Mapped[datetime] = _ts(default=now)  # когда план оптимизации положил список адресов
+    running: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    heartbeat_at: Mapped[datetime | None] = _ts(nullable=True)  # дочитывание идет: отметка после каждой пачки
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)  # конец последнего прохода дочитывания
+    stop: Mapped[str | None] = mapped_column(String(16), nullable=True)  # почему проход остановился раньше конца
+
+
+class SiteIndexPage(Base):
+    """Ответ сайта по одному адресу индекса (Issue #624): вид ответа, title и h1 страницы, noindex. Без текста."""
+
+    __tablename__ = "site_index_page"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_index_page_site"),
+        CheckConstraint("kind IN ('page', 'gone', 'file', 'offsite', 'robots', 'unreadable')",
+                        name="ck_site_index_page_kind"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    url: Mapped[str] = mapped_column(String(2048), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(16))
+    status: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    final_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    h1: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    noindex: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    fetched_at: Mapped[datetime] = _ts(default=now)
+
+
 class StrategyTopicSet(Base):
     """Набор кандидатов тем стратегии (Issue #452, docs/STRATEGY.md): приходит снаружи (генерация по
     решению 49 или вручную), загружает админ. Только добавление: действует последний набор сайта. Без ПДн: запросы,
@@ -582,6 +631,27 @@ class StrategyTopicVeto(Base):
     reason: Mapped[str] = mapped_column(String(500), default="")
     rejected_at: Mapped[datetime] = _ts(default=now)
     rejected_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+class StrategyTopicReview(Base):
+    """Решение человека Echo AI по теме стратегии (Issue #624, решение 137 предв.): «новая» по теме, на которую правило
+    ответило «нужна проверка», или «отказ» с причиной. По ключу темы, как отклонение клиента: переживает пересборку и
+    новый набор. Удаление строки возвращает решение правила; история в журнале платформы."""
+
+    __tablename__ = "strategy_topic_review"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_review_site"),
+        CheckConstraint("decision IN ('new', 'refuse')", name="ck_strategy_topic_review_decision"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    decision: Mapped[str] = mapped_column(String(8))
+    reason: Mapped[str] = mapped_column(String(500), default="")
+    decided_at: Mapped[datetime] = _ts(default=now)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
 class SiteEditSetting(Base):
     """Разрешение клиента на безопасную правку своего сайта (Issue #365, решение 109): одна строка на сайт.
     Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента."""

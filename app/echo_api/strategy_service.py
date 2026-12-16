@@ -13,7 +13,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import site_health
+from echo_api import site_health, site_index
+from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api.models import (
     Article,
@@ -23,8 +24,11 @@ from echo_api.models import (
     PlatformAuditLog,
     Publication,
     Site,
+    SiteIndex,
+    SiteIndexPage,
     SitePlan,
     Strategy,
+    StrategyTopicReview,
     StrategyTopicSet,
     StrategyTopicVeto,
     now,
@@ -98,6 +102,60 @@ def _plan_row(db: Session, client_id, site: Site) -> dict:
     if row.site_url != site.url:
         return {"plan": None, "reason": "plan_other_site", "finished_at": _iso(row.finished_at)}
     return {"plan": row.result, "reason": None, "finished_at": _iso(row.finished_at)}
+
+
+def page_index(db: Session, client_id, site: Site) -> dict | None:
+    """Индекс страниц сайта (Issue #624): полнота по карте сайта и страницы. None: индекса этого адреса нет."""
+    state = db.get(SiteIndex, client_id)
+    if state is None or state.site_url != site.url or state.site_id != site.id:
+        return None
+    rows = {r.url: {"kind": r.kind, "final_url": r.final_url, "title": r.title, "h1": r.h1, "noindex": r.noindex}
+            for r in db.execute(select(SiteIndexPage.url, SiteIndexPage.kind, SiteIndexPage.final_url,
+                                       SiteIndexPage.title, SiteIndexPage.h1, SiteIndexPage.noindex)
+                                .where(SiteIndexPage.client_id == client_id)).all()}
+    out = site_index.summary({"urls": state.targets, "sitemap_count": state.sitemap_count,
+                              "sitemap_state": state.sitemap_state, "cut": state.targets_cut}, rows)
+    running = bool(state.running and state.heartbeat_at is not None
+                   and (now() - state.heartbeat_at).total_seconds() < sis.HEARTBEAT_STALE)
+    out.update(running=running, finished_at=_iso(state.finished_at), updated_at=_iso(state.updated_at),
+               stop=state.stop)
+    return out
+
+
+def _index_ref(index: dict | None) -> str | None:
+    """Признак версии индекса для «устарела»: новый список адресов (запуск плана) или конец прохода дочитывания."""
+    return None if not index else "%s/%s" % (index.get("updated_at"), index.get("finished_at"))
+
+
+def site_pages(db: Session, client_id, site: Site) -> list:
+    """Свои страницы для выгрузки site-pages.tsv (#514): индекс обхода плана того же адреса и индекс страниц сайта, без
+    повторов, по порядку: обход, затем карта сайта. [{"url", "title", "h1"}]."""
+    out, seen = [], set()
+    plan = _plan_row(db, client_id, site)["plan"]
+    listed = list(plan.get("pages") or []) if isinstance(plan, dict) and plan.get("status") == "ok" else []
+    index = page_index(db, client_id, site)
+    listed += (index or {}).get("pages") or []
+    for p in listed:
+        if not isinstance(p, dict) or not isinstance(p.get("url"), str):
+            continue
+        k = site_index.key(p["url"])
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({"url": p["url"], "title": p.get("title"), "h1": p.get("h1")})
+    return out
+
+
+def _reviews(db: Session, client_id, site: Site) -> dict:
+    rows = db.scalars(select(StrategyTopicReview).where(StrategyTopicReview.client_id == client_id,
+                                                        StrategyTopicReview.site_id == site.id)).all()
+    # ключ пересчитывается из запроса, как у отклонений: смена правил нормализации не теряет решения
+    return {st.topic_key(r.query) or r.topic_key: {"query": r.query, "decision": r.decision, "reason": r.reason or None,
+                                                   "at": _iso(r.decided_at)} for r in rows}
+
+
+def _review_sha(reviews: dict) -> str | None:
+    return st.sha(sorted((k, v["decision"]) for k, v in reviews.items())) if reviews else None
 
 
 def _articles(db: Session, client_id) -> list:
@@ -183,11 +241,14 @@ def build(db: Session, client_id, user_id) -> Strategy:
         topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
                      "topics": ts.topics, "imported_at": _iso(ts.imported_at)}
     vetoes = _vetoes(db, client_id, site)
+    reviews = _reviews(db, client_id, site)
+    index = page_index(db, client_id, site)
     month = db.scalar(select(Client.strategy_month_articles).where(Client.id == client_id))
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
-                      google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)})
+                      google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
+                      page_index=index, reviews=reviews)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -198,6 +259,9 @@ def build(db: Session, client_id, user_id) -> Strategy:
         {"name": "topic_set", "status": "ok" if ts else "no_data", "at": _iso(ts.imported_at) if ts else None,
          "ref": ts.sha256 if ts else None},
         {"name": "vetoes", "status": "ok", "count": len(vetoes)},
+        {"name": "page_index", "status": "ok" if index else "no_data", "at": (index or {}).get("finished_at"),
+         "ref": _index_ref(index)},
+        {"name": "reviews", "status": "ok", "count": len(reviews), "ref": _review_sha(reviews)},
     ]
     version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
     row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,
@@ -233,6 +297,11 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
         out.append("month_changed")
     if _plan_row(db, row.client_id, site)["finished_at"] != (at.get("site_plan") or {}).get("at"):
         out.append("plan_changed")
+    # версия до индекса страниц и решений человека (Issue #624) их не знала: без индекса и решений она не устарела
+    if _index_ref(page_index(db, row.client_id, site)) != (at.get("page_index") or {}).get("ref"):
+        out.append("index_changed")
+    if _review_sha(_reviews(db, row.client_id, site)) != (at.get("reviews") or {}).get("ref"):
+        out.append("reviews_changed")
     return out
 
 
@@ -345,6 +414,81 @@ def restore(db: Session, client_id, user_id, key) -> None:
     db.flush()
 
 
+REVIEW_DECISIONS = ("new", "refuse")
+
+
+def review(db: Session, client_id, admin_user, key, decision, reason) -> None:
+    """Решение человека Echo AI по теме последней версии (Issue #624, админка, раздел «clients»). «new» только у темы,
+    на которую правило ответило «нужна проверка»; «refuse» с причиной у любой темы. Повтор заменяет решение.
+    Коммит и журнал платформы делает вызывающий."""
+    if not isinstance(key, str) or not key or len(key) > 200:
+        raise StrategyError("topic_not_found", 404)
+    if decision not in REVIEW_DECISIONS:
+        raise StrategyError("bad_decision", 422)
+    reason = st._CONTROL.sub("", reason if isinstance(reason, str) else "").strip()
+    if len(reason) > REASON_MAX:
+        raise StrategyError("too_long", 422)
+    if decision == "refuse" and not reason:
+        raise StrategyError("reason_required", 422)  # отказ человека без причины клиенту не объяснить
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    card = _key_in_latest(db, client_id, site, key)
+    if decision == "new" and card.get("rule_decision", card.get("decision")) != "check":
+        raise StrategyError("not_check")  # свою страницу или статью, найденную правилом, человек не перекрывает
+    row = db.get(StrategyTopicReview, (client_id, site.id, key))
+    if row is None:
+        db.add(StrategyTopicReview(client_id=client_id, site_id=site.id, topic_key=key, query=card["query"][:200],
+                                   decision=decision, reason=reason, decided_at=now(),
+                                   decided_by=admin_user.id if admin_user else None))
+    else:
+        row.decision, row.reason, row.decided_at = decision, reason, now()
+        row.decided_by = admin_user.id if admin_user else None
+    db.flush()
+
+
+def unreview(db: Session, client_id, key) -> None:
+    """Снять решение человека: тема возвращается к решению правила."""
+    if not isinstance(key, str) or not key or len(key) > 200:
+        raise StrategyError("topic_not_found", 404)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    rows = [r for r in db.scalars(select(StrategyTopicReview).where(StrategyTopicReview.client_id == client_id,
+                                                                    StrategyTopicReview.site_id == site.id)).all()
+            if r.topic_key == key or st.topic_key(r.query) == key]
+    if not rows:
+        raise StrategyError("topic_not_found", 404)
+    for r in rows:
+        db.delete(r)
+    db.flush()
+
+
+def review_view(db: Session, client_id) -> dict:
+    """Для админки: темы последней версии, где решает человек (правило ответило «нужна проверка» или решение уже есть),
+    действующие решения, состояние индекса страниц сайта."""
+    site = site_of(db, client_id)
+    out = {"version": None, "built_at": None, "topics": [], "reviews": [], "pages": None, "stale": []}
+    if site is None:
+        return out
+    reviews = _reviews(db, client_id, site)
+    out["reviews"] = [{"key": k, **v} for k, v in sorted(reviews.items())]
+    index = page_index(db, client_id, site)
+    if index is not None:
+        out["pages"] = {k: v for k, v in index.items() if k != "pages"}
+    row = latest(db, client_id, site)
+    if row is None:
+        return out
+    out["version"], out["built_at"] = row.version, _iso(row.built_at)
+    out["stale"] = _stale(db, row, site, topic_set_of(db, client_id, site), _vetoes(db, client_id, site))
+    for t in row.result.get("topics") or []:
+        rule = t.get("rule_decision", t.get("decision"))
+        if rule != "check" and t.get("key") not in reviews:
+            continue
+        out["topics"].append({k: t.get(k) for k in ("key", "cluster", "query", "intent", "asset", "decision",
+                                                     "decision_reason", "nearest", "priority")}
+                             | {"rule_decision": rule, "review": reviews.get(t.get("key"))})
+    return out
+
+
 def approve(db: Session, client_id, user_id, version, plan_sha) -> Strategy:
     """Согласовать план месяца последней версии. Только если версия последняя, не устарела и клиент видел тот же план."""
     site = _site_required(db, client_id)
@@ -383,12 +527,22 @@ def approved_plan(db: Session, client_id) -> dict:
     if row.result.get("brief_sha") != cloud_brief_sha(db, client_id):
         return {"status": "no_data", "reason": "brief_changed", "version": row.version, "topics": []}
     vetoes = _vetoes(db, client_id, site)
+    reviews = _reviews(db, client_id, site)
     by_key = {t["key"]: t for t in row.result.get("topics") or []}
     plan = row.result.get("month_plan") or {}
     keys = [k for k in plan.get("topics") or [] if k in by_key]
+
+    def dropped(k):
+        """Тема выходит из согласованного плана: клиент отклонил, Echo AI отказал или снял свое «новая», на котором
+        держалось решение темы (правило отвечало «нужна проверка»), Issue #624."""
+        r = reviews.get(k) or {}
+        return (k in vetoes or r.get("decision") == "refuse"
+                or (by_key[k].get("rule_decision") == "check" and r.get("decision") != "new"))
+
+    excluded = [k for k in keys if dropped(k)]
     return {"status": "ok", "version": row.version, "approved_at": _iso(row.approved_at), "plan_sha": row.plan_sha,
-            "brief_sha": row.result.get("brief_sha"), "month_articles": plan.get("month_articles"), "excluded": [k for k in keys if k in vetoes],
-            "topics": [by_key[k] for k in keys if k not in vetoes]}
+            "brief_sha": row.result.get("brief_sha"), "month_articles": plan.get("month_articles"), "excluded": excluded,
+            "topics": [by_key[k] for k in keys if k not in excluded]}
 
 
 def set_month(db: Session, client_id, value) -> None:

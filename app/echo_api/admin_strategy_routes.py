@@ -1,9 +1,11 @@
-"""Стратегия продвижения в админке (Issue #452, docs/STRATEGY.md): набор тем сайта клиента и потолок статей в месяц.
-Раздел «clients». Журнал платформы: strategy.topics_import, strategy.month; только id, число тем и хеш, без текста тем.
+"""Стратегия продвижения в админке (Issue #452, docs/STRATEGY.md): набор тем сайта клиента, потолок статей в месяц и
+решение человека по темам «нужна проверка» (Issue #624). Раздел «clients». Журнал платформы: strategy.topics_import,
+strategy.month, strategy.topic_review, strategy.topic_unreview; только id, число тем, хеш и решение, без текста тем.
 
 Набор тем загружает только админ: клиент не может положить в свой план непроверенный текст. Набор проверяется целиком
 (strategy.validate_topic_set), неверное поле отклоняет весь набор с кодом, номером темы и полем.
 """
+import hashlib
 import json
 
 from fastapi import APIRouter, Depends, Request
@@ -27,6 +29,18 @@ require_clients = require_section("clients")
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
+class ReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: StrictStr
+    decision: StrictStr
+    reason: StrictStr = ""
+
+
+class KeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: StrictStr
+
+
 class MonthIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     month_articles: StrictInt | None = None
@@ -48,7 +62,13 @@ def _view(db: Session, cid) -> dict:
     out = svc.topic_set_view(db, cid)
     out["month_articles"] = db.scalar(select(Client.strategy_month_articles).where(Client.id == cid))
     out["brief_sha"] = svc.cloud_brief_sha(db, cid)
+    out["review"] = svc.review_view(db, cid)
     return out
+
+
+def _key_ref(key: str) -> str:
+    """Ключ темы в журнал платформы не пишется (это слова запроса): только короткий хеш, чтобы связать записи."""
+    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:16]
 
 
 @router.get("/{client_id}/strategy-topics")
@@ -90,6 +110,39 @@ def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clie
     try:
         svc.set_month(db, cid, body.month_articles)
         access.audit(db, admin.user, "strategy.month", object_id=cid, value=body.month_articles)
+        db.commit()
+    except svc.StrategyError as exc:
+        db.rollback()
+        return _reply({"error": exc.code}, exc.status)
+    return _reply(_view(db, cid))
+
+
+@router.post("/{client_id}/strategy-reviews")
+def review_set(client_id: str, body: ReviewIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Решение человека по теме последней версии стратегии (docs/STRATEGY.md, раздел 6в): «new» вместо «нужна проверка»
+    или «refuse» с причиной. Действует со следующей сборки стратегии (текущая версия помечается устаревшей)."""
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    try:
+        svc.review(db, cid, admin.user, body.key, body.decision, body.reason)
+        access.audit(db, admin.user, "strategy.topic_review", object_id=cid, decision=body.decision,
+                     key=_key_ref(body.key))
+        db.commit()
+    except svc.StrategyError as exc:
+        db.rollback()
+        return _reply({"error": exc.code}, exc.status)
+    return _reply(_view(db, cid))
+
+
+@router.post("/{client_id}/strategy-reviews/remove")
+def review_remove(client_id: str, body: KeyIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    cid = _client_id(db, client_id)
+    if cid is None:
+        return _reply({"error": "not_found"}, 404)
+    try:
+        svc.unreview(db, cid, body.key)
+        access.audit(db, admin.user, "strategy.topic_unreview", object_id=cid, key=_key_ref(body.key))
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()

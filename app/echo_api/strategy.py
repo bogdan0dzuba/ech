@@ -193,8 +193,21 @@ def _goals(brief: dict) -> dict:
     return out
 
 
+def _source_view(key: str, s: dict) -> dict:
+    return {"key": key, "title": s.get("title"), "origin": s.get("origin"), "status": s.get("status"),
+            "reason": s.get("reason"), "observed_at": s.get("observed_at"), "period": s.get("period"),
+            "items": [{"label": i.get("label"), "value": i.get("value"), "unit": i.get("unit"),
+                       "text": i.get("text")} for i in s.get("items") or [] if isinstance(i, dict)]}
+
+
+# источники Google в «Здоровье сайта» (сборщик google_metrics, Issue #335) под прежними ключами стратегии
+GOOGLE_SOURCES = (("gsc", "google_search", "Показы и клики в Google"),
+                  ("ga4", "google_traffic", "Визиты по Google Analytics 4"))
+
+
 def _state(health: dict | None, google: dict) -> list:
-    """Текущее состояние: числа источников «Здоровья сайта» как есть (статус, период, дата) и Google, пока без сборщика."""
+    """Текущее состояние: числа источников «Здоровья сайта» как есть (статус, период, дата), Яндекс, PageSpeed и Google
+    (Search Console, GA4: те же строки, что на экране «Здоровье сайта», Issue #624, A9-18)."""
     out = []
     keep = ("search", "goals", "indexing", "speed")
     sources = (health or {}).get("sources") if isinstance(health, dict) else None
@@ -205,14 +218,15 @@ def _state(health: dict | None, google: dict) -> list:
             out.append({"key": key, "title": key, "origin": None, "status": "no_data",
                         "reason": "health_unavailable", "observed_at": None, "period": None, "items": []})
             continue
-        out.append({"key": key, "title": s.get("title"), "origin": s.get("origin"), "status": s.get("status"),
-                    "reason": s.get("reason"), "observed_at": s.get("observed_at"), "period": s.get("period"),
-                    "items": [{"label": i.get("label"), "value": i.get("value"), "unit": i.get("unit"),
-                               "text": i.get("text")} for i in s.get("items") or [] if isinstance(i, dict)]})
-    for key, title, selected in (("gsc", "Показы и клики в Google", google.get("gsc")),
-                                 ("ga4", "Визиты по Google Analytics 4", google.get("ga4"))):
+        out.append(_source_view(key, s))
+    for key, health_key, title in GOOGLE_SOURCES:
+        s = by_key.get(health_key)
+        if s is not None:
+            out.append({**_source_view(key, s), "title": s.get("title") or title})
+            continue
+        selected = google.get(key)  # «Здоровье сайта» не собрано: числа неизвестны, а не «сбора нет»
         out.append({"key": key, "title": title, "origin": "Google", "status": "no_data" if selected else "not_connected",
-                    "reason": "collector_not_ready" if selected else None, "observed_at": None, "period": None,
+                    "reason": "health_unavailable" if selected else None, "observed_at": None, "period": None,
                     "items": []})
     return out
 
@@ -232,38 +246,73 @@ def _site_actions(plan_row: dict | None) -> dict:
                        "of": i.get("of")} for i in items[:MAX_SITE_ACTIONS]]}
 
 
-def _own_pages(plan_row: dict | None, articles: list):
-    """Свои страницы для проверки дублей: индекс страниц плана оптимизации того же адреса и статьи клиента.
-    status: ok (обход полный), partial (обход остановлен на пределе или найдено больше, чем проверено), none (списка
-    страниц нет). Только ok допускает «новую» статью (приемка схемы, Д1)."""
-    pages, status, checked = [], "none", 0
+def _crawl_full(crawl: dict) -> bool:
+    """Обход плана полный: не остановлен (очередь адресов пройдена до конца), ни одна своя страница не осталась без
+    ответа (401, 403, 429, 5xx, таймаут: B2), ни одна ссылка не отброшена пределом списка, карта сайта прочитана целиком
+    или ее нет. Число «найдено» не сравнивается: в него входят картинки и PDF карты, файлы по ссылкам (RSS) и ссылки на
+    другие сайты, которые страницами сайта не являются (приемка PR 465, B4, N1-N3). Нет поля (план до этой правки): не
+    полный."""
+    return (not crawl.get("partial") and crawl.get("stop") is None and crawl.get("unreadable") == 0
+            and crawl.get("links_dropped") == 0 and crawl.get("sitemap") in ("none", "complete"))
+
+
+def _index_why(index: dict | None, crawl: dict, checked: int) -> str:
+    """Почему список страниц неполный, простыми словами: что прочитано и чего не хватает (docs/STRATEGY.md, раздел 3а)."""
+    if not index:
+        return "обход сайта неполный (проверено %d страниц%s)" % (checked, _unanswered(crawl.get("unreadable")))
+    parts = ["прочитано %d из %d адресов карты сайта и ссылок" % (index["read"], index["total"])]
+    if index["unreadable"]:
+        parts.append("не ответили %d" % index["unreadable"])
+    if index["pending"]:
+        parts.append("еще не прочитаны %d%s" % (index["pending"], ", чтение идет" if index.get("running") else
+                                                  ": их прочитает следующий запуск плана оптимизации"))
+    if index["sitemap_state"] == "none":
+        parts.append("карты сайта нет, поэтому полнота по ней не проверяется")
+    elif index["sitemap_state"] != "complete" or not index["sitemap"]:
+        parts.append("карта сайта прочитана не вся")
+    if index["cut"]:
+        parts.append("адресов больше предела списка")
+    return "список страниц сайта неполный (%s)" % ", ".join(parts)
+
+
+def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None):
+    """Свои страницы для проверки дублей: индекс страниц сайта (карта сайта целиком и дочитывание, Issue #624), индекс
+    обхода плана оптимизации того же адреса и статьи клиента. status: ok (список полный: индекс по карте сайта полный
+    или полный обход), partial (что-то прочитано, но не все), none (списка страниц нет). Только ok допускает «новую»
+    статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). why: причина для «нужна проверка»."""
+    pages, seen, full = [], set(), False
     plan = (plan_row or {}).get("plan") if plan_row else None
-    index = plan.get("pages") if isinstance(plan, dict) and plan.get("status") == "ok" else None
-    if isinstance(index, list) and index:
-        crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
-        # Полный: обход не остановлен (очередь адресов пройдена до конца), ни одна своя страница не осталась без ответа
-        # (401, 403, 429, 5xx, таймаут: B2), ни одна ссылка не отброшена пределом списка, карта сайта прочитана целиком
-        # или ее нет. Число «найдено» не сравнивается: в него входят картинки и PDF карты, файлы по ссылкам (RSS) и
-        # ссылки на другие сайты, которые страницами сайта не являются (приемка PR 465, B4, N1-N3). Нет поля (план до
-        # этой правки): не полный.
-        full = (not crawl.get("partial") and crawl.get("stop") is None and crawl.get("unreadable") == 0
-                and crawl.get("links_dropped") == 0 and crawl.get("sitemap") in ("none", "complete"))
-        status = "ok" if full else "partial"
-        for p in index:
-            if not isinstance(p, dict) or not isinstance(p.get("url"), str):
-                continue
-            checked += 1
-            for text in (p.get("title"), p.get("h1")):
-                k = stemset(text)
-                if k:
-                    pages.append({"url": p["url"], "slug": None, "title": p.get("title") or p.get("h1"), "key": k,
-                                  "kind": "page"})
+    plan_ok = isinstance(plan, dict) and plan.get("status") == "ok"
+    crawl = plan.get("crawl") if plan_ok and isinstance(plan.get("crawl"), dict) else {}
+    plan_index = plan.get("pages") if plan_ok else None
+    listed = []
+    if isinstance(plan_index, list) and plan_index:
+        full = _crawl_full(crawl)
+        listed.extend(plan_index)
+    if index:
+        full = full or bool(index.get("complete"))
+        listed.extend(index.get("pages") or [])
+    for p in listed:
+        if not isinstance(p, dict) or not isinstance(p.get("url"), str):
+            continue
+        k = p["url"].split("://", 1)[-1].removeprefix("www.").rstrip("/")
+        if k in seen:
+            continue
+        seen.add(k)
+        for text in (p.get("title"), p.get("h1")):
+            stems = stemset(text)
+            if stems:
+                pages.append({"url": p["url"], "slug": None, "title": p.get("title") or p.get("h1"), "key": stems,
+                              "kind": "page", "noindex": bool(p.get("noindex"))})
+    checked = len(seen)
+    status = "ok" if full and checked else "partial" if checked or index else "none"
+    why = None if status == "ok" else ("нет списка страниц сайта" if status == "none" else _index_why(index, crawl, checked))
     for a in articles:
         k = stemset(a.get("title"))
         if k:
             pages.append({"url": a.get("url"), "slug": a.get("slug"), "title": a.get("title"), "key": k,
-                          "kind": "article"})
-    return pages, status, checked
+                          "kind": "article", "noindex": False})
+    return pages, status, checked, why
 
 
 def _points(topic: dict, services: frozenset) -> tuple[float, list]:
@@ -295,10 +344,12 @@ def _unanswered(n) -> str:
     return ", не ответили %d" % n if isinstance(n, int) and n > 0 else ""
 
 
-def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_checked: int, unreadable=None) -> None:
+def _decide(card: dict, stems: frozenset, pages: list, page_status: str, why: str | None) -> None:
     match = next((p for p in pages if _similar(stems, p["key"])), None)
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
+        if match.get("noindex"):
+            card["nearest"]["noindex"] = True
         what = "статья" if match["kind"] == "article" else "страница"
         if not card["asset"]:
             card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а своего актива у темы нет" % what
@@ -314,26 +365,46 @@ def _decide(card: dict, stems: frozenset, pages: list, page_status: str, pages_c
         card["decision"], card["decision_reason"] = "check", "нет списка страниц сайта: дубли со своими страницами проверить нельзя"
     elif page_status == "partial":
         card["decision"] = "check"
-        card["decision_reason"] = ("обход сайта неполный (проверено %d страниц%s): своей страницы среди них нет, но она "
-                                   "может быть среди непроверенных" % (pages_checked, _unanswered(unreadable)))
+        card["decision_reason"] = "%s: своей страницы среди прочитанных нет, но она может быть среди остальных" % why
     else:
         card["decision"], card["decision_reason"] = "new", "своей страницы под этот запрос не нашли"
 
 
+def _apply_review(card: dict, review: dict | None) -> None:
+    """Решение человека Echo AI по теме (Issue #624): «отказ» действует всегда (отказ не добавляет риска), «новая» только
+    там, где правило ответило «нужна проверка» (найденную правилом свою страницу или статью человек не перекрывает).
+    rule_decision: что ответило правило; review.applied: изменило ли решение человека итог."""
+    card["rule_decision"] = card["decision"]
+    if not review:
+        return
+    applied = False
+    if review.get("decision") == "refuse" and card["decision"] != "refuse":
+        card["decision"] = "refuse"
+        card["decision_reason"] = "решение Echo AI: отказ" + (": %s" % review["reason"] if review.get("reason") else "")
+        applied = True
+    elif review.get("decision") == "new" and card["decision"] == "check":
+        card["decision"] = "new"
+        card["decision_reason"] = "решение Echo AI: новая статья (правило: %s)" % card["decision_reason"]
+        applied = True
+    card["review"] = {"decision": review.get("decision"), "reason": review.get("reason") or None, "at": review.get("at"),
+                      "applied": applied}
+
+
 def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | None, topic_set: dict | None,
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
-          google: dict | None = None, now: datetime | None = None) -> dict:
+          google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
+          reviews: dict | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
-    month_articles: потолок статей в месяц из карточки клиента (не цель). Не бросает исключений на неожиданный вид
-    входных данных плана и чисел."""
+    month_articles: потолок статей в месяц из карточки клиента (не цель); page_index: индекс страниц сайта
+    (site_index.summary, Issue #624) или None; reviews: ключ темы -> решение человека {"decision", "reason", "at"}.
+    Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
     services = stemset(brief.get("services"))
-    pages, page_status, pages_checked = _own_pages(plan_row, articles)
-    crawl = ((plan_row or {}).get("plan") or {}).get("crawl") if isinstance((plan_row or {}).get("plan"), dict) else None
-    unreadable = crawl.get("unreadable") if isinstance(crawl, dict) else None
+    pages, page_status, pages_checked, why = _own_pages(plan_row, articles, page_index)
+    reviews = reviews or {}
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
     kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
@@ -366,8 +437,9 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 card["decision"] = "check"
                 card["decision_reason"] = "похожа на тему «%s» (сходство запросов): решает человек, одна это статья или две" % similar["query"]
             else:
-                _decide(card, stems, pages, page_status, pages_checked, unreadable)
+                _decide(card, stems, pages, page_status, why)
             kept.append((card, stems))
+        _apply_review(card, reviews.get(key) if key else None)
         veto = vetoes.get(key) if key else None
         if veto is not None:
             card["vetoed"] = {"reason": veto.get("reason") or None, "at": veto.get("rejected_at")}
@@ -409,7 +481,10 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     topics_out.sort(key=lambda c: (c["decision"] not in ("new", "update"), RANK[c["priority"]], c["query"]))
     return {"v": VERSION, "built_at": stamp, "site_url": site_url, "goals": _goals(brief),
             "state": _state(health, google or {}), "site_actions": _site_actions(plan_row),
-            "pages": {"status": page_status, "checked": pages_checked}, "clusters": cluster_list, "topics": topics_out,
+            "pages": {"status": page_status, "checked": pages_checked, "index": None if not page_index else {
+                k: page_index.get(k) for k in ("complete", "total", "sitemap", "sitemap_state", "cut", "read",
+                                               "unreadable", "pending", "running", "finished_at")}},
+            "clusters": cluster_list, "topics": topics_out,
             "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,
                 "imported_at": topic_set.get("imported_at"), "count": len(raw), "brief_match": brief_match},

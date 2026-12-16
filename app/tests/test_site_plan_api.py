@@ -8,6 +8,7 @@ from sqlalchemy import select, text
 from test_site_plan import good_site, html, probe
 
 from echo_api import audit_crawl as ac
+from echo_api import site_index
 from echo_api import site_plan_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
@@ -23,7 +24,7 @@ class FakeTools:
     def __init__(self, site=None, result=None):
         self.site = site or good_site()
         self.result = result or probe()
-        self.probe_calls, self.crawl_calls, self.error = [], 0, None
+        self.probe_calls, self.crawl_calls, self.error, self.reader_hosts = [], 0, None, []
 
     def probe(self, url):
         self.probe_calls.append(url)
@@ -34,6 +35,14 @@ class FakeTools:
     def crawl(self, result):
         self.crawl_calls += 1
         return ac.crawl(result, fetch=self.site, sleep=lambda s: None, detail=True)
+
+    def reader(self, home_host, scheme):
+        """Дочитывание индекса страниц (Issue #624) по тому же подмененному сайту, без пауз."""
+        self.reader_hosts.append(home_host)
+        return site_index.Reader(self.site, scheme, home_host, sleep=lambda s: None)
+
+    def index_runner(self):
+        return svc.InlineRunner()
 
 
 class Hold:

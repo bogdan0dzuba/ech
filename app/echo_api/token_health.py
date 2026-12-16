@@ -593,7 +593,9 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         bad = step(session_factory, started, deadline) or bad
     # числа одного дня и догрузка (Issue #643) последними, в остаток срока: сборщики «Здоровья сайта» важнее, а
     # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
-    return _collect_days(session_factory, started, counts) or bad
+    days_bad = _collect_days(session_factory, started, counts)
+    # вклад статей (Issue #604) после чисел дня: снимки периодов читают те же сервисы, важнее числа сайта
+    return _collect_contribution(session_factory, started, counts) or days_bad or bad
 
 
 def _collect_days(session_factory, started: float, counts: Counter) -> bool:
@@ -621,6 +623,34 @@ def _collect_days(session_factory, started: float, counts: Counter) -> bool:
     if metric_days.failed(dcounts):
         alerts.send("Echo AI, догрузка чисел по дням: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(dcounts))
+        return True
+    return False
+
+
+def _collect_contribution(session_factory, started: float, counts: Counter) -> bool:
+    """Задание article_contribution (Issue #604). True = сбой (ключ шифрования, наша ошибка). Отказы сервисов и лимит
+    не сбой: снимки перечитаются завтра, прежние остаются со своими датами."""
+    from echo_api import article_contribution
+    from echo_api.gateway import YandexGateway
+    from echo_api.google_api import GoogleApi
+    from echo_api.yandex_api import YandexApi
+
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
+                                                                                          GoogleApi())
+    if yandex is None and google is None:
+        return False
+    try:
+        acounts = article_contribution.run(session_factory(), yandex, google, deadline=started + METRICS_DEADLINE,
+                                           hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Вклад статей упал: %s", type(e).__name__)
+        alerts.send("Echo AI, вклад статей упал (%s): смотрите журнал echo-token-health. Числа «Здоровья сайта» не "
+                    "затронуты." % type(e).__name__)
+        return True
+    print("итог вклада статей: " + (", ".join("%s=%d" % kv for kv in sorted(acounts.items())) or "клиентов нет"))
+    if article_contribution.failed(acounts):
+        alerts.send("Echo AI, вклад статей: %s, смотрите журнал echo-token-health." % _numbers_problem(acounts))
         return True
     return False
 

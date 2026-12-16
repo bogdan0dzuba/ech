@@ -1,0 +1,428 @@
+"""Вклад статей (Issue #604, B14.8): снимки периодов 28, 90 дней и «с начала работы» по адресам наших статей из
+Search Console (по странице) и Метрики (визиты из поиска по странице входа), доля от сайта на той же основе и ответ
+GET /api/site/articles-contribution. Google и Яндекс не вызываются: API подменены."""
+from collections import Counter
+from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from helpers import ORIGIN
+from sqlalchemy import func, select
+from test_article_results import published
+from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
+from test_google_metrics import world as gworld
+
+from echo_api import article_contribution as ac
+from echo_api import connections as conns
+from echo_api import google_api as ga
+from echo_api import lead_goals, metric_days
+from echo_api import yandex_api as ya
+from echo_api.collect_budget import Budget
+from echo_api.database import session_factory
+from echo_api.models import ArticleWindow, ArticleWindowPage, Site
+
+TODAY = date(2026, 12, 15)
+LAST = TODAY - timedelta(days=ac.LAG_DAYS)
+H = {"Origin": ORIGIN}
+SITE = "sc-domain:example.ru"
+COUNTER = 114964106
+
+
+class FakeGoogle:
+    """gsc_site_by_page и gsc_pages по словарю «адрес -> (показы, клики)»; ошибки из очереди."""
+
+    def __init__(self):
+        self.site = {"impressions": 1000, "clicks": 50}
+        self.pages = {}
+        self.calls, self.errors = [], []
+
+    def _fail(self):
+        if self.errors:
+            raise self.errors.pop(0)
+
+    def gsc_site_by_page(self, token, site_url, start, end):
+        self.calls.append(("site", start, end))
+        self._fail()
+        return self.site
+
+    def gsc_pages(self, token, site_url, patterns, start, end):
+        self.calls.append(("pages", start, end, len(patterns)))
+        self._fail()
+        return [(url, s, c) for url, (s, c) in self.pages.items()]
+
+
+class FakeMetrika:
+    """metrika_goals и metrika_table: строки (страница входа, визиты, {цель: достижения}); итоги по строкам, если не
+    заданы явно."""
+
+    def __init__(self):
+        self.goals = []
+        self.rows = []
+        self.totals = None
+        self.sampled = False
+        self.page_size = 10_000
+        self.calls, self.errors = [], []
+
+    def metrika_goals(self, token, counter_id):
+        return [{"id": g} for g in self.goals]
+
+    def metrika_landing(self, token, counter_id, metrics, date_from, date_to, offset=1):
+        self.calls.append((date_from, date_to, offset))
+        if self.errors:
+            raise self.errors.pop(0)
+        ids = [int(m[len("ym:s:goal"):-len("reaches")]) for m in metrics[1:]]
+        rows = [(url, [float(v)] + [float(r.get(i, 0)) for i in ids]) for url, v, r in self.rows]
+        totals = self.totals or [sum(r[1][i] for r in rows) for i in range(len(metrics))]
+        part = rows[offset - 1:offset - 1 + self.page_size]
+        return {"rows": part, "total_rows": len(rows), "totals": totals, "sampled": self.sampled}
+
+
+@pytest.fixture
+def fg():
+    return FakeGoogle()
+
+
+@pytest.fixture
+def fm():
+    return FakeMetrika()
+
+
+@pytest.fixture
+def started_on(monkeypatch):
+    holder = {"day": None}
+    monkeypatch.setattr(metric_days, "start_date", lambda db, cid: holder["day"])
+    return holder
+
+
+def setup(web, db, ggw, google=True):  # noqa: F811
+    cid = gworld(web, db, ggw, google=google)
+    a = published(db, cid, "a", TODAY - timedelta(days=60), url="https://example.ru/blog/a/")
+    b = published(db, cid, "b", TODAY - timedelta(days=10), url="https://example.ru/blog/b/")
+    return cid, a, b
+
+
+def collect(cid, gw, fg, fm, today=TODAY, ggw=None):  # noqa: F811
+    return ac.collect_client(session_factory(), cid, (gw, fm), (ggw, fg) if ggw is not None else None,
+                             Budget(240), today)
+
+
+def age_failures(db, cid):
+    """Сдвинуть время последних попыток на день назад: MIN_GAP после сбоя прошел."""
+    for r in db.scalars(select(ArticleWindow).where(ArticleWindow.client_id == cid)):
+        r.attempted_at = r.attempted_at - timedelta(days=1)
+    db.commit()
+
+
+def view(db, cid, period="28", hide=False):
+    db.expire_all()
+    return ac.view(db, cid, period, hide_google=hide, today=TODAY)
+
+
+# ---- правила -----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url,key", [
+    ("https://www.Example.RU/blog/a/?utm_source=chatgpt.com#x", "example.ru/blog/a"),
+    ("http://example.ru/blog/a", "example.ru/blog/a"),
+    ("https://example.ru/", "example.ru"),
+    ("https://окна.рф/ст%D0%B0/", "xn--80atjc.xn--p1ai/ста"),
+    ("", None), (None, None),
+])
+def test_url_key(url, key):
+    assert ac.url_key(url) == key
+
+
+def test_bounds():
+    assert ac.bounds("28", TODAY, None) == (LAST - timedelta(days=27), LAST)
+    assert ac.bounds("90", TODAY, None) == (LAST - timedelta(days=89), LAST)
+    assert ac.bounds("start", TODAY, None) == "start_unknown"
+    assert ac.bounds("start", TODAY, LAST + timedelta(days=1)) == "too_early"
+    assert ac.bounds("start", TODAY, date(2026, 10, 1)) == (date(2026, 10, 1), LAST)
+
+
+# ---- клиенты API ----------------------------------------------------------------------------------------------
+
+def test_gsc_pages_and_site_by_page_bodies():
+    seen = []
+
+    def req(method, url, headers, body=None):
+        seen.append(body)
+        if "dimensions" in body:
+            return {"rows": [{"keys": ["https://example.ru/a/"], "impressions": 5, "clicks": 1}]}
+        return {"rows": [{"impressions": 100, "clicks": 3}]}
+
+    api = ga.GoogleApi(request=req)
+    assert api.gsc_site_by_page("t", SITE, "2026-11-01", "2026-11-28") == {"impressions": 100, "clicks": 3}
+    assert seen[-1]["aggregationType"] == "byPage" and "dimensions" not in seen[-1]
+    pats = [ga.page_pattern("https://example.ru/a/"), ga.page_pattern("https://example.ru/b/")]
+    assert api.gsc_pages("t", SITE, pats, "2026-11-01", "2026-11-28") == [("https://example.ru/a/", 5, 1)]
+    body = seen[-1]
+    assert body["dimensions"] == ["page"]  # только страница: поисковых фраз (query) не читаем
+    assert body["dimensionFilterGroups"][0]["filters"][0]["expression"] == "|".join(pats)
+    with pytest.raises(ga.ApiError):
+        api.gsc_pages("t", SITE, ["a"], "2026-11-01", "2026-11-28")  # не шаблон page_pattern
+    with pytest.raises(ga.ApiError):
+        api.gsc_pages("t", SITE, pats * 13, "2026-11-01", "2026-11-28")  # больше PAGES_PER_CALL
+
+
+def test_gsc_pages_rejects_negative_numbers():
+    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [{"keys": ["https://e.ru/a"], "impressions": -1, "clicks": 0}]})
+    with pytest.raises(ga.ApiError):
+        api.gsc_pages("t", SITE, [ga.page_pattern("https://e.ru/a")], "2026-11-01", "2026-11-02")
+
+
+def test_metrika_landing_reads_only_start_url_with_organic_filter():
+    seen = []
+    answer = {"data": [{"dimensions": [{"name": "https://e.ru/a", "id": None}], "metrics": [3.0]},
+                       {"dimensions": [{"name": None, "id": None}], "metrics": [1.0]}],
+              "total_rows": 2, "totals": [4.0], "sampled": False}
+
+    def req(method, url, headers, body=None):
+        seen.append((method, url, body))
+        return 200, answer
+
+    api = ya.YandexApi(request=req)
+    got = api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2))
+    assert got["rows"] == [("https://e.ru/a", [3.0]), (None, [1.0])] and got["totals"] == [4.0]
+    method, url, body = seen[-1]
+    assert method == "GET" and body is None
+    q = parse_qs(urlsplit(url).query)
+    assert q["dimensions"] == ["ym:s:startURL"] and q["filters"] == [ya.METRIKA_ORGANIC]
+    assert q["accuracy"] == ["full"] and "searchPhrase" not in url
+    answer["data"][0]["metrics"] = [-1.0]  # отрицательное число: непонятный ответ
+    with pytest.raises(ya.ApiError) as e:
+        api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2))
+    assert e.value.code == "bad_response"
+    with pytest.raises(ya.ApiError) as e:
+        api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 2), date(2026, 11, 1))
+    assert e.value.code == "bad_period"
+
+
+# ---- сбор ------------------------------------------------------------------------------------------------------
+
+def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                    started_on):
+    cid, a, b = setup(web, db, ggw)
+    started_on["day"] = TODAY - timedelta(days=40)
+    fg.pages = {"https://example.ru/blog/a/": (300, 12), "https://example.ru/blog/a": (10, 1),
+                "https://example.ru/blog/b/": (20, 0)}
+    fm.goals = [7]
+    db.get(Site, cid)  # noqa: B018
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    lead_goals.save(site, [7])
+    site.lead_goals_counter = COUNTER
+    db.commit()
+    fm.rows = [("https://example.ru/blog/a/?utm_source=x", 30, {7: 2}), ("https://example.ru/blog/a", 5, {}),
+               ("https://example.ru/price/", 100, {7: 9}), (None, 1, {})]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["ok"] == 6, c  # два источника, три периода
+    body = view(db, cid)
+    g, m = body["google_search"], body["metrika"]
+    assert g["status"] == "ok" and g["values"] == {"impressions": 330, "clicks": 13}
+    assert g["site"] == {"impressions": 1000, "clicks": 50} and g["share"] == {"impressions": 33.0, "clicks": 26.0}
+    assert m["values"] == {"visits": 35, "leads": 2} and m["site"] == {"visits": 136, "leads": 11}
+    assert m["share"] == {"visits": 25.7, "leads": 18.2}
+    assert (g["from"], g["to"]) == ((LAST - timedelta(days=27)).isoformat(), LAST.isoformat())
+    assert g["articles"] == 2 and g["stale"] is False
+    top = body["top"]
+    assert [t["publication_id"] for t in top] == [str(a), str(b)]  # заявки, затем визиты, затем клики
+    assert top[0]["leads"] == 2 and top[0]["visits"] == 35 and top[0]["clicks"] == 13
+    assert top[1]["visits"] == 0 and top[1]["impressions"] == 20
+    assert view(db, cid, "start")["status"] == "ok"
+    # второй прогон в тот же день: все снимки свежие, вызовов нет
+    n, k = len(fg.calls), len(fm.calls)
+    again = collect(cid, gw, fg, fm, ggw=ggw)
+    assert again["fresh"] == 6 and (len(fg.calls), len(fm.calls)) == (n, k)
+
+
+def test_article_published_after_period_end_is_not_counted(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    late = published(db, cid, "late", LAST + timedelta(days=1), url="https://example.ru/blog/late/")
+    fm.rows = [("https://example.ru/blog/late/", 50, {})]
+    fg.pages = {"https://example.ru/blog/late/": (40, 4)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    body = view(db, cid)
+    assert body["metrika"]["values"]["visits"] == 0 and body["metrika"]["articles"] == 2
+    assert str(late) not in [t["publication_id"] for t in body["top"]]
+
+
+def test_new_article_or_next_day_rebuilds_snapshot(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    published(db, cid, "c", TODAY - timedelta(days=5), url="https://example.ru/blog/c/")
+    assert view(db, cid)["metrika"]["stale"] is True  # набор статей другой: снимок помечен
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["ok"] == 4 and view(db, cid)["metrika"]["articles"] == 3
+    c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
+    assert c["ok"] == 4  # следующий день: периоды сдвинулись
+
+
+def test_incomplete_metrika_report_is_failure_and_keeps_previous_snapshot(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                          started_on):
+    cid, a, b = setup(web, db, ggw)
+    fm.rows = [("https://example.ru/blog/a/", 10, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    before = view(db, cid)["metrika"]
+    fm.totals = [99.0]  # итог не сходится со строками
+    c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
+    assert c["failed_bad_response"] == 2
+    after = view(db, cid)["metrika"]
+    assert after["status"] == "ok" and after["values"] == before["values"] and after["last_error"] == "bad_response"
+    assert after["to"] == before["to"]  # прежний снимок со своими датами
+    fm.totals, fm.sampled = None, True
+    assert collect(cid, gw, fg, fm, today=TODAY + timedelta(days=2), ggw=ggw)["fresh"] >= 2  # MIN_GAP после сбоя
+    age_failures(db, cid)
+    c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=2), ggw=ggw)
+    assert c["failed_sampled"] == 2
+
+
+def test_too_many_report_pages_is_failure(web, db, gw, genv, ggw, fg, fm, started_on, monkeypatch):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    monkeypatch.setattr(ac, "MAX_REPORT_PAGES", 2)
+    fm.page_size = 1
+    fm.rows = [("https://example.ru/x%d/" % i, 1, {}) for i in range(3)]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["failed_too_many_rows"] == 2
+    assert view(db, cid)["metrika"]["status"] == "error"
+    fm.rows = fm.rows[:2]  # ровно две страницы: принимается
+    age_failures(db, cid)
+    c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
+    assert c["ok"] >= 2 and view(db, cid)["metrika"]["site"]["visits"] == 2
+
+
+def test_google_rate_limit_stops_google_periods_metrika_goes_on(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                started_on):
+    cid, a, b = setup(web, db, ggw)
+    fg.errors = [ga.ApiError("rate_limited")]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["failed_rate_limited"] == 1 and c["ok"] == 2  # Метрика: 28 и 90 (даты начала нет)
+    assert view(db, cid)["google_search"]["status"] == "error"
+    # сразу повтор: после сбоя MIN_GAP не бьем в тот же отказ
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["fresh"] == 3
+
+
+def test_our_error_counts_as_failure(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.errors = [ya.ApiError("bad_metric")]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["error"] == 1 and ac.failed(c)
+    assert not ac.failed(Counter(failed_rate_limited=3))
+
+
+def test_no_rows_for_site_is_no_data_not_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fg.site = None
+    collect(cid, gw, fg, fm, ggw=ggw)
+    g = view(db, cid)["google_search"]
+    assert g["status"] == "ok" and g["values"] == {"impressions": None, "clicks": None}
+    assert g["share"] == {"impressions": None, "clicks": None}
+
+
+def test_leads_not_chosen_or_changed_are_not_shown(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows = [("https://example.ru/blog/a/", 10, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    m = view(db, cid)["metrika"]
+    assert m["values"]["leads"] is None and m["leads_reason"] == "not_chosen" and m["values"]["visits"] == 10
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    lead_goals.save(site, [7])
+    site.lead_goals_counter = COUNTER
+    db.commit()
+    m = view(db, cid)["metrika"]
+    assert m["values"]["leads"] is None and m["leads_reason"] == "no_data"  # снимок по прежнему набору целей
+    fm.goals = [7]
+    fm.rows = [("https://example.ru/blog/a/", 10, {7: 3})]
+    assert collect(cid, gw, fg, fm, ggw=ggw)["ok"] == 2  # набор целей сменился: снимок пересобран
+    assert view(db, cid)["metrika"]["values"]["leads"] == 3
+
+
+def test_google_disconnect_erases_google_snapshots(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fg.pages = {"https://example.ru/blog/a/": (5, 1)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    conns.revoke(db, cid, conns.GOOGLE)
+    assert db.scalar(select(func.count()).select_from(ArticleWindow)
+                     .where(ArticleWindow.source == "google_search")) == 0
+    assert db.scalar(select(func.count()).select_from(ArticleWindowPage)
+                     .where(ArticleWindowPage.source == "google_search")) == 0
+    assert db.scalar(select(func.count()).select_from(ArticleWindow).where(ArticleWindow.source == "metrika")) == 2
+    assert view(db, cid)["google_search"]["reason"] == "not_connected"
+
+
+def test_counter_change_hides_old_snapshot(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows = [("https://example.ru/blog/a/", 10, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id = 555
+    db.commit()
+    m = view(db, cid)["metrika"]
+    assert m["status"] == "no_data" and m["values"]["visits"] is None and m["reason"] == "not_collected_yet"
+
+
+def test_support_mode_hides_google_numbers_and_from_top(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fg.pages = {"https://example.ru/blog/b/": (500, 40)}
+    fm.rows = [("https://example.ru/blog/a/", 3, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    body = view(db, cid, hide=True)
+    assert body["google_search"]["reason"] == "support_hidden"
+    assert body["google_search"]["values"] == {"impressions": None, "clicks": None}
+    assert all(t["clicks"] is None and t["impressions"] is None for t in body["top"])
+    assert [t["publication_id"] for t in body["top"]] == [str(a)]
+
+
+def test_no_articles_and_no_start(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    assert collect(cid, gw, fg, fm, ggw=ggw)["nothing_to_do"] == 1 and not fg.calls and not fm.calls
+    assert view(db, cid)["reason"] == "no_articles"
+    published(db, cid, "a", TODAY - timedelta(days=60), url="https://example.ru/blog/a/")
+    assert view(db, cid, "start")["reason"] == "start_unknown"
+    with pytest.raises(ac.PeriodError):
+        view(db, cid, "7")
+
+
+def test_service_hold_skips_client(web, db, gw, genv, ggw, fg, fm, started_on, monkeypatch):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    monkeypatch.setattr("echo_api.service_hold.held_in", lambda *a, **k: True)
+    assert collect(cid, gw, fg, fm, ggw=ggw)["service_hold"] == 1 and not fm.calls
+
+
+def test_route_and_isolation(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows = [("https://example.ru/blog/a/", 4, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    r = web.get("/api/site/articles-contribution", params={"period": "28"}, headers=H)
+    assert r.status_code == 200 and r.json()["metrika"]["values"]["visits"] == 4
+    assert web.get("/api/site/articles-contribution", params={"period": "x"}, headers=H).status_code == 422
+    # другой клиент с тем же счетчиком, сайтом Search Console и адресом статьи снимков первого не видит
+    from test_metrika_collect import make_client
+    other = make_client(db, n=9, counter=COUNTER, url="https://example.ru", gsc_site_url=SITE)
+    published(db, other, "a2", TODAY - timedelta(days=60), url="https://example.ru/blog/a/")
+    body = ac.view(db, other, "28", today=TODAY)
+    assert body["metrika"]["reason"] == "not_collected_yet" and body["metrika"]["values"]["visits"] is None
+    assert body["top"] == []
+    fm.rows = [("https://example.ru/blog/a/", 9, {})]
+    assert collect(other, gw, fg, fm, ggw=None)["ok"] == 2  # у другого клиента нет Google: только Метрика
+    db.expire_all()
+    assert ac.view(db, other, "28", today=TODAY)["metrika"]["values"]["visits"] == 9
+    assert ac.view(db, cid, "28", today=TODAY)["metrika"]["values"]["visits"] == 4  # первый не изменился
+
+
+def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_failure(monkeypatch):
+    from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
+    monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
+    order = []
+    for mod, mark in ((google_metrics, "g"), (metrika_collect, "m"), (webmaster_collect, "w"), (article_results, "a"),
+                      (metric_days, "d")):
+        monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
+    monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())
+    monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter(ok=2, failed_rate_limited=1))
+    sent = []
+    monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
+    assert token_health.main() == 0 and order[-2:] == ["d", "c"] and sent == []  # лимит сервиса не сбой
+    monkeypatch.setattr(ac, "run", lambda *a, **k: Counter(error=1))
+    assert token_health.main() == 1 and len(sent) == 1 and "вклад статей" in sent[0]
+    monkeypatch.setattr(ac, "run", lambda *a, **k: 1 / 0)
+    assert token_health.main() == 1 and len(sent) == 2

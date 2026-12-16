@@ -18,6 +18,7 @@ def _patch_entry(monkeypatch, token_counts=None):
     monkeypatch.setattr(article_results, "run", lambda *a, **k: Counter(ok=1))  # статьи идут шагом Google (#453)
     monkeypatch.setattr(index_gate, "run", lambda *a, **k: Counter())  # калитка (#609): tests/test_index_gate.py
     monkeypatch.setattr("echo_api.metric_days.run", lambda *a, **k: Counter())  # числа дня последними (#643)
+    monkeypatch.setattr("echo_api.article_contribution.run", lambda *a, **k: Counter())  # вклад статей (#604)
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     return sent

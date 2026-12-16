@@ -20,6 +20,7 @@ from echo_api import (
     admin_strategy_routes,
     ai_panel_routes,
     api_routes,
+    article_contribution_routes,
     article_results_routes,
     articles_routes,
     audit_cabinet_routes,
@@ -133,6 +134,7 @@ app.include_router(article_results_routes.router)  # результаты по �
 app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
+app.include_router(article_contribution_routes.router)  # /api/site/articles-contribution: вклад статей (Issue #604)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)

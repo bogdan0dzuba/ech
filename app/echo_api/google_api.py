@@ -47,6 +47,9 @@ MAX_PAGES = 3  # страниц списка ресурсов GA4 (по 200): д
 MAX_STREAM_LOOKUPS = 20  # ресурсов, у которых читаем потоки данных (адрес сайта и идентификатор G-...)
 STREAMS_BUDGET = 10.0  # секунд на чтение потоков в одном поиске: медленный Google не держит процесс минутами
 MAX_BODY = 1024 * 1024
+PAGES_PER_CALL = 25  # адресов статей в одном запросе по страницам (вклад статей, Issue #604)
+PAGES_REGEX_MAX = 4000  # длина выражения фильтра; предел Google по документации не проверен, берем с запасом
+PAGES_MAX_ROWS = 1000  # строк ответа по страницам: адресов в запросе 25, с косой чертой и без, запас большой
 DAILY_MAX_ROWS = 1000  # строк разреза по дням в одном ответе: догрузка просит не больше DAYS_MAX (metric_days) дней
 DAY_KEY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -450,6 +453,59 @@ class GoogleApi:
         позиции нет; строка с позицией значит, что параметр не подействовал (ApiError unavailable). Разрез по дате в
         этом режиме по документации НЕ проверен: отказ Google приходит кодом ошибки, чисел тогда нет."""
         return self._gsc_daily(token, site_url, start, end, generative=True)
+
+    def gsc_site_by_page(self, token, site_url, start, end):
+        """Показы и клики всего сайта Search Console за start..end, посчитанные по страницам (aggregationType byPage):
+        та же основа, что у сумм по страницам статей (gsc_pages), поэтому доля статей от сайта сравнима (вклад статей,
+        Issue #604). Запросов (поисковых фраз) в ответе нет. Нет строк = None («нет данных»), в ноль не превращается."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        data = self.request("POST", url, self._auth(token), {"startDate": start, "endDate": end, "dataState": "final",
+                                                             "aggregationType": "byPage"})
+        rows = data.get("rows")
+        if not rows:
+            return None
+        try:
+            out = {"impressions": int(rows[0]["impressions"]), "clicks": int(rows[0]["clicks"])}
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            raise ApiError("unavailable") from None
+        if out["impressions"] < 0 or out["clicks"] < 0 or len(rows) != 1:
+            raise ApiError("unavailable")
+        return out
+
+    def gsc_pages(self, token, site_url, patterns, start, end):
+        """Показы и клики страниц за start..end: разрез dimensions=["page"] с фильтром по регулярному выражению из
+        шаблонов page_pattern (вклад статей, Issue #604). Только адреса страниц, поисковых фраз нет. Возвращает
+        [(адрес, показы, клики)]; страницы без показов Google не присылает. Шаблонов не больше PAGES_PER_CALL,
+        выражение не длиннее PAGES_REGEX_MAX; ответ длиннее PAGES_MAX_ROWS это непонятный ответ (unavailable)."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        if (not isinstance(patterns, list | tuple) or not 1 <= len(patterns) <= PAGES_PER_CALL
+                or any(not isinstance(p, str) or not p.startswith("^") or not p.endswith("$") for p in patterns)):
+            raise ApiError("bad_id")
+        expression = "|".join(patterns)
+        if len(expression) > PAGES_REGEX_MAX:
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        body = {"startDate": start, "endDate": end, "dataState": "final", "dimensions": ["page"],
+                "rowLimit": PAGES_MAX_ROWS, "dimensionFilterGroups": [{"groupType": "and", "filters": [
+                    {"dimension": "page", "operator": "includingRegex", "expression": expression}]}]}
+        data = self.request("POST", url, self._auth(token), body)
+        rows = data.get("rows") or []
+        if not isinstance(rows, list) or len(rows) > PAGES_MAX_ROWS:
+            raise ApiError("unavailable")
+        out = []
+        try:
+            for r in rows:
+                page = r["keys"][0]
+                shows, clicks = int(r["impressions"]), int(r["clicks"])
+                if not isinstance(page, str) or shows < 0 or clicks < 0:
+                    raise ApiError("unavailable")
+                out.append((page, shows, clicks))
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            raise ApiError("unavailable") from None
+        return out
 
     def ga4_daily(self, token, property_id, start, end):
         """Сеансы и пользователи GA4 по дням start..end (YYYY-MM-DD): runReport с измерением date (Issue #643).

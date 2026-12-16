@@ -565,7 +565,38 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         at = time.monotonic()
         deadline = at + max(0.0, end - at) / (len(steps) - n)  # новых клиентов этот сборщик после него не берет
         bad = step(session_factory, started, deadline) or bad
-    return bad
+    # числа одного дня и догрузка (Issue #643) последними, в остаток срока: сборщики «Здоровья сайта» важнее, а
+    # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
+    return _collect_days(session_factory, started, counts) or bad
+
+
+def _collect_days(session_factory, started: float, counts: Counter) -> bool:
+    """Задание metric_days. True = сбой (ключ шифрования, наша ошибка). Отказы сервисов и лимит не сбой: дни
+    перечитаются завтра. Без ключа Яндекса или Google соответствующий сервис не трогается."""
+    from echo_api import metric_days
+    from echo_api.gateway import YandexGateway
+    from echo_api.google_api import GoogleApi
+    from echo_api.yandex_api import YandexApi
+
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
+                                                                                          GoogleApi())
+    if yandex is None and google is None:
+        return False
+    try:
+        dcounts = metric_days.run(session_factory(), yandex, google, deadline=started + METRICS_DEADLINE,
+                                  hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Числа дня упали: %s", type(e).__name__)
+        alerts.send("Echo AI, догрузка чисел по дням упала (%s): смотрите журнал echo-token-health. Числа «Здоровья "
+                    "сайта» не затронуты." % type(e).__name__)
+        return True
+    print("итог чисел дня: " + (", ".join("%s=%d" % kv for kv in sorted(dcounts.items())) or "клиентов нет"))
+    if metric_days.failed(dcounts):
+        alerts.send("Echo AI, догрузка чисел по дням: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(dcounts))
+        return True
+    return False
 
 
 def _numbers_problem(c: Counter) -> str:

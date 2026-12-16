@@ -443,7 +443,7 @@ def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypa
     called = []
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
-    for mod in ("google_metrics", "metrika_collect", "webmaster_collect"):
+    for mod in ("google_metrics", "metrika_collect", "webmaster_collect", "metric_days"):
         monkeypatch.setattr("echo_api.%s.run" % mod, lambda *a, **k: Counter())
     monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: called.append(1) or Counter())
     assert token_health.main() == 0 and called == [1]

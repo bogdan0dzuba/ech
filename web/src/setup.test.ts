@@ -260,3 +260,30 @@ describe("шаг «Доступ» у WordPress по ответу сервера 
     expect(computeSteps(base, { briefFilled: true }).find((s) => s.id === "access")!.state).toBe("todo");
   });
 });
+
+describe("шаг «Доступ» у сайта из репозитория GitHub (решение 131)", () => {
+  const stat = { ...base, site: { url: "https://a.ru", engine: "static" as const, metrika_counter_id: null, webmaster_host_id: null } };
+  const acc = (status: "none" | "no_format" | "active" | "needs_action") =>
+    ({ status: "ready" as const, data: { status, reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v" } as import("./api/types").RepoAccess });
+  const step = (repo?: Parameters<typeof computeSteps>[1]["repo"], skipped?: ReadonlySet<string>) => computeSteps(stat, { briefFilled: false, repo, skipped }).find((s) => s.id === "access")!;
+  it("название про репозиторий", () => expect(step().title).toBe("Доступ к репозиторию сайта"));
+  it("нет ответа, загрузка или сбой: нет данных, не «не выдан»", () => {
+    expect(step().state).toBe("unknown");
+    expect(step({ status: "loading" }).state).toBe("unknown");
+    expect(step({ status: "failed" }).state).toBe("unknown");
+    expect(step({ status: "failed" }, new Set(["access"])).state).toBe("skipped");
+    expect(step({ status: "loading" }, new Set(["access"])).state).toBe("unknown");
+  });
+  it("состояния по ответу сервера", () => {
+    expect(step(acc("none")).state).toBe("todo");
+    expect(step(acc("none"), new Set(["access"])).state).toBe("skipped");
+    expect(step(acc("active")).state).toBe("done");
+    expect(step(acc("needs_action")).state).toBe("attention");
+    expect(step(acc("needs_action"), new Set(["access"])).state).toBe("attention");
+  });
+  it("формат ждет нас: шаг клиента сделан, но заметка честно говорит, что статьи пока не выходят", () => {
+    const s = step(acc("no_format"));
+    expect(s.state).toBe("done");
+    expect(s.note).toMatch(/не выходят/);
+  });
+});

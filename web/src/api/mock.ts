@@ -110,6 +110,9 @@ import {
   type SignupMode,
   type SignupSettings,
   type WebmasterMethod,
+  type RepoAccess,
+  type RepoAccessCheck,
+  type RepoAccessInput,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -160,6 +163,11 @@ const publishingView = (): PublishingState => ({
 const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
+const REPO_VERSION = "2026-12-16";
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION };
+/** Демо-доступ к репозиторию сайта: в памяти, токен нигде не хранится (решение 131). ?mock_repo=none|no_format|active|needs_action задает готовое состояние. */
+let repoAccess: RepoAccess = REPO_EMPTY;
+const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/blog/{slug}/" };
 
 /** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
 const DEMO_POSTS = [
@@ -1075,6 +1083,29 @@ function aiDemoAnswers(scenario: MockScenario, key: string): AiQuestionAnswers {
   };
 }
 
+/** ?mock_repo=...: сайт из репозитория (движок static) и готовое состояние доступа; статья a4 тогда ждет слияния запроса. */
+function applyMockRepo(state: State, mode: string | null) {
+  if (!mode || !["none", "no_format", "active", "needs_action"].includes(mode)) return;
+  if (state.site) state.site = { ...state.site, engine: "static" };
+  const status = mode as RepoAccess["status"];
+  repoAccess =
+    status === "none"
+      ? REPO_EMPTY
+      : {
+          ...REPO_EMPTY,
+          status,
+          reason: status === "needs_action" ? "token_invalid" : null,
+          repo: "echo-demo/site",
+          token_mask: "…a1b2",
+          checked_at: "2026-12-16T09:00:00Z",
+          expires_at: "2027-06-01T00:00:00Z",
+          format: status === "active" ? REPO_DEMO_FORMAT : null,
+        };
+  state.articles = state.articles.map((a) =>
+    a.id === "a4" && status === "active" ? { ...a, status: "awaiting_merge", publish_target: null, site_state: { kind: "awaiting", merged: false, pr_url: "https://github.com/echo-demo/site/pull/7" } } : a,
+  );
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -1107,6 +1138,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.google ??= null;
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
+  applyMockRepo(state, params.get("mock_repo"));
   if (params.get("mock_reauth") === "1") state.reauth = true;
   if (params.get("mock_reauth") === "0") state.reauth = false;
   if (params.get("mock_login") === "1") {
@@ -2064,6 +2096,42 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       return setEdit(id, { can_check: false });
+    },
+    async getRepoAccess(): Promise<RepoAccess> {
+      need();
+      await delay(100);
+      return repoAccess;
+    },
+    async saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 422);
+      await delay(250);
+      if (!input.consent) throw new ApiRequestError("consent_required", 422);
+      if (input.consent_version !== REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      const token = input.token.trim();
+      if (!/^github_pat_[A-Za-z0-9_]{20,}$/.test(token)) throw new ApiRequestError("not_fine_grained", 422);
+      const m = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(input.repo.trim());
+      if (!m) throw new ApiRequestError("repo", 422);
+      // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString() };
+      return repoAccess;
+    },
+    async checkRepoAccess(): Promise<RepoAccessCheck> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      await delay(250);
+      repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
+      return { ...repoAccess, problem: null };
+    },
+    async disconnectRepoAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      await delay(200);
+      repoAccess = { ...REPO_EMPTY, reason: "client" };
+      return { remote_revoked: true };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

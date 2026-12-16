@@ -1,0 +1,231 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type Me, type RepoAccess as Access } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { CONSENT_LABEL, CONSENT_RISKS } from "../repoAccess";
+import { RepoAccess } from "./RepoAccess";
+
+// Доступ к репозиторию сайта в кабинете (решение 131, Issue #589, этап 3): токен не хранится на экране, согласие обязательно,
+// состояния загрузка и ошибка не выдаются за «не подключено», отключение говорит, что остается у клиента.
+
+const owner: Me = {
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "ВентПром", slug: "v" },
+  platform_role: "client",
+  membership_role: "owner",
+  admin_sections: [],
+  connections: [],
+  site: { url: "https://a.ru", engine: "static", metrika_counter_id: null, webmaster_host_id: null },
+};
+const member: Me = { ...owner, membership_role: "member" };
+const VERSION = "2026-12-16";
+const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: VERSION };
+const noFormat: Access = { ...none, status: "no_format", repo: "acme/site", token_mask: "…A1A1", expires_at: "2027-06-01T00:00:00Z", checked_at: "2026-12-14T10:00:00Z" };
+const active: Access = { ...noFormat, status: "active", format: { dir: "src/content/blog", url: "https://a.ru/blog/{slug}/" } };
+const TOKEN = "github_pat_" + "A1".repeat(20);
+
+function Ready({ hide = false }: { hide?: boolean }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <RepoAccess hideWhenNone={hide} /> : null;
+}
+async function show(me: Me, over: Record<string, unknown> = {}, hide = false) {
+  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), ...over };
+  const view = render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Ready hide={hide} />
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  if (!hide) await screen.findByRole("heading", { name: "Доступ к репозиторию сайта" });
+  return { api, view };
+}
+const fill = async (token = TOKEN, repo = "acme/site") => {
+  await userEvent.type(await screen.findByLabelText("Репозиторий сайта"), repo);
+  await userEvent.type(screen.getByLabelText("Токен"), token);
+};
+
+describe("доступ к репозиторию сайта", () => {
+  it("до подключения: шаги, риски и согласие, поле токена закрыто, кнопка заблокирована без согласия", async () => {
+    await show(owner);
+    const t = (await screen.findByLabelText("Токен")) as HTMLInputElement;
+    expect(t.type).toBe("password");
+    expect(t.autocomplete).toBe("off");
+    for (const r of CONSENT_RISKS) expect(screen.getByText(r)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Открыть страницу создания токена на GitHub/ }).getAttribute("href")).toBe("https://github.com/settings/personal-access-tokens/new");
+    await fill();
+    const save = screen.getByRole("button", { name: "Проверить и сохранить" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    expect(save.disabled).toBe(false);
+  });
+
+  it("«Скопировать для ИИ» не содержит токена, даже если он уже введен", async () => {
+    await show(owner);
+    await fill();
+    const text = document.querySelector("[data-ai-task] pre")?.textContent ?? "";
+    expect(text).toContain("Fine-grained");
+    expect(text).not.toContain(TOKEN);
+  });
+
+  it("сохранение отправляет версию согласия, стирает поле токена и показывает маску без токена", async () => {
+    const save = vi.fn().mockResolvedValue(noFormat);
+    const { view } = await show(owner, { saveRepoAccess: save });
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    await screen.findByText("Ждет настройки формата");
+    expect(save).toHaveBeenCalledWith({ repo: "acme/site", token: TOKEN, consent: true, consent_version: VERSION });
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+    expect(screen.getByText("…A1A1")).toBeTruthy();
+    expect(view.container.textContent).not.toContain(TOKEN);
+    expect(screen.getByText(/Пока формат не подтвержден, статьи не выходят/)).toBeTruthy();
+  });
+
+  it("ошибка сохранения: понятный текст, поле токена пустое, репозиторий остается", async () => {
+    const save = vi.fn().mockRejectedValue(new ApiRequestError("repo_not_found", 422));
+    await show(owner, { saveRepoAccess: save });
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    expect(await screen.findByText(/не показывает этому токену такой репозиторий/)).toBeTruthy();
+    expect((screen.getByLabelText("Токен") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Репозиторий сайта") as HTMLInputElement).value).toBe("acme/site");
+    expect(screen.queryByText(TOKEN)).toBeNull();
+  });
+
+  it("устаревший текст согласия: просит обновить, согласие снимается, состояние перечитывается", async () => {
+    const save = vi.fn().mockRejectedValue(new ApiRequestError("consent_outdated", 409));
+    const { api } = await show(owner, { saveRepoAccess: save });
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    expect(await screen.findByText(/Текст согласия обновился/)).toBeTruthy();
+    expect((screen.getByLabelText(CONSENT_LABEL) as HTMLInputElement).checked).toBe(false);
+    await waitFor(() => expect(api.getRepoAccess).toHaveBeenCalledTimes(2));
+  });
+
+  it("повторное нажатие во время проверки не отправляет запрос дважды", async () => {
+    let done: (v: Access) => void = () => undefined;
+    const save = vi.fn().mockReturnValue(new Promise<Access>((r) => (done = r)));
+    await show(owner, { saveRepoAccess: save });
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    const btn = screen.getByRole("button", { name: "Проверить и сохранить" });
+    await userEvent.click(btn);
+    expect((await screen.findByRole("button", { name: "Проверяем…" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Проверяем…" }));
+    expect(save).toHaveBeenCalledTimes(1);
+    done(noFormat);
+    await screen.findByText("Ждет настройки формата");
+  });
+
+  it("загрузка и сбой ответа не выдаются за «не подключено»: формы нет, есть «Повторить»", async () => {
+    const get = vi.fn().mockRejectedValueOnce(new ApiRequestError("unexpected", 500)).mockResolvedValue(active);
+    await show(owner, { getRepoAccess: get });
+    expect(screen.queryByText("Не подключено")).toBeNull();
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    await screen.findByText("Подключено");
+  });
+
+  it("подключено: репозиторий, маска, формат, срок; токена на экране нет", async () => {
+    const { view } = await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(active) });
+    await screen.findByText("Подключено");
+    expect(screen.getByText("acme/site")).toBeTruthy();
+    expect(screen.getByText(/папка src\/content\/blog, адрес https:\/\/a\.ru\/blog\/\{slug\}\//)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Проверить доступ" })).toBeTruthy();
+    expect(view.container.textContent).not.toContain("github_pat_");
+  });
+
+  it("срок токена: закончился и скоро кончится показываются предупреждением, нет срока это «нет данных»", async () => {
+    const soon = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, expires_at: soon }) });
+    expect(await screen.findByText(/осталось [0-9]+ дн\./)).toBeTruthy();
+  });
+  it("токен просрочен", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, expires_at: "2020-01-01T00:00:00Z" }) });
+    expect(await screen.findByText(/Срок токена закончился/)).toBeTruthy();
+  });
+  it("GitHub не сообщил срок", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, expires_at: null }) });
+    expect(await screen.findByText(/GitHub не сообщил срок токена/)).toBeTruthy();
+  });
+
+  it("нужно действие: причина простыми словами, кнопка «Заменить токен» открывает форму", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, status: "needs_action", reason: "token_invalid" }) });
+    expect(await screen.findByText(/GitHub не принимает этот токен/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Заменить токен" }));
+    expect(await screen.findByLabelText("Токен")).toBeTruthy();
+  });
+
+  it("проверка: временный сбой GitHub не меняет статус и сказано об этом", async () => {
+    const check = vi.fn().mockResolvedValue({ ...active, problem: "network" });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(active), checkRepoAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText(/GitHub не ответил\. Попробуйте позже\. Статус доступа не менялся/)).toBeTruthy();
+    expect(screen.getByText("Подключено")).toBeTruthy();
+  });
+
+  it("проверка прошла: короткое подтверждение", async () => {
+    const check = vi.fn().mockResolvedValue({ ...active, problem: null });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(active), checkRepoAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText("Проверили: доступ читается.")).toBeTruthy();
+  });
+
+  it("отключение: сначала предупреждение о том, что останется в репозитории, потом стирание", async () => {
+    const disconnect = vi.fn().mockResolvedValue({ remote_revoked: true });
+    const get = vi.fn().mockResolvedValueOnce(active).mockResolvedValue({ ...none, reason: "client" });
+    await show(owner, { getRepoAccess: get, disconnectRepoAccess: disconnect });
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить" }));
+    expect(screen.getByText(/останутся в вашем репозитории/)).toBeTruthy();
+    expect(disconnect).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    expect(await screen.findByText("Токен стерт у нас и отозван в GitHub.")).toBeTruthy();
+    expect(await screen.findByText("Не подключено")).toBeTruthy();
+  });
+
+  it("отзыв в GitHub не подтвержден: просим удалить токен самому", async () => {
+    const disconnect = vi.fn().mockResolvedValue({ remote_revoked: false });
+    const get = vi.fn().mockResolvedValueOnce(active).mockResolvedValue(none);
+    await show(owner, { getRepoAccess: get, disconnectRepoAccess: disconnect });
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    expect(await screen.findByText(/GitHub не подтвердил отзыв: удалите токен/)).toBeTruthy();
+  });
+
+  it("участник без роли владельца: только статус, кнопок и формы нет", async () => {
+    await show(member, { getRepoAccess: vi.fn().mockResolvedValue(active) });
+    await screen.findByText("Подключено");
+    expect(screen.queryByRole("button", { name: "Отключить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Проверить доступ" })).toBeNull();
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+    expect(screen.getByText(/меняет только владелец проекта/)).toBeTruthy();
+  });
+
+  it("участник и не подключено: формы нет", async () => {
+    await show(member);
+    await screen.findByText("Не подключено");
+    expect(screen.queryByLabelText("Токен")).toBeNull();
+  });
+
+  it("сайт больше не из репозитория, а доступ остался: блок виден и его можно отключить; без доступа блока нет", async () => {
+    const { view } = await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(none) }, true);
+    await waitFor(() => expect(view.container.textContent).toBe(""));
+    view.unmount();
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(active) }, true);
+    expect(await screen.findByRole("button", { name: "Отключить" })).toBeTruthy();
+  });
+
+  it("после смены адреса сайта прежний доступ удален: причина видна и форма открыта", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...none, reason: "site_changed" }) });
+    expect(await screen.findByText(/Адрес сайта в кабинете изменился, старый доступ удален/)).toBeTruthy();
+    expect(screen.getByLabelText("Токен")).toBeTruthy();
+  });
+});

@@ -214,3 +214,28 @@ describe("утвержденная статья без площадки (Issue #
     expect(planned.textContent).toContain("В расписании");
   });
 });
+
+describe("статья в канале «репозиторий сайта» (решение 131)", () => {
+  const withState = (patch: Record<string, unknown>) => (api: Api): Api => ({
+    ...api,
+    getArticle: async (id: string) => ({ ...(await api.getArticle(id)), ...patch }),
+  });
+  it("ждет слияния: статус, ссылка на запрос на слияние и честная заметка", async () => {
+    setup(withState({ status: "awaiting_merge", site_state: { kind: "awaiting", merged: false, pr_url: "https://github.com/o/r/pull/7" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    const link = await screen.findByRole("link", { name: /запрос на слияние/i });
+    expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+    expect(link.getAttribute("rel")).toContain("noopener");
+  });
+  it("чужая ссылка не становится ссылкой", async () => {
+    setup(withState({ status: "awaiting_merge", site_state: { kind: "awaiting", merged: false, pr_url: "javascript:alert(1)" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("link", { name: /запрос на слияние/i })).toBeNull();
+  });
+  it("формат ждет команду Echo AI: сказано, что ждем мы, а не «нет доступа»", async () => {
+    setup(withState({ status: "approved", publish_target: { ready: false, kind: "repo", reason: "format_pending" } }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect((await screen.findAllByText(/Echo AI/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
+  });
+});

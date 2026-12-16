@@ -27,7 +27,8 @@ export interface Connection {
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
 
-export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown";
+/** static: сайт собран генератором из git-репозитория (Astro, Hugo, Next.js и др.), статьи выходят запросом на слияние (решение 131). */
+export type Engine = "wordpress" | "tilda" | "bitrix" | "other" | "unknown" | "static";
 
 export interface Site {
   url: string;
@@ -409,6 +410,7 @@ export type ArticleStatus =
   | "in_review"
   | "approved"
   | "scheduled"
+  | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
   | "published"
   | "revision_requested"
   | "rejected"
@@ -531,11 +533,22 @@ export interface ArticleSummary {
    * needs_attention (проверка доступа WordPress не прошла или он относится к другому адресу), engine_unknown (доступ WordPress есть, а движок сайта не определен), engine_changed (доступ WordPress есть, а движок сайта другой известный). У статьи на ручной публикации null.
    */
   publish_target?: PublishTarget | null;
+  /**
+   * Состояние строки сайта канала «репозиторий сайта» (решение 131). awaiting: PR открыт (merged false) или слит, ждем выкладку
+   * сайта (merged true); pr_url null, если доступ отключен (нет данных). published_note: статья вышла не согласованной версией
+   * (owner_edited: владелец сайта поправил текст в PR, version_unchecked: версию нечем сравнить). Нет поля или null: ничего
+   * особенного.
+   */
+  site_state?: ArticleSiteState | null;
 }
+export type ArticleSiteState =
+  | { kind: "awaiting"; merged: boolean; pr_url: string | null }
+  | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
-  kind: "wordpress" | "blog";
-  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | null;
+  kind: "wordpress" | "blog" | "repo";
+  /** format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего). */
+  reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
 export interface ArticleDetail extends ArticleSummary {
@@ -1847,7 +1860,47 @@ export interface WordPressInput {
   path?: string;
 }
 
+/**
+ * Доступ к репозиторию сайта (GET /api/repo-access, решение 131). Токен обратно не возвращается никогда, только маска.
+ * none: доступа нет (reason: site_changed или client, если его стерли); no_format: доступ сохранен, а формат статьи еще не
+ * подтвердила команда Echo AI (публикация ждет); active: можно публиковать; needs_action: доступ перестал работать (reason).
+ */
+export type RepoAccessStatus = "none" | "no_format" | "active" | "needs_action";
+export interface RepoFormatView {
+  dir: string | null;
+  url: string | null;
+}
+export interface RepoAccess {
+  status: RepoAccessStatus;
+  reason: string | null;
+  repo: string | null;
+  /** «…» и последние 4 знака токена. */
+  token_mask: string | null;
+  /** Срок токена из ответа GitHub; null: GitHub срок не сообщил (бессрочный, нет данных). */
+  expires_at: string | null;
+  checked_at: string | null;
+  format: RepoFormatView | null;
+  /** Версия текста согласия, которую ждет сервер; кабинет возвращает ее при сохранении. */
+  consent_version: string;
+}
+export interface RepoAccessInput {
+  repo: string;
+  token: string;
+  consent: boolean;
+  consent_version: string;
+}
+/** Итог проверки: problem: временный сбой GitHub (network, unexpected), статус тогда не менялся. */
+export type RepoAccessCheck = RepoAccess & { problem: string | null };
+
 export interface Api {
+  /** GET /api/repo-access: доступ к репозиторию сайта (читают все участники клиента). */
+  getRepoAccess(): Promise<RepoAccess>;
+  /** PUT /api/repo-access (только владелец): проверить доступ чтением и сохранить токен зашифрованным; нужно согласие. */
+  saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess>;
+  /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
+  checkRepoAccess(): Promise<RepoAccessCheck>;
+  /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
+  disconnectRepoAccess(): Promise<{ remote_revoked: boolean }>;
   /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
   getSiteEdit(): Promise<SiteEditState>;
   /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */

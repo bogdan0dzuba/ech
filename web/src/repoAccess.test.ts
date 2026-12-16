@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import type { RepoAccess } from "./api/types";
+import { articleSiteNote, CONSENT_RISKS, DISCONNECT_NOTE, expiryNote, repoStateNote, safePrUrl } from "./repoAccess";
+import { repoErrorText, repoReasonText } from "./errors";
+import { ApiRequestError } from "./api/types";
+
+const NOW = Date.parse("2026-12-16T12:00:00Z");
+const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v" };
+
+describe("срок токена", () => {
+  it("нет срока: «нет данных», а не «бессрочный»", () => {
+    expect(expiryNote(null, NOW)).toEqual({ tone: "info", text: "GitHub не сообщил срок токена: следите за ним сами" });
+  });
+  it("закончился: красным", () => {
+    expect(expiryNote("2026-12-01T00:00:00Z", NOW)?.tone).toBe("crit");
+    expect(expiryNote("2026-12-16T12:00:00Z", NOW)?.tone).toBe("crit");
+  });
+  it("за 14 дней и меньше: предупреждение с числом дней", () => {
+    const n = expiryNote("2026-12-30T11:00:00Z", NOW);
+    expect(n?.tone).toBe("warn");
+    expect(n?.text).toContain("осталось 14 дн.");
+    expect(expiryNote("2026-12-31T13:00:00Z", NOW)?.tone).toBe("info");
+  });
+  it("нечитаемая дата не выдается за срок", () => {
+    expect(expiryNote("вчера", NOW)).toBeNull();
+  });
+});
+
+describe("состояние для списков", () => {
+  it.each([
+    ["none", null, "not_connected", /не выдан/],
+    ["none", "site_changed", "not_connected", /Адрес сайта изменился/],
+    ["no_format", null, "in_progress", /ждем настройки формата/],
+    ["active", null, "connected", /сливаете их вы/],
+    ["needs_action", "token_invalid", "action_required", /перестал работать/],
+  ] as const)("%s/%s", (status, reason, state, note) => {
+    const r = repoStateNote({ ...base, status, reason });
+    expect(r.state).toBe(state);
+    expect(r.note).toMatch(note);
+  });
+});
+
+describe("статья в канале репозитория", () => {
+  it("открытый и слитый запрос, правки владельца", () => {
+    expect(articleSiteNote({ kind: "awaiting", merged: false })).toBe("Ждет слияния в вашем репозитории");
+    expect(articleSiteNote({ kind: "awaiting", merged: true })).toBe("Слито, ждем выкладку сайта");
+    expect(articleSiteNote({ kind: "published_note", note: "owner_edited" })).toMatch(/правками владельца сайта/);
+    expect(articleSiteNote({ kind: "published_note", note: "version_unchecked" })).toMatch(/сверить не с чем/);
+    expect(articleSiteNote(null)).toBeNull();
+    expect(articleSiteNote(undefined)).toBeNull();
+    expect(articleSiteNote({ kind: "новое" })).toBeNull();
+  });
+  it("ссылка на запрос только github.com и номер", () => {
+    expect(safePrUrl("https://github.com/acme/site/pull/7")).toBe("https://github.com/acme/site/pull/7");
+    for (const bad of ["javascript:alert(1)", "http://github.com/a/b/pull/1", "https://evil.example/a/b/pull/1", "https://github.com/a/b/pull/1?x=1", "https://github.com/a/b/issues/1", "https://github.com.evil.example/a/b/pull/1", null, undefined, ""]) {
+      expect(safePrUrl(bad as string | null | undefined), String(bad)).toBeNull();
+    }
+  });
+});
+
+describe("тексты", () => {
+  it("риски названы честно: от чьего имени, ветки, одобрение, утечка, схема", () => {
+    const text = CONSENT_RISKS.join(" ");
+    for (const part of [/от вашего имени/, /echo\//, /одобрение не автора/, /утечке/, /pull request/, /схеме вашего сайта/]) expect(text).toMatch(part);
+    expect(DISCONNECT_NOTE).toMatch(/останутся в вашем репозитории/);
+    expect(DISCONNECT_NOTE).toMatch(/только по адресу страницы/);
+  });
+  it("все тексты без буквы «ё» и без обещаний", () => {
+    const text = JSON.stringify([CONSENT_RISKS, DISCONNECT_NOTE]);
+    expect(text).not.toMatch(/[ёЁ]/);
+    expect(text).not.toMatch(/гарантир/i);
+  });
+  it("коды причин и ошибок: русский текст, незнакомый код без догадок, ответ GitHub не копируется", () => {
+    for (const code of ["consent_required", "consent_outdated", "not_fine_grained", "repo", "token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable", "forbidden", "repo_moved", "network", "unexpected", "rate_limited", "busy", "reconnect_needed", "site_changed"]) {
+      const t = repoReasonText(code);
+      expect(t, code).toBeTruthy();
+      expect(t, code).not.toMatch(/[ёЁ]/);
+      expect(t, code).not.toMatch(/\b[a-z]+(_[a-z]+)+\b/); // не показываем внутренние имена кодов (snake_case)
+      expect(repoErrorText(new ApiRequestError(code, 422)), code).toBe(t);
+    }
+    expect(repoReasonText(null)).toBeNull();
+    expect(repoReasonText("x".repeat(100))).toBe(`Причина: ${"x".repeat(40)}.`);
+  });
+});

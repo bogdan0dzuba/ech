@@ -7,7 +7,8 @@ import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
-import { articleBadge, articleDateCaption, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleSiteNote, safePrUrl } from "../repoAccess";
+import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 
 function Body({ a }: { a: ArticleDetail }) {
@@ -163,12 +164,31 @@ export default function ArticleView() {
           <p>
             {isOwner(me) ? (
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
-                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : "Подключить доступ к сайту"}
+                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
               </Link>
             ) : (
               "Подключить доступ может владелец проекта."
             )}
           </p>
+        </Banner>
+      )}
+      {formatPending(a.status, a.publish_target) && (
+        <Banner kind="info">
+          <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
+        </Banner>
+      )}
+      {a.site_state && articleSiteNote(a.site_state) && (
+        <Banner kind={a.site_state.kind === "published_note" ? "warn" : "info"}>
+          <p data-site-state={a.site_state.kind}>{articleSiteNote(a.site_state)}</p>
+          {a.site_state.kind === "awaiting" && (
+            <p className="small">
+              {safePrUrl(a.site_state.pr_url) ? (
+                <a href={safePrUrl(a.site_state.pr_url) ?? undefined} target="_blank" rel="noopener noreferrer">Открыть запрос на слияние на GitHub</a>
+              ) : (
+                "Ссылки на запрос нет: доступ к репозиторию отключен. Найдите запрос в вашем репозитории среди ветки echo/…"
+              )}
+            </p>
+          )}
         </Banner>
       )}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}

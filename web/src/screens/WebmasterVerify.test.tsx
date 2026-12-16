@@ -93,14 +93,32 @@ describe("Подтверждение прав в Вебмастере", () => {
     expect(button.className).toContain("primary");
     fireEvent.click(button);
     await waitFor(() => expect(seen).toHaveLength(1));
-    expect(seen[0]).toMatch(/Яндекс подтвердил права/);
+    expect(seen[0]).toMatch(/сайт в Вебмастере подтвержден.*ближайший ежедневный сбор/);
     fireEvent.click(screen.getByRole("button", { name: "Проверить права" }));
     await waitFor(() => expect(seen).toHaveLength(2));
-    expect(seen[1]).toMatch(/по-прежнему не дает читать данные сайта.*Права доступа/);
+    expect(seen[1]).toMatch(/отказал в проверке из кабинета.*Возможная причина.*Повторять проверку без изменений не нужно/)
+    expect(seen[1]).not.toMatch(/Права доступа|по-прежнему/);
     // прочие ошибки не итог проверки: общая плашка ошибки, итога нет
     fireEvent.click(screen.getByRole("button", { name: "Проверить права" }));
     expect(await screen.findByText(/Вебмастер уже запрашивали/)).toBeTruthy();
     expect(seen).toHaveLength(2);
+  });
+});
+
+describe("один код webmaster_forbidden у разных кнопок", () => {
+  it("«Добавить сайт» и «Проверить права» называют одну возможную причину: нет разрешения Яндекса, а не права доступа", async () => {
+    const forbidden = new ApiRequestError("webmaster_forbidden", 403);
+    const { errorText } = await import("../errors");
+    expect(errorText(forbidden)).toMatch(/нужно отдельное разрешение/);
+    const seen: string[] = [];
+    render(
+      <ApiProvider api={{ webmasterStatus: vi.fn().mockResolvedValue({ ...added, state: null, instructions: null }), webmasterCheck: vi.fn().mockRejectedValue(forbidden) } as unknown as Api}>
+        <WebmasterVerify onVerified={vi.fn()} onChecked={(r) => seen.push(r.text)} />
+      </ApiProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]).toMatch(/нет разрешения на проверку сайта/);
   });
 });
 

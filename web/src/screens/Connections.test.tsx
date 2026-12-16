@@ -469,6 +469,11 @@ describe("шаг «Вебмастер» при неподтвержденных 
     expect(await screen.findByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeTruthy();
     expect(screen.getByText(/«Настройки» и откройте «Права доступа»/)).toBeTruthy();
     expect(screen.getByText(/владелец или у него полный доступ/)).toBeTruthy();
+    expect(screen.getByText(/Возможная причина: Яндекс ID/)).toBeTruthy();
+    expect(screen.queryByText(/Чаще всего/)).toBeNull();
+    // шаг не обещает, что «Проверить права» проверит чтение данных
+    expect(screen.getByText(/Смогут ли читаться данные, покажет ближайший ежедневный сбор/)).toBeTruthy();
+    expect(screen.queryByText(/Результат появится на этом экране/)).toBeNull();
     // синей плашки «подтвержден» и «Нет данных» рядом нет
     expect(screen.queryByText("Ваш сайт есть в Вебмастере и подтвержден.")).toBeNull();
     expect(await screen.findByText("Еще не проверяли")).toBeTruthy();
@@ -482,8 +487,11 @@ describe("шаг «Вебмастер» при неподтвержденных 
     const check = vi.fn().mockRejectedValue(new ApiRequestError("webmaster_forbidden", 403));
     await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
-    expect(await screen.findByText(/Проверили только что: Яндекс по-прежнему не дает читать данные сайта/)).toBeTruthy();
+    expect(await screen.findByText(/Проверили только что: Яндекс отказал в проверке из кабинета. Возможная причина/)).toBeTruthy();
     expect(screen.queryByText(/разрешение добавить сайт/)).toBeNull();
+    // без категорического «права доступа» как причины отказа кнопки: причина названа возможной, повторять не советуем
+    expect(screen.queryByText(/по-прежнему/)).toBeNull();
+    expect(screen.getByText(/Повторять проверку без изменений не нужно/)).toBeTruthy();
     expect(check).toHaveBeenCalledOnce();
   });
 
@@ -491,7 +499,7 @@ describe("шаг «Вебмастер» при неподтвержденных 
     const check = vi.fn().mockResolvedValue({ ...status, state: "verified" });
     await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
-    expect(await screen.findByText(/Проверили только что: Яндекс подтвердил права на сайт/)).toBeTruthy();
+    expect(await screen.findByText(/Проверили только что: сайт в Вебмастере подтвержден. Смогут ли читаться данные сайта, покажет ближайший ежедневный сбор/)).toBeTruthy();
     expect(check).toHaveBeenCalledOnce();
   });
 

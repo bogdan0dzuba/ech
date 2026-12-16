@@ -54,7 +54,7 @@ export interface NavItem {
   also?: string[];
 }
 
-/** Разделы клиента. «Настройки» (/settings) в меню нет: вход в них из меню аккаунта. */
+/** Разделы клиента. «Настройки» (/settings, там же «Уведомления» из меню аккаунта) стоят последним пунктом. */
 export const CLIENT_NAV: NavItem[] = [
   { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
   { to: "/articles", label: "Статьи", icon: ICONS.blog },
@@ -66,6 +66,7 @@ export const CLIENT_NAV: NavItem[] = [
   { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
   { to: "/brief", label: "О компании", icon: ICONS.brief },
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
+  { to: "/settings", label: "Настройки", icon: ICONS.set, also: ["/notifications"] },
 ];
 
 /** Разделы, которых пока нет: показываем в меню как неактивные, не ссылки. */

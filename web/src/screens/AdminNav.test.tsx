@@ -234,9 +234,10 @@ describe("меню клиента: подписи и пункты", () => {
     for (const old of ["Блог", "Подключение", "Бриф"]) expect(nav.queryByRole("link", { name: old })).toBeNull();
   });
 
-  it("«Настройки» из меню убраны: вход только из меню аккаунта", async () => {
+  it("«Настройки» последним пунктом меню клиента (решение 134), «Настройки аккаунта» остаются и в меню аккаунта", async () => {
     await show("client");
-    expect(sideLinks().queryByRole("link", { name: /Настройки/ })).toBeNull();
+    const link = sideLinks().getByRole("link", { name: /Настройки/ });
+    expect(link.getAttribute("href")).toBe("/settings");
   });
 
   it("«Аналитика», «Нейросети» с пометкой «скоро»: не ссылки и не кнопки; «Диагностика» не показывается (есть «План оптимизации»)", async () => {

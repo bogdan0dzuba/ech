@@ -51,10 +51,13 @@ function show(me: Me, over: Record<string, unknown> = {}) {
 }
 
 describe("заявки на сайте: выбор целей Метрики", () => {
-  it("без счетчика карточки нет", async () => {
+  it("без счетчика карточка остается и говорит, что сначала нужен счетчик в «Подключениях»", async () => {
     const api = show({ ...base, site: { ...base.site!, metrika_counter_id: null } });
-    await waitFor(() => expect(api.me).toHaveBeenCalled());
-    expect(screen.queryByRole("heading", { name: "Заявки на сайте" })).toBeNull();
+    await screen.findByRole("heading", { name: "Заявки на сайте" });
+    expect(api.listLeadGoals).not.toHaveBeenCalled();
+    expect(screen.getByText("Цели не выбраны")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "«Подключения»" }).getAttribute("href")).toBe("/connect");
+    expect(screen.queryByRole("button", { name: "Выбрать цели" })).toBeNull();
   });
 
   it("пока ничего не выбрано, пишет «цели не выбраны», а не число; список целей не запрашивается без кнопки", async () => {

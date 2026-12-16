@@ -1,10 +1,12 @@
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
@@ -42,6 +44,7 @@ from echo_api import (
     projects_routes,
     publisher_guard_routes,
     publishing_routes,
+    repo_routes,
     site_edit_routes,
     site_health_routes,
     site_plan_routes,
@@ -52,6 +55,7 @@ from echo_api import (
     webmaster_routes,
     wp_routes,
 )
+from echo_api.auth_service import load_sessions
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
@@ -59,9 +63,22 @@ from echo_api.finance import ledger_routes as finance_ledger_routes
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.finance import payment_routes as finance_payment_routes
 from echo_api.notify import webhook as notify_webhook
+from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
-app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app):
+    """При запуске набор живых сессий ограничителя заполняется из базы (Issue #715), иначе после каждого выката люди с
+    сессией считались бы анонимными. Сбой базы не останавливает службу: сессии вернутся по первому запросу каждой."""
+    try:
+        loaded = await run_in_threadpool(load_sessions)
+        logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
+    except Exception:
+        logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
+    yield
+
+
+app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -117,6 +134,9 @@ class SplitCORS:
 
 # Предел размера тела (A2-02): внутри CORS, чтобы ответ 413 получал заголовки CORS; снаружи охраны Origin.
 app.add_middleware(BodyLimit)
+# Ограничитель запросов по адресу (Issue #715): снаружи предела тела (отказ раньше чтения тела), внутри CORS
+# (429 с заголовками).
+app.add_middleware(RateLimit)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)
@@ -127,6 +147,7 @@ app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
+app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)

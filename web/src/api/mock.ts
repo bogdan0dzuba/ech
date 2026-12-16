@@ -465,7 +465,7 @@ function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
     },
   ];
 }
-const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections"];
+const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 

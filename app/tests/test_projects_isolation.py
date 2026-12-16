@@ -316,7 +316,7 @@ ISOLATION = {
     "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "index_gate": ADMIN + "; расчет: " + WORKER,
-    "notify_chat": ROUTE, "notify_message": WORKER, "notify_link_code": ROUTE,
+    "notify_chat": ROUTE, "notify_message": WORKER, "notify_report_message": WORKER, "notify_link_code": ROUTE,
     "audit_report": ROUTE + " (отчеты проекта по client_id)", "deletion_request": ROUTE, "audit_log": ADMIN,
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
     # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка

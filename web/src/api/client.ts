@@ -1089,7 +1089,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
 }
 
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
-const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "positions"];
+const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
 const CHAT_STATUSES = ["active", "stopped", "blocked", "unlinked"] as const;
 const boolOrNull = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);

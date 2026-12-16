@@ -33,7 +33,8 @@ select = ["E", "F", "I"]
 # недельный отчет клиенту (Issue #719): длинные русские тексты оговорок и пояснений
 "echo_api/weekly_report*.py" = ["E501"]
 "echo_api/search_updates.py" = ["E501"]
-"tests/test_weekly_report*.py" = ["E501", "F811"]  # F811: фикстуры test_weekly_report подключены импортом
+"tests/test_weekly_report*.py" = ["E501", "F811"]
+"tests/test_notify_report.py" = ["E501", "F811"]  # F811: фикстуры test_weekly_report подключены импортом
 # безопасная правка сайта клиента (Issue #365): длинные русские тексты ответов и пояснений
 "echo_api/site_edit*.py" = ["E501"]
 "tests/test_site_edit*.py" = ["E501"]

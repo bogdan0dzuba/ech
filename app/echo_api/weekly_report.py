@@ -60,6 +60,7 @@ from echo_api.models import (
     YandexQaDay,
     now,
 )
+from echo_api.notify import report as notify_report
 
 log = logging.getLogger("echo_api.weekly_report")
 
@@ -748,10 +749,33 @@ def _locked(db: Session, client_id) -> bool:
     return bool(db.scalar(select(func.pg_try_advisory_xact_lock(LOCK_NS, _lock_key(client_id)))))
 
 
-def build_week(factory, client_id, week: date, late: bool, today: date | None = None, replace: bool = False) -> str:
+def _enqueue_report(db: Session, client_id, week: date, parts: dict, built_at: datetime, info: Counter) -> None:
+    """Текст отчета в очередь Telegram для чатов клиента с видом weekly_report (Issue #722). Под своей точкой
+    сохранения: сбой текста или очереди не отменяет сам отчет (код queue_error в итоге запуска, строк очереди нет)."""
+    savepoint = db.begin_nested()
+    try:
+        info.update(notify_report.enqueue(db, client_id, week, parts, built_at, _moment()))
+        savepoint.commit()
+    except DBAPIError as e:
+        savepoint.rollback()
+        if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):
+            raise  # параллельное изменение чата или сборки: вся неделя соберется заново следующим запуском
+        log.error("недельный отчет: текст для Telegram не поставлен в очередь (%s)", type(e).__name__)
+        info["queue_error"] += 1
+    except Exception as e:  # noqa: BLE001 - значения в журнал не пишем
+        savepoint.rollback()
+        log.error("недельный отчет: текст для Telegram не поставлен в очередь (%s)", type(e).__name__)
+        info["queue_error"] += 1
+
+
+def build_week(factory, client_id, week: date, late: bool, today: date | None = None, replace: bool = False,
+               info: Counter | None = None) -> str:
     """Собрать и сохранить неделю одной транзакцией REPEATABLE READ (части видят один срез данных). Возвращает код:
     built, exists (уже собрана другим запуском), busy (клиента собирает другой запуск), held (остановка обслуживания).
-    replace: пересборка, прежние части недели заменяются целиком."""
+    replace: пересборка, прежние части недели заменяются целиком и сообщения клиенту не повторяются. info: счетчики
+    постановки текста в очередь Telegram (queued, queue_skipped, queue_expired, queue_error). Текст ставится в очередь
+    только для недели, собранной в свой срок (не `late`) и не пересборкой, той же транзакцией, что части отчета."""
+    info = info if info is not None else Counter()
     today = today or _today()
     if service_hold.held_in(factory, client_id, service_hold.FULL):
         return "held"
@@ -778,6 +802,8 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
                 return "exists"
             rest = {k: v for k, v in parts.items() if k != "header"}
             db.execute(insert(WeeklyReportPart).values(_rows(ctx, rest)))
+            if not replace and not late:
+                _enqueue_report(db, client_id, week, parts, ctx.built_at, info)
             _cleanup(db, client_id, today)
             db.commit()
         except DBAPIError as e:
@@ -843,8 +869,10 @@ def run_client(factory, client_id, today: date, budget: dict) -> Counter:
             result = stub_week(factory, client_id, act["week"], today)
             counts["stubs" if result == "skipped" else result] += 1
             continue
-        result = build_week(factory, client_id, act["week"], act["late"], today)
+        info = Counter()
+        result = build_week(factory, client_id, act["week"], act["late"], today, info=info)
         if result == "built":
+            counts.update(info)
             budget["weeks"] -= 1
             budget["client"] -= 1
             counts["built"] += 1

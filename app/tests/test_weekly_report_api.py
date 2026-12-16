@@ -380,7 +380,7 @@ def test_bot_not_configured_report_is_built_and_numbers_tell_build_from_sending(
     db.expire_all()
     lines = ns.render(ns.collect(db), NOW)
     line = next(line for line in lines if line.strip().startswith("report:"))
-    assert "week=2026-12-21" in line and "status=" in line and "built=2026-12-30" in line and "sent=-" in line
+    assert "week=2026-12-21" in line and "status=" in line and "built=2026-12-30" in line and "sent=no_chat" in line
     assert all(ord(ch) < 128 for ch in line)  # только коды, без названий и значений
     assert wr.safe_run(session_factory())["built"] == 0  # повторный запуск ничего не собирает
 

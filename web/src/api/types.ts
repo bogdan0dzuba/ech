@@ -726,7 +726,7 @@ export interface NotifyBot {
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
-export type NotifyKind = "published" | "awaiting" | "connections" | "positions";
+export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "positions";
 export type NotifyPurpose = "private" | "group" | "channel";
 export type NotifyChatStatus = "active" | "stopped" | "blocked" | "unlinked";
 export interface NotifyChat {

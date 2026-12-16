@@ -92,6 +92,7 @@ DELETION_RULES: dict[str, Rule] = {
     "notify_chat": Rule(DELETE, "Г", "чаты Telegram"),
     "notify_link_code": Rule(DELETE, "Г", "коды привязки чатов"),
     "notify_message": Rule(DELETE, "Г", "сводки в Telegram"),
+    "notify_report_message": Rule(DELETE, "Г", "тексты недельного отчета в Telegram: числа сайта (Issue 722)"),
     # Д. Аналитика
     "site_metric": Rule(DELETE, "Д", "числа Метрики, Вебмастера, Google"),
     "site_metric_history": Rule(DELETE, "Д", "история чисел по дням"),
@@ -131,8 +132,8 @@ DELETE_ORDER: tuple[str, ...] = (
     "ai_bot_visit",
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day", "audit_log",
     "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
-    "notify_link_code", "notify_message", "repo_access", "service_package", "site_baseline_item", "site_edit_event",
-    "site_edit_setting",
+    "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package",
+    "site_baseline_item", "site_edit_event", "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe",
     "site_traffic_day", "site_traffic_state", "weekly_report_part",
     "strategy",

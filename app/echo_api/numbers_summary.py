@@ -217,17 +217,51 @@ def client_view(db: Session, number: int, client: Client) -> dict:
 
 REPORT_STATES = frozenset({"ok", "partial", "waiting", "late", "skipped", "no_sources", "error"})
 REPORT_REASONS = frozenset({"no_data_yet", "sources_incomplete", "not_built"})
+# sent=: отправка текста отчета в Telegram (Issue #722): ok отправлено, queued ждет окна 10:00-20:00 МСК, no_bot бот не
+# настроен (текст ждет и истечет), no_chat нет чата с видом weekly_report, expired не ушло за 48 часов, unknown исход
+# отправки неизвестен (повтора нет), failed отказ Telegram, skipped сказать нечего, cancelled отменено (пауза, отвязка,
+# снятая галочка, остановка), - пока нет строк
+REPORT_SENT = frozenset({"ok", "queued", "no_bot", "no_chat", "expired", "unknown", "failed", "skipped", "cancelled",
+                         "-"})
 
 
 def _report(db: Session, client_id) -> dict:
     """Недельный отчет (Issue #719): итог последней полной недели без чисел: сборка отдельно от отправки в Telegram
-    (отправка появится с Issue #722, до нее sent=- ). Только коды из закрытых списков."""
+    (sent=, Issue #722). Только коды из закрытых списков."""
     from echo_api import weekly_report
 
     got = weekly_report.status_of(db, client_id)
     return {"week": _date(got["week"]), "state": _code(got["report"], REPORT_STATES),
             "code": "-" if got["code"] is None else str(int(got["code"])) if str(got["code"]).isdigit() else "other",
-            "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]), "sent": "-"}
+            "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]),
+            "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
+
+
+def _report_sent(db: Session, client_id, today=None) -> str:
+    """Код отправки текста отчета за последнюю полную неделю проекта по строкам notify_report_message (значений нет)."""
+    from echo_api import weekly_report
+    from echo_api.models import NotifyChat, NotifyReportMessage
+    from echo_api.notify import bot as bot_mod
+    from echo_api.notify.report import KIND
+
+    week = weekly_report.last_complete_week(today or weekly_report._today())
+    got = db.execute(select(NotifyReportMessage.status, NotifyReportMessage.error).where(
+        NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == week)).all()
+    if not got:
+        ticked = db.scalar(select(func.count()).select_from(NotifyChat).where(
+            NotifyChat.client_id == client_id, NotifyChat.status == "active", NotifyChat.kinds.contains([KIND])))
+        return "no_chat" if not ticked else "-"
+    states = {status for status, _ in got}
+    if "sent" in states:
+        return "ok"
+    if states & {"pending", "sending"}:
+        return "no_bot" if bot_mod.get_row(db) is None else "queued"
+    for state in ("unknown", "failed"):
+        if state in states:
+            return state
+    if ("cancelled", "expired") in set(got):
+        return "expired"
+    return "skipped" if "skipped" in states else "cancelled"
 
 
 def _line(group: str, s: dict) -> str:

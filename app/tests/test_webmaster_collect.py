@@ -586,6 +586,41 @@ def test_rights_read_failure_skips_client_without_failing_the_run(web, db, gw):
     assert db.scalar(select(text("count(*)")).select_from(SiteMetric)) == 3
 
 
+def test_rights_forbidden_detail_counter_shows_which_yandex_answer_stands_behind_forbidden(web, db, gw):
+    """Issue #758: у Лиды сбор писал только «forbidden»; метка кода Яндекса идет в счетчик итога (без значений)."""
+    setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("forbidden", detail="access_forbidden")
+    counts = collect(gw, api)
+    assert counts["rights_forbidden"] == 1 and counts["rights_forbidden_access_forbidden"] == 1
+    # ошибка без метки (старый вызов, иной код) счетчика-метки не создает
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("forbidden")
+    counts = collect(gw, api)
+    assert counts["rights_forbidden"] == 1 and not [k for k in counts if k.startswith("rights_forbidden_")]
+    # метка вне формата не проходит в счетчик: итог token-health-run принимает только [a-z_]{1,40}
+    for bad in ("ACCESS", "a-b", "a b", "x" * 25, "", "https://x"):
+        api = FakeWm()
+        api.fail["host_verified"] = ApiError("forbidden", detail=bad)
+        counts = collect(gw, api)
+        assert not [k for k in counts if k.startswith("rights_forbidden_")], bad
+    # все ключи счетчиков укладываются в разрешенный итогом вид
+    api = FakeWm()
+    api.fail["host_verified"] = ApiError("forbidden", detail="a_" * 12)
+    counts = collect(gw, api)
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in counts), list(counts)
+
+
+def test_number_source_forbidden_detail_counter(web, db, gw):
+    """Права подтверждены, а чтение чисел получило 403: метка кода Яндекса рядом со счетчиком источника."""
+    setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = ApiError("forbidden", detail="access_forbidden")
+    counts = collect(gw, api)
+    assert counts["indexing_forbidden"] == 1 and counts["indexing_forbidden_access_forbidden"] == 1
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in counts), list(counts)
+
+
 def test_rights_refusal_keeps_earlier_numbers_and_sends_client_to_the_back_of_the_queue(web, db, gw):
     """Прежние числа и их дата остаются (решение 78); попытка пишется, поэтому такой клиент уходит в конец отбора."""
     cid, _ = setup_client(web, db, gw, wm_state="VERIFICATION_FAILED")
